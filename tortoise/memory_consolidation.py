@@ -817,7 +817,10 @@ def _operator_record_matches(sdk: Any, oid: str, mechanism: str, inputs: list[st
     from .live import is_terminal_status
 
     if sdk._pg_record_scope() is not None:
-        if sdk._journal_is_live_record() and _journal_point_removed(sdk, oid):
+        live_state = sdk._journal_live_state()
+        if live_state is None:
+            raise RuntimeError("record cut-over state unmeasured")
+        if live_state and _journal_point_removed(sdk, oid):
             # A deletion can commit to the journal while its PG projection lags;
             # the newer durable event outranks the stale row.
             return False
@@ -842,7 +845,10 @@ def _operator_record_matches(sdk: Any, oid: str, mechanism: str, inputs: list[st
 
 def _operator_journal_pending(sdk: Any, oid: str) -> bool:
     """A journaled operator whose PostgreSQL projection has not converged yet."""
-    if not sdk._journal_is_live_record():
+    live_state = sdk._journal_live_state()
+    if live_state is None:
+        raise RuntimeError("record cut-over state unmeasured")
+    if not live_state:
         return False
     from .live import is_terminal_status
 
@@ -936,8 +942,11 @@ def _direct_record_committed(
                 if not bool(row[0] == batch):
                     return False
                 # A deletion can commit to the journal while its PG projection lags.
+                live_state = sdk._journal_live_state()
+                if live_state is None:
+                    raise RuntimeError("record cut-over state unmeasured")
                 return not (
-                    sdk._journal_is_live_record()
+                    live_state
                     and _direct_journal_found(sdk, src, dst, rel, batch) is False
                 )
         store = _creation_store(sdk, batch=batch)
@@ -1302,7 +1311,7 @@ def _write_link(
             token = _link_checkpoint.set(checkpoint)
             try:
                 result = sdk.link_entities(relation, src, dst)
-                if item_id and relation == "refutes":
+                if item_id:
                     receipt["result"] = result
             except Exception as exc:
                 receipt["write_error"] = type(exc).__name__
@@ -1327,6 +1336,12 @@ def _write_link(
             if item_id:
                 receipt["key"] = key
                 receipt["attempt"] = data.get("attempt")
+                if receipt.get("operator_id") and not (
+                    isinstance(receipt.get("result"), Mapping)
+                    and receipt["result"].get("is_operator")
+                    and receipt["result"].get("id") == receipt["operator_id"]
+                ):
+                    receipt["result"] = {"id": receipt["operator_id"], "is_operator": True}
     except Exception as exc:
         receipt.setdefault("write_error", str(exc) or type(exc).__name__)
     finally:
@@ -1772,6 +1787,7 @@ def _apply_clarify_action(
     item: Mapping[str, Any],
     *,
     receipt: dict[str, Any],
+    require_fresh_merge: bool = False,
 ) -> dict[str, Any]:
     """Execute the graph mutation for an accepted Clarify item."""
     kind = str(item.get("kind") or "")
@@ -1808,6 +1824,8 @@ def _apply_clarify_action(
             ):
                 raise ValueError("This proposal no longer identifies a pending entity merge")
             if res.get("already_reviewed"):
+                if require_fresh_merge:
+                    raise ValueError("This proposal no longer identifies a pending entity merge")
                 if res.get("survived_id") != surv_id:
                     raise ValueError("candidate was merged into a different survivor")
             elif not res.get("merge_id"):
@@ -1879,6 +1897,7 @@ def batch_accept_clarify_items(
     actor_id: str | None = None,
     now: datetime | None = None,
     authorize: Any = None,
+    require_fresh_merge: bool = False,
 ) -> dict[str, Any]:
     """Batch-accept caller-visible Clarify items (default: confidence >= 0.85).
 
@@ -1931,7 +1950,9 @@ def batch_accept_clarify_items(
         receipt: dict[str, Any] = {"item_id": item["id"], "committed": False}
         receipts.append(receipt)
         try:
-            action_res = _apply_clarify_action(sdk, item, receipt=receipt)
+            action_res = _apply_clarify_action(
+                sdk, item, receipt=receipt, require_fresh_merge=require_fresh_merge,
+            )
             params = {"cid": item["id"], "now_iso": now_iso, "actor": actor_id or "",
                       "key": receipt.get("key", ""), "attempt": receipt.get("attempt")}
             guard, bindings = receipt.pop("_effect", ("", {}))
@@ -5816,14 +5837,80 @@ def _reopen_fold(
     raise _FoldBoundaryError("fold marker not cleared")
 
 
+def _has_durable_record(sdk: Any) -> bool:
+    """True when the SDK carries a real journal path or PG record scope."""
+    from pathlib import Path
+
+    log_path = getattr(sdk, "_event_log_path", None)
+    if isinstance(log_path, (str, Path)) and bool(str(log_path)):
+        return True
+    scope_fn = getattr(sdk, "_pg_record_scope", None)
+    if callable(scope_fn):
+        scope = scope_fn()
+        return isinstance(scope, tuple) and len(scope) == 2
+    return False
+
+
 def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
     """Inspect only the merge owned by this journal, after an interrupted commit."""
     sid, fid = pending.get("survivor"), pending.get("folded")
     if not sid or not fid:
         return False
-    stored = sdk._get_point(fid)
-    if stored.get("dedup_reviewed") != "merge" or stored.get("dedup_target_id") != sid:
+    stored = sdk._get_point(fid) or {}
+    graph_merged = (stored.get("dedup_reviewed") == "merge"
+                    and stored.get("dedup_target_id") == sid)
+    prior_reviewed = pending.get("reviewed")
+    prior_target_id = pending.get("target_id")
+    prior_reviewed_flag = pending.get("reviewed_flag")
+    if _has_durable_record(sdk):
+        record_fid = _record_point_props(sdk, [fid]).get(fid, {})
+        record_merged = (record_fid.get("dedup_reviewed") == "merge"
+                         and record_fid.get("dedup_target_id") == sid)
+    else:
+        record_merged = graph_merged
+    if not graph_merged and not record_merged:
         return False
+    if graph_merged and not record_merged:
+        # Graph marker landed before the durable PointRevised append failed.
+        # Restore the graph to the durable state in replay scope (no extra event)
+        # so this run re-evaluates and appends the single durable revision.
+        from .projection import _replay_write_scope
+        from .sdk import _build_fold_cas_update
+
+        proj = sdk._get_proj()
+        stmt, cas_params = _build_fold_cas_update(
+            fid,
+            {"dedup_reviewed": prior_reviewed, "dedup_target_id": prior_target_id,
+             "reviewed": prior_reviewed_flag},
+            {"dedup_reviewed": "merge", "dedup_target_id": sid},
+        )
+        with _replay_write_scope():
+            _graph_query(proj.g, stmt + " RETURN count(n)", cas_params)
+        restored = sdk._get_point(fid) or {}
+        if restored.get("id") == fid:
+            state = (restored.get("dedup_reviewed"), restored.get("dedup_target_id"),
+                     restored.get("reviewed"))
+            if state == (prior_reviewed, prior_target_id, prior_reviewed_flag):
+                return True
+            if state[:2] != ("merge", sid):
+                return False
+        raise _FoldBoundaryError("fold marker not cleared")
+    if not graph_merged and record_merged:
+        # Compensation cleared the graph marker before its durable append failed.
+        # Append the missing durable compensation only if the graph still holds
+        # the exact prior state (never overwriting a concurrent reviewer decision).
+        state = (stored.get("dedup_reviewed"), stored.get("dedup_target_id"),
+                 stored.get("reviewed"))
+        if state != (prior_reviewed, prior_target_id, prior_reviewed_flag):
+            return False
+        res = sdk._update_point(
+            fid,
+            _cas={"exact": {"dedup_reviewed": prior_reviewed, "dedup_target_id": prior_target_id,
+                            "reviewed": prior_reviewed_flag}},
+            dedup_reviewed=prior_reviewed, dedup_target_id=prior_target_id,
+            reviewed=prior_reviewed_flag,
+        )
+        return bool(res)
     proj = sdk._get_proj()
     kept, reads, kept_ok = _fold_provenance(proj, sid)
     incoming, versions, incoming_ok = _fold_provenance(proj, fid)
@@ -5839,20 +5926,23 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
             and kept_ok and incoming_ok and incoming.items() <= kept.items()
             and versions.items() <= reads.items()):
         return False
-    return _reopen_fold(sdk, fid, sid, pending.get("reviewed"), pending.get("target_id"),
-                        pending.get("reviewed_flag"))
+    return _reopen_fold(sdk, fid, sid, prior_reviewed, prior_target_id, prior_reviewed_flag)
 
 
 def _record_point_props(sdk: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
     """Point props from the record, including journal writes Postgres has not projected."""
     found = sdk._lookup_nodes_in_record(ids, labels=("Point",))
     props = {pid: dict(found[pid][1]) for pid in ids if pid in found}
-    if sdk._pg_record_scope() is not None and sdk._journal_is_live_record():
-        typed = sdk._journal_truth_snapshot().get("typed_nodes") or {}
-        for pid in ids:
-            node = typed.get(("Point", pid))
-            if isinstance(node, dict):
-                props.setdefault(pid, {}).update(node)
+    if sdk._pg_record_scope() is not None:
+        live_state = sdk._journal_live_state()
+        if live_state is None:
+            raise RuntimeError("record cut-over state unmeasured")
+        if live_state:
+            typed = sdk._journal_truth_snapshot().get("typed_nodes") or {}
+            for pid in ids:
+                node = typed.get(("Point", pid))
+                if isinstance(node, dict):
+                    props.setdefault(pid, {}).update(node)
     return props
 
 
@@ -5931,10 +6021,17 @@ def _apply_reconciliation_fold(
     # the record, so it converges in replay scope without a second journal append.
     if recovered:
         from .projection import _replay_write_scope
+        from .sdk import _build_fold_cas_update
 
+        stmt, cas_params = _build_fold_cas_update(
+            fid,
+            {"dedup_reviewed": "merge", "dedup_target_id": sid, "reviewed": True},
+            {"survivor_id": sid, "survivor": survivor, "folded": folded},
+        )
         with _replay_write_scope():
-            _graph_query(proj.g, "MATCH (n:Point {id:$fid}) SET n.dedup_reviewed='merge', "
-                         "n.dedup_target_id=$sid, n.reviewed=true", {"sid": sid, "fid": fid})
+            res = _graph_query(proj.g, stmt + " RETURN count(n)", cas_params)
+        if not res.result_set or not res.result_set[0] or int(res.result_set[0][0] or 0) < 1:
+            raise RuntimeError("fold endpoints changed before recovered marker")
     elif not sdk._update_point(
         fid, _cas={"survivor_id": sid, "survivor": survivor, "folded": folded},
         dedup_reviewed="merge", dedup_target_id=sid, reviewed=True,
@@ -5951,7 +6048,12 @@ def _apply_reconciliation_fold(
         raise _FoldBoundaryError("evidence verification failed at merge boundary") from exc
     if not verified:
         if not recovered:
-            _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"])
+            try:
+                _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"])
+            except _FoldBoundaryError:
+                raise
+            except Exception as exc:
+                raise _FoldBoundaryError("fold compensation failed at merge boundary") from exc
         raise _FoldBoundaryError("evidence changed at merge boundary")
     return missing
 
@@ -6076,12 +6178,20 @@ def run_retrospective_reconciliation(
     points, points_truncated = _load_reconciliation_points(proj, limit=None)
     previous = _read_pair_progress(proj)
     pending = previous.get("fold") or {}
-    if (pending and not dry_run and all(p["id"] != pending.get("folded") for p in points)
-            and _recover_fold_marker(sdk, pending)):
+    fid_live = any(p["id"] == pending.get("folded") for p in points)
+    record_merged = False
+    if pending and not dry_run and fid_live and _has_durable_record(sdk):
+        record_fid = _record_point_props(sdk, [pending["folded"]]).get(pending["folded"], {})
+        record_merged = (
+            record_fid.get("dedup_reviewed") == "merge"
+            and record_fid.get("dedup_target_id") == pending.get("survivor")
+        )
+    if pending and not dry_run and (not fid_live or record_merged) and _recover_fold_marker(sdk, pending):
         # A merge marker hides the incoming Point from the live scan. Put
         # it back before loading Sources or advancing any cursor.
-        reopened, _ = _load_reconciliation_points(proj, ids=[pending["folded"]])
-        points.extend(reopened)
+        if not fid_live:
+            reopened, _ = _load_reconciliation_points(proj, ids=[pending["folded"]])
+            points.extend(reopened)
         previous.setdefault("deferred", []).append(sorted((pending["survivor"], pending["folded"])))
     stats["points_truncated"] = bool(points_truncated)
     stats["scanned_points"] = len(points)
@@ -6395,7 +6505,14 @@ def run_retrospective_reconciliation(
                     save_progress()
                     continue
             except Exception as exc:
-                boundary_failed = verifying or isinstance(exc, _FoldBoundaryError)
+                from .exceptions import WriteNotLandedError
+
+                durable_refused = isinstance(exc, WriteNotLandedError) or isinstance(
+                    exc.__cause__, WriteNotLandedError
+                )
+                boundary_failed = verifying or isinstance(exc, _FoldBoundaryError) or durable_refused
+                record_configured = _has_durable_record(sdk)
+                record_readable = True
                 marker_present = False
                 if kept_edges:
                     # Both SDK writes commit to the record before projection.
@@ -6403,9 +6520,13 @@ def run_retrospective_reconciliation(
                     from .projection.entities import _point_source_refs
                     from .source_identity import resolve_source_key
 
-                    try:
-                        record = _record_point_props(sdk, [sid, fid])
-                    except Exception:
+                    if record_configured:
+                        try:
+                            record = _record_point_props(sdk, [sid, fid])
+                        except Exception:
+                            record = {}
+                            record_readable = False
+                    else:
                         record = {}
                     survivor_record = record.get(sid, {})
                     try:
@@ -6421,10 +6542,13 @@ def run_retrospective_reconciliation(
                         fold["sources_attached"] = sorted(
                             current.intersection(required.values()) - set(kept_edges.values())
                         )
-                    try:
-                        stored = record[fid] if fid in record else sdk._get_point(fid) or {}
-                    except Exception:
-                        stored = {}
+                    if record_configured:
+                        stored = record.get(fid, {}) if record_readable else {}
+                    else:
+                        try:
+                            stored = sdk._get_point(fid) or {}
+                        except Exception:
+                            stored = {}
                     marker_present = (stored.get("dedup_reviewed") == "merge"
                                       and stored.get("dedup_target_id") == sid)
                     fold["written"] = marker_present and not boundary_failed
@@ -6432,7 +6556,10 @@ def run_retrospective_reconciliation(
                         fold["recovered"] = True
                     stats["duplicates_folded"] += int(fold["written"] and not fold.get("recovered"))
                 fold["committed"] = bool(fold["sources_attached"] or marker_present)
-                err_name = "RuntimeError" if isinstance(exc, _FoldBoundaryError) else type(exc).__name__
+                if isinstance(exc, _FoldBoundaryError):
+                    err_name = type(exc.__cause__).__name__ if exc.__cause__ is not None else "RuntimeError"
+                else:
+                    err_name = type(exc).__name__
                 fold["write_error"] = fold["source_fold_error"] = err_name
                 receipts.append(fold)
                 assessment["action"] = "fold_failed"
@@ -6440,8 +6567,13 @@ def run_retrospective_reconciliation(
                     # Replan a changed transfer from live evidence. A transient
                     # failure (including a failed reread) needs the original journal.
                     try:
-                        changed = (_fold_provenance(proj, fid) != pinned
-                                   and sdk._get_point(fid).get("dedup_reviewed") != "merge")
+                        changed = (
+                            not durable_refused
+                            and record_readable
+                            and not marker_present
+                            and _fold_provenance(proj, fid) != pinned
+                            and sdk._get_point(fid).get("dedup_reviewed") != "merge"
+                        )
                     except Exception:
                         changed = False
                     if changed:

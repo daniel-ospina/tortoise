@@ -4085,7 +4085,7 @@ def _memory_consolidation_sweep_pass() -> dict:
             failed = (res.get("reconciliation") or {}).get("failed_legs")
             if failed:
                 summary["errors"] += 1
-                _logger.warning("record reconciliation incomplete for %s: %s", org_id, failed)
+                _logger.warning("record reconciliation incomplete (%d failed leg(s))", len(failed))
             summary["proposals_written"] += int(res.get("proposals_written", 0))
             summary["clarify_queued"] += int(res.get("clarify_queued", 0))
         except Exception as exc:

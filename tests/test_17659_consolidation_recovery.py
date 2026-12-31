@@ -1724,3 +1724,99 @@ def test_unmeasured_cut_over_read_keeps_link_pending(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="unmeasured"):
             worker._intent_absent(sdk, data)
         assert receipt["committed"] is False and not receipt.get("discard")
+
+
+def test_unmeasured_cut_over_rejects_matching_pg_rows_with_lagging_deletion(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "addresses")
+        op_id = "op-lag"
+        # Append matching creation + later deletion tombstones directly to the journal
+        # so the test strictly exercises lagging PG rows vs newer durable deletions.
+        with open(sdk._event_log_path, "a", encoding="utf-8") as log:
+            for ev in (
+                {"type": "DirectEdgeCreated", "src": a, "tgt": b, "edge_type": "IMPL",
+                 "src_label": "Object", "tgt_label": "Object", "batch_id": "batch-lag"},
+                {"type": "DirectEdgeDeleted", "src": a, "tgt": b, "edge_type": "IMPL",
+                 "src_label": "Object", "tgt_label": "Object"},
+                {"type": "EntityMutated", "id": op_id, "op": "delete", "label": "Point"},
+            ):
+                log.write(json.dumps(ev) + "\n")
+        assert worker._direct_journal_found(sdk, a, b, "IMPL", "batch-lag") is False
+        assert worker._journal_point_removed(sdk, op_id) is True
+
+        class _Cursor:
+            def execute(self, sql, params=None):
+                self.sql = sql
+
+            def fetchone(self):
+                return ("batch-lag",) if "public.relation" in self.sql else None
+
+        monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "graph-1"))
+        monkeypatch.setattr(sdk, "_scoped_pg_record", lambda org: nullcontext((None, _Cursor())))
+        monkeypatch.setattr(
+            sdk, "_lookup_nodes_in_record",
+            lambda ids, labels=(): {
+                op_id: ("Point", {"id": op_id, "is_operator": True, "status": "live"}),
+            },
+        )
+        monkeypatch.setattr(
+            sdk, "_committed_operator_inputs_batch",
+            lambda *args, **kwargs: {op_id: [a, b]},
+        )
+
+        data = {
+            "relation": "addresses", "from_id": a, "to_id": b, "label": "Object",
+            "attempt": "batch-lag", "edge_type": "IMPL",
+            "direct": {"batch_id": "batch-lag"},
+        }
+        monkeypatch.setattr(sdk, "_journal_live_state", lambda: None)
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            worker._direct_record_committed(sdk, data)
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            worker._operator_record_matches(sdk, op_id, "IMPL", [a, b])
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            worker._operator_journal_pending(sdk, op_id)
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            worker._record_point_props(sdk, [op_id])
+
+        monkeypatch.setattr(sdk, "_journal_live_state", lambda: True)
+        assert worker._direct_record_committed(sdk, data) is False
+        assert worker._operator_record_matches(sdk, op_id, "IMPL", [a, b]) is False
+
+
+@pytest.mark.parametrize(("kind", "recovered"), [
+    ("serves", False),
+    ("serves", True),
+    ("refutes", True),
+])
+def test_operator_approvals_preserve_undo_receipt_fresh_and_recovered(
+    tmp_path, monkeypatch, kind, recovered,
+):
+    from tortoise.reconciliation_feedback import _clarify_label, _link_receipt
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, kind)
+        _queue(sdk, kind, a, b, item_id="op-approval")
+        if recovered:
+            with monkeypatch.context() as patch:
+                patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+                first = worker.batch_accept_clarify_items(sdk, item_ids=["op-approval"])
+            assert first["status"] == "incomplete" and first["accepted_ids"] == []
+        accepted = worker.batch_accept_clarify_items(sdk, item_ids=["op-approval"])
+        assert accepted["accepted_ids"] == ["op-approval"]
+        action = accepted["results"][0]
+        assert action.get("result", {}).get("is_operator") is True
+        oid = action["result"]["id"]
+        clarify_kind = worker.RECONCILIATION_CLARIFY_KIND if kind == "refutes" else "spine_bridge"
+        payload = (
+            {"claim_a_id": a, "claim_b_id": b}
+            if kind == "refutes"
+            else {"from_id": a, "to_id": b, "predicate": kind}
+        )
+        item = _clarify_label({
+            "id": "op-approval", "kind": clarify_kind, "payload": payload, "entity_ids": [a, b],
+        })
+        undo = _link_receipt(sdk, item, action)
+        assert undo is not None and undo["operator_id"] == oid

@@ -7361,3 +7361,184 @@ def test_r23_status_only_change_invalidates_examined_pair(graph):
     second = run_retrospective_reconciliation(graph, force_full=True)
     assert second["duplicates_folded"] == 1
     assert _review_state(graph, ids[1]) == ("merge", ids[0], True)
+
+
+@pytest.mark.parametrize("stage", ["write", "reread"])
+def test_r6_compensation_exception_never_counts_invalid_fold(graph, second_writer, monkeypatch, stage):
+    proj = graph._get_proj()
+    gamma = "https://gamma.example/report"
+    graph.register_source(gamma, "document")
+    sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+    fid = _add_point(graph, LIMIT, SRC_B)
+    update, get_point = graph._update_point, graph._get_point
+    calls = []
+
+    def mark(pid, **kwargs):
+        if kwargs.get("dedup_reviewed") == "merge":
+            calls.append("merge")
+            res = update(pid, **kwargs)
+            second_writer._fold_source_evidence(fid, [SRC_B], [gamma])
+            return res
+        calls.append("reopen")
+        if stage == "write":
+            raise TimeoutError("compensation write timed out")
+        return update(pid, **kwargs)
+
+    def read_point(pid):
+        if stage == "reread" and "reopen" in calls:
+            raise TimeoutError("compensation reread timed out")
+        return get_point(pid)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_update_point", mark)
+        patch.setattr(graph, "_get_point", read_point)
+        result = run_retrospective_reconciliation(graph)
+    assert calls == ["merge", "reopen"]
+    assert result["duplicates_folded"] == 0
+    assert result["folds"][0]["written"] is False
+    assert result["folds"][0]["source_fold_error"] == "TimeoutError"
+    assert mc._read_pair_progress(proj).get("fold", {}).get("folded") == fid
+    retry = (
+        run_retrospective_reconciliation(graph, since="2199-01-01")
+        if stage == "write"
+        else run_retrospective_reconciliation(graph)
+    )
+    assert retry["duplicates_folded"] == 1
+    assert set(mc._point_source_urls(proj, sid)) == {SRC_A, SRC_B, gamma}
+
+
+@pytest.mark.parametrize("phase", ["marker", "compensation"])
+def test_r6_failed_durable_marker_and_compensation_append_recover(
+    tmp_path, monkeypatch, phase,
+):
+    db_path = str(tmp_path / f"r6_{phase}.db")
+    log_path = str(tmp_path / f"r6_{phase}.jsonl")
+    ns = f"r6_{phase}"
+    graph = TortoiseSDK(db_path, namespace=ns, event_log_path=log_path)
+    second_writer = TortoiseSDK(db_path, namespace=ns, event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        gamma = "https://gamma.example/report"
+        for url in (SRC_A, SRC_B, gamma):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        emit, update = graph._emit_event, graph._update_point
+        failed = []
+        mutated = []
+
+        def fail_append(event_type, *args, **kwargs):
+            if event_type == "PointRevised" and not failed:
+                if phase == "marker" and kwargs.get("dedup_reviewed") == "merge":
+                    failed.append("marker")
+                    return False
+                if phase == "compensation" and kwargs.get("dedup_reviewed") is None and mutated:
+                    failed.append("compensation")
+                    return False
+            return emit(event_type, *args, **kwargs)
+
+        def mark(pid, **kwargs):
+            res = update(pid, **kwargs)
+            if phase == "compensation" and kwargs.get("dedup_reviewed") == "merge" and not mutated:
+                mutated.append(True)
+                second_writer._fold_source_evidence(fid, [SRC_B], [gamma])
+            return res
+
+        with monkeypatch.context() as patch:
+            patch.setattr(graph, "_emit_event", fail_append)
+            patch.setattr(graph, "_update_point", mark)
+            first = run_retrospective_reconciliation(graph)
+        assert failed == [phase]
+        assert first["duplicates_folded"] == 0
+        assert first["folds"][0]["written"] is False
+        assert mc._read_pair_progress(proj).get("fold", {}).get("folded") == fid
+        retry = run_retrospective_reconciliation(graph, since="2199-01-01")
+        if phase == "marker":
+            assert retry["duplicates_folded"] == 1
+            assert _review_state(graph, fid) == ("merge", sid, True)
+            record_fid = mc._record_point_props(graph, [fid]).get(fid, {})
+            assert (record_fid.get("dedup_reviewed"), record_fid.get("dedup_target_id")) == ("merge", sid)
+            revisions = [
+                json.loads(raw) for raw in graph._iter_journal_lines()
+                if (ev := json.loads(raw)).get("type") == "PointRevised"
+                and ev.get("id") == fid and ev.get("dedup_reviewed") == "merge"
+            ]
+            assert len(revisions) == 1
+        else:
+            assert retry["duplicates_folded"] == 1
+            assert set(mc._point_source_urls(proj, sid)) == {SRC_A, SRC_B, gamma}
+            record_fid = mc._record_point_props(graph, [fid]).get(fid, {})
+            assert (record_fid.get("dedup_reviewed"), record_fid.get("dedup_target_id")) == ("merge", sid)
+    finally:
+        second_writer.close()
+        graph.close()
+
+
+def test_r6_recovered_marker_projection_respects_cas_guard(tmp_path, monkeypatch):
+    from tortoise.projection import _replay_write_scope
+
+    db_path = str(tmp_path / "r6_cas.db")
+    log_path = str(tmp_path / "r6_cas.jsonl")
+    graph = TortoiseSDK(db_path, namespace="r6_cas", event_log_path=log_path)
+    second_writer = TortoiseSDK(db_path, namespace="r6_cas", event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        for url in (SRC_A, SRC_B):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        emit = graph._emit_event
+        interrupted = []
+
+        def interrupt(event_type, *args, **kwargs):
+            res = emit(event_type, *args, **kwargs)
+            if event_type == "PointRevised" and kwargs.get("dedup_reviewed") == "merge" and not interrupted:
+                interrupted.append(True)
+                raise RuntimeError("lost marker response")
+            return res
+
+        with monkeypatch.context() as patch:
+            patch.setattr(graph, "_emit_event", interrupt)
+            first = run_retrospective_reconciliation(graph)
+        assert interrupted == [True]
+        assert first["status"] == "incomplete"
+        # Simulate lagging graph cache while a fresh run discovers the pair
+        # after the competing run already committed evidence + merge marker.
+        with _replay_write_scope():
+            mc._graph_query(
+                proj.g,
+                "MATCH (p:Point {id:$id}) REMOVE p.dedup_reviewed, p.dedup_target_id, p.reviewed",
+                {"id": fid},
+            )
+            mc._graph_query(
+                proj.g,
+                "MATCH (s:Point {id:$sid})-[r:extractedFrom]->(:Source {url:$url}) DELETE r",
+                {"sid": sid, "url": SRC_B},
+            )
+            mc._graph_query(
+                proj.g,
+                "MATCH (s:Point {id:$sid}) SET s.extractedFrom=$url, s.extractedFromAll=[$url] "
+                "REMOVE s.sourceVersionTransit",
+                {"sid": sid, "url": SRC_A},
+            )
+        mc._save_pair_progress(proj, {})
+        pair_current = mc._pair_current
+        raced = []
+
+        def race_pair(*args, **kwargs):
+            ok = pair_current(*args, **kwargs)
+            if ok and not raced:
+                raced.append(True)
+                second_writer._update_point(fid, dedup_reviewed="reject", dedup_target_id="manual", reviewed=True)
+            return ok
+
+        with monkeypatch.context() as patch:
+            patch.setattr(mc, "_pair_current", race_pair)
+            result = run_retrospective_reconciliation(graph, force_full=True)
+        assert raced == [True]
+        assert result["duplicates_folded"] == 0
+        assert result["assessments"][0]["action"] == "fold_failed"
+        assert _review_state(graph, fid) == ("reject", "manual", True)
+    finally:
+        second_writer.close()
+        graph.close()

@@ -12527,6 +12527,63 @@ def _same_point_owner(existing: Mapping, incoming: Mapping) -> bool:
     )
 
 
+def _build_fold_cas_update(
+    point_id: str,
+    props_param: Mapping[str, Any],
+    cas: Mapping[str, Any],
+    *,
+    has_object: bool = False,
+    now: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Build the atomic conditional Cypher update for fold markers and compensation."""
+    from .live import _live_only, _terminal_excluded
+
+    match = "MATCH (n:Point {id:$id})"
+    params: dict[str, Any] = {"id": point_id, "props": dict(props_param)}
+    if "survivor_id" in cas:
+        match += ", (s:Point {id:$cas_sid})"
+        params["cas_sid"] = cas["survivor_id"]
+        guards = ["coalesce(s.dedup_reviewed, '') <> 'merge'"]
+        context_fields = ("validFrom", "validTo", "asOf", "scope", "subject", "predicate")
+        for alias, snapshot in (("n", cas["folded"]), ("s", cas["survivor"])):
+            guards.append(_live_only("s.status") if alias == "s" else _terminal_excluded("n.status"))
+            guards.append(f"coalesce({alias}.status, '') <> 'deleted'")
+            expected = {
+                "content": snapshot["content"], "pointKind": snapshot["raw_point_kind"],
+                "dedup_reviewed": snapshot["reviewed"], "dedup_target_id": snapshot["dedup_target_id"],
+                "reviewed": snapshot["reviewed_flag"],
+                **dict(zip(context_fields, snapshot["context"], strict=True)),
+            }
+            if "status" in snapshot:
+                expected["status"] = snapshot["status"]
+            for field, value in expected.items():
+                # Specialize NULL at construction, without a sentinel
+                # that could collapse false, absent and empty values.
+                if value is None:
+                    guards.append(f"{alias}.{field} IS NULL")
+                else:
+                    param = f"cas_{alias}_{field}"
+                    params[param] = value
+                    guards.append(f"{alias}.{field} = ${param}")
+    elif "exact" in cas:
+        guards = []
+        for field, value in cas["exact"].items():
+            if value is None:
+                guards.append(f"n.{field} IS NULL")
+            else:
+                param = f"cas_exact_{field}"
+                params[param] = value
+                guards.append(f"n.{field} = ${param}")
+    else:
+        guards = ["n.dedup_reviewed = 'merge'", "n.dedup_target_id = $cas_tgt"]
+        params["cas_tgt"] = cas["dedup_target_id"]
+    statement = match + " WHERE " + " AND ".join(guards) + " SET n += $props"
+    if has_object:
+        statement += ", n.version = coalesce(n.version, 0) + 1, n.updatedAt = $now"
+        params["now"] = now
+    return statement, params
+
+
 def _record_paraphrase_seeds(
     sdk: TortoiseSDK, content: str, limit: int, exclude_id: str | None = None,
 ) -> tuple[list[str], dict[str, float]]:
@@ -37379,47 +37436,30 @@ class TortoiseSDK:
         if _cas is not None:
             # A fold may mark only the snapshots it assessed. Compensation
             # instead tests ownership of the marker, even on a retired Point.
-            match = "MATCH (n:Point {id:$id})"
-            params: dict[str, Any] = {"id": id, "props": _props_param}
-            if "survivor_id" in _cas:
-                match += ", (s:Point {id:$cas_sid})"
-                params["cas_sid"] = _cas["survivor_id"]
-                guards = ["coalesce(s.dedup_reviewed, '') <> 'merge'"]
-                context_fields = ("validFrom", "validTo", "asOf", "scope", "subject", "predicate")
-                for alias, snapshot in (("n", _cas["folded"]), ("s", _cas["survivor"])):
-                    guards.append(_live_only("s.status") if alias == "s" else _terminal_excluded("n.status"))
-                    guards.append(f"coalesce({alias}.status, '') <> 'deleted'")
-                    expected = {
-                        "content": snapshot["content"], "pointKind": snapshot["raw_point_kind"],
-                        "dedup_reviewed": snapshot["reviewed"], "dedup_target_id": snapshot["dedup_target_id"],
-                        "reviewed": snapshot["reviewed_flag"],
-                        **dict(zip(context_fields, snapshot["context"], strict=True)),
-                    }
-                    if "status" in snapshot:
-                        expected["status"] = snapshot["status"]
-                    for field, value in expected.items():
-                        # Specialize NULL at construction, without a sentinel
-                        # that could collapse false, absent and empty values.
-                        if value is None:
-                            guards.append(f"{alias}.{field} IS NULL")
-                        else:
-                            param = f"cas_{alias}_{field}"
-                            params[param] = value
-                            guards.append(f"{alias}.{field} = ${param}")
-            else:
-                guards = ["n.dedup_reviewed = 'merge'", "n.dedup_target_id = $cas_tgt"]
-                params["cas_tgt"] = _cas["dedup_target_id"]
-            statement = match + " WHERE " + " AND ".join(guards) + " SET n += $props"
-            if has_object:
-                statement += ", n.version = coalesce(n.version, 0) + 1, n.updatedAt = $now"
-                params["now"] = now
+            statement, params = _build_fold_cas_update(
+                id, _props_param, _cas, has_object=has_object, now=now,
+            )
             result_cas = self._graph_write_with_retry(
                 lambda: proj.g.query(statement + " RETURN count(n)", params=params),
                 what="update_point SET (fold CAS)", witness=_landed_at_least_one,
             )
             if not _landed_at_least_one(result_cas):
                 return {}
-            _record_promote()
+            if _sync_state["skos_events"]:
+                _committed, _failed_cids = self._commit_skos_tag_events(
+                    proj, _sync_state["skos_events"],
+                )
+                _sync_state["skos_committed"] = _committed
+                _drop_failed_sync_cids(_failed_cids)
+            _cas_committed = self._emit_event(
+                "PointRevised", id=id, write_sink=(_ws := []),
+                _skos_inferred=["kind"] if _upd_kcid else None,
+                new_content=props.get("content"), **emit_props,
+            )
+            if _cas_committed is False:
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(id, getattr(proj, "graph_name", None),
+                                       _ws, operation="update_point")
         elif has_object:
             if 'status' in props:
                 # Promote guard folded INTO the WHERE clause (plan-review P2:

@@ -4801,6 +4801,7 @@ async def post_clarify_batch_accept(
                 visibility=visibility,
                 actor_id=scoped_org.get("actor_user_id"),
                 authorize=_authorize_candidate,
+                require_fresh_merge=bool(context and context.verdict == "merge"),
             )
         else:
             res = {"accepted_ids": [], "skipped_ids": [], "count": 0, "results": []}
