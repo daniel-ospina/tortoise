@@ -81445,15 +81445,17 @@ class TortoiseSDK:
                 self._raise_unconfirmed_edge(canonical_id, target, relation)
 
     def _raise_unconfirmed_edge(
-        self, src: str, tgt: str, relation: str, *, appended: bool | None = None,
+        self, src: str, tgt: str, relation: str, *, writes: list | None = None,
     ) -> None:
-        from .exceptions import WriteNotLandedError, _projection_failure_detail
+        from .exceptions import WriteNotLandedError
+        from .live_write import not_landed_arm_detail
 
-        # No append outcome means the edge itself was refused.
-        cause = {} if appended is None else {"detail": _projection_failure_detail(appended)}
+        # An empty sink is a failed write. None means edge creation returned False.
+        cause = {} if writes is None else {"detail": not_landed_arm_detail(writes)}
         raise WriteNotLandedError(
             f"{src}->{tgt}:{relation}", getattr(self._get_proj(), "graph_name", None),
-            operation="create_edge", record="DirectEdgeCreated", record_committed=bool(appended),
+            operation="create_edge", record="DirectEdgeCreated",
+            record_committed=bool(writes and writes[-1].appended),
             edge=(relation, src, tgt), **cause)
 
     def _validate_entity_relationships(self, label: str, props: dict, source_id: str | None = None) -> None:
@@ -81749,23 +81751,29 @@ class TortoiseSDK:
         confirm_registration = (
             label in ("Object", "Subject", "Event")
             and any(props.get(r) is not None for r in _ENTITY_RELATIONS)
-            and self._pg_record_scope() is not None
+            and (self._pg_record_scope() is not None or bool(self._event_log_path))
         )
 
         def verify_registration(records: list | None, writes: list | None) -> None:
-            if not confirm_registration or _record_sink_confirmed(records):
+            if not confirm_registration:
                 return
-            from .exceptions import WriteNotLandedError, _projection_failure_detail
+            appended = bool(writes and writes[-1].appended)
+            if self._pg_record_scope() is not None:
+                if records is not None and _record_sink_confirmed(records):
+                    return
+            elif appended:
+                return
+            from .exceptions import WriteNotLandedError
+            from .live_write import not_landed_arm_detail
 
             # The cache may already hold the entity. Identify the first blocked
             # relationship so the exception preserves the partial-write warning.
             relation = next(r for r in _ENTITY_RELATIONS if props.get(r) is not None)
-            appended = bool(writes and writes[-1].appended)
             raise WriteNotLandedError(
                 id_val, getattr(proj, "graph_name", None),
                 operation=f"create_{label.lower()}", record=event_type, record_committed=appended,
                 edge=(relation, id_val, props[relation]),
-                detail=_projection_failure_detail(appended),
+                detail=not_landed_arm_detail(writes),
             )
 
         _journal_object_registration = bool(
@@ -82178,8 +82186,10 @@ class TortoiseSDK:
                             event["aliases"] = _stored_aliases
                         else:
                             event.pop("aliases", None)
-                registration = [] if confirm_registration and not _strict_pre_emitted else None
-                registration_writes = [] if registration is not None else None
+                registration = [] if confirm_registration and self._pg_record_scope() is not None else None
+                registration_writes = [] if confirm_registration else None
+                if _strict_pre_emitted:
+                    registration, registration_writes = _sd_rs, _sd_ws
                 if label == "Event" and not _strict_pre_emitted and not _ev_apply_rejected:
                     self._emit_event(
                         "EventRecorded",
@@ -99114,14 +99124,19 @@ class TortoiseSDK:
                         return False
                 for write in writes[start:]:
                     if not self._confirm_resident_edge(write):
-                        self._raise_unconfirmed_edge(from_id, to_id, relation, appended=bool(write.appended))
+                        self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[write])
                 if len(writes) == start:
-                    self._raise_unconfirmed_edge(from_id, to_id, relation, appended=False)
+                    self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[])
                 return True
             if verify_record and proj.create_edge(from_id, to_id, relation):
                 return True
             if not _has_truth_store:
                 return False
+        if require_confirmation and self._pg_record_scope() is None and self._event_log_path:
+            # A cache-only endpoint would leave an edge that replay cannot restore.
+            for s, t in pairs:
+                if not (self._resolve_entity_in_record(s["value"]) and self._resolve_entity_in_record(t["value"])):
+                    self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[])
         confirm_record = require_confirmation or bool(carrier_token) or relation in ("consideredIn", "selectedIn")
         for s, t in pairs:
             _edge_sink: list | None = (
@@ -99144,8 +99159,7 @@ class TortoiseSDK:
                             s["value"], t["value"], relation, endpoint_labels=(s["label"], t["label"])))):
                     if _rc is True:
                         self._mark_cache_skipped_write()
-                    self._raise_unconfirmed_edge(
-                        from_id, to_id, relation, appended=_rc is True and (not _ws or bool(_ws[-1].appended)))
+                    self._raise_unconfirmed_edge(from_id, to_id, relation, writes=_ws)
                 continue
             if _rc is False:
                 from .live_write import raise_write_not_landed

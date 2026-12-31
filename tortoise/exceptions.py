@@ -524,10 +524,6 @@ class UnrepresentableNumberError(ValueError):
     """
 
 
-def _projection_failure_detail(appended: bool) -> str:
-    return "the record did not confirm" if appended else "no rebuild record was committed for it"
-
-
 class WriteNotLandedError(RuntimeError):
     """#7209 — a write reported SUCCESS and is not in the graph.
 
@@ -695,7 +691,6 @@ class WriteNotLandedError(RuntimeError):
             _cause = detail or (
                 f"edge creation for {relation!r} ({from_id!r} -> {to_id!r}) returned created=False"
             )
-            self.detail = _cause
             _detail_is_cause = bool(detail)
             _contract = (
                 "Earlier writes in this call (such as the decision node, earlier options, "

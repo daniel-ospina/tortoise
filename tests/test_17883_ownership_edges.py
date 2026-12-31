@@ -61,11 +61,52 @@ def test_resident_relink_keeps_one_edge(sdk, relation):
 
 
 @by_relation
-def test_evicted_subject_edge_is_recorded(sdk, relation):
+def test_evicted_subject_edge_is_recorded(sdk, relation, monkeypatch):
+    monkeypatch.delenv("TEST_RECORD_DB_URI", raising=False)
+    assert sdk._pg_record_scope() is None
     subject = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson")["node"]["id"]
     sdk._get_proj().g.query("MATCH (s:Subject {id:$id}) DETACH DELETE s", params={"id": subject})
     entity = sdk.create_entity("object", "Report", **{relation: subject})["node"]["id"]
     assert edges(sdk) == [(relation, entity, subject)]
+    proj = sdk._get_proj()
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert proj.g.ro_query(
+        f"MATCH (:Object {{id:$src}})-[r:{relation}]->(:Subject {{id:$dst}}) RETURN count(r)",
+        params={"src": entity, "dst": subject},
+    ).result_set == [[1]]
+
+
+@by_relation
+def test_jsonl_registration_failure(sdk, relation, monkeypatch):
+    from tortoise.log import EventLog
+
+    monkeypatch.delenv("TEST_RECORD_DB_URI", raising=False)
+    assert sdk._pg_record_scope() is None
+    subject = sdk.create_entity("subject", "Alice")["node"]["id"]
+    sdk._get_proj().g.query("MATCH (s:Subject {id:$id}) DETACH DELETE s", params={"id": subject})
+    append = EventLog.append
+
+    def refuse(log, event):
+        if event["type"] == "ObjectRegistered":
+            raise OSError("journal unavailable")
+        return append(log, event)
+
+    monkeypatch.setattr(EventLog, "append", refuse)
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("object", "Report", **{relation: subject})
+    assert error.value.record == "ObjectRegistered"
+    check_failure(error.value, False)
+    assert not edges(sdk)
+
+
+def test_jsonl_cold_edge_requires_both_endpoints(sdk, monkeypatch):
+    monkeypatch.delenv("TEST_RECORD_DB_URI", raising=False)
+    assert sdk._pg_record_scope() is None
+    sdk._get_proj().g.query("CREATE (:Subject {id:'cache-only', name:'Alice'})")
+    with denied(), pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("event", "Review", eventKind="meeting", managedBy="cache-only")
+    check_failure(error.value, False)
+    assert not edges(sdk)
 
 
 def edges(sdk):
@@ -83,7 +124,6 @@ def test_partial_event_error_identifies_only_missing_edge(sdk):
     exc = error.value
     assert exc.edge == ("ownedBy", event, "missing")
     assert (exc.operation, exc.record, exc.record_committed) == ("create_edge", "DirectEdgeCreated", False)
-    assert "ownedBy" in exc.detail
     assert f"'ownedBy' edge '{event}' -> 'missing'" in str(exc)
     assert "may already have committed" in str(exc)
     assert "do NOT blindly re-issue" in str(exc)
@@ -309,6 +349,7 @@ def test_concurrent_target_registered_after_edge(sdk, worker_store, monkeypatch)
     kinds = [json.loads(line)["type"] for line in Path(sdk._event_log_path).read_text().splitlines()]
     assert [k for k in kinds if k in ("ObjectRegistered", "DirectEdgeCreated", "SubjectAdded")] == [
         "ObjectRegistered", "DirectEdgeCreated", "SubjectAdded"]
+    assert_single_edge_position(sdk, cur, tenant)
     assert not stored_edges(cur, tenant)
 
 
@@ -400,7 +441,10 @@ def test_worker_edge_append_failure(sdk, worker_store, monkeypatch):
 
 def check_failure(exc, appended):
     assert "returned created=False" not in str(exc)
-    assert exc.detail == ("the record did not confirm" if appended else "no rebuild record was committed for it")
+    if appended:
+        assert "although a journal line was appended" in exc.detail
+    else:
+        assert "JSONL journal append" in exc.detail or "the RECORD refused this write" in exc.detail
     assert exc.record_committed is appended
     relation, src, tgt = exc.edge
     assert f"{relation!r} edge {src!r} -> {tgt!r}" in str(exc)
@@ -424,6 +468,16 @@ def test_denied_unaddressable_edge(sdk, target):
         sdk.create_entity("object", "Self", _server_id="self", managedBy=target)
     assert error.value.edge == ("managedBy", "self", target)
     assert not edges(sdk)
+
+
+def assert_single_edge_position(sdk, cur, tenant):
+    events = map(json.loads, Path(sdk._event_log_path).read_text().splitlines())
+    [original] = [seq for seq, event in enumerate(events, 1) if event["type"] == "DirectEdgeCreated"]
+    cur.execute(
+        "SELECT seq FROM public.journal_event WHERE org_id=%s AND graph_id=%s "
+        "AND event_type='DirectEdgeCreated'", tenant,
+    )
+    assert cur.fetchall() == [(original,)]
 
 
 def stored_edges(cur, tenant):
@@ -475,6 +529,7 @@ def test_retry_projects_once_at_original_position(sdk, worker_store, monkeypatch
     monkeypatch.setattr(projection_worker, "wait_for_drain", wait)
     entity = sdk.create_entity("object", "Report", ownedBy=target)["node"]["id"]
     assert waits == [5.0, 5.0]
+    assert_single_edge_position(sdk, cur, tenant)
     assert stored_edges(cur, tenant) == edges(sdk) == [("ownedBy", entity, target)]
 
 
