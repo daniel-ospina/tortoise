@@ -542,16 +542,34 @@ def test_valid_offset_boundaries_and_union_shapes_still_parse():
         "2023-05-20T02:00.5+05:00",
     ):
         assert _created_sort_key(value)[0] == 0, value
-    # #11708 is deliberately NOT absorbed: compact / ISO-week date-only + offset
-    # stays refused by the instant view
-    for out_of_scope in (
-        "20260610-05:00",
-        "20230520-0500",
-        "20230520+05:00",
-        "2023-W43-2+05:00",
-        "20230520Z",
+
+
+def test_date_only_offset_anchors_midnight_in_the_stated_zone():
+    for suffix, minutes in (
+        ("-05:00", -300), ("-0500", -300), ("+05:00", 300),
+        ("+0545", 345), ("+23:59", 1439), ("Z", 0), ("z", 0),
     ):
-        assert calendar_datetime(out_of_scope) is None, out_of_scope
+        for spelling, day in (
+            ("2023-05-20", date(2023, 5, 20)),
+            ("20230520", date(2023, 5, 20)),
+            ("20260610", date(2026, 6, 10)),
+            ("2026W243", date(2026, 6, 10)),
+            ("2023-W43-2", date(2023, 10, 24)),
+            ("2020-W53-7", date(2021, 1, 3)),
+            ("20240229", date(2024, 2, 29)),
+        ):
+            value = spelling + suffix
+            instant = calendar_datetime(value)
+            assert instant is not None, value
+            assert instant.date() == calendar_date(value, utc_truncate=True) == day, value
+            assert instant.time() == datetime.min.time(), value
+            assert instant.utcoffset() == timedelta(minutes=minutes), value
+
+    for value in ("20230229Z", "2021-W53-1+05:00", "2026W248-0500"):
+        assert calendar_datetime(value) is None, value
+    for spelling in ("20230520", "2023-W43-2", "2026W243"):
+        for tail in ("+24:00", "-0060", "+00:00:60", "+5:00", "+050", "Z PDT", "-0500?"):
+            assert calendar_datetime(spelling + tail) is None, spelling + tail
 
 
 # ── UNION parity: no value that parsed before may stop parsing ─────────────
@@ -756,14 +774,7 @@ def test_the_instant_view_takes_whole_value_date_times_and_refuses_unreadable_ta
     Scoped to the DATE+TIME families on purpose: the whole-value shapes the day
     view dates but this view refuses are an EPOCH spelled as a STRING (the #9202
     owner ruling, the asymmetry stated in ``calendar_date``'s module docstring),
-    a COMPACT / ISO-WEEK DATE + OFFSET (or ``Z``) carrying NO
-    TIME — ``20230520+05:00``, ``20230520-05:00``, ``20230520Z``,
-    ``2026W243+05:00`` and ``2023-W43-2+05:00`` are all day-dated and all
-    refused here (a GAP, not a ruling — #11708; ⚠ the axis is the FORM, not the
-    separators: the CALENDAR form ``2023-05-20+05:00`` IS accepted, by
-    ``_INSTANT_RE``'s date-only branch, as that offset's midnight, while the
-    DASHED ISO-week ``2023-W43-2+05:00`` is refused like the rest of its
-    family), an OUT-OF-RANGE CLOCK spelling (`2023-05-20T24:00:00`, which the day
+    an OUT-OF-RANGE CLOCK spelling (`2023-05-20T24:00:00`, which the day
     view dates by the whole-value grammar and the instant view refuses at
     ``_match_naive`` — the same refusal covers `T25:00:00` and a 61st minute or
     second), and a STATED-BUT-IMPOSSIBLE OFFSET
