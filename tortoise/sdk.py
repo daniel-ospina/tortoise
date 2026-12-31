@@ -16189,6 +16189,9 @@ def _write_outcome_scope(
             _active_write_outcome_sinks.reset(token)
 
 
+_ENTITY_RELATIONS = ("authoredBy", "ownedBy", "managedBy")
+
+
 def _record_sink_confirmed(sink: list | None) -> bool:
     """A requested synchronous record fold needs positive confirmation."""
     return sink is None or (bool(sink) and getattr(sink[-1], "applied", False) is True)
@@ -25520,8 +25523,7 @@ class TortoiseSDK:
                     return True
         tgt_vals = [t["value"] for t in targets if isinstance(t.get("value"), str)]
         src_vals = [s["value"] for s in sources if isinstance(s.get("value"), str)]
-        # This runs in the record-first fallback (cold endpoints or CacheFoldDenial):
-        # the journal is authoritative even when no cache-skipped write is pending (#17507).
+        # A restored endpoint may still lack its recorded ownership edges.
         return self._has_owned_by_path_in_record(tgt_vals, src_vals, force=True)
 
     def _lookup_source_by_url_in_record(self, url: str) -> dict | None:
@@ -81428,6 +81430,21 @@ class TortoiseSDK:
 
     # ── Entity CRUD (ONTOLOGY v2.5 §3, all 7 types) ──────────────────
 
+    def _write_entity_relationships(self, canonical_id: str, props: dict) -> None:
+        for relation in _ENTITY_RELATIONS:
+            target = props.get(relation)
+            if target is None:
+                continue
+            if not self._create_structural_edge_with_denial(
+                    canonical_id, target, relation, require_confirmation=True):
+                from .exceptions import WriteNotLandedError
+
+                raise WriteNotLandedError(
+                    f"{canonical_id}->{target}:{relation}", getattr(self._get_proj(), "graph_name", None),
+                    detail=f"Could not confirm {relation} from {canonical_id!r} to {target!r}",
+                    operation="create_edge", record="DirectEdgeCreated",
+                    edge=(relation, canonical_id, target))
+
     def _validate_entity_create_payload(
         self,
         label: str,
@@ -81437,6 +81454,10 @@ class TortoiseSDK:
         _skip_sanitize: bool = False,
     ) -> dict:
         """Apply the same pre-write guards to a simulated or actual node."""
+        for relation in _ENTITY_RELATIONS:
+            target = props.get(relation)
+            if target is not None and (not isinstance(target, str) or not target.strip()):
+                raise ValueError(f"{relation} must be a non-empty string")
         _refuse_unpaired_narrative(
             props,
             door=f"create_{label.lower()}",
@@ -81958,6 +81979,7 @@ class TortoiseSDK:
                 # line even though the caller receives QuotaExceededError (#17771).
                 if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                self._write_entity_relationships(id_val, props)
                 if _notify_ep_committed:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                     if _entity_report is not None and id_val:
@@ -82128,21 +82150,7 @@ class TortoiseSDK:
                     if _return_apply_result:
                         return _publish_entity_payload(entity), apply_result
                     return _publish_entity_payload(entity)
-                for relation, writer in (
-                    ("authoredBy", proj.create_authored_by),
-                    ("ownedBy", proj.create_owned_by),
-                    ("managedBy", proj.create_managed_by),
-                ):
-                    target = props.get(relation)
-                    if not target or writer(canonical_id, target):
-                        continue
-                    if not self._create_structural_edge_with_denial(
-                            canonical_id, target, relation, projection_missed=True):
-                        from .exceptions import WriteNotLandedError
-
-                        raise WriteNotLandedError(
-                            f"{canonical_id}->{target}:{relation}", getattr(proj, "graph_name", None),
-                            operation="create_edge", record="DirectEdgeCreated")
+                self._write_entity_relationships(canonical_id, props)
                 if event_type != "SourceCreated" and "tags" in props and isinstance(_ce_tags_for_sync, (list, tuple)):
                     tag_entity_label = "Source" if label == "Document" else label
                     tag_entity_id = canonical_id
@@ -98857,7 +98865,7 @@ class TortoiseSDK:
         *,
         asked_relation: str | None = None,
         carrier_token: str | None = None,
-        projection_missed: bool = False,
+        require_confirmation: bool = False,
         projected_sink: list[bool] | None = None,
     ) -> bool:
         """Write a structural edge, honoring ``CacheFoldDenial`` record-first (#16385).
@@ -98878,9 +98886,7 @@ class TortoiseSDK:
         )
         if carrier_token and relation != "hasMember":
             raise ValueError("Only hasMember edges carry choice bindings")
-        if projection_missed and not _has_truth_store:
-            return False
-        if _cache_denial is None and not verify_record and not carrier_token and not projection_missed:
+        if _cache_denial is None and not verify_record and not carrier_token and not require_confirmation:
             if (relation == "ownedBy"
                     and from_id != to_id
                     and self._has_owned_by_path_in_record([to_id], [from_id])):
@@ -98922,6 +98928,7 @@ class TortoiseSDK:
                 f"pack declares is written there through its declared mechanism, "
                 f"with the verb as the Layer-3 label (#7852, #15144)."
             )
+        resident = False
         if relation == "tests" and (self._event_log_path or self._pg_record_scope() is not None):
             # A cache hit can predate a record-only revision of the kind.
             # Resolve both IDs together and validate every matching label.
@@ -98937,9 +98944,7 @@ class TortoiseSDK:
                 from_id, by_id=True, by_eventId=True, by_url=True)
             targets = proj._resolve_entity(
                 to_id, by_id=True, by_eventId=True, by_url=True)
-            # A failed typed write with both endpoints resident is not an eviction.
-            if projection_missed and sources and targets:
-                return False
+            resident = bool(sources and targets)
             if not sources:
                 sources = self._resolve_entity_in_record(from_id)
             if not targets:
@@ -98982,7 +98987,7 @@ class TortoiseSDK:
             )
 
         if not pairs or any(not addressable(s) or not addressable(t) for s, t in pairs):
-            if _cache_denial is None:
+            if _cache_denial is None or require_confirmation:
                 return False
             _raise_cache_fold_quota_exceeded(_cache_denial)
         # ── #11656: endpoint-kind binding gate (D1 default-block) ────────────
@@ -99006,11 +99011,27 @@ class TortoiseSDK:
                 surface="create_edge",
             )
         if _cache_denial is None:
+            if require_confirmation and resident:
+                # The projection records its own MERGE. Check that write without
+                # emitting a second record or hiding outcomes from an outer scope.
+                if not _has_truth_store:
+                    return proj.create_edge(from_id, to_id, relation)
+                outer = _active_write_outcome_sinks.get()
+                writes = outer[0] if outer and outer[0] is not None else []
+                start = len(writes)
+                with _write_outcome_scope(writes, outer[1] if outer else None):
+                    if not proj.create_edge(from_id, to_id, relation):
+                        return False
+                return len(writes) > start and all(
+                    getattr(write.record, "applied", False)
+                    or (write.appended and self._pg_record_scope() is None)
+                    for write in writes[start:]
+                )
             if verify_record and proj.create_edge(from_id, to_id, relation):
                 return True
             if not _has_truth_store:
                 return False
-        confirm_record = projection_missed or bool(carrier_token) or relation in ("consideredIn", "selectedIn")
+        confirm_record = require_confirmation or bool(carrier_token) or relation in ("consideredIn", "selectedIn")
         for s, t in pairs:
             _edge_sink: list | None = (
                 [] if confirm_record and self._pg_record_scope() is not None else None)
@@ -99026,6 +99047,8 @@ class TortoiseSDK:
                 write_sink=(_ws := []),
                 **({"carrierToken": carrier_token} if carrier_token else {}),
             )
+            if require_confirmation and (_rc is not True or not _record_sink_confirmed(_edge_sink)):
+                return False
             if _rc is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(

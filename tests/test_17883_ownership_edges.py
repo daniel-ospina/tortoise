@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
 from tortoise.exceptions import WriteNotLandedError
 from tortoise.sdk import TortoiseSDK
 
-pytestmark = pytest.mark.parametrize("relation", ["authoredBy", "ownedBy", "managedBy"])
+RELATIONS = ("authoredBy", "ownedBy", "managedBy")
+by_relation = pytest.mark.parametrize("relation", RELATIONS)
 
 
 @pytest.fixture
@@ -21,6 +24,7 @@ def sdk(tmp_path):
         instance.close()
 
 
+@by_relation
 def test_unconfirmed_edge_raises(sdk, relation, monkeypatch):
     with pytest.raises(WriteNotLandedError) as error:
         sdk.create_entity("object", "Unresolved", **{relation: "missing-subject"})
@@ -34,6 +38,7 @@ def test_unconfirmed_edge_raises(sdk, relation, monkeypatch):
     assert error.value.point_id.endswith(f"->{subject}:{relation}")
 
 
+@by_relation
 def test_resident_relink_keeps_one_edge(sdk, relation):
     subject = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson")["node"]["id"]
     entity = sdk.create_entity("object", "Report", **{relation: subject})["node"]["id"]
@@ -50,12 +55,87 @@ def test_resident_relink_keeps_one_edge(sdk, relation):
     assert count() == 1
 
 
+@by_relation
 def test_evicted_subject_edge_is_recorded(sdk, relation):
     subject = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson")["node"]["id"]
     sdk._get_proj().g.query("MATCH (s:Subject {id:$id}) DETACH DELETE s", params={"id": subject})
     entity = sdk.create_entity("object", "Report", **{relation: subject})["node"]["id"]
+    assert edges(sdk) == [(relation, entity, subject)]
+
+
+def edges(sdk):
     events = map(json.loads, Path(sdk._event_log_path).read_text().splitlines())
-    assert [
-        (e["src"], e["tgt"]) for e in events
-        if e["type"] == "DirectEdgeCreated" and e["edge_type"] == relation
-    ] == [(entity, subject)]
+    return [(e["edge_type"], e["src"], e["tgt"]) for e in events if e["type"] == "DirectEdgeCreated"]
+
+
+def test_partial_event_error_identifies_only_missing_edge(sdk):
+    author = sdk._create_subject("Author")["id"]
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("event", "Review", eventKind="decision",
+                          authoredBy=author, ownedBy="missing")
+    [(relation, event, target)] = edges(sdk)
+    assert (relation, target) == ("authoredBy", author)
+    exc = error.value
+    assert exc.edge == ("ownedBy", event, "missing")
+    assert (exc.operation, exc.record, exc.record_committed) == ("create_edge", "DirectEdgeCreated", False)
+    assert "ownedBy" in exc.detail
+    assert f"'ownedBy' edge '{event}' -> 'missing'" in str(exc)
+    assert "may already have committed" in str(exc)
+    assert "do NOT blindly re-issue" in str(exc)
+    assert "the Point" not in str(exc) and "re-issue it once" not in str(exc)
+    assert str(WriteNotLandedError("p", edge=None)) == str(WriteNotLandedError("p"))
+    assert "the Point 'p' was not committed" in str(WriteNotLandedError("p"))
+
+
+@pytest.mark.parametrize("evict_first", [True, False])
+def test_restored_owner_cannot_reverse_recorded_ownership(sdk, evict_first):
+    owner = sdk._create_subject("Owner")["id"]
+    graph = sdk._get_proj().g
+    evict = "MATCH (s:Subject {id:$id}) DETACH DELETE s"
+    if evict_first:
+        graph.query(evict, params={"id": owner})
+    child = sdk._create_subject("Child", ownedBy=owner)["id"]
+    if not evict_first:
+        graph.query(evict, params={"id": owner})
+    graph.query("CREATE (:Subject {id:$id, name:'Owner'})", params={"id": owner})
+    with pytest.raises(ValueError, match="Circular ownership"):
+        sdk.create_entity("subject", "Owner", _server_id=owner, ownedBy=child)
+    assert edges(sdk) == [("ownedBy", child, owner)]
+
+
+def denied():
+    return cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test"))
+
+
+def test_denied_entity_records_all_edges(sdk):
+    target = sdk._create_subject("Alice")["id"]
+    with denied():
+        entity = sdk.create_entity("object", "Report", props=dict.fromkeys(RELATIONS, target))["node"]["id"]
+    assert sorted(edges(sdk)) == sorted((rel, entity, target) for rel in RELATIONS)
+
+
+@pytest.mark.parametrize("cache_denied", [True, False])
+def test_edge_record_refusal(sdk, monkeypatch, cache_denied):
+    target = sdk._create_subject("Alice")["id"]
+    emit = sdk._emit_event
+
+    def refuse_edge(kind, *args, **kwargs):
+        return False if kind == "DirectEdgeCreated" else emit(kind, *args, **kwargs)
+
+    monkeypatch.setattr(sdk, "_emit_event", refuse_edge)
+    with denied() if cache_denied else nullcontext(), pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("object", "Report", managedBy=target)
+    assert error.value.edge == ("managedBy", error.value.point_id.split("->")[0], target)
+    assert not edges(sdk)
+
+
+@by_relation
+@pytest.mark.parametrize("bad", [["subj-1"], 42, "", "   "])
+def test_invalid_target_precedes_entity_and_edges(sdk, relation, bad):
+    author = sdk._create_subject("Alice")["id"]
+    journal = Path(sdk._event_log_path)
+    before = journal.read_bytes()
+    with pytest.raises(ValueError, match=relation):
+        sdk.create_entity("object", "Invalid", props={"authoredBy": author, relation: bad})
+    assert journal.read_bytes() == before
+    assert not sdk._get_proj().g.ro_query("MATCH (n:Object {name:'Invalid'}) RETURN n").result_set
