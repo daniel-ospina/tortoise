@@ -327,6 +327,94 @@ def test_reversible_entity_merge_end_to_end_object_and_subject_with_rebuild(
     _assert_unmerged_state()
 
 
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_merge_and_reversal_only_patch_the_selected_identity(sdk, label):
+    """Shared IDs must stay independent live, in the record and on rebuild."""
+    from tortoise.record_projection import replay_plan
+
+    proj = sdk._get_proj()
+    ids = ("survivor", "candidate", "dependent", "partner")
+    kind = {"objectKind": "core:goal"} if label == "Object" else {"subjectKind": "naturalPerson"}
+    for key in ids:
+        sdk._create_point("statement", f"Separate fact about {key}", id=key)
+        if label == "Object":
+            sdk.create_entity("subject", f"Unrelated {key}", _server_id=key,
+                              subjectKind="naturalPerson")
+        sdk.create_entity(label.lower(), f"Identity {key}", _server_id=key, **kind)
+    if label == "Object":
+        # The shadow Subject has its own dependent, with the same ID as the Object guard.
+        sdk._update_entity("partner", _target_label="Subject", resolved_from="candidate")
+    sdk._update_entity("dependent", _target_label=label, resolved_from="candidate")
+    sdk._update_entity("candidate", _target_label=label, never_merge_with=["partner"])
+    sdk._update_entity("partner", _target_label=label, never_merge_with=["candidate"])
+
+    def snapshot():
+        return {
+            layer: {key: props for key, *props in proj.g.ro_query(
+                f"MATCH (n:{layer}) WHERE n.id IN $ids "
+                "RETURN n.id, n.resolved_from, n.never_merge_with, n.aliases, "
+                "n.canonical_name, n.dedup_reviewed, n.reviewed, n.merge_receipt, n.merge_history",
+                params={"ids": list(ids)},
+            ).result_set}
+            for layer in ("Point", "Object", "Subject")
+        }
+
+    for action in ("merge", "reverse"):
+        if label == "Subject" and action == "reverse":
+            # A later Object wins a fresh ID lookup but never participated in this merge.
+            for key in ids:
+                sdk.create_entity("object", f"Later {key}", _server_id=key, objectKind="core:goal")
+        before = snapshot()
+        start = len(_journal_events(sdk))
+        if action == "merge":
+            result = sdk._approve_merge("candidate", target_id="survivor")
+        else:
+            receipt = get_merge_receipt(proj.g, merge_id=result["merge_id"])
+            assert receipt and receipt["merged_label"] == label
+            reverse_entity_merge(sdk, merged_id="candidate")
+
+        live = snapshot()
+        for layer in before.keys() - {label}:
+            assert live[layer] == before[layer]
+        target = live[label]
+        expected = "survivor" if action == "merge" else "candidate"
+        assert target["dependent"][0] == expected
+        assert target["partner"][:2] == [None, [expected]]
+        assert target["candidate"][0] == ("survivor" if action == "merge" else None)
+        assert ("identity candidate" in (target["survivor"][2] or [])) == (action == "merge")
+
+        changes = _journal_events(sdk)[start:]
+        assert {(event["label"], event["id"]) for event in changes
+                if event["type"] == "EntityMutated"} == {(label, key) for key in ids}
+        plan = replay_plan(changes, org_id="org", graph_id="graph", position=False)
+        assert {(stmt.sql.split()[1], stmt.params[-1]) for stmt in plan
+                if stmt.sql.startswith("UPDATE public.")} == {
+                    (f"public.{label.lower()}", key) for key in ids}
+        proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+        assert snapshot() == live
+
+
+def test_legacy_reversal_refuses_ambiguous_guard_before_writing(sdk):
+    graph = sdk._get_proj().g
+    for entity_id in ("survivor", "candidate", "partner"):
+        sdk.create_entity("subject", entity_id, _server_id=entity_id, subjectKind="naturalPerson")
+    sdk.update_knowledge("candidate", never_merge_with=["partner"])
+    sdk.update_knowledge("partner", never_merge_with=["candidate"])
+    sdk._approve_merge("candidate", target_id="survivor")
+    receipt = get_merge_receipt(graph, merged_id="candidate")
+    receipt.pop("survivor_label", None)
+    receipt["guard_partner_prior"][0].pop("label", None)
+    graph.query(
+        "MATCH (n:Subject {id:'candidate'}) SET n.merge_receipt=$receipt",
+        params={"receipt": json.dumps(receipt)},
+    )
+    sdk.create_entity("object", "New partner", _server_id="partner", objectKind="core:goal")
+    before = _journal_events(sdk)
+    with pytest.raises(ValueError, match="No recorded merge provenance"):
+        reverse_entity_merge(sdk, merged_id="candidate")
+    assert _journal_events(sdk) == before
+
+
 def test_reverse_entity_merge_fail_closed_guards_and_symmetric_suppression(sdk):
     """Fail-closed refusals on missing provenance/args, supersession pointer
     cleanup, and symmetric no-repropose after reversing a user-forced merge.

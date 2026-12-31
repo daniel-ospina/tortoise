@@ -285,10 +285,11 @@ class _PGliteRecordConnection:
     def __init__(self, *, stop_before_migration: str | None = None) -> None:
         driver = r"""
 import { PGlite } from '@electric-sql/pglite';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-const db = new PGlite();
+const db = new PGlite({ extensions: { pg_trgm } });
 await db.exec(`
   CREATE ROLE anon NOLOGIN;
   CREATE ROLE authenticated NOLOGIN;

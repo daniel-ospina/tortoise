@@ -99,6 +99,171 @@ def test_escalate_rung_cache_split_reaches_session_totals_and_route_bucket():
     assert llm["cost_complete"] is True
 
 
+def _escalation_spend(*responses, rotating=False):
+    """Exercise the caller-owned meter, including serialization at the receipt boundary."""
+    replies = iter(responses)
+
+    class Model:
+        def complete(self, **kwargs):
+            response = next(replies)
+            if response is None:
+                raise TimeoutError
+            provider, model, prompt, completion, hit, cost = response
+            self.__dict__.clear()
+            if provider:
+                setattr(self, "route" if rotating else "last_route", provider)
+            if model:
+                self.model = model
+            self.last_prompt_tokens = prompt
+            self.last_completion_tokens = completion
+            self.last_cache_hit_tokens = hit
+            self.last_cost_usd = cost
+            return "neutral"
+
+    stats = {}
+    escalate = llm_choice.as_escalate(model=Model(), stats=stats)
+    for i in range(len(responses)):
+        escalate(str(i), "claim", ["neutral", "none"])
+    receipt = json.loads(json.dumps(stats))
+    llm = _empty_llm_stats()
+    rollup_dispatch_spend(llm, None, receipt)
+    routes = llm["by_stage"]["dispatch_escalate"]
+    buckets = [bucket for models in routes.values() for bucket in models.values()]
+    for key in ("calls", "prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens",
+                "prompt_cache_miss_tokens", "calls_without_cost", "calls_without_usage",
+                "calls_priced_from_table", "cost_usd"):
+        assert sum(b[key] for b in buckets) == pytest.approx(llm[key] or 0), key
+    return receipt, llm, routes
+
+
+@pytest.mark.parametrize("rotating", [False, True])
+def test_escalate_failover_prices_each_served_pair_and_merges_return_visits(rotating):
+    stats, llm, routes = _escalation_spend(
+        ("deepseek", "deepseek-v4-flash", 10_000, 500, 8_000, None),
+        ("venice", "deepseek-v4-flash", 5_000, 100, 500, None),
+        ("deepseek", "deepseek-v4-pro", 2_000, 200, 0, None),
+        ("deepseek", "deepseek-v4-flash", 100, 10, 500, None),
+        rotating=rotating,
+    )
+    expected = [
+        ("deepseek", "deepseek-v4-flash", 2, 10_100, 510, 8_000),
+        ("venice", "deepseek-v4-flash", 1, 5_000, 100, 500),
+        ("deepseek", "deepseek-v4-pro", 1, 2_000, 200, 0),
+    ]
+    total = 0.0
+    for provider, model, calls, prompt, completion, hits in expected:
+        bucket = routes[provider][model]
+        cost, _ = price_tokens(provider, model, prompt_tokens=prompt,
+                               completion_tokens=completion, cache_hit_tokens=hits)
+        assert bucket["calls"] == bucket["calls_priced_from_table"] == calls
+        assert bucket["prompt_tokens"] == prompt
+        assert bucket["completion_tokens"] == completion
+        assert bucket["prompt_cache_hit_tokens"] == hits
+        assert bucket["prompt_cache_miss_tokens"] == prompt - hits
+        assert bucket["cost_usd"] == pytest.approx(cost)
+        total += cost
+    assert stats["provider"] is stats["model"] is None
+    assert stats["calls"] == llm["calls"] == 4
+    assert stats["input_tokens"] == llm["prompt_tokens"] == 17_100
+    assert stats["output_tokens"] == llm["completion_tokens"] == 810
+    assert llm["cost_usd"] == pytest.approx(total)
+    assert llm["cost_source"] == "table"
+    assert llm["cost_complete"] is True
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("provider,model", [
+    ("unrated", "no-rate"), ("deepseek", "no-rate"),
+    (None, "deepseek-chat"), ("deepseek", None), (None, None),
+])
+def test_escalate_failover_retains_only_the_known_price(reverse, provider, model):
+    calls = [(provider, model, 100_000, 0, 0, None),
+             ("deepseek", "deepseek-chat", 100, 0, 0, None)]
+    stats, llm, routes = _escalation_spend(*(calls[::-1] if reverse else calls))
+    unknown = routes[provider or "unknown"][model or "unknown"]
+    assert unknown["prompt_tokens"] == 100_000
+    assert unknown["calls_without_cost"] == llm["calls_without_cost"] == 1
+    assert unknown["calls_priced_from_table"] == 0
+    assert stats["provider"] is stats["model"] is None
+    assert llm["prompt_tokens"] == 100_100
+    assert llm["calls_priced_from_table"] == 1
+    expected, _ = price_tokens("deepseek", "deepseek-chat", prompt_tokens=100,
+                               completion_tokens=0)
+    assert routes["deepseek"]["deepseek-chat"]["cost_usd"] == pytest.approx(expected)
+    assert llm["cost_usd"] == pytest.approx(expected)
+    assert llm["cost_complete"] is False
+
+
+def test_escalate_single_route_keeps_invoices_and_unmetered_attempts_distinct():
+    route = ("deepseek", "deepseek-chat")
+    stats, llm, routes = _escalation_spend(
+        (*route, 100, 0, 0, None), (*route, 500, 0, 80, 0.125),
+        (*route, 500, 0, -5, 0.25), (*route, 10_000, 0, 0, 0.0),
+        (*route, 0, 0, 0, None), None)
+    assert (stats["provider"], stats["model"]) == route
+    assert stats["cost_usd"] == 0.375
+    assert stats["calls_without_cost"] == 2
+    served = routes["deepseek"]["deepseek-chat"]
+    assert served["calls"] == stats["calls"] == 5
+    assert served["prompt_cache_hit_tokens"] == 80
+    assert served["calls_without_cost"] == served["calls_without_usage"] == 1
+    assert served["usage_present"] is False
+    failed = routes["unknown"]["unknown"]
+    assert failed["calls"] == failed["calls_without_cost"] == failed["calls_without_usage"] == 1
+    assert failed["prompt_tokens"] == failed["completion_tokens"] == failed["cost_usd"] == 0
+    assert llm["calls"] == stats["attempted"] == 6
+    assert llm["calls_priced_from_table"] == 1
+    assert llm["calls_without_cost"] == llm["calls_without_usage"] == 2
+    expected, _ = price_tokens(*route, prompt_tokens=100, completion_tokens=0)
+    assert served["cost_usd"] == pytest.approx(0.375 + expected)
+    assert llm["cost_usd"] == pytest.approx(0.375 + expected)
+    assert llm["cost_source"] == "mixed"
+    assert llm["cost_complete"] is False
+
+
+@pytest.mark.parametrize("billed_provider,billed_model,invoice", [
+    ("vendor", "custom", 0.02),
+    # An explicit zero overrides a known rate, even on a provider alias.
+    ("deepseek-direct", "deepseek-chat", 0.0),
+])
+def test_escalate_confirmation_failover_keeps_invoice_beside_table_price(
+        billed_provider, billed_model, invoice):
+    class Model:
+        last_prompt_tokens = 1_000
+        last_completion_tokens = 50
+        provider = billed_provider
+        id = billed_model
+        last_cost_usd = None
+
+        def complete(self, **kwargs):
+            if self.last_cost_usd is None:
+                self.last_cost_usd = invoice
+                return "Pro"
+            self.route = self.provider
+            self.last_route, self.model, self.last_cost_usd = "deepseek", "deepseek-chat", None
+            return "REASON: explicitly stated.\nLABEL: Pro"
+
+    stats = {}
+    item = ("part_of:SSO", "SSO is part of Pro.", ["Basic", "Pro", "none"])
+    assert llm_choice.as_escalate(model=Model(), stats=stats)(*item) == "Pro"
+    assert stats["confirm_calls"] == 1
+    assert stats["calls"] == 2
+    llm = _empty_llm_stats()
+    rollup_dispatch_spend(llm, None, stats)
+    routes = llm["by_stage"]["dispatch_escalate"]
+    table, _ = price_tokens("deepseek", "deepseek-chat", prompt_tokens=1_000,
+                            completion_tokens=50)
+    assert routes[billed_provider][billed_model]["cost_usd"] == invoice
+    assert routes["deepseek"]["deepseek-chat"]["cost_usd"] == pytest.approx(table)
+    assert llm["calls_priced_from_table"] == 1
+    assert llm["cost_usd"] == pytest.approx(invoice + table)
+    assert llm["cost_source"] == "mixed"
+    assert llm["cost_complete"] is True
+    # The closed-choice wrapper also exposes the meter to scalar-only readers.
+    _, decider_stats = llm_choice.as_decider(model=Model())([item])
+    assert decider_stats["provider"] is decider_stats["model"] is None
+
+
 def test_jev_rung_cache_split_survives_dispatch_fold_unknown_pricing():
     """A live seam rung has no rate row: tokens and their split are kept, cost
     is declared unknown rather than zeroed."""

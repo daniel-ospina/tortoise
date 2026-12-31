@@ -42186,7 +42186,8 @@ class TortoiseSDK:
             # (`entity_resolver._pair_reviewed`), so what comes back is the
             # pending queue — the same contract as the content branch, without a
             # second filter that would silently disagree with the first.
-            return entity_candidates(proj.g, limit=limit)
+            return entity_candidates(
+                proj.g, limit=limit, carried=getattr(self, "_record_tenant", None))
         from .ep_visibility import is_id_visible, resolve_visible_ids
 
         try:
@@ -42792,7 +42793,8 @@ class TortoiseSDK:
             pair_known = False
             _pair = None
             try:
-                _pair = entity_pair_for(proj.g, candidate_id)
+                _pair = entity_pair_for(
+                    proj.g, candidate_id, carried=getattr(self, "_record_tenant", None))
                 pair_known = True
                 target_id = (_pair or {}).get("survivor_id")
             except ValueError:
@@ -42875,9 +42877,9 @@ class TortoiseSDK:
                 write["dedup_rejected_targets"] = new_targets
             if target_id is not None:
                 write["dedup_target_id"] = target_id
-            self._update_entity_any(candidate_id, dedup_reviewed="reject",
-                               reviewed=True,
-                               **write)
+            self._update_entity(
+                candidate_id, _target_label="Object" if "Object" in _labels else "Subject",
+                dedup_reviewed="reject", reviewed=True, **write)
             return {"candidate_id": candidate_id, "action": "reject",
                     "candidate_type": "entity", "wired": False,
                     "deferred_to_promotion": False, "target_id": target_id}
@@ -42997,7 +42999,8 @@ class TortoiseSDK:
             # queue showed, so `EntityScanUnavailable` (a truncated window)
             # propagates and the caller is told to re-list, rather than folding
             # into a guessed node.
-            pair = entity_pair_for(proj.g, candidate_id)
+            pair = entity_pair_for(
+                proj.g, candidate_id, carried=getattr(self, "_record_tenant", None))
         if pair is None:
             # An id can be carried by BOTH a Point and an Object/Subject (the
             # explicit-id doors make that reachable). The entity probes above run
@@ -58571,6 +58574,14 @@ class TortoiseSDK:
 
         from .search_engine import annotate_ep_batch
         proj = self._get_proj()
+        pg_record = self._pg_record_scope() is not None
+        if pg_record:
+            from . import projection_worker
+
+            if projection_worker.armed():
+                # Earlier endpoint writes may still be queued. The typed reads
+                # below remain authoritative even if the wait reaches its bound.
+                projection_worker.wait_for_drain(timeout=5.0)
 
         # 1. Validate approver Subject exists (fail loudly, not silently).
         resolved_approver = resolve_entity_id_same_entity(
@@ -58601,11 +58612,7 @@ class TortoiseSDK:
                 [artifact_id], labels=("Object", "Source")).get(artifact_id)
             if _rec_art is not None:
                 artifact_label, _art_props = _rec_art
-                resolved_artifact = (
-                    _art_props.get("id")
-                    if artifact_label == "Object"
-                    else (_art_props.get("url") or _art_props.get("id"))
-                ) or artifact_id
+                resolved_artifact = _art_props.get("id") or artifact_id
         if resolved_artifact is None:
             raise ValueError(
                 f"Cannot file human approval: artifact {artifact_id!r} does not exist"
@@ -58642,47 +58649,106 @@ class TortoiseSDK:
 
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
-        # 4. Event (eventKind humanApproval) — the occurrence AND the record.
-        event = self._create_event(
-            name=decision_content or f"human approval of {artifact_ref}",
-            eventKind="humanApproval",
-            startedAt=now,
-            eventStatus="indexed",
-        )
+        outer_writes, records = _active_write_outcome_sinks.get() or (None, None)
+        writes = outer_writes if outer_writes is not None else []
+        if pg_record and records is None:
+            records = []
+
+        # The approval Event must be projected before its dependent edges.
+        start = len(writes)
+        with _write_outcome_scope(writes, records):
+            event = self._create_event(
+                name=decision_content or f"human approval of {artifact_ref}",
+                eventKind="humanApproval",
+                startedAt=now,
+                eventStatus="indexed",
+            )
         event_id = event["eventId"]
+
+        def unconfirmed(rel: str, src: str, tgt: str, reason: str) -> None:
+            from .exceptions import WriteNotLandedError
+
+            raise WriteNotLandedError(
+                event_id, getattr(proj, "graph_name", None), detail=reason,
+                operation="record_decision", edge=(rel, src, tgt),
+            )
+
+        if pg_record and not any(
+            result and result.event.get("type") == "EventRecorded"
+            and result.event.get("id") == event_id
+            and result.record and result.record.applied
+            for result in writes[start:]
+        ):
+            unconfirmed("performs", approver_id, event_id,
+                        "The record did not confirm the edge write.")
+
         _approval_report = _ep._QUESTION_EVIDENCE_WRITER.get()
         if _approval_report is not None:
             _approval_report(event_id)
-        # Wire provenance: approver performs; uses artifact; aboutPoint each claim.
-        if _cache_denial is not None:
-            _prov_edges: list[tuple[str, str, str, str, str]] = [
-                ("performs", approver_id, "Subject", event_id, "Event"),
-                ("access", event_id, "Event", artifact_id, "Object"),
-            ]
-            for pid in point_ids:
-                _prov_edges.append(
-                    ("aboutPoint", event_id, "Event", pid, "Point"))
-            for _rel, _src, _slbl, _tgt, _tlbl in _prov_edges:
-                _rc = self._emit_event(
-                    "DirectEdgeCreated",
-                    id=f"{_src}->{_tgt}:{_rel}",
-                    src=_src, tgt=_tgt, edge_type=_rel,
-                    source_label=_slbl, target_label=_tlbl,
-                    write_sink=(_ws := []),
-                )
-                if _rc is False:
-                    from .live_write import raise_write_not_landed
-                    raise_write_not_landed(
-                        f"{_src}->{_tgt}:{_rel}",
-                        getattr(proj, "graph_name", None), _ws,
-                        operation="record_decision")
-                if _rc is not True:
-                    _raise_cache_fold_quota_exceeded(_cache_denial)
-        else:
-            proj.create_edge(approver_id, event_id, "performs")
-            proj.create_edge(event_id, artifact_id, "access")
-            for pid in point_ids:
-                proj.create_about_edge(event_id, pid, "aboutPoint")
+        record_nodes = None
+
+        def write_approval_edge(rel: str, src: str, src_label: str,
+                                tgt: str, tgt_label: str) -> None:
+            nonlocal record_nodes
+            edge = (rel, src, tgt)
+            labels = (src_label, tgt_label)
+            record_refusal = "The record did not confirm the edge write."
+            if _cache_denial is None:
+                start = len(writes)
+                with _write_outcome_scope(writes, records):
+                    if rel == "aboutPoint":
+                        created = proj.create_about_edge(src, tgt, rel, target_label="Point")
+                    else:
+                        created = proj.create_edge(src, tgt, rel)
+                if created:
+                    if pg_record or self._event_log_path:
+                        confirmed = any(
+                            result
+                            and result.event.get("type") == "DirectEdgeCreated"
+                            and tuple(result.event.get(key) for key in
+                                      ("edge_type", "src", "tgt", "source_label", "target_label"))
+                            == (*edge, *labels)
+                            and (bool(result.record and result.record.applied)
+                                 if pg_record else result.appended)
+                            for result in writes[start:]
+                        )
+                        if not confirmed or (pg_record and not self._has_edge_in_record(
+                            src, tgt, rel, endpoint_labels=labels,
+                        )):
+                            unconfirmed(*edge, record_refusal)
+                    return
+
+                if all(
+                    any(node["label"] == label
+                        for node in proj._resolve_entity(key, by_id=True))
+                    for key, label in ((src, src_label), (tgt, tgt_label))
+                ):
+                    unconfirmed(*edge, "The projection did not confirm the edge.")
+                if record_nodes is None:
+                    record_nodes = self._lookup_nodes_by_label_in_record(
+                        [approver_id, event_id, artifact_id, *point_ids],
+                        labels=("Subject", "Event", artifact_label, "Point"),
+                    )
+                if (src_label, src) not in record_nodes or (tgt_label, tgt) not in record_nodes:
+                    unconfirmed(*edge, "The record could not resolve both edge endpoints.")
+
+            sink = [] if pg_record else None
+            committed = self._emit_event(
+                "DirectEdgeCreated", id=f"{src}->{tgt}:{rel}",
+                src=src, tgt=tgt, edge_type=rel,
+                source_label=src_label, target_label=tgt_label, record_sink=sink,
+            )
+            if committed is True:
+                self._mark_cache_skipped_write()
+            if committed is not True or not _record_sink_confirmed(sink) or (
+                pg_record and not self._has_edge_in_record(src, tgt, rel, endpoint_labels=labels)
+            ):
+                unconfirmed(*edge, record_refusal)
+
+        write_approval_edge("performs", approver_id, "Subject", event_id, "Event")
+        write_approval_edge("access", event_id, "Event", artifact_id, artifact_label)
+        for pid in point_ids:
+            write_approval_edge("aboutPoint", event_id, "Event", pid, "Point")
 
         # 5. Unidirectional IMPL fan-out: approval → each approved claim.
         op = self._create_operator(
@@ -84021,9 +84087,8 @@ class TortoiseSDK:
                     # regression, not a payload route closed. The residual it was
                     # aimed at — a huge value re-keying the MERGE key, producing
                     # duplicate `:Source` nodes and an empty provenance chain after
-                    # a rebuild — is #4649's structural issue (the outer label loop
-                    # takes the FIRST matching label), is PRE-EXISTING to #3998, and
-                    # belongs with that fix rather than here.
+                    # a rebuild — predates #3998. The generic update tries each
+                    # label, stopping at its first matching identity key.
                     raise ValueError(
                         f"{_managed!r} is server-managed on a :Source and "
                         f"cannot be set through the generic entity surface "
@@ -90541,7 +90606,14 @@ class TortoiseSDK:
         # only row that names an operator the caller can mitigate through.
         out.sort(key=lambda r: (0 if r["suggested_relation"] == "mitigate" else 1,
                                 r["candidate"]))
-        return out[:limit]
+        window = out[:limit]
+        # Keep the first anchor, but don't let a crowded window hide every
+        # stated contradiction. Preserve the existing order when both fit.
+        if 2 <= limit < len(out) and out[0]["suggested_relation"] == "mitigate":
+            first_nand = next((row for row in out if row["suggested_relation"] == "NAND"), None)
+            if first_nand is not None and first_nand not in window:
+                window[-1] = first_nand
+        return window
 
     def _absorbed_point_write(self, t: str, name: str, props: dict, *,
                               is_episodic: bool | None = None,
@@ -98448,9 +98520,15 @@ class TortoiseSDK:
             _provenance_source_url=_provenance_source_url,
             _stamp_updated_at=_stamp_updated_at, **props)
 
-    def _update_merge_provenance(self, id_val: str, **props) -> dict:
-        """Internal writer for server-managed merge provenance properties."""
-        return self._update_entity_any(id_val, **props)
+    def _update_merge_entity(self, id_val: str, target_label: str, /, *,
+                             stamp_updated_at: bool = True, **props) -> dict:
+        """Apply a server-built merge patch only to the identity the resolver read."""
+        if target_label not in ("Object", "Subject"):
+            raise ValueError(f"No entity {id_val!r}")
+        return self._update_entity(
+            id_val, _target_label=target_label,
+            _stamp_updated_at=stamp_updated_at and not _updated_at_stamp_suppressed.get(),
+            **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
         """Delete any entity by ID. Implementation behind delete(id) — the
