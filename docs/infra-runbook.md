@@ -1394,7 +1394,13 @@ The body carries
                            "collect_ms":{"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
                            "wait_ms":   {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
                            "encode_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
-                           "batch_size":{"n": 0, "window": 0, "p50": null, "p95": null, "max": null}},
+                           "batch_size":{"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                           "query_cache": {"entries": 0, "bytes": 0,
+                                           "max_entries": 512, "max_bytes": 10000000,
+                                           "ttl_s": 300.0, "cache_hits": 0,
+                                           "cache_misses": 0, "evictions": 0,
+                                           "expired": 0},
+                           "adaptive_zero_timer_batches": 0},
                "latency_stale": false,
                "backings": {"inprocess": {"max_wait_ms": 0.0,  "selected": true,
                                           "latency": null, "latency_stale": false},
@@ -1423,16 +1429,21 @@ and the write lane alone yields under host CPU overload (`cpu-steal` / `cgroup-t
 `load-above-cpus`) for at most `TORTOISE_EMBED_WRITE_YIELD_MS` on the collector condition variable.
 Its counters/timings never mix into the query-only `latency` block.
 
-**`write_lane.async_queue` (#16529) is the bounded async write-embedding queue's additive
+**`write_lane.async_queue` (#16529, extended #17955) is the bounded async write-embedding queue's additive
 block**, nested inside `write_lane` so `_EMBED_SEAM_HEALTH_KEYS` is unchanged. It is OFF by
 default (`enabled: false`, the synchronous write path is byte-for-byte untouched). With
 `TORTOISE_EMBED_WRITE_ASYNC=1` the derived `:Subject` / `:Object` folds defer their encode
 to one daemon consumer draining through `encode_texts` (so queries still preempt, chunks
 stay bounded, the host-overload yield still applies, and `TORTOISE_EMBED_WRITE_BACKING=external`
-still serves writes off the shared query collector). ⚠️ **Scope — the derived graph fold only.**
-When the record is armed, the record's own derived `object`/`subject` column
-(`record_writer.derived_embedding_columns`) is NOT deferred by this slice: it still encodes on
-the live record write. The async hook defers the derived graph fold only. The deferred submission happens AFTER the
+still serves writes off the shared query collector). **#17955 extends the deferred set to the
+record's DERIVED embedding columns** for `SubjectAdded`, `ObjectRegistered`, `EventRecorded`,
+`DocumentCreated`, `SourceCreated`, and `SourceVersioned` when the graph mirror is not the
+synchronous encoder (or is itself deferred): the record row is written with `embedding = NULL`
+first and a post-commit async job lands the vector through a guarded `UPDATE`, metered on
+`async_queue.enqueued/completed/failed`. ⚠️ **Required-sync residual, deliberate:** `:Point`
+truth vectors (`PointAdded`/`OperatorAdded`/`TurnsRecorded`) and `PointRevised` stay synchronous
+because #5004 presence-is-ownership, #4194 capture read-your-writes, and #4208 revise semantics
+require the vector before the write returns; the audit is recorded on #17955. The deferred submission happens AFTER the
 derived fold's `MERGE`, so the deferred write finds its node; a process-local per-node write
 generation lets a synchronous fallback bump the counter so an older deferred vector skips the
 overwrite rather than clobbering it (cross-process writes are not covered by that guard). The queue is
@@ -1516,6 +1527,14 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WRITE_YIELD_MS` | `250` | Bounded per-chunk host-overload yield; an arriving query wakes it immediately. |
 | `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529); unset/falsy preserves the synchronous write default. Only derived `:Subject`/`:Object` folds defer; record-truth vectors are never deferred, and the record's derived object/subject column still encodes inline when the record is armed. |
 | `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`) and the fold answers with a synchronous encode (no repair hint for that submit-time decline — §4.1.1e). |
+| `TORTOISE_EMBED_QUERY_CACHE_MAX_ENTRIES` | `512` | Bounded query-embed LRU/TTL cache entry cap (#17955). Keyed by backing identity (URL/model/format/pooling or local model identity) + whitespace-normalised query; a hit answers with no network RTT. |
+| `TORTOISE_EMBED_QUERY_CACHE_TTL_S` | `300` | TTL for a cached query embedding; `0` disables caching. |
+| `TORTOISE_EMBED_QUERY_CACHE_MAX_BYTES` | `10000000` | Estimated-memory cap for the query-embed cache (RSS bound). |
+| `TORTOISE_EMBED_COALESCE_IDLE_BATCHES` | `3` | Consecutive singleton query batches before adaptive zero-timer firing removes the fixed collection window; a multi-ticket batch resets it (`0` disables). |
+| `TORTOISE_EMBED_EXTERNAL_CONNECT_TIMEOUT_S` | `2` | Connect-timeout ceiling for external HTTP embed calls (always additionally capped by the remaining request budget). |
+| `TORTOISE_EMBED_EXTERNAL_CIRCUIT_FAILURES` | `3` | Consecutive eligible external failures/timeouts before the circuit opens (`0` disables); an open circuit fails fast with no network call and recovers after a half-open probe. |
+| `TORTOISE_EMBED_EXTERNAL_CIRCUIT_COOLDOWN_S` | `5` | Seconds an open external circuit refuses calls before allowing a probe. |
+| `TORTOISE_EMBED_EXTERNAL_FAST_DECLINE_S` | `0.15` | Remaining query-embed budget below which an external call declines fast WITHOUT opening a request (cache hit still wins); calibrated above the measured ~139 ms p50 external RTT. `0` disables. |
 
 All of them are re-read **per call**, so a test or an in-process bulk job can retarget the seam
 without a restart — except `TORTOISE_EMBED_WRITE_QUEUE_MAX`, which is read when the process-wide

@@ -130,6 +130,22 @@ def key_guard(label: str, key_value: str) -> Any:
     return _key_lock((label, key_value))
 
 
+def is_current_generation(label: str, key_value: str,
+                          generation: int | None) -> bool:
+    """Whether ``generation`` is still the key's latest claimed write token.
+
+    Used by deferred landers (the #17955 record-column path) that check
+    freshness under :func:`key_guard` before writing, mirroring
+    :func:`apply_deferred_embedding`'s process-local ordering guard.
+    """
+    if generation is None:
+        return True
+    with _WRITE_GEN_LOCK:
+        entry = _WRITE_GEN.get((label, key_value))
+        current = entry[0] if entry is not None else None
+    return current is not None and generation == current
+
+
 def deferred_generation(label: str, key_value: str) -> int:
     """Claim the next write token for one node (call BEFORE clear/MERGE).
 

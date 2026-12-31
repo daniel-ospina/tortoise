@@ -357,6 +357,18 @@ ENV_EXTERNAL_MODEL = "TORTOISE_EMBED_EXTERNAL_MODEL"
 #: backing ("default", "openai", "cloudflare"; pooling defaults to "cls").
 ENV_EXTERNAL_FORMAT = "TORTOISE_EMBED_EXTERNAL_FORMAT"
 ENV_EXTERNAL_POOLING = "TORTOISE_EMBED_EXTERNAL_POOLING"
+#: #17955 — external-backing resilience levers: bounded connect timeout,
+#: fail-fast circuit breaker, and the query-budget fast-decline floor.
+ENV_EXTERNAL_CONNECT_TIMEOUT_S = "TORTOISE_EMBED_EXTERNAL_CONNECT_TIMEOUT_S"
+ENV_EXTERNAL_CIRCUIT_FAILURES = "TORTOISE_EMBED_EXTERNAL_CIRCUIT_FAILURES"
+ENV_EXTERNAL_CIRCUIT_COOLDOWN_S = "TORTOISE_EMBED_EXTERNAL_CIRCUIT_COOLDOWN_S"
+ENV_EXTERNAL_FAST_DECLINE_S = "TORTOISE_EMBED_EXTERNAL_FAST_DECLINE_S"
+#: #17955 — bounded query-embed LRU/TTL cache and adaptive zero-timer
+#: coalescing levers.
+ENV_QUERY_CACHE_MAX_ENTRIES = "TORTOISE_EMBED_QUERY_CACHE_MAX_ENTRIES"
+ENV_QUERY_CACHE_TTL_S = "TORTOISE_EMBED_QUERY_CACHE_TTL_S"
+ENV_QUERY_CACHE_MAX_BYTES = "TORTOISE_EMBED_QUERY_CACHE_MAX_BYTES"
+ENV_COALESCE_IDLE_BATCHES = "TORTOISE_EMBED_COALESCE_IDLE_BATCHES"
 #: #16528 — the write lane's independent backpressure/backing levers. Every
 #: lever is read per call, and every one is listed in SEAM_ENV_LEVERS so tests
 #: clear it (the census row in tests/test_14186_embedder_seam_batching.py pins
@@ -399,6 +411,14 @@ SEAM_ENV_LEVERS: tuple[str, ...] = (
     ENV_EXTERNAL_MODEL,
     ENV_EXTERNAL_FORMAT,
     ENV_EXTERNAL_POOLING,
+    ENV_EXTERNAL_CONNECT_TIMEOUT_S,
+    ENV_EXTERNAL_CIRCUIT_FAILURES,
+    ENV_EXTERNAL_CIRCUIT_COOLDOWN_S,
+    ENV_EXTERNAL_FAST_DECLINE_S,
+    ENV_QUERY_CACHE_MAX_ENTRIES,
+    ENV_QUERY_CACHE_TTL_S,
+    ENV_QUERY_CACHE_MAX_BYTES,
+    ENV_COALESCE_IDLE_BATCHES,
     ENV_WRITE_BACKING,
     ENV_WRITE_EXTERNAL_URL,
     ENV_WRITE_EXTERNAL_TOKEN,
@@ -426,6 +446,32 @@ SEAM_ENV_LEVERS: tuple[str, ...] = (
 #: batches — the point of the number is that the tail it adds is BOUNDED and
 #: visible, not that it is zero.
 DEFAULT_MAX_WAIT_MS = 20.0
+
+#: #17955 — bounded query-embed LRU/TTL cache defaults. The cache key includes
+#: the backing identity (backing name + external URL/model/format/pooling or
+#: the local model identity) and the whitespace-normalised query, so it cannot
+#: leak a vector across models/pooling/format changes or tenants. 512 entries
+#: and 10 MB are deliberately small beside the 432 MB model; the byte cap is
+#: enforced on estimated stored size so a long query cannot balloon RSS.
+DEFAULT_QUERY_CACHE_MAX_ENTRIES = 512
+DEFAULT_QUERY_CACHE_TTL_S = 300.0
+DEFAULT_QUERY_CACHE_MAX_BYTES = 10_000_000
+
+#: #17955 — after this many consecutive singleton query batches (no peer
+#: coalesced), the collector switches to zero-timer firing until a multi-ticket
+#: batch is observed again. This removes the avoidable 20 ms collection wait
+#: when interactive concurrency is ~1 without disabling batching under load.
+DEFAULT_COALESCE_IDLE_BATCHES = 3
+
+#: #17955 — external-backing resilience defaults. A connect attempt is bounded
+#: separately from the read budget; consecutive transport/5xx failures open a
+#: cooldown circuit; and a query budget below the fast-decline floor is declined
+#: without issuing a doomed HTTP call (external measured ~139 ms p50, ~298 ms
+#: p95). Every value is vendor-neutral and overridable per call.
+DEFAULT_EXTERNAL_CONNECT_TIMEOUT_S = 2.0
+DEFAULT_EXTERNAL_CIRCUIT_FAILURES = 3
+DEFAULT_EXTERNAL_CIRCUIT_COOLDOWN_S = 5.0
+DEFAULT_EXTERNAL_FAST_DECLINE_S = 0.15
 
 #: The per-backing window. See the module docstring's "DEFAULT POSTURE".
 DEFAULT_MAX_WAIT_MS_FOR_BACKING: dict[str, float] = {
@@ -804,6 +850,66 @@ def resolve_query_embed_budget_s(*, reserve_s: float | None = None) -> float:
     except Exception:  # pragma: no cover — a budget read must never break a read
         pass
     return max(float(QUERY_EMBED_BUDGET_FLOOR_S), budget)
+
+
+def resolve_query_cache_max_entries() -> int:
+    """Maximum entries kept in the bounded query-embed LRU/TTL cache (#17955)."""
+    return _env_int(
+        ENV_QUERY_CACHE_MAX_ENTRIES, DEFAULT_QUERY_CACHE_MAX_ENTRIES,
+        minimum=1)
+
+
+def resolve_query_cache_ttl_s() -> float:
+    """TTL for a cached query embedding, in seconds (#17955)."""
+    return _env_float(
+        ENV_QUERY_CACHE_TTL_S, DEFAULT_QUERY_CACHE_TTL_S, minimum=0.0,
+        maximum=86_400.0)
+
+
+def resolve_query_cache_max_bytes() -> int:
+    """Memory cap for the query-embed cache, in estimated bytes (#17955)."""
+    return _env_int(
+        ENV_QUERY_CACHE_MAX_BYTES, DEFAULT_QUERY_CACHE_MAX_BYTES, minimum=1)
+
+
+def resolve_coalesce_idle_batches() -> int:
+    """Singleton batches before adaptive zero-timer firing (#17955).
+
+    ``0`` disables the adaptive bypass and restores the fixed window. The
+    default of 3 means three consecutive single-ticket batches (no peer
+    coalesced) switch the collector to immediate firing; a multi-ticket batch
+    resets the streak and re-arms the configured window.
+    """
+    return _env_int(
+        ENV_COALESCE_IDLE_BATCHES, DEFAULT_COALESCE_IDLE_BATCHES, minimum=0)
+
+
+def resolve_external_connect_timeout_s() -> float:
+    """Bounded connect timeout for the external embedder (#17955)."""
+    return _env_float(
+        ENV_EXTERNAL_CONNECT_TIMEOUT_S, DEFAULT_EXTERNAL_CONNECT_TIMEOUT_S,
+        minimum=0.05, maximum=60.0)
+
+
+def resolve_external_circuit_failures() -> int:
+    """Consecutive external failures before the circuit opens; 0 disables."""
+    return _env_int(
+        ENV_EXTERNAL_CIRCUIT_FAILURES, DEFAULT_EXTERNAL_CIRCUIT_FAILURES,
+        minimum=0)
+
+
+def resolve_external_circuit_cooldown_s() -> float:
+    """Seconds an open external circuit refuses calls before probing again."""
+    return _env_float(
+        ENV_EXTERNAL_CIRCUIT_COOLDOWN_S, DEFAULT_EXTERNAL_CIRCUIT_COOLDOWN_S,
+        minimum=0.0, maximum=3_600.0)
+
+
+def resolve_external_fast_decline_s() -> float:
+    """Query budget below which an external call is declined without a request."""
+    return _env_float(
+        ENV_EXTERNAL_FAST_DECLINE_S, DEFAULT_EXTERNAL_FAST_DECLINE_S,
+        minimum=0.0, maximum=5.0)
 
 
 def resolve_write_queue_max() -> int:
@@ -1762,6 +1868,62 @@ class ExternalBacking:
         self._fallback_pooling_env = fallback_pooling_env
         self._http_client_lock = threading.Lock()
         self._http_client: Any = None
+        # #17955 — fail-fast circuit state (per backing instance, thread-safe).
+        self._circuit_lock = threading.Lock()
+        self._consecutive_failures = 0
+        self._circuit_open_until = 0.0
+        self._circuit_half_open = False
+        self._circuit_opened = 0
+
+    def _circuit_before_request(self) -> None:
+        """Refuse fast while the circuit is open; allow one half-open probe."""
+        if resolve_external_circuit_failures() <= 0:
+            return
+        now = time.monotonic()
+        with self._circuit_lock:
+            if self._circuit_open_until > now:
+                retry_in = self._circuit_open_until - now
+                raise RuntimeError(
+                    "external embedding circuit open after "
+                    f"{self._consecutive_failures} consecutive failure(s) — "
+                    f"retry in {retry_in:.2f}s (no network call issued)")
+            if self._circuit_open_until:
+                if self._circuit_half_open:
+                    raise RuntimeError(
+                        "external embedding circuit half-open probe already "
+                        "in flight (no network call issued)")
+                self._circuit_half_open = True
+
+    def _circuit_record_success(self) -> None:
+        with self._circuit_lock:
+            self._consecutive_failures = 0
+            self._circuit_open_until = 0.0
+            self._circuit_half_open = False
+
+    def _circuit_record_failure(self) -> None:
+        threshold = resolve_external_circuit_failures()
+        if threshold <= 0:
+            return
+        now = time.monotonic()
+        with self._circuit_lock:
+            self._consecutive_failures += 1
+            if (self._circuit_half_open
+                    or self._consecutive_failures >= threshold):
+                self._circuit_open_until = (
+                    now + resolve_external_circuit_cooldown_s())
+                self._circuit_opened += 1
+                self._circuit_half_open = False
+
+    def _circuit_status(self) -> dict:
+        now = time.monotonic()
+        with self._circuit_lock:
+            remaining = max(0.0, self._circuit_open_until - now)
+            return {
+                "open": remaining > 0.0,
+                "consecutive_failures": self._consecutive_failures,
+                "retry_in_s": round(remaining, 3),
+                "opened": self._circuit_opened,
+            }
 
     def _get_http_client(self) -> Any:
         """Lazily create a persistent keep-alive httpx.Client for external HTTP
@@ -1811,8 +1973,15 @@ class ExternalBacking:
                 return json.loads(response.read().decode("utf-8"))
         import httpx
 
+        read_timeout = max(0.05, float(timeout))
+        connect_timeout = max(0.05, min(
+            read_timeout, resolve_external_connect_timeout_s()))
+        request_timeout = httpx.Timeout(
+            read_timeout, connect=connect_timeout, read=read_timeout,
+            write=read_timeout, pool=connect_timeout)
         try:
-            resp = client.post(url, content=body, headers=headers, timeout=timeout)
+            resp = client.post(url, content=body, headers=headers,
+                               timeout=request_timeout)
         except httpx.TimeoutException as exc:
             raise TimeoutError(str(exc)) from exc
         except httpx.HTTPError as exc:
@@ -1896,6 +2065,29 @@ class ExternalBacking:
         items = list(texts)
         if not items:
             return []
+        self._circuit_before_request()
+        try:
+            rows = self._encode_chunks(
+                items, url=url, headers=headers, model=model,
+                chunk_size=chunk_size, budget=float(budget))
+        except BaseException as exc:
+            if (not isinstance(exc, ValueError)
+                    and getattr(exc, "_tortoise_circuit_eligible", True)):
+                self._circuit_record_failure()
+            raise
+        self._circuit_record_success()
+        return rows
+
+    def _encode_chunks(
+        self,
+        items: list[str],
+        *,
+        url: str,
+        headers: dict[str, str],
+        model: str,
+        chunk_size: int,
+        budget: float,
+    ) -> list[list[float]]:
         deadline = time.monotonic() + max(0.05, float(budget))
         all_rows: list[list[float]] = []
         for offset in range(0, len(items), chunk_size):
@@ -1924,16 +2116,21 @@ class ExternalBacking:
                     error = RuntimeError(
                         f"external embedding endpoint answered HTTP {code}: "
                         f"{detail}")
-                    if code in (429, 502, 503, 504) and not retry_used:
-                        remaining = deadline - time.monotonic()
-                        if remaining > 0.25:
-                            retry_used = True
-                            time.sleep(min(0.15, remaining / 4.0))
+                    # A 4xx other than 429 is a caller/config refusal, not an
+                    # endpoint outage — do not trip the circuit breaker for it.
+                    if code in (429, 502, 503, 504):
+                        if not retry_used:
                             remaining = deadline - time.monotonic()
-                            if remaining <= 0.0:
-                                raise error from exc
-                            timeout = remaining
-                            continue
+                            if remaining > 0.25:
+                                retry_used = True
+                                time.sleep(min(0.15, remaining / 4.0))
+                                remaining = deadline - time.monotonic()
+                                if remaining <= 0.0:
+                                    raise error from exc
+                                timeout = remaining
+                                continue
+                    else:
+                        error._tortoise_circuit_eligible = False  # type: ignore[attr-defined]
                     raise error from exc
                 except TimeoutError:
                     if not retry_used:
@@ -2014,6 +2211,7 @@ class ExternalBacking:
             "model": self._value(
                 self._model_env, self._fallback_model_env) or None,
             "format": fmt,
+            "circuit": self._circuit_status(),
         }
 
 def _external_vector(row: Any, index: int, shape: str) -> list[float]:
@@ -2316,6 +2514,110 @@ class _WriteStats:
 #: #16528 — the process-wide write-lane telemetry, reset by :func:`reset_seam`.
 _write_stats = _WriteStats()
 
+
+class _QueryEmbedCache:
+    """Bounded in-memory LRU/TTL cache for query embeddings (#17955).
+
+    The cache key is ``(backing identity, normalised query text)``, so a
+    model/pooling/format/URL change misses rather than serving a stale vector.
+    Entries are capped by count AND estimated bytes; the returned vector is a
+    fresh list so a caller mutating its result cannot corrupt the cache. A TTL
+    of 0 disables caching (every lookup is a miss and no put stores anything).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: collections.OrderedDict[
+            tuple[Any, ...], tuple[float, tuple[float, ...], int]
+        ] = collections.OrderedDict()
+        self._bytes = 0
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
+        self._expired = 0
+
+    def get(self, key: tuple[Any, ...], *, ttl_s: float) -> list[float] | None:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                self._misses += 1
+                return None
+            expires_at, vector, size = entry
+            if ttl_s <= 0.0 or now >= expires_at:
+                self._entries.pop(key, None)
+                self._bytes -= size
+                if ttl_s > 0.0:
+                    self._expired += 1
+                self._misses += 1
+                return None
+            # Refresh LRU recency while preserving insertion-ordered dict use.
+            self._entries.pop(key, None)
+            self._entries[key] = entry
+            self._hits += 1
+            return list(vector)
+
+    def put(self, key: tuple[Any, ...], vector: Sequence[float], *,
+            ttl_s: float, max_entries: int, max_bytes: int) -> None:
+        if ttl_s <= 0.0 or max_entries <= 0 or max_bytes <= 0:
+            return
+        values = tuple(float(x) for x in vector)
+        if not values:
+            return
+        size = 40 * len(values) + 2 * sum(
+            len(str(part)) for part in key) + 160
+        if size > max_bytes:
+            return
+        expires_at = time.monotonic() + ttl_s
+        with self._lock:
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._bytes -= old[2]
+            self._entries[key] = (expires_at, values, size)
+            self._bytes += size
+            while self._entries and (
+                    len(self._entries) > max_entries
+                    or self._bytes > max_bytes):
+                _oldest_key, (_exp, _vec, old_size) = next(
+                    iter(self._entries.items()))
+                self._entries.pop(_oldest_key, None)
+                self._bytes -= old_size
+                self._evictions += 1
+
+    def clear(self, *, reset_stats: bool = True) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+            if reset_stats:
+                self._hits = 0
+                self._misses = 0
+                self._evictions = 0
+                self._expired = 0
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            entries = len(self._entries)
+            in_bytes = self._bytes
+            hits = self._hits
+            misses = self._misses
+            evictions = self._evictions
+            expired = self._expired
+        return {
+            "entries": entries,
+            "bytes": in_bytes,
+            "max_entries": resolve_query_cache_max_entries(),
+            "max_bytes": resolve_query_cache_max_bytes(),
+            "ttl_s": resolve_query_cache_ttl_s(),
+            "cache_hits": hits,
+            "cache_misses": misses,
+            "evictions": evictions,
+            "expired": expired,
+        }
+
+
+#: #17955 — the process-wide query-embed cache, cleared by :func:`reset_seam`.
+_query_cache = _QueryEmbedCache()
+
 #: #16529 — the process-wide async write-embedding queue (built lazily, only
 #: when ``submit_write_async`` is called with the lever armed).
 _write_async_queue: Any = None
@@ -2557,6 +2859,10 @@ class _Collector:
         #: its window opened. Set by :meth:`_collect`, read by :meth:`_fire`.
         #: Collector-thread-only, so it needs no lock.
         self._window_opened_at: float | None = None
+        #: #17955 — consecutive singleton query batches, driving the adaptive
+        #: zero-timer bypass; and how many batches fired with no window delay.
+        self._adaptive_idle_singletons = 0
+        self._adaptive_zero_timer_batches = 0
 
     # ── submission (any thread) ─────────────────────────────────────────
 
@@ -3073,6 +3379,11 @@ class _Collector:
             "query_budget_declines": budget_declines,
         }
 
+    def note_query_budget_decline(self) -> None:
+        """Count one query-embed decline caused by the wait budget (#16684)."""
+        with self._lock:
+            self.query_budget_declines += 1
+
     def _collect(self) -> tuple[str, Any] | None:
         """Take the next query batch or write chunk. ``None`` ⇒ stop.
 
@@ -3128,6 +3439,7 @@ class _Collector:
                         self._write_boot_in_flight = True
                         self._write_boot_seq += 1
                     return ("write", ticket)
+                adaptive_zero = False
                 if self._query_queue:
                     batch = [self._query_queue.popleft()]
                     # ⛔ RECORD THE BOOT PHASE AT THE POP, under this lock: a write
@@ -3150,6 +3462,10 @@ class _Collector:
                     # and had an operator reading a broken bound on a healthy process
                     # (review F5).
                     self._window_opened_at = time.monotonic()
+                    _idle_limit = resolve_coalesce_idle_batches()
+                    if (_idle_limit > 0
+                            and self._adaptive_idle_singletons >= _idle_limit):
+                        adaptive_zero = True
                 else:
                     # Write-lane-only host-overload yield. NEVER applied to
                     # encode_query: queries are the high-priority lane and their
@@ -3197,6 +3513,13 @@ class _Collector:
                         self._write_boot_seq += 1
                     return ("write", ticket)
             window_s = resolve_max_wait_ms() / 1000.0
+            base_window_s = window_s
+            if adaptive_zero and window_s > 0.0:
+                # #17955 — adaptive zero-timer: once repeated singleton batches
+                # show interactive concurrency ~1, stop paying the fixed window
+                # and fire immediately. A multi-ticket batch below resets the
+                # streak and re-arms the configured window for load.
+                window_s = 0.0
             limit = resolve_max_batch()
             if window_s > 0.0:
                 # ⛔ ANCHOR AT THE DEQUEUE (recorded just above), NOT at the ticket's
@@ -3231,6 +3554,15 @@ class _Collector:
                 with self._lock:
                     while self._query_queue and len(batch) < limit:
                         batch.append(self._query_queue.popleft())
+            if len(batch) > 1:
+                self._adaptive_idle_singletons = 0
+            else:
+                _idle_limit = resolve_coalesce_idle_batches()
+                self._adaptive_idle_singletons = (
+                    min(_idle_limit, self._adaptive_idle_singletons + 1)
+                    if _idle_limit > 0 else 0)
+            if adaptive_zero and base_window_s > 0.0:
+                self._adaptive_zero_timer_batches += 1
             return ("query", batch)
 
     def _fire(self, batch: list[_Ticket]) -> None:
@@ -3507,6 +3839,9 @@ class _Collector:
             "collect_ms": self.collect_ms.snapshot(),
             "encode_ms": self.encode_ms.snapshot(),
             "batch_size": self.batch_size.snapshot(),
+            # #17955 — query-embed cache and adaptive zero-timer telemetry.
+            "query_cache": _query_cache.snapshot(),
+            "adaptive_zero_timer_batches": self._adaptive_zero_timer_batches,
             # #16684 — additive priority-lane telemetry; the rest of the
             # /health latency block is unchanged.
             "priority": self.priority_snapshot(),
@@ -3840,6 +4175,7 @@ def active_backing() -> EmbeddingBacking:
         _collector = None
         _backing_name = name
         fresh = _backing
+    _query_cache.clear()
     _retire(retired)
     _logger.info(
         "embed seam: backing resolved to %r (wait %sms, batch %s) "
@@ -3934,6 +4270,7 @@ def install_backing(backing: EmbeddingBacking | None) -> None:
         _injected = backing
         retired = _Retired(None, _collector)
         _collector = None
+    _query_cache.clear()
     _retire(retired)
 
 
@@ -3971,6 +4308,80 @@ def _collector_for() -> _Collector:
 
 
 # ── the public entry points ──────────────────────────────────────────────────
+
+
+def _query_backing_identity(backing: Any = None) -> tuple[Any, ...]:
+    """Identity of the active query encoder, used as the cache's first key part.
+
+    A change of backing, URL, model, format, pooling, or local model identity
+    must MISS the cache: the vector is a pure function of the encoded text and
+    that identity only, so a stale hit would serve a vector from another
+    encoder. The injected-test identity includes the object id so swapping a
+    test double cannot reuse a prior double's vectors.
+    """
+    name = resolve_backing()
+    if _injected is not None:
+        try:
+            desc = _injected.describe()
+        except Exception:
+            desc = getattr(_injected, "name", type(_injected).__name__)
+        return ("injected", name, type(_injected).__name__, repr(desc),
+                str(id(_injected)))
+    if isinstance(backing, ExternalBacking) or name == BACKING_EXTERNAL:
+        url = model = fmt = pooling = ""
+        if isinstance(backing, ExternalBacking):
+            with contextlib.suppress(Exception):
+                url = backing.url()
+            with contextlib.suppress(Exception):
+                model = backing._value(
+                    backing._model_env, backing._fallback_model_env)
+            with contextlib.suppress(Exception):
+                fmt = backing._format()
+            if not fmt:
+                fmt = (os.environ.get(ENV_EXTERNAL_FORMAT) or "").strip()
+            with contextlib.suppress(Exception):
+                pooling = backing._pooling()
+        if not url:
+            url = (os.environ.get(ENV_EXTERNAL_URL) or "").strip()
+        if not model:
+            model = (os.environ.get(ENV_EXTERNAL_MODEL) or "").strip()
+        if not fmt:
+            fmt = (os.environ.get(ENV_EXTERNAL_FORMAT) or "").strip()
+        if not pooling:
+            pooling = (os.environ.get(ENV_EXTERNAL_POOLING) or "").strip()
+        return (name, "external", url, model, fmt, pooling)
+    if name == BACKING_WORKER:
+        socket_path = ""
+        if backing is not None and hasattr(backing, "describe"):
+            with contextlib.suppress(Exception):
+                socket_path = str(backing.describe().get("socket") or "")
+        if not socket_path:
+            socket_path = (os.environ.get(ENV_WORKER_SOCKET) or "").strip()
+        local_identity: Any = ()
+        with contextlib.suppress(Exception):
+            from .embeddings import embedding_identity
+
+            local_identity = embedding_identity()
+        return (name, "worker", socket_path, repr(local_identity))
+    local_identity = ()
+    with contextlib.suppress(Exception):
+        from .embeddings import embedding_identity
+
+        local_identity = embedding_identity()
+    return (name, "inprocess", repr(local_identity))
+
+
+def _query_cache_key(text: str, backing: Any = None) -> tuple[Any, ...] | None:
+    """Cache key: ``(backing identity, whitespace-normalised query)`` (#17955).
+
+    Only whitespace is normalised (collapsed + stripped) — case is NOT folded,
+    because a model's embedding of ``A`` differs from ``a``. An empty query is
+    never cached.
+    """
+    normalized = " ".join(str(text).split())
+    if not normalized:
+        return None
+    return (_query_backing_identity(backing), normalized)
 
 
 def encode_query(text: str, *,
@@ -4027,7 +4438,7 @@ def encode_query(text: str, *,
         _observe_timing(timing.on_submission_finished if timing else None,
                         time.monotonic())
         raise QueryOmitted()
-    active_backing()
+    backing = active_backing()
     if signal is not None and signal.refused():
         _observe_timing(timing.on_submission_finished if timing else None,
                         time.monotonic())
@@ -4035,12 +4446,43 @@ def encode_query(text: str, *,
     collector = _collector_for()
     effective_max_wait = (
         max_wait_s if max_wait_s is not None else _QUERY_ENCODE_MAX_WAIT_S.get())
+    # #17955 — bounded LRU/TTL query-embed cache. Checked BEFORE the external
+    # fast-decline gate so a cached vector still answers a late read with no
+    # network round trip.
+    cache_key = _query_cache_key(text, backing)
+    if cache_key is not None:
+        cached = _query_cache.get(
+            cache_key, ttl_s=resolve_query_cache_ttl_s())
+        if cached is not None:
+            return cached
+    # #17955 — an external embedder measured ~139 ms p50 cannot answer inside a
+    # remaining budget below its floor: decline explicitly WITHOUT opening a
+    # doomed HTTP request. The cache lookup above is still attempted first.
+    if (effective_max_wait is not None
+            and isinstance(backing, ExternalBacking)):
+        fast_decline_s = resolve_external_fast_decline_s()
+        if (fast_decline_s > 0.0
+                and float(effective_max_wait) < fast_decline_s):
+            exc = QueryEmbedBudgetExceeded(
+                f"embed seam: interactive query embed exceeded its "
+                f"{float(effective_max_wait):.2f}s budget — dense leg declined "
+                f"(fast-decline: below external floor {fast_decline_s:.2f}s, "
+                f"no network call issued)")
+            collector.note_query_budget_decline()
+            _note_decline(exc)
+            raise exc
     rows = collector.submit(text, timeout_s=resolve_timeout_s(),
                             timing=timing, refusal=signal,
                             max_wait_s=effective_max_wait)
     if rows is None:
         return None
-    return rows[0]
+    vector = rows[0]
+    if cache_key is not None and vector:
+        _query_cache.put(
+            cache_key, vector, ttl_s=resolve_query_cache_ttl_s(),
+            max_entries=resolve_query_cache_max_entries(),
+            max_bytes=resolve_query_cache_max_bytes())
+    return vector
 
 
 def _encode_texts_direct_write(
@@ -4495,6 +4937,8 @@ def seam_status() -> dict:
                     "wait_ms": _Latency().snapshot(),
                     "encode_ms": _Latency().snapshot(),
                     "batch_size": _Latency().snapshot(),
+                    "query_cache": _query_cache.snapshot(),
+                    "adaptive_zero_timer_batches": 0,
                     "priority": _priority_snapshot_zero(),
                 }),
             #: Do ``latency`` (and the ``backing_state`` above) describe the
@@ -4537,6 +4981,7 @@ def reset_seam() -> None:
     global _write_backing, _write_backing_name, _write_stats
     global _last_decline, _last_decline_at, _write_boot_kick_running
     _REFUSAL_WARNED.clear()
+    _query_cache.clear()
     with _write_boot_kick_lock:
         _write_boot_kick_running = False
     # #16529: drain/stop the async write queue BEFORE tearing the backings down,
