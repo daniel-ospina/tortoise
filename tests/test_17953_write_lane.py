@@ -14,32 +14,54 @@ from tortoise import monitoring as mon
 def test_only_interactive_handlers_submit_to_write_lane():
     # Include direct submissions and the REST wrapper, even from new helpers.
     root = Path(mon.__file__).parent
+    # Dynamic pool arguments are restricted to the shared dispatch seams.
+    # Exercise the two MCP capture routes through the real dispatcher below.
+    forwarders = {
+        "monitoring.py": {"run_control_plane_call", "submit_control_plane_best_effort"},
+        "hosted_api.py": {"_cp_offload", "_read_offload", "_owned_free_org_ids", "_assert_free_org_allowance"},
+    }
+    dispatch = {"control_plane_worker", "run_control_plane_call", "reawait_control_plane_call",
+                "submit_control_plane_best_effort", "_cp_offload", "_read_offload",
+                "_owned_free_org_ids", "_assert_free_org_allowance"}
     violations = []
     for path in root.rglob("*.py"):
         source = path.read_text(encoding="utf-8")
-        if "_write_offload" not in source and '"write"' not in source and "'write'" not in source:
+        if not any(symbol in source for symbol in dispatch | {"_write_offload", '"write"', "'write'"}):
             continue
         for owner in ast.parse(source).body:
-            handler = getattr(owner, "name", None) if path == root / "hosted_api.py" else None
+            handler = getattr(owner, "name", None)
+            hosted = path == root / "hosted_api.py"
+            capture_selectors = set()
+            if path == root / "mcp_server.py" and handler == "_install_mcp_write_lane_bulkhead":
+                for assignment in ast.walk(owner):
+                    if isinstance(assignment, ast.Assign) and any(
+                        isinstance(part, ast.Constant) and part.value == "mcp-capture"
+                        for part in ast.walk(assignment.value)
+                    ):
+                        capture_selectors.update(t.id for t in assignment.targets if isinstance(t, ast.Name))
             for node in ast.walk(owner):
                 if not isinstance(node, ast.Call):
                     continue
                 name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                kwargs = {kw.arg: kw.value for kw in node.keywords}
                 if name == "_write_offload":
-                    op = next((getattr(k.value, "value", "") for k in node.keywords if k.arg == "op"), "")
-                    if (handler in {"create_object", "create_subject", "create_point"}
+                    op = getattr(kwargs.get("op"), "value", None)
+                    if (hosted and handler in {"create_object", "create_subject", "create_point"}
                             and op in {f"write.{handler}", "write.create_point.idem_open",
                                        "write.create_point.idem_lookup", "write.create_point.idem_acquire",
                                        "write.create_point.idem_release"}):
                         continue
-                elif ((name == "control_plane_worker" and node.args
-                       and getattr(node.args[0], "value", None) == "write")
-                      or any(k.arg == "pool" and getattr(k.value, "value", None) == "write"
-                             for k in node.keywords)):
-                    if handler == "_write_offload":
-                        continue
                 else:
-                    continue
+                    pool = (node.args[0] if name == "control_plane_worker" and node.args
+                            else kwargs.get("pool"))
+                    if pool is None:
+                        continue
+                    if isinstance(pool, ast.Constant):
+                        if pool.value != "write" or (hosted and handler == "_write_offload"):
+                            continue
+                    elif (name not in dispatch or handler in forwarders.get(str(path.relative_to(root)), ())
+                          or (isinstance(pool, ast.Name) and pool.id in capture_selectors)):
+                        continue
                 violations.append(f"{path.name}:{node.lineno}")
     assert not violations, violations
 
