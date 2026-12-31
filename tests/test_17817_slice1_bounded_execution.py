@@ -706,7 +706,9 @@ def test_learned_tenancy_resolves_a_legacy_body_without_the_control_plane(
 
     # A legacy body resolves from the LEARNED map with the control plane off.
     assert ha._capture_intake_legacy_graph_ids("org-1", "ns-a") == {"graph_id": "gid-a"}
-    assert ha._capture_intake_legacy_graph_ids("org-1", "ns-d") == {"default_graph_id": "gid-d"}
+    # The org-wide envelope named `ns-d` as the default namespace and `gid-d`
+    # as its graph id — both resolve to that ONE graph, consistently.
+    assert ha._capture_intake_legacy_graph_ids("org-1", "ns-d") == {"graph_id": "gid-d"}
     assert ha._capture_intake_legacy_graph_ids("org-1", None) == {
         "default_graph_id": "gid-d",
         "graph_namespace": "ns-d",
@@ -727,11 +729,13 @@ def test_learned_tenancy_is_namespace_keyed_so_graphs_cannot_cross_bind(
     )
 
     learned = ha._capture_recovery_learned_tenancy("org-1")
-    assert learned["namespaces"] == {"ns-a": "gid-a"}
+    # The default namespace maps to the default id too, so a NAMED legacy body
+    # for it and an UNNAMED one resolve to the same graph.
+    assert learned["namespaces"] == {"ns-a": "gid-a", "ns-d": "gid-d"}
     assert learned["default_graph_id"] == "gid-d"
     assert learned["default_namespace"] == "ns-d"
     assert ha._resolve_learned_tenancy(learned, "ns-a") == {"graph_id": "gid-a"}
-    assert ha._resolve_learned_tenancy(learned, "ns-d") == {"default_graph_id": "gid-d"}
+    assert ha._resolve_learned_tenancy(learned, "ns-d") == {"graph_id": "gid-d"}
 
 
 def test_learned_tenancy_is_persisted_across_a_restart(

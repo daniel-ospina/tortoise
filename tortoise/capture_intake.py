@@ -916,25 +916,25 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 combined.append([float(m), str(p)])
                 known_deferred.add((round(float(m), 6), str(p)))
         if combined:
-            # Bounded so the cursor file cannot grow without limit. If the cap
-            # ever drops an entry, the cursor is REWOUND to the earliest dropped
-            # one so the next slice re-discovers it instead of stranding it
-            # behind the cursor (review P1).
+            # ⛔ ROUND-ROBIN, NOT HEAD-FIRST (#17882 review P1). The retry
+            # budget is taken from the FRONT of this list, so entries that were
+            # re-attempted and blocked again go to the BACK: a permanently
+            # failing tenant can no longer occupy the whole retry budget and
+            # keep every later blocked body from ever being retried.
+            tried_keys = {(round(float(m), 6), str(p)) for p, m in deferred_in}
+            untried = [e for e in combined
+                       if (round(float(e[0]), 6), str(e[1])) not in tried_keys]
+            retried = [e for e in combined
+                       if (round(float(e[0]), 6), str(e[1])) in tried_keys]
+            combined = untried + retried
+            # Bounded so the cursor file cannot grow without limit. The cap
+            # trims the TAIL (least-recently blocked) — the cursor is NOT
+            # rewound here: rewinding on every overflow made the cursor
+            # oscillate between two blocked positions and never advance past
+            # them (#17882 review P1). A body dropped by the cap is
+            # re-discovered when the cursor completes its pass / re-walks.
             keep = max(1, int(_DEFERRED_KEEP_MAX))
-            if len(combined) > keep:
-                dropped = combined[keep:]
-                combined = combined[:keep]
-                try:
-                    earliest = min(
-                        [float(e[0]), str(e[1])] for e in dropped)
-                    # Strictly BEFORE it: the cursor filter is `(mtime, path) >
-                    # after`, so a cursor AT the entry would exclude it and
-                    # strand it (#17882 review P1). Path "" sorts below every
-                    # real absolute path for the same mtime.
-                    _cursor_rewind(cursor, earliest[0], "")
-                except Exception:
-                    cursor.pop("after", None)
-            cursor["deferred"] = combined
+            cursor["deferred"] = combined[:keep]
         else:
             cursor.pop("deferred", None)
         cursor["truncated"] = bool(truncated) or bool(combined)

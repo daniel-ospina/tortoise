@@ -4482,17 +4482,23 @@ def _capture_recovery_learn_tenancy(org_id: str, box: dict) -> None:
                 # same observation carried it.
                 current.pop("default_namespace", None)
             current["default_graph_id"] = entry["default_graph_id"]
-        if entry.get("default_namespace"):
-            if (entry.get("default_graph_id")
-                    and entry["default_graph_id"] == current.get(
-                        "default_graph_id")):
-                current["default_namespace"] = entry["default_namespace"]
-            elif not entry.get("default_graph_id") and not current.get(
-                    "default_graph_id"):
-                # A namespace with no default id at all (org-wide envelope on
-                # an org whose default id was never learned) is not an identity
-                # — record nothing that could be paired with a later id.
-                pass
+        if (entry.get("default_namespace")
+                and entry.get("default_graph_id")
+                and entry["default_graph_id"] == current.get(
+                    "default_graph_id")):
+            current["default_namespace"] = entry["default_namespace"]
+            # ⛔ AND THE NAMESPACE MAP AGREES WITH IT (#17882 review P1): an
+            # authoritative org-wide envelope said THIS namespace now belongs
+            # to THIS default graph id, so a stale `namespaces[ns]` entry must
+            # be replaced — otherwise a NAMED legacy body for the same
+            # namespace resolves to the obsolete id while an unnamed body
+            # resolves to the new one.
+            ns_map = current.get("namespaces")
+            ns_map = dict(ns_map) if isinstance(ns_map, dict) else {}
+            if ns_map.get(entry["default_namespace"]) != entry[
+                    "default_graph_id"]:
+                ns_map[entry["default_namespace"]] = entry["default_graph_id"]
+                current["namespaces"] = ns_map
         if _json.dumps(current, sort_keys=True) == before:
             return
         data[str(org_id)] = current
