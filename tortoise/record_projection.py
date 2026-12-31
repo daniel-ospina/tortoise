@@ -152,6 +152,7 @@ import math
 import re
 import threading
 import time
+import unicodedata
 import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -5536,6 +5537,41 @@ def _pg_analytic_event_sql(
 
 
 @cache
+def _unicode_nfkc_map() -> str:
+    """Supply compatibility mappings newer than PostgreSQL's Unicode tables."""
+    changes = {
+        ch: normalized for ch in map(chr, range(128, 0x110000))
+        if (normalized := unicodedata.normalize("NFKC", ch)) != ch
+    }
+    return json.dumps(changes, ensure_ascii=False, separators=(",", ":"))
+
+
+@cache
+def _unicode_composition_data() -> tuple[str, str, str, str]:
+    """Canonical ordering and composition for marks unknown to the server."""
+    classes, decompositions, pairs = {}, {}, {}
+    for ch in map(chr, range(128, 0x110000)):
+        if cc := unicodedata.combining(ch):
+            classes[ch] = cc
+        # Hangul composition is algorithmic and already handled by normalize().
+        if 0xAC00 <= ord(ch) <= 0xD7A3:
+            continue
+        decomposition = unicodedata.decomposition(ch)
+        if decomposition and not decomposition.startswith("<"):
+            decompositions[ch] = unicodedata.normalize("NFD", ch)
+            pair = "".join(chr(int(code, 16)) for code in decomposition.split())
+            if len(pair) == 2 and unicodedata.normalize("NFC", pair) == ch:
+                pairs[pair] = ch
+    trailing = classes.keys() | {pair[1] for pair in pairs}
+    return (
+        "[" + "".join(sorted(trailing)) + "]",
+        json.dumps(classes, ensure_ascii=False),
+        json.dumps(decompositions, ensure_ascii=False),
+        json.dumps(pairs, ensure_ascii=False),
+    )
+
+
+@cache
 def _unicode_casefold_map() -> str:
     """PostgreSQL 16 lower() is locale-dependent and cannot expand characters."""
     changes = {ch: ch.casefold() for ch in map(chr, range(0x110000)) if ch.casefold() != ch}
@@ -5583,7 +5619,7 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
     # outside the winners so unattached provenance never admits an alias.
     sql = rf"""(
         WITH stored AS (
-            SELECT subject.props->>'aliasSources' AS encoded
+            SELECT regexp_replace(subject.props->>'aliasSources', '^{ws}+|{ws}+$', '', 'g') AS encoded
         ), source_records AS (
             SELECT src, ord FROM stored, json_array_elements(
                 CASE WHEN encoded IS JSON ARRAY THEN encoded::json ELSE '[]'::json END)
@@ -5594,18 +5630,18 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
                 CASE WHEN encoded IS JSON OBJECT THEN encoded::json ELSE '{{}}'::json END)
                 WITH ORDINALITY entries(key, value, ord)
         ), stored_aliases AS (
-            -- Non-strings can own provenance but cannot contribute a spelling.
-            SELECT ord, CASE WHEN jsonb_typeof(item) = 'string' THEN 1 ELSE 4 END AS side,
+            SELECT ord,
                    btrim(regexp_replace(item #>> '{{}}', '{ws}+', ' ', 'g')) AS spelling
             FROM jsonb_array_elements(CASE jsonb_typeof(subject.props->'aliases')
                 WHEN 'array' THEN subject.props->'aliases'
                 WHEN 'string' THEN jsonb_build_array(subject.props->'aliases')
                 ELSE '[]'::jsonb END) WITH ORDINALITY a(item, ord)
+            WHERE jsonb_typeof(item) = 'string'
         ), spellings AS (
             SELECT 0 AS side, 0 AS ord, COALESCE(NULLIF(subject.name, ''), EXCLUDED.name) AS spelling,
                    NULL::text AS provenance
             UNION ALL
-            SELECT side, ord, spelling, NULL FROM stored_aliases
+            SELECT 1, ord, spelling, NULL FROM stored_aliases
             UNION ALL
             SELECT 2, ord, item->>0, item->>1
             FROM json_array_elements(%s::json) WITH ORDINALITY incoming(item, ord)
@@ -5622,11 +5658,48 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
             FROM source_records
             CROSS JOIN LATERAL (SELECT COALESCE(src->'sources', src->'scope_ids') AS ids) s
             WHERE json_typeof(src->'alias') = 'string'
-        ), normalized AS (
+        ), expanded AS (
             SELECT *, CASE WHEN octet_length(spelling) = length(spelling)
                            THEN '0-9A-Za-z' ELSE %s END AS alnum,
-                btrim(regexp_replace(normalize(translate(spelling, '‘’ʼ', repeat(chr(39), 3)), NFKC),
-                '{ws}+', ' ', 'g')) AS nfkc FROM spellings
+                CASE WHEN octet_length(spelling) = length(spelling) THEN spelling
+                ELSE (SELECT string_agg(COALESCE(%s::jsonb ->> ch, ch), '' ORDER BY pos)
+                      FROM unnest(string_to_array(translate(spelling, '‘’ʼ', repeat(chr(39), 3)), NULL))
+                           WITH ORDINALITY letters(ch, pos))
+                END AS mapped
+            FROM spellings
+        ), composed AS (
+            SELECT *, normalize(mapped, NFKC) AS surface FROM expanded
+        ), normalized AS (
+            -- A newer combining mark can interrupt ordering or composition on PG16.
+            -- Only revisit strings with a remaining mark or composition suffix.
+            SELECT *, btrim(regexp_replace(CASE WHEN octet_length(surface) = length(surface)
+                OR length(surface) < 2 OR surface COLLATE "C" !~ %s THEN surface ELSE (
+                WITH RECURSIVE letters AS (
+                    SELECT pos, sub, part, COALESCE((%s::jsonb ->> part)::int, 0) AS cc
+                    FROM unnest(string_to_array(surface, NULL)) WITH ORDINALITY chars(ch, pos),
+                         unnest(string_to_array(COALESCE(%s::jsonb ->> ch, ch), NULL))
+                             WITH ORDINALITY parts(part, sub)
+                ), runs AS (
+                    SELECT *, count(*) FILTER (WHERE cc = 0) OVER (ORDER BY pos, sub) AS run
+                    FROM letters
+                ), ordered AS (
+                    SELECT part, cc, row_number() OVER (ORDER BY run, cc, pos, sub) AS idx FROM runs
+                ), compose(idx, prefix, starter, marks, last_cc) AS (
+                    SELECT 0::bigint, ''::text, ''::text, ''::text, 0
+                    UNION ALL
+                    SELECT o.idx,
+                        CASE WHEN joined IS NULL AND cc = 0 THEN prefix || starter || marks ELSE prefix END,
+                        COALESCE(joined, CASE WHEN cc = 0 THEN part ELSE starter END),
+                        CASE WHEN joined IS NOT NULL THEN marks WHEN cc = 0 THEN '' ELSE marks || part END,
+                        CASE WHEN joined IS NULL THEN cc ELSE last_cc END
+                    FROM compose c JOIN ordered o ON o.idx = c.idx + 1
+                    CROSS JOIN LATERAL (
+                        SELECT CASE WHEN last_cc = 0 OR last_cc < cc
+                            THEN %s::jsonb ->> (starter || part) END AS joined
+                    ) pair
+                )
+                SELECT prefix || starter || marks FROM compose ORDER BY idx DESC LIMIT 1
+            ) END, '{ws}+', ' ', 'g')) AS nfkc FROM composed
         ), folded AS (
             -- All Python whitespace has already been collapsed to ASCII space.
             SELECT *, '[' || alnum || '_]' AS word, '[' || alnum || ']' AS letter_or_number,
@@ -5656,7 +5729,7 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
         ), admitted AS (
             -- Even filtered legacy spellings retain ownership of their sources.
             SELECT *, CASE WHEN EXISTS (
-                SELECT 1 FROM keyed old WHERE old.side IN (1, 4) AND old.key = w.key
+                SELECT 1 FROM keyed old WHERE old.side = 1 AND old.key = w.key
             ) THEN (
                 SELECT src.provenance FROM keyed src WHERE src.side = 3 AND src.key = w.key
                 ORDER BY src.ord DESC LIMIT 1
@@ -5672,7 +5745,7 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
         FROM admitted
     )"""
     return _SqlExpr(sql, (json.dumps(candidates, ensure_ascii=False, separators=(",", ":")),
-                          alnum, _unicode_casefold_map()))
+                          alnum, _unicode_nfkc_map(), *_unicode_composition_data(), _unicode_casefold_map()))
 
 
 def _upsert_statement(

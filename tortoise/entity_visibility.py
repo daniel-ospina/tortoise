@@ -403,9 +403,11 @@ def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
 
     if not incoming.get("aliases"):
         return {}
-    stored = existing.get("aliases") or []
+    stored = existing.get("aliases")
     if isinstance(stored, str):
         stored = [stored]
+    elif not isinstance(stored, (list, tuple, set)):
+        stored = []
     aliases = union_entity_aliases(
         stored, incoming["aliases"], canonical_name=existing.get("name") or incoming.get("name"),
         filter_generic=False,
@@ -414,7 +416,7 @@ def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
         return {}
     # A repeated spelling cannot replace private provenance or supply a
     # missing source for a legacy alias under a more permissive scope.
-    known = {alias_key(a) for a in stored}
+    known = {alias_key(a) for a in stored if isinstance(a, str)}
     old = alias_source_map(existing.get(ALIAS_SOURCE_PROP))
     new = alias_source_map(incoming.get(ALIAS_SOURCE_PROP))
     records = []

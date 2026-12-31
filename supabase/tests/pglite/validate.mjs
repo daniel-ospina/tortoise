@@ -1728,26 +1728,36 @@ try {
   `);
   const plan = JSON.parse(execFileSync('python3', ['-c', `
 import json
+import unicodedata
 from tortoise.entity_visibility import encode_alias_sources
 from tortoise.record_projection import replay_plan, to_dollar_placeholders
 
 records, derived = [], {}
+variants = ["Block \\U0001ccd6", "q\\u0301\\U000113ce", "\\U000105d2\\u0307"]
 for key, second_name, initial, later in [
     ("keep", "River", [1, 0], [0, 1]), ("fill", "River", None, [1, 0]),
     ("reject", "Ocean", None, [0, 1]), ("retain", "Ocean", [1, 0], [0, 1]),
 ]:
     for name, vector, source, aliases in [
-        ("River", initial, "first", ["Team ➊.", "Group Ⅱ.", "Room ².", "The\\u00a0東.", "Cafe\\u0301.", "#➋"]),
-        (second_name, later, "second", ["Team ➊", "Group II", "Room 2", "東", "Café", "➋"]),
+        ("River", initial, "first", ["Team ➊.", "Group Ⅱ.", "Room ².", "The\\u00a0東.", "Cafe\\u0301.", "#➋", *variants]),
+        (second_name, later, "second", ["Team ➊", "Group II", "Room 2", "東", "Café", "➋",
+                                        *(unicodedata.normalize("NFKC", s) for s in variants), "Delta"]),
     ]:
         if vector:
             derived[len(records)] = {"embedding": vector + [0] * 382}
         records.append(dict(type="SubjectAdded", id=key, name=name, aliases=aliases,
             ts="2026-12-01T00:00:00Z", aliasSources=encode_alias_sources([
                 dict(alias=a, sources=[source]) for a in aliases])))
+        if source == "first" and key == "keep":
+            records.append(dict(type="EntityMutated", id=key, label="Subject", op="revise",
+                ts=records[-1]["ts"], state={"aliasSources": "\\u00a0\\x1c" + records[-1]["aliasSources"] + "\\x85\\u2003"}))
+first = dict(type="SubjectAdded", id="scalar", name="River", ts="2026-12-01T00:00:00Z")
+records.extend([first,
+    dict(type="EntityMutated", id="scalar", label="Subject", op="revise", ts=first["ts"], state={"aliases": 7}),
+    dict(first, aliases=["Brook"], aliasSources=encode_alias_sources([dict(alias="Brook", sources=["first"])]))])
 plan = replay_plan(records, org_id="alias-org", graph_id="alias-graph", derived=derived)
-print(json.dumps([to_dollar_placeholders(s) for s in plan]))
-`], { cwd: REPO_ROOT, encoding: 'utf8' }));
+print(json.dumps([to_dollar_placeholders(s) for s in plan], ensure_ascii=False))
+`], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
   for (const [sql, params] of plan) await db.query(sql, params);
   const { rows } = await db.query(`
     SELECT node_key, name, props, embedding FROM public.subject WHERE org_id = 'alias-org'
@@ -1757,13 +1767,21 @@ import json, sys
 from tortoise.entity_visibility import filter_scoped_entity_payload
 
 rows = json.load(sys.stdin)
-assert {r["node_key"] for r in rows} == {"keep", "fill", "reject", "retain"}
+assert {r["node_key"] for r in rows} == {"keep", "fill", "reject", "retain", "scalar"}
 for row in rows:
     assert row["name"] == "River"
-    assert row["embedding"] == (None if row["node_key"] == "reject" else [1, 0] + [0] * 382)
     props = row["props"]
-    assert props["aliases"] == ["Team ➊.", "Group Ⅱ.", "Room ².", "The 東.", "Cafe\\u0301.", "#➋"], props
-    assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == [], props
+    if row["node_key"] == "scalar":
+        assert props["aliases"] == ["Brook"] and props["_aliasText"] == "Brook", props
+        original, added = ["Brook"], []
+    else:
+        assert row["embedding"] == (None if row["node_key"] == "reject" else [1, 0] + [0] * 382)
+        original = ["Team ➊.", "Group Ⅱ.", "Room ².", "The 東.", "Cafe\\u0301.", "#➋",
+                    "Block \\U0001ccd6", "q\\u0301\\U000113ce", "\\U000105d2\\u0307"]
+        added = ["Delta"]
+    assert props["aliases"] == original + added, props
+    assert filter_scoped_entity_payload(props, visible_ids={"first"})["aliases"] == original, props
+    assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == added, props
 `], { cwd: REPO_ROOT, input: JSON.stringify(rows) });
   await db.exec('ROLLBACK');
   console.log('✓ Subject re-mentions preserve Unicode alias scope and surviving vectors');

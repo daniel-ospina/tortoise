@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from contextlib import closing
 
 import pytest
@@ -105,7 +106,29 @@ def test_subject_remention(tmp_path, birth, mutate, invalid, reader):
             _check(sdk._lookup_nodes_by_label_in_record([key[1]], labels=("Subject",))[key], status)
 
 
+@pytest.fixture
+def unicode16_compatibility(monkeypatch, birth):
+    """Exercise the PG16 version gap even on Python 3.12's Unicode 15 tables."""
+    from tortoise.record_projection import _unicode_nfkc_map
+
+    normalize = unicodedata.normalize
+    if birth is not None or normalize("NFKC", "\U0001ccd6") == "A":
+        yield
+        return
+
+    def with_outlined_a(form, text):
+        return normalize(form, text.replace("\U0001ccd6", "A") if form == "NFKC" else text)
+
+    monkeypatch.setattr(unicodedata, "normalize", with_outlined_a)
+    _unicode_nfkc_map.cache_clear()
+    try:
+        yield
+    finally:
+        _unicode_nfkc_map.cache_clear()
+
+
 @_cases
+@pytest.mark.usefixtures("unicode16_compatibility")
 @pytest.mark.parametrize("executor", ["replay", "plan"])
 def test_postgres_subject_remention(birth, mutate, invalid, executor):
     from tortoise import record_projection, record_serve
@@ -141,7 +164,7 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
         with conn.cursor() as cur:
             legacy = {
                 "aliases": ["  Brook ", "", "  ", None, 7, "X" * 121, "word " * 9, "Legacy"],
-                "aliasSources": '{"Brook":["private"],"The Brook":"public"}',
+                "aliasSources": '\u00a0\x1c{"Brook":["private"],"The Brook":"public"}\x85\u2003',
             }
             cur.execute("UPDATE public.subject SET props = props || %s::jsonb "
                         "WHERE org_id = %s AND graph_id = %s AND node_key = 'sub-parity'",
@@ -198,7 +221,8 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
             ]))
             apply([incoming], 9, {})
             repaired = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
-            assert filter_scoped_entity_payload(repaired, visible_ids={"public"})["aliases"] == []
+            # The number 7 is not a spelling and cannot own the new string "7".
+            assert filter_scoped_entity_payload(repaired, visible_ids={"public"})["aliases"] == ["7"]
             expected = subject_registration_props(dict(legacy, name=first["name"]), incoming)
             for field in ("aliases", "_aliasText", "aliasSources"):
                 assert repaired[field] == expected[field]
@@ -246,6 +270,8 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
                             (json.dumps({"aliases": ["➊ " * 9]}), *tenant))
             apply([dict(scoped[0], aliases=["New"])], 15, {})
             assert record_serve.read_node(conn, **scope, label="Subject", key="scope")["aliases"] == ["New"]
+            apply(_scalar_alias_events(), 16, {})
+            _check_scalar_alias(record_serve.read_node(conn, **scope, label="Subject", key="scalar"))
 
 
 @pytest.mark.parametrize("denied", [False, True])
@@ -413,6 +439,10 @@ def _scoped_unicode_events():
         ("Team ➊.", "Team ➊"), ("Group Ⅱ.", "Group II"), ("Room ².", "Room 2"),
         ("The\u00a0東.", "東"), ("Cafe\u0301.", "Café"), ("#➋", "➋"),
         ("-➌.", "-➌"), ("➍-", "#➍-"), ("𐐀.", "𐐨"), ("!!!", "!!!"), ("🌊", "🌊"),
+        # Unicode 16 introduced a compatibility letter, a combining class and a composition.
+        *((s, unicodedata.normalize("NFKC", s)) for s in (
+            "Block \U0001ccd6", "q\u0301\U000113ce", "\U000105d2\u0307",
+        )),
     ]
     for source, aliases in zip(("first", "second"), zip(*pairs, strict=True), strict=True):
         yield dict(type="SubjectAdded", id="scope", name="River", aliases=list(aliases),
@@ -427,20 +457,41 @@ def _check_unicode_scope(props):
     assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == []
 
 
-def test_unicode_alias_scope(tmp_path):
-    events = list(_scoped_unicode_events())
-    key = ("Subject", "scope")
-    _check_unicode_scope(fold_events(events).typed_nodes[key])
+def _scalar_alias_events():
+    first = dict(type="SubjectAdded", id="scalar", name="River", ts="2026-12-01T00:00:00Z")
+    return [
+        first,
+        dict(type="EntityMutated", id="scalar", label="Subject", op="revise",
+             state={"aliases": 7}, ts=first["ts"]),
+        dict(first, aliases=["Brook"], aliasSources=encode_alias_sources([
+            dict(alias="Brook", sources=["first"]),
+        ])),
+    ]
+
+
+def _check_scalar_alias(props):
+    assert props["aliases"] == ["Brook"]
+    assert props["_aliasText"] == "Brook"
+    assert alias_source_map(props["aliasSources"]) == {"brook": ["first"]}
+
+
+@pytest.mark.parametrize("records,check", [
+    (_scoped_unicode_events, _check_unicode_scope), (_scalar_alias_events, _check_scalar_alias),
+])
+def test_unicode_alias_scope(tmp_path, records, check):
+    events = list(records())
+    key = ("Subject", events[0]["id"])
+    check(fold_events(events).typed_nodes[key])
     with closing(TortoiseSDK(str(tmp_path / "scope.db"),
                              event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
         for event in events:
             sdk._get_event_log().append(event)
         proj = sdk._get_proj()
         proj.rebuild_all(str(tmp_path), confirm_destructive=True)
-        rows = proj.g.ro_query("MATCH (s:Subject {id:'scope'}) RETURN properties(s)").result_set
-        _check_unicode_scope(rows[0][0])
+        rows = proj.g.ro_query("MATCH (s:Subject {id:$id}) RETURN properties(s)", {"id": key[1]}).result_set
+        check(rows[0][0])
         sdk._get_event_log().mark_cache_skipped()
-        _check_unicode_scope(sdk._lookup_nodes_by_label_in_record(["scope"], labels=("Subject",))[key])
+        check(sdk._lookup_nodes_by_label_in_record([key[1]], labels=("Subject",))[key])
 
 
 @pytest.mark.parametrize("denied", [False, True])
