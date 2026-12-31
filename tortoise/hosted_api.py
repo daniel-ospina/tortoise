@@ -4473,9 +4473,26 @@ def _capture_recovery_learn_tenancy(org_id: str, box: dict) -> None:
         if namespaces:
             current["namespaces"] = namespaces
         if entry.get("default_graph_id"):
+            if entry["default_graph_id"] != current.get("default_graph_id"):
+                # ⛔ THE DEFAULT ID AND ITS NAMESPACE ARE ONE IDENTITY (#17882
+                # review P1): a new default id learned WITHOUT a matching
+                # namespace makes the previously stored namespace stale, and
+                # pairing them would open one graph while binding another
+                # graph's record tenant. Drop the stale namespace unless this
+                # same observation carried it.
+                current.pop("default_namespace", None)
             current["default_graph_id"] = entry["default_graph_id"]
         if entry.get("default_namespace"):
-            current["default_namespace"] = entry["default_namespace"]
+            if (entry.get("default_graph_id")
+                    and entry["default_graph_id"] == current.get(
+                        "default_graph_id")):
+                current["default_namespace"] = entry["default_namespace"]
+            elif not entry.get("default_graph_id") and not current.get(
+                    "default_graph_id"):
+                # A namespace with no default id at all (org-wide envelope on
+                # an org whose default id was never learned) is not an identity
+                # — record nothing that could be paired with a later id.
+                pass
         if _json.dumps(current, sort_keys=True) == before:
             return
         data[str(org_id)] = current
@@ -4542,6 +4559,7 @@ def _resolve_learned_tenancy(learned: dict,
         # the graph its record tenant names. Without it the SDK opens the
         # demoted `org_{id}` graph while the record row files under the
         # promoted graph's tenant — turns in one graph, rows under another.
+        # The pair is only served when the record carries BOTH as one identity.
         if learned.get("default_namespace"):
             out["graph_namespace"] = learned["default_namespace"]
         return out

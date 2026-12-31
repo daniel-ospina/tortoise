@@ -486,13 +486,15 @@ def read_staged_meta(path: str) -> dict:
     including a SHORT file (a truncated header is not a header).
     """
     try:
-        with open(path, encoding="utf-8") as fh:
-            # #17817 (AT4): `max_header` — the header is ONE small JSON line, so
-            # a file whose first "line" is the whole payload (no newline, a
-            # corrupt write, a foreign writer) must not be read into memory by
-            # a recovery pass. Read at most the cap plus one byte and treat a
-            # header that does not terminate inside it as unreadable.
-            line = fh.readline(CAPTURE_RECOVERY_MAX_HEADER_BYTES + 1)
+        # #17817 (AT4): `max_header` — the header is ONE small JSON line, so a
+        # file whose first "line" is the whole payload (no newline, a corrupt
+        # write, a foreign writer) must not be read into memory by a recovery
+        # pass. Read BYTES (the cap is a byte cap: a multi-byte UTF-8 header
+        # could otherwise pass a character-count check at >64 KiB — #17882
+        # review P3), at most the cap plus one byte.
+        with open(path, "rb") as fh:
+            raw_line = fh.readline(CAPTURE_RECOVERY_MAX_HEADER_BYTES + 1)
+        line = raw_line.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         # #17882 review P1: a NON-UTF-8 first line raises UnicodeDecodeError (a
         # ValueError, not OSError). Letting it escape aborts the WHOLE recovery
@@ -501,7 +503,7 @@ def read_staged_meta(path: str) -> dict:
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} is unreadable: "
             f"{type(exc).__name__}: {exc}") from exc
-    if len(line) > CAPTURE_RECOVERY_MAX_HEADER_BYTES:
+    if len(raw_line) > CAPTURE_RECOVERY_MAX_HEADER_BYTES:
         raise StagedBodyUnavailable(
             f"staged capture body {path!r} carries no header line within "
             f"{CAPTURE_RECOVERY_MAX_HEADER_BYTES} bytes")
@@ -721,7 +723,13 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     # next slice's work list, bounded to `CAPTURE_RECOVERY_MAX_SCAN`.
     all_deferred_in: list[tuple[str, float]] = []
     if cursor is not None:
-        for entry in list(cursor.get("deferred") or []):
+        raw_deferred = cursor.get("deferred")
+        # #17882 review P2: a CORRUPT persisted value (`{"deferred": 1}`) must
+        # not raise TypeError out of the slice — the cursor is our own state
+        # file and an unreadable shape is treated as "no deferred entries".
+        if not isinstance(raw_deferred, (list, tuple)):
+            raw_deferred = ()
+        for entry in raw_deferred:
             try:
                 m, p = entry
                 all_deferred_in.append((str(p), float(m)))
