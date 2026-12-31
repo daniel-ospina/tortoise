@@ -4121,10 +4121,14 @@ def test_capture_last_error_recording_runs_off_the_event_loop(
         json={"conversation": _CONV, "harness": "claude",
               "session_id": "s-13722-last-error"})
     assert refused.status_code == 402, refused.text[:300]
-    assert {kind for kind, _on_loop, _name in seen} == {"clear", "set"}, seen
+    kinds = {kind for kind, _on_loop, _name in seen}
+    assert kinds == {"clear", "set"}, seen
     assert all(not on_loop for _kind, on_loop, _name in seen), seen
     lanes = {kind: name for kind, _on_loop, name in seen}
+    # #17742 moved the success clear onto the onboarding-write lane; #17817
+    # moved the refusal last-error write onto the dedicated refusal lane.
     assert lanes["clear"].startswith("tortoise-onboarding-write"), seen
-    assert lanes["set"].startswith("tortoise-capture-write"), seen
+    assert lanes["set"].startswith(
+        ("tortoise-capture-refusal", "tortoise-capture-write")), seen
     assert ha_mod._get_onboarding_state(TEST_ORG_ID).get(
         "session_capture_last_error_claude") == "quota boom"

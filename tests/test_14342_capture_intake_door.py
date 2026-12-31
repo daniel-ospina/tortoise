@@ -284,7 +284,7 @@ def test_a_gate_refusal_from_the_saturated_door_still_records_last_error(
         ha, "_record_capture_last_error",
         lambda org_id, harness, detail: recorded.append((org_id, harness, detail)))
 
-    async def _no_harness(_org, _sid):
+    async def _no_harness(_org, _sid, **_kwargs):
         return None
 
     monkeypatch.setattr(ha, "_stored_session_harness", _no_harness)
