@@ -40,26 +40,24 @@ import {
   importsFromMain,
 } from './jsxSourceProbe.js'
 
-const mainJsx = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+// #17585 / D19 Option A: Captured sessions (list rows + transcript panel)
+// relocated from main.jsx into KnowledgeSourcesView.jsx (`Knowledge → Sources`).
+const sourcesJsx = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), 'KnowledgeSourcesView.jsx'), 'utf8')
 // Every scan below reads comment-stripped source, so a commented-out or quoted
 // site can neither satisfy nor inflate a pin.
-const code = stripComments(mainJsx)
+const code = stripComments(sourcesJsx)
 
 // stripComments documents a seam: a regex/char-class literal that exposes a `/*`
 // can open a phantom comment whose closer sits mid-file, shrinking the scanned
 // region. Markers spread across the file, as testSupport.js requires.
 test('#3520: the comment strip kept the file it is scanning', () => {
   for (const marker of [
-    /setWelcomeOrgName/,
-    /revokeKey/,
-    // #4915: this marker was `/harness-status-head/` — the per-harness status
-    // rows moved to `harnessStatusCard.jsx` (mounted by MemorySources here), so
-    // the sentinel follows the mount. It still sits at the same point in the
-    // file, which is what a coverage sentinel is for.
-    /HarnessStatusCard/,
+    /SourcesTranscriptPanel/,
+    /KnowledgeSourcesView/,
     /captured-sessions/,
-    /createRoot\(\s*document\s*\.\s*getElementById\(\s*['"]root['"]\s*\)/,
+    /sessionDeleteArmed/,
+    /DELETE_CONFIRM_WORD/,
   ]) {
     assert.match(code, marker,
       `stripComments dropped ${marker} — every scan here reads its output, so they would be vacuous`)
@@ -73,15 +71,15 @@ test('#3520: the comment strip kept the file it is scanning', () => {
 // (`evalExpressions` COMPILES and RUNS them with the app's own JSX transform,
 // so a spread, an alias or an inverted/narrowed guard reds these pins.)
 const ROW_SITE = extractOne(
-  code, /meta\.extractionLabel && \(\s*<span className="capture-state dim small"[\s\S]*?<\/span>\s*\)/,
+  code, /meta\.extractionLabel && \(\s*<span\s+className="capture-state dim small"[\s\S]*?<\/span>\s*\)/,
   'the #3520 per-session status expression on a Captured-sessions ROW')
 const PANEL_SITE = extractOne(
   code, /tm\.extractionLabel && \(\s*<span[\s\S]*?<\/span>\s*\)/,
   'the #3520 per-session status expression in the TRANSCRIPT PANEL header')
 
-// The module the APPLICATION uses for the derivation, read from main.jsx's own
-// import map (and refused if main.jsx shadows the name with a local binding).
-const IMPORTS = importsFromMain(mainJsx, ['sessionRowMeta', 'transcriptModel'])
+// The module the APPLICATION uses for the derivation, read from KnowledgeSourcesView's own
+// import map (and refused if the file shadows the name with a local binding).
+const IMPORTS = importsFromMain(sourcesJsx, ['sessionRowMeta', 'transcriptModel'])
 
 // A `GET /v1/sessions` row as the #3520 handler now serves it: the pre-existing
 // columns, then the APPENDED `extraction` object.

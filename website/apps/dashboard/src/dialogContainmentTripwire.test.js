@@ -23,6 +23,7 @@ import { dirname, join } from 'node:path'
 const here = dirname(fileURLToPath(import.meta.url))
 const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
 const profileJsx = readFileSync(join(here, 'profile.jsx'), 'utf8')
+const knowledgeSourcesJsx = readFileSync(join(here, 'KnowledgeSourcesView.jsx'), 'utf8')
 const focusJs = readFileSync(join(here, 'dialogFocus.js'), 'utf8')
 
 /** The source window starting at `needle` (asserted present). */
@@ -70,9 +71,14 @@ test('#2577: all four dialogs wrap Tab/Shift+Tab via containTabFocus', () => {
   // wizard): it is a real modal, so it owes the same containment, and the count
   // moves 7 → 8 rather than the new surface slipping in unwired.
   // #16013 added the GitHub issues/docs source-configuration modal: 8 → 9.
-  assert.equal(count(mainJsx, 'containTabFocus(e.currentTarget'), 9,
-    'create-team + reveal-key + configured-packs + the four #8670 surfaces + the #14907 advance warning '
+  // #17585 / D19 Option A relocated captured-session delete from main.jsx into
+  // KnowledgeSourcesView.jsx (`Knowledge → Sources`), so main.jsx holds 8 and
+  // KnowledgeSourcesView.jsx holds 1 (all 9 still wired & pinned).
+  assert.equal(count(mainJsx, 'containTabFocus(e.currentTarget'), 8,
+    'create-team + reveal-key + configured-packs + the three remaining #8670 main.jsx surfaces + the #14907 advance warning '
     + '+ the #16013 source modal must each call containTabFocus on Tab')
+  assert.equal(count(knowledgeSourcesJsx, 'containTabFocus(e.currentTarget'), 1,
+    'captured-session delete in KnowledgeSourcesView.jsx must call containTabFocus on Tab')
   assert.match(windowFrom(mainJsx, 'aria-labelledby="integration-source-modal-title"', 900),
     /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
     '#16013 source modal: Tab containment')
@@ -132,7 +138,10 @@ test('#2577: all four dialogs make the background inert while open, cleanup-guar
   // #14907 wave 3: 9 → 10 for the wizard's advance warning (keyed on the DERIVED
   // `wizardAdvanceWarnArmed`, so the release runs on close).
   // #16013: 10 → 11 for the GitHub issues/docs source modal (`sourceModalArmed`).
-  assert.equal(count(mainJsx, 'applyBackgroundInert(el, document)'), 11)
+  // #17585 / D19 Option A: captured-session delete moved to KnowledgeSourcesView.jsx
+  // (11 → 10 in main.jsx + 1 in KnowledgeSourcesView.jsx).
+  assert.equal(count(mainJsx, 'applyBackgroundInert(el, document)'), 10)
+  assert.equal(count(knowledgeSourcesJsx, 'applyBackgroundInert(el, document)'), 1)
   assert.equal(count(profileJsx, 'applyBackgroundInert(el, document)'), 1)
   // each effect is guarded on a real document (node/SSR) and returns a
   // cleanup — a missing cleanup leaves the page inert forever
