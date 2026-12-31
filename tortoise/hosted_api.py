@@ -8603,7 +8603,8 @@ async def _lifespan(app):
     # logger, so they only exist after init — wrap them here too (#16972).
     _disable_event_loop_traceback_source_reads()
 
-    async with mcp_http_app.lifespan(mcp_http_app), _capture_recovery_lifespan():
+    async with mcp_http_app.lifespan(mcp_http_app):
+        _enter_capture_recovery_lifespan()
         try:
             # ── #3284 Move A: pre-pay the first contacts, behind the listener.
             # Two bounded calls (JWKS + control plane) in one background task, so
@@ -9165,37 +9166,40 @@ async def _lifespan(app):
             _arm_health_probe_refresher(app)
             yield
         finally:
-            # ── shutdown: disarm the watchdog before the heartbeat task is
-            # cancelled (see _stop_liveness), then cancel the loop tasks.
-            # NOTE: the capture pool is deliberately NOT shut down here. See
-            # `_dispose_capture_executor` (module level, defined with the pool
-            # above) — a lifespan may legally run more
-            # than once in a process (this repo's own suite does), and shutting a
-            # process-global singleton down from a lifespan poisons every later
-            # `submit()` with "cannot schedule new futures after shutdown".
-            with suppress(Exception):
-                await _stop_liveness(app)
-            # #10893/#14280: drain THIS loop's remaining capture work AND detached
-            # telemetry writes inside ONE shared bounded deadline. They are NOT
-            # awaited by the request that scheduled them, so a still-pending one
-            # would be destroyed with the loop — losing the last ``last_used_at``
-            # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
-            # must not hold shutdown open, and neither drain may become a shutdown
-            # FAILURE — hence the suppression, matching the step above.
-            _shutdown_deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
-            with suppress(Exception):
-                _loop = asyncio.get_running_loop()
-                await _drain_shutdown_work(_loop, deadline=_shutdown_deadline)
-            # #16529: drain the bounded async write-embedding queue before the
-            # process exits. The wait is off-loop (it blocks a worker thread, not
-            # the event loop) and spends the SAME bounded shutdown deadline rather
-            # than buying a second five seconds; a wedged backing must not hold
-            # shutdown open.
-            with suppress(Exception):
-                await _drain_write_embed_queue(_shutdown_deadline)
-            # ── #17428: shut down the lifespan's default executor last, after
-            # shutdown drain work, and leave the loop usable for re-entry.
-            _shutdown_default_executor()
+            try:
+                # ── shutdown: disarm the watchdog before the heartbeat task is
+                # cancelled (see _stop_liveness), then cancel the loop tasks.
+                # NOTE: the capture pool is deliberately NOT shut down here. See
+                # `_dispose_capture_executor` (module level, defined with the pool
+                # above) — a lifespan may legally run more
+                # than once in a process (this repo's own suite does), and shutting a
+                # process-global singleton down from a lifespan poisons every later
+                # `submit()` with "cannot schedule new futures after shutdown".
+                with suppress(Exception):
+                    await _stop_liveness(app)
+                # #10893/#14280: drain THIS loop's remaining capture work AND detached
+                # telemetry writes inside ONE shared bounded deadline. They are NOT
+                # awaited by the request that scheduled them, so a still-pending one
+                # would be destroyed with the loop — losing the last ``last_used_at``
+                # bump (#1854) or a capture's terminal outcome (#14280). A wedged write
+                # must not hold shutdown open, and neither drain may become a shutdown
+                # FAILURE — hence the suppression, matching the step above.
+                _shutdown_deadline = time.monotonic() + _CAPTURE_SHUTDOWN_BUDGET_S
+                with suppress(Exception):
+                    _loop = asyncio.get_running_loop()
+                    await _drain_shutdown_work(_loop, deadline=_shutdown_deadline)
+                # #16529: drain the bounded async write-embedding queue before the
+                # process exits. The wait is off-loop (it blocks a worker thread, not
+                # the event loop) and spends the SAME bounded shutdown deadline rather
+                # than buying a second five seconds; a wedged backing must not hold
+                # shutdown open.
+                with suppress(Exception):
+                    await _drain_write_embed_queue(_shutdown_deadline)
+                # ── #17428: shut down the lifespan's default executor last, after
+                # shutdown drain work, and leave the loop usable for re-entry.
+                _shutdown_default_executor()
+            finally:
+                _exit_capture_recovery_lifespan()
 
 app = FastAPI(title="Tortoise Hosted API", version=tortoise.__version__, lifespan=_lifespan)
 
