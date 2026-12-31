@@ -952,8 +952,8 @@ def require_backup_key() -> bytes:
 # ── row counts (the measurement the drill is decided by) ────────────────────
 
 
-def _default_connector(dsn: str):
-    """Connect to exactly the coordinates `libpq_env` resolved — nothing ambient.
+def _connect_kwargs(dsn: str) -> dict[str, object]:
+    """Pin the driver to the coordinates resolved by `libpq_env`.
 
     ⛔ THE RAW DSN WAS THE HOLE (#9601 review cycle 7, P2 — measured: a target with
     no port plus an ambient `PGPORT` reached the record's port, and an ambient
@@ -964,13 +964,6 @@ def _default_connector(dsn: str):
     verdict rests on, so it is built from the same resolution the guard compared:
     explicit keywords, a pinned port, and no fallback to the ambient environment.
     """
-    try:
-        import psycopg2
-    except ImportError as e:
-        raise RecordBackupUnavailable(
-            "psycopg2 is not installed — the record cannot be counted, so a "
-            "restore cannot be verified. Install the `postgres` extra."
-        ) from e
     env = libpq_env(dsn, ambient=True)
     kwargs: dict[str, object] = {
         # EXPLICIT, not `parts.port or 5432`: an absent port must not let an ambient
@@ -991,7 +984,18 @@ def _default_connector(dsn: str):
     ):
         if libpq_key in env:
             kwargs[kwarg] = env[libpq_key]
-    return psycopg2.connect(**kwargs)
+    return kwargs
+
+
+def _default_connector(dsn: str):
+    try:
+        import psycopg2
+    except ImportError as e:
+        raise RecordBackupUnavailable(
+            "psycopg2 is not installed — the record cannot be counted, so a "
+            "restore cannot be verified. Install the `postgres` extra."
+        ) from e
+    return psycopg2.connect(**_connect_kwargs(dsn))
 
 
 #: SQLSTATEs that mean "this cannot work until somebody edits a config".

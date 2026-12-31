@@ -19,7 +19,7 @@ import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -126,8 +126,21 @@ def _sample_payload(receipt_id: str, window: str = "24h") -> dict[str, Any]:
 
 
 def _replace_db_name(dsn: str, db_name: str) -> str:
-    parts = urlsplit(dsn)
-    return urlunsplit((parts.scheme, parts.netloc, f"/{db_name}", parts.query, parts.fragment))
+    # Preserve the query so the identity guard can reject coordinate overrides.
+    return urlunsplit(urlsplit(dsn)._replace(path=f"/{db_name}"))
+
+
+def _connect_pinned(psycopg2, dsn: str):
+    return psycopg2.connect(**rb._connect_kwargs(dsn))
+
+
+def _refuse_ambiguous_pgport(*labeled_dsns: tuple[str, str]) -> None:
+    if os.environ.get("PGPORT"):
+        for label, dsn in labeled_dsns:
+            if "PGPORT" not in rb.libpq_env(dsn, ambient=True):
+                raise rb.RecordRestoreRefused(
+                    f"PGPORT is set but the {label} DSN omits an explicit port"
+                )
 
 
 def _driver():
@@ -215,37 +228,42 @@ def _pg_client_runner(workdir: Path):
 @pytest.fixture(scope="module")
 def isolated_record_db():
     """Disposable DB with production-compatible `ON DELETE CASCADE` + `deleted_at`."""
-    base_dsn, psycopg2 = _driver()
+    with _isolated_record_db(*_driver()) as db:
+        yield db
+
+
+@contextlib.contextmanager
+def _isolated_record_db(base_dsn, psycopg2):
     from tests.test_9078_record_written_by_production_path import RECORD_MIGRATION_FILES
 
     db_name = f"tortoise_17571_{uuid.uuid4().hex[:12]}"
-    admin = psycopg2.connect(base_dsn)
-    admin.autocommit = True
-    try:
+    test_dsn = _replace_db_name(base_dsn, db_name)
+    rb.refuse_same_database(base_dsn, test_dsn)
+    _refuse_ambiguous_pgport(("base", base_dsn), ("test", test_dsn))
+
+    with contextlib.closing(_connect_pinned(psycopg2, base_dsn)) as admin:
+        admin.autocommit = True
         with admin.cursor() as cur:
             cur.execute(f'CREATE DATABASE "{db_name}"')
-    finally:
-        admin.close()
 
-    test_dsn = _replace_db_name(base_dsn, db_name)
-    conn = psycopg2.connect(test_dsn)
-    conn.autocommit = True
     try:
-        with conn.cursor() as cur:
-            cur.execute(_PROD_COMPAT_PREAMBLE)
-            for path in RECORD_MIGRATION_FILES:
-                cur.execute(path.read_text(encoding="utf-8"))
-        yield test_dsn, conn, psycopg2
+        with contextlib.closing(_connect_pinned(psycopg2, test_dsn)) as conn:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT current_database()")
+                if cur.fetchone() != (db_name,):
+                    raise rb.RecordRestoreRefused(
+                        "current_database() differs from the disposable database"
+                    )
+                cur.execute(_PROD_COMPAT_PREAMBLE)
+                for path in RECORD_MIGRATION_FILES:
+                    cur.execute(path.read_text(encoding="utf-8"))
+            yield test_dsn, conn, psycopg2
     finally:
-        with contextlib.suppress(Exception):
-            conn.close()
-        drop_admin = psycopg2.connect(base_dsn)
-        drop_admin.autocommit = True
-        try:
+        with contextlib.closing(_connect_pinned(psycopg2, base_dsn)) as drop_admin:
+            drop_admin.autocommit = True
             with drop_admin.cursor() as cur:
                 cur.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
-        finally:
-            drop_admin.close()
 
 
 # ── DB-free unit tests ──────────────────────────────────────────────────────
@@ -376,7 +394,7 @@ def test_pg_two_tier_immutability_grant_drift_repair_and_unified_trigger(isolate
         eid = _insert_receipt(cur, org_id=org_id, graph_id=graph_id, receipt_id="rcpt_imm_1")
 
     # Runtime role: 42501 even when app.record_journal_purge='on'.
-    app_conn = psycopg2.connect(_app_role_dsn(test_dsn))
+    app_conn = _connect_pinned(psycopg2, _app_role_dsn(test_dsn))
     app_conn.autocommit = False
     try:
         with app_conn.cursor() as cur:
@@ -404,7 +422,7 @@ def test_pg_two_tier_immutability_grant_drift_repair_and_unified_trigger(isolate
         app_conn.close()
 
     # Privileged role (table owner): trigger raises P0001 with table-specific text.
-    tx_conn = psycopg2.connect(test_dsn)
+    tx_conn = _connect_pinned(psycopg2, test_dsn)
     tx_conn.autocommit = False
     try:
         with tx_conn.cursor() as cur:
@@ -447,7 +465,7 @@ def test_pg_two_tier_immutability_grant_drift_repair_and_unified_trigger(isolate
 
     # Explicit service_role verification: row-level trigger must refuse UPDATE
     # and DELETE with purge unset, and refuse UPDATE even with purge 'on'.
-    svc_conn = psycopg2.connect(test_dsn)
+    svc_conn = _connect_pinned(psycopg2, test_dsn)
     svc_conn.autocommit = False
     try:
         with svc_conn.cursor() as cur:
@@ -506,7 +524,7 @@ def test_pg_two_tier_immutability_grant_drift_repair_and_unified_trigger(isolate
             )
             assert cur.fetchall() == [(eid,)]
 
-    purge_conn = psycopg2.connect(test_dsn)
+    purge_conn = _connect_pinned(psycopg2, test_dsn)
     purge_conn.autocommit = False
     try:
         with purge_conn.cursor() as cur:
@@ -548,7 +566,7 @@ def test_pg_rls_force_rls_and_cross_tenant_isolation(isolated_record_db):
         for org, graph in tenants:
             _seed_org_and_graph(cur, org, graph)
 
-    app_conn = psycopg2.connect(_app_role_dsn(test_dsn))
+    app_conn = _connect_pinned(psycopg2, _app_role_dsn(test_dsn))
     app_conn.autocommit = False
     try:
         # Both keys must be reusable even within the same organization.
@@ -560,7 +578,7 @@ def test_pg_rls_force_rls_and_cross_tenant_isolation(isolated_record_db):
                 )
                 assert cur.rowcount == 1
 
-        with contextlib.closing(psycopg2.connect(test_dsn)) as reader:
+        with contextlib.closing(_connect_pinned(psycopg2, test_dsn)) as reader:
             for scope, expected in ((org_a, tenants[:2]), (org_b, tenants[2:]), (None, [])):
                 with reader, reader.cursor() as cur:
                     cur.execute("SET LOCAL ROLE authenticated")
@@ -649,7 +667,7 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
 
         _seed_org_and_graph(cur, org_id, graph_id)
 
-    tx_conn = psycopg2.connect(test_dsn)
+    tx_conn = _connect_pinned(psycopg2, test_dsn)
     tx_conn.autocommit = False
     try:
         with tx_conn.cursor() as cur:
@@ -707,9 +725,13 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
             cur.execute("SELECT public.purge_org_record(%s)", (org_id,))
 
 
-def test_record_backup_refuses_equivalent_scratch_before_connecting(tmp_path, monkeypatch):
+@pytest.fixture
+def clean_libpq_env(monkeypatch):
     for name in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGPORT"):
         monkeypatch.delenv(name, raising=False)
+
+
+def test_record_backup_refuses_equivalent_scratch_before_connecting(tmp_path, clean_libpq_env):
     driver = Mock()
     with pytest.raises(rb.RecordRestoreRefused, match="SAME database"):
         _run_backup_round_trip(
@@ -734,37 +756,111 @@ def test_record_backup_refuses_equivalent_scratch_before_connecting(tmp_path, mo
             "postgresql://scratch@127.0.0.1/record",
             "scratch",
         ),
+        (
+            "postgresql://source@127.0.0.1/record",
+            "postgresql://scratch@127.0.0.1/scratch",
+            "source",
+        ),
     ],
 )
+@pytest.mark.parametrize("pgport", ["55432", "   "])
 def test_record_backup_refuses_ambiguous_ambient_pgport_before_connecting(
-    tmp_path, monkeypatch, source_dsn, scratch_dsn, missing_port
+    tmp_path, monkeypatch, clean_libpq_env, source_dsn, scratch_dsn, missing_port, pgport
 ):
-    for name in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("PGPORT", "55432")
+    monkeypatch.setenv("PGPORT", pgport)
     driver = Mock()
     with pytest.raises(rb.RecordRestoreRefused, match=rf"PGPORT.*{missing_port} DSN"):
         _run_backup_round_trip(source_dsn, scratch_dsn, driver, tmp_path)
     driver.connect.assert_not_called()
 
 
-def test_connect_pinned_uses_explicit_libpq_coordinates(monkeypatch):
+@pytest.mark.parametrize("query", ["", "?connect_timeout=0", "?connect_timeout=13"])
+def test_connect_pinned_uses_explicit_libpq_coordinates(monkeypatch, clean_libpq_env, query):
     monkeypatch.setenv("PGPORT", "55432")
     monkeypatch.setenv("PGDATABASE", "other")
     monkeypatch.setenv("PGUSER", "other")
     monkeypatch.setenv("PGCONNECT_TIMEOUT", "99")
     driver = Mock()
-    _connect_pinned(driver, "postgresql://source@127.0.0.1/record")
+    _connect_pinned(driver, "postgresql://source@127.0.0.1/record" + query)
     args, kwargs = driver.connect.call_args
     assert not args
     assert kwargs["host"] == "127.0.0.1"
     assert kwargs["port"] == "5432"
     assert kwargs["dbname"] == "record"
     assert kwargs["user"] == "source"
-    assert int(kwargs["connect_timeout"]) == rb.RECORD_CONNECT_TIMEOUT_S
+    assert kwargs["connect_timeout"] == rb.RECORD_CONNECT_TIMEOUT_S
 
     _connect_pinned(driver, "postgresql://scratch@127.0.0.1:55432/record")
     assert driver.connect.call_args.kwargs["port"] == "55432"
+
+
+@pytest.mark.parametrize("query", ["?dbname=base", "?%64bname=base", "?port=55432", ""])
+def test_isolated_db_refuses_ambiguous_target_before_connecting(monkeypatch, clean_libpq_env, query):
+    if not query:
+        monkeypatch.setenv("PGPORT", "   ")
+    driver = Mock()
+    with (
+        pytest.raises(rb.RecordRestoreRefused, match="query string" if query else "PGPORT"),
+        _isolated_record_db("postgresql://owner@127.0.0.1/base" + query, driver),
+    ):
+        pytest.fail("ambiguous database accepted")
+    driver.connect.assert_not_called()
+
+
+def test_isolated_db_checks_identity_before_schema_setup(clean_libpq_env):
+    driver = Mock()
+    admin, conn, drop_admin = MagicMock(), MagicMock(), MagicMock()
+    driver.connect.side_effect = [admin, conn, drop_admin]
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.fetchone.return_value = ("base",)
+    with (
+        pytest.raises(rb.RecordRestoreRefused, match="current_database"),
+        _isolated_record_db("postgresql://owner@127.0.0.1/base?sslmode=disable", driver),
+    ):
+        pytest.fail("wrong database accepted")
+    cur.execute.assert_called_once_with("SELECT current_database()")
+    conn.close.assert_called_once()
+    db_name = driver.connect.call_args_list[1].kwargs["dbname"]
+    assert db_name != "base"
+    drop_admin.cursor.return_value.__enter__.return_value.execute.assert_called_once_with(
+        f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'
+    )
+    for connection, expected in zip(
+        driver.connect.call_args_list, ("base", db_name, "base"), strict=True
+    ):
+        assert not connection.args
+        assert connection.kwargs["dbname"] == expected
+        assert connection.kwargs["sslmode"] == "disable"
+        assert connection.kwargs["connect_timeout"] == rb.RECORD_CONNECT_TIMEOUT_S
+
+
+def test_backup_round_trip_pins_source_scratch_and_verification(tmp_path, monkeypatch, clean_libpq_env):
+    from tests import test_9078_record_written_by_production_path as record_tests
+
+    driver = MagicMock()
+
+    def seed_receipt(cursor, *, disclosure, commit_attempt_id, **_):
+        cursor.fetchone.return_value = (
+            None, None, None, None, "event", None, None, disclosure, commit_attempt_id, None,
+        )
+        return "event"
+
+    monkeypatch.setattr(record_tests, "_ensure_record_schema", Mock())
+    monkeypatch.setattr(f"{__name__}._insert_receipt", seed_receipt)
+    monkeypatch.setenv(PG_CLIENT_IMAGE_ENV, "unused")
+    verdict = {"verdict": "RESTORED", "scratch_reset": True, "tables": [TABLE_NAME]}
+    monkeypatch.setattr(rb, "run_restore_drill", Mock(return_value=verdict))
+    _run_backup_round_trip(
+        "postgresql://source@127.0.0.1/record?connect_timeout=0",
+        "postgresql://scratch@127.0.0.1:55432/record?connect_timeout=13",
+        driver,
+        tmp_path,
+    )
+    common = {"host": "127.0.0.1", "dbname": "record", "connect_timeout": rb.RECORD_CONNECT_TIMEOUT_S}
+    scratch = call(user="scratch", port="55432", **common)
+    assert driver.connect.call_args_list == [
+        call(user="source", port="5432", **common), scratch, scratch,
+    ]
 
 
 def test_pg_record_backup_round_trip_reset_scratch_and_pre_migration_refusal(tmp_path):
@@ -776,33 +872,9 @@ def test_pg_record_backup_round_trip_reset_scratch_and_pre_migration_refusal(tmp
     _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path)
 
 
-def _connect_pinned(psycopg2, dsn: str):
-    """Use the same coordinates as the identity guard and backup connector."""
-    env = rb.libpq_env(dsn, ambient=True)
-    kwargs = {"port": env.get("PGPORT", "5432"), "dbname": env["PGDATABASE"]}
-    for key, param in (
-        ("PGHOST", "host"),
-        ("PGUSER", "user"),
-        ("PGPASSWORD", "password"),
-        ("PGHOSTADDR", "hostaddr"),
-        ("PGSSLMODE", "sslmode"),
-        ("PGSSLROOTCERT", "sslrootcert"),
-        ("PGOPTIONS", "options"),
-        ("PGCONNECT_TIMEOUT", "connect_timeout"),
-    ):
-        if key in env:
-            kwargs[param] = env[key]
-    return psycopg2.connect(**kwargs)
-
-
 def _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path):
     rb.refuse_same_database(source_dsn, scratch_dsn)
-    if os.environ.get("PGPORT", "").strip():
-        for label, dsn in (("source", source_dsn), ("scratch", scratch_dsn)):
-            if "PGPORT" not in rb.libpq_env(dsn, ambient=True):
-                raise rb.RecordRestoreRefused(
-                    f"PGPORT is set but the {label} DSN omits an explicit port"
-                )
+    _refuse_ambiguous_pgport(("source", source_dsn), ("scratch", scratch_dsn))
 
     from tests.test_9078_record_written_by_production_path import _ensure_record_schema
 
