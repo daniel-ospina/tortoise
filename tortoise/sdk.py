@@ -81790,6 +81790,24 @@ class TortoiseSDK:
         # that reads `record_ts` (`record_ts=event.get("ts")`); the Object /
         # Subject / Document / Source folds keep their pre-#9419 input dicts
         # byte-identical.
+
+        def confirm_entity_relationships(canonical_id: str) -> None:
+            for relation, writer in (
+                ("authoredBy", proj.create_authored_by),
+                ("ownedBy", proj.create_owned_by),
+                ("managedBy", proj.create_managed_by),
+            ):
+                target = props.get(relation)
+                if not target or (_ce_cache_denial is None and writer(canonical_id, target)):
+                    continue
+                if not self._create_structural_edge_with_denial(
+                        canonical_id, target, relation, projection_missed=True):
+                    from .exceptions import WriteNotLandedError
+
+                    raise WriteNotLandedError(
+                        f"{canonical_id}->{target}:{relation}", getattr(proj, "graph_name", None),
+                        operation="create_edge", record="DirectEdgeCreated")
+
         # #16297 review 4 (P1) + #16385: hold the per-id lock across the
         # reading-value refusal, the CacheFoldDenial arm, `proj.apply`, AND the
         # Event `_emit_event` — the earlier shape released the lock at the foot
@@ -81958,6 +81976,7 @@ class TortoiseSDK:
                 # line even though the caller receives QuotaExceededError (#17771).
                 if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                confirm_entity_relationships(id_val)
                 if _notify_ep_committed:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                     if _entity_report is not None and id_val:
@@ -82128,21 +82147,7 @@ class TortoiseSDK:
                     if _return_apply_result:
                         return _publish_entity_payload(entity), apply_result
                     return _publish_entity_payload(entity)
-                for relation, writer in (
-                    ("authoredBy", proj.create_authored_by),
-                    ("ownedBy", proj.create_owned_by),
-                    ("managedBy", proj.create_managed_by),
-                ):
-                    target = props.get(relation)
-                    if not target or writer(canonical_id, target):
-                        continue
-                    if not self._create_structural_edge_with_denial(
-                            canonical_id, target, relation, projection_missed=True):
-                        from .exceptions import WriteNotLandedError
-
-                        raise WriteNotLandedError(
-                            f"{canonical_id}->{target}:{relation}", getattr(proj, "graph_name", None),
-                            operation="create_edge", record="DirectEdgeCreated")
+                confirm_entity_relationships(canonical_id)
                 if event_type != "SourceCreated" and "tags" in props and isinstance(_ce_tags_for_sync, (list, tuple)):
                     tag_entity_label = "Source" if label == "Document" else label
                     tag_entity_id = canonical_id
@@ -98938,7 +98943,7 @@ class TortoiseSDK:
             targets = proj._resolve_entity(
                 to_id, by_id=True, by_eventId=True, by_url=True)
             # A failed typed write with both endpoints resident is not an eviction.
-            if projection_missed and sources and targets:
+            if projection_missed and _cache_denial is None and sources and targets:
                 return False
             if not sources:
                 sources = self._resolve_entity_in_record(from_id)

@@ -468,9 +468,10 @@ class TestEntityPropsPersisted:
 
     def test_meta_keys_not_stored_as_props(self, sdk):
         """Control keys (edge-wired / structural) never leak as node props."""
+        subject = sdk._create_subject("Alice", "naturalPerson")["id"]
         obj = sdk._create_object(
             "Control Test", "product",
-            authoredBy="alice", ownedBy="team-x", managedBy="pm",
+            authoredBy=subject, ownedBy=subject, managedBy=subject,
         )
         assert "authoredBy" not in obj
         assert "ownedBy" not in obj
