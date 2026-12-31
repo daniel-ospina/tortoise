@@ -309,16 +309,28 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: a158bf82c7240095a9d0ea34be4576962aacc3bf
+cut_at_commit: 473b972e4698cdf72b0b38d58299bf1990ed2b4c
 allowed_transforms:
 - _HTTPToolFilter
 - _MCPV2Transform
 response_fields:
 - response: tortoise_read_tool
   field: graphs[].name / graphs[].id / graphs[].namespace (graph_overview graph_metadata section)
-  emitted_when: 'When graph_overview is called with section="graph_metadata". Hosted rows use the same credential visibility
-    as namespace discovery. The stable ID is null for a legacy row without one. Approved in #17678.'
+  emitted_when: 'When graph_overview is called with section="graph_metadata". Hosted rows use the same credential
+    visibility as namespace discovery. The stable ID is null for a legacy row without one. Approved in #17678.'
   unchanged_when_off: Other sections keep their response shape, including the namespace list from section="graphs".
+- response: tortoise_search
+  field: nextStep
+  emitted_when: A successful hosted workspace read confirms zero live non-operator Points and inactive capture with
+    unrestricted access. Offers tortoise_ingest for a user-approved document or decision. Only structuredContent
+    carries the hint. Text blocks stay unchanged.
+  unchanged_when_off: Yes. No hint on a populated graph, active capture, restricted access or inconclusive checks.
+- response: tortoise_read_tool
+  field: nextStep (graph_overview, including direct workspace tool calls)
+  emitted_when: A successful hosted workspace read confirms zero live non-operator Points and inactive capture with
+    unrestricted access. Offers tortoise_ingest for a user-approved document or decision. Only structuredContent
+    carries the hint. Text blocks stay unchanged.
+  unchanged_when_off: Yes. No hint on a populated graph, active capture, restricted access or inconclusive checks.
 - response: tortoise_get
   field: <row>.direction (type="governance" arm)
   emitted_when: 'the same #14852 key as tortoise_get_entity — `tortoise_get(id, type="governance")` dispatches to
