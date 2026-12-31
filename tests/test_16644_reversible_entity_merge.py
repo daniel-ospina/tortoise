@@ -85,7 +85,7 @@ def _incident_edges(graph, label: str, entity_id: str) -> set[tuple[str, str, st
 @pytest.mark.parametrize(
     ("entity_type", "label", "kind_prop", "kind_val", "about_rel", "reverse_by"),
     [
-        ("object", "Object", "objectKind", "document", "aboutObject", "merged_id"),
+        ("object", "Object", "objectKind", "core:goal", "aboutObject", "merged_id"),
         ("subject", "Subject", "subjectKind", "naturalPerson", "aboutSubject", "merge_id"),
     ],
 )
@@ -131,7 +131,7 @@ def test_reversible_entity_merge_end_to_end_object_and_subject_with_rebuild(
     peer_shared = sdk.create_entity(
         "object",
         "Shared Architecture Spec",
-        props={"objectKind": "document"},
+        props={"objectKind": "core:goal"},
     )["node"]["id"]
 
     # Distinct incoming edges onto A and B (structural about* + property-bearing
@@ -339,7 +339,7 @@ def test_reverse_entity_merge_fail_closed_guards_and_symmetric_suppression(sdk):
 
     # Never-merged entity refuses cleanly.
     solo = sdk.create_entity(
-        "object", "Unmerged Solo Entity", props={"objectKind": "document"}
+        "object", "Unmerged Solo Entity", props={"objectKind": "core:goal"}
     )["node"]["id"]
     with pytest.raises(ValueError, match="No recorded merge provenance receipt"):
         sdk._reverse_entity_merge(solo)
@@ -352,14 +352,14 @@ def test_reverse_entity_merge_fail_closed_guards_and_symmetric_suppression(sdk):
         "object",
         "Legacy Service Gateway",
         props={
-            "objectKind": "document",
+            "objectKind": "core:goal",
             "externalIds": [{"provider": "github", "id": "org/gw-legacy"}],
         },
     )["node"]["id"]
     newer_a = sdk.create_entity(
         "object",
         "Legacy Service Gateways",
-        props={"objectKind": "document"},
+        props={"objectKind": "core:goal"},
     )["node"]["id"]
 
     sdk._approve_merge(older_b, action="merge", target_id=newer_a)

@@ -720,6 +720,12 @@ def summary() -> dict:
     }
 
 
+def _display_reason(reason):
+    if reason in ("credit-paused", "m2-retry-deferred"):
+        return "processing is paused"
+    return str(reason)
+
+
 def format_report(state: dict, *, provider: str | None = None,
                   model: str | None = None,
                   suppress_recommendation: bool = False) -> str:
@@ -766,7 +772,7 @@ def format_report(state: dict, *, provider: str | None = None,
                 f"  - {rec.get('session_id')} [{rec.get('harness') or 'harness?'}]"
                 f" {_as_int(rec.get('turns')) or 0} turn(s), est. "
                 f"{_est if _est is not None else 'cost unknown'} unit(s)"
-                f"{' — ' + str(rec.get('reason')) if rec.get('reason') else ''}")
+                f"{' — ' + _display_reason(rec.get('reason')) if rec.get('reason') else ''}")
     if not suppress_recommendation:
         # Suppressed INSIDE a `--process` run: recommending the action that is
         # already executing reads as a contradiction, and it is the one line a

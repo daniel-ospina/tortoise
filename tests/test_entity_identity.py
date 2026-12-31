@@ -439,7 +439,7 @@ class TestFileHumanApproval:
     def test_single_live_name_resolves(self, sdk_factory):
         sdk = sdk_factory()
         sdk._create_subject("approver-x", "analyst")
-        obj = sdk._create_object("artifact-x", "thing")
+        obj = sdk._create_object("artifact-x")
         result = sdk._record_decision(
             approver_id="approver-x", artifact_id="artifact-x",
             point_ids=[self._claim(sdk)["id"]])
@@ -483,7 +483,7 @@ class TestFileHumanApproval:
                      "subjectKind:'person', status:'live'})")
         proj.g.query("CREATE (n:Source {id:'src-1', url:'alice', "
                      "status:'live'})")
-        obj = sdk._create_object("artifact-w", "thing")
+        obj = sdk._create_object("artifact-w")
         with pytest.raises(AmbiguousEntityName):
             sdk._record_decision(
                 approver_id="alice", artifact_id=obj["id"],
@@ -497,7 +497,7 @@ class TestFileHumanApproval:
         proj = sdk._get_proj()
         proj.g.query("CREATE (s:Subject {id:'X', name:'n1', status:'live'})")
         proj.g.query("CREATE (s:Subject {id:'X', name:'n2', status:'live'})")
-        obj = sdk._create_object("artifact-q", "thing")
+        obj = sdk._create_object("artifact-q")
         with pytest.raises(AmbiguousEntityName):
             sdk._record_decision(
                 approver_id="n1", artifact_id=obj["id"],
@@ -1083,8 +1083,8 @@ _ALLOWED_OPERATOR = {
         # pipelineSlot in declaration order because earlier updates can close
         # or reopen a matching carrier. Only a unique live holder resolves.
         # Both label arms are the same disposition and count (1 each).
-        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Object) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR n.canonical_name IN $legacy " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR (n.status <> \'archived\' AND n.status <> \'deprecated\' AND n.status <> \'outdated\' AND n.status <> \'retracted\' AND n.status <> \'superseded\')) " " AND coalesce(n.outdated, false) = false " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources, n.isClosed, n.pipelineSlot", params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list}, ).result_set': 1,
-        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Subject) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR n.canonical_name IN $legacy " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR (n.status <> \'archived\' AND n.status <> \'deprecated\' AND n.status <> \'outdated\' AND n.status <> \'retracted\' AND n.status <> \'superseded\')) " " AND coalesce(n.outdated, false) = false " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources, n.isClosed, n.pipelineSlot", params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list}, ).result_set': 1,
+        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Object) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR n.canonical_name IN $legacy " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR NOT (n.status IN $ended)) " " AND coalesce(n.outdated, false) = false " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources, n.isClosed, n.pipelineSlot", params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list, "ended": ended_statuses}, ).result_set': 1,
+        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Subject) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR n.canonical_name IN $legacy " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR NOT (n.status IN $ended)) " " AND coalesce(n.outdated, false) = false " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources, n.isClosed, n.pipelineSlot", params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list, "ended": ended_statuses}, ).result_set': 1,
     },
     # #12120 review round 3: ONE new operator-form read, in each of the three
     # `aboutObject` attachment sites — an exactness NARROWING, never an identity
@@ -1519,7 +1519,7 @@ class TestThe12120BlankNameBlindSpot:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            made = sdk._create_object("   ", "document")
+            made = sdk._create_object("   ")
             assert made and made.get("name") == "   ", made
             # read back BY ID: the point of the test is that equality cannot.
             row = g.query("MATCH (o:Object {id:$id}) RETURN o.name, size(o.name)",

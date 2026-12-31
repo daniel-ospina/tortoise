@@ -1,4 +1,4 @@
--- Migration 20261230000000: dedicated append-only Postgres table for talking-point
+-- Migration 20261231000000: dedicated append-only Postgres table for talking-point
 -- outcome receipts (#17571, Option B-tx).
 --
 -- Keeps durable receipt evidence separate from the mutable `public.event`

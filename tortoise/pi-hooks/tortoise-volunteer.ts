@@ -1,4 +1,4 @@
-// tortoise-hook-version: 48
+// tortoise-hook-version: 50
 // Generation 48 (#11674) changes only this header to keep both Pi hooks
 // on the same install contract.
 //
@@ -1468,6 +1468,7 @@ export async function fetchHostedSessionContext(
   apiKey: string,
   timeoutMs: number,
   fetchImpl: typeof fetch = fetch,
+  sessionId: string = "",
 ): Promise<{
   digestBlock: string;
   surfacedIds: string[];
@@ -1481,7 +1482,11 @@ export async function fetchHostedSessionContext(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${stripTrailingSlashes(apiUrl)}/v1/context?intent=auto`, {
+    const validatedSid = validateSessionId(sessionId);
+    const qs = validatedSid
+      ? `intent=auto&session_id=${encodeURIComponent(validatedSid)}`
+      : "intent=auto";
+    const response = await fetchImpl(`${stripTrailingSlashes(apiUrl)}/v1/context?${qs}`, {
       method: "GET",
       headers: { Authorization: `Bearer ${apiKey}` },
       signal: controller.signal,
@@ -2325,7 +2330,13 @@ export async function resolveBlock(
     continuity?.allowsSessionStart && !continuity?.sessionStartInjected,
   );
   if (shouldEmulateSs) {
-    const ss = await fetchHostedSessionContext(cfg.apiUrl, cfg.apiKey, cfg.timeoutMs, fetchImpl);
+    const ss = await fetchHostedSessionContext(
+      cfg.apiUrl,
+      cfg.apiKey,
+      cfg.timeoutMs,
+      fetchImpl,
+      sessionId,
+    );
     if (ss.timedOut) {
       return { status: "timeout", detail: `GET ${cfg.apiUrl}/v1/context timed out` };
     }

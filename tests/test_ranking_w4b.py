@@ -664,7 +664,7 @@ def test_integration_recall_state_surface_boosts_contested_only(ranked_sdk, monk
     means; they are never contested, never boosted)."""
     calm, hot, _cc = _seed_twin_conflict(
         ranked_sdk, "zebra finch flocking behavior is social, not migratory")
-    obj = ranked_sdk._create_object("zebra finch habitat", "concept")
+    obj = ranked_sdk._create_object("zebra finch habitat")
     proj = ranked_sdk._get_proj()
     proj.g.query(
         "MATCH (p:Point {id:$id}) MATCH (o:Object {id:$oid}) "

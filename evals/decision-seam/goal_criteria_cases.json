@@ -11,8 +11,8 @@
         {"key": "strategy", "kind": "core:strategy", "name": "Canary rollout strategy for releases"},
         {"key": "indicator", "kind": "core:indicator", "name": "Deployment failure rate"},
         {"key": "target", "kind": "core:target", "name": "Recovery latency ceiling"},
-        {"key": "priority", "kind": "core:priority", "name": "Release reliability priority"},
-        {"key": "requirement", "kind": "dev:requirement", "name": "Rollout safety requirement"}
+        {"key": "priority", "kind": "core:priority", "name": "Release reliability priority", "historical": true},
+        {"key": "requirement", "kind": "product-strategy:requirement", "name": "Rollout safety requirement"}
       ],
       "links": [
         {"from": "parent_goal", "relation": "hasPart", "to": "child_goal"},

@@ -98,6 +98,11 @@ class TestResolveTeamLimits:
         monkeypatch.setenv(flag, "0")
         assert resolve_org_limits("test") == limits
         monkeypatch.setenv(flag, "1")
+        # Armed with the #14245 ledger available, the ledger owns paid overage
+        # (no legacy hard allowance cap on capture).
+        assert resolve_org_limits("test") == limits
+        # Without the ledger overage hook, the staging cap still arms.
+        monkeypatch.setattr(quota, "extraction_overage_available", lambda _: False)
         assert resolve_org_limits("test")["max_extraction_tokens"] == tokens
         monkeypatch.setattr(quota, "extraction_overage_available", lambda _: True)
         assert resolve_org_limits("test") == limits
@@ -1379,8 +1384,8 @@ class TestObjectSubjectQuota:
         tenant = self._tenant(reg_sdk, tmp_path)
         try:
             tenant._create_point("statement", "a plain point")
-            tenant._create_object("acme", objectKind="org")
-            tenant._create_object("globex", objectKind="org")
+            tenant._create_object("acme")
+            tenant._create_object("globex")
             tenant._create_subject("alice", subjectKind="person")
             assert count_org_usage(tid, "points", sdk=tenant) == 4
         finally:
@@ -1392,7 +1397,7 @@ class TestObjectSubjectQuota:
         tid = _find_org_id(reg_sdk)
         tenant = self._tenant(reg_sdk, tmp_path)
         try:
-            tenant._create_object("o1", objectKind="org")
+            tenant._create_object("o1")
             limits = {"org_id": tid, "max_points": 1}
             with pytest.raises(QuotaExceededError, match="points limit reached"):
                 enforce_org_limit(limits, "points", sdk=tenant)
@@ -1416,7 +1421,7 @@ class TestObjectSubjectQuota:
         tid = _find_org_id(reg_sdk)
         tenant = self._tenant(reg_sdk, tmp_path)
         try:
-            tenant._create_object("o1", objectKind="org")
+            tenant._create_object("o1")
             tenant._create_subject("s1", subjectKind="person")
             # 2 nodes → at/over a cap of 2 → 402
             with pytest.raises(QuotaExceededError, match="points limit reached"):

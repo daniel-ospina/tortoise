@@ -1,4 +1,4 @@
-// tortoise-hook-version: 48
+// tortoise-hook-version: 50
 // Generation 48 (#11674) covers the storage-deferred and processing-paused
 // backlog modes from #17698 (05d55bc804).
 //
@@ -5682,7 +5682,8 @@ function rememberBacklogReceipt(meta: SpoolMeta, body: unknown): void {
   const notices = Array.isArray(warnings)
     ? warnings.filter((w): w is string => typeof w === "string") : [];
   if (failed || ["no-provider", "extraction-disabled", "processing-paused",
-                 "deferred", "error", "empty"].includes(mode ?? "")) {
+                 "deferred", "credit-paused", "m2-retry-deferred",
+                 "error", "empty"].includes(mode ?? "")) {
     meta.backlog_receipt = {
       ...(mode && { extraction_mode: mode }),
       ...(failed && { errors: true }),

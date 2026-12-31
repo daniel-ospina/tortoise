@@ -2438,7 +2438,7 @@ def test_missing_v2_tables_never_turn_a_space_id_into_graph_access(env, monkeypa
     (["read", "write"], GA_DEFAULT, 403),
     (["read", "delete"], GA_CUSTOM, 403),
 ])
-def test_session_delete_http_final_authorization(env, monkeypatch, caps, target, expected):
+def test_session_delete_http_final_authorization(env, monkeypatch, tmp_path, caps, target, expected):
     from unittest.mock import AsyncMock, MagicMock
 
     api, _, cp, _ = env
@@ -2452,7 +2452,11 @@ def test_session_delete_http_final_authorization(env, monkeypatch, caps, target,
                       graph_scope={"mode": "selected", "graphs": {target: caps}})
     audit = []
     monkeypatch.setattr(ha, "_emit_agent_call_audit_fields", lambda **kw: audit.append(kw))
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
     sdk = MagicMock()
+    # Session deletion acquires a real checkpoint lease before removing the session.
+    sdk._db_path = tmp_path / "graph.db"
+    sdk._mutation_clock_scope.return_value = f"graph:file:{sdk._db_path}:{target}"
     project = sdk._get_proj.return_value
     project.g.query.side_effect = lambda query, **kw: MagicMock(
         result_set=[["s", "test"]] if "RETURN s.id, s.harness" in query else [])

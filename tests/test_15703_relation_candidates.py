@@ -405,10 +405,10 @@ def test_edge_mitigation_multi_target_selects_requested_pair_and_fails_closed(sd
         from tortoise.relation_candidates import legal_relation_candidates
         from tortoise.sense_making import SenseMakingNotFoundError
 
-        alpha = sdk.create_entity("object", "Alpha", objectKind="dev:service")["node"]["id"]
-        beta = sdk.create_entity("object", "Beta", objectKind="dev:dataStore")["node"]["id"]
-        gamma = sdk.create_entity("object", "Gamma", objectKind="dev:dataStore")["node"]["id"]
-        other = sdk.create_entity("object", "Other", objectKind="dev:dataStore")["node"]["id"]
+        alpha = sdk.create_entity("object", "Alpha", objectKind="dev:software")["node"]["id"]
+        beta = sdk.create_entity("object", "Beta", objectKind="dev:database")["node"]["id"]
+        gamma = sdk.create_entity("object", "Gamma", objectKind="dev:database")["node"]["id"]
+        other = sdk.create_entity("object", "Other", objectKind="dev:database")["node"]["id"]
         op = sdk._create_operator(
             "coherence", alpha, [beta, gamma], label="dependsOn", semantics="dependsOn"
         )["id"]

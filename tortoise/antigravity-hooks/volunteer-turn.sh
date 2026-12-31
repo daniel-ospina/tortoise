@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 4
+# tortoise-hook-version: 5
 # Tortoise per-turn volunteering-memory injection for Google Antigravity — PreInvocation hook (#15820).
 #
 # Live-verified Antigravity PreInvocation contract (agy-customizations/docs/hooks.md):
@@ -349,10 +349,36 @@ rid = str(d.get("rootConversationId") or "").strip()
 if cid and rid and cid != rid:
     raise SystemExit(0)
 prompt = str(d.get("lastUserInput") or "")
-m = re.search(r"<user_request>\s*(.*?)\s*</user_request>", prompt, re.DOTALL)
-if m:
-    prompt = m.group(1)
+# This standalone hook can run without the package on the parser path.
+# Match session_import.parsers: strip scaffold outside a request body, and
+# keep user-typed scaffold markup inside the request.
+SCAFFOLD = re.compile(
+    r"<\s*(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|t3_code_instructions)\s*>.*?</\s*\1\s*>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+REQUEST = re.compile(
+    r"<\s*USER_REQUEST\s*>\s*(.*?)\s*</\s*USER_REQUEST\s*>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+blocks = list(SCAFFOLD.finditer(prompt))
+if blocks:
+    reqs = [m for m in REQUEST.finditer(prompt)
+            if not any(b.start() <= m.start() and m.end() <= b.end()
+                       for b in blocks)]
+    out, pos = [], 0
+    for b in blocks:
+        if any(r.start() <= b.start() and b.end() <= r.end() for r in reqs):
+            continue
+        out.append(prompt[pos:b.start()])
+        pos = b.end()
+    out.append(prompt[pos:])
+    prompt = "".join(out)
+bodies = REQUEST.findall(prompt)
+if bodies:
+    prompt = "\n\n".join(b.strip() for b in bodies if b.strip())
 prompt = prompt.strip()
+# One user turn must fit the volunteer window including its 64-byte overhead.
+prompt = prompt.encode("utf-8")[:15 * 1024 - 64].decode("utf-8", "ignore").strip()
 if not prompt:
     raise SystemExit(0)
 cwd = str(d.get("cwd") or "").strip()

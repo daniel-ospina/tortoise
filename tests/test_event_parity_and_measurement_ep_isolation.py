@@ -573,7 +573,7 @@ def test_terminal_event_supersession_guards_and_visibility_filtering(sdk):
     # Invalid successors are refused (terminal, missing, wrong family, self) on
     # both the settle path and the Band 1/2 contention path.
     object_id = sdk.create_entity(
-        "object", "Not a decision event", objectKind="core:note", status="live",
+        "object", "Not a decision event", status="live",
     )["node"]["id"]
     for bad in (old_id, "does-not-exist", object_id, live_a):
         with pytest.raises(ValueError):

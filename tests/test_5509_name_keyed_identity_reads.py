@@ -174,8 +174,8 @@ class TestBeliefTimelineIdentityRead:
         and the name-keyed read unioned the two carriers' Points."""
         sdk = sdk_factory()
         proj = sdk._get_proj()
-        acme = sdk._create_object("Acme", "company")
-        beta = sdk._create_object("Beta", "company")
+        acme = sdk._create_object("Acme")
+        beta = sdk._create_object("Beta")
         _about_decision(sdk, "Acme should ship in Q1", acme["id"])
         _about_decision(sdk, "Beta should ship in Q3", beta["id"])
 
@@ -213,7 +213,7 @@ class TestBeliefTimelineIdentityRead:
         D2's ``single_terminal_holder_reference`` refuses it."""
         sdk = sdk_factory()
         proj = sdk._get_proj()
-        obj = sdk._create_object("Acme", "company")
+        obj = sdk._create_object("Acme")
         _about_decision(sdk, "Acme should ship in Q1", obj["id"])
         proj.g.query("MATCH (o:Object {id:$id}) SET o.status='superseded'",
                      params={"id": obj["id"]})
@@ -226,7 +226,7 @@ class TestBeliefTimelineIdentityRead:
         sides pass — pinned so the route cannot be "fixed" by always refusing).
         """
         sdk = sdk_factory()
-        obj = sdk._create_object("Acme", "company")
+        obj = sdk._create_object("Acme")
         _about_decision(sdk, "Acme should ship in Q1", obj["id"],
                         ended_at="2026-12-01T00:00:00Z")
         _about_decision(sdk, "Acme should ship in Q2", obj["id"],
@@ -240,7 +240,7 @@ class TestBeliefTimelineIdentityRead:
         coordinate before this change and must stay one — but through the
         resolver's holder count, not a second union arm."""
         sdk = sdk_factory()
-        obj = sdk._create_object("Acme Corporation", "company",
+        obj = sdk._create_object("Acme Corporation",
                                 canonical_name="acme-corp")
         _about_decision(sdk, "Acme should ship in Q1", obj["id"])
         assert [t["content"] for t in sdk._belief_timeline("acme-corp")] == [
@@ -250,7 +250,7 @@ class TestBeliefTimelineIdentityRead:
         """The resolver's id arm: an id names exactly one node, so it is the
         one coordinate that never needs a holder count."""
         sdk = sdk_factory()
-        obj = sdk._create_object("Acme", "company")
+        obj = sdk._create_object("Acme")
         _about_decision(sdk, "Acme should ship in Q1", obj["id"])
         assert [t["content"] for t in sdk._belief_timeline(obj["id"])] == [
             "Acme should ship in Q1"]
@@ -368,7 +368,7 @@ class TestCanonicalIdIsNotReReadByName:
         recorder = _RecordingGraph(proj.g)
         proj.g = recorder
         try:
-            obj = sdk._create_object("Acme Widget", "company")
+            obj = sdk._create_object("Acme Widget")
             subj = sdk.create_entity("subject", "Acme Team",
                                      subjectKind="core:team")["node"]
             # The write path supplied the id, and #3590 made it OPAQUE — so the

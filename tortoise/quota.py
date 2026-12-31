@@ -149,13 +149,9 @@ MAX_OPERATORS = 500
 # events/sources caps close.
 # TWO further per-entry growths are deliberately NOT bounded here, because
 # neither adds a graph node and both are pre-existing on surfaces of their own:
-# ``Point.slots`` nested lists grow the EVENT JOURNAL (one
-# EntityBindingRefused/EntityLinked record per slot entry,
-# ``bind_point_subjects``), and ``ProvenanceRef.spans`` grows the property
-# above. (``CommitEvent.slots`` is validated but never written — the write
-# phase consumes ``Point.slots`` only, ``hosted_api.py:16461``.) Recorded so
-# the next reader does not mistake this cap set for "the commit payload is
-# fully bounded".
+# Point and Event slots can grow the journal by one EntityBindingRefused
+# or EntityLinked record per entry. ProvenanceRef.spans grows the property
+# above. These caps bound node counts, not the entire commit payload.
 MAX_EVENTS = 500
 MAX_SOURCES = 500
 MAX_PROVENANCE_REFS = 500
@@ -908,8 +904,17 @@ def _arm_graph_storage(limits: dict, tier: str) -> dict:
 
 
 def extraction_overage_available(org_id: str) -> bool:
-    """Paid processing beyond the included amount requires the #14245 ledger."""
-    return False
+    """Paid processing beyond the included amount requires the #14245 ledger.
+
+    When the credit ledger is armed, it owns paid overage (balance, cap and the
+    monthly allowance): `quota._arm_extraction` must not ALSO install a hard
+    `max_extraction_tokens` cap that would pause at the included allowance and
+    never reach the wallet.
+    """
+    from tortoise.credit_ledger import paid_cap_armed
+    from tortoise.supabase_control import is_supabase_enabled
+
+    return bool(org_id) and paid_cap_armed() and is_supabase_enabled()
 
 
 def _arm_extraction(limits: dict, tier: str) -> None:

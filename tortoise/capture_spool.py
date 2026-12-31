@@ -6960,7 +6960,7 @@ def _remember_pi_receipt(fresh: dict, body: dict, posted_key: str) -> None:
     mode = body.get("extraction_mode")
     if body.get("errors") or mode in (
             "no-provider", "extraction-disabled", "processing-paused",
-            "deferred", "error", "empty"):
+            "deferred", "credit-paused", "m2-retry-deferred", "error", "empty"):
         receipt = {}
         if isinstance(mode, str):
             receipt["extraction_mode"] = mode

@@ -357,9 +357,9 @@ class TestStubAdoptionDurability:
                 subject="probe-subject",
                 startedAt="2026-01-01T00:00:00Z")
             sdk.create_entity("object", "probe-object",
-                              objectKind="core:task", is_episodic=False)
+                              objectKind="core:WorkItem", is_episodic=False)
             regs = _regs(events, "ObjectRegistered", "probe-object")
-            adopted = _registration_with(regs, objectKind="core:task")
+            adopted = _registration_with(regs, objectKind="core:WorkItem")
             assert adopted, (
                 "the create's registration was never journaled — nothing but "
                 "node state may decide that, so a rebuild drops the node: "
@@ -371,7 +371,7 @@ class TestStubAdoptionDurability:
             assert rebuilt == live, (
                 "live != replay after stub adoption: live="
                 f"{live} rebuilt={rebuilt}")
-            assert rebuilt.get("objectKind") == "core:task", rebuilt
+            assert rebuilt.get("objectKind") == "core:WorkItem", rebuilt
         finally:
             sdk.close()
 
@@ -413,7 +413,7 @@ class TestStubAdoptionDurability:
                 subject="probe-subject",
                 startedAt="2026-01-01T00:00:00Z")
             sdk.create_entity("object", "probe-object",
-                              objectKind="core:task", is_episodic=False)
+                              objectKind="core:WorkItem", is_episodic=False)
             regs = _regs(events, "ObjectRegistered", "probe-object")
             assert regs, (
                 "no ObjectRegistered line for a name the caller created — "
@@ -421,14 +421,14 @@ class TestStubAdoptionDurability:
             # Rebuild from a journal holding ONLY the create's own line (the
             # one carrying the kind), which is what a second producer's
             # journal-less write leaves behind.
-            adopted = _registration_with(regs, objectKind="core:task")
+            adopted = _registration_with(regs, objectKind="core:WorkItem")
             assert adopted, f"the create's registration carries no kind: {regs}"
             other = tmp_path / "events_other"
             other.mkdir()
             EventLog(str(other / "events.jsonl")).append(adopted[0])
             sdk._get_proj().rebuild_all(str(other), confirm_destructive=True)
             props = _node_props(sdk, "Object", "probe-object")
-            assert props.get("objectKind") == "core:task", props
+            assert props.get("objectKind") == "core:WorkItem", props
         finally:
             sdk.close()
 
@@ -449,9 +449,9 @@ class TestStubAdoptionDurability:
                 uses=[{"name": "probe-use", "kind": "core:tool"}],
                 startedAt="2026-01-01T00:00:00Z")
             sdk.create_entity("object", "probe-use",
-                              objectKind="core:task", is_episodic=False)
+                              objectKind="core:WorkItem", is_episodic=False)
             regs = _regs(events, "ObjectRegistered", "probe-use")
-            adopted = _registration_with(regs, objectKind="core:task")
+            adopted = _registration_with(regs, objectKind="core:WorkItem")
             assert adopted, (
                 "the `uses[]` create's registration was never journaled — "
                 f"nothing but node state may decide that: {regs}")
@@ -462,7 +462,7 @@ class TestStubAdoptionDurability:
             assert rebuilt == live, (
                 f"live != replay after uses[] stub adoption: {live} != "
                 f"{rebuilt}")
-            assert rebuilt.get("objectKind") == "core:task", rebuilt
+            assert rebuilt.get("objectKind") == "core:WorkItem", rebuilt
         finally:
             sdk.close()
 
@@ -514,9 +514,9 @@ class TestStubDiscriminatorIsNotCallerWritable:
             with pytest.raises(ValueError, match="_stub"):
                 sdk.update_knowledge(stub_id, _stub=False)
             sdk.create_entity("object", "probe-object",
-                              objectKind="core:task", is_episodic=False)
+                              objectKind="core:WorkItem", is_episodic=False)
             regs = _regs(events, "ObjectRegistered", "probe-object")
-            assert _registration_with(regs, objectKind="core:task"), (
+            assert _registration_with(regs, objectKind="core:WorkItem"), (
                 "an attempted `_stub` forge silenced the registration — a "
                 f"rebuild would drop the node: {regs}")
             live = _node_props(sdk, "Object", "probe-object")
@@ -535,7 +535,7 @@ class TestStubDiscriminatorIsNotCallerWritable:
                 f"live != replay after a refused forge: {live} != {rebuilt}")
             assert live.get("status") == "live", live
             assert rebuilt.get("status") is None, rebuilt
-            assert rebuilt.get("objectKind") == "core:task", rebuilt
+            assert rebuilt.get("objectKind") == "core:WorkItem", rebuilt
         finally:
             sdk.close()
 
@@ -546,4 +546,4 @@ class TestStubDiscriminatorIsNotCallerWritable:
 
         msg = _reject_server_managed_props({"_stub": False})
         assert msg is not None and "_stub" in msg, msg
-        assert _reject_server_managed_props({"objectKind": "core:task"}) is None
+        assert _reject_server_managed_props({"objectKind": "core:WorkItem"}) is None

@@ -8583,7 +8583,7 @@ class _EntityHandlers:
             or (
                 fold_index is not None
                 and fold_index.owns_state(
-                    object_kind, kind_concept_id=obj_kcid, concept_cache=concept_cache,
+                    kind_text, kind_concept_id=obj_kcid, concept_cache=concept_cache,
                 )
             )
         ):

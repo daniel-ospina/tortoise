@@ -1315,7 +1315,7 @@ async def test_retired_mcp_point_and_diary_shims_enforce_write_hook(tmp_path, mo
 
         # Retired subject & object shims: second call resolves existing ID and does NOT re-report under a new scope.
         for shim_name, args in (
-            ("tortoise_create_object", {"name": "Shared Widget", "objectKind": "system"}),
+            ("tortoise_create_object", {"name": "Shared Widget", "objectKind": "core:goal"}),
             ("tortoise_create_subject", {"name": "Alice Tester", "subjectKind": "person"}),
         ):
             events.clear()

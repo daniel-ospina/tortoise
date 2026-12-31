@@ -1078,7 +1078,7 @@ def test_dual_label_name_collision_label_scoped_resolution(sup):
     (_create_about_edges) would have attached to whatever matched first."""
     _, events, sdk = sup
     sdk._create_subject("Collide", "org")
-    sdk._create_object("Collide", "artifact")
+    sdk._create_object("Collide")
     x = sdk._create_point("statement", "X", status="live",
                          aboutEntities=["Collide"])["id"]
     succ = sdk._create_point("statement", "X'", status="live")["id"]

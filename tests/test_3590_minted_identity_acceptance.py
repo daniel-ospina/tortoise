@@ -847,7 +847,7 @@ def test_a_bare_mention_mints_nothing_and_drops_its_link(sdk):
     # against entities that EXIST, so the edges land live and survive replay.
     client.create_entity("subject", "Agent Pi", _server_id="id-agent-pi",
                          is_episodic=False)
-    client.create_entity("object", "Docs Thing", objectKind="core:doc",
+    client.create_entity("object", "Docs Thing",
                          _server_id="id-docs-thing", is_episodic=False)
     client.create_entity("object", "Tool X", objectKind="core:tool",
                          _server_id="id-tool-x", is_episodic=False)

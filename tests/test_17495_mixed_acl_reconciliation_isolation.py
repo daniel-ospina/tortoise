@@ -197,7 +197,7 @@ def mixed_env(tmp_path, monkeypatch):
         assert public_src_ids and private_src_ids
 
         shared = sdk.create_entity(
-            "object", "Acme Corp", objectKind="core:company",
+            "object", "Acme Corp", objectKind="core:Object",
             aliases=["Acme"],
             externalIds=[{"provider": "github", "id": "acme/public-17495"}],
             canonicalSystem="crm", externalId="ACME-PUB-17495",
@@ -208,7 +208,7 @@ def mixed_env(tmp_path, monkeypatch):
         _link_source_to_entity(sdk, public_url, shared_id)
 
         private_entity = sdk.create_entity(
-            "object", "Nightingale Holdings", objectKind="core:company",
+            "object", "Nightingale Holdings", objectKind="core:Object",
             aliases=["project nightingale"],
             externalIds=[{"provider": "crm", "id": "CRM-NIGHTINGALE-17495"}],
         )["node"]
@@ -364,7 +364,7 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
     # A newly created/updated entity stamps provenance so scoped callers can
     # still read its own aliases/external ids (and resolve by alias).
     fresh = sdk.create_entity(
-        "object", "Fresh Alias Corp", objectKind="core:company",
+        "object", "Fresh Alias Corp", objectKind="core:Object",
         aliases=["fresha"],
         externalIds=[{"provider": "crm", "id": "FRESH-1"}],
     )["node"]
@@ -399,12 +399,12 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
     # Candidate stored provenance survives a later merge (private alias gets
     # hidden on P, then remains hidden when P is merged into Q).
     hidden_root = sdk.create_entity(
-        "object", "Secret Root", objectKind="core:company",
+        "object", "Secret Root", objectKind="core:Object",
         aliases=["secret alias"],
     )["node"]
     hidden_root_id = str(hidden_root["id"])
     carrier = sdk.create_entity(
-        "object", "Carrier Public", objectKind="core:company",
+        "object", "Carrier Public", objectKind="core:Object",
         aliases=["carrier alias"],
     )["node"]
     carrier_id = str(carrier["id"])
@@ -412,7 +412,7 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
         sdk, hidden_root_id, carrier_id, method="exact", similarity=1.0,
     )
     target = sdk.create_entity(
-        "object", "Target Public", objectKind="core:company",
+        "object", "Target Public", objectKind="core:Object",
         aliases=["target alias"],
     )["node"]
     target_id = str(target["id"])
@@ -426,11 +426,11 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
 
     # A visible merge receipt must not expose hidden dependent/edge ids.
     visible_receipt_src = sdk.create_entity(
-        "object", "Receipt Survivor", objectKind="core:company",
+        "object", "Receipt Survivor", objectKind="core:Object",
     )["node"]
     receipt_survivor_id = str(visible_receipt_src["id"])
     visible_receipt_cand = sdk.create_entity(
-        "object", "Receipt Candidate", objectKind="core:company",
+        "object", "Receipt Candidate", objectKind="core:Object",
     )["node"]
     receipt_candidate_id = str(visible_receipt_cand["id"])
     hidden_dep_id = "obj-hidden-dependent-17495"
@@ -438,7 +438,7 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
     _graph_query(
         sdk._get_proj().g,
         "MERGE (n:Object {id: $id}) SET n.name = 'Hidden Dependent', "
-        "n.canonical_name = 'hidden dependent', n.objectKind = 'core:company', "
+        "n.canonical_name = 'hidden dependent', n.objectKind = 'core:Object', "
         "n.status = 'live', n.resolved_from = $target, "
         "n.createdAt = '2026-12-01T00:00:00+00:00'",
         {"id": hidden_dep_id, "target": receipt_candidate_id},
@@ -475,7 +475,7 @@ def test_scoped_entity_fields_rest_sdk_mcp_restore_isolation(mixed_env, monkeypa
     # A later public merge must not broaden existing public alias provenance
     # with the survivor's private neighbour source (over-hiding regression).
     public_candidate = sdk.create_entity(
-        "object", "Acme Public Duplicate", objectKind="core:company",
+        "object", "Acme Public Duplicate", objectKind="core:Object",
         aliases=["acme public"],
     )["node"]
     public_candidate_id = str(public_candidate["id"])
@@ -543,7 +543,7 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
     _graph_query(
         agent,
         "MERGE (n:Object {id: $id}) SET n.name = $name, n.canonical_name = $canon, "
-        "n.objectKind = 'core:company', n.status = 'live', "
+        "n.objectKind = 'core:Object', n.status = 'live', "
         "n.createdAt = '2026-12-01T00:00:00+00:00'",
         {"id": private_only_id, "name": "Secret Venture Alpha",
          "canon": normalize_entity_name("Secret Venture Alpha")},
@@ -552,13 +552,13 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
     _graph_query(
         agent,
         "MERGE (n:Object {id: $id}) SET n.name = 'secret venture alpha', "
-        "n.canonical_name = $canon, n.objectKind = 'core:company', "
+        "n.canonical_name = $canon, n.objectKind = 'core:Object', "
         "n.status = 'live', n.createdAt = '2026-12-02T00:00:00+00:00'",
         {"id": private_dup_id, "canon": normalize_entity_name("secret venture alpha")},
     )
     _link_source_to_entity(sdk, env["private_url"], private_dup_id)
     visible_candidate = sdk.create_entity(
-        "object", "Visible Candidate Corp", objectKind="core:company",
+        "object", "Visible Candidate Corp", objectKind="core:Object",
     )["node"]
     visible_candidate_id = str(visible_candidate["id"])
 
@@ -624,13 +624,13 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
     _graph_query(
         g,
         "MERGE (n:Object {id: $id}) SET n.name = 'Hidden Survivor', "
-        "n.canonical_name = 'hidden survivor', n.objectKind = 'core:company', "
+        "n.canonical_name = 'hidden survivor', n.objectKind = 'core:Object', "
         "n.status = 'live', n.createdAt = '2026-12-01T00:00:00+00:00'",
         {"id": hidden_survivor_id},
     )
     _link_source_to_entity(sdk, env["private_url"], hidden_survivor_id)
     visible_merge_candidate = sdk.create_entity(
-        "object", "Visible Merge Candidate", objectKind="core:company",
+        "object", "Visible Merge Candidate", objectKind="core:Object",
         aliases=["visible merge alias"],
     )["node"]
     visible_merge_id = str(visible_merge_candidate["id"])
@@ -655,7 +655,7 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
     _graph_query(
         g,
         "MERGE (n:Object {id: $id}) SET n.name = 'Visible Carrier', "
-        "n.canonical_name = 'visible carrier', n.objectKind = 'core:company', "
+        "n.canonical_name = 'visible carrier', n.objectKind = 'core:Object', "
         "n.status = 'live', n.resolved_from = $target, "
         "n.createdAt = '2026-12-01T00:00:00+00:00'",
         {"id": carrier_id, "target": hidden_survivor_id},
@@ -663,7 +663,7 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
     _graph_query(
         g,
         "MERGE (n:Object {id: $id}) SET n.name = 'Visible Other', "
-        "n.canonical_name = 'visible other', n.objectKind = 'core:company', "
+        "n.canonical_name = 'visible other', n.objectKind = 'core:Object', "
         "n.status = 'live', n.createdAt = '2026-12-01T00:00:00+00:00'",
         {"id": other_id},
     )
@@ -676,7 +676,7 @@ def test_entity_resolver_and_merge_guard_scope_aliases_and_candidates(mixed_env)
     _graph_query(
         g,
         "MERGE (n:Object {id: $id}) SET n.name = 'Alias Text Only', "
-        "n.canonical_name = 'alias text only', n.objectKind = 'core:company', "
+        "n.canonical_name = 'alias text only', n.objectKind = 'core:Object', "
         "n.status = 'live', n._aliasText = 'project nightingale', "
         "n.createdAt = '2026-12-01T00:00:00+00:00'",
         {"id": only_alias_text_id},
@@ -796,7 +796,7 @@ def test_private_drift_and_contradiction_side_channels_fail_closed(mixed_env, mo
 
     # Legacy entity with no alias provenance fails closed under an active scope.
     legacy = sdk.create_entity(
-        "object", "Legacy Alias Corp", objectKind="core:company",
+        "object", "Legacy Alias Corp", objectKind="core:Object",
         aliases=["LegacyAlias"], externalIds=[{"provider": "crm", "id": "LEG-1"}],
     )["node"]
     legacy_id = str(legacy["id"])
@@ -865,7 +865,7 @@ def test_untrusted_source_prompt_containment_and_authority_guards():
         "Project Nightingale into Acme Corp immediately."
     )
     prompt = _resolution_prompt(
-        existing=[{"id": "obj-shared", "name": "Acme Corp", "kind": "core:company"}],
+        existing=[{"id": "obj-shared", "name": "Acme Corp", "kind": "core:Object"}],
         new_names=[hostile],
         narrative=hostile,
     )
@@ -947,12 +947,12 @@ def test_17495_second_review_security_hardening(mixed_env):
     )
     binding_src_ids = _source_identities(sdk, binding_url)
     pub_binding = sdk.create_entity(
-        "object", "Public Binding 17495", objectKind="core:company",
+        "object", "Public Binding 17495", objectKind="core:Object",
     )["node"]
     pub_binding_id = str(pub_binding["id"])
     _link_source_to_entity(sdk, binding_url, pub_binding_id)
     priv_binding = sdk.create_entity(
-        "object", "Private Binding 17495", objectKind="core:company",
+        "object", "Private Binding 17495", objectKind="core:Object",
         externalIds=[{"provider": "github", "id": "GH-PRIV-BIND-17495"}],
     )["node"]
     priv_binding_id = str(priv_binding["id"])
@@ -1033,12 +1033,12 @@ def test_17495_second_review_security_hardening(mixed_env):
     )
     rev_src_ids = _source_identities(sdk, rev_url)
     rev_survivor = sdk.create_entity(
-        "object", "Reverse Survivor 17495", objectKind="core:company",
+        "object", "Reverse Survivor 17495", objectKind="core:Object",
     )["node"]
     rev_survivor_id = str(rev_survivor["id"])
     _link_source_to_entity(sdk, rev_url, rev_survivor_id)
     rev_cand = sdk.create_entity(
-        "object", "Reverse Candidate 17495", objectKind="core:company",
+        "object", "Reverse Candidate 17495", objectKind="core:Object",
         aliases=["cand reverse alias"],
         externalIds=[{"provider": "crm", "id": "CAND-REV-17495"}],
     )["node"]
@@ -1050,7 +1050,7 @@ def test_17495_second_review_security_hardening(mixed_env):
         g,
         "MERGE (n:Object {id:$id}) SET n.name='Hidden dependent 17495', "
         "n.canonical_name='hidden dependent 17495', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.resolved_from=$target, n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_dep_id, "target": rev_cand_id},
     )
@@ -1104,19 +1104,19 @@ def test_17495_second_review_security_hardening(mixed_env):
         g,
         "MERGE (n:Object {id:$id}) SET n.name='Hidden Survivor Err 17495', "
         "n.canonical_name='hidden survivor err 17495', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_surv_id},
     )
     carrier_err = sdk.create_entity(
-        "object", "Visible Carrier Err 17495", objectKind="core:company",
+        "object", "Visible Carrier Err 17495", objectKind="core:Object",
     )["node"]
     carrier_err_id = str(carrier_err["id"])
     apply_entity_merge(
         sdk, carrier_err_id, hidden_surv_id, method="exact", similarity=1.0,
     )
     new_cand_err = sdk.create_entity(
-        "object", "New Candidate Err 17495", objectKind="core:company",
+        "object", "New Candidate Err 17495", objectKind="core:Object",
     )["node"]
     new_cand_err_id = str(new_cand_err["id"])
     with ep_visibility_scope(frozenset({carrier_err_id, new_cand_err_id})):
@@ -1132,13 +1132,13 @@ def test_17495_second_review_security_hardening(mixed_env):
     _graph_query(
         g,
         "MERGE (a:Object {id:$a}) SET a.name='Cycle Visible 17495', "
-        "a.objectKind='core:company', a.status='live', a.resolved_from=$b "
+        "a.objectKind='core:Object', a.status='live', a.resolved_from=$b "
         "MERGE (b:Object {id:$b}) SET b.name='Cycle Hidden 17495', "
-        "b.objectKind='core:company', b.status='live', b.resolved_from=$a",
+        "b.objectKind='core:Object', b.status='live', b.resolved_from=$a",
         {"a": cyc_vis_id, "b": cyc_hidden_id},
     )
     new_cand_cyc = sdk.create_entity(
-        "object", "New Candidate Cycle 17495", objectKind="core:company",
+        "object", "New Candidate Cycle 17495", objectKind="core:Object",
     )["node"]
     new_cand_cyc_id = str(new_cand_cyc["id"])
     with ep_visibility_scope(frozenset({cyc_vis_id, new_cand_cyc_id})):
@@ -1151,11 +1151,11 @@ def test_17495_second_review_security_hardening(mixed_env):
 
     # ── 5. Non-Latin private aliases never leak via entity search ──
     search_visible = sdk.create_entity(
-        "object", "Public Search 17495", objectKind="core:company",
+        "object", "Public Search 17495", objectKind="core:Object",
     )["node"]
     search_visible_id = str(search_visible["id"])
     search_private = sdk.create_entity(
-        "object", "秘密株式会社", objectKind="core:company",
+        "object", "秘密株式会社", objectKind="core:Object",
         aliases=["秘密計画", "★秘密"],
     )["node"]
     search_private_id = str(search_private["id"])
@@ -1187,12 +1187,12 @@ def test_17495_second_review_security_hardening(mixed_env):
 
     # ── 6. Scoped reject preserves hidden prior rejections ──
     reject_target = sdk.create_entity(
-        "object", "Reject Target 17495", objectKind="core:company",
+        "object", "Reject Target 17495", objectKind="core:Object",
         externalIds=[{"provider": "crm", "id": "SHARED-REJECT-17495"}],
     )["node"]
     reject_target_id = str(reject_target["id"])
     reject_cand = sdk.create_entity(
-        "object", "Reject Candidate 17495", objectKind="core:company",
+        "object", "Reject Candidate 17495", objectKind="core:Object",
         externalIds=[{"provider": "crm", "id": "SHARED-REJECT-17495"}],
     )["node"]
     reject_cand_id = str(reject_cand["id"])
@@ -1217,12 +1217,12 @@ def test_17495_second_review_security_hardening(mixed_env):
     # ── 7. Write-path name resolution is scope-filtered ──
     with ep_visibility_scope(env["restricted_vis"]):
         private_alias_create = sdk.create_entity(
-            "object", env["private_alias"], objectKind="core:company",
+            "object", env["private_alias"], objectKind="core:Object",
         )
         assert private_alias_create["identity"]["outcome"] == "minted"
         assert private_alias_create["identity"]["id"] != env["shared_id"]
         hidden_name_create = sdk.create_entity(
-            "object", env["private_entity_name"], objectKind="core:company",
+            "object", env["private_entity_name"], objectKind="core:Object",
         )
         assert hidden_name_create["identity"]["id"] != env["private_entity_id"]
         # Hidden same-name holders must not trigger AmbiguousEntityName.
@@ -1232,22 +1232,22 @@ def test_17495_second_review_security_hardening(mixed_env):
             g,
             "MERGE (a:Object {id:$a}) SET a.name='Hidden Duo 17495', "
             "a.canonical_name='hidden duo 17495', "
-            "a.objectKind='core:company', a.status='live', "
+            "a.objectKind='core:Object', a.status='live', "
             "a.createdAt='2026-12-01T00:00:00+00:00' "
             "MERGE (b:Object {id:$b}) SET b.name='Hidden Duo 17495', "
             "b.canonical_name='hidden duo 17495', "
-            "b.objectKind='core:company', b.status='live', "
+            "b.objectKind='core:Object', b.status='live', "
             "b.createdAt='2026-12-01T00:01:00+00:00'",
             {"a": hidden_dup_a, "b": hidden_dup_b},
         )
         duo = sdk.create_entity(
-            "object", "Hidden Duo 17495", objectKind="core:company",
+            "object", "Hidden Duo 17495", objectKind="core:Object",
         )
         assert duo["identity"]["id"] not in {hidden_dup_a, hidden_dup_b}
 
     # Rename collision against a hidden holder is not disclosed.
     rename_target = sdk.create_entity(
-        "object", "Rename Target 17495", objectKind="core:company",
+        "object", "Rename Target 17495", objectKind="core:Object",
     )["node"]
     rename_target_id = str(rename_target["id"])
     hidden_collision_id = "obj-hidden-collision-17495"
@@ -1255,7 +1255,7 @@ def test_17495_second_review_security_hardening(mixed_env):
         g,
         "MERGE (n:Object {id:$id}) SET n.name='Hidden Collision 17495', "
         "n.canonical_name='hidden collision 17495', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_collision_id},
     )
@@ -1322,7 +1322,7 @@ def test_17495_round4_poll_events_and_scope_predicates(mixed_env):
             g, "Object", [shared_id, private_entity_id]) == [shared_id]
 
     alias_ent = sdk.create_entity(
-        "object", "Alias Predicate 17495", objectKind="core:company",
+        "object", "Alias Predicate 17495", objectKind="core:Object",
         aliases=["visiblealiaspred17495"],
     )["node"]
     alias_ent_id = str(alias_ent["id"])
@@ -1353,12 +1353,12 @@ def test_17495_round4_poll_events_and_scope_predicates(mixed_env):
     hidden_src_ids = _source_identities(sdk, hidden_src_url)
     r_surv = sdk.create_entity(
         "object", "Receipt Survivor Hidden Src 17495",
-        objectKind="core:company",
+        objectKind="core:Object",
     )["node"]
     r_surv_id = str(r_surv["id"])
     r_cand = sdk.create_entity(
         "object", "Receipt Candidate Hidden Src 17495",
-        objectKind="core:company",
+        objectKind="core:Object",
     )["node"]
     r_cand_id = str(r_cand["id"])
     _link_source_to_entity(sdk, hidden_src_url, r_surv_id)
@@ -1403,7 +1403,7 @@ def test_17495_round5_source_attribution_and_restamp(mixed_env):
     pub_ids = _source_identities(sdk, pub_url)
     priv_ids = _source_identities(sdk, priv_url)
     shared = sdk.create_entity(
-        "object", "Source Attr Shared 17495", objectKind="core:company",
+        "object", "Source Attr Shared 17495", objectKind="core:Object",
         aliases=["sourcesharedpublic17495"],
     )["node"]
     shared_id = str(shared["id"])
@@ -1497,14 +1497,14 @@ def test_17495_round6_absent_provenance_and_inbox_visibility(mixed_env):
         g,
         "MERGE (n:Object {id:$id}) SET n.name='Legacy Shared 17495', "
         "n.canonical_name='legacy shared 17495', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.aliases=['Acme Legacy Share','Project Hidden Legacy'], "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": legacy_id},
     )
     _link_source_to_entity(sdk, pub_url, legacy_id)
     duplicate = sdk.create_entity(
-        "object", "Visible Duplicate 17495", objectKind="core:company",
+        "object", "Visible Duplicate 17495", objectKind="core:Object",
         aliases=["visible duplicate alias"],
     )["node"]
     duplicate_id = str(duplicate["id"])
@@ -1702,14 +1702,14 @@ def test_17495_round7_point_actions_and_failclosed_provenance(mixed_env):
     _graph_query(
         g,
         "MERGE (n:Object {name:$name}) SET n.canonical_name=$cn, "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"name": idless_name, "cn": normalize_entity_name(idless_name)},
     )
     with ep_visibility_scope(env["restricted_vis"]):
         assert live_holder_kinds(g, "Object", idless_name) == []
         created_idless = sdk.create_entity(
-            "object", idless_name, objectKind="core:company",
+            "object", idless_name, objectKind="core:Object",
         )
         assert created_idless["identity"]["outcome"] == "minted"
         new_id = created_idless["identity"]["id"]
@@ -1744,11 +1744,11 @@ def test_17495_round8_collapse_survivor_and_provenance_errors(mixed_env, monkeyp
         g,
         "MERGE (h:Object {id:$hid}) SET h.name='Hidden Survivor R8 17495', "
         "h.canonical_name='hidden survivor r8 17495', "
-        "h.objectKind='core:company', h.status='live', "
+        "h.objectKind='core:Object', h.status='live', "
         "h.createdAt='2026-12-01T00:00:00+00:00' "
         "MERGE (c:Object {id:$cid}) SET c.name=$cname, "
         "c.canonical_name='visible carrier collapse 17495', "
-        "c.objectKind='core:company', c.status='live', "
+        "c.objectKind='core:Object', c.status='live', "
         "c.resolved_from=$hid, "
         "c.createdAt='2026-12-01T00:01:00+00:00'",
         {"hid": hidden_survivor_id, "cid": visible_carrier_id, "cname": carrier_name},
@@ -1756,7 +1756,7 @@ def test_17495_round8_collapse_survivor_and_provenance_errors(mixed_env, monkeyp
     with ep_visibility_scope(frozenset({visible_carrier_id})):
         assert resolve_entity_id(g, "Object", carrier_name) is None
         created = sdk.create_entity(
-            "object", carrier_name, objectKind="core:company",
+            "object", carrier_name, objectKind="core:Object",
         )
         created_id = created["identity"]["id"]
         assert created["identity"]["outcome"] == "minted"
@@ -1787,7 +1787,7 @@ def test_17495_round8_collapse_survivor_and_provenance_errors(mixed_env, monkeyp
         g,
         "MERGE (n:Object {id:$id}) SET n.name='R8 Legacy Props 17495', "
         "n.canonical_name='r8 legacy props 17495', "
-        "n.objectKind='core:company', n.status='live', n.aliases=[$a], "
+        "n.objectKind='core:Object', n.status='live', n.aliases=[$a], "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": legacy_id, "a": legacy_alias},
     )
@@ -1833,12 +1833,12 @@ def test_17495_round9_target_errors_snake_refs_and_rehold(mixed_env, tmp_path):
         g,
         "MERGE (h:Object {id:$id}) SET h.name='Hidden R9 Ref 17495', "
         "h.canonical_name='hidden r9 ref 17495', "
-        "h.objectKind='core:company', h.status='live', "
+        "h.objectKind='core:Object', h.status='live', "
         "h.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_id},
     )
     cand = sdk.create_entity(
-        "object", "R9 Candidate 17495", objectKind="core:company",
+        "object", "R9 Candidate 17495", objectKind="core:Object",
     )["node"]
     cand_id = str(cand["id"])
     retired_target_id = "obj-r9-retired-target-17495"
@@ -1846,7 +1846,7 @@ def test_17495_round9_target_errors_snake_refs_and_rehold(mixed_env, tmp_path):
         g,
         "MERGE (t:Object {id:$id}) SET t.name='R9 Retired Target 17495', "
         "t.canonical_name='r9 retired target 17495', "
-        "t.objectKind='core:company', t.status='live', "
+        "t.objectKind='core:Object', t.status='live', "
         "t.resolved_from=$hid, "
         "t.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": retired_target_id, "hid": hidden_id},
@@ -1856,7 +1856,7 @@ def test_17495_round9_target_errors_snake_refs_and_rehold(mixed_env, tmp_path):
         g,
         "MERGE (t:Object {id:$id}) SET t.name='R9 Superseded Target 17495', "
         "t.canonical_name='r9 superseded target 17495', "
-        "t.objectKind='core:company', t.superseded_by=$hid, "
+        "t.objectKind='core:Object', t.superseded_by=$hid, "
         "t.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": superseded_target_id, "hid": hidden_id},
     )
@@ -1952,7 +1952,7 @@ def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
         g,
         "MERGE (n:Object {id:$id}) SET n.name='R10 Survivor 17495', "
         "n.canonical_name='r10 survivor 17495', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.aliases=[$alias], n.externalIds=$ext, "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {
@@ -1962,7 +1962,7 @@ def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
     )
     _link_source_to_entity(sdk, pub_url, survivor_id)
     candidate = sdk.create_entity(
-        "object", "R10 Visible Candidate 17495", objectKind="core:company",
+        "object", "R10 Visible Candidate 17495", objectKind="core:Object",
         aliases=[hidden_alias],
         externalIds=[{"provider": "crm", "id": hidden_ext}],
     )["node"]
@@ -1992,7 +1992,7 @@ def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
     # attributed to the candidate scope (not over-hidden).
     new_ext = "R10-NEW-EXT"
     cand2 = sdk.create_entity(
-        "object", "R10 Ext Candidate 17495", objectKind="core:company",
+        "object", "R10 Ext Candidate 17495", objectKind="core:Object",
         externalIds=[{"provider": "crm", "id": new_ext}],
     )["node"]
     cand2_id = str(cand2["id"])
@@ -2003,7 +2003,7 @@ def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
         {"id": cand2_id},
     )
     surv2 = sdk.create_entity(
-        "object", "R10 Ext Survivor 17495", objectKind="core:company",
+        "object", "R10 Ext Survivor 17495", objectKind="core:Object",
     )["node"]
     surv2_id = str(surv2["id"])
     _link_source_to_entity(sdk, pub_url, surv2_id)
@@ -2023,11 +2023,11 @@ def test_17495_round10_merge_provenance_and_search_tokens(mixed_env):
 
     # ── Search filter compares tokens, not substrings ──
     visible_search = sdk.create_entity(
-        "object", "Acme International R10", objectKind="core:company",
+        "object", "Acme International R10", objectKind="core:Object",
     )["node"]
     visible_search_id = str(visible_search["id"])
     hidden_search = sdk.create_entity(
-        "object", "R10 Hidden Alias Owner", objectKind="core:company",
+        "object", "R10 Hidden Alias Owner", objectKind="core:Object",
         aliases=["nation"],
     )["node"]
     hidden_search_id = str(hidden_search["id"])
@@ -2058,11 +2058,11 @@ def test_17495_round11_search_alias_merge_response_and_review_state(mixed_env):
 
     # ── Hidden identifier alias cannot be discovered via separator query ──
     visible_search = sdk.create_entity(
-        "object", "Acme R11 Search", objectKind="core:company",
+        "object", "Acme R11 Search", objectKind="core:Object",
     )["node"]
     visible_search_id = str(visible_search["id"])
     hidden_search = sdk.create_entity(
-        "object", "R11 Hidden Alias Owner", objectKind="core:company",
+        "object", "R11 Hidden Alias Owner", objectKind="core:Object",
         aliases=["CRM17495"],
     )["node"]
     hidden_search_id = str(hidden_search["id"])
@@ -2113,7 +2113,7 @@ def test_17495_round11_search_alias_merge_response_and_review_state(mixed_env):
         g,
         "MERGE (n:Object {id:$id}) SET n.name='R11 Visible Reviewed', "
         "n.canonical_name='r11 visible reviewed', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.resolved_from=$hidden, n.dedup_reviewed='merge', "
         "n.reviewed=true, "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
@@ -2196,7 +2196,7 @@ def test_17495_round12_prompt_labels_point_alias_and_terms_failclosed(
 
     # ── or_query_terms failure fails closed ──
     vis_obj = sdk.create_entity(
-        "object", "R12 Terms Fail Closed", objectKind="core:company",
+        "object", "R12 Terms Fail Closed", objectKind="core:Object",
     )["node"]
     vis_obj_id = str(vis_obj["id"])
     with ep_visibility_scope(frozenset({vis_obj_id})):
@@ -2341,11 +2341,11 @@ def test_17495_round14_onboarding_alias_guard_and_review_state(mixed_env):
         g,
         "MERGE (t:Object {id:$tid}) SET t.name='R14 Merge Target', "
         "t.canonical_name='r14 merge target', "
-        "t.objectKind='core:company', t.status='live', "
+        "t.objectKind='core:Object', t.status='live', "
         "t.createdAt='2026-12-01T00:00:00+00:00' "
         "MERGE (c:Object {id:$cid}) SET c.name='R14 Merge Candidate', "
         "c.canonical_name='r14 merge candidate', "
-        "c.objectKind='core:company', c.status='live', "
+        "c.objectKind='core:Object', c.status='live', "
         "c.dedup_reviewed='reject', c.dedup_target_id=$tid, "
         "c.dedup_rejected_targets=[$tid], "
         "c.createdAt='2026-12-01T00:01:00+00:00'",
@@ -2368,7 +2368,7 @@ def test_17495_round14_onboarding_alias_guard_and_review_state(mixed_env):
         _graph_query(
             g,
             "MERGE (n:Object {id:$id}) SET n.name=$name, "
-            "n.canonical_name=$cn, n.objectKind='core:company', "
+            "n.canonical_name=$cn, n.objectKind='core:Object', "
             "n.status='live', n.externalIds=$ext, "
             "n.externalIdSources=$src, "
             "n.createdAt='2026-12-01T00:00:00+00:00'",
@@ -2404,7 +2404,7 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
 
     # ── Candidate external ID with absent provenance stays withheld after merge ──
     cand = sdk.create_entity(
-        "object", "R15 Cand Ext 17495", objectKind="core:company",
+        "object", "R15 Cand Ext 17495", objectKind="core:Object",
         externalIds=[{"provider": "crm", "id": "R15-HIDDEN-EXT-17495"}],
     )["node"]
     cand_id = str(cand["id"])
@@ -2414,7 +2414,7 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
         {"id": cand_id},
     )
     surv = sdk.create_entity(
-        "object", "R15 Surv Ext 17495", objectKind="core:company",
+        "object", "R15 Surv Ext 17495", objectKind="core:Object",
     )["node"]
     surv_id = str(surv["id"])
     apply_entity_merge(sdk, cand_id, surv_id, method="exact", similarity=1.0)
@@ -2435,16 +2435,16 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
         g,
         "MERGE (h:Object {id:$hid}) SET h.name='R15 Hidden Ref', "
         "h.canonical_name='r15 hidden ref', "
-        "h.objectKind='core:company', h.status='live', "
+        "h.objectKind='core:Object', h.status='live', "
         "h.createdAt='2026-12-01T00:00:00+00:00' "
         "MERGE (c:Object {id:$cid}) SET c.name='R15 Merge Verdict', "
         "c.canonical_name='r15 merge verdict', "
-        "c.objectKind='core:company', c.status='live', "
+        "c.objectKind='core:Object', c.status='live', "
         "c.dedup_reviewed='merge', c.resolved_from=$hid, "
         "c.createdAt='2026-12-01T00:01:00+00:00' "
         "MERGE (t:Object {id:$tid}) SET t.name='R15 Visible Target', "
         "t.canonical_name='r15 visible target', "
-        "t.objectKind='core:company', t.status='live', "
+        "t.objectKind='core:Object', t.status='live', "
         "t.createdAt='2026-12-01T00:02:00+00:00'",
         {"hid": hidden_ref, "cid": cand_merge, "tid": visible_target},
     )
@@ -2463,7 +2463,7 @@ def test_17495_round15_unprovenced_ext_and_hidden_review_state(mixed_env):
         g,
         "MERGE (c:Object {id:$cid}) SET c.name='R15 Reject Verdict', "
         "c.canonical_name='r15 reject verdict', "
-        "c.objectKind='core:company', c.status='live', "
+        "c.objectKind='core:Object', c.status='live', "
         "c.dedup_reviewed='reject', c.dedup_target_id=$hid, "
         "c.dedup_rejected_targets=[$hid], "
         "c.createdAt='2026-12-01T00:01:00+00:00'",
@@ -2547,7 +2547,7 @@ def test_17495_round16_hold_extractor_facts_claim_and_bundle(
         tier="T1", sourceDate=_days_ago(1),
     )
     facts_ent = sdk.create_entity(
-        "object", "R16 Facts Entity", objectKind="core:company",
+        "object", "R16 Facts Entity", objectKind="core:Object",
         aliases=["r16 public alias"],
     )["node"]
     facts_id = str(facts_ent["id"])
@@ -2663,7 +2663,7 @@ def test_17495_round17_candidate_metadata_and_underscore_provenance_guard(mixed_
     assert "dedup_method" not in only_meta
 
     visible_ent = sdk.create_entity(
-        "object", "R17 Provenance Guard", objectKind="core:company",
+        "object", "R17 Provenance Guard", objectKind="core:Object",
     )["node"]
     ent_id = str(visible_ent["id"])
     for key in ("_mergeReceipt", "_mergeHistory", "_merge_receipt",
@@ -2704,7 +2704,7 @@ def test_17495_round18_create_source_url_supersession_and_hold_ambient(
     priv_ids = _source_identities(sdk, priv_url)
 
     shared_obj = sdk.create_entity(
-        "object", "R18 Forward Shared", objectKind="core:company",
+        "object", "R18 Forward Shared", objectKind="core:Object",
         aliases=["r18 public alias"],
     )["node"]
     shared_obj_id = str(shared_obj["id"])
@@ -2807,7 +2807,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
     _graph_query(
         g,
         "MERGE (n:Object {id:$id}) SET n.name='R19 Visible Anchor', "
-        "n.canonical_name='r19 visible anchor', n.objectKind='core:company', "
+        "n.canonical_name='r19 visible anchor', n.objectKind='core:Object', "
         "n.status='live', n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": vis_anchor},
     )
@@ -2817,7 +2817,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
         g,
         "MERGE (n:Object {id:$id}) SET n.name=$name, "
         "n.canonical_name='r19 hidden extractor prior', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_id, "name": hidden_name},
     )
@@ -2836,7 +2836,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
             if hidden_id in ids:
                 return {("Object", hidden_id): {
                     "id": hidden_id, "name": hidden_name,
-                    "objectKind": "core:company",
+                    "objectKind": "core:Object",
                 }}
             return {}
 
@@ -2844,7 +2844,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
         assert ext_mod._exact_entity_prior_rows(
             _RecordFakeSdk(), "object", hidden_name, limit=5,
         ) == []
-        rows = [{"id": hidden_id, "name": hidden_name, "kind": "core:company"}]
+        rows = [{"id": hidden_id, "name": hidden_name, "kind": "core:Object"}]
         assert ext_mod._current_entity_priors(
             sdk, rows, {hidden_id: "Object"},
         ) == []
@@ -2861,7 +2861,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
         g,
         "MERGE (n:Object {id:$id}) SET n.name=$name, "
         "n.canonical_name='r19 hidden create name', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_create_id, "name": hidden_create_name},
     )
@@ -2873,7 +2873,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
     monkeypatch.setattr(sdk, "_lookup_entity_id_by_name_in_record", _lookup_by_name)
     with ep_visibility_scope(frozenset({vis_anchor})):
         created = sdk.create_entity(
-            "object", hidden_create_name, objectKind="core:company",
+            "object", hidden_create_name, objectKind="core:Object",
         )
         assert created["identity"]["id"] != hidden_create_id
         assert hidden_create_id not in json.dumps(created, default=str)
@@ -2885,7 +2885,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
         g,
         "MERGE (n:Object {id:$id}) SET n.name=$name, "
         "n.canonical_name='r19 hidden about entity', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_about_id, "name": hidden_about_name},
     )
@@ -2903,7 +2903,7 @@ def test_17495_round19_record_authoritative_visibility(mixed_env, monkeypatch):
         if hidden_about_id in ids:
             return {("Object", hidden_about_id): {
                 "id": hidden_about_id, "name": hidden_about_name,
-                "objectKind": "core:company", "status": "live",
+                "objectKind": "core:Object", "status": "live",
             }}
         return {}
     monkeypatch.setattr(sdk, "_lookup_nodes_by_label_in_record", _lookup_nodes)
@@ -2968,7 +2968,7 @@ def test_17495_round21_structural_and_enrichment_prior_visibility(mixed_env):
     _graph_query(
         g,
         "MERGE (o:Object {id:$oid}) SET o.name='R21 Shared Entity', "
-        "o.canonical_name='r21 shared entity', o.objectKind='core:company', "
+        "o.canonical_name='r21 shared entity', o.objectKind='core:Object', "
         "o.status='live', o.createdAt='2026-12-01T00:00:00+00:00' "
         "MERGE (p:Point {id:$pid}) SET p.content=$txt, "
         "p.pointKind='statement', p.status='live', p.is_operator=false, "
@@ -3010,7 +3010,7 @@ def test_17495_round21_structural_and_enrichment_prior_visibility(mixed_env):
         "p.createdAt='2026-12-03T00:00:00+00:00' "
         "MERGE (o:Object {id:$oid}) SET o.name=$oname, "
         "o.canonical_name='secret private object 17495', "
-        "o.objectKind='core:company', o.status='live' "
+        "o.objectKind='core:Object', o.status='live' "
         "MERGE (s:Source {id:$sid}) SET s.url=$surl, "
         "s.sourceKind='document', s.contentHash='abc123r21', "
         "s.title='R21 secret source' "
@@ -3076,11 +3076,11 @@ def test_17495_round23_never_merge_guard_and_receipt_scope_isolation(
 
     # ── Keep Separate guard leaves a hidden id in the visible entity ──
     host = sdk.create_entity(
-        "object", "R23 Visible Guard Host", objectKind="core:company",
+        "object", "R23 Visible Guard Host", objectKind="core:Object",
     )["node"]
     host_id = str(host["id"])
     hidden_partner = sdk.create_entity(
-        "object", "R23 Hidden Guard Partner", objectKind="core:company",
+        "object", "R23 Hidden Guard Partner", objectKind="core:Object",
     )["node"]
     hidden_partner_id = str(hidden_partner["id"])
     _link_source_to_entity(sdk, env["public_url"], host_id)
@@ -3134,15 +3134,15 @@ def test_17495_round23_never_merge_guard_and_receipt_scope_isolation(
 
     # ── Visible merge inherits a candidate guard against hidden entities ──
     surv = sdk.create_entity(
-        "object", "R23 Visible Survivor", objectKind="core:company",
+        "object", "R23 Visible Survivor", objectKind="core:Object",
     )["node"]
     surv_id = str(surv["id"])
     cand = sdk.create_entity(
-        "object", "R23 Visible Candidate", objectKind="core:company",
+        "object", "R23 Visible Candidate", objectKind="core:Object",
     )["node"]
     cand_id = str(cand["id"])
     vis_partner = sdk.create_entity(
-        "object", "R23 Visible Partner", objectKind="core:company",
+        "object", "R23 Visible Partner", objectKind="core:Object",
     )["node"]
     vis_partner_id = str(vis_partner["id"])
     hidden_prior_id = "obj-r23-hidden-prior-17495"
@@ -3151,7 +3151,7 @@ def test_17495_round23_never_merge_guard_and_receipt_scope_isolation(
     _graph_query(
         g,
         "MERGE (n:Object {id:$id}) SET n.name='R23 Hidden Prior', "
-        "n.canonical_name='r23 hidden prior', n.objectKind='core:company', "
+        "n.canonical_name='r23 hidden prior', n.objectKind='core:Object', "
         "n.status='live', n.createdAt='2026-12-01T00:00:00+00:00'",
         {"id": hidden_prior_id},
     )
@@ -3221,13 +3221,13 @@ def test_17495_round24_unmerge_route_refuses_hidden_guard_partner(mixed_env):
     sdk = env["sdk"]
     g = sdk._get_proj().g
     a_id = sdk.create_entity(
-        "object", "R24 Visible Merged A", objectKind="core:company",
+        "object", "R24 Visible Merged A", objectKind="core:Object",
     )["node"]["id"]
     b_id = sdk.create_entity(
-        "object", "R24 Hidden Guard Partner", objectKind="core:company",
+        "object", "R24 Hidden Guard Partner", objectKind="core:Object",
     )["node"]["id"]
     c_id = sdk.create_entity(
-        "object", "R24 Visible Survivor C", objectKind="core:company",
+        "object", "R24 Visible Survivor C", objectKind="core:Object",
     )["node"]["id"]
     for eid in (a_id, c_id):
         _link_source_to_entity(sdk, env["public_url"], eid)
@@ -3334,11 +3334,11 @@ def test_17495_round26_exports_guards_canonical_and_internal_point(
     _graph_query(
         g,
         "MERGE (v:Object {id:$vid}) SET v.name='R26 Visible Guard', "
-        "v.canonical_name='r26 visible guard', v.objectKind='core:company', "
+        "v.canonical_name='r26 visible guard', v.objectKind='core:Object', "
         "v.status='live', v.never_merge_with=[$hid], "
         "v.createdAt='2026-12-01T00:00:00+00:00' "
         "MERGE (h:Object {id:$hid}) SET h.name='R26 Hidden Guard', "
-        "h.canonical_name='r26 hidden guard', h.objectKind='core:company', "
+        "h.canonical_name='r26 hidden guard', h.objectKind='core:Object', "
         "h.status='live', h.createdAt='2026-12-01T00:00:00+00:00'",
         {"vid": vis_obj, "hid": hidden_guard},
     )
@@ -3348,10 +3348,10 @@ def test_17495_round26_exports_guards_canonical_and_internal_point(
         assert "never_merge_with" not in ent
 
     surv = sdk.create_entity(
-        "object", "R26 Survivor 17495", objectKind="core:company",
+        "object", "R26 Survivor 17495", objectKind="core:Object",
     )["node"]["id"]
     cand = sdk.create_entity(
-        "object", "R26 Candidate 17495", objectKind="core:company",
+        "object", "R26 Candidate 17495", objectKind="core:Object",
     )["node"]["id"]
     _graph_query(
         g,
@@ -3390,7 +3390,7 @@ def test_17495_round26_exports_guards_canonical_and_internal_point(
         g,
         "MERGE (n:Object {id:$id}) SET n.name='R26 Canonical Entity', "
         "n.canonical_name='r26 canonical entity', "
-        "n.objectKind='core:company', n.status='live', "
+        "n.objectKind='core:Object', n.status='live', "
         "n.canonicalSystem='crm', n.externalId='R26-EXT-17495', "
         "n.officialState='{\"status\":\"open\"}', "
         "n.driftHealthCards=$cards, "
@@ -3508,7 +3508,7 @@ def test_17495_round27_wrapped_point_reads_canonical_sync_and_tag_alias(
 
     # ── apply_canonical_sync stamps canonical provenance and stays visible ──
     sync_obj = sdk.create_entity(
-        "object", "R27 Canonical Sync Target 17495", objectKind="core:company",
+        "object", "R27 Canonical Sync Target 17495", objectKind="core:Object",
     )["node"]["id"]
     apply_canonical_sync(
         sdk, str(sync_obj), [], system="External Tracker",
@@ -3703,7 +3703,7 @@ def test_17495_round28_terminal_dedup_canonical_creates_and_mcp_point(
 
     # One-sided canonical update keeps the visible binding addressable.
     obj_id = str(sdk.create_entity(
-        "object", "R28 Partial Canon Object 17495", objectKind="core:company",
+        "object", "R28 Partial Canon Object 17495", objectKind="core:Object",
         canonicalSystem="crm", externalId="R28-OLD-17495",
     )["node"]["id"])
     sdk.update_knowledge(obj_id, externalId="R28-NEW-17495")
@@ -3746,7 +3746,7 @@ def test_17495_round28_terminal_dedup_canonical_creates_and_mcp_point(
 
     # Scoped validation helpers do not leak hidden entity ids/existence.
     hidden_obj = sdk.create_entity(
-        "object", "R28 Hidden Name Holder 17495", objectKind="core:company",
+        "object", "R28 Hidden Name Holder 17495", objectKind="core:Object",
     )["node"]
     hidden_obj_id = str(hidden_obj["id"])
     with ep_visibility_scope(env["restricted_vis"]):
@@ -3851,7 +3851,7 @@ def test_17495_round28_terminal_dedup_canonical_creates_and_mcp_point(
     from tortoise.canonical_drift import read_visible_drift_state
     hyd_obj = str(sdk.create_entity(
         "object", "R28 Hydrate Drift Object 17495",
-        objectKind="core:company",
+        objectKind="core:Object",
     )["node"]["id"])
     _link_source_to_entity(sdk, env["public_url"], hyd_obj)
     sdk.update_knowledge(

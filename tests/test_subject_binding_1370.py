@@ -1414,8 +1414,16 @@ class TestGraphAudit:
                 "source_label": "Document", "target_id": "subj-x",
                 "target_label": "Subject", "edge_type": "aboutSubject",
                 "confidence": 0.9}) + "\n")
+            fh.write(json.dumps({
+                "type": "EntityBindingRefused", "id": "event-x",
+                "source_label": "Event", "outcome": "unbound"}) + "\n")
+            # Older Point journals predate source_label.
+            fh.write(json.dumps({
+                "type": "EntityBindingRefused", "id": pid,
+                "point_id": pid, "outcome": "suspected"}) + "\n")
         rep2 = audit_subject_binding(sdk._get_proj().g, jpath)
-        assert rep2["attempted"] == rep["attempted"]
+        assert rep2["attempted"] == rep["attempted"] + 1
+        assert rep2["suspected"] == 1 and rep2["unbound"] == 0
 
     def test_audit_reports_no_journal_when_the_path_does_not_exist(self, sdk):
         """(1) Fails if a non-existent ``journal_path`` yields a non-None
@@ -1573,6 +1581,23 @@ class TestHostedCommitSeam:
             params={"e": eid}).result_set[0][0] == 0
         assert g.query("MATCH (o:Object {name:'the team'}) RETURN count(o)"
                        ).result_set[0][0] == 0
+
+    def test_held_subject_does_not_link_event_to_legacy_object(self, sdk):
+        from tortoise import hosted_api
+
+        graph = sdk._get_proj().g
+        graph.query(
+            "CREATE (:Subject {id:'s', name:'the team', subjectKind:'core:organization'}), "
+            "(:Object {id:'o', name:'the team', objectKind:'plan'})"
+        )
+        _, eid, payload, plan = _hosted_event_payload_and_plan("s-held-topic")
+        advisories = hosted_api._execute_commit_writes(sdk, payload, plan)
+        assert any(a["code"] == "entity_kind_conflict_held" and a["name"] == "the team"
+                   for a in advisories)
+        assert graph.query(
+            "MATCH (e:Event {id:$id}) OPTIONAL MATCH (e)-[r:aboutObject]->() RETURN count(r)",
+            params={"id": eid},
+        ).result_set == [[0]]
 
     def test_hosted_commit_binds_and_routes_like_the_local_seam(self, sdk):
         """(1) Fails if the hosted commit seam drops the slots (no edge), does
@@ -1761,3 +1786,388 @@ class TestAuditCli:
             rep = audit_subject_binding(sdk._get_proj().g, journal_path=td)
         assert rep["journal"] == td
         assert rep["unbound_fraction"] is None
+
+
+@pytest.mark.parametrize(
+    "metric, transcript, reading",
+    [
+        *[
+            (f"Latency {change} 250 ms", "{}", True)
+            for change in (
+                "wobbled above",
+                "stayed above",
+                "remained below",
+                "increased slightly above",
+                "rose sharply above",
+                "rose, above",
+            )
+        ],
+        *[
+            ("Latency wobbled above 250 ms", text, True)
+            for text in (
+                "We observed “{}”.",
+                "We observed yesterday that {}.",
+                "We observed ({}).",
+            )
+        ],
+        *[
+            (f"Latency {change} 250 ms", "We observed {}.", True)
+            for change in (
+                "rose above",
+                "fell below",
+                "dropped below",
+                "climbed above",
+                "held at over",
+            )
+        ],
+        *[
+            (name, text, False)
+            for name in ("Retention at 30 days", "Customers inactive >= 30 days")
+            for text in (
+                "We track {0}.",
+                "We observed {0}. We track {0}.",
+                "We track {0}. We observed {0}.",
+                "We observed {0}. {0} is our KPI.",
+                "{0} is our KPI. We observed {0}.",
+                "We observed {0}. We adopted {0} as our KPI.",
+            )
+        ],
+        *[
+            (name, "We observed {}.", True)
+            for name in (
+                "Requests under 250 ms",
+                "conversion rate = 12.5%",
+                "delivery time = 2 days",
+                "p95 latency: 4.2 s",
+                "queue depth = 42",
+                "76%",
+                "38/50",
+                "30 days",
+                "45 seconds",
+                "2 hours",
+                "Last 30 days",
+                "Last 7 days",
+                "Past 24 hours",
+                "Next 2 weeks",
+                "under 250 ms",
+                "fewer than 30 days",
+                "no fewer than 30 days",
+                "no greater than 250 ms",
+                "conversion at 12.5%",
+                "Churn hit 4.2%",
+                "Error rate 4.2%",
+                "events linked 38/50",
+                "p95 latency 4.2 s",
+                "Median wait 45 seconds",
+                "Response time 2 days",
+                "MTTR 2 hours",
+                "Latency spiked 2 seconds",
+                "p95 latency SLO is 250 ms",
+                "The user said SLA is 250 ms",
+                "We agreed target is 250 ms",
+                "Average end to end request latency 240 ms",
+            )
+        ],
+        *[
+            (name, "We observed {}.", False)
+            for name in (
+                "p95 latency",
+                "p95 latency SLO 250 ms",
+                "p95 latency target 250 ms",
+                "Customers with discount >= 25%",
+                "Error rate under 1%",
+                "99.9% uptime",
+                "24/7 support uptime",
+                "Premium 24/7 support uptime",
+                "Premium 24/7 on-call coverage",
+                "Premium 24/7 in-app support",
+                "Orders with 95% on-time delivery",
+                "Customers with 25% in-store discount",
+                "API 99.9% uptime",
+                "Customers with 25% discount",
+                "Customers with 50% of seats",
+                "Retention at 30 days",
+                "Calls dropped at 5 minutes",
+                "Calls dropped at 30 seconds",
+                "Sessions capped at 30 minutes",
+                "Customers in trial 30 days",
+                "Orders with delivery time 2 days",
+                "Retention by cohort for 30 days",
+                "Revenue every 30 days",
+                "30-day rolling active users",
+                "Retention by cohort age 30 days",
+                "Customers inactive for 30 days",
+                "Customers inactive ≥ 30 days",
+                "Trials <= 7 days",
+                "Tickets older than 24 hours",
+                "Orders shipped within 2 days",
+                "Revenue per 30 days",
+                "Users retained at 30 days",
+            )
+        ],
+    ],
+)
+def test_capture_keeps_indicator_windows_and_demotes_readings(
+    metric, transcript, reading, sdk, monkeypatch
+):
+    """A grounded window keeps its typed topic even when also mentioned loosely."""
+    import tortoise.sdk as sdk_mod
+    from tortoise.admission import admit_entities
+
+    text = transcript.format(metric)
+    entity = {"name": metric, "kind": "core:indicator"}
+    admission = admit_entities(
+        {"entities": [entity]}, edus=[{"role": "user", "text": text}], source="session:s-metric"
+    )
+    assert admission["entities"] == ([] if reading else [entity])
+    event = {"content": text, "quote": text, "eventKind": "occurrence",
+             "about_entities": [metric], "slots": {"object": [{**entity, "confidence": 0.94}]}}
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _make_slots_mock({
+        "entities": [entity], "events": [event], "points": [], "operators": [],
+    }))
+    result = sdk._capture_session([{"role": "user", "content": text}], session_id="s-metric")
+    assert result["ok"], result
+    rows = sdk._get_proj().g.query(
+        "MATCH (n:Object {name:$name}) OPTIONAL MATCH (:Event)-[r:aboutObject]->(n) "
+        "RETURN n.objectKind, r.confidence", params={"name": metric}).result_set
+    if reading:
+        assert not rows
+        assert any(m["name"] == metric and m["verdict"] in {"claim_shaped_entity", "standalone_minutiae"}
+                   for m in result["admission"]["demoted"])
+    else:
+        assert list(map(tuple, rows)) == [("core:indicator", 0.94)]
+
+
+@pytest.mark.parametrize("kind", ["core:target", "core:plan"])
+@pytest.mark.parametrize("name", ["The user said SLA is 250 ms", "p95 latency SLO is 250 ms"])
+def test_non_indicator_duration_clauses_are_demoted(kind, name):
+    from tortoise.admission import admit_entities
+
+    result = admit_entities(
+        {"entities": [{"name": name, "kind": kind}]},
+        edus=[{"role": "user", "text": name}],
+        source="session:s-metric",
+    )
+    assert not result["entities"]
+    assert result["demoted"][0]["verdict"] == "claim_shaped_entity"
+
+
+def test_percentage_target_is_not_an_indicator_reading():
+    from tortoise.admission import admit_entities
+
+    target = {"name": "Discount 25%", "kind": "core:target"}
+    result = admit_entities(
+        {"entities": [target]},
+        edus=[{"role": "user", "text": "We agreed on Discount 25%."}],
+        source="session:s-metric",
+    )
+    assert result["entities"] == [target]
+
+
+@pytest.mark.parametrize("path", ["hosted", "local"])
+@pytest.mark.parametrize("kind, slot, loose", [
+    ("core:naturalPerson", True, False),
+    ("core:naturalPerson", False, True),
+    ("core:naturalPerson", True, True),
+    ("core:Project", False, True),
+])
+def test_hosted_event_slot_refuses_redirected_kind(path, kind, slot, loose, journal_sdk, monkeypatch):
+    """The repo slug lands as a Project, so its original person kind cannot bind."""
+    from tortoise import extractor_v2, hosted_api
+    from tortoise.commit_schema import CommitEvent
+
+    sdk, journal = journal_sdk
+    _, eid, payload, plan = _hosted_event_payload_and_plan("s-repo")
+    payload.points.clear()
+    plan.reconcile.points.clear()
+    entity = payload.entities[0]
+    entity.name, entity.kind = "acme/repo", kind
+    payload.events[0] = CommitEvent(
+        id=eid, eventKind="decision", source_ref="session.md",
+        content="We agreed to freeze the schema",
+        about_entities=[entity.name] if loose else [],
+        slots={"object": [{"name": entity.name, "kind": kind, "confidence": 0.9}]} if slot else None)
+    if path == "hosted":
+        hosted_api._execute_commit_writes(sdk, payload, plan)
+    else:
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: {
+            "payload": payload.model_dump(), "warnings": [], "errors": []})
+        sdk._extract_session_v2([{"role": "user", "content": "We agreed to freeze the schema in acme/repo."}],
+                                "s-repo", "2026-01-01T00:00:00Z")
+    graph = sdk._get_proj().g
+    assert graph.query("MATCH (n:Object {name:'acme/repo'}) RETURN n.objectKind").result_set == [
+        ["core:Project"]]
+    edges = graph.query(
+        "MATCH (:Event {id:$id})-[r:aboutObject|aboutSubject]->(n) RETURN type(r), n.name, r.confidence",
+        params={"id": eid}).result_set
+    assert edges == ([["aboutObject", entity.name, None]] if loose else [])
+    assert [r["reason"] for r in _journal(journal)
+            if r["type"] == "EntityBindingRefused" and r["source_id"] == eid] == (
+                ["kind_mismatch"] if slot else [])
+
+
+def test_record_only_event_links_only_visible_live_targets_without_cache(journal_sdk, monkeypatch):
+    """A name hit alone cannot authorize a link. Only the live record may be journaled."""
+    from unittest.mock import Mock
+
+    from tortoise import session_link
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.subject_binding import bind_event_slots
+
+    sdk, journal = journal_sdk
+    records = {
+        "live": {}, "hidden": {}, "alias": {"resolved_from": "old"},
+        "closed": {"isClosed": True}, "terminal": {"pipelineSlot": "terminal"},
+    }
+    monkeypatch.setattr(sdk, "_lookup_entity_id_by_name_in_record", lambda label, name: name)
+    monkeypatch.setattr(sdk, "_lookup_nodes_by_label_in_record", lambda ids, labels: {
+        ("Object", tid): {"objectKind": "plan", **records[tid]} for tid in ids if tid in records})
+    slots = {
+        "object": [{"name": name, "kind": "plan", "confidence": 0.9}
+                   for name in [*records, "absent"]] + [None],
+        "subject": [{"name": "live", "kind": "plan", "confidence": 0.9}],
+    }
+    denial = CacheFoldDenial(dimension="derived_layer", used=200, limit=100,
+                             allowance=100, estimated=False, detail="over cap")
+    projection, link = Mock(), Mock()
+    monkeypatch.setattr(session_link, "link_entity", link)
+    with cache_fold_denial_scope(denial), ep_visibility_scope(set(records) - {"hidden"}):
+        bind_event_slots(projection, sdk, event_id="ev_record", slots=slots, from_record=True)
+    link.assert_not_called()
+    projection.g.query.assert_not_called()
+    entries = _journal(journal)
+    assert [r["target_id"] for r in entries if r["type"] == "EntityLinked"] == ["live"]
+    assert {(r["source_id"], r["name"], r["reason"]) for r in entries
+            if r["type"] == "EntityBindingRefused"} == {
+        ("ev_record", name, "unresolved") for name in ("hidden", "absent", "alias", "closed", "terminal")
+    } | {("ev_record", "", "malformed_entry"), ("ev_record", "live", "kind_not_subject")}
+
+
+@pytest.mark.parametrize("path", ["capture", "record_only", "hosted"])
+def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
+    """(1) Fail on absent or speculative edges, including a live Event target.
+    (2) Local capture and hosted commit carry the same sparse and loose topics.
+    Record-only capture must resolve newly journaled targets during cache denial,
+    leave the cache empty and recover the topics from the journal on rebuild.
+    """
+    from contextlib import nullcontext
+
+    from tortoise import extractor_v2, hosted_api
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.commit_schema import CommitEvent
+
+    monkeypatch.setenv("TORTOISE_SUBJECT_TAU_HI", "0.8")
+    monkeypatch.setenv("TORTOISE_SUBJECT_TAU_LO", "0.4")
+    sdk, journal = journal_sdk
+    _, payload, plan = _hosted_payload_and_plan("The team approved the plan", "s-topics")
+    payload.events.extend([
+        CommitEvent(id="ev_prior", eventKind="meeting", source_ref="session.md",
+                    content="prior meeting"),
+        CommitEvent(
+            # #17483 refuses status-less decisions under denial, before any binding.
+            id="ev_topics", eventKind="occurrence" if path == "record_only" else "decision",
+            source_ref="session.md",
+            content="The team discussed the plan.", about_entities=[],
+            slots={
+                "subject": [{"name": "the team", "kind": "team", "confidence": 0.8}],
+                "object": [{"name": "the plan", "kind": "core:plan", "confidence": 0.9}],
+                "event": [{"name": "prior meeting", "kind": "meeting", "confidence": 1}],
+            }),
+        CommitEvent(
+            id="ev_review", eventKind="review", source_ref="session.md",
+            content="The team reviewed the plan.", about_entities=["the team", "the plan"],
+            slots={
+                "subject": [{"name": "the team", "kind": "team", "confidence": 0.79}],
+                "object": [
+                    {"name": "the plan", "kind": "plan", "confidence": 0.2},
+                    {"name": "the plan", "kind": "target", "confidence": 1},
+                    {"name": "missing plan", "kind": "plan", "confidence": 1},
+                ],
+            }),
+        CommitEvent(
+            id="ev_both", eventKind="occurrence", source_ref="session.md",
+            content="The plan was discussed.", about_entities=["the plan"],
+            slots={"object": [{"name": "the plan", "kind": "plan", "confidence": 0.95}]}),
+    ])
+    if path == "hosted":
+        # A second commit must not duplicate edges or infer identity from a tie.
+        from tortoise.commit_schema import SlotRef
+
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id:'a', name:'Shared', objectKind:'plan'}),"
+            "(:Object {id:'b', name:'Shared', objectKind:'plan'}),"
+            "(:Object {id:'legacy', name:'the team'})")
+        payload.events[-1].slots.object.append(SlotRef(name="Shared", kind="plan", confidence=1))
+        # A legacy Object must not borrow the same-named Subject's kind.
+        payload.events[-1].slots.object.append(
+            SlotRef(name="the team", kind="core:team", confidence=1))
+        hosted_api._execute_commit_writes(sdk, payload, plan)
+        hosted_api._execute_commit_writes(sdk, payload, plan)
+    else:
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: {
+            "payload": payload.model_dump(), "warnings": [], "errors": []})
+        denial = CacheFoldDenial(dimension="derived_layer", used=200, limit=100,
+                                 allowance=100, estimated=False, detail="over cap")
+        with cache_fold_denial_scope(denial) if path == "record_only" else nullcontext():
+            _, receipt = sdk._extract_session_v2(CONV, "s-topics", "2026-01-01T00:00:00Z")
+        assert {link["rel"] for link in receipt["write_links"] if link["src_id"] == "ev_topics"} == {
+            "aboutObject", "aboutSubject"}
+
+    proj = sdk._get_proj()
+
+    def check_topics():
+        rows = proj.g.query(
+            "MATCH (e:Event)-[r:aboutSubject|aboutObject|aboutEvent]->(n) "
+            "WHERE e.id IN ['ev_topics','ev_review','ev_both'] RETURN e.id,type(r),n.name,r.confidence"
+        ).result_set
+        assert sorted(map(tuple, rows)) == [
+            ("ev_both", "aboutObject", "the plan", 0.95),
+            ("ev_review", "aboutObject", "the plan", None),
+            ("ev_topics", "aboutObject", "the plan", 0.9),
+            ("ev_topics", "aboutSubject", "the team", 0.8),
+        ]
+        assert not proj.g.query(
+            "MATCH (e:Event)-[r:performs|participatesIn|consideredIn|selectedIn]-() "
+            "WHERE e.id IN ['ev_topics','ev_review','ev_both'] RETURN type(r)"
+        ).result_set
+
+        assert not proj.g.query(
+            "MATCH (n {name:'missing plan'}) RETURN n"
+        ).result_set
+        assert proj.g.query("MATCH (e:Event {id:'ev_prior'}) RETURN e.name").result_set
+
+    if path == "record_only":
+        assert not proj.g.query("MATCH (e:Event) RETURN e.id").result_set
+        assert not proj.g.query(
+            "MATCH ()-[r:aboutSubject|aboutObject|aboutEvent]->() RETURN type(r)"
+        ).result_set
+    else:
+        check_topics()
+    # Hosted step 3b writes the Event directly. Only SDK capture journals its creation.
+    if path != "hosted":
+        proj.rebuild_all(str(journal.parent), confirm_destructive=True)
+        check_topics()
+    records = _journal(journal)
+    assert sorted((r["source_id"], r["edge_type"], r.get("confidence")) for r in records
+            if r["type"] == "EntityLinked" and r.get("source_label") == "Event"
+            and r.get("confidence") is not None) == sorted([
+        ("ev_topics", "aboutSubject", 0.8), ("ev_topics", "aboutObject", 0.9),
+        ("ev_both", "aboutObject", 0.95),
+    ])
+    refusals = [r for r in records
+                if r["type"] == "EntityBindingRefused" and r["id"].startswith("ev_")]
+    assert all(r["source_label"] == "Event" for r in refusals)
+    assert {(r["id"], r["role"], r["outcome"], r["reason"]) for r in refusals} == {
+        ("ev_review", "subject", "suspected", "confidence_band"),
+        ("ev_review", "object", "unbound", "confidence_band"),
+        ("ev_review", "object", "unbound", "kind_mismatch"),
+        ("ev_review", "object", "unbound", "unresolved"),
+        ("ev_topics", "event", "unbound", "unsupported_role"),
+    } | ({
+        ("ev_both", "object", "unbound", "unresolved"),
+        ("ev_both", "object", "unbound", "kind_mismatch"),
+    } if path == "hosted" else set())
