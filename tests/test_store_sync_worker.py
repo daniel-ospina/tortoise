@@ -3160,17 +3160,26 @@ def test_store_sync_second_sweep_without_default_key_is_not_no_credential(
     assert "attempted" in second["spool"]
     assert second["spool"]["skipped"] == 1
 
-def test_contending_sweep_preserves_last_log_status(tmp_path):
+def test_contending_sweep_preserves_last_log_status(tmp_path, monkeypatch):
+    from tortoise import store_sync
     from tortoise.store_sync import write_sweep_status
 
+    monkeypatch.setattr(store_sync.time, "time", lambda: 1000.0)
     write_sweep_status({"ok": False, "log": {"withheld": "http_503"}}, tmp_path)
     status = tmp_path / "sweep-status.json"
-    prior = status.read_bytes()
+    prior = json.loads(status.read_text(encoding="utf-8"))
+    monkeypatch.setattr(store_sync.time, "time", lambda: 1060.0)
     write_sweep_status(
         {"ok": True, "log": {"stopped": "already_running"}, "session_events": {"filed": 0}},
         tmp_path,
     )
-    assert status.read_bytes() == prior
+    current = json.loads(status.read_text(encoding="utf-8"))
+    # A fresh `at` is what the extension's exit-0 corroboration reads; the
+    # standing failure must be carried forward, never cleared by a no-op sweep.
+    assert current["at"] == 1060.0
+    assert current["contended"] is True
+    assert current["ok"] is False
+    assert current["reason"] == prior["reason"] == "http_503"
 
 
 def test_contending_sweep_skips_python_drains(tmp_path, monkeypatch):

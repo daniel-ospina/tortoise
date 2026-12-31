@@ -176,8 +176,8 @@ Each cursor directory admits one writing sweep across the CLI drains and the
 Node log worker. A contender leaves the backlog for the active sweep or a later
 invocation. Claims from dead processes are reclaimed on the next invocation.
 The log worker gives each sweep 30 seconds and stops early on repeated capacity
-or timeout responses. A time-limited sweep resumes traversal after the last
-file it reached, then wraps around. The delivery cursor still follows the rules
+or timeout responses. A sweep limited by its deadline or by saturation resumes
+traversal after the last file it reached, then wraps around. The delivery cursor still follows the rules
 above. The scanner reads chunks, keeps the branch index, and loads text only
 for the active branch's most recent capture turns. The CLI also stops starting
 session-events POSTs after 30 seconds, giving any in-flight request time to

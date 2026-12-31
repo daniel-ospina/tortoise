@@ -1395,6 +1395,63 @@ test("multi-chunk entries and a torn UTF-8 tail preserve the active branch and b
   assert.deepEqual(scanSessionFile(path).turns.map((turn) => turn.content), ["start", "終わり", "éclair"]);
 });
 
+test("a saturation stop rotates the next sweep past the blocking file", async () => {
+  const sessionDir = tmp("sessions-sat-rotate-");
+  const cursorDir = tmp("cursor-sat-rotate-");
+  const blocked = sessionFixture(sessionDir, "a.jsonl", [HEADER("a"), entry("m", null, "user", "a")]);
+  const later = sessionFixture(sessionDir, "b.jsonl", [HEADER("b"), entry("m", null, "user", "b")]);
+  const options = { ...FAST, sessionDir, cursorDir };
+  const stopped = await runStoreSync({ ...options, fetchImpl: stubFetch([429]) });
+  assert.equal(stopped.stopped, "saturated");
+  const next = await runStoreSync({ ...options, maxFiles: 1, fetchImpl: stubFetch([200]) });
+  assert.equal(next.shipped, 1);
+  assert.equal(next.files[0].path, later);
+  assert.equal(loadCursor(cursorDir).state.files[blocked].offset, 0);
+  assert.equal(loadCursor(cursorDir).state.files[later].offset, statSync(later).size);
+});
+
+test("growth during a scan is a snapshot, not a hard error", async () => {
+  const root = tmp("sessions-grow-");
+  const lines = [HEADER("sid-grow")];
+  for (let i = 0; i < 20000; i += 1) {
+    lines.push(entry(`e${i}`, i ? `e${i - 1}` : null, i % 2 ? "assistant" : "user", "x".repeat(200)));
+  }
+  const path = sessionFixture(root, "s.jsonl", lines);
+  const baseSize = statSync(path).size;
+  const writer = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const path = process.argv[1];
+    const line = JSON.stringify({ type: "message", id: "late", parentId: "e19999",
+      message: { role: "user", content: [{ type: "text", text: "late" }] } }) + String.fromCharCode(10);
+    const timer = setInterval(() => fs.appendFileSync(path, line), 2);
+    setTimeout(() => clearInterval(timer), 5000);
+  `, path], { stdio: "ignore" });
+  try {
+    const deadline = Date.now() + 3000;
+    while (statSync(path).size < baseSize + 512) {
+      if (Date.now() > deadline) throw new Error("writer did not start");
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    const scan = scanSessionFile(path);
+    assert.equal(scan.headerId, "sid-grow");
+    assert.ok(scan.turns.length > 0);
+  } finally {
+    writer.kill("SIGKILL");
+  }
+});
+
+test("an unwritable cursor directory is reported in the receipt, not thrown", async () => {
+  const root = tmp("sessions-claimfail-");
+  const blocker = join(tmp("cursor-file-"), "not-a-dir");
+  writeFileSync(blocker, "x");
+  sessionFixture(root, "s.jsonl", [HEADER("sid-claim"), entry("m", null, "user", "x")]);
+  const receipt = await runStoreSync({
+    ...FAST, sessionDir: root, cursorDir: blocker, fetchImpl: stubFetch([200]),
+  });
+  assert.equal(receipt.shipped, 0);
+  assert.ok(receipt.cursorWriteError);
+});
+
 test("a budget stop rotates the next sweep past the file that spent it", async () => {
   const sessionDir = tmp("sessions-resume-");
   const cursorDir = tmp("cursor-resume-");

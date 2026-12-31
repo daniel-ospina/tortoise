@@ -227,7 +227,7 @@ export function scanSessionFile(path: string, expired = () => false): ScanResult
   let position = 0;
   try {
     // Read the opening snapshot even if the writer keeps appending.
-    const { size, mtimeMs, ctimeMs } = fstatSync(fd);
+    const { size, dev, ino, mtimeMs } = fstatSync(fd);
     while (position < size) {
       if (expired()) throw new SweepBudgetExpired();
       const length = readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
@@ -297,7 +297,12 @@ export function scanSessionFile(path: string, expired = () => false): ScanResult
       if (turn) turns.push(turn);
     }
     const after = fstatSync(fd);
-    if (after.mtimeMs !== mtimeMs || after.ctimeMs !== ctimeMs || after.size !== size) {
+    // Growth past the opening snapshot is ordinary: a live Pi session appends
+    // while we scan, and this scan only ever reads [0, size). A shrink or a
+    // same-size in-place rewrite means the bytes behind the cursor are not the
+    // file we indexed, so refuse those instead.
+    if (after.size < size || after.dev !== dev || after.ino !== ino
+        || (after.size === size && after.mtimeMs !== mtimeMs)) {
       throw new Error("session changed during scan");
     }
     turns.reverse();
@@ -716,10 +721,20 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
     dryRun,
   };
 
-  const release = dryRun ? undefined : claimSweep(options.cursorDir);
-  if (!dryRun && !release) {
-    receipt.stopped = "already_running";
-    return receipt;
+  let release: (() => void) | undefined;
+  if (!dryRun) {
+    try {
+      release = claimSweep(options.cursorDir);
+    } catch (err) {
+      // Match the Python twin: an unwritable cursor dir is a reported
+      // cursorWriteError, never a thrown stack with no receipt.
+      receipt.cursorWriteError = err instanceof Error ? err.message : String(err);
+      return receipt;
+    }
+    if (!release) {
+      receipt.stopped = "already_running";
+      return receipt;
+    }
   }
   try {
     return await sweep(options, receipt);
@@ -1293,9 +1308,9 @@ async function sweep(options: SyncOptions, receipt: RunReceipt): Promise<RunRece
     // `prune` drops rows for session files that no longer exist, so the cursor
     // store cannot grow without bound and every checkpoint stays O(live files).
     if (!options.files) {
-      if (receipt.stopped === "budget" && lastPath) {
+      if ((receipt.stopped === "budget" || receipt.stopped === "saturated") && lastPath) {
         state.scanAfter = relative(options.sessionDir, lastPath).split(sep);
-      } else if (receipt.stopped !== "budget") {
+      } else if (!receipt.stopped) {
         delete state.scanAfter;
       }
     }

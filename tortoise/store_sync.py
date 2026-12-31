@@ -1063,9 +1063,11 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
     not be written.
     """
     log = receipt.get("log") or {}
-    # A contending worker did not establish that the log backlog is healthy.
-    if log.get("stopped") == "already_running" and receipt.get("ok") is True:
-        return
+    # A contending worker did no work, so it can neither clear a standing
+    # failure nor invent a clean verdict. It must STILL write a fresh record:
+    # the extension's exit-0 corroboration rejects a stale/absent ``at`` with
+    # ``exit_0_without_status``. Carry the prior record forward, refresh ``at``.
+    contended = log.get("stopped") == "already_running" and receipt.get("ok") is True
     try:
         target = Path(cursor_dir) if cursor_dir else default_cursor_dir()
         # `0o700`, like every other `~/.tortoise` subdirectory this tree creates
@@ -1078,6 +1080,27 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # that runs). Best-effort: bookkeeping never fails a sweep.
         with contextlib.suppress(OSError):
             target.chmod(0o700)
+        if contended:
+            prior_payload: dict = {}
+            with contextlib.suppress(OSError, ValueError):
+                loaded_prior = json.loads(
+                    (target / "sweep-status.json").read_text(encoding="utf-8"))
+                if isinstance(loaded_prior, dict):
+                    prior_payload = loaded_prior
+            payload = dict(prior_payload)
+            payload.setdefault("version", 1)
+            payload.setdefault("ok", True)
+            payload.setdefault("reason", None)
+            payload.setdefault("session_events", {})
+            payload.setdefault("shipped", 0)
+            payload["at"] = time.time()
+            payload["contended"] = True
+            tmp = _status_tmp_path(target)
+            tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+            with contextlib.suppress(OSError):
+                tmp.chmod(0o600)
+            tmp.replace(target / "sweep-status.json")
+            return
         errors = log.get("errors") or []
         # The persisted reason is a TOKEN, because the health line embeds it in a
         # comma-delimited field: a free-form sentence there duplicated the line's
