@@ -524,6 +524,10 @@ class UnrepresentableNumberError(ValueError):
     """
 
 
+def _projection_failure_detail(appended: bool) -> str:
+    return "the record did not confirm" if appended else "no rebuild record was committed for it"
+
+
 class WriteNotLandedError(RuntimeError):
     """#7209 — a write reported SUCCESS and is not in the graph.
 

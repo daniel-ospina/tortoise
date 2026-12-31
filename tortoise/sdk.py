@@ -81442,23 +81442,33 @@ class TortoiseSDK:
                 continue
             if not self._create_structural_edge_with_denial(
                     canonical_id, target, relation, require_confirmation=True):
-                self._raise_unconfirmed_edge(canonical_id, target, relation, appended=False)
+                self._raise_unconfirmed_edge(canonical_id, target, relation)
 
-    def _raise_unconfirmed_edge(self, src: str, tgt: str, relation: str, *, appended: bool) -> None:
-        from .exceptions import WriteNotLandedError
+    def _raise_unconfirmed_edge(
+        self, src: str, tgt: str, relation: str, *, appended: bool | None = None,
+    ) -> None:
+        from .exceptions import WriteNotLandedError, _projection_failure_detail
 
+        # No append outcome means the edge itself was refused.
+        cause = {} if appended is None else {"detail": _projection_failure_detail(appended)}
         raise WriteNotLandedError(
             f"{src}->{tgt}:{relation}", getattr(self._get_proj(), "graph_name", None),
-            operation="create_edge", record="DirectEdgeCreated", record_committed=appended,
-            edge=(relation, src, tgt))
+            operation="create_edge", record="DirectEdgeCreated", record_committed=bool(appended),
+            edge=(relation, src, tgt), **cause)
 
-    @staticmethod
-    def _validate_entity_relationships(props: dict) -> None:
+    def _validate_entity_relationships(self, label: str, props: dict, source_id: str | None = None) -> None:
         for relation in _ENTITY_RELATIONS:
-            if relation in props:
-                target = props[relation]
-                if not isinstance(target, str) or not target.strip():
-                    raise ValueError(f"{relation} must be a non-empty string")
+            target = props.get(relation)
+            if target is None or (isinstance(target, str) and target.strip()):
+                continue
+            # A create can assign an ID to a legacy holder. Only read its
+            # identity for the refusal, before any adoption or registration.
+            if not source_id and label in ("Object", "Subject"):
+                from .entity_identity import resolve_entity_id_same_entity
+
+                source_id = resolve_entity_id_same_entity(
+                    self._get_proj().g, label, props.get("name"), record_misses=False)
+            self._raise_unconfirmed_edge(source_id or self._ulid(), target, relation)
 
     def _validate_entity_create_payload(
         self,
@@ -81469,7 +81479,7 @@ class TortoiseSDK:
         _skip_sanitize: bool = False,
     ) -> dict:
         """Apply the same pre-write guards to a simulated or actual node."""
-        self._validate_entity_relationships(props)
+        self._validate_entity_relationships(label, props)
         _refuse_unpaired_narrative(
             props,
             door=f"create_{label.lower()}",
@@ -81736,12 +81746,34 @@ class TortoiseSDK:
         # fold's `MERGE` is id-keyed and `createdAt` adopts on FIRST write
         # (`coalesce(n.createdAt, $ca)`), so replay is first-wins exactly as
         # `test_duplicate_registration_lines_replay_idempotently` pins.
+        confirm_registration = (
+            label in ("Object", "Subject", "Event")
+            and any(props.get(r) is not None for r in _ENTITY_RELATIONS)
+            and self._pg_record_scope() is not None
+        )
+
+        def verify_registration(records: list | None, writes: list | None) -> None:
+            if not confirm_registration or _record_sink_confirmed(records):
+                return
+            from .exceptions import WriteNotLandedError, _projection_failure_detail
+
+            # The cache may already hold the entity. Identify the first blocked
+            # relationship so the exception preserves the partial-write warning.
+            relation = next(r for r in _ENTITY_RELATIONS if props.get(r) is not None)
+            appended = bool(writes and writes[-1].appended)
+            raise WriteNotLandedError(
+                id_val, getattr(proj, "graph_name", None),
+                operation=f"create_{label.lower()}", record=event_type, record_committed=appended,
+                edge=(relation, id_val, props[relation]),
+                detail=_projection_failure_detail(appended),
+            )
+
         _journal_object_registration = bool(
-            label == "Object" and self._event_log_path
+            label == "Object" and (self._event_log_path or confirm_registration)
             and event.get("name")
             and event.get("type") == "ObjectRegistered")
         _journal_subject_registration = bool(
-            label == "Subject" and self._event_log_path
+            label == "Subject" and (self._event_log_path or confirm_registration)
             and event.get("name")
             and event.get("type") == "SubjectAdded")
         if ((_journal_object_registration or _journal_subject_registration)
@@ -81989,6 +82021,7 @@ class TortoiseSDK:
                         else None
                     )
                     _ce_ev_name = event["type"]
+                verify_registration(_decision_sink if _decision_sink is not None else _ce_record_sink, _ce_ws)
                 if _ce_committed is False:
                     from .live_write import raise_write_not_landed
                     raise_write_not_landed(
@@ -82145,24 +82178,21 @@ class TortoiseSDK:
                             event["aliases"] = _stored_aliases
                         else:
                             event.pop("aliases", None)
+                registration = [] if confirm_registration and not _strict_pre_emitted else None
+                registration_writes = [] if registration is not None else None
                 if label == "Event" and not _strict_pre_emitted and not _ev_apply_rejected:
                     self._emit_event(
                         "EventRecorded",
                         id=event["id"], _skos_inferred=inferred,
-                        recorded_ts=_record_ts,
+                        recorded_ts=_record_ts, record_sink=registration, write_sink=registration_writes,
                         **{**_journal_record_payload(event),
                            **(_journal_extra or {})},
                     )
-                if label == "Object" and _journal_object_registration and not _strict_pre_emitted:
+                if (_journal_object_registration or _journal_subject_registration) and not _strict_pre_emitted:
                     self._emit_event(
                         event["type"],
                         id=event["id"], _skos_inferred=inferred,
-                        **_journal_record_payload(event),
-                    )
-                if label == "Subject" and _journal_subject_registration and not _strict_pre_emitted:
-                    self._emit_event(
-                        event["type"],
-                        id=event["id"], _skos_inferred=inferred,
+                        record_sink=registration, write_sink=registration_writes,
                         **_journal_record_payload(event),
                     )
                 canonical_id = id_val
@@ -82171,6 +82201,7 @@ class TortoiseSDK:
                     if _return_apply_result:
                         return _publish_entity_payload(entity), apply_result
                     return _publish_entity_payload(entity)
+                verify_registration(registration, registration_writes)
                 self._write_entity_relationships(canonical_id, props)
                 if event_type != "SourceCreated" and "tags" in props and isinstance(_ce_tags_for_sync, (list, tuple)):
                     tag_entity_label = "Source" if label == "Document" else label
@@ -88298,6 +88329,9 @@ class TortoiseSDK:
             return kwargs
         if _dry_run is False:
             prepared = self._bind_create_entity(False, None, type, name, **kwargs)
+            if prepared.layer in ("object", "subject", "event"):
+                self._validate_entity_relationships(
+                    prepared.layer.capitalize(), prepared.payload, kwargs.get("_server_id"))
             if prepared.role_holder is not None:
                 from .entity_identity import _require_unique_id
                 from .entity_resolver import resolve_role_holder
@@ -88786,9 +88820,6 @@ class TortoiseSDK:
             **props,
         )
         t, props = prepared.layer, prepared.props
-        if t in ("object", "subject"):
-            # Resolving a legacy name can assign an ID before the entity write.
-            self._validate_entity_relationships(props)
         _guard, _layer_note = prepared.guard, prepared.layer_note
         _source_spec, _source_gap = prepared.source_spec, prepared.source_gap
         _source_envelope_applied = prepared.source_envelope_applied
@@ -98881,9 +98912,6 @@ class TortoiseSDK:
             return []
 
     def _confirm_resident_edge(self, write) -> bool:
-        if write.appended and write.deferred:
-            # The single consumer projects queued registrations before this edge.
-            return True
         if self._pg_record_scope() is None:
             return bool(write.appended)
         from . import projection_worker
@@ -98898,10 +98926,9 @@ class TortoiseSDK:
         result = write.record
         present = persisted()
         if not present and write.appended and projection_worker.armed():
-            # A full queue runs this write inline, ahead of its endpoints. Reuse
-            # the original journal position so recovery cannot append twice.
-            if not projection_worker.wait_for_drain(timeout=5.0):
-                return False
+            # A concurrent target may have become visible before registration.
+            # Reuse the original position without appending a second journal line.
+            projection_worker.wait_for_drain(timeout=5.0)
             try:
                 result = self._write_record_projection(event, write.seq, journal_skipped=False)
             except Exception:
@@ -98931,6 +98958,14 @@ class TortoiseSDK:
         ``QuotaExceededError`` if journal-less or no endpoint pair is
         record-addressable, and skips the FalkorDB ``MERGE``.
         """
+        if (not isinstance(from_id, str) or not from_id.strip()
+                or not isinstance(to_id, str) or not to_id.strip()):
+            return False
+        if require_confirmation and self._pg_record_scope() is not None:
+            from . import projection_worker
+
+            if projection_worker.armed():
+                projection_worker.wait_for_drain(timeout=5.0)
         proj = self._get_proj()
         _cache_denial = _published_cache_fold_denial()
         verify_record = relation == "tests" and (
@@ -98999,12 +99034,6 @@ class TortoiseSDK:
             targets = proj._resolve_entity(
                 to_id, by_id=True, by_eventId=True, by_url=True)
             resident = bool(sources and targets)
-            if (require_confirmation and (not resident or _cache_denial is not None)
-                    and self._pg_record_scope() is not None):
-                from . import projection_worker
-
-                if projection_worker.armed():
-                    projection_worker.wait_for_drain(timeout=5.0)
             if not sources:
                 sources = self._resolve_entity_in_record(from_id)
             if not targets:
@@ -99078,14 +99107,17 @@ class TortoiseSDK:
                     return proj.create_edge(from_id, to_id, relation)
                 outer = _active_write_outcome_sinks.get()
                 writes = outer[0] if outer and outer[0] is not None else []
+                records = outer[1] if outer and outer[1] is not None else []
                 start = len(writes)
-                with _write_outcome_scope(writes, outer[1] if outer else None):
+                with _write_outcome_scope(writes, records):
                     if not proj.create_edge(from_id, to_id, relation):
                         return False
                 for write in writes[start:]:
                     if not self._confirm_resident_edge(write):
                         self._raise_unconfirmed_edge(from_id, to_id, relation, appended=bool(write.appended))
-                return len(writes) > start
+                if len(writes) == start:
+                    self._raise_unconfirmed_edge(from_id, to_id, relation, appended=False)
+                return True
             if verify_record and proj.create_edge(from_id, to_id, relation):
                 return True
             if not _has_truth_store:
