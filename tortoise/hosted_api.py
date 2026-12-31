@@ -608,6 +608,14 @@ def _dispose_capture_executor() -> None:
         _SESSION_COMMIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _DOCUMENT_INGEST_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    # #17817 review P1: the refusal lane and the capture-gate lane are
+    # process-lifetime pools too. Queued (never awaited) refusal bookkeeping and
+    # incident filing must be CANCELLED at shutdown, or the stdlib's thread join
+    # waits on a network call until the kill timeout.
+    with contextlib.suppress(Exception):
+        _CAPTURE_REFUSAL_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _CAPTURE_GATE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -668,6 +676,16 @@ from tortoise.write_verb import (  # noqa: E402 — the ACK's envelope
 
 _CAPTURE_MAX_IN_FLIGHT = max(1, min(_int_env("TORTOISE_CAPTURE_IN_FLIGHT", 8), 16))
 _CAPTURE_IN_FLIGHT = 0
+# #17817 (AT2): PHYSICAL execution permits — pool threads actually RUNNING a
+# capture callable. They are a SEPARATE accounting from the logical admission
+# slot above and must never be decremented together: `_expire_slot` reclaims a
+# logical slot so the box can admit another request, which says nothing about
+# whether the pool thread it queued is free (CPython cannot cancel a started
+# thread). A physical permit is therefore acquired when a worker starts the
+# callable and released ONLY when that callable returns — its concurrent
+# future settling — never by the watchdog, so `_CAPTURE_IN_FLIGHT` can recover
+# while a genuinely wedged worker is still counted here.
+_CAPTURE_PHYSICAL_ACTIVE = 0
 _CAPTURE_IN_FLIGHT_LOCK = threading.Lock()
 # #3129: session ids with a capture IN FLIGHT. `capture_ok` is written only at
 # the very END of a successful capture, so once the extraction moved off the
@@ -948,6 +966,36 @@ def _capture_slot_decrement() -> None:
             _logger.warning(
                 "capture slot decrement with nothing in flight — accounting "
                 "leak (#3060); the admission cap may under-count")
+
+
+def _capture_permit_acquire() -> None:
+    """Take one PHYSICAL execution permit (AT2, #17817).
+
+    Called by a capture-pool worker the moment it starts the dispatched
+    callable — the point at which a thread is genuinely occupied. Bounded by
+    `_CAPTURE_EXECUTOR`'s own pool size, so it cannot grow without bound.
+    """
+    global _CAPTURE_PHYSICAL_ACTIVE
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        _CAPTURE_PHYSICAL_ACTIVE += 1
+
+
+def _capture_permit_release() -> None:
+    """Release one PHYSICAL execution permit (.future settlement)."""
+    global _CAPTURE_PHYSICAL_ACTIVE
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        if _CAPTURE_PHYSICAL_ACTIVE > 0:
+            _CAPTURE_PHYSICAL_ACTIVE -= 1
+        else:
+            _logger.warning(
+                "capture physical permit decrement with none held — "
+                "accounting leak (#17817)")
+
+
+def _capture_physical_active_count() -> int:
+    """Live PHYSICAL execution permits held under the slot lock."""
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        return _CAPTURE_PHYSICAL_ACTIVE
 
 
 # ── #14232: the ACK/COMPLETE seam ──────────────────────────────────────────
@@ -3137,6 +3185,21 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     CAPTURE_INTAKE_REARM_BATCH as _CAPTURE_INTAKE_REARM_BATCH,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_RECOVERY_MAX_DB_ROWS as _CAPTURE_RECOVERY_MAX_DB_ROWS,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_RECOVERY_MAX_HASH_BYTES as _CAPTURE_RECOVERY_MAX_HASH_BYTES,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_RECOVERY_MAX_SCAN as _CAPTURE_RECOVERY_MAX_SCAN,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    CAPTURE_RECOVERY_MAX_WALL_S as _CAPTURE_RECOVERY_MAX_WALL_S,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    BoundedIdIndex as _BoundedIdIndex,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     CaptureIntake as _CaptureIntakeQueue,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
@@ -3153,6 +3216,9 @@ from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     StagedBodyUnavailable as _StagedBodyUnavailable,
+)
+from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
+    bounded_item_ids as _bounded_item_ids,
 )
 from tortoise.capture_intake import (  # noqa: E402 — grouped with the seam
     capture_intake_stage_root as _capture_intake_stage_root,
@@ -4127,7 +4193,9 @@ async def _capture_intake_sweep(interval: float) -> None:
     admits their tenants to the drain registry itself.
     """
     while True:
-        await asyncio.sleep(interval)
+        # #17817 (AT4): ~5 s start-to-start while a recovery backlog remains
+        # (healthy host), the caller's interval otherwise / under host pressure.
+        await asyncio.sleep(_capture_recovery_next_delay(interval))
         remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
         if remaining > 0.0:
             _logger.warning(
@@ -4217,6 +4285,12 @@ def _capture_intake_legacy_graph_ids(
     the next sweep retries; the record write path still fails closed. Successful
     resolutions are cached for `_CAPTURE_INTAKE_LEGACY_TENANT_TTL_S` so a legacy
     body still on disk does not make one control-plane call per sweep.
+
+    #17817 (AT4): a mapping LEARNED from authoritative metadata (a newer staged
+    # body's envelope, persisted across slices and restarts) is consulted BEFORE
+    # the control plane AND used as the answer when the control plane is
+    # unavailable — that is what makes a legacy body resolvable during a
+    # control-plane outage instead of being skipped on every pass forever.
     """
     from tortoise.supabase_control import (
         default_graph_row_for,
@@ -4224,8 +4298,13 @@ def _capture_intake_legacy_graph_ids(
         is_supabase_enabled,
     )
 
-    if not org_id or not is_supabase_enabled():
+    if not org_id:
         return {}
+    if not is_supabase_enabled():
+        # No control plane at all (embedded / graph-only dev): the learned map
+        # IS the only authority available.
+        return _resolve_learned_tenancy(
+            _capture_recovery_learned_tenancy(org_id), graph)
     cache_key = (org_id, graph)
     now = time.monotonic()
     cached = _CAPTURE_INTAKE_LEGACY_TENANT_CACHE.get(cache_key)
@@ -4233,6 +4312,12 @@ def _capture_intake_legacy_graph_ids(
             and now - cached[0] < _CAPTURE_INTAKE_LEGACY_TENANT_TTL_S):
         return dict(cached[1])
     resolved: dict[str, str] = {}
+    # ⛔ A control-plane ANSWER (including "no unique live row") is authoritative
+    # and must NOT fall back to a learned mapping (review P1): only an
+    # unavailable/failing control plane does. A duplicate/tombstoned row is the
+    # fail-closed case `test_legacy_graph_lookup_refuses_duplicate_or_retired_namespace`
+    # pins.
+    control_plane_answered = False
     try:
         cp = get_control_plane()
         if graph:
@@ -4266,14 +4351,35 @@ def _capture_intake_legacy_graph_ids(
                 # demoted one.
                 if row.get("namespace"):
                     resolved["graph_namespace"] = str(row["namespace"])
-    except Exception as exc:  # fail-closed, retried next pass
+    except Exception as exc:  # control plane unavailable — fall back below
         _logger.warning(
             "capture intake legacy tenant lookup failed for %s (graph %r): "
-            "%s", org_id, graph, type(exc).__name__)
-        return {}
+            "%s — falling back to the learned mapping", org_id, graph,
+            type(exc).__name__)
+        resolved = {}
+    else:
+        control_plane_answered = True
     if resolved:
         _CAPTURE_INTAKE_LEGACY_TENANT_CACHE[cache_key] = (now, dict(resolved))
-    return resolved
+        # Re-persist an AUTHORITATIVE answer so a later control-plane outage
+        # still resolves this tenant from the learned map.
+        _capture_recovery_learn_tenancy(org_id, {
+            **({f: resolved[f] for f in ("graph_id", "default_graph_id")
+                if resolved.get(f)}),
+            **({"graph_namespace": graph}
+               if graph and resolved.get("graph_id") else {}),
+            **({"graph_namespace": resolved["graph_namespace"]}
+               if resolved.get("graph_namespace") else {}),
+        })
+        return resolved
+    if control_plane_answered:
+        # The control plane SPOKE and there is no unique live row for this
+        # tenant: fail closed. Answering from a stale learned mapping here
+        # would bind the accepted turn to a dead or ambiguous record tenant.
+        return {}
+    # ⛔ THE LEARNED MAP IS AN OUTAGE FALLBACK, NEVER A SHADOW (review P1).
+    return _resolve_learned_tenancy(
+        _capture_recovery_learned_tenancy(org_id), graph)
 
 
 def _capture_intake_recovered_org(org_id: str, graph: str | None,
@@ -4324,6 +4430,240 @@ def _capture_intake_recovered_org(org_id: str, graph: str | None,
     return recovered
 
 
+#: #17817 (AT4): recovery slice bookkeeping, persisted under the stage root.
+#:
+#: `_CAPTURE_RECOVERY_SLICE_BACKLOG` is set by the last slice: True when the
+#: slice stopped on a cap (scan / hash / wall) with bodies still unscanned, in
+#: which case the sweep sleeps `_CAPTURE_RECOVERY_SLICE_CADENCE_S` (5.0 s)
+#: instead of the 60 s pass — ~5 s plus a slice capped at
+#: `CAPTURE_RECOVERY_MAX_WALL_S` (2 s) and the listing, i.e. ~<= 7 s
+#: start-to-start under healthy recovery — while host-pressure backoff keeps the
+#: caller's interval (60 s).
+#: 4.0 s sleep + a slice capped at CAPTURE_RECOVERY_MAX_WALL_S (2 s) keeps
+#: start-to-start inside ~6 s (what the plan pins); 5.0 promoted to ~7 s.
+_CAPTURE_RECOVERY_SLICE_CADENCE_S = 4.0
+_CAPTURE_RECOVERY_SLICE_BACKLOG = False
+_CAPTURE_RECOVERY_SLICE_LOCK = threading.Lock()
+_CAPTURE_RECOVERY_CURSOR_FILE = ".recovery-cursor.json"
+_CAPTURE_RECOVERY_CURSOR_WARMED = False
+_CAPTURE_RECOVERY_TENANCY_FILE = ".recovery-tenancy.json"
+
+
+def _capture_recovery_load_cursor(root: str) -> dict:
+    """Load the restart-persistent slice cursor (best-effort, never raises)."""
+    import json as _json
+
+    path = os.path.join(root, _CAPTURE_RECOVERY_CURSOR_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = _json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _capture_recovery_store_cursor(root: str, cursor: dict) -> None:
+    """Persist the slice cursor and publish whether work remains.
+
+    Best-effort by contract: a cursor write failure must never fail a slice
+    (the next one simply starts from the oldest body again).
+    """
+    global _CAPTURE_RECOVERY_SLICE_BACKLOG
+    import json as _json
+
+    with _CAPTURE_RECOVERY_SLICE_LOCK:
+        _CAPTURE_RECOVERY_SLICE_BACKLOG = bool(cursor.get("truncated"))
+        path = os.path.join(root, _CAPTURE_RECOVERY_CURSOR_FILE)
+        try:
+            tmp = path + f".tmp-{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                _json.dump(cursor, fh, sort_keys=True)
+            os.replace(tmp, path)
+        except Exception:
+            _logger.debug("capture recovery cursor could not be persisted",
+                          exc_info=True)
+
+
+def _capture_recovery_learn_tenancy(org_id: str, box: dict) -> None:
+    """Persist an authoritative `org_id -> graph id` mapping (#17817, AT4).
+
+    ⛔ CROSS-SLICE `#14712` LEGACY TENANT RESOLUTION (`#688` Issue #5). A legacy
+    staged body carries `org_id` + graph NAME but no graph id, so resolving it
+    meant asking the control plane — and a control-plane outage (or a retired
+    graph row) left that accepted turn unresolved on EVERY pass, forever. The
+    ids travel in the envelope of any NEWER body for the same tenant (the
+    accepting request's resolver already answered them), so this persists what
+    the metadata authoritatively said beside the staged bodies and lets the next
+    slice — and the next process — resolve legacy bodies from it with no
+    control-plane lookup at all.
+
+    ⛔ THE MAPPING IS KEYED BY NAMESPACE, NOT FLAT (review P1). A single flat
+    `{graph_id, default_graph_id, graph_namespace}` record per org merged two
+    different graphs together (`graph_id` from the custom graph survived beside
+    `graph_namespace` from the default one) and bound legacy bodies to the WRONG
+    record tenant. Each graph name therefore keeps its own id, and the org's
+    default namespace is recorded separately:
+
+        {"namespaces": {"<name>": "<graph id>"},
+         "default_graph_id": "<id>", "default_namespace": "<name>"}
+    """
+    import json as _json
+
+    root = _capture_intake_stage_root()
+    if not root or not org_id:
+        return
+    namespace = box.get("graph_namespace")
+    entry: dict = {}
+    if box.get("graph_id") and namespace:
+        entry["namespace"] = (str(namespace), str(box["graph_id"]))
+    if box.get("default_graph_id"):
+        entry["default_graph_id"] = str(box["default_graph_id"])
+    if namespace and not box.get("graph_id"):
+        # An org-wide envelope names the org's DEFAULT namespace (and carries
+        # `default_graph_id`): it must not overwrite a custom graph's id.
+        entry["default_namespace"] = str(namespace)
+    if not entry:
+        return
+    path = os.path.join(root, _CAPTURE_RECOVERY_TENANCY_FILE)
+    try:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = _json.load(fh)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        current = data.get(str(org_id))
+        current = dict(current) if isinstance(current, dict) else {}
+        before = _json.dumps(current, sort_keys=True)
+        namespaces = current.get("namespaces")
+        namespaces = dict(namespaces) if isinstance(namespaces, dict) else {}
+        if "namespace" in entry:
+            name, gid = entry["namespace"]
+            namespaces[name] = gid
+        if namespaces:
+            current["namespaces"] = namespaces
+        if entry.get("default_graph_id"):
+            if entry["default_graph_id"] != current.get("default_graph_id"):
+                # ⛔ THE DEFAULT ID AND ITS NAMESPACE ARE ONE IDENTITY (#17882
+                # review P1): a new default id learned WITHOUT a matching
+                # namespace makes the previously stored namespace stale, and
+                # pairing them would open one graph while binding another
+                # graph's record tenant. Drop the stale namespace unless this
+                # same observation carried it.
+                current.pop("default_namespace", None)
+            current["default_graph_id"] = entry["default_graph_id"]
+        if (entry.get("default_namespace")
+                and entry.get("default_graph_id")
+                and entry["default_graph_id"] == current.get(
+                    "default_graph_id")):
+            current["default_namespace"] = entry["default_namespace"]
+            # ⛔ AND THE NAMESPACE MAP AGREES WITH IT (#17882 review P1): an
+            # authoritative org-wide envelope said THIS namespace now belongs
+            # to THIS default graph id, so a stale `namespaces[ns]` entry must
+            # be replaced — otherwise a NAMED legacy body for the same
+            # namespace resolves to the obsolete id while an unnamed body
+            # resolves to the new one.
+            ns_map = current.get("namespaces")
+            ns_map = dict(ns_map) if isinstance(ns_map, dict) else {}
+            if ns_map.get(entry["default_namespace"]) != entry[
+                    "default_graph_id"]:
+                ns_map[entry["default_namespace"]] = entry["default_graph_id"]
+                current["namespaces"] = ns_map
+        if _json.dumps(current, sort_keys=True) == before:
+            return
+        data[str(org_id)] = current
+        tmp = path + f".tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            _json.dump(data, fh, sort_keys=True)
+        os.replace(tmp, path)
+    except Exception:
+        _logger.debug("capture recovery tenancy could not be persisted",
+                      exc_info=True)
+
+
+def _capture_recovery_learned_tenancy(org_id: str) -> dict:
+    """The persisted `org_id` tenancy record, `{}` when unknown.
+
+    Shape: `{"namespaces": {name: graph_id}, "default_graph_id": id,
+    "default_namespace": name}`.
+    """
+    import json as _json
+
+    root = _capture_intake_stage_root()
+    if not root or not org_id:
+        return {}
+    try:
+        with open(os.path.join(root, _CAPTURE_RECOVERY_TENANCY_FILE),
+                  encoding="utf-8") as fh:
+            data = _json.load(fh)
+    except Exception:
+        return {}
+    entry = data.get(str(org_id)) if isinstance(data, dict) else None
+    if not isinstance(entry, dict):
+        return {}
+    out: dict = {}
+    namespaces = entry.get("namespaces")
+    if isinstance(namespaces, dict):
+        out["namespaces"] = {str(k): str(v) for k, v in namespaces.items() if v}
+    for field in ("default_graph_id", "default_namespace"):
+        if entry.get(field):
+            out[field] = str(entry[field])
+    return out
+
+
+def _resolve_learned_tenancy(learned: dict,
+                             graph: str | None) -> dict[str, str]:
+    """Resolution of a legacy body's graph name against the persisted map.
+
+    Namespace-keyed: a named graph gets ONLY its own learned id (or the org's
+    default id when the name is the recorded default namespace). An unnamed
+    graph gets the org's default id. Nothing is ever guessed across graphs.
+    """
+    if not learned:
+        return {}
+    namespaces = learned.get("namespaces") or {}
+    if graph:
+        if namespaces.get(graph):
+            return {"graph_id": namespaces[graph]}
+        if (learned.get("default_namespace") == graph
+                and learned.get("default_graph_id")):
+            return {"default_graph_id": learned["default_graph_id"]}
+        return {}
+    if learned.get("default_graph_id"):
+        out = {"default_graph_id": learned["default_graph_id"]}
+        # ⛔ KEEP THE NAMESPACE (review P1): a promoted default (#10180) opens
+        # the graph its record tenant names. Without it the SDK opens the
+        # demoted `org_{id}` graph while the record row files under the
+        # promoted graph's tenant — turns in one graph, rows under another.
+        # The pair is only served when the record carries BOTH as one identity.
+        if learned.get("default_namespace"):
+            out["graph_namespace"] = learned["default_namespace"]
+        return out
+    return {}
+
+
+def _capture_recovery_next_delay(interval: float) -> float:
+    """How long the sweep sleeps before its NEXT slice.
+
+    `_CAPTURE_RECOVERY_SLICE_CADENCE_S` (5 s) under a healthy backlog (the slice
+    itself is capped at `CAPTURE_RECOVERY_MAX_WALL_S`, so a slice starts every
+    ~5–7 s), the caller's `interval` otherwise — and always `interval` while the
+    host is under pressure, so background recovery can never burst into
+    interactive 504s (the 60 s backoff the plan pins).
+    """
+    with _CAPTURE_RECOVERY_SLICE_LOCK:
+        backlog = _CAPTURE_RECOVERY_SLICE_BACKLOG
+    if not backlog:
+        return interval
+    try:
+        if _capture_intake_host_overloaded():
+            return interval
+    except Exception:  # pragma: no cover - a health read must not stop recovery
+        return interval
+    return min(interval, _CAPTURE_RECOVERY_SLICE_CADENCE_S)
+
+
 def _capture_intake_enrol_sync() -> int:
     """Rebuild missing queue rows from the staged bodies on this volume.
 
@@ -4368,9 +4708,20 @@ def _capture_intake_enrol_sync() -> int:
     #: this pass rebuilds. See the admission loop at the end.
     tenancy: dict[tuple[str, str | None], dict[str, str]] = {}
 
+    #: #17882 review P2: where each enrolled row sits in the walk order, so a
+    #: failed WRITE rewinds the cursor to THAT entry instead of to the head.
+    #: `_bucket` runs from `enrol_staged_bodies`'s `put(row)` — BEFORE the
+    #: slice advances the cursor past that row — so the cursor value seen there
+    #: is exactly the position of the entry before it.
+    rewind_at: dict[int, list | None] = {}
+
     def _bucket(row: dict) -> None:
         key = (str(row["org_id"]), row.get("graph"))
         grouped.setdefault(key, []).append(row)
+        after = cursor.get("after") if isinstance(cursor, dict) else None
+        rewind_at[id(row)] = (
+            [float(after[0]), str(after[1])]
+            if isinstance(after, (list, tuple)) and len(after) == 2 else None)
 
     def _seen(meta: dict) -> None:
         key = (str(meta.get("org_id") or ""),
@@ -4381,6 +4732,17 @@ def _capture_intake_enrol_sync() -> int:
             value = meta.get(field)
             if value and field not in box:
                 box[field] = str(value)
+        # #17817 (AT4): an envelope that carries graph ids is AUTHORITATIVE
+        # metadata — persist it so older bodies naming only `org_id` + graph
+        # name resolve from it on a later slice or after a restart, with no
+        # control-plane lookup (the #14712 cross-slice resolution).
+        if meta.get("graph_id") or meta.get("default_graph_id"):
+            learned = {f: meta[f] for f in ("graph_id", "default_graph_id")
+                       if meta.get(f)}
+            if meta.get("graph") is not None:
+                learned["graph_namespace"] = str(meta["graph"])
+            _capture_recovery_learn_tenancy(
+                str(meta.get("org_id") or ""), learned)
 
     known_cache: dict[tuple[str, str | None], set[str] | None] = {}
 
@@ -4415,7 +4777,29 @@ def _capture_intake_enrol_sync() -> int:
         recovered = _capture_intake_recovered_org(org_id, graph, box)
         try:
             sdk = _capture_intake_open_sdk(recovered)
-            ids = _capture_intake_for_proj(sdk._get_proj()).store.item_ids()
+            store = _capture_intake_for_proj(sdk._get_proj()).store
+            # #17817 (AT4): BOUNDED index read — never an unbounded id-set
+            # materialization on a tenant with a large surviving backlog. A
+            # truncated prefetch still answers exact membership through the
+            # store's own bounded `has_item` probe (`BoundedIdIndex`).
+            ids = _bounded_item_ids(store, _CAPTURE_RECOVERY_MAX_DB_ROWS)
+            truncated = len(ids) >= _CAPTURE_RECOVERY_MAX_DB_ROWS
+            if truncated and callable(getattr(store, "has_item", None)):
+                # ⛔ THE PROBE OPENS ITS OWN SDK (review P1): the SDK this read
+                # used is CLOSED in the `finally` below before
+                # `enrol_staged_bodies` ever calls `__contains__`, so a probe
+                # bound to that store would raise on a closed client (and a
+                # swallowed exception used to read as "not indexed").
+                def _probe(item_id: str, _recovered=recovered) -> bool:
+                    probe_sdk = _capture_intake_open_sdk(_recovered)
+                    try:
+                        return bool(_capture_intake_for_proj(
+                            probe_sdk._get_proj()).store.has_item(item_id))
+                    finally:
+                        with contextlib.suppress(Exception):
+                            probe_sdk.close()
+
+                ids = _BoundedIdIndex(ids, _probe, truncated=True)
         except Exception as exc:  # noqa: BLE001, RUF100 - retried next pass
             _note_capture_intake_overload(exc, f"enrolment read ({org_id})")
             _logger.exception(
@@ -4436,16 +4820,67 @@ def _capture_intake_enrol_sync() -> int:
     # not have; the limit is global and the ordering is oldest-first, so a
     # backlog drains oldest-mtime-first over successive passes — and only NEW
     # bodies count against it.
+    # #17817 (AT4): ONE BOUNDED SLICE of the index rebuild. The caps are the
+    # slice's own (scan / hash / wall), and the CURSOR is persisted beside the
+    # staged bodies so a backlog larger than one slice finishes over successive
+    # slices — and across a process restart — instead of re-scanning the same
+    # oldest N bodies every pass.
+    cursor = _capture_recovery_load_cursor(root)
+    # #17882 review P1: a persisted backlog resumes at the FAST cadence in a
+    # fresh process too — `_CAPTURE_RECOVERY_SLICE_BACKLOG` otherwise starts
+    # `False`, so the first slice after a restart slept the full interval.
+    if isinstance(cursor, dict) and cursor.get("truncated"):
+        global _CAPTURE_RECOVERY_SLICE_BACKLOG
+        with _CAPTURE_RECOVERY_SLICE_LOCK:
+            _CAPTURE_RECOVERY_SLICE_BACKLOG = True
+    # ⛔ A RESTART RE-WALKS FROM THE HEAD ONCE (#17882 review P2). `tenancy` —
+    # the #14707 "admit every tenant with a staged body" set — is filled only
+    # from the bodies THIS slice scans, and a persisted mid-backlog cursor
+    # skips everything before it. After a restart that silently dropped those
+    # tenants' admission (their queued rows would not drain until the cursor
+    # walked to the end). One extra slice per process costs little; a lost
+    # tenant admission strands a queue.
+    global _CAPTURE_RECOVERY_CURSOR_WARMED
+    if not _CAPTURE_RECOVERY_CURSOR_WARMED:
+        _CAPTURE_RECOVERY_CURSOR_WARMED = True
+        if isinstance(cursor, dict) and cursor.get("after"):
+            cursor.pop("after", None)
+            cursor["truncated"] = True
     _enrol_staged_bodies(
         root, _bucket, now=time.time(),
         grace_s=_CAPTURE_INTAKE_ENROL_GRACE_S,
         limit=_CAPTURE_INTAKE_ENROL_LIMIT,
-        existing_ids=_known_ids, seen=_seen)
+        existing_ids=_known_ids, seen=_seen,
+        cursor=cursor,
+        max_scan=_CAPTURE_RECOVERY_MAX_SCAN,
+        max_hash_bytes=_CAPTURE_RECOVERY_MAX_HASH_BYTES,
+        max_wall_s=_CAPTURE_RECOVERY_MAX_WALL_S)
     total = 0
+    write_failed = False
+    #: The cursor position to rewind to when a write fails (the entry BEFORE the
+    #: first row that was not written); `None` means "back to the head".
+    _REWIND_UNSET = object()
+    rewind_to: object = _REWIND_UNSET
+    #: Rows whose `put_row` did NOT land (or never got the chance to run).
+    #: The rewind below puts the cursor before the earliest of them, so a failed
+    #: write can never strand an accepted turn behind the cursor.
+    failed_rows: list[dict] = []
+    written_row_ids: set[int] = set()
+
+    def _note_failed_row(row: dict | None) -> None:
+        nonlocal rewind_to
+        if row is not None:
+            failed_rows.append(row)
+        if rewind_to is not _REWIND_UNSET:
+            return
+        rewind_to = rewind_at.get(id(row)) if row is not None else None
+
     for (org_id, graph), rows in grouped.items():
         if _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
             # Same mid-pass abort as `_known_ids`: no write SDKs against a
             # queue the breaker already found saturated.
+            write_failed = True
+            _note_failed_row(rows[0] if rows else None)
             break
         sdk = None
         try:
@@ -4454,12 +4889,24 @@ def _capture_intake_enrol_sync() -> int:
             sdk = _capture_intake_open_sdk(recovered)
             store = _capture_intake_for_proj(sdk._get_proj()).store
             for row in rows:
-                store.put_row(row)
+                try:
+                    store.put_row(row)
+                except Exception:
+                    _note_failed_row(row)
+                    raise
+                written_row_ids.add(id(row))
                 total += 1
         except Exception as exc:  # noqa: BLE001, RUF100 - one tenant must not end the pass
+            write_failed = True
+            # An SDK/policy failure BEFORE the first `put_row` leaves
+            # `rewind_to` unset; without this the cursor went back to the HEAD
+            # and a persistently failing tenant starved every body sorted after
+            # it (#17882 review P1). Note the tenant's first row instead.
+            if rewind_to is _REWIND_UNSET and rows:
+                _note_failed_row(rows[0])
             if _note_capture_intake_overload(
                     exc, f"enrolment write ({org_id})"):
-                return total
+                break
             _logger.exception(
                 "capture intake enrolment failed for %s (graph %r) — the bodies "
                 "stay on disk and the next pass retries them", org_id, graph)
@@ -4473,6 +4920,54 @@ def _capture_intake_enrol_sync() -> int:
         # request org dict that is already registered for it (that dict carries
         # the credential-derived tenancy; see `_capture_intake_note_tenant`).
         _CAPTURE_INTAKE_COUNTERS.bump("enrolled", len(rows))
+    # ⛔ THE CURSOR IS PERSISTED AFTER THE ROWS ARE WRITTEN (review P1). The
+    # slice advances its cursor as each body is settled; persisting that BEFORE
+    # the `put_row`s meant a failed write left the cursor already past bodies
+    # whose rows were never created — they would not be retried until the whole
+    # listing wrapped. A failed write therefore rewinds the persisted cursor to
+    # the entry BEFORE the first row that was not written (already-indexed
+    # bodies are skipped cheaply on the retry).
+    #
+    # ⛔ NEVER TO THE HEAD (#17882 review P2): erasing the cursor on ANY tenant's
+    # failure meant a slice that reached a permanently-failing tenant re-walked
+    # only the first `max_scan` bodies from the head, so every body sorted after
+    # that tenant was starved forever while the cadence stayed at 5 s.
+    if write_failed:
+        # ⛔ EVERY ROW THAT WAS NOT WRITTEN IS DEFERRED AND THE REWIND NEVER
+        # PASSES ONE (#17882 review P1). A mid-pass `break` (overload) leaves
+        # later tenants' ALREADY-BUCKETED rows unwritten — they were not in
+        # `failed_rows`, and a rewind target taken from a row of one of those
+        # tenants would sit after them, so the next slice's strict `> after`
+        # filter would exclude them and strand accepted turns until a wrap.
+        all_rows = [row for rows in grouped.values() for row in rows]
+        unwritten = [row for row in all_rows
+                     if id(row) not in written_row_ids]
+        for row in unwritten:
+            if row not in failed_rows:
+                failed_rows.append(row)
+            target = rewind_at.get(id(row))
+            if target is None:
+                continue
+            if rewind_to is _REWIND_UNSET:
+                rewind_to = target
+            else:
+                # Keep the EARLIEST of the rewind targets.
+                try:
+                    if ([float(target[0]), str(target[1])]
+                            < [float(rewind_to[0]), str(rewind_to[1])]):
+                        rewind_to = target
+                except Exception:
+                    rewind_to = None
+        target = None if rewind_to is _REWIND_UNSET else rewind_to
+        if target is None:
+            cursor.pop("after", None)
+        else:
+            cursor["after"] = [float(target[0]), str(target[1])]
+        # The rewind above is enough: every unwritten row sits AFTER the
+        # rewound position, so the next slice re-examines it (the stage listing
+        # is the single source of truth — there is no deferred list to lose).
+        cursor["truncated"] = True
+    _capture_recovery_store_cursor(root, cursor)
     # ⛔ ADMIT EVERY TENANT THAT STILL HAS A STAGED BODY, not only the ones whose
     # rows this pass REBUILT (#14707 review P1). On a deploy the index SURVIVES:
     # `_known_ids` skips every body, `enrolled` is EMPTY, and this pass used to
@@ -5367,9 +5862,17 @@ class _CaptureDispatchGuard:
             if self._slot is not None:
                 self._slot.mark_worker_bound()
                 self._slot.reserve_hold()
+        # #17817 (AT2): a PHYSICAL execution permit is held for as long as this
+        # pool thread is occupied by the callable, and is released ONLY here,
+        # when the callable returns (the concurrent future's settlement). The
+        # watchdog's `worker_done()` above frees the LOGICAL slot and must never
+        # touch this counter — an expired-but-still-running worker is exactly
+        # the case the two accountings have to disagree about.
+        _capture_permit_acquire()
         try:
             return fn(*args, **kwargs)
         finally:
+            _capture_permit_release()
             if self._slot is not None:
                 self._slot.release_hold()
                 self._slot.worker_done()
@@ -13586,6 +14089,11 @@ def _capture_health() -> dict:
     try:
         with _CAPTURE_IN_FLIGHT_LOCK:
             in_flight = _CAPTURE_IN_FLIGHT
+            # #17817 (AT2): the PHYSICAL execution permits, published separately
+            # from `in_flight` so an operator can see a reclaimed logical slot
+            # whose pool thread is still parked (in_flight < workers only tells
+            # you about admitted work; this tells you the box is still busy).
+            physical_workers_active = _CAPTURE_PHYSICAL_ACTIVE
             refused = _CAPTURE_CAPACITY_REFUSED_TOTAL
             last = _CAPTURE_LAST_REFUSED_AT
             ceiling = _CAPTURE_MAX_IN_FLIGHT
@@ -13601,9 +14109,10 @@ def _capture_health() -> dict:
         # was head-bound and wrong; state the SYMBOL, not a distance. A
         # 2-of-13-key dict gets a `KeyError` on `refusals["share"]`
         # in exactly the degraded path the dashboard reads, measured twice. The operator
-        # contract in `docs/infra-runbook.md` §4.1.1b documents ten keys, so a
+        # contract in `docs/infra-runbook.md` §4.1.1b documents these keys, so a
         # jq `.capture.retry_after` on this arm must not raise.
-        return {"in_flight": None, "max_in_flight": None, "workers": None,
+        return {"in_flight": None, "physical_workers_active": None,
+                "max_in_flight": None, "workers": None,
                 "capacity_refused_total": None, "last_refused_at": None,
                 "refusing": None, "refusal_window_s": _CAPTURE_REFUSAL_WINDOW_S,
                 "code": _CAPTURE_CAPACITY_CODE,
@@ -13672,6 +14181,7 @@ def _capture_health() -> dict:
     }
     return {
         "in_flight": in_flight,
+        "physical_workers_active": physical_workers_active,
         "max_in_flight": ceiling,
         "workers": workers,
         "capacity_refused_total": refused,
@@ -18020,8 +18530,17 @@ def _observed_capture_harness(org: dict, claimed: str | None,
     return stored or claimed
 
 
+#: #17882 review P1: `None` from `_stored_session_harness` is CONFIRMED ABSENCE
+#: (the session has no stored harness). This sentinel is "the lookup could not
+#: answer inside its bound": attributing an error to the caller's CLAIM in that
+#: state relabels an existing session's failure onto another harness, so the
+#: refusal bookkeeping fails closed and writes nothing for the key instead.
+_CAPTURE_HARNESS_UNAVAILABLE = object()
+
+
 async def _stored_session_harness(org: dict,
-                                  session_id: str | None) -> str | None:
+                                  session_id: str | None,
+                                  *, refusal_state: dict | None = None) -> str | None:
     """The SERVER's recorded harness for an existing session, or None (#3681).
 
     The capture ERROR paths live in ``capture_session`` — outside
@@ -18045,14 +18564,32 @@ async def _stored_session_harness(org: dict,
     #3718: sync FalkorDB I/O must stay OFF the event loop. ``_data_sdk``'s
     ownership pre-check and the query both run in a worker thread (this helper
     is awaited from the async ``capture_session`` error paths; the auto-file
-    precedent ``_maybe_file_harness_connected`` shows the shape)."""
+    precedent ``_maybe_file_harness_connected`` shows the shape).
+
+    #17817 (AT3): and on the REFUSAL lane, under a BOUND — never
+    `asyncio.to_thread` (the loop's shared default executor, which
+    `asyncio.run()` teardown joins, so one slow lookup delayed the synchronous
+    MCP tool return by its duration).
+
+    #17882 review P1: a lookup that misses its bound returns
+    `_CAPTURE_HARNESS_UNAVAILABLE` — NOT ``None``, which is CONFIRMED ABSENCE.
+    Callers fail CLOSED on it (no last-error write) instead of attributing the
+    failure to the caller's claimed harness.
+    """
     if not session_id:
         return None
     try:
-        return await asyncio.to_thread(
-            _read_stored_session_harness, org, session_id)
+        cfut = _submit_off_loop(
+            _CAPTURE_REFUSAL_EXECUTOR, _read_stored_session_harness,
+            org, session_id)
     except Exception:
-        return None
+        return _CAPTURE_HARNESS_UNAVAILABLE
+    ok, value = await _await_bounded(
+        cfut,
+        _bounded_by_deadline(
+            _CAPTURE_REFUSAL_LOOKUP_BOUND_S,
+            refusal_state))
+    return value if ok else _CAPTURE_HARNESS_UNAVAILABLE
 
 
 def _read_stored_session_harness(org: dict, session_id: str) -> str | None:
@@ -32345,6 +32882,11 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
         _intake_graph = _data_graph_name(org)
         if _intake_graph is not None:
             _capture_intake_note_tenant(org, _intake_graph)
+    # #17817 (AT3): ONE state dict shared by BOTH `_capture_session_impl` calls
+    # below (the `gate_only` preflight and the real capture), so the rejection
+    # clock stamped at the original refusal site is readable here on every
+    # refusal arm — including a gate refusal from the intake preflight.
+    _state: dict = {"resolved_session_id": _resolved_session_id}
     try:
         # #3060: reserve ADMISSION before ANY state is written. Reserving (not
         # merely checking) bounds the queue under a concurrent burst, and a
@@ -32413,7 +32955,7 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
             # per turn, at the door).
             with contextlib.suppress(_CaptureEntryGatesSatisfied):
                 await _capture_session_impl(body, request, org, slot=None,  # type: ignore[arg-type]
-                                            state={"resolved_session_id": _resolved_session_id},
+                                            state=_state,
                                             gate_only=True)
             return await _capture_accept_into_intake(
                 body, request, org, resolved_session_id=_resolved_session_id)
@@ -32422,7 +32964,6 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
         # the two, the Session would be left at `capture_ok=NULL`, which the
         # replay rule reads as "presumed captured" — a later same-session retry
         # would then be served 200 + a receipt with 0 turns extracted, forever.
-        _state: dict = {"resolved_session_id": _resolved_session_id}
         try:
             _verb = await _capture_session_impl(
                 body, request, org, slot=slot, state=_state)
@@ -32467,6 +33008,12 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
         finally:
             slot.release()
     except HTTPException as e:
+        # #17882 review P1: the refusal clock starts HERE for the arms raised
+        # OUTSIDE the decorated `_capture_session_impl` (the admission
+        # reservation's capacity 429 / in-flight 409, the intake 503) — the MCP
+        # door already stamped unconditionally, and without this REST emitted no
+        # bookkeeping line and applied no shared deadline on those arms.
+        _stamp_capture_refusal_clock(_state, e)
         # #3060: a capacity 429 is a SERVER condition, not an org capture
         # failure — recording it in the org-visible last-error slot (and
         # clearing it on the retry, which then replays) would misreport
@@ -32492,16 +33039,35 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                          and e.detail.get("code")
                          == "capture_intake_unavailable")):
             try:
-                await _record_capture_last_error_off_loop(
-                    org["org_id"],
-                    _observed_capture_harness(
-                        org, body.harness,
-                        await _stored_session_harness(
-                            org, _resolved_session_id)),
-                    e.detail)
+                _stored_harness = await _stored_session_harness(
+                    org, _resolved_session_id, refusal_state=_state)
+                if _stored_harness is _CAPTURE_HARNESS_UNAVAILABLE:
+                    # #17882 review P1: an UNAVAILABLE lookup is not "the
+                    # session has no harness" — attributing to the caller's
+                    # claim here would relabel a stored session's failure onto
+                    # another harness's key. Fail closed (write nothing).
+                    _logger.info(
+                        "capture last-error write skipped: stored-harness "
+                        "lookup unavailable inside its bound")
+                else:
+                    await _record_capture_last_error_off_loop(
+                        org["org_id"],
+                        _observed_capture_harness(
+                            org, body.harness, _stored_harness),
+                        e.detail,
+                        refusal_state=_state)
             except Exception:
                 logging.getLogger("tortoise.api").exception(
                     "capture last-error state write failed (non-fatal)")
+        # #17817 (AT3 / Outcome B): the rejection's own clock, from the original
+        # refusal site through the bounded bookkeeping above. One line, so a
+        # refusal that spent its budget in the tail is visible as such rather
+        # than blamed on the gate that refused it.
+        _refusal_ms = _capture_refusal_elapsed_ms(_state)
+        if _refusal_ms is not None:
+            _logger.info(
+                "capture_refusal_bookkeeping status=%s elapsed_ms=%.1f",
+                e.status_code, _refusal_ms)
         raise
     except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
         return _write_refusal(exc)
@@ -32518,15 +33084,22 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
             surface="session_capture_unexpected", raw=e,
             org_id=org.get("org_id"), session_id=_resolved_session_id,
             exc_info=True)
+        _stamp_capture_refusal_clock(_state, e)
         try:
-            await _record_capture_last_error_off_loop(
-                org["org_id"],
-                _observed_capture_harness(
-                    org, body.harness,
-                    await _stored_session_harness(
-                        org, _resolved_session_id)),
-                f"internal capture error ({_ref}) — quote this reference if "
-                f"you report this")
+            _stored_harness = await _stored_session_harness(
+                org, _resolved_session_id, refusal_state=_state)
+            if _stored_harness is _CAPTURE_HARNESS_UNAVAILABLE:
+                _logger.info(
+                    "capture last-error write skipped: stored-harness lookup "
+                    "unavailable inside its bound")
+            else:
+                await _record_capture_last_error_off_loop(
+                    org["org_id"],
+                    _observed_capture_harness(
+                        org, body.harness, _stored_harness),
+                    f"internal capture error ({_ref}) — quote this reference if "
+                    f"you report this",
+                    refusal_state=_state)
         except Exception:
             logging.getLogger("tortoise.api").exception(
                 "capture last-error state write failed (non-fatal)")
@@ -32568,6 +33141,188 @@ _CAPTURE_MARKER_EXECUTOR = ThreadPoolExecutor(
 # float ("Timeout argument must be a positive integer" — verified against the
 # embedded engine).
 _CAPTURE_ABANDON_MARKER_TIMEOUT_MS = 2000
+
+# #17817 (AT3 / Outcome B): the REJECTION-path lane and its bounds.
+#
+# A 4xx refusal leaves `_capture_session_impl` and then does two blocking things
+# before the response is released: it resolves the SESSION's stored harness (a
+# graph read) and it persists the per-harness last-error (a PostgREST/graph CAS).
+# Both used blocking seams that are the WRONG lane for a refusal:
+#
+#   * the harness lookup ran on `asyncio.to_thread` — the event loop's SHARED
+#     default executor. On the MCP surface the tool body is synchronous and
+#     wrapped in `asyncio.run(...)`; Python 3.12's `asyncio.run` teardown calls
+#     `shutdown_default_executor()`, which BLOCKS until every default-executor
+#     thread finishes. One 400 ms lookup therefore delayed the synchronous tool
+#     return by the lookup (and a wedged graph socket delayed it forever) —
+#     the measured "rejection answers arrive after the transport bound" shape
+#     (Outcome B: 100% of qualifying rejections < 10 s, 0 substituted 504s).
+#   * the last-error write ran on `_CAPTURE_WRITE_EXECUTOR`, the lane a capture
+#     burst saturates (four slow record writes park all four workers for the
+#     whole stall). A bookkeeping write on the refusal path must never queue
+#     behind the very capture burst that produced the refusal.
+#
+# So both move to THIS dedicated, process-lifetime, bounded lane — never the
+# ephemeral `asyncio.run()` default executor, never the capture burst's record
+# lane — and both are awaited under a BOUND so a slow dependency abandons the
+# await (the work still finishes on its worker; the response is released):
+# component overhead `<= 100 ms` inline lookup, `<= 250 ms` bookkeeping — worst
+# case `<= 350 ms` for a refusal that spends both budgets.
+_CAPTURE_REFUSAL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="tortoise-capture-refusal")
+#: #17817 review P1: the cohort COST GATE is an UNBOUNDED await on every fresh
+#: capture, so it must NOT share the refusal lane — a refusal whose bound
+#: expired leaves its worker running (that is the point of the bound), and four
+#: such workers would park every subsequent capture's gate forever. Its own
+#: small lane keeps a wedged control-plane read from starving either side.
+_CAPTURE_GATE_EXECUTOR = ThreadPoolExecutor(
+    # 4 workers: the lane fronts an UNBOUNDED await on every fresh capture, so
+    # its width is the capture path's concurrency headroom (review P1).
+    max_workers=max(1, min(_int_env("TORTOISE_CAPTURE_GATE_WORKERS", 4), 8)),
+    thread_name_prefix="tortoise-capture-gate")
+#: Bound on the INLINE stored-harness lookup a refusal may spend. Exceeding it
+#: fails OPEN to `None`, the same direction a failed lookup already takes
+#: (`_observed_capture_harness`: the claim only introduces a harness the server
+#: has not stamped).
+_CAPTURE_REFUSAL_LOOKUP_BOUND_S = 0.1
+#: Bound on the whole blocking bookkeeping tail a refusal may spend before its
+#: response is released (last-error persistence, incident filing).
+_CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S = 0.25
+
+
+# #17817 (Task 2-4): NETWORK-PHASE ATTRIBUTION — what this plane can and cannot
+# claim about a stage's time.
+#
+# The capture stage timeline (`read_stages.mark`, `STAGE_CAPTURE_*`) attributes
+# the IN-PROCESS phases (gates -> record write -> extraction -> tail). It does
+# NOT decompose an individual socket round trip, and an operator must not read
+# a missing number as zero:
+#
+#   * **HTTP pool wait is `unknown/unmeasured`** unless it is measured directly
+#     through the client's own pool instrumentation. This build pins HTTPCore
+#     1.0.9 in `uv.lock`, whose `httpcore/_sync/connection_pool.py:199-220`
+#     (`_assign_requests_to_connections` / queue pop) is the only place a
+#     pool-queue wait is observable; no adapter is wired here, so any claim that
+#     a stage's time was "waiting for a connection" would be an inference, not a
+#     measurement. Attribution publishes the stage's own wall time and says
+#     nothing about its network decomposition.
+#   * **`Dockerfile.hosted:86` parity caveat** (verified in #17817, Task 2): the
+#     image installs via `pip install --no-cache-dir '.[embeddings]' ...`, which
+#     resolves PyPI against `pyproject.toml` FLOOR ranges (`psycopg2-binary>=2.9`,
+#     `httpx>=0.27`, `httpcore>=1.0.9`) and is COMPLETELY INDEPENDENT of
+#     `uv.lock` (which pins psycopg2-binary 2.9.12, httpx 0.29.0, httpcore 1.0.9,
+#     fastapi 0.141.1, starlette 1.6.0, uvicorn 0.52.1, anyio 4.14.2). So the
+#     HTTPCore 1.0.9 line numbers above are reliable in the uv-locked dev/test
+#     environment and only incidentally true of a built image. Packaging
+#     unification is out of scope for Slice 1; record the caveat, do not assume
+#     lock parity.
+#   * **libpq `connect_timeout` & DSN precedence** are owned by
+#     `record_writer.CONNECT_TIMEOUT_SECONDS` and `_default_connect`: a DSN that
+#     names its own `connect_timeout` (parsed as a QUERY KEY by
+#     `_parse_libpq_uri_query`, never by substring) WINS over the 10 s default,
+#     and every connect also carries `idle_in_transaction_session_timeout` via
+#     the `options` startup packet (an operator's own `options` are preserved
+#     and take precedence). The detail-GET turn read and the checkpoint lease
+#     statements inherit the `open_record` statement bound, not the live
+#     writer's 2.5 s / 5 s pair — see `extraction_checkpoint.py`'s
+#     `CHECKPOINT_STATEMENT_TIMEOUT_MS` block.
+
+
+async def _capture_enforce_cohort_cost_cap(org: dict) -> None:
+    """The capture cohort-cost gate, on its OWN dedicated lane (#17817, AT3).
+
+    Unbounded await by design — it decides a 402 — but never on the loop's
+    shared default executor (joined by `asyncio.run()` teardown) and never on
+    the refusal lane (whose workers legitimately outlive an abandoned bound).
+    """
+    from tortoise.cohort_cost import enforce_cohort_cost_cap
+
+    await _run_off_loop(_CAPTURE_GATE_EXECUTOR, enforce_cohort_cost_cap, org)
+
+
+async def _capture_file_cohort_cost_incident(
+        org_id: str, detail: dict | None,
+        *, refusal_state: dict | None = None) -> bool:
+    """File the cohort-cap incident on the refusal lane, under the bound.
+
+    Observability must never hold a 402 past its response budget: missing the
+    bound abandons the AWAIT, never the filing (it finishes on its worker).
+    #17882 review P1: the bound is clamped to the refusal's remaining DEADLINE,
+    # so this step plus the later lookup/last-error writes share one 500 ms
+    # budget instead of adding three independent waits.
+    """
+    from tortoise.cohort_cost import file_cohort_cost_incident
+
+    cfut = _submit_off_loop(
+        _CAPTURE_REFUSAL_EXECUTOR, file_cohort_cost_incident, org_id, detail)
+    ok, value = await _await_bounded(
+        cfut,
+        _bounded_by_deadline(
+            _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S, refusal_state))
+    return bool(value) if ok else False
+
+
+#: #17882 review P1: ONE absolute deadline for the whole refusal tail. The
+#: component bounds above are per-step ceilings; awaited in sequence they add
+#: up (250 ms incident + 100 ms lookup + 250 ms last-error = 600 ms measured).
+#: The clock stamped at the refusal site also sets `t0 + this`, and every
+#: subsequent step takes the SMALLER of its own bound and what is left.
+_CAPTURE_REFUSAL_DEADLINE_S = 0.5
+
+
+def _capture_refusal_remaining(state: dict | None) -> float | None:
+    """Seconds left on a refusal's frozen bookkeeping deadline, or None."""
+    if not isinstance(state, dict):
+        return None
+    deadline = state.get("capture_refusal_deadline")
+    if deadline is None:
+        return None
+    return max(0.0, float(deadline) - time.monotonic())
+
+
+def _bounded_by_deadline(component: float, state: dict | None) -> float:
+    """`component`, clamped to the refusal's remaining bookkeeping budget."""
+    remaining = _capture_refusal_remaining(state)
+    return component if remaining is None else min(component, remaining)
+
+
+def _consume_abandoned_exception(fut) -> None:
+    """Retrieve an abandoned loop future's exception (#17882 review P2).
+
+    `asyncio.wrap_future` copies a worker failure onto the loop future; an
+    abandoned bounded await never reads it, so asyncio would log "Future
+    exception was never retrieved" (with the full worker traceback) for every
+    abandoned refusal tail on a long-lived loop.
+    """
+    try:
+        if not fut.cancelled():
+            fut.exception()
+    except Exception:  # pragma: no cover - a consumer must never raise
+        pass
+
+
+async def _await_bounded(cfut, timeout: float):
+    """Await a CONCURRENT future at most ``timeout`` seconds.
+
+    Returns ``(ok, value)`` — ``ok`` is False on timeout or worker failure, so a
+    caller can apply its own fail-open direction. The worker is NOT cancelled:
+    the point is to release a response boundedly, never to strand side-effect
+    work (a last-error write that starts must be allowed to finish).
+    """
+    try:
+        loop_fut = asyncio.wrap_future(cfut)
+    except Exception:  # pragma: no cover - unexpected loop teardown
+        return False, None
+    try:
+        return True, await asyncio.wait_for(asyncio.shield(loop_fut), timeout)
+    except TimeoutError:
+        loop_fut.add_done_callback(_consume_abandoned_exception)
+        return False, None
+    except asyncio.CancelledError:
+        loop_fut.add_done_callback(_consume_abandoned_exception)
+        raise
+    except Exception:
+        return False, None
 
 
 def _capture_lane() -> str:
@@ -32866,6 +33621,61 @@ def _background_capture_embeds_async(fn):
     return _wrapped
 
 
+def _stamp_capture_refusal_clock(state: dict | None,
+                                 exc: BaseException) -> None:
+    """Start the rejection determination clock at the original refusal site.
+
+    Idempotent by `.setdefault`: an inner refusal that is re-raised by an outer
+    arm keeps the FIRST instant, so the number measures from the refusal
+    itself, never from the frame that forwards it.
+    """
+    if state is None:
+        return
+    try:
+        state.setdefault("capture_refusal_t0", time.monotonic())
+        state.setdefault("capture_refusal_status",
+                         getattr(exc, "status_code", None))
+        # #17882 review P1: ONE deadline from that instant for the whole tail.
+        state.setdefault(
+            "capture_refusal_deadline",
+            float(state["capture_refusal_t0"]) + _CAPTURE_REFUSAL_DEADLINE_S)
+    except Exception:  # pragma: no cover - a clock must never change a refusal
+        pass
+
+
+def _capture_refusal_elapsed_ms(state: dict | None) -> float | None:
+    """Milliseconds since the original refusal site, or None when never stamped."""
+    if not isinstance(state, dict):
+        return None
+    t0 = state.get("capture_refusal_t0")
+    if t0 is None:
+        return None
+    return max(0.0, (time.monotonic() - float(t0)) * 1000.0)
+
+
+def _capture_refusal_clock(fn):
+    """Stamp the rejection clock where an `HTTPException` leaves this frame.
+
+    #17817 (AT3). A DECORATOR, not a rename-plus-wrapper: `inspect.getsource`
+    unwraps it and the AST still sees the capture body inside
+    `_capture_session_impl`, so the contract pins that assert on that function
+    (`test_10000_turns_record_only`, `test_13084_ram_cap`,
+    `test_13829_cache_cap_at_fold`) keep naming the real door.
+    """
+    @functools.wraps(fn)
+    async def run(body, request, org, slot, *args, **kwargs):
+        state = kwargs.get("state")
+        if state is None and args:
+            # `state` is the 5th positional parameter (index 0 of `args`).
+            state = args[0]
+        try:
+            return await fn(body, request, org, slot, *args, **kwargs)
+        except HTTPException as exc:
+            _stamp_capture_refusal_clock(state, exc)
+            raise
+    return run
+
+
 class _RecoveryIneligible(RuntimeError):
     """The stored session stopped being a recovery candidate at admission."""
 
@@ -32873,6 +33683,7 @@ class _RecoveryIneligible(RuntimeError):
 @_background_capture_embeds_async
 @counts_capture_ops_async  # #3359: count graph ops for the whole capture
 @_checkpoint.hosted
+@_capture_refusal_clock
 async def _capture_session_impl(body: SessionRequest, request: Request | None,
                                 org: dict, slot: _CaptureSlot,
                                 state: dict | None = None,
@@ -33526,11 +34337,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # selfhost-transport exemption still applies inside the worker.
         from tortoise.cohort_cost import (
             CohortCostCapExceeded,
-            enforce_cohort_cost_cap,
-            file_cohort_cost_incident,
         )
         try:
-            await asyncio.to_thread(enforce_cohort_cost_cap, org)
+            await _capture_enforce_cohort_cost_cap(org)
         except CohortCostCapExceeded as e:
             import logging
             logging.getLogger("tortoise.api").warning(
@@ -33541,11 +34350,21 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 e.incident_detail.get("cap_usd", 0.0),
                 e.incident_detail.get("period"), body.harness)
             # The incident is network-bound (GitHub issue + Telegram) — filed
-            # OFF the event loop. This API runs a single uvicorn worker, so an
-            # inline synchronous POST here would stall every concurrent
-            # request for the round-trip (the #2988/#3498 sync-HTTP class).
-            await asyncio.to_thread(
-                file_cohort_cost_incident, org["org_id"], e.incident_detail)
+            # OFF the event loop, on the dedicated refusal lane and under the
+            # bookkeeping bound (#17817): a slow alert transport must never
+            # hold the 402 refusal past its response budget. Missing the bound
+            # abandons the AWAIT; the filing still completes on its worker.
+            # #17882 review P1: the refusal CLOCK starts at this determination
+            # site (not when the HTTPException finally leaves the frame), and
+            # the incident, the later lookup and the last-error write all share
+            # that one absolute deadline.
+            _stamp_capture_refusal_clock(state, e)
+            try:
+                await _capture_file_cohort_cost_incident(
+                    org["org_id"], e.incident_detail, refusal_state=state)
+            except Exception:
+                logging.getLogger("tortoise.api").warning(
+                    "cohort cost incident could not be dispatched (non-fatal)")
             # #4614: the spend cap is its own refusal CATEGORY
             # (`cohort_cost_cap`, set on the exception) — a caller branching on
             # `detail.code` must not read it as "out of plan allowance" and
@@ -36548,6 +37367,82 @@ def _record_capture_last_error(org_id: str, harness: str | None,
     _update_onboarding_state(org_id, _echo=False, **{key: detail})
 
 
+#: #17882 review P1: A BOUNDED AWAIT ABANDONS THE AWAIT, NEVER THE WRITE — so
+#: an error write submitted by a refusal can land AFTER a later capture cleared
+#: the same key, advertising a failure that is already over. Every write takes
+#: a per-(org, harness) GENERATION at the moment the request decides it (a
+#: success clear bumps it too), and the worker drops a write whose generation
+#: is no longer current.
+#: `(generation, detail)` per key — the LATEST decided intent for that key.
+_CAPTURE_LAST_ERROR_INTENT: dict[tuple[str, str | None],
+                                 tuple[int, str | None]] = {}
+_CAPTURE_LAST_ERROR_INTENT_LOCK = threading.Lock()
+_CAPTURE_LAST_ERROR_INTENT_MAX_KEYS = 4096
+#: ⛔ GENERATIONS COME FROM ONE PROCESS-MONOTONIC COUNTER (#17882 review P1),
+#: never `key_generation + 1`: evicting a key (the map is bounded) and
+#: re-inserting it restarted it at 1, so a stale in-flight worker holding a
+#: larger number won the comparison and restored a cleared failure.
+_CAPTURE_LAST_ERROR_GEN_COUNTER = itertools.count(1)
+
+
+def _capture_last_error_generation(org_id: str, harness: str | None,
+                                   detail: str | None = None) -> int:
+    """Take the next generation and record this request's INTENT for the key."""
+    key = (str(org_id), harness)
+    with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+        if (key not in _CAPTURE_LAST_ERROR_INTENT and
+                len(_CAPTURE_LAST_ERROR_INTENT)
+                >= _CAPTURE_LAST_ERROR_INTENT_MAX_KEYS):
+            # Bounded state: drop the oldest entry (dicts keep insertion order).
+            _CAPTURE_LAST_ERROR_INTENT.pop(
+                next(iter(_CAPTURE_LAST_ERROR_INTENT)), None)
+        generation = next(_CAPTURE_LAST_ERROR_GEN_COUNTER)
+        _CAPTURE_LAST_ERROR_INTENT[key] = (generation, detail)
+        return generation
+
+
+def _fenced_capture_last_error_write(org_id: str, harness: str | None,
+                                     detail: str | None,
+                                     generation: int) -> None:
+    """The worker body of a last-error write — CONVERGES on the newest intent.
+
+    #17882 review P1: dropping a stale write is not enough (the worker may
+    already be inside the slow CAS when a newer request decides the key), so the
+    worker writes whatever the LATEST decided intent is and re-reads the intent
+    after EVERY write. The key therefore converges on the newest request: a
+    delayed refusal write can no longer restore a failure a later success
+    already cleared.
+
+    ⛔ AN EVICTED INTENT IS "CANNOT PROVE FRESHNESS", NEVER "WRITE MY STALE
+    VALUE" (#17882 review P1): the intent map is bounded (4096 keys), so a
+    missing key means our generation was dropped — the worker returns without
+    writing rather than painting the old failure it was carrying.
+
+    ⛔ THE CONVERGENCE IS BOUNDED (4 writes at most). An unbounded chase under a
+    refusal burst would park a refusal-lane worker (and re-issue a CAS) for as
+    long as the burst lasts, starving every other tenant's bookkeeping queued
+    behind it.
+    """
+    key = (str(org_id), harness)
+    written_gen = -1
+    for _attempt in range(4):
+        with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+            current = _CAPTURE_LAST_ERROR_INTENT.get(key)
+        if current is None:
+            # Evicted (or never recorded): never write an unverifiable stale
+            # failure over whatever the key now holds.
+            return
+        target = current if current[0] >= generation else (generation, detail)
+        if target[0] == written_gen:
+            return
+        _record_capture_last_error(org_id, harness, target[1])
+        written_gen = target[0]
+        with _CAPTURE_LAST_ERROR_INTENT_LOCK:
+            next_intent = _CAPTURE_LAST_ERROR_INTENT.get(key)
+        if next_intent is None or next_intent[0] <= written_gen:
+            return
+
+
 async def _record_capture_error_outcome(org, session_id, harness, detail, *,
                                   prior_error=None, prior_owner=None,
                                   prior_gen=None,
@@ -36564,10 +37459,18 @@ async def _record_capture_error_outcome(org, session_id, harness, detail, *,
     gen_key = f"_capture_error_generation_{harness}"
 
     def update(state):
+        # #17882 review P2: this path writes the SAME per-harness dashboard key
+        # as the refusal wrappers, so every APPLIED write or clear must take a
+        # generation in the shared intent map too. Without it the map kept the
+        # abandoned refusal's `(gen, "boom")` after a success cleared the key,
+        # and the fenced worker converged on — repainted — that stale failure.
+        # A guarded no-op below returns BEFORE registering: the newest decision
+        # for this key is still whatever the passed guard says it is.
         if detail is not None:
             state[key] = detail
             state[owner_key] = owner
             state[gen_key] = secrets.token_hex(8)
+            _capture_last_error_generation(org["org_id"], harness, detail)
             return
         current = state.get(key)
         if recovery:
@@ -36588,12 +37491,14 @@ async def _record_capture_error_outcome(org, session_id, harness, detail, *,
         state[key] = None
         state.pop(owner_key, None)
         state.pop(gen_key, None)
+        _capture_last_error_generation(org["org_id"], harness, None)
 
     await _mutate_jsonb_state_cas_off_loop(org["org_id"], update, describe="capture outcome")
 
 
 async def _record_capture_last_error_off_loop(
-        org_id: str, harness: str | None, detail: str | None) -> None:
+        org_id: str, harness: str | None, detail: str | None,
+        *, refusal_state: dict | None = None) -> None:
     """Run the per-capture last-error onboarding write off the event loop.
 
     #13722: `_record_capture_last_error` is a synchronous PostgREST/graph CAS
@@ -36601,10 +37506,68 @@ async def _record_capture_last_error_off_loop(
     # lane — never `_CAPTURE_EXECUTOR`, whose workers long extractions can
     # occupy for minutes. The synchronous helper stays intact for direct
     # callers (the MCP tool and unit tests); this wrapper owns the offload.
+
+    #17817 (AT3 / Outcome B): the write rides the dedicated REFUSAL lane under
+    # a BOUND, never `_CAPTURE_WRITE_EXECUTOR` (which a capture burst parks for
+    # the whole stall — the very burst that produced this refusal) and never
+    # the `asyncio.run()` default executor. Missing the bound abandons the
+    # AWAIT only: the write still finishes on its worker, so bookkeeping stays
+    # durable while the refusal's response is released inside the budget.
+    #17882 review P1: the write is FENCED by a generation taken here (so an
+    # abandoned write can never re-create a failure after a later success), and
+    # its bound is clamped to the refusal's remaining deadline.
     """
-    await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, _record_capture_last_error,
-        org_id, harness, detail)
+    generation = _capture_last_error_generation(org_id, harness, detail)
+    try:
+        cfut = _submit_off_loop(
+            _CAPTURE_REFUSAL_EXECUTOR, _fenced_capture_last_error_write,
+            org_id, harness, detail, generation)
+    except Exception:  # pragma: no cover - pool shut down
+        _logger.warning(
+            "capture last-error write could not be dispatched (non-fatal)"
+        )
+        return
+    ok, _ = await _await_bounded(
+        cfut,
+        _bounded_by_deadline(
+            _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S, refusal_state))
+    if not ok:
+        _logger.warning(
+            "capture last-error write exceeded its %.0f ms bound \u2014 the "
+            "refusal is answered and the write finishes on its worker",
+            _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S * 1000.0)
+
+
+def _record_capture_last_error_sync_bounded(
+        org_id: str, harness: str | None, detail: str | None,
+        *, timeout: float | None = None,
+        refusal_state: dict | None = None) -> bool:
+    """The SYNCHRONOUS (MCP tool thread) twin of the bounded offload above.
+
+    #17817 (AT3): the MCP capture tool is a sync callable, so its refusal
+    bookkeeping cannot await — but it must still be BOUNDED, or one slow
+    onboarding CAS delays the tool's return past the transport budget (the
+    same Outcome B clock the REST arm is graded on). Submitting to the same
+    dedicated refusal lane and waiting at most ``timeout`` (default: the
+    bookkeeping bound) keeps the write DURABLE (it finishes on its worker) and
+    the refusal PROMPT. Returns True when the write landed inside the bound.
+    """
+    bound = _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S if timeout is None else timeout
+    # #17882 review P1: generation-fenced like the async twin, and clamped to
+    # the refusal's remaining deadline.
+    bound = _bounded_by_deadline(bound, refusal_state)
+    generation = _capture_last_error_generation(org_id, harness, detail)
+    try:
+        cfut = _submit_off_loop(
+            _CAPTURE_REFUSAL_EXECUTOR, _fenced_capture_last_error_write,
+            org_id, harness, detail, generation)
+    except Exception:  # pragma: no cover - pool shut down
+        return False
+    try:
+        cfut.result(timeout=bound)
+        return True
+    except Exception:
+        return False
 
 
 # ── #1727 Slice 2 (Task 14, T2-P1): POST /v1/sessions/install-probe ────────
@@ -39939,11 +40902,25 @@ def _open_record():
 
 
 def _session_record_read_timeout() -> float:
-    from tortoise.record_serve import RECORD_STATEMENT_TIMEOUT_MS
-    from tortoise.record_writer import CONNECT_TIMEOUT_SECONDS
+    """The detail-GET's Record-turn read WAIT bound (#17817, Task 6).
 
-    # Connection setup, two scope statements and two reads of the transcript.
-    return CONNECT_TIMEOUT_SECONDS + 5 * RECORD_STATEMENT_TIMEOUT_MS / 1000 + 1
+    ⛔ IT USED TO BE THE CALLEE'S OWN WORST CASE — `CONNECT_TIMEOUT_SECONDS +
+    5 * RECORD_STATEMENT_TIMEOUT_MS / 1000 + 1` (≈ 81 s, measured 86 s on the
+    detail GET) — so the route's answer was bounded by the sum of every
+    statement a failed read COULD take, which is `>10 s` by construction. The
+    transport wait bound is 10 s: a detail GET that blew it produced a bare 504
+    with no attribution instead of a bounded, retryable refusal.
+
+    It is the standard record-read budget now (`record_read_timeout_s()`,
+    resolved at CALL time so a test can shrink it), the SAME bound every other
+    record leg on the read lanes uses (`_read_offload`'s `timeout=`
+    argument). A read that misses it fails closed through the route's own
+    `_record_read_unavailable(retry_after=True)` 503 — retryable, attributed,
+    and inside the transport bound.
+    """
+    from tortoise.monitoring import record_read_timeout_s
+
+    return record_read_timeout_s()
 
 
 def _record_session_turn_ids(session_id: str,

@@ -190,12 +190,38 @@ class _FakeCursor:
             self._one = (min(values) if values else None,)
             return
         if sql.startswith("SELECT item_id FROM public.capture_intake"):
-            org_id, graph_id = params
+            # #17817 (AT4): `item_ids(limit=...)` is the same query with a
+            # bounded LIMIT — this fake honours it so a truncated prefetch is
+            # exercised exactly as the production store answers it.
+            if len(params) == 3:
+                org_id, graph_id, limit = params
+            else:
+                org_id, graph_id = params
+                limit = None
             self._enforce_scope(org_id)
-            self._rows = [
-                (row["item_id"],) for row in self.db.rows.values()
+            ids = sorted(
+                row["item_id"] for row in self.db.rows.values()
                 if row["org_id"] == org_id and row["graph_id"] == graph_id
-            ]
+            )
+            if limit is not None:
+                ids = ids[:max(0, int(limit))]
+            self._rows = [(item_id,) for item_id in ids]
+            return
+        if sql.startswith("SELECT 1 FROM public.capture_intake"):
+            # #17817 (AT4): bounded membership / presence probes.
+            if "item_id = %s" in sql:
+                org_id, graph_id, item_id = params
+                self._enforce_scope(org_id)
+                self._one = (1,) if any(
+                    row["org_id"] == org_id and row["graph_id"] == graph_id
+                    and row["item_id"] == item_id
+                    for row in self.db.rows.values()) else None
+            else:
+                org_id, graph_id = params
+                self._enforce_scope(org_id)
+                self._one = (1,) if any(
+                    row["org_id"] == org_id and row["graph_id"] == graph_id
+                    for row in self.db.rows.values()) else None
             return
         if "ORDER BY CASE WHEN i.state = %s" in sql:
             org_id, graph_id, session_id, failed = params

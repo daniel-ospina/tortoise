@@ -1907,7 +1907,7 @@ def test_unexpected_capture_error_attributes_resolved_id(monkeypatch):
     async def _boom(*args, **kwargs):
         raise RuntimeError("unexpected capture failure")
 
-    async def _stored(_org, session_id):
+    async def _stored(_org, session_id, **_kwargs):
         seen.append(session_id)
         return "pi"
 
