@@ -6533,6 +6533,13 @@ class TestLeanRebuildInvariants17248:
         ("We've got 0 bugs.", False),
         ("SSO has 0 downtime, even as traffic spikes.", True),
         ("Basic includes SSO, with 0 downtime.", True),
+        ("SSO has 0 downtime, even as the traffic spikes.", True),
+        ("We do no longer include that.", False),
+        ("We no longer include that in the Pro tier.", False),
+        ("We removed that from the package.", False),
+        ("We never included that in the Pro tier.", False),
+        ("I was wrong about that.", False),
+        ("That summary about Globex was wrong.", False),
     ])
     def test_containment_followup_scope(self, followup: str, keep: bool) -> None:
         intro = "Basic includes SSO."
@@ -6570,11 +6577,17 @@ class TestLeanRebuildInvariants17248:
             ],
             "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
         }
-        for followup in ("We have 0 bugs for Globex.", "We have 0 bugs in Globex."):
+        for followup in (
+            "We have 0 bugs for Globex.",
+            "We have 0 bugs in Globex.",
+            "That summary about Globex was wrong.",
+        ):
+            seen: list[str] = []
             out = dispatch_connections(
-                batch, source_turns=[intro, followup], decider=lambda _items: ({}, {"calls": 1})
+                batch, source_turns=[intro, followup],
+                decider=lambda items, seen=seen: (seen.append(str(items)), ({}, {"calls": 1}))[1],
             )
-            assert out["relations"] == []
+            assert out["relations"] == [] and seen
 
     @pytest.mark.parametrize("followup", ["Retracted.", "No."])
     def test_f2_standalone_retraction_blocks_offline_write(self, followup: str) -> None:

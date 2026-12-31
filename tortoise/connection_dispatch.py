@@ -2459,14 +2459,20 @@ _PRE_STOP_WORDS: frozenset[str] = _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLL
 _SPEAKER_RETRACTION = re.compile(
     r"(?:i|we) (?:"
     r"(?:am|are|was|were) (?:(?:both|all|very|dead|[a-z]+ly) )*(?:wrong|incorrect|mistaken)"
+    r"(?: (?:now|earlier|before|anymore|today|yesterday|last (?:night|week|month|year)))?"
+    r"(?: (?:in|for|from|about|to|on|of|with) (?:that|this|it|these|those))?"
     r"|(?:have )?(?:removed|dropped|withdrew|retracted|"
-    r"(?:(?:do|did) not|no longer) (?:include|offer|provide|support|cover)|"
+    r"(?:(?:do|did) (?:not|no longer)|no longer) (?:include|offer|provide|support|cover)|"
     r"never (?:included|offered|provided|supported|covered)) (?:that|this|it)"
-    r")(?: (?:now|earlier|before|anymore|today|yesterday|last (?:night|week|month|year)))?"
+    r"(?: (?:now|earlier|before|anymore|today|yesterday|last (?:night|week|month|year)))?"
+    r"(?: (?:in|for|from|about|to|on|with|of) (?:the |a |an |its |our |my |their |your )?[a-z0-9][a-z0-9' -]*)?"
+    r")"
 )
 _SPEAKER_CONTRACTION = re.compile(r"\b(i|we)'(m|re|ve)\b")
 _SPEAKER_CONTRACTION_WORDS = {"m": "am", "re": "are", "ve": "have"}
-_ZERO_COUNT = re.compile(r"^(?:i|we) (?:have|had|got)(?: got)? (?:0|zero) (?!downtime\b)[a-z]")
+_ZERO_COUNT = re.compile(
+    r"^(?:i|we) (?:(?:have|had)(?: got)?|got) (?:0|zero) (?!downtime\b)[a-z]"
+)
 
 # A concrete object named as the subject of a withdrawal is a separate subject;
 # every other noun is read as a reference to the prior claim itself (hold).
@@ -2484,14 +2490,24 @@ def _expand_speaker_contractions(text: str) -> str:
     )
 
 
-def _separate_subject(tokens: Sequence[str]) -> bool:
+def _retraction_subject(tokens: Sequence[str]) -> tuple[str, list[str]] | None:
+    if len(tokens) < 4 or tokens[0] not in {"that", "this"}:
+        return None
+    noun = tokens[1]
+    for i in range(2, len(tokens) - 1):
+        if tokens[i] not in {"is", "was"}:
+            continue
+        if tokens[i + 1] not in {"withdrawn", "retracted", "wrong", "incorrect", "false"}:
+            return None
+        middle = tokens[2:i]
+        if middle and middle[0] not in (_FOLLOWUP_PREPS | {"about"}):
+            return None
+        return noun, list(tokens[i + 2:])
+    return None
+
+
+def _separate_subject(noun: str, scope: Sequence[str]) -> bool:
     """Distinguish 'that invoice was withdrawn' from 'that claim was wrong'."""
-    match tokens:
-        case ["that" | "this", noun, "is" | "was", predicate, *scope]:
-            if predicate not in {"withdrawn", "retracted", "wrong", "incorrect", "false"}:
-                return False
-        case _:
-            return False
     # A reference to the claim itself needs an explicit, separate subject.
     if noun in {"claim", "statement", "assertion"}:
         if (len(scope) != 3 or scope[0] not in (_FOLLOWUP_PREPS | {"about"})
@@ -2643,7 +2659,7 @@ def _is_followup_continuation(
         return (pos_ok and _has_conditional_remainder(rem_raw, rem_low)[0]) or (bool(rem_s) and rem_s[0].isalpha() and bool(oblig_hits) and bool(stoks) and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS) or _is_bare_anaphor_retraction(rem_raw, rem_low, stoks, oblig_hits, pos_ok)
 
     def _sent_abstains(s_idx: int, chunk: str, delim: str) -> bool:
-        clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
+        clow = _normalize_width_and_fold(chunk).translate(_APOSTROPHES).strip()
         if not clow:
             return False
         sent_has_digit, pos_ok = any(ch.isdigit() for ch in clow), s_idx == 0 or not has_digit
@@ -2653,8 +2669,10 @@ def _is_followup_continuation(
         header = clow[:m_col.start()].strip() if m_col else ""
         labeled = header in {"correction", "update", "note"}
         body = clow[m_col.end():].strip() if m_col and labeled else clow
-        if body.startswith(("that ", "this ")) and _separate_subject(_raw_token_seq(body)):
-            return False
+        if body.startswith(("that ", "this ")):
+            subject = _retraction_subject(_raw_token_seq(body))
+            if subject is not None:
+                return not _separate_subject(*subject)
         if body.startswith(("i ", "we ")) or _SPEAKER_CONTRACTION.match(body):
             speaker = _expand_speaker_contractions(body)
             if (_SPEAKER_RETRACTION.fullmatch(" ".join(_raw_token_seq(speaker)))
@@ -2871,7 +2889,7 @@ def _turns_fit_budget(turns: Sequence[str]) -> bool:
 
 _DOWNTIME_QUALIFIER = re.compile(
     r" (has|with) (?:0|zero) downtime"
-    r"(?:,? (?:even )?as (?:the |\w+ )?(?:spikes|rises|grows|increases))?\.?$"
+    r"(?:,? (?:even )?as (?:(?:the|a|an) )?(?:\w+ )?(?:spikes|rises|grows|increases))?\.?$"
 )
 
 
