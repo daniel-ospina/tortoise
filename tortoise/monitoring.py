@@ -4542,8 +4542,10 @@ class _WorkerQueue:
                 self.changed.notify_all()
                 del fn, future
 
-    def snapshot(self) -> dict:
-        with self.changed:
+    def snapshot(self) -> dict | None:
+        if not self.changed.acquire(blocking=False):
+            return None
+        try:
             cancelled = sum(f.cancelled() for f in self.pending)
             now = time.monotonic()
             return {
@@ -4554,6 +4556,8 @@ class _WorkerQueue:
                 "cancelled_queued_total": self.cancelled_total,
                 "oldest_in_flight_s": now - min(self.running.values(), default=now),
             }
+        finally:
+            self.changed.release()
 
 
 class _SingleSlotWorker:
@@ -5339,13 +5343,20 @@ CONTROL_PLANE_WRITE_BACKLOG = 128
 CONTROL_PLANE_WRITE_TIMEOUT_S = 8.0
 
 
-def write_pool_snapshot() -> dict:
-    """Observe the existing pool without starting any threads on /health."""
-    with _DAEMON_WORKERS_LOCK:
+def write_pool_snapshot() -> dict | None:
+    """Observe the pool without starting threads or waiting on locks in /health."""
+    if not _DAEMON_WORKERS_LOCK.acquire(blocking=False):
+        return None
+    try:
         worker = _DAEMON_WORKERS.get(CONTROL_PLANE_WRITE_WORKER_NAME)
+    finally:
+        _DAEMON_WORKERS_LOCK.release()
     queue_state = (worker._queue if worker is not None else
                    _WorkerQueue(CONTROL_PLANE_WRITE_BACKLOG, CONTROL_PLANE_WRITE_WORKERS))
-    return {"name": CONTROL_PLANE_WRITE_WORKER_NAME, **queue_state.snapshot()}
+    snapshot = queue_state.snapshot()
+    if snapshot is None:
+        return None
+    return {"name": CONTROL_PLANE_WRITE_WORKER_NAME, **snapshot}
 
 
 def write_offload_timeout_s() -> float:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import threading
+import time
 from concurrent.futures import wait
 from pathlib import Path
 
@@ -34,11 +35,12 @@ def test_only_interactive_handlers_submit_to_write_lane():
             capture_selectors = set()
             if path == root / "mcp_server.py" and handler == "_install_mcp_write_lane_bulkhead":
                 for assignment in ast.walk(owner):
-                    if isinstance(assignment, ast.Assign) and any(
-                        isinstance(part, ast.Constant) and part.value == "mcp-capture"
-                        for part in ast.walk(assignment.value)
-                    ):
-                        capture_selectors.update(t.id for t in assignment.targets if isinstance(t, ast.Name))
+                    match assignment:
+                        case ast.Assign(targets=targets, value=ast.IfExp(
+                            body=ast.Constant(value="mcp-capture"),
+                            orelse=ast.Constant(value="write"),
+                        )):
+                            capture_selectors.update(t.id for t in targets if isinstance(t, ast.Name))
             for node in ast.walk(owner):
                 if not isinstance(node, ast.Call):
                     continue
@@ -87,6 +89,44 @@ def test_cancelled_backlog_frees_slots_and_notifies_waiters():
     assert seen == ["live"]
 
 
+def _assert_health_under_contention(client, lock):
+    # Warm the HTTP route before timing just the contended request.
+    assert client.get("/health").json()["write_pool"] is not None
+    held, release = threading.Event(), threading.Event()
+
+    def hold_lock():
+        with lock:
+            held.set()
+            release.wait(0.4)
+
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    try:
+        assert held.wait(2)
+        start = time.monotonic()
+        response = client.get("/health")
+        elapsed = time.monotonic() - start
+        assert response.status_code == 200
+        assert elapsed < 0.1
+        assert response.json()["write_pool"] is None
+        # The route also masks exceptions, so check the snapshot itself.
+        assert mon.write_pool_snapshot() is None
+    finally:
+        release.set()
+        holder.join()
+
+
+def test_health_registry_contention(sb):  # noqa: F811
+    client, _ = sb
+    _assert_health_under_contention(client, mon._DAEMON_WORKERS_LOCK)
+
+
+def test_health_queue_contention(sb):  # noqa: F811
+    client, _ = sb
+    worker = mon.control_plane_worker("write")
+    _assert_health_under_contention(client, worker._queue.changed)
+
+
 def test_stalled_write_pool_recovers_once_and_reports_health(monkeypatch):
     from tortoise import hosted_api as api
 
@@ -114,10 +154,11 @@ def test_stalled_write_pool_recovers_once_and_reports_health(monkeypatch):
     reserve_started, release_reserve = threading.Event(), threading.Event()
 
     def hold_reserve():
-        age = mon.write_pool_snapshot()["oldest_in_flight_s"]
+        snapshot = mon.write_pool_snapshot()
+        assert snapshot is not None
         reserve_started.set()
         assert release_reserve.wait(10)
-        return age
+        return snapshot["oldest_in_flight_s"]
 
     originals = [pool.submit(lambda i=i: commit(i)) for i in range(width)]
     try:
