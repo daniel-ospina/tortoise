@@ -221,19 +221,25 @@ def test_escalate_single_route_keeps_invoices_and_unmetered_attempts_distinct():
     assert llm["cost_complete"] is False
 
 
-def test_escalate_confirmation_failover_keeps_invoice_beside_table_price():
+@pytest.mark.parametrize("billed_provider,billed_model,invoice", [
+    ("vendor", "custom", 0.02),
+    # An explicit zero overrides a known rate, even on a provider alias.
+    ("deepseek-direct", "deepseek-chat", 0.0),
+])
+def test_escalate_confirmation_failover_keeps_invoice_beside_table_price(
+        billed_provider, billed_model, invoice):
     class Model:
         last_prompt_tokens = 1_000
         last_completion_tokens = 50
-        provider = "vendor"
-        id = "custom"
+        provider = billed_provider
+        id = billed_model
         last_cost_usd = None
 
         def complete(self, **kwargs):
             if self.last_cost_usd is None:
-                self.last_cost_usd = 0.02
+                self.last_cost_usd = invoice
                 return "Pro"
-            self.route = "vendor"
+            self.route = self.provider
             self.last_route, self.model, self.last_cost_usd = "deepseek", "deepseek-chat", None
             return "REASON: explicitly stated.\nLABEL: Pro"
 
@@ -247,9 +253,10 @@ def test_escalate_confirmation_failover_keeps_invoice_beside_table_price():
     routes = llm["by_stage"]["dispatch_escalate"]
     table, _ = price_tokens("deepseek", "deepseek-chat", prompt_tokens=1_000,
                             completion_tokens=50)
-    assert routes["vendor"]["custom"]["cost_usd"] == 0.02
+    assert routes[billed_provider][billed_model]["cost_usd"] == invoice
     assert routes["deepseek"]["deepseek-chat"]["cost_usd"] == pytest.approx(table)
-    assert llm["cost_usd"] == pytest.approx(0.02 + table)
+    assert llm["calls_priced_from_table"] == 1
+    assert llm["cost_usd"] == pytest.approx(invoice + table)
     assert llm["cost_source"] == "mixed"
     assert llm["cost_complete"] is True
     # The closed-choice wrapper also exposes the meter to scalar-only readers.
