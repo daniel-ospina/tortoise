@@ -1333,6 +1333,9 @@ _BEST_EFFORT_OPS = frozenset({
     # An unavailable adoption signal or anonymous-team flag hides the affordance.
     "adoption_signal",
     "org_is_anon",
+    # #17903 (#17907): best-effort signup acquisition row write; handler catches
+    # and logs when the control plane is unavailable.
+    "record_signup_acquisition",
 })
 
 

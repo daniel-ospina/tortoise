@@ -35727,24 +35727,11 @@ class TortoiseSDK:
             if not _in_menu:
                 _in_menu = self._has_edge_in_record(from_id, to_id, "consideredIn")
             if not _in_menu:
-                # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
-                # `created: False` (no raise) when it cannot resolve an
-                # endpoint, and its resolver is WIDER than the `s.id = $sid`
-                # probe above (`id|eventId|url` for the source) — so an
-                # unconditional echo could report `added_to_menu` beside
-                # `edge.created: False`, a supplied meaning that is a fiction
-                # (AX rule 1).
-                _supplied = self._create_edge("consideredIn", from_id, to_id)
-                if not _supplied.get("created") and _deferred_decision_close.get() == (id(self), to_id):
-                    from .live_write import raise_write_not_landed
-                    raise_write_not_landed(
-                        to_id, getattr(_proj_sel, "graph_name", None), [],
-                        operation="link_entities(consideredIn)")
-                if _supplied.get("created"):
-                    _selection_echo["added_to_menu"] = {
-                        "relation": "consideredIn",
-                        "basis": "a selected option was necessarily weighed",
-                    }
+                self._write_menu_edge(from_id, to_id, operation="link_entities(consideredIn)")
+                _selection_echo["added_to_menu"] = {
+                    "relation": "consideredIn",
+                    "basis": "a selected option was necessarily weighed",
+                }
             if _cache_denial is not None:
                 _selection_echo["close_readings"] = {
                     "written": 0,
@@ -57720,6 +57707,24 @@ class TortoiseSDK:
             params={"id": op_id, "now": _now_iso()},
         )
 
+    def _write_menu_edge(self, option_id: str, decision_id: str, *, operation: str) -> None:
+        from .decide_wiring import PARTICIPATION_PREDICATE
+
+        edge = self._create_edge(PARTICIPATION_PREDICATE, option_id, decision_id)
+        if not edge.get("created"):
+            from .exceptions import WriteNotLandedError
+
+            raise WriteNotLandedError(
+                decision_id,
+                getattr(self._get_proj(), "graph_name", None),
+                detail=(
+                    f"edge creation for {PARTICIPATION_PREDICATE!r} "
+                    f"({option_id!r} -> {decision_id!r}) returned created=False"
+                ),
+                operation=operation,
+                edge=(PARTICIPATION_PREDICATE, option_id, decision_id),
+            )
+
     def _write_question(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
@@ -57996,7 +58001,7 @@ class TortoiseSDK:
                                   option_entities: list[str] | None = None,
                                   criteria_entities: list[str] | None = None,
                                   *, _cache_denial: Any = None) -> dict:
-        from .decide_wiring import DEFAULT_OPTION_KIND, PARTICIPATION_PREDICATE
+        from .decide_wiring import DEFAULT_OPTION_KIND
 
         proj = self._get_proj()
         if option_entities is not None:
@@ -58232,7 +58237,7 @@ class TortoiseSDK:
 
         # 3. The MENU — one participation edge per option.
         for oid in option_ids:
-            self._create_edge(PARTICIPATION_PREDICATE, oid, decision_id)
+            self._write_menu_edge(oid, decision_id, operation="write_question")
 
         # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): promote draft chosen
         # option. An OPEN decision promotes nothing.
