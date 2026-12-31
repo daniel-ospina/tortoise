@@ -496,6 +496,8 @@ def test_canonical_post_urls_malformed_urlsplit_and_strict_json_guards(monkeypat
         ("linkedin", "https://www.linkedin.com/posts/daniel_free-text-words-activity-123-ab12"),
         ("twitter", "https://www.linkedin.com/feed/update/urn:li:activity:7123456789012345678"),
         ("linkedin", "https://x.com/daniel/status/1876543210987654321"),
+        ("twitter", "https://user:pass@x.com/daniel/status/1876543210987654321"),
+        ("twitter", "https://@x.com/daniel/status/1876543210987654321"),
     ]
     for platform, url in refused_d4:
         p = _payload(post_id=url)

@@ -420,8 +420,7 @@ def _check_d4_string_value(
         netloc = parsed.netloc.lower()
         if (
             parsed.scheme != "https"
-            or parsed.username is not None
-            or parsed.password is not None
+            or "@" in netloc
             or netloc not in _CANONICAL_POST_HOSTS
             or parsed.query
             or parsed.fragment
