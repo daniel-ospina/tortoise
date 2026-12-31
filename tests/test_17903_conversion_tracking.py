@@ -219,7 +219,7 @@ def test_checkout_completed_emits_one_deduped_subscription_started(
     started = [e for e in events if e["event"] == "subscription_started"]
     assert len(started) == 1, events
     expected_uuid = str(uuid.uuid5(
-        uuid.NAMESPACE_URL, "tortoise:evt_17903_checkout:subscription_started"))
+        uuid.NAMESPACE_URL, "tortoise:sub_1:subscription_started"))
     assert started[0] == {
         "event": "subscription_started",
         "distinct_id": UID,
@@ -256,7 +256,7 @@ def test_subscription_upgrade_emits_plan_upgraded_and_same_tier_does_not(
         "currency": "usd", "utm_source": "x",
     }
     assert upgraded[0]["uuid"] == str(uuid.uuid5(
-        uuid.NAMESPACE_URL, "tortoise:evt_17903_upgrade:plan_upgraded"))
+        uuid.NAMESPACE_URL, "tortoise:sub_up:plan_upgraded"))
 
     same_tier = {
         "type": "customer.subscription.updated", "id": "evt_17903_same",
@@ -270,6 +270,66 @@ def test_subscription_upgrade_emits_plan_upgraded_and_same_tier_does_not(
     assert _webhook(tc, monkeypatch, same_tier).status_code == 200
     assert len([e for e in events if e["event"] in (
         "plan_upgraded", "subscription_started")]) == 1
+
+
+def test_out_of_order_subscription_update_then_checkout_emits_once(
+        registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.stripe_customer_id='cus_o'",
+        params={"id": org_id})
+    monkeypatch.setattr(StripeClient, "get_subscription", lambda self, sid: dict(FIXTURE_SUB))
+    updated = {
+        "type": "customer.subscription.updated", "id": "evt_17903_first",
+        "data": {"object": {
+            "id": "sub_o", "customer": "cus_o", "status": "active",
+            "currency": "usd", "current_period_end": 9999999999,
+            "metadata": {"user_id": UID, "utm_source": "x"},
+            "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+        }},
+    }
+    checkout = {
+        "type": "checkout.session.completed", "id": "evt_17903_second",
+        "data": {"object": {
+            "client_reference_id": org_id, "customer": "cus_o",
+            "customer_details": {"email": "owner@example.com"},
+            "subscription": "sub_o", "currency": "usd",
+            "metadata": {"org_id": org_id, "user_id": UID,
+                         "utm_source": "x", "price_id": "price_200proMM"},
+        }},
+    }
+    assert _webhook(tc, monkeypatch, updated).status_code == 200
+    assert _webhook(tc, monkeypatch, checkout).status_code == 200
+    started = [e for e in events if e["event"] == "subscription_started"]
+    assert len(started) == 1, events
+    assert started[0]["uuid"] == str(uuid.uuid5(
+        uuid.NAMESPACE_URL, "tortoise:sub_o:subscription_started"))
+
+
+def test_retry_after_applied_upgrade_recovers_previous_tier_from_event(
+        registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='pro', t.stripe_customer_id='cus_ret', "
+        "t.subscription_id='sub_ret'", params={"id": org_id})
+    event = {
+        "type": "customer.subscription.updated", "id": "evt_17903_retry",
+        "data": {
+            "object": {
+                "id": "sub_ret", "customer": "cus_ret", "status": "active",
+                "currency": "usd", "current_period_end": 9999999999,
+                "metadata": {"user_id": UID, "utm_source": "x"},
+                "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+            },
+            "previous_attributes": {
+                "items": {"data": [{"price": {"id": "price_100soloM"}}]},
+            },
+        },
+    }
+    assert _webhook(tc, monkeypatch, event).status_code == 200
+    upgraded = [e for e in events if e["event"] == "plan_upgraded"]
+    assert len(upgraded) == 1, events
+    assert upgraded[0]["properties"]["tier"] == "pro"
 
 
 def test_paid_downgrade_emits_no_plan_upgraded(registry, events, monkeypatch):

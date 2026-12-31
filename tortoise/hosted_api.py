@@ -73351,6 +73351,37 @@ def _tier_rank(tier: object) -> int:
         return 0
 
 
+def _previous_tier_from_event(event: dict) -> str | None:
+    """Prior tier from Stripe's ``data.previous_attributes.items[0].price``.
+
+    A ``customer.subscription.updated`` payload carries the changed item's
+    PREVIOUS price here. That stays the same on a Stripe redelivery even when
+    the stored org row already holds the new tier (e.g. the first attempt
+    applied the change but failed before claiming the webhook marker).
+    """
+    data = event.get("data") if isinstance(event, dict) else None
+    prev = data.get("previous_attributes") if isinstance(data, dict) else None
+    if not isinstance(prev, dict):
+        return None
+    items = prev.get("items")
+    rows = items.get("data") if isinstance(items, dict) else items
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    price = rows[0].get("price")
+    price_id = None
+    if isinstance(price, dict) and isinstance(price.get("id"), str):
+        price_id = price["id"]
+    elif isinstance(price, str):
+        price_id = price
+    if not price_id:
+        return None
+    try:
+        from tortoise.billing import PriceCatalog
+        return PriceCatalog().tier_for_price(price_id)
+    except Exception:
+        return None
+
+
 def _paid_conversion_event(
     etype: str, previous_tier: str | None, new_tier: object
 ) -> str | None:
@@ -73358,6 +73389,10 @@ def _paid_conversion_event(
     if not _is_paid_tier(new_tier):
         return None
     if etype == "checkout.session.completed":
+        # Out-of-order delivery: subscription.updated may already have moved
+        # the org onto this tier (and emitted its event). Same tier -> skip.
+        if previous_tier == new_tier:
+            return None
         return "subscription_started"
     if etype == "customer.subscription.updated":
         if not previous_tier or previous_tier == new_tier:
@@ -73429,7 +73464,8 @@ async def webhooks_stripe(request: Request):
         # #17903: only a paid-tier change on subscription.updated needs the
         # prior stored tier (to distinguish plan_upgraded from a fresh start).
         prev_tier: str | None = None
-        if etype == "customer.subscription.updated":
+        if etype in ("checkout.session.completed",
+                     "customer.subscription.updated"):
             # #4015 invariant: a read failure must leave the event unclaimed
             # (500 -> Stripe retries) rather than swallow it and lose the
             # paid-conversion event behind a claimed marker.
@@ -73590,7 +73626,15 @@ async def webhooks_stripe(request: Request):
             # #17903: server-side PostHog paid conversion — fail-safe and
             # deduped (first-seen marker + deterministic PostHog event uuid).
             try:
-                conversion = _paid_conversion_event(etype, prev_tier, tier)
+                previous_tier = prev_tier
+                if (etype == "customer.subscription.updated"
+                        and previous_tier == tier):
+                    # A retry after an apply whose post-apply marker claim
+                    # failed sees the store already updated; recover the prior
+                    # tier from the Stripe event itself.
+                    previous_tier = (_previous_tier_from_event(event)
+                                     or previous_tier)
+                conversion = _paid_conversion_event(etype, previous_tier, tier)
                 if conversion:
                     meta = data.get("metadata")
                     meta = meta if isinstance(meta, dict) else {}
@@ -73602,9 +73646,18 @@ async def webhooks_stripe(request: Request):
                     raw_uid = meta.get("user_id")
                     distinct_id = str(raw_uid) if _is_uuid_shape(raw_uid) else org_id
                     import uuid as _uuid
+                    # Keyed on the subscription when present so two distinct
+                    # Stripe events describing the same activation collapse in
+                    # PostHog (same uuid + event + distinct_id + UTC day).
+                    sub_object_id = (data.get("id")
+                                     if etype == "customer.subscription.updated"
+                                     else data.get("subscription"))
+                    dedup_key = (sub_object_id
+                                 if isinstance(sub_object_id, str) and sub_object_id
+                                 else event_id)
                     event_uuid = str(_uuid.uuid5(
                         _uuid.NAMESPACE_URL,
-                        f"tortoise:{event_id}:{conversion}",
+                        f"tortoise:{dedup_key}:{conversion}",
                     ))
                     emit = (subscription_started
                             if conversion == "subscription_started"
