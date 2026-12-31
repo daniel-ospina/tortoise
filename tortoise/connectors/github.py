@@ -199,7 +199,7 @@ class GitHubConnector:
                 "--repo", self.repo,
                 "--state", self.state,
                 "--limit", str(self.limit),
-                "--json", "number,title,state,createdAt,closedAt,url,"
+                "--json", "id,number,title,state,createdAt,closedAt,url,"
                           "labels,assignees,author,milestone,body",
             ],
             capture_output=True, text=True, timeout=30,
@@ -215,7 +215,7 @@ class GitHubConnector:
                 "--repo", self.repo,
                 "--state", self.state,
                 "--limit", str(self.limit),
-                "--json", "number,title,state,createdAt,closedAt,url,"
+                "--json", "id,number,title,state,createdAt,closedAt,url,"
                           "labels,assignees,body",
             ],
             capture_output=True, text=True, timeout=30,
@@ -569,32 +569,9 @@ class GitHubConnector:
         if event_type == "issues":
             issue = payload.get("issue", {})
             action = payload.get("action", "")
-            # #8019: the digest's input is the canonical item-state projection,
-            # and the entity/indexer producers supply the real label/assignee
-            # lists, so the webhook must carry them too — otherwise `_norm_issue`
-            # defaults the absent lists to `[]` and one unchanged item hashes
-            # two ways, advancing the version on a producer switch. GitHub
-            # includes both in the webhook `issue` object.
-            content = {
-                "labels": issue.get("labels"),
-                "assignees": issue.get("assignees"),
-                # #8010: the body's digest is part of the version, so the
-                # webhook must carry the body too or one unchanged item hashes
-                # two ways against the poll/REST producers (a false stale).
-                "body": issue.get("body", ""),
-            }
-            entry = {
-                "number": issue.get("number"),
-                "title": issue.get("title", ""),
-                # #8019: the payload's own `state` is authoritative (see
-                # `_webhook_item_state`); the action decides only WHICH
-                # transition was minted, never what state the item is in.
-                "state": _webhook_item_state(issue, action),
-                "createdAt": issue.get("created_at", ""),
-                "closedAt": issue.get("closed_at"),
-                "html_url": issue.get("html_url", ""),
-                **content,
-            }
+            # The shared REST mapper needs both provider IDs and the complete
+            # item state to check identity and derive the same Source version.
+            entry = dict(issue, state=_webhook_item_state(issue, action))
             if action in ("closed", "reopened"):
                 return github_map.issue_to_event(
                     entry, self.repo,
@@ -1003,7 +980,7 @@ class GitHubConnector:
                             occurred_at=ev.get("endedAt") or updated or None,
                             delivery_key=f"poll:{ev['eventId']}:{current_state}",
                             records=records,
-                            world_coordinate=f"issue:{repo}#{number}",
+                            world_coordinate=ev["subject"],
                             signature=f"{current_state}|{updated}",
                         ))
                 _touch(states, state_key, current_state)

@@ -428,6 +428,7 @@ def issue_to_event(issue: dict, repo: str,
     return {
         "type": "EventRecorded",
         "eventId": f"github-issue-{repo}-{n['number']}-{suffix}",
+        **{k: n[k] for k in ("githubIssueId", "githubNodeId") if n[k]},
         "eventKind": kind,
         "subject": f"issue:{repo}#{n['number']}",
         # `object` references the pm:issue Object by NAME — the projection's

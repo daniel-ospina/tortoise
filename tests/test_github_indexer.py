@@ -3863,6 +3863,7 @@ def test_name_collision_import_targets_only_the_imported_object_by_stable_id(sdk
         return st[0] is not True and st[1] != "done" and st[2] != "terminal"
 
     def _import(sdk, repo, issue):
+        issue = dict(issue, html_url=f"https://github.com/{repo}/issues/{issue['number']}")
         t = MockGitHubTransport(issues_by_repo={repo: [issue]})
         return _run(_indexer(t), sdk, repo=repo), t
 
@@ -3979,7 +3980,7 @@ def test_an_unresolved_import_refusal_is_reported_in_stats_errors(sdk, monkeypat
     repo = "example/legacy-import"
     manual_id = sdk.create_entity(
         "object", f"{repo}#7", objectKind="pm:issue")["node"]["id"]
-    issue = gh_issue(7, state="closed", closed_at="2026-07-20T08:00:00Z",
+    issue = gh_issue(7, repo=repo, state="closed", closed_at="2026-07-20T08:00:00Z",
                      updated_at="2026-07-20T08:00:00Z")
     transport = MockGitHubTransport(issues_by_repo={repo: [issue]})
     stats = _run(_indexer(transport), sdk, repo=repo)

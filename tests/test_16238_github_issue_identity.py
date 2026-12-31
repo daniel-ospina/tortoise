@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,7 +66,7 @@ def _check(sdk, proj, closed, suffixes):
 def _walk(sdk, variant, restore=None):
     history = []
     for repo, state, day, suffix in [
-        (REPO, "open", 19, "created"),
+        (REPO.upper() if restore else REPO, "open", 19, "created"),
         (variant, "closed", 20, "closed"),
         (REPO.upper(), "closed", 20, None),
         (REPO.lower(), "open", 21, "reopened"),
@@ -121,11 +122,12 @@ def test_record_restore_keeps_one_issue(tmp_path, monkeypatch, sdk):
             record_writer._release_pooled_connections()
 
 
-def test_previous_anchor_survives_connector_and_indexer(sdk, monkeypatch):
+def test_previous_anchor_survives_connector_and_indexer(sdk, monkeypatch, tmp_path):
     from tortoise.connectors.event_feed import admit_connector_events
 
     proj = sdk._get_proj()
     # Before #16238 the operator spelling could differ from GitHub's URL.
+    manual_id = sdk.create_entity("object", f"{REPO}#103", objectKind="pm:issue")["node"]["id"]
     old = gh_issue(103, repo=REPO.lower())
     sdk._apply_and_journal(proj, github_map.issue_to_object(old, REPO, bound_repo=REPO))
     sdk._apply_and_journal(proj, github_map.issue_to_event(old, REPO, bound_repo=REPO))
@@ -139,18 +141,109 @@ def test_previous_anchor_survives_connector_and_indexer(sdk, monkeypatch):
                         lambda path, **kw: [closed] if "/issues?" in path else [])
     batch = connector.poll_events(connector={}, cursor={}, credential=None)
     scope = {"logicalSourceKey": "github:first", "connectorId": "first"}
-    assert admit_connector_events(sdk, batch.events, admission_scope=scope).created == 1
-    assert admit_connector_events(sdk, batch.events, admission_scope=scope).created == 0
+    ledger = []
+    report = admit_connector_events(sdk, batch.events, admission_scope=scope,
+                                    ledger_record=lambda coord, rid: ledger.append((coord, rid)))
+    assert report.created_event_ids == (f"{OID}-closed",)
+    assert (f"issue:{REPO}#103", f"{OID}-closed") in ledger
+    log = tmp_path / "live" / "events.jsonl"
+    before = log.read_bytes()
+    connector.repo = REPO.lower()
+    retry = connector.poll_events(connector={}, cursor={}, credential=None)
+    assert admit_connector_events(sdk, retry.events, admission_scope=scope).created == 0
+    assert log.read_bytes() == before
     with pytest.raises(PermissionError):
         admit_connector_events(sdk, batch.events, admission_scope={"connectorId": "another"})
     assert sdk.get_entity(OID)["isClosed"]
+    assert not sdk.get_entity(manual_id).get("isClosed")
     stats = _import_issues(sdk, REPO.lower(), [_issue("open", 21)])
     assert not stats["errors"] and stats["events_minted"] == 1
     assert not sdk.get_entity(OID)["isClosed"]
-    assert proj.g.ro_query("MATCH (o:Object) RETURN o.id, o.url").result_set == [
+    assert proj.g.ro_query("MATCH (o:Object) WHERE o.id <> $manual RETURN o.id, o.url",
+                           params={"manual": manual_id}).result_set == [
         [OID, old["html_url"]]]
     assert proj.g.ro_query("MATCH (e:Event) WHERE e.eventKind STARTS WITH 'github.issue.' "
                            "RETURN count(e)").result_set == [[3]]
+
+
+@pytest.mark.parametrize("during_write", [False, True])
+def test_case_variant_cannot_revive_erased_issue(sdk, monkeypatch, during_write):
+    from tests.test_connector_event_feed import CONN, ORG, T0, _cp, _FakeGitHub, _worker
+
+    cp = _cp(config={"repo": REPO.upper()})
+    tombstones = [{
+        "id": "tomb", "org_id": ORG, "connector_id": CONN,
+        "logical_source_key": f"github:{CONN}",
+        "external_coordinate": f"issue:{REPO.swapcase()}#103",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    }]
+    if during_write:
+        _import_issues(sdk, REPO, [_issue()])
+        original = sdk._apply_and_journal
+
+        def erase_after_write(*args, **kwargs):
+            result = original(*args, **kwargs)
+            cp.tables["connector_erasure_tombstones"] = tombstones
+            return result
+
+        monkeypatch.setattr(sdk, "_apply_and_journal", erase_after_write)
+    else:
+        cp.tables["connector_erasure_tombstones"] = tombstones
+    worker = _worker(cp, sdk, _FakeGitHub(
+        repo=REPO.upper(), issues=[_issue("closed", 20, REPO.lower())]))
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    result = worker.run_one(T0)
+    assert (result.events_withheld, result.events_admitted, result.events_created) == (1, 0, 0)
+    assert not sdk._get_proj().g.ro_query("MATCH (o:Object) RETURN o.id").result_set
+    assert not sdk._get_proj().g.ro_query(
+        "MATCH (e:Event {eventKind:'github.issue.closed'}) RETURN e.eventId").result_set
+
+
+def test_self_hosted_ingest_and_webhook_share_legacy_anchor(tmp_path, monkeypatch):
+    from tortoise.projection import FalkorProjection
+
+    monkeypatch.setattr("tortoise.embeddings.compute_embedding", lambda *a, **kw: None)
+    with closing(FalkorProjection(str(tmp_path / "connector.db"))) as proj:
+        old = gh_issue(103, repo=REPO.lower())
+        proj.apply(github_map.issue_to_object(old, REPO, bound_repo=REPO))
+        proj.apply(github_map.issue_to_event(old, REPO, bound_repo=REPO))
+        connector = GitHubConnector({"repo": REPO.upper()},
+                                    api=SimpleNamespace(get_proj=lambda: proj))
+        monkeypatch.setattr(connector, "poll_raw_issues", lambda: [old])
+        monkeypatch.setattr(connector, "poll", lambda: [connector._issue_to_event(old)])
+        connector.ingest(proj)
+        assert proj.g.ro_query("MATCH (o:Object) RETURN o.id").result_set == [[OID]]
+        for action, state, day in [("closed", "closed", 20), ("closed", "closed", 20),
+                                   ("reopened", "open", 21)]:
+            event = connector._webhook_to_event(
+                "issues", {"action": action, "issue": _issue(state, day, REPO.lower())})
+            connector._fold_webhook_event(event)
+            assert proj.g.ro_query("MATCH (o:Object) RETURN o.id, o.isClosed").result_set == [
+                [OID, state == "closed"]]
+        assert proj.g.ro_query("MATCH (e:Event) RETURN e.eventId ORDER BY e.eventId").result_set == [
+            [f"{OID}-{suffix}"] for suffix in ("closed", "created", "reopened")]
+
+
+def test_legacy_transports_refuse_conflicting_coordinates(sdk):
+    _import_issues(sdk, REPO, [_issue()])
+    connector = GitHubConnector({"repo": REPO.lower()},
+                                api=SimpleNamespace(get_proj=sdk._get_proj))
+    conflict = _issue("closed", 20, upstream=999)
+    event = connector._webhook_to_event("issues", {"action": "closed", "issue": conflict})
+    with pytest.raises(ValueError):
+        connector._fold_webhook_event(event)
+    assert not sdk.get_entity(OID)["isClosed"]
+    with pytest.raises(ValueError):
+        connector._issue_to_entities({"number": 103, "title": "Moved",
+                                      "url": "https://github.com/other/Islands/issues/103"})
+    with pytest.raises(ValueError):
+        connector._issue_to_entities(dict(
+            _issue(), repository_url="https://api.github.com/repos/other/Islands"))
+    # A previously imported record can itself carry a conflicting URL.
+    other = "other/Islands"
+    old = github_map.issue_to_object(_issue(), other, bound_repo=other)
+    sdk._apply_and_journal(sdk._get_proj(), old)
+    assert _import_issues(sdk, other, [_issue(repo=other)])["errors"]
 
 
 def test_hidden_rows_conflicts_and_retained_imports(sdk):

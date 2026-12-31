@@ -28,8 +28,7 @@ def issue_repo(repo: str, number: int | str, url: str, repository_url: str = "")
         candidate = url[len(prefix):-len(suffix)]
         if repo_key(candidate) == repo_key(repo):
             return candidate
-        if repository_url.startswith(api):
-            raise ValueError("Conflicting GitHub issue URL")
+        raise ValueError("Conflicting GitHub issue URL")
     return repo_key(repo)
 
 
@@ -47,10 +46,10 @@ def issue_bindings(proj, ids: Iterable[str], scope: Mapping[str, Any] | None = N
     rows = proj.g.ro_query(
         "MATCH (o:Object) WHERE toLower(toStringOrNull(o.id)) IN $ids "
         "RETURN o.id, o.objectKind, o.url, o.createdAt, o.githubIssueId, "
-        "o.githubNodeId, o.orgId, o.graphId, o.logicalSourceKey, o.connectorId, "
+        "o.githubNodeId, o.externalCoordinate, o.orgId, o.graphId, o.logicalSourceKey, o.connectorId, "
         "o.admissionScope", params={"ids": keys}).result_set
     out = {}
-    for oid, kind, url, created, issue_id, node_id, *ownership in rows:
+    for oid, kind, url, created, issue_id, node_id, coordinate, *ownership in rows:
         if not is_id_visible(oid, visible):
             raise PermissionError("GitHub issue outside import scope")
         if kind != "pm:issue" or not oid.startswith(_PREFIX) or oid.lower() in out:
@@ -61,6 +60,7 @@ def issue_bindings(proj, ids: Iterable[str], scope: Mapping[str, Any] | None = N
         if not scope and ownership[-1] not in (None, "", "org:default"):
             raise PermissionError("GitHub issue outside import scope")
         out[oid.lower()] = dict(id=oid, url=url, createdAt=created,
+                                externalCoordinate=coordinate,
                                 githubIssueId=issue_id, githubNodeId=node_id)
     return out
 
@@ -102,7 +102,10 @@ def bind_records(bindings: dict[str, dict], records: Iterable[dict[str, Any]]) -
                     record["officialState"] = json.dumps(state, sort_keys=True, separators=(",", ":"))
         elif record.get("sourceKind") == "github_issue" and record.get("targetObjectId"):
             oid = record["targetObjectId"]
-            repo, url = resolve_issue(bindings, {"id": oid, "url": record.get("sourceUrl")})
+            repo, url = resolve_issue(bindings, {
+                "id": oid, "url": record.get("sourceUrl"), "createdAt": record.get("startedAt"),
+                "githubIssueId": record.get("githubIssueId"), "githubNodeId": record.get("githubNodeId"),
+            })
             number = oid.rsplit("-", 1)[1]
             target = f"{_PREFIX}{repo}-{number}"
             record.update(eventId=target + record["eventId"][len(oid):],
