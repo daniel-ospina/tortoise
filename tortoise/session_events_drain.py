@@ -77,6 +77,7 @@ import hashlib
 import json
 import os
 import time
+from time import monotonic
 import zlib
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -781,6 +782,7 @@ def drain_session_events(
     only_session_id: str | None = None,
     dry_run: bool = False,
     now: float | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     """One BOUNDED pass over the ``session-events`` substrate.
 
@@ -803,7 +805,7 @@ def drain_session_events(
     ``dead_lettered``, ``held``, ``unselected``, ``consumed``, ``queued``
     (records still undelivered), ``unreadable`` (whole days this pass could not
     read at all) and ``stopped`` (``"batch"`` = the bound, ``"refused"`` = a
-    transient refusal ended the pass). ``unrecorded`` counts the records filed
+    transient refusal ended the pass, ``"budget"`` = the monotonic deadline was reached). ``unrecorded`` counts the records filed
     with an extraction outcome the server never recorded (#12379) — counted,
     never priced. The absence of exactly this record is why
     tens of thousands of records accumulated invisibly (#6388).
@@ -894,6 +896,9 @@ def drain_session_events(
     stopped: str | None = None
 
     for key, path in entries:
+        if deadline is not None and monotonic() >= deadline:
+            stopped = "budget"
+            break
         lines = _read_lines(path)
         if lines is None:
             # A whole day that cannot be read is REPORTED, never counted as an
@@ -926,6 +931,9 @@ def drain_session_events(
             index += 1
             if cursor.is_done(key, index):
                 continue
+            if deadline is not None and monotonic() >= deadline:
+                stopped = "budget"
+                break
             if summary["posts"] >= cap or summary["verdicts"] >= cap:
                 # TWO counters, because a dead letter is not always a POST.
                 # `no_session_id` / `no_conversation` / `unparseable_record` are
@@ -997,7 +1005,7 @@ def drain_session_events(
             # — the record itself stays in its day file, untouched.
             cursor.consume(key, index)
             summary["consumed"] += 1
-        if stopped in ("refused", "batch", "dead_letter_unwritable"):
+        if stopped in ("refused", "batch", "budget", "dead_letter_unwritable"):
             break
 
     # The queue depth, EVERY pass — a green line over a stuck record hiding an
