@@ -2165,7 +2165,7 @@ _CAPTURE_EXTRACTION_DISABLED_WARNING = (
     "extraction into memory is turned OFF for this team "
     "('capture_extract'); the session's turns were STORED and remain "
     "searchable, but LLM extraction into memory points was skipped — turn "
-    "extraction back on (dashboard: Data sources > Extract sessions into "
+    "extraction back on (dashboard: Settings → Integrations > Extract sessions into "
     "memory) and re-capture the session to extract"
 )
 
@@ -7215,23 +7215,24 @@ class _ReleasableLock:
             self._cm.__exit__(None, None, None)
 
 
-#: #16804: True while a COMPOSITE write door (`write_question` /
+#: #16804: Active while a COMPOSITE write door (`write_question` /
 #: `record_decision`) is executing its internal sub-writes. Those sub-write
 #: results are internal (only ids are surfaced), so the 400-row advisory
 #: `_connection_report` scan and the relation-pair graph reads are skipped —
 #: the public doors keep them unchanged.
-_COMPOSITE_WRITE_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "_composite_write_scope_16804", default=False)
+_COMPOSITE_WRITE_SCOPE: contextvars.ContextVar[dict[FalkorProjection, Any] | None] = (
+    contextvars.ContextVar("_composite_write_scope_16804", default=None)
+)
 
 
 def _composite_write_active() -> bool:
-    return bool(_COMPOSITE_WRITE_SCOPE.get())
+    return _COMPOSITE_WRITE_SCOPE.get() is not None
 
 
 @contextlib.contextmanager
 def _composite_write_scope():
     """Mark the enclosed sub-writes as internal to one composite door (#16804)."""
-    token = _COMPOSITE_WRITE_SCOPE.set(True)
+    token = _COMPOSITE_WRITE_SCOPE.set({})
     try:
         yield
     finally:
@@ -33768,11 +33769,10 @@ class TortoiseSDK:
                     # Slots are topics only. Feeding them to about_entities would
                     # also drive the pack lifecycle fold.
                     try:
-                        with _live_write_scope("create_entity"):
-                            outcomes = bind_event_slots(
-                                proj, self, event_id=_written_ev_id, slots=ev["slots"],
-                                from_record=(self._pg_record_scope() is not None
-                                             or self._has_unprojected_jsonl_writes()))
+                        outcomes = bind_event_slots(
+                            proj, self, event_id=_written_ev_id, slots=ev["slots"],
+                            from_record=(self._pg_record_scope() is not None
+                                         or self._has_unprojected_jsonl_writes()))
                         for outcome in outcomes:
                             if outcome["outcome"] == BOUND:
                                 _record_write_link(
@@ -81857,7 +81857,16 @@ class TortoiseSDK:
         if kind is None:
             props.pop("object_kind", None)
             return None
-        cache = self._get_proj()._active_concept_cache()
+        # All options in one question use the same vocabulary. The next
+        # question checks the graph revision again, including other writers.
+        proj = self._get_proj()
+        snapshots = _COMPOSITE_WRITE_SCOPE.get()
+        if snapshots is None:
+            cache = proj._active_concept_cache()
+        else:
+            if proj not in snapshots:
+                snapshots[proj] = proj._active_concept_cache()
+            cache = snapshots[proj]
         if cache is None:
             raise ValueError(
                 "Object creation refused because the current Object types could "

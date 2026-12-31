@@ -5,6 +5,7 @@
 import React from 'react'
 import { bannerCopy, unlinkAllowed } from './identity.js'
 import { applyBackgroundInert, containTabFocus } from './dialogFocus.js'
+import { ConnectedAgentsPanel } from './ConnectedAgentsPanel.jsx'
 
 // ── RecoveryBanner ─────────────────────────────────────────────────────────
 // Persistent security notice — .recovery-banner (protect-banner family),
@@ -85,21 +86,53 @@ export function AddLoginMethodButtons({ busy, onOAuth, onEmail, error }) {
 // Re-auth gate UX (plan Task 4): password field → signInWithPassword;
 // provider buttons → same-provider OAuth round. Covers the server's
 // REAUTH_REQUIRED + the change-email + unlink gates.
-export function ReauthDialog({ open, busy, onClose, onPassword, onProvider, error, providers, passwordMode }) {
+export function ReauthDialog({
+  open,
+  busy,
+  onClose,
+  onPassword,
+  onProvider,
+  error,
+  providers,
+  passwordMode,
+  reason,
+  identityLoading = false,
+  identityError = '',
+  onRetryIdentity = null,
+  dialogRef: externalDialogRef = null,
+}) {
   const [password, setPassword] = React.useState('')
   // #2577 (a11y): APG modal containment — inert background + a Tab wrap at the
   // dialog boundary. Declared BEFORE the `!open` early return so the hook order
   // is stable across open/close.
-  const dialogRef = React.useRef(null)
+  const internalDialogRef = React.useRef(null)
+  const dialogRef = externalDialogRef || internalDialogRef
   React.useEffect(() => {
     if (!open || typeof document === 'undefined') return undefined
     const el = dialogRef.current
     if (!el) return undefined
     return applyBackgroundInert(el, document)
   }, [open])
+  const availableKey = Array.isArray(providers) ? providers.join(',') : ''
+  // Focus primary interactive control AFTER effect cleanups (e.g. ExportDialog
+  // releasing background inertness on .dash-header) complete so real browsers
+  // enforcing `inert` never drop initial autoFocus onto document.body.
+  React.useEffect(() => {
+    if (!open || typeof document === 'undefined') return undefined
+    const el = dialogRef.current
+    if (!el) return undefined
+    if (!(el.contains && el.contains(document.activeElement))) {
+      const target = el.querySelector(
+        'input[type="password"]:not([disabled]), .claim-actions button:not([disabled]), button:not([disabled])',
+      )
+      if (target && typeof target.focus === 'function') target.focus()
+      else if (typeof el.focus === 'function') el.focus()
+    }
+    return undefined
+  }, [open, passwordMode, availableKey, identityLoading])
   if (!open) return null
   const available = providers && providers.length ? providers : []
-  const hasPasswordMethod = providers.includes('email')
+  const hasPasswordMethod = available.includes('email')
   const showPasswordForm = hasPasswordMethod || passwordMode
   // #2392 (a11y): no password form → the first provider button is the
   // primary control; give it (and only it) initial focus.
@@ -118,7 +151,7 @@ export function ReauthDialog({ open, busy, onClose, onPassword, onProvider, erro
         <h2>Confirm it's you</h2>
         <p className="dim">{passwordMode
           ? 'You re-authenticated — now choose your new password.'
-          : 'For security, sign in again before changing login methods.'}</p>
+          : (reason || 'For security, sign in again before changing login methods.')}</p>
         {showPasswordForm && (
           <form className="inline-form claim-email-form" onSubmit={(e) => { e.preventDefault(); onPassword(password) }}>
             {/* #2392 (a11y): autoFocus the primary control on open — focus
@@ -145,7 +178,27 @@ export function ReauthDialog({ open, busy, onClose, onPassword, onProvider, erro
           {available.includes('google') && (
             <button onClick={() => onProvider('google')} disabled={busy} autoFocus={focusProvider && !available.includes('github')}>Sign in with Google</button>
           )}
-          {available.length === 0 && <p className="dim">Sign in again with your password above.</p>}
+          {available.length === 0 && !showPasswordForm && (
+            identityLoading ? (
+              <p className="dim">Loading your sign-in methods…</p>
+            ) : (
+              <div>
+                <p className="error" role="alert">
+                  {identityError || 'Could not load your sign-in methods. Retry to continue.'}
+                </p>
+                {typeof onRetryIdentity === 'function' && (
+                  <button
+                    type="button"
+                    className="small"
+                    onClick={() => onRetryIdentity()}
+                    disabled={busy}
+                  >
+                    Retry loading sign-in methods
+                  </button>
+                )}
+              </div>
+            )
+          )}
         </div>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="ghost small" onClick={() => { if (!busy) onClose() }} aria-label="Close" disabled={busy}>✕</button>
@@ -162,69 +215,95 @@ export function ProfileTab({
   onUnlink, unlinkBusy,
   onAddOAuth, onAddEmail, addBusy, addError,
   onResend, resendBusy,
+  connectedAgentsProps = null,
 }) {
-  if (loading) return <p className="dim">Loading login methods…</p>
-  if (error) {
-    return (
+  let identityBody = null
+  if (loading) {
+    identityBody = <p className="dim">Loading login methods…</p>
+  } else if (error) {
+    identityBody = (
       <div className="error-state">
         <p className="error">{error}</p>
         <button className="ghost small" onClick={onRetry}>Try again</button>
       </div>
     )
+  } else if (inv) {
+    const methods = inv.methods || []
+    const removeDisabled = (n) => !unlinkAllowed(n) || unlinkBusy
+    identityBody = (
+      <>
+        <h2>Login methods</h2>
+        {methods.length === 0 && <p className="dim">No login methods yet.</p>}
+        <div className="members-table-wrap" tabIndex={0} role="region" aria-label="Login methods table">
+        <table className="members-table">
+          <thead><tr><th>Method</th><th>Identifier</th><th>Status</th><th /></tr></thead>
+          <tbody>
+            {methods.map((m) => (
+              <tr key={`${m.provider}:${m.provider_id}`}>
+                <td>{m.provider === 'email' ? 'Email + password' : m.provider}</td>
+                <td>{m.login ?? '—'}</td>
+                <td>
+                  {m.provider === 'email' ? 'Password sign-in' : (inv.email_confirmed_at ? 'Connected' : 'Email unconfirmed')}
+                </td>
+                <td>
+                  {m.provider !== 'email' && (
+                    <button
+                      type="button" className="ghost small"
+                      disabled={removeDisabled(inv.login_methods)}
+                      onClick={() => {
+                        const keep = inv.login_methods - 1
+                        if (window.confirm(
+                          `Remove ${m.provider} login from your account? You'll still have ${keep} way(s) to sign in.`
+                        )) {
+                          onUnlink(m.id ?? m.provider_id)  // unlink by the IDENTITY ROW id
+                        }
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+
+        <h3>Add a login method</h3>
+        {inv.linking_available ? (
+          <AddLoginMethodButtons busy={addBusy} onOAuth={onAddOAuth} onEmail={onAddEmail} error={addError} />
+        ) : (
+          <p className="dim">Adding login methods is not enabled yet — contact hello@premiselabs.co.</p>
+        )}
+
+        {!inv.email_confirmed_at && (
+          <button className="ghost small" onClick={onResend} disabled={resendBusy}>
+            {resendBusy ? 'Sending…' : 'Resend confirmation email'}
+          </button>
+        )}
+      </>
+    )
   }
-  if (!inv) return null
-  const methods = inv.methods || []
-  const removeDisabled = (n) => !unlinkAllowed(n) || unlinkBusy
+
+  if (!identityBody && !connectedAgentsProps) {
+    return null
+  }
+
+  // Keep ConnectedAgentsPanel mounted at a stable child position across
+  // identity loading, error, and populated states so background identity
+  // refreshes (e.g. window focus) never reset open agent permission edits.
   return (
     <section className="profile-tab">
-      <h2>Login methods</h2>
-      {methods.length === 0 && <p className="dim">No login methods yet.</p>}
-      <table className="members-table">
-        <thead><tr><th>Method</th><th>Identifier</th><th>Status</th><th /></tr></thead>
-        <tbody>
-          {methods.map((m) => (
-            <tr key={`${m.provider}:${m.provider_id}`}>
-              <td>{m.provider === 'email' ? 'Email + password' : m.provider}</td>
-              <td>{m.login ?? '—'}</td>
-              <td>
-                {m.provider === 'email' ? 'Password sign-in' : (inv.email_confirmed_at ? 'Connected' : 'Email unconfirmed')}
-              </td>
-              <td>
-                {m.provider !== 'email' && (
-                  <button
-                    type="button" className="ghost small"
-                    disabled={removeDisabled(inv.login_methods)}
-                    onClick={() => {
-                      const keep = inv.login_methods - 1
-                      if (window.confirm(
-                        `Remove ${m.provider} login from your account? You'll still have ${keep} way(s) to sign in.`
-                      )) {
-                        onUnlink(m.id ?? m.provider_id)  // unlink by the IDENTITY ROW id
-                      }
-                    }}
-                  >
-                    Remove
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-
-      <h3>Add a login method</h3>
-      {inv.linking_available ? (
-        <AddLoginMethodButtons busy={addBusy} onOAuth={onAddOAuth} onEmail={onAddEmail} error={addError} />
-      ) : (
-        <p className="dim">Adding login methods is not enabled yet — contact hello@premiselabs.co.</p>
+      <div className="profile-identity-wrap">{identityBody}</div>
+      {connectedAgentsProps && (
+        <div
+          key="connected-agents"
+          className="profile-agents-wrap"
+          style={{ marginTop: 28, paddingTop: 20, borderTop: '1px solid var(--border, rgba(255,255,255,0.12))' }}
+        >
+          <ConnectedAgentsPanel {...connectedAgentsProps} />
+        </div>
       )}
-
-      {!inv.email_confirmed_at && (
-        <button className="ghost small" onClick={onResend} disabled={resendBusy}>
-          {resendBusy ? 'Sending…' : 'Resend confirmation email'}
-        </button>
-      )}
-
     </section>
   )
 }

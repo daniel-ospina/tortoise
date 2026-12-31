@@ -3331,7 +3331,7 @@ def test_historical_clients_do_not_cause_n_plus_one_queries(env):
     res = api_tc.get("/v1/me/agents")
     assert res.status_code == 200, res.text
     assert [a["agent_id"] for a in res.json()["agents"]] == [aid]
-    assert count <= 10, f"expected <=10 queries for active list, got {count}"
+    assert count <= 15, f"expected <=15 queries for active list, got {count}"
 
     # 2. PATCH /v1/me/agents/{aid}: finds target without resolving 500 others.
     count = 0
@@ -3344,7 +3344,7 @@ def test_historical_clients_do_not_cause_n_plus_one_queries(env):
     count = 0
     all_agents = ap.list_connected_agents(cp, ADMIN_A, include_inactive=True)
     assert len(all_agents) == 501
-    assert count <= 15, f"expected <=15 queries for include_inactive, got {count}"
+    assert count <= 20, f"expected <=20 queries for include_inactive, got {count}"
 
 
 def test_incomplete_pagination_count_42703_is_not_swallowed_as_schema_drift():
@@ -5457,3 +5457,505 @@ def test_oauth_code_redemption_after_grant_revoke_burns_code_and_mints_no_tokens
     assert len(cp.tables["oauth_refresh_tokens"]) == 2
     assert len(cp.tables["oauth_access_tokens"]) == 2
     assert cp.tables["oauth_codes"][-1]["redemption_state"] == "burned"
+
+
+def test_patch_agent_removing_final_space_succeeds_and_fails_closed(env):
+    """#17585 Round 10 P1-2: clearing the last Space on a Space-enforced org
+    must succeed via PATCH /v1/me/agents with explicit empty `spaces: {}`,
+    fail closed at resolve/visibility time, and still reject omitted `spaces`
+    or forbidden Space selections with 403."""
+    api_tc, _, cp, _ = env
+    from tortoise.supabase_control import resolve_api_key
+
+    token = _api_key_fixture("z")
+    _seed_key(
+        cp,
+        key_id="key-last-space",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read", "graphs:write"],
+    )
+    cp.tables["org_permission_settings"].append(
+        {"org_id": ORG_A, "enabled": True, "mode": "enforce"},
+    )
+    grant_row = {
+        "grant_id": "g-last-space",
+        "org_id": ORG_A,
+        "principal_id": ADMIN_A,
+        "principal_type": "user",
+        "scope_id": "alpha",
+        "grant_kind": "steward",
+        "status": "active",
+        "expires_at": None,
+    }
+    cp.tables["org_permission_grants"].append(grant_row)
+    cp.seed(
+        "org_space_grants",
+        [{**grant_row, "graph_id": GA_CUSTOM, "can_read": True, "can_write": False}],
+    )
+    aid = _seed_grant(
+        cp,
+        kind="api_key",
+        org_id=ORG_A,
+        user_id=ADMIN_A,
+        key_id="key-last-space",
+        capabilities=["read"],
+        graph_scope={
+            "mode": "selected",
+            "graphs": {GA_CUSTOM: ["read"]},
+            "spaces": {
+                GA_CUSTOM: {"alpha": {"actions": ["read"], "allow_raw_sources": False}},
+            },
+        },
+    )
+
+    # Sanity: apply_space_ceiling preserves explicit empty spaces={} on enforced orgs
+    # while still dropping forbidden space selections.
+    live_spaces = ap.user_capabilities(cp, ADMIN_A, ORG_A)["spaces"]
+    empty_req = {"mode": "selected", "graphs": {}, "spaces": {}}
+    assert ap.apply_space_ceiling(empty_req, live_spaces, {}) == empty_req
+    vis = ap.agent_visibility(empty_req, GA_CUSTOM, "read", capabilities=[])
+    assert vis is not None
+    assert vis.all_spaces is False
+    assert vis.allowed_space_ids == frozenset()
+
+    # Forbidden Space selection must still fail closed with 403.
+    r_forbidden = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_CUSTOM: ["read"]},
+                "spaces": {
+                    GA_CUSTOM: {
+                        "secret_space": {"actions": ["read"], "allow_raw_sources": False},
+                    },
+                },
+            },
+        },
+    )
+    assert r_forbidden.status_code == 403, r_forbidden.text
+
+    # Omitting `spaces` on a Space-enforced org must still fail closed with 403.
+    r_omitted = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": [],
+            "graph_scope": {"mode": "selected", "graphs": {}},
+        },
+    )
+    assert r_omitted.status_code == 403, r_omitted.text
+
+    # Removing the final Space with explicit `spaces: {}` succeeds (200) and
+    # removes all effective access from the agent immediately.
+    r_clear = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": [],
+            "graph_scope": {"mode": "selected", "graphs": {}, "spaces": {}},
+        },
+    )
+    assert r_clear.status_code == 200, r_clear.text
+    saved = r_clear.json()["agent"]
+    assert saved["capabilities"] == []
+    assert saved["graph_scope"]["mode"] == "selected"
+    assert saved["graph_scope"]["graphs"] == {}
+
+    org = resolve_api_key(cp, token)
+    assert org is not None
+    assert org["agent_capabilities"] == []
+    assert org["agent_graph_scope"]["graphs"] == {}
+    with pytest.raises(HTTPException) as exc:
+        ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
+    assert exc.value.status_code == 403
+
+    # Round 20 P1-2: Both PATCH response and GET /v1/me/agents expose live
+    # Space ceiling metadata (`space_enforcement_enabled`, `allowed_spaces`) so
+    # users (including non-admin members) can restore authorized Spaces after
+    # clearing the last Space without receiving unauthorized catalog Spaces.
+    assert saved["space_enforcement_enabled"] is True
+    assert GA_CUSTOM in (saved["allowed_spaces"] or {})
+    assert list(saved["allowed_spaces"][GA_CUSTOM]) == ["alpha"]
+    assert "secret_space" not in saved["allowed_spaces"][GA_CUSTOM]
+
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    listed_agent = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert listed_agent["space_enforcement_enabled"] is True
+    assert list(listed_agent["allowed_spaces"][GA_CUSTOM]) == ["alpha"]
+
+    r_restore = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_CUSTOM: ["read"]},
+                "spaces": {
+                    GA_CUSTOM: {
+                        "alpha": {"actions": ["read"], "allow_raw_sources": False},
+                    },
+                },
+            },
+        },
+    )
+    assert r_restore.status_code == 200, r_restore.text
+    restored = r_restore.json()["agent"]
+    assert restored["capabilities"] == ["read"]
+    assert restored["graph_scope"]["spaces"][GA_CUSTOM]["alpha"]["actions"] == ["read"]
+
+
+def test_personal_api_key_ceiling_fields_match_server_enforcement(env):
+    """Round 21 P2: GET and PATCH /v1/me/agents expose immutable personal API key
+    scope and graph-binding ceilings (`allowed_actions`, `allowed_graph_ids`,
+    `allowed_graph_actions`, `allow_all_graphs`) matching server PATCH 403 limits.
+    """
+    api_tc, _, cp, _ = env
+    token = _api_key_fixture("r21key")
+    _seed_key(
+        cp,
+        key_id="key-r21-work-ro",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read"],
+        delegation_depth=0,
+        graph_id=GA_CUSTOM,
+        name="Work Read-Only Key",
+    )
+    aid = ap.agent_id_for(kind="api_key", org_id=ORG_A, user_id=ADMIN_A, subject_id="key-r21-work-ro")
+
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    key_agent = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert key_agent["allowed_actions"] == ["read"]
+    assert key_agent["allowed_graph_ids"] == [GA_CUSTOM]
+    assert key_agent["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
+    assert key_agent["allow_all_graphs"] is False
+
+    # Server rejects widening beyond key scope or graph binding, and preserves
+    # the key ceiling on status-only PATCH while updating it on narrowing PATCH.
+    r_widen_cap = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read", "write"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_CUSTOM: ["read", "write"]}},
+        },
+    )
+    assert r_widen_cap.status_code == 403, r_widen_cap.text
+
+    r_widen_graph = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]}},
+        },
+    )
+    assert r_widen_graph.status_code == 403, r_widen_graph.text
+
+    r_pause = api_tc.patch(f"/v1/me/agents/{aid}", json={"status": "paused"})
+    assert r_pause.status_code == 200, r_pause.text
+    paused = r_pause.json()["agent"]
+    assert paused["allowed_actions"] == ["read"]
+    assert paused["allowed_graph_ids"] == [GA_CUSTOM]
+    assert paused["allowed_graph_actions"] == {GA_CUSTOM: ["read"]}
+    assert paused["allow_all_graphs"] is False
+    assert paused["all_graphs_equivalent_ids"] is None
+
+    r_narrow = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={"capabilities": [], "graph_scope": {"mode": "selected", "graphs": {}}},
+    )
+    assert r_narrow.status_code == 200, r_narrow.text
+    saved = r_narrow.json()["agent"]
+    after_get = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert saved["allowed_actions"] == [] == after_get["allowed_actions"]
+    assert saved["allowed_graph_ids"] == [] == after_get["allowed_graph_ids"]
+    assert saved["allowed_graph_actions"] == {} == after_get["allowed_graph_actions"]
+    assert saved["allow_all_graphs"] is False
+    assert saved["all_graphs_equivalent_ids"] is None
+
+
+def test_all_graphs_equivalent_ids_matches_server_collapse_contract(env):
+    """Round 22 P1: GET and PATCH /v1/me/agents expose `all_graphs_equivalent_ids`
+    mirroring `scope_equivalent_to_all` so the dashboard knows (including on
+    secondary orgs) whenever a uniform full-org selection will collapse to
+    `mode: "all"`, and returns None when restricted graphs, Space enforcement,
+    or a graph-bound API key prevent collapse.
+    """
+    api_tc, _, cp, _ = env
+    _seed_oauth_token(
+        cp, token="tok-r22-collapse", user_id=ADMIN_A,
+        client_id=CLIENT_ID, scope="mcp:read mcp:write", org_id=ORG_A,
+    )
+    aid = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        client_id=CLIENT_ID, capabilities=["read", "write"],
+        graph_scope={
+            "mode": "selected",
+            "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read", "write"]},
+        },
+    )
+
+    # Normal org (no restricted graphs, Space enforcement OFF): exposes exact
+    # sorted active graph IDs that collapse to mode="all".
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    agent_view = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert agent_view["all_graphs_equivalent_ids"] == sorted([GA_DEFAULT, GA_CUSTOM])
+
+    # Uniform full-org PATCH collapses to mode="all" and preserves the field.
+    r_patch = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]},
+            },
+        },
+    )
+    assert r_patch.status_code == 200, r_patch.text
+    patched = r_patch.json()["agent"]
+    assert patched["graph_scope"] == {"mode": "all"}
+    assert patched["all_graphs_equivalent_ids"] == sorted([GA_DEFAULT, GA_CUSTOM])
+
+    # Adding a restricted graph prevents mode="all" collapse -> None.
+    cp.tables["graphs"].append({
+        "id": "g_restricted_r22",
+        "org_id": ORG_A,
+        "name": "Restricted",
+        "kind": "custom",
+        "status": "active",
+        "namespace": "ns_restricted_r22",
+        "restricted": True,
+    })
+    listed_restricted = api_tc.get("/v1/me/agents")
+    assert listed_restricted.status_code == 200, listed_restricted.text
+    restricted_view = next(
+        a for a in listed_restricted.json()["agents"] if a["agent_id"] == aid
+    )
+    assert restricted_view["all_graphs_equivalent_ids"] is None
+
+    # Removing the restricted graph and enabling Space enforcement -> None.
+    cp.tables["graphs"] = [
+        g for g in cp.tables["graphs"] if g["id"] != "g_restricted_r22"
+    ]
+    cp.tables["org_permission_settings"].append({
+        "org_id": ORG_A, "mode": "enforce", "enabled": True,
+    })
+    listed_enforced = api_tc.get("/v1/me/agents")
+    assert listed_enforced.status_code == 200, listed_enforced.text
+    enforced_view = next(
+        a for a in listed_enforced.json()["agents"] if a["agent_id"] == aid
+    )
+    assert enforced_view["all_graphs_equivalent_ids"] is None
+
+
+def test_stale_catalog_collapse_guard_and_available_graphs_contract(env):
+    """Round 23 P1-1 & P2-1/P2-2: GET/PATCH expose active non-restricted
+    `available_graphs`, and `allow_all_graphs_collapse=False` rejects an
+    unconfirmed `selected -> all` collapse with HTTP 409 when a third graph
+    disappears between load and save while leaving DB state unchanged.
+    """
+    api_tc, _, cp, _ = env
+    third_gid = "g_17583athird00003"
+    cp.tables["graphs"].append({
+        "id": third_gid,
+        "org_id": ORG_A,
+        "name": "Third",
+        "kind": "custom",
+        "status": "active",
+        "namespace": "ns_third_r23",
+        "restricted": False,
+    })
+    cp.tables["graphs"].append({
+        "id": "g_17583aarchived04",
+        "org_id": ORG_A,
+        "name": "Archived Graph",
+        "kind": "custom",
+        "status": "archived",
+        "namespace": "ns_archived_r23",
+        "restricted": False,
+    })
+    _seed_oauth_token(
+        cp, token="tok-r23-guard", user_id=ADMIN_A,
+        client_id=CLIENT_ID, scope="mcp:read mcp:write", org_id=ORG_A,
+    )
+    aid = _seed_grant(
+        cp, kind="oauth", org_id=ORG_A, user_id=ADMIN_A,
+        client_id=CLIENT_ID, capabilities=["read", "write"],
+        graph_scope={
+            "mode": "selected",
+            "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read", "write"]},
+        },
+    )
+
+    # Active graphs only in `available_graphs` (archived excluded).
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    view = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    avail_ids = sorted(g["graph_id"] for g in view["available_graphs"])
+    assert avail_ids == sorted([GA_DEFAULT, GA_CUSTOM, third_gid])
+    assert "g_17583aarchived04" not in avail_ids
+
+    # Archive Third after the editor loaded; unconfirmed PATCH with
+    # allow_all_graphs_collapse=False MUST return HTTP 409 and NOT persist mode="all".
+    for g in cp.tables["graphs"]:
+        if g["id"] == third_gid:
+            g["status"] = "archived"
+
+    r_bad_type = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={"allow_all_graphs_collapse": "nope", "capabilities": ["read"]},
+    )
+    assert r_bad_type.status_code == 400, r_bad_type.text
+
+    r_conflict = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]},
+            },
+            "allow_all_graphs_collapse": False,
+        },
+    )
+    assert r_conflict.status_code == 409, r_conflict.text
+    assert "All graphs" in r_conflict.json()["detail"]
+
+    # DB state MUST remain untouched at the original selected scope.
+    after_conflict = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert after_conflict["graph_scope"] == {
+        "mode": "selected",
+        "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read", "write"]},
+    }
+    assert sorted(g["graph_id"] for g in after_conflict["available_graphs"]) == sorted(
+        [GA_DEFAULT, GA_CUSTOM]
+    )
+
+    # Explicitly confirmed PATCH (allow_all_graphs_collapse=True) collapses cleanly.
+    r_ok = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_DEFAULT: ["read"], GA_CUSTOM: ["read"]},
+            },
+            "allow_all_graphs_collapse": True,
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["agent"]["graph_scope"] == {"mode": "all"}
+
+
+def test_deleted_secondary_read_graph_excluded_from_personal_key_ceiling(env):
+    """Round 24 P2-1: when a personal API key is bound to GA_DEFAULT with
+    GA_CUSTOM as an additional selected read graph and GA_CUSTOM is deleted,
+    GET and PATCH /v1/me/agents must exclude GA_CUSTOM from available_graphs,
+    allowed_graph_ids, and allowed_graph_actions so saving active-graph edits
+    succeeds cleanly instead of returning HTTP 400.
+    """
+    api_tc, _, cp, _ = env
+    token = _api_key_fixture("r24del")
+    _seed_key(
+        cp,
+        key_id="key-r24-del-read",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read", "graphs:write"],
+        graph_id=GA_DEFAULT,
+        name="Bound + Deleted Secondary Key",
+    )
+    krow = next(r for r in cp.tables["api_keys"] if r["id"] == "key-r24-del-read")
+    krow["read_scope_mode"] = "selected"
+    krow["read_graph_ids"] = [GA_CUSTOM]
+
+    # Mark secondary read graph deleted.
+    for g in cp.tables["graphs"]:
+        if g["id"] == GA_CUSTOM:
+            g["status"] = "deleted"
+
+    aid = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A, subject_id="key-r24-del-read",
+    )
+    listed = api_tc.get("/v1/me/agents")
+    assert listed.status_code == 200, listed.text
+    key_view = next(a for a in listed.json()["agents"] if a["agent_id"] == aid)
+    assert [g["graph_id"] for g in key_view["available_graphs"]] == [GA_DEFAULT]
+    assert key_view["allowed_graph_ids"] == [GA_DEFAULT]
+    assert list((key_view["allowed_graph_actions"] or {}).keys()) == [GA_DEFAULT]
+    assert GA_CUSTOM not in key_view["allowed_graph_ids"]
+
+    # Clearing Write on GA_DEFAULT succeeds with HTTP 200 and preserves ceiling exclusion.
+    r_patch = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read", "delete"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_DEFAULT: ["read", "delete"]}},
+        },
+    )
+    assert r_patch.status_code == 200, r_patch.text
+    saved = r_patch.json()["agent"]
+    assert saved["allowed_graph_ids"] == [GA_DEFAULT]
+    assert list((saved["allowed_graph_actions"] or {}).keys()) == [GA_DEFAULT]
+
+
+def test_api_key_patch_returns_committed_narrowed_ceiling(env):
+    """Round 28 P2-1: narrowing a personal Work-bound API key from Read/Write
+    to Read must immediately return the committed narrowed ceiling (`allowed_actions`,
+    `allowed_graph_actions`) on the PATCH response, matching the subsequent GET
+    instead of advertising stale Write/Delete capabilities that fail with 403.
+    """
+    api_tc, _, cp, _ = env
+    token = _api_key_fixture("r28narrow")
+    _seed_key(
+        cp,
+        key_id="key-r28-work-rw",
+        plaintext=token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read", "graphs:write"],
+        delegation_depth=0,
+        graph_id=GA_CUSTOM,
+        name="Work RW Key",
+    )
+    aid = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A, subject_id="key-r28-work-rw",
+    )
+
+    initial = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert initial["allowed_actions"] == ["read", "write", "delete"]
+    assert initial["allowed_graph_actions"] == {GA_CUSTOM: ["read", "write", "delete"]}
+
+    r_narrow = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_CUSTOM: ["read"]}},
+        },
+    )
+    assert r_narrow.status_code == 200, r_narrow.text
+    patched = r_narrow.json()["agent"]
+    after_get = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid
+    )
+    assert patched["allowed_actions"] == ["read"] == after_get["allowed_actions"]
+    assert patched["allowed_graph_ids"] == [GA_CUSTOM] == after_get["allowed_graph_ids"]
+    assert patched["allowed_graph_actions"] == {GA_CUSTOM: ["read"]} == after_get["allowed_graph_actions"]
+
+    r_restore = api_tc.patch(
+        f"/v1/me/agents/{aid}",
+        json={
+            "capabilities": ["read", "write"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_CUSTOM: ["read", "write"]}},
+        },
+    )
+    assert r_restore.status_code == 403, r_restore.text

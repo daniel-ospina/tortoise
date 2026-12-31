@@ -322,7 +322,7 @@ def _open_graphs_tab(page: Page, org_row: dict,
     )
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
-    page.locator('[data-tab="graphs"]').click()
+    page.locator('[data-tab="access"]').click()
     # The graphs table is the active tab's <table> — one row per fixture row.
     expected_rows = len(graphs) if graphs is not None else 2
     expect(page.locator("table tbody tr")).to_have_count(expected_rows, timeout=15_000)
@@ -554,10 +554,10 @@ def test_default_row_keys_cell_suppressed_with_api_keys_affordance(page: Page) -
     custom_row = rows.filter(has_text="prod")
     expect(custom_row).to_contain_text("0")
     expect(custom_row.get_by_role("button", name="Manage keys for graph prod")).to_be_visible()
-    # The affordance navigates to the API Keys tab (where the default
-    # graph's team-wide keys live).
+    # The affordance navigates to Graphs & Access -> Agents & Keys (where the
+    # default graph's team-wide keys live).
     affordance.click()
-    expect(page.locator("h2")).to_contain_text("API Keys", timeout=15_000)
+    expect(page.locator("h2")).to_contain_text("Agents & Keys", timeout=15_000)
 
 
 def test_create_409_cap_error_surfaces_inline(page: Page) -> None:
@@ -786,7 +786,7 @@ def test_two_team_graphs_panel_revoke_pins_selected_team(page: Page) -> None:
     expect(page.locator("body")).to_contain_text("Bravo", timeout=15_000)
 
     # ── Graphs tab: Bravo's rows ONLY (per-team truth) ──
-    page.locator('[data-tab="graphs"]').click()
+    page.locator('[data-tab="access"]').click()
     rows = page.locator("table tbody tr")
     expect(rows).to_have_count(2, timeout=15_000)  # default + beta
     expect(rows.filter(has_text="beta")).to_be_visible()

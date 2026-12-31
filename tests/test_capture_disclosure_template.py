@@ -43,6 +43,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL = REPO_ROOT / "tortoise" / "onboarding" / "archive" / "SKILL.md"
 SETUP_MD = REPO_ROOT / "website" / "setup.md"
 MAIN_JSX = REPO_ROOT / "website" / "apps" / "dashboard" / "src" / "main.jsx"
+KNOWLEDGE_SOURCES_JSX = (
+    REPO_ROOT / "website" / "apps" / "dashboard" / "src" / "KnowledgeSourcesView.jsx"
+)
 
 
 def _child_env(**overrides: str) -> dict[str, str]:
@@ -271,7 +274,7 @@ class TestRuntimeDrivenRender:
         assert cd.render_first_capture_line(
             harness="pi", hosted=True, api_host="api.example.com") == (
             "Heads up: I'll remember this session so you can recall it later. "
-            "View/delete in Settings → Captured sessions.")
+            "View/delete in Knowledge → Sources → Captured sessions.")
 
     def test_host_of_never_leaks_userinfo_or_a_path(self):
         """A disclosure names WHERE sessions go — never the credential.
@@ -289,25 +292,33 @@ class TestOffSwitchConstantMatchesTheRealSettingsPath:
     def test_the_off_switch_anchor_exists_in_the_dashboard(self):
         """The shared constant must name a home that actually exists.
 
-        The off-switch label is a load-bearing UX fact that can drift after a
-        UI rename, so both the anchor id and its live heading text are asserted
-        against the dashboard source.
-        Mutation: rename `id="settings-memory-heading"` in `main.jsx`, or change
-        the live heading text at that anchor away from `hosted_label`.
+        The off-switch and view/delete labels are load-bearing UX facts that can
+        drift after a UI rename or relocation (#17585 / D19 Option A moved
+        Captured sessions to Knowledge → Sources), so both anchor ids and their
+        live heading texts are asserted against their owning dashboard sources.
+        Mutation: rename `id="settings-memory-heading"` in `main.jsx` or
+        `id="knowledge-captured-sessions-heading"` in `KnowledgeSourcesView.jsx`,
+        or change either live heading text away from `hosted_label`.
         """
-        jsx = MAIN_JSX.read_text(encoding="utf-8")
         off = cd.source()["destinations"]["off_switch"]
         view = cd.source()["destinations"]["view_delete"]
-        for home in (off, view):
+        homes = (
+            (off, MAIN_JSX, 1),
+            (view, KNOWLEDGE_SOURCES_JSX, -1),
+        )
+        for home, jsx_path, segment_idx in homes:
+            jsx = jsx_path.read_text(encoding="utf-8")
             hid = home["hosted_heading_id"]
             m = re.search(rf'id="{re.escape(hid)}"[^>]*>([^<]+)<', jsx)
             assert m is not None, (
                 f"the label {home['hosted_label']!r} names "
-                f"{hid!r}, which is not a heading anchor in main.jsx")
+                f"{hid!r}, which is not a heading anchor in {jsx_path.name}")
             heading_text = m.group(1).strip()
-            assert heading_text in home["hosted_label"], (
-                f"the disclosure label {home['hosted_label']!r} drifted from "
-                f"the live #{hid} heading text {heading_text!r} in main.jsx")
+            segments = [seg.strip() for seg in home["hosted_label"].split("→")]
+            expected_heading = segments[segment_idx]
+            assert heading_text == expected_heading, (
+                f"the disclosure label {home['hosted_label']!r} expected "
+                f"heading {expected_heading!r} at #{hid}, got {heading_text!r} in {jsx_path.name}")
         # the label's LAST segment is the section the anchor renders.
         assert off["hosted_label"].endswith("Agent sessions")
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { ReconciliationInbox } from './sense-making-ui/ReconciliationInbox.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
+import { KnowledgeSourcesView } from './KnowledgeSourcesView.jsx'
 import { useOnboardingWebsite } from './onboardingWebsite.js'
 import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 import {
@@ -36,6 +37,7 @@ function isStructuredDecision(d) {
 
 function modeForInitialRoute(route) {
   const norm = normalizeMapKind(route?.kind)
+  if (norm === 'sources') return 'sources'
   if (norm === 'spine') return 'spine'
   if (norm === 'people') return 'people'
   if (norm === 'decisions') return 'decision'
@@ -151,6 +153,8 @@ export function MapView({
   onNavigateHash = null,
   onOpenDataSources = null,
   onOpenPacks = null,
+  sourcesProps = null,
+  onSourcesRendered = null,
 }) {
   // A map opened from setup carries its org in the URL; keep that binding on
   // every in-map navigation so reload/share/sign-in cannot substitute another org.
@@ -374,6 +378,12 @@ export function MapView({
   }, [resolvedGraphId])
 
   useEffect(() => {
+    if (mode === 'sources' && typeof onSourcesRendered === 'function') {
+      onSourcesRendered()
+    }
+  }, [mode, onSourcesRendered])
+
+  useEffect(() => {
     if (!connectState || connectState.targetEdge) {
       setPickModeActive(false)
     }
@@ -423,7 +433,16 @@ export function MapView({
     }
     setGraphId(nextGraphId)
     explicitGoalsViewRef.current = initialKind === 'goals'
-    if (initialKind === 'spine') {
+    if (initialKind === 'sources') {
+      setMode('sources')
+      setSelectedSpineId(null)
+      setSelectedGoalId(null)
+      setSelectedWorkId(null)
+      setSelectedPersonId(null)
+      setSelectedDecisionId(null)
+      setSelectedEntityId(null)
+      setSelectedModelKind(null)
+    } else if (initialKind === 'spine') {
       setMode('spine')
       setSelectedSpineId(initialId || null)
       setSelectedGoalId(null)
@@ -1056,6 +1075,11 @@ export function MapView({
             }
           }
         }
+      } else if (mode === 'sources') {
+        setCascade(null)
+        setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
       } else if (selectedGoalId) {
         await loadGoalDetail(selectedGoalId, { autoSelected: false })
       } else if (gList.length > 1 || (hasFocusFilters && gList.length === 1)) {
@@ -1515,35 +1539,39 @@ export function MapView({
 
   const activeRouteDescriptor = useCallback(() => {
     const activeKind =
-      mode === 'spine'
-        ? 'spine'
-        : mode === 'people'
-          ? 'people'
-          : mode === 'decision'
-            ? 'decisions'
-            : mode === 'work'
-              ? 'work'
-              : mode === 'entity'
-                ? 'entity'
-                : mode === 'model'
-                  ? 'data-model'
-                  : cascade
-                    ? 'goals'
-                    : 'index'
+      mode === 'sources'
+        ? 'sources'
+        : mode === 'spine'
+          ? 'spine'
+          : mode === 'people'
+            ? 'people'
+            : mode === 'decision'
+              ? 'decisions'
+              : mode === 'work'
+                ? 'work'
+                : mode === 'entity'
+                  ? 'entity'
+                  : mode === 'model'
+                    ? 'data-model'
+                    : cascade
+                      ? 'goals'
+                      : 'index'
     const activeId =
-      mode === 'spine'
-        ? selectedSpineId
-        : mode === 'people'
-          ? selectedPersonId
-          : mode === 'decision'
-            ? selectedDecisionId
-            : mode === 'work'
-              ? selectedWorkId
-              : mode === 'entity'
-                ? selectedEntityId
-                : mode === 'model'
-                  ? selectedModelKind
-                  : selectedGoalId
+      mode === 'sources'
+        ? null
+        : mode === 'spine'
+          ? selectedSpineId
+          : mode === 'people'
+            ? selectedPersonId
+            : mode === 'decision'
+              ? selectedDecisionId
+              : mode === 'work'
+                ? selectedWorkId
+                : mode === 'entity'
+                  ? selectedEntityId
+                  : mode === 'model'
+                    ? selectedModelKind
+                    : selectedGoalId
     return { activeKind, activeId }
   }, [mode, cascade, selectedSpineId, selectedPersonId, selectedDecisionId, selectedWorkId, selectedEntityId, selectedModelKind, selectedGoalId])
 
@@ -3086,7 +3114,9 @@ export function MapView({
     listProjectionStatus,
   ])
   const currentFocusLabel =
-    mode === 'spine'
+    mode === 'sources'
+      ? 'Sources'
+      : mode === 'spine'
       ? 'Business Map'
       : mode === 'people'
         ? (peopleData?.mode === 'focus' ? (peopleData?.person?.title || 'Person Focus') : 'People & Roles')
@@ -3236,6 +3266,20 @@ export function MapView({
                 >
                   Data Model
                 </button>
+                {sourcesProps && (
+                  <button
+                    type="button"
+                    className={`sm-seg-btn ${mode === 'sources' ? 'active' : ''}`}
+                    aria-pressed={mode === 'sources'}
+                    data-knowledge-sources-tab="true"
+                    onClick={() => {
+                      setMode('sources')
+                      syncRoute('sources', null)
+                    }}
+                  >
+                    Sources
+                  </button>
+                )}
           </div>
 
           <MapSearchBar
@@ -3302,7 +3346,16 @@ export function MapView({
         </div>
       </div>
 
-      {!showReconciliation && <ProjectionStatusBanner status={activeProjectionStatus} />}
+      {mode === 'sources' && sourcesProps && (
+        <KnowledgeSourcesView
+          orgId={orgId}
+          graphId={resolvedGraphId}
+          graphs={graphs}
+          {...sourcesProps}
+        />
+      )}
+
+      {mode !== 'sources' && !showReconciliation && <ProjectionStatusBanner status={activeProjectionStatus} />}
 
       {mode === 'model' && (
         <div className="sm-submode-bar">
@@ -3412,7 +3465,7 @@ export function MapView({
         />
       )}
 
-      {isLoadingCanvas && (
+      {mode !== 'sources' && isLoadingCanvas && (
         <div className="sm-card sm-loading-card" role="status" aria-live="polite">
           <span className="sm-spinner" aria-hidden="true" />
           <span>
@@ -3421,7 +3474,7 @@ export function MapView({
         </div>
       )}
 
-      {isEmptyGraph && (
+      {mode !== 'sources' && isEmptyGraph && (
         <div className="sm-card">
           <h3 className="sm-card-title">Your map is empty</h3>
           <p className="sm-dim">

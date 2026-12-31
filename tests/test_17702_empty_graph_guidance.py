@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
@@ -41,6 +42,10 @@ def workspace(monkeypatch, sdk_factory):
 @pytest.mark.asyncio
 async def test_guidance_preserves_search_and_overview_envelopes(workspace, monkeypatch):
     sdk, state, reader = workspace
+    # A background freshness sweep can publish a new module count between
+    # replies. Compare the entire envelope with the same independent input.
+    stamp = ms._code_freshness.stamp()
+    monkeypatch.setattr(ms._code_freshness, "stamp", lambda: deepcopy(stamp))
     monkeypatch.setattr(hosted_api, "_graph_recording_override", lambda org: None)
     page = {"results": [], "total": 0, "hasMore": False, "scopeNote": "history"}
     monkeypatch.setattr(sdk, "search_knowledge", lambda *a, **kw: page)
@@ -65,6 +70,7 @@ async def test_guidance_preserves_search_and_overview_envelopes(workspace, monke
                         "tool": "tortoise_ingest", "input": "user_approved_doc_or_decision"}
         assert after.structured_content == {**before.structured_content, "nextStep": step}
         assert after.content == before.content
+        assert before.meta["tortoise"]["server_code"] == stamp
         assert after.meta == before.meta
         if tool == SEARCH:
             assert after.structured_content["scopeNote"] == "history"

@@ -22,48 +22,45 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
-const mainJsx = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'main.jsx'), 'utf8')
+// #17585 / D19 Option A: Captured sessions relocated from Settings to
+// Knowledge → Sources (`KnowledgeSourcesView.jsx`), preserving every #3885(e)
+// type-to-confirm deletion invariant verbatim.
+const sourcesJsx = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'KnowledgeSourcesView.jsx'), 'utf8')
 
 function sliceBetween(startMarker, endMarker, label) {
-  const start = mainJsx.indexOf(startMarker)
+  const start = sourcesJsx.indexOf(startMarker)
   assert.notEqual(start, -1, `${label}: start marker not found (${startMarker})`)
-  const end = mainJsx.indexOf(endMarker, start + 1)
+  const end = sourcesJsx.indexOf(endMarker, start + 1)
   assert.notEqual(end, -1, `${label}: end marker not found (${endMarker}) — refusing a slice to EOF`)
   assert.ok(end > start, `${label}: end marker precedes start`)
-  return mainJsx.slice(start, end)
+  return sourcesJsx.slice(start, end)
 }
 
 // The whole Captured-sessions delete flow: the row action's arming block
-// through the confirmation modal (the modal is rendered inside the same
-// SettingsTab return, ending before the transcript panel's definition).
+// through the confirmation modal inside KnowledgeSourcesView.
 const sessionDeleteFlow = sliceBetween(
   '// #3885 (e): arm the type-to-confirm modal',
-  'function SessionTranscriptPanel(',
+  '      </section>\n    </section>',
   'captured-session delete flow')
 
-// The modal itself — from its render gate. Scoping matters: the GRAPH delete
-// modal in the same file shares the gate helper and several literals, so a
-// file-wide `assert.match` would false-pass on the graph flow.
-//
-// #8670 review P1: the gate is the DERIVED flag, not `confirmSessionId`, so the
-// inert effect's dependency and the render condition are literally one value.
+// The modal itself — from its render gate.
 const sessionModal = sliceBetween(
   '{sessionDeleteArmed && (() => {',
-  'function SessionTranscriptPanel(',
+  '      </section>\n    </section>',
   'captured-session delete modal')
 
 test('#3885(e): the raw delete is armed by a type-to-confirm modal, never window.confirm', () => {
-  const rowArm = mainJsx.indexOf('// #3885 (e): arm the type-to-confirm modal')
+  const rowArm = sourcesJsx.indexOf('// #3885 (e): arm the type-to-confirm modal')
   assert.notEqual(rowArm, -1, 'could not locate the captured-session row delete arming block')
-  const rowEnd = mainJsx.indexOf('</button>', rowArm)
+  const rowEnd = sourcesJsx.indexOf('</button>', rowArm)
   assert.notEqual(rowEnd, -1, 'could not locate the end of the row Delete button')
-  const rowBlock = mainJsx.slice(rowArm, rowEnd)
+  const rowBlock = sourcesJsx.slice(rowArm, rowEnd)
   // The row button ARMS the modal …
   assert.match(rowBlock, /setConfirmSessionId\(sid\)/,
     'the row Delete must arm the confirmation modal (setConfirmSessionId) — not delete directly')
   assert.match(rowBlock, /setSessionConfirmTyped\(''\)/,
     'arming the modal must clear any previously typed confirmation word')
-  assert.match(rowBlock, /onClearSessionsActionError\(\)/,
+  assert.match(rowBlock, /onClearSessionsActionError\?\.\(\)/,
     'arming the modal must clear a PREVIOUS session\'s failure reason (review P3-2c) — otherwise it renders inside the newly armed dialog')
   // … and the old single-click flow is gone.
   assert.doesNotMatch(rowBlock, /window\.confirm/,
@@ -81,7 +78,7 @@ test("#3885(e): the confirm button is gated on the typed word via the shared del
     'Enter must only submit when the typed word matches')
   assert.match(sessionModal, /e\.key === 'Escape' && !sessionBusy/,
     'Escape must disarm the modal')
-  assert.match(sessionModal, /onDeleteSession\(ds\.id\)/,
+  assert.match(sessionModal, /onDeleteSession\?\.\(ds\.id\)/,
     'the destructive call must run only from the gated modal path')
   // The destructive call must NOT appear anywhere in the arming half.
   assert.doesNotMatch(sessionDeleteFlow.slice(0, sessionDeleteFlow.indexOf('{sessionDeleteArmed && (() => {')), /onDeleteSession\(/,
@@ -103,7 +100,7 @@ test('#3885(e): the modal states the exact required word and the real consequenc
 })
 
 test('#3885(e): the modal is a real dialog, is a11y-labelled, and stops inside-click propagation', () => {
-  assert.match(sessionModal, /role="dialog" aria-modal="true" aria-label="Delete captured session"/,
+  assert.match(sessionModal, /role="dialog"\s+aria-modal="true"\s+aria-label="Delete captured session"/,
     'the confirmation must be a modal dialog (the graph modal precedent)')
   assert.match(sessionModal, /className="modal graph-delete-modal session-delete-modal"[\s\S]{0,200}?onClick=\{\(e\) => e\.stopPropagation\(\)\}/,
     'the dialog must stopPropagation so an inside-click never reaches the backdrop close handler')
@@ -133,8 +130,8 @@ test('#3885(e): a failed delete renders its reason INSIDE the armed dialog (revi
   // null once its session leaves the live list while `confirmSessionId` stays
   // set, and a `!confirmSessionId` gate would then suppress the reason with no
   // surface left to show it (review P3-2b).
-  assert.match(mainJsx, /const sessionDeleteArmed = !sessionsLoading && !!state && sessionsOn && sessionsLoaded\s*\n\s*&& !!confirmSessionId && sessions\.some\(\(x\) => String\(x\.id\) === confirmSessionId\)/,
+  assert.match(sourcesJsx, /const sessionDeleteArmed = !sessionsLoading && !!state && sessionsOn && sessionsLoaded\s*\n\s*&& !!confirmSessionId && sessions\.some\(\(x\) => String\(x\.id\) === confirmSessionId\)/,
     'the page-copy gate must derive from the dialog that actually renders — its WHOLE render gate, not confirmSessionId alone')
-  assert.match(mainJsx, /\{sessionsActionError && !sessionDeleteArmed && \(/,
+  assert.match(sourcesJsx, /\{sessionsActionError && !sessionDeleteArmed && \(/,
     'the page-level banner must yield to the in-dialog copy while the dialog is really armed')
 })

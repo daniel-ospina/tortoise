@@ -341,16 +341,22 @@ def _wire_mixed_harness(page: Page, keys: list[dict], mint_calls: list | None = 
     page.add_init_script(f"localStorage.setItem('tortoise_api_key', '{LEGACY_RESIDUE}');")
 
 
+def _click_agents_keys_tab(page: Page) -> None:
+    """#17585: API Keys moved into Graphs & Access -> Agents & Keys."""
+    page.locator('[data-tab="access"]').click()
+    page.locator('[data-access-subtab="agents"]').click()
+
+
 def _open_keys_tab(page: Page, mint_calls: list | None = None,
                    key_authed: list | None = None) -> None:
     """Boot the dashboard shell (legacy residue purged at the session mount)
-    and open the API Keys tab — the fixture rows load at mount (loadAll rides
-    the session JWT, #1828) and render on tab activation."""
+    and open the Agents & Keys sub-tab — the fixture rows load at mount (loadAll
+    rides the session JWT, #1828) and render on tab activation."""
     _wire_mixed_harness(page, _mixed_keys_fixture(), mint_calls=mint_calls,
                         key_authed=key_authed)
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
-    page.locator('[data-tab="keys"]').click()
+    _click_agents_keys_tab(page)
     # The keys table is the only <table> in the active tab's DOM (BackupsCard
     # is a div card; other tab sections don't render when inactive).
     # #17080: revoked rows collapse behind "Show revoked (N)" by default —
@@ -361,13 +367,14 @@ def _open_keys_tab(page: Page, mint_calls: list | None = None,
 
 def test_off_state_copy_never_nags(page: Page) -> None:
     """#3136 (render proof): a team whose dashboard_key_login is false reads
-    the consequence line on the API Keys tab and NEVER the disable
+    the consequence line in Settings -> General & Policies and NEVER the disable
     recommendation (the pre-fix defect). Positive control below."""
     off = {**TEAM_ROW, "dashboard_key_login": False}
     _wire_mixed_harness(page, _mixed_keys_fixture(), team_row=off)
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
-    page.locator('[data-tab="keys"]').click()
+    page.locator('[data-tab="settings"]').click()
+    page.locator('[data-settings-section="general"]').click()
     expect(page.locator("body")).to_contain_text("API key dashboard login", timeout=15_000)
     expect(page.locator("body")).to_contain_text("disabled ✓")
     expect(page.locator("body")).not_to_contain_text("We recommend disabling")
@@ -382,7 +389,8 @@ def test_on_state_copy_still_recommends(page: Page) -> None:
     _wire_mixed_harness(page, _mixed_keys_fixture(), team_row=on)
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
-    page.locator('[data-tab="keys"]').click()
+    page.locator('[data-tab="settings"]').click()
+    page.locator('[data-settings-section="general"]').click()
     expect(page.locator("body")).to_contain_text("We recommend disabling", timeout=15_000)
     expect(page.locator("body")).not_to_contain_text("Your API key can no longer sign in")
 
@@ -633,7 +641,7 @@ def test_rotate_durable_key_replaces_in_place_without_holding(page: Page) -> Non
 
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
-    page.locator('[data-tab="keys"]').click()
+    _click_agents_keys_tab(page)
     expect(page.locator("tbody tr")).to_have_count(7, timeout=15_000)
 
     # Rotate row 3 (the durable formerly known as "held") — a uniform action.
@@ -786,7 +794,7 @@ def test_rotate_plaintext_less_mint_latches_no_reveal(page: Page) -> None:
 
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
-    page.locator('[data-tab="keys"]').click()
+    _click_agents_keys_tab(page)
     expect(page.locator("tbody tr")).to_have_count(7, timeout=15_000)
 
     row3 = page.locator("tbody tr", has_text=RESIDUE_PREFIX)
@@ -909,9 +917,9 @@ def test_two_team_session_only_backups_pin_selected_team(page: Page) -> None:
     # The Backups read after the switch must pin team_b (rule 2).
     expect(page.locator("body")).to_contain_text("Bravo", timeout=15_000)
     assert "team_b" in backup_reads, f"/backups must pin ?org_id=team_b after the switch: {backup_reads}"
-    # UI check: open the API Keys tab (the relocated BackupsCard) — the
+    # UI check: open Agents & Keys (the relocated BackupsCard) — the
     # count reflects team B's payload, never Alpha's.
-    page.locator('[data-tab="keys"]').click()
+    _click_agents_keys_tab(page)
     expect(page.locator("body")).to_contain_text("Backups", timeout=15_000)
     assert mint_calls == [], f"zero-mint tripwire: POST /v1/session/key fired: {mint_calls}"
 
@@ -1048,7 +1056,7 @@ def test_two_team_key_writes_pin_selected_team(page: Page) -> None:
                               timeout=15000):
         page.locator(".account-menu").get_by_role("button", name="Bravo").click()
     expect(page.locator("body")).to_contain_text("Bravo", timeout=15_000)
-    page.locator('[data-tab="keys"]').click()
+    _click_agents_keys_tab(page)
     # Bravo's row is the ONLY row (per-team truth — Alpha's key never renders)
     expect(page.locator("tbody tr")).to_have_count(1, timeout=15_000)
     brow = page.locator("tbody tr", has_text="tt_bravo01")
@@ -1116,7 +1124,7 @@ def _open_create_modal(page: Page, mint_response: tuple[int, dict],
     _wire_mixed_harness(page, keys, mint_response=mint_response)
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
-    page.locator('[data-tab="keys"]').click()
+    _click_agents_keys_tab(page)
     expect(page.locator("tbody tr")).to_have_count(7, timeout=15_000)
     page.get_by_role("button", name="+ New key").click()
     expect(page.locator(".key-create-modal")).to_be_visible(timeout=10_000)
@@ -1157,8 +1165,10 @@ def test_create_key_402_keeps_the_form_and_surfaces_the_cap_inside_the_modal(
     expect(notice).to_be_visible()
     expect(notice).to_contain_text("API keys")
     expect(notice).to_contain_text(re.compile(r"Upgrade|See pricing"))
-    # Nothing was minted, so the table is unchanged.
-    expect(page.locator("tbody tr")).to_have_count(7)
+    # Nothing was minted, so the keys table is unchanged (scoped to
+    # .keys-table-wrap because the still-open create modal renders its
+    # permission matrix table inside .key-create-modal).
+    expect(page.locator(".keys-table-wrap tbody tr")).to_have_count(7)
 
 
 def test_create_key_success_reveals_a_real_key_with_separate_copy_and_done(

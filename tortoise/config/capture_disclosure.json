@@ -25,13 +25,13 @@
 
   "destinations": {
     "off_switch": {
-      "hosted_label": "Settings → Data sources → Agent sessions",
+      "hosted_label": "Settings → Integrations → Agent sessions",
       "hosted_heading_id": "settings-memory-heading",
       "self_hosted_label": "the session_recording setting on your organization"
     },
     "view_delete": {
-      "hosted_label": "Settings → Captured sessions",
-      "hosted_heading_id": "settings-capture-heading",
+      "hosted_label": "Knowledge → Sources → Captured sessions",
+      "hosted_heading_id": "knowledge-captured-sessions-heading",
       "self_hosted_label": "your Tortoise store (tortoise session list / tortoise session view)"
     }
   },

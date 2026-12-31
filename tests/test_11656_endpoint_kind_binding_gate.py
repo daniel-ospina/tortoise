@@ -110,6 +110,24 @@ def test_object_create_stores_the_current_kind_used_by_links(sdk, tmp_path, kind
     assert created["_skos_inferred"] == ["kind"]
 
 
+def test_question_rechecks_option_kind_after_vocabulary_change(sdk, monkeypatch):
+    from tortoise import decide_wiring
+    from tortoise.sdk import InvalidObjectKind
+    from tortoise.skos_kind_resolver import CORE_OBJECT_TYPES_SCHEME
+    from tortoise.skos_type_seeder import ConceptSeedSpec, _concept_seed_event
+
+    kind = ConceptSeedSpec(scheme_slug=CORE_OBJECT_TYPES_SCHEME,
+                           slug="core:proposalForTest", pref_label="Proposal")
+    monkeypatch.setattr(decide_wiring, "DEFAULT_OPTION_KIND", kind.slug)
+    with pytest.raises(InvalidObjectKind):
+        sdk._write_question(["Alpha", "Beta"], [])
+
+    sdk._apply_and_journal(sdk._get_proj(), _concept_seed_event(kind))
+    ids = sdk._write_question(["Alpha", "Beta"], [])["option_ids"]
+    assert len(ids) == 2
+    assert sdk._endpoint_kind_map(ids) == {i: ("Object", kind.slug) for i in ids}
+
+
 def test_object_create_uses_the_declared_concept_for_bare_issue(sdk):
     from tortoise.skos_kind_resolver import resolve_kind_concept_id
 

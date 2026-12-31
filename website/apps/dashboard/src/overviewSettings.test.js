@@ -26,9 +26,12 @@ import { dirname, join } from 'node:path'
 import { GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
 import { WIZARD_STEPS } from './wizardFlow.js'
 import { commentFreeSource } from './commentFreeSource.js'
+import { TOP_NAV_TABS } from './dashboardNav.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(__dirname, 'main.jsx'), 'utf8')
+const sourcesJsx = readFileSync(join(__dirname, 'KnowledgeSourcesView.jsx'), 'utf8')
+const sourcesCode = commentFreeSource(sourcesJsx)
 // ⛔ TWO VIEWS, ONE RULE (measured, #14907 rounds 4-5 and again here): `src` is
 // the raw file and supplies OFFSETS ONLY; every claim about what the app RENDERS
 // reads `mountCode`. A commented-out `<MemorySources … />` still supplied the
@@ -45,11 +48,11 @@ const mountCode = commentFreeSource(src)
 const OVERVIEW_POPULATED = "(team.point_count ?? 0) > 0 && ("
 const SETTINGS_SECTION = "{tab === 'settings' && team && ("
 const PROFILE_SECTION = "{tab === 'profile' && ("
-// #3245: the two branch anchors that bracket the Backups card's home. Both are
-// STRUCTURAL (a tab-branch condition), not line offsets — the ~600-line drift
-// that invalidated the issue/brief line citations cannot move them.
-const KEYS_SECTION = "{tab === 'keys' && ("
-const GRAPHS_SECTION = "{tab === 'graphs' && ("
+// #3245 / #17585: the two branch anchors that bracket the Backups card's home
+// inside Graphs & Access (`Agents & Keys` → `Graphs`). Both are STRUCTURAL
+// sub-tab branch conditions, not line offsets.
+const KEYS_SECTION = "{effectiveAccessSubTab === 'agents' && ("
+const GRAPHS_SECTION = "{effectiveAccessSubTab === 'graphs' && ("
 const ARCHIVED_MARK = 'LEGACY_WIZARD_ARCHIVED && welcomeOriented'
 const SETTINGS_TAB_DEF = 'function SettingsTab(props) {'
 const NEXT_TOP_DEF = 'function setClaimPendingMarker'
@@ -138,12 +141,15 @@ const OVERVIEW_FORBIDDEN = [
   { token: 'backupsStatus', why: 'no backup state is threaded into an Overview render (#3245)' },
 ]
 
-test('DE2E-2: Settings nav tab exists (data-tab settings, tab-switch handler)', () => {
-  // ⛔ `mountCode`, not `src` (#14907 round 9): both pins read raw text and stayed
-  // green with the live nav button (main.jsx:11539) commented out — the tab was
-  // gone from the UI and the pin said it existed. Measured pre-fix: 8/8 green.
-  assert.ok(/data-tab="settings"/.test(mountCode), 'Settings nav button with data-tab')
-  assert.ok(/onClick=\{\(\) => goTab\('settings'\)\}/.test(mountCode), 'settings tab handler')
+test('DE2E-2/#17585: Settings nav tab exists in canonical 4-tab top nav (data-tab settings, tab-switch handler)', () => {
+  // #17585 / D18-A: top nav renders from canonical 4-tab TOP_NAV_TABS
+  // (Overview, Knowledge, Graphs & Access, Settings), with data-tab={item.dataTab}
+  // and goTab(item.id).
+  assert.ok(TOP_NAV_TABS.some((t) => t.id === 'settings' && t.dataTab === 'settings'),
+    'TOP_NAV_TABS must include Settings with dataTab=settings')
+  assert.ok(/TOP_NAV_TABS\.map\(/.test(mountCode), 'top nav must render TOP_NAV_TABS')
+  assert.ok(/data-tab=\{item\.dataTab\}/.test(mountCode), 'nav buttons expose data-tab')
+  assert.ok(/goTab\(item\.id\)/.test(mountCode), 'nav buttons switch tab via goTab(item.id)')
 })
 
 test('DE2E-2: populated Overview renders EXACTLY the 3 elements (zero toggles)', () => {
@@ -188,7 +194,7 @@ test('#3245: the .cards whitelist is CLOSED — host elements and nested markup 
   // source text and must move the extracted list off the three components;
   // the pre-fix extractor (`/<([A-Z][A-Za-z0-9]*)/` + first `</div>`) returned
   // the three components for the lowercase/nested cases and fails this test.
-  const anchor = '<OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => setTab(\'settings\')} />'
+  const anchor = '<OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => goTab(\'settings\', { settingsSection: \'general\' })} />'
   assert.equal(src.split(anchor).length - 1, 1,
     'the third card anchor is unique (the mutation base resolves to one site)')
   const baseline = cardsBlock(src).children
@@ -263,11 +269,11 @@ test('#3245: the BackupsCard has exactly ONE home — the API Keys branch, never
   assert.ok(keysStart > -1 && graphsStart > -1, 'keys + graphs branch anchors present')
   assert.ok(graphsStart > keysStart, 'the Graphs branch follows the API Keys branch (else the slice is empty)')
   const keysText = mountCode.slice(keysStart, graphsStart)
-  assert.ok(keysText.includes('<h2>API Keys</h2>'), 'the slice really is the API Keys branch (non-vacuity guard)')
+  assert.ok(keysText.includes('<h2>Agents &amp; Keys</h2>'), 'the slice really is the Agents & Keys branch (non-vacuity guard)')
   const [site] = sites
   assert.ok(site > keysStart && site < graphsStart,
-    `the BackupsCard must render inside the API Keys branch (${keysStart}..${graphsStart}), found it at ${site}. ` +
-    'If the card is being relocated, pin its new home here in the same PR (#2784/#3136/#3245).')
+    `the BackupsCard must render inside the Agents & Keys branch (${keysStart}..${graphsStart}), found it at ${site}. ` +
+    'If the card is being relocated, pin its new home here in the same PR (#2784/#3136/#3245/#17585).')
   const ovStart = src.indexOf(OVERVIEW_POPULATED)
   const setStart = src.indexOf(SETTINGS_SECTION)
   assert.ok(ovStart > -1 && setStart > ovStart, 'overview anchors present')
@@ -333,7 +339,7 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   }
 })
 
-test('DE2E-2/6: SettingsTab has all FOUR homes (P3: Setup guide, GitHub connect, Memory sources, Captured sessions)', () => {
+test('DE2E-2/6/#17585: SettingsTab owns Setup guide, GitHub, Memory sources; Knowledge → Sources owns Captured sessions', () => {
   const tabDef = src.indexOf(SETTINGS_TAB_DEF)
   const nextDef = src.indexOf(NEXT_TOP_DEF, tabDef)
   assert.ok(tabDef > -1 && nextDef > tabDef, 'SettingsTab component span')
@@ -344,8 +350,9 @@ test('DE2E-2/6: SettingsTab has all FOUR homes (P3: Setup guide, GitHub connect,
   const tabText = mountCode.slice(tabDef, nextDef)
   assert.ok(tabText.includes('id="settings-setup-guide-heading"'), 'Setup guide home')
   assert.ok(tabText.includes('id="settings-github-heading"'), 'GitHub connect home')
-  assert.ok(tabText.includes('id="settings-memory-heading"'), 'Memory sources home')
-  assert.ok(tabText.includes('id="settings-capture-heading"'), 'Captured sessions home (DE2E-11)')
+  assert.ok(tabText.includes('id="settings-memory-heading"'), 'Integrations / Memory sources home')
+  assert.ok(sourcesCode.includes('id="knowledge-captured-sessions-heading"'),
+    'Captured sessions home lives in KnowledgeSourcesView (Knowledge → Sources, #17585 / D19 Option A)')
   assert.ok(tabText.includes('SetupGuideCard state={state} loading={loading}'), 'Setup guide renders the graph-held state')
   // ⛔ NOT A LAYOUT LITERAL (#14960 review P2): the exact string
   // `'<MemorySources {...memorySourcesProps} />'` refused a correct edit —
@@ -357,7 +364,7 @@ test('DE2E-2/6: SettingsTab has all FOUR homes (P3: Setup guide, GitHub connect,
     'Memory sources home renders the grid')
 })
 
-test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never workspace', () => {
+test('DE2E-2 copy sweep: new Overview/Settings/Sources copy says Organization, never workspace', () => {
   const tabDef = src.indexOf(SETTINGS_TAB_DEF)
   const ovStart = src.indexOf(OVERVIEW_POPULATED)
   const profStart = src.indexOf(PROFILE_SECTION, ovStart)
@@ -367,7 +374,7 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   // left 8/8 green with the way-back gone from all three screens.
   assert.ok(mountCode.includes('Connect GitHub to bring issues, pull requests, and repository docs into your Organization.'), 'GitHub home copy')
   assert.ok(mountCode.includes('Choose which repositories to sync under Data sources below.'), 'GitHub connected copy')
-  assert.ok(mountCode.includes('filed to this Organization as memory'), 'capture home copy')
+  assert.ok(sourcesCode.includes('filed to this Organization as memory'), 'capture home copy in Knowledge → Sources')
   // ⛔ #14907 WAVE 3 (DECISION 12): the last page is a SUCCESS SCREEN — its
   // connection-reporting bodies (the connected capture sentence and the
   // "We haven't seen …" not-connected body) are DELETED, together with the way
@@ -407,4 +414,5 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   const ovText = mountCode.slice(ovStart, setStart)
   assert.ok(!/workspace/i.test(tabText), 'no workspace in Settings copy')
   assert.ok(!/workspace/i.test(ovText), 'no workspace in Overview copy')
+  assert.ok(!/workspace/i.test(sourcesCode), 'no workspace in Knowledge → Sources copy')
 })

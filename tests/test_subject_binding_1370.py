@@ -2058,6 +2058,32 @@ def test_record_only_event_links_only_visible_live_targets_without_cache(journal
     } | {("ev_record", "", "malformed_entry"), ("ev_record", "live", "kind_not_subject")}
 
 
+def test_event_slots_do_not_publish_a_refused_write(journal_sdk, monkeypatch):
+    from tortoise.subject_binding import BOUND, bind_event_slots
+
+    sdk, _ = journal_sdk
+    sdk._create_object("Release plan", objectKind="core:plan")
+    event = sdk._create_event("Release meeting", eventKind="meeting")
+    proj = sdk._get_proj()
+
+    def bind(confidence):
+        slots = {"object": [{"name": "Release plan", "kind": "plan", "confidence": confidence}]}
+        return bind_event_slots(proj, sdk, event_id=event["id"], slots=slots)[0]
+
+    def confidence_rows():
+        return proj.g.query(
+            "MATCH (:Event {id:$id})-[r:aboutObject]->(:Object) RETURN r.confidence",
+            params={"id": event["id"]}).result_set
+
+    for prior in ([], [[0.9]]):
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_emit_event", lambda *args, **kwargs: False)
+            assert bind(0.95)["reason"] == "journal_failed"
+            assert confidence_rows() == prior
+        assert bind(0.9)["outcome"] == BOUND
+        assert confidence_rows() == [[0.9]]
+
+
 @pytest.mark.parametrize("path", ["capture", "record_only", "hosted"])
 def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
     """(1) Fail on absent or speculative edges, including a live Event target.

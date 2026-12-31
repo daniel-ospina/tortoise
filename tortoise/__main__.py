@@ -7447,7 +7447,7 @@ def _cmd_inject(args) -> int:
             status_str = "restricting" if resolved.repo_restricted else "present (no stricter bounds)"
             print(f"  repo settings:  {resolved.repo_settings_path} ({status_str})")
         print(f"  user settings:  {resolved.user_settings_path or f'{default_settings_path()} (defaults)'}")
-        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Data sources")
+        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Integrations")
         print("  verify live:    tortoise inject verify")
         return 0
 
@@ -9235,8 +9235,8 @@ def _cmd_record(args) -> int:
         print("The MCP connection was not touched. Automatic memory injection "
               "was not touched (disable separately with `tortoise inject off`)."
               + " To stop capture for the WHOLE Organization instead, turn off "
-              "Agent session recording in Settings → Data sources."
-              + " If Settings → Data sources still shows a session this machine "
+              "Agent session recording in Settings → Integrations."
+              + " If Settings → Integrations still shows a session this machine "
               "filed, that row keeps showing the last session the server saw — "
               "this verb made no API call, so nothing you ran here clears it; the "
               "Organization's recording switch (or deleting those sessions) is "
@@ -12290,7 +12290,6 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     *filing* only; the turns are already in ``~/.tortoise/capture-spool`` and
     ``tortoise session drain`` files them at the next opportunity.
     """
-    import os as _os
     import sys as _sys
 
     _routing_direct = _project_routing_for_capture()
@@ -12328,6 +12327,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
         read_spool_meta,
         refusal_label,
     )
+    from tortoise.env_truthy import env_flag
+
     if not capture_consent_enabled():
         # Durable + one-time: a stale copied hook discards this stderr
         # (`2>/dev/null`), so the same notice is also written to
@@ -12343,9 +12344,9 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
-        if prep.get("transcript_failure_handled") and _os.environ.get(
-            "TORTOISE_ANTIGRAVITY_STOP_WORKER"
-        ) == "1":
+        if prep.get("transcript_failure_handled") and env_flag(
+            "TORTOISE_ANTIGRAVITY_STOP_WORKER", default=False
+        ):
             # Private hook status: the CLI recorded or superseded this failure.
             return 3
         return prep["rc"]
@@ -23651,7 +23652,7 @@ def main(argv: list[str] | None = None) -> int:
     rec = sp.add_parser(
         "record",
         help="Start or stop recording Tortoise sessions on THIS machine "
-             "(the Organization-wide switch is Settings → Data sources)")
+             "(the Organization-wide switch is Settings → Integrations)")
     rec.add_argument(
         "state", choices=["on", "off"],
         help="on = install the recorder for this harness; off = remove it")
