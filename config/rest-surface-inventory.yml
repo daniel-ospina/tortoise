@@ -494,6 +494,10 @@ routes:
   - method: POST
     path: /v1/onboarding/state/checkpoint
     class: tenant
+  # #17903: one-time OAuth signup X-conversion marker consumer (session auth).
+  - method: POST
+    path: /v1/onboarding/x-conversion
+    class: tenant
   # #17583 — Connected Agents self-service (Profile → Connected Agents):
   # list / live-edit / revoke the authenticated user's OAuth grants and
   # personal agent keys, bounded by User ∩ Agent.

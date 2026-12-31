@@ -61409,7 +61409,7 @@ async def track_oauth_signup(
         _logger.warning("OAuth signup telemetry unavailable")
 
 
-@app.post("/v1/onboarding/x-conversion")
+@app.post("/v1/onboarding/x-conversion", include_in_schema=False)
 async def track_x_signup_conversion(user: dict = Depends(get_current_user)):  # noqa: B008
     """Consume the one-time OAuth X signup marker (#17903).
 
