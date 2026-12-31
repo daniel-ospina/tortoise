@@ -16,11 +16,12 @@ const KIND_ALIASES = {
   decisions: 'decisions',
   model: 'data-model',
   'data-model': 'data-model',
+  sources: 'sources',
   entity: 'entity',
   index: 'index',
 }
 
-const OPTIONAL_ID_KINDS = new Set(['goals', 'work', 'people', 'spine', 'decisions', 'data-model'])
+const OPTIONAL_ID_KINDS = new Set(['goals', 'work', 'people', 'spine', 'decisions', 'data-model', 'sources'])
 
 export function normalizeMapKind(kind) {
   if (typeof kind !== 'string') return null
@@ -80,7 +81,7 @@ export function parseMapHash(rawHash) {
   if (segments.length === 0) return null
 
   const root = segments[0]
-  if (root !== 'map' && root !== 'workspace') return null
+  if (root !== 'map' && root !== 'workspace' && root !== 'knowledge') return null
 
   let graphId = null
   let orgId = null

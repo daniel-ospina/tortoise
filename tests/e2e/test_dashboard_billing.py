@@ -72,7 +72,8 @@ def _open_billing(page: Page) -> None:
     _submit_api_key(page, "tt_loop_key_abcdef0123456789")
     expect(page).to_have_url(re.compile("^" + re.escape(DASHBOARD_URL)), timeout=20_000)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=20_000)
-    page.locator("nav button", has_text="Billing").click()
+    page.locator('[data-tab="settings"]').click()
+    page.locator('[data-settings-section="billing"]').click()
     expect(page.locator("body")).to_contain_text("Billing", timeout=10_000)
 
 
@@ -123,7 +124,8 @@ def test_active_subscriber_manage_subscription_posts_portal(page: Page) -> None:
     # #4639: the redundant HEADER "Manage subscription" is removed — plan
     # management lives on the Billing tab, so the Overview tab carries none.
     expect(page.locator("header button.tier-manage")).to_have_count(0)
-    page.locator("nav button", has_text="Billing").click()
+    page.locator('[data-tab="settings"]').click()
+    page.locator('[data-settings-section="billing"]').click()
     expect(page.locator("body")).to_contain_text("Builder plan", timeout=10_000)
     expect(page.locator("body")).to_contain_text("Active")
     with page.expect_request(lambda r: r.url.endswith("/v1/billing/portal")) as req_info:
@@ -250,4 +252,4 @@ def test_welcome_reveal_shows_welcome_card_then_dashboard_exit(page: Page) -> No
     # allowed; any other path/query is not — the pre-migration pin was exact).
     expect(page).to_have_url(
         re.compile("^" + re.escape(DASHBOARD_URL) + r"(#.*)?$"), timeout=15_000)
-    expect(page.locator("body")).to_contain_text("API Keys", timeout=15_000)
+    expect(page.locator("body")).to_contain_text("Graphs & Access", timeout=15_000)

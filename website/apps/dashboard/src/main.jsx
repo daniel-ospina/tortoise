@@ -7,6 +7,38 @@ import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
 import { HostedConnectorsPanel } from './HostedConnectorsPanel.jsx'
 import { DocumentUpload } from './DocumentUpload.jsx'
 import {
+  KNOWLEDGE_SOURCES_SECTION_ID,
+  PROFILE_AGENTS_SECTION_ID,
+  SETTINGS_SECTIONS,
+  TOP_NAV_TABS,
+  accessSubTabsForTier,
+  buildDashboardHash,
+  isAdvancedPermissionsTier,
+  normalizeNavTarget,
+  resolveDashboardHash,
+} from './dashboardNav.js'
+import { PermissionMatrix } from './PermissionMatrix.jsx'
+import {
+  apiKeyPayloadFromMatrix,
+  canonicalGraphId,
+  emptyCaps,
+  validateApiKeyMatrix,
+} from './permissionMatrixModel.js'
+import { ExportDialog, executeExportDownload } from './ExportDialog.jsx'
+import { useConnectedAgentsSession } from './ConnectedAgentsPanel.jsx'
+import {
+  AccessActivityPanel,
+  OrgAgentsDirectoryPanel,
+  PeopleGroupsMatrixPanel,
+  SpacesAccessPanel,
+  usePermissionsData,
+} from './AdvancedPermissionsHub.jsx'
+import {
+  CompactIntegrationsDirectory,
+  ConnectDataSourceModal,
+  buildCompactIntegrationRows,
+} from './SettingsIntegrationsMenu.jsx'
+import {
   parseHostedConnectorReturn,
   peekHostedOAuthTx,
   stripHostedConnectorHash,
@@ -254,7 +286,7 @@ import { GithubDisconnectControl } from './githubDisconnect.js'
 // #2392: minimal a11y focus management for the dialog family — capture the
 // opening trigger, restore focus to it on close (pure, node --test
 // unit-tested — dialogFocus.test.js).
-import { rememberFocusedTrigger, rememberRestoreTarget, restoreFocus, deferRestoreFocus, cancelDeferredRestore, containTabFocus, applyBackgroundInert } from './dialogFocus.js'
+import { rememberFocusedTrigger, rememberRestoreTarget, restoreFocus, deferRestoreFocus, cancelDeferredRestore, containTabFocus, applyBackgroundInert, hasActiveInertModal, subscribeActiveInertModals } from './dialogFocus.js'
 // #3501/#4054: the BFF session gate — the ONE place a `/api/session` response is
 // interpreted, and the ONE place a redirect to /auth is authorized. Pure and
 // node --test unit-tested (sessionGate.test.js). This is the client half of the
@@ -447,10 +479,7 @@ function keyRowDisclosure(row, fallbackName) {
 
 // #2002 (W6): pure captured-sessions view/delete derivations (node --test —
 // capturedSessions.test.js) for the Settings Captured-sessions home.
-import {
-  removeSession, sessionRowMeta, transcriptModel,
-  turnRoleClass, kindBadgeClass, DELETE_CONFIRM_WORD, DELETE_CONSEQUENCES,
-} from './capturedSessions.js'
+import { removeSession } from './capturedSessions.js'
 // #2001 (W5): the Setup-guide card mirror — ONE shared derivation
 // (setupGuide.js, node --test) of the graph-held FLOW state. Renders the
 // counted checklist (fork-aware), collapses when complete (status-driven,
@@ -687,30 +716,193 @@ function BackupsCard({ status, count }) {
 // source toggles — DE2E-2 reachability), Captured sessions (DE2E-11 home).
 // Single-owner (R2-10): W6 consumes the capture home (view/delete + DELETE
 // /v1/sessions/{id}); W9 consumes the Setup-guide home (fork-aware resume
-// mapping). W4 builds the homes + names the seams — no speculative W6/W9
-// behavior.
+// #2000 (W4) + #17585 (D19 Option A): Settings uses a left-sidebar layout
+// (Integrations, Billing & Usage, General & Policies, Security & Audit),
+// collapsing to a horizontal scrollable pill bar at mobile widths.
+// Integrations scales past 8+ connections via compact single-line rows +
+// search/status filter + a prominent `+ Connect data source` searchable picker.
+// Direct file uploads and captured sessions live under Knowledge → Sources.
+function handleTablistKeyDown(e, items, currentIndex, onSelect) {
+  if (!Array.isArray(items) || items.length === 0) return
+  let nextIdx = -1
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    nextIdx = (currentIndex + 1) % items.length
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    nextIdx = (currentIndex - 1 + items.length) % items.length
+  } else if (e.key === 'Home') {
+    nextIdx = 0
+  } else if (e.key === 'End') {
+    nextIdx = items.length - 1
+  }
+  if (nextIdx < 0 || nextIdx === currentIndex) return
+  e.preventDefault()
+  const nextItem = items[nextIdx]
+  if (nextItem) onSelect(nextItem)
+  const container = e.currentTarget?.parentElement
+  const nextTab = container?.querySelectorAll?.('[role="tab"]')?.[nextIdx]
+  if (nextTab && typeof nextTab.focus === 'function') {
+    nextTab.focus()
+  }
+}
+
 function SettingsTab(props) {
   const {
+    section = 'integrations',
+    onSelectSection = () => {},
     state, loading, onResumeSetup,
     github, githubConnected, reposCount, onConnectGithub, githubError,
     githubDisconnect, onOpenGithubDisconnect, onCloseGithubDisconnect, onConfirmGithubDisconnect,
-    // #8670: the containment effect for that dialog is the App's (the card is a
-    // hook-free module), so the node is handed down to it as a ref.
     githubDisconnectDialogRef,
-    sessions, sessionsOn, sessionsLoading, sessionsLoaded, onRetrySessions,
+    sessions, sessionsOn, sessionsLoaded = false,
     memorySourcesProps,
-    // #2002 (W6): captured-sessions view/delete consumer props (the W4 seam:
-    // W4 built the home + named the seam; W6 consumes it).
-    selectedSessionId, onViewSession, onClearSessionDetail,
-    sessionDetail, detailLoading, sessionDetailError,
-    onDeleteSession, deletingSessionId, sessionsActionError,
-    onClearSessionsActionError,
-    // #2728: the Configured-packs home. `graphs` was the prop this tab never
-    // had (every per-graph affordance lived on the Graphs tab); the home needs
-    // it for the graph selector. `packs` bundles the summary read + handlers so
-    // the home renders ONE state and the App stays the single owner of it.
-    graphs, packs, permissions, hostedConnectors, orgId = '',
+    graphs, packs, hostedConnectors,
+    billingContent = null,
+    dashboardKeyLoginNode = null,
+    team = null,
+    currentOrgName = '',
+    isOwner = false,
+    onOpenKnowledgeSources = null,
+    onOpenAccessActivity = null,
+    onOpenConnectedAgents = null,
+    onOpenExportOrg = null,
+    requestedGithubSeq = 0,
+    onGithubPanelRendered = null,
+    onConsumeGithubSeq = null,
   } = props
+  const [connectModalOpen, setConnectModalOpen] = React.useState(false)
+  const [activeConfigPanel, setActiveConfigPanel] = React.useState(() => (requestedGithubSeq > 0 ? 'github' : null))
+  const [sessionsConfigureSeq, setSessionsConfigureSeq] = React.useState(0)
+  const sessionsConfigureCounterRef = React.useRef(0)
+  const [githubFocusSeq, setGithubFocusSeq] = React.useState(0)
+  const githubFocusCounterRef = React.useRef(0)
+  const [hostedCatalogRows, setHostedCatalogRows] = React.useState([])
+  const [openHostedSource, setOpenHostedSource] = React.useState(null)
+  const [openHostedSeq, setOpenHostedSeq] = React.useState(0)
+  const connectRestoreFnRef = React.useRef(null)
+  const githubReturnElRef = React.useRef(null)
+  const hostedTriggerElRef = React.useRef(null)
+  const handledGithubSeqRef = React.useRef(requestedGithubSeq > 0 ? requestedGithubSeq : 0)
+  const githubReqSeq = requestedGithubSeq || 0
+  const settingsTabSection = section || 'integrations'
+  const githubPanelRenderedRef = React.useRef(onGithubPanelRendered)
+  githubPanelRenderedRef.current = onGithubPanelRendered
+  const consumeGithubSeqRef = React.useRef(onConsumeGithubSeq)
+  consumeGithubSeqRef.current = onConsumeGithubSeq
+
+  React.useEffect(() => {
+    if (!githubReqSeq) return
+    if (githubReqSeq !== handledGithubSeqRef.current) {
+      handledGithubSeqRef.current = githubReqSeq
+      setActiveConfigPanel('github')
+    }
+    consumeGithubSeqRef.current?.(githubReqSeq)
+  }, [githubReqSeq])
+
+  const githubCardUnavailable = !loading && !state && !githubDisconnect.open && !githubDisconnect.result
+  const githubCardVisible = activeConfigPanel === 'github' || Boolean(githubDisconnect.open || githubDisconnect.result)
+
+  const prevGithubCardVisibleRef = React.useRef(githubCardVisible)
+  React.useEffect(() => {
+    const wasVisible = prevGithubCardVisibleRef.current
+    prevGithubCardVisibleRef.current = githubCardVisible
+    if (
+      wasVisible
+      && !githubCardVisible
+      && settingsTabSection === 'integrations'
+      && typeof document !== 'undefined'
+      && (!document.activeElement || document.activeElement === document.body)
+      && !hasActiveInertModal()
+    ) {
+      const fallbackEl = document.querySelector('[data-integration-row="github"] button')
+        || document.getElementById('settings-memory-heading')
+      if (fallbackEl && typeof fallbackEl.focus === 'function') {
+        fallbackEl.focus()
+      }
+    }
+  }, [settingsTabSection, githubCardVisible])
+
+  React.useEffect(() => {
+    if (
+      settingsTabSection === 'integrations'
+      && activeConfigPanel === 'github'
+      && typeof githubPanelRenderedRef.current === 'function'
+    ) {
+      githubPanelRenderedRef.current()
+    }
+  }, [settingsTabSection, activeConfigPanel, githubCardUnavailable])
+
+  const prevGithubUnavailableRef = React.useRef(githubCardUnavailable)
+  React.useEffect(() => {
+    const wasUnavailable = prevGithubUnavailableRef.current
+    prevGithubUnavailableRef.current = githubCardUnavailable
+    if (
+      wasUnavailable
+      && !githubCardUnavailable
+      && settingsTabSection === 'integrations'
+      && activeConfigPanel === 'github'
+    ) {
+      const heading = document.getElementById('settings-github-heading')
+      if (heading && typeof heading.focus === 'function' && (!document.activeElement || document.activeElement === document.body)) {
+        heading.focus()
+      }
+    }
+  }, [settingsTabSection, activeConfigPanel, githubCardUnavailable])
+
+  React.useEffect(() => {
+    if (settingsTabSection !== 'integrations') {
+      setSessionsConfigureSeq(0)
+      setGithubFocusSeq(0)
+      setConnectModalOpen(false)
+      connectRestoreFnRef.current = null
+      setOpenHostedSource(null)
+      hostedTriggerElRef.current = null
+      setHostedCatalogRows([])
+    }
+  }, [settingsTabSection])
+
+  React.useEffect(() => {
+    if (settingsTabSection !== 'integrations' || activeConfigPanel !== 'github' || !githubFocusSeq) return
+    const heading = document.getElementById('settings-github-heading')
+      || document.getElementById('settings-github-unavailable-heading')
+    if (!heading) return
+    if (typeof heading.scrollIntoView === 'function') {
+      heading.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+    if (typeof heading.focus === 'function') {
+      heading.focus()
+    }
+    setGithubFocusSeq((cur) => (cur === githubFocusSeq ? 0 : cur))
+  }, [settingsTabSection, activeConfigPanel, githubFocusSeq])
+
+  const hostedOrgId = hostedConnectors?.orgId || ''
+  React.useEffect(() => {
+    setHostedCatalogRows([])
+  }, [hostedOrgId])
+
+  const pickerDemandSession = memorySourcesProps?.demandSession || null
+  const pickerDemandOrg = typeof memorySourcesProps?.demandOrgId === 'string'
+    ? memorySourcesProps.demandOrgId.trim()
+    : ''
+  const pickerDemandMember = typeof memorySourcesProps?.demandMemberId === 'string'
+    ? memorySourcesProps.demandMemberId.trim()
+    : ''
+  const [, bumpPickerDemand] = React.useReducer((n) => n + 1, 0)
+  React.useEffect(() => {
+    if (!pickerDemandSession || typeof pickerDemandSession.subscribe !== 'function') return undefined
+    return pickerDemandSession.subscribe(() => bumpPickerDemand())
+  }, [pickerDemandSession])
+  const pickerInterestStates = {}
+  if (pickerDemandSession && pickerDemandOrg) {
+    for (const tile of comingSoonTiles()) {
+      pickerInterestStates[tile.key] = demandInterestState(
+        pickerDemandSession,
+        pickerDemandOrg,
+        tile.key,
+        pickerDemandMember,
+      )
+    }
+  }
+
   const settingsReposCount = displayedReposCount({
     reposLoaded: reposCount != null,
     reposLoadFailed: false,
@@ -722,599 +914,393 @@ function SettingsTab(props) {
       ? `${settingsReposCount} repo${settingsReposCount === 1 ? '' : 's'} available`
       : 'repos available')
     : null
-  const fmt = (iso) => { if (!iso) return '—'; try { return new Date(iso).toLocaleString() } catch { return iso } }
-  // #2002 (W6): one captured session is expanded at a time — the open row
-  // mirrors the App-level sessionDetail/selectedSessionId (kept in the App
-  // so team switches + logouts clear it in one place).
-  const openSessionId = selectedSessionId ? String(selectedSessionId) : null
-  // #3885 (e): deleting the RAW transcript is armed by a TYPE-TO-CONFIRM
-  // modal — the same gate the product uses to delete a whole graph (#2701) —
-  // not a native window.confirm. State is per-row and validated against the
-  // live `sessions` list: a successful DELETE removes the row and closes the
-  // dialog, a failed one leaves it armed with its reason rendered inside it.
-  const [confirmSessionId, setConfirmSessionId] = React.useState(null)
-  const [sessionConfirmTyped, setSessionConfirmTyped] = React.useState('')
-  // #3885 (e) review P3-2b: "the dialog is armed" is NOT "confirmSessionId is
-  // set" — the modal returns null the moment its session leaves the live list,
-  // while `confirmSessionId` stays truthy. Gate the page-level copy on the
-  // dialog that ACTUALLY renders, so a delete reason can never be suppressed
-  // with no surface left to show it (exactly one visible surface, always).
-  //
-  // #8670 review P1: the flag therefore models the WHOLE render gate, not just
-  // the list membership. The card lives in the deepest arm of this home's status
-  // chain (`!sessionsLoading && state && sessionsOn && sessionsLoaded`), and any
-  // of those can flip while the dialog is open WITHOUT `sessions` or
-  // `confirmSessionId` changing: a failed background `loadAll` sets
-  // `sessionsLoaded = false` and touches neither (`main.jsx`'s #3520 retry arm),
-  // and a `refreshOnboarding()` landing `session_recording: false` flips
-  // `sessionsOn` with `sessions` intact. A flag blind to those would not change
-  // on that transition, so the inert effect below would neither re-run nor clean
-  // up: the page outside the card would keep `inert` with no dialog left to
-  // release it — the page-wide keyboard lockout that effect exists to prevent.
-  // The flag IS the card's render gate (`{sessionDeleteArmed && `), so the
-  // effect's dependency flips exactly when the card mounts and unmounts.
-  const sessionDeleteArmed = !sessionsLoading && !!state && sessionsOn && sessionsLoaded
-    && !!confirmSessionId && sessions.some((x) => String(x.id) === confirmSessionId)
-  // #8670 (a11y): the #2577 APG containment set for the captured-session delete
-  // dialog — the last of the aria-modal family to get it. The dialog declared
-  // modality but moved no focus out of the page behind it: Tab walked straight
-  // out of the card, and with no `inert` background a screen reader's virtual
-  // cursor reached the list underneath. Both halves are needed and neither
-  // substitutes for the other (`inert` also removes the subtree from the a11y
-  // tree, which no keydown handler can do).
-  //
-  // The release is HELD in a ref because every close path must run it BEFORE
-  // restoreFocus: an element inside an inert subtree is not focusable, so a
-  // synchronous restore while the background is still marked silently no-ops
-  // (#2577). The effect cleanup re-runs the same one-shot release harmlessly.
-  //
-  // Focus-INTO is part of the set, not a nicety: marking the background inert
-  // removes the opener's subtree from the tab order, so the browser drops focus
-  // to <body> — and this dialog's Tab handler sits on the CONTAINER, which only
-  // receives keys when focus is inside it. The guarded focus below keeps that
-  // invariant true in every state instead of depending on the input's autoFocus
-  // surviving a future edit.
-  const sessionDeleteDialogRef = React.useRef(null)
-  const sessionDeleteInertRef = React.useRef(null)
-  // #2392 minimal set — the restore half. Without it this dialog would move
-  // focus INTO the card (autoFocus, plus the containment above) and then drop
-  // it on <body> when it unmounts: strictly worse than before the containment.
-  const sessionDeleteRestoreRef = React.useRef(null)
-  const sessionDeleteClose = () => {
-    setConfirmSessionId(null)
-    setSessionConfirmTyped('')
-    if (sessionDeleteInertRef.current) sessionDeleteInertRef.current()
-    // A SUCCESS (row leaves the live list) unmounts the dialog without a close
-    // path, so this is only ever the user-dismissal route; restoreFocus's
-    // detached-node guard still covers an opener that unmounted under us.
-    restoreFocus(sessionDeleteRestoreRef)
+  const issuesOn = issuesSourceOn(state || {}, Boolean(memorySourcesProps?.issuesWantOn))
+  const docsOn = docsSourceOn(state || {}, Boolean(memorySourcesProps?.docsWantOn))
+  const extractOn = state ? state.capture_extract !== false : true
+
+  const compactRows = buildCompactIntegrationRows({
+    githubConnected: state ? Boolean(githubConnected) : null,
+    issuesOn,
+    docsOn,
+    reposCount: settingsReposCount,
+    sessionsOn,
+    sessionsLoading: loading,
+    extractOn,
+    sessionsCount: sessionsLoaded && Array.isArray(sessions) ? sessions.length : null,
+    hostedConnectors: hostedCatalogRows,
+  })
+
+  const closeConnectModal = (opts) => {
+    setConnectModalOpen(false)
+    const shouldRestore = !opts || opts.restoreFocus !== false
+    const fn = connectRestoreFnRef.current
+    connectRestoreFnRef.current = null
+    if (shouldRestore && typeof fn === 'function') {
+      fn()
+    }
   }
-  React.useEffect(() => {
-    // Keyed on the DERIVED flag, not on `confirmSessionId`: the dialog returns
-    // null the moment its session leaves the live list while the id stays set
-    // (the #3885 review P3-2b hazard). A dependency that cannot change on that
-    // transition would leave the whole page inert with no dialog to release it.
-    if (!sessionDeleteArmed || typeof document === 'undefined') return undefined
-    const el = sessionDeleteDialogRef.current
-    if (!el) return undefined
-    const release = applyBackgroundInert(el, document)
-    sessionDeleteInertRef.current = release
-    if (typeof el.focus === 'function'
-      && !(el.contains && el.contains(document.activeElement))) el.focus()
-    return () => { sessionDeleteInertRef.current = null; release() }
-  }, [sessionDeleteArmed])
+
+  const handleConfigureRow = (row, triggerEl = null) => {
+    if (!row) return
+    if (row.id === 'github') {
+      const candidate = (triggerEl && typeof triggerEl.focus === 'function')
+        ? triggerEl
+        : (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body
+          ? document.activeElement
+          : (typeof document !== 'undefined' ? document.querySelector('[data-integration-row="github"] button') : null))
+      githubReturnElRef.current = candidate
+      setActiveConfigPanel('github')
+      githubFocusCounterRef.current += 1
+      setGithubFocusSeq(githubFocusCounterRef.current)
+      return
+    }
+    if (row.id === 'agent_sessions') {
+      setActiveConfigPanel('sessions')
+      sessionsConfigureCounterRef.current += 1
+      setSessionsConfigureSeq(sessionsConfigureCounterRef.current)
+      return
+    }
+    if (row.sourceType) {
+      const candidate = (triggerEl && typeof triggerEl.focus === 'function')
+        ? triggerEl
+        : (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body
+          ? document.activeElement
+          : (typeof document !== 'undefined' ? document.querySelector(`[data-integration-row="${row.id}"] button`) : null))
+      hostedTriggerElRef.current = candidate
+      setOpenHostedSource(row.sourceType)
+      setOpenHostedSeq((n) => n + 1)
+    }
+  }
+
+  const closeGithubConfigPanel = () => {
+    const returnEl = githubReturnElRef.current
+    githubReturnElRef.current = null
+    if (githubReqSeq > 0) consumeGithubSeqRef.current?.(githubReqSeq)
+    if (returnEl && returnEl.isConnected && typeof returnEl.focus === 'function') {
+      returnEl.focus()
+    } else if (typeof document !== 'undefined') {
+      const fallbackEl = document.querySelector('[data-integration-row="github"] button')
+        || document.querySelector('[data-connect-data-source="true"]')
+      if (fallbackEl && typeof fallbackEl.focus === 'function') {
+        fallbackEl.focus()
+      }
+    }
+    setActiveConfigPanel(null)
+  }
+
   return (
-    <section className="settings" aria-label="Settings">
-      <h2>Settings</h2>
-
-      {/* ── Home 1: Setup guide (DE2E-6) — renders the SAME graph-held
-          OnboardingState node as the Overview next-action element; the
-          card's Resume re-opens the wizard (idempotent re-entry). #2364
-          round-1: the copy below states the TRUE resume semantics — the
-          wizard reopens from the START (org-create), never mapped to the
-          guide's current row — and finished steps are saved so org-create
-          and a chosen fork never re-ask. W9 owns the fork-aware
-          step-mapped resume. ── */}
-      <section className="settings-home" aria-labelledby="settings-setup-guide-heading">
-        <h3 id="settings-setup-guide-heading">Setup guide</h3>
-        <p className="dim small">Where your Organization is in setup — Resume reopens the setup wizard and walks you through what's left. Your Organization is already saved.</p>
-        <SetupGuideCard state={state} loading={loading} onResume={onResumeSetup} />
-      </section>
-
-      {/* ── Home 2: GitHub connect (P3 — moved off the first-run surface).
-          The source toggles + scope/re-index live under Memory sources
-          below; this home owns the OAuth connection state. Connect errors
-          surface on the issues row (one mechanism — no drift). ── */}
-      <section className="settings-home" aria-labelledby="settings-github-heading">
-        <h3 id="settings-github-heading" tabIndex={-1}>GitHub</h3>
-        {loading ? (
-          <p className="dim">Loading GitHub status…</p>
-        ) : githubConnected ? (
-          <p className="dim small">
-            <span className="live">Connected</span>{reposNote ? ` (${reposNote}). ` : '. '}
-            Choose which repositories to sync under Data sources below.
-          </p>
-        ) : (
-          <>
-            <p className="dim small">
-              Connect GitHub to bring issues, pull requests, and repository docs into your Organization.
-            </p>
-            <div style={{ marginTop: '0.5rem' }}>
-              <button type="button" className="btn-primary" onClick={onConnectGithub} disabled={github.busy}>
-                {github.busy ? 'Connecting…' : 'Connect GitHub'}
+    <section className="settings settings-shell" aria-label="Settings">
+      <aside className="settings-sidebar" aria-label="Settings sections">
+        <h2>Settings</h2>
+        <nav className="settings-nav" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          {SETTINGS_SECTIONS.map((item, idx) => {
+            const active = section === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                data-settings-section={item.id}
+                className={`settings-nav-item${active ? ' active' : ''}`}
+                onClick={() => onSelectSection(item.id)}
+                onKeyDown={(e) => handleTablistKeyDown(e, SETTINGS_SECTIONS, idx, (next) => onSelectSection(next.id))}
+              >
+                {item.label}
               </button>
-            </div>
-            {/* #2000 (W4) review P2-1: connect errors surface NEXT to the
-                connect button too (the Memory-sources issues row below is
-                the same state — one mechanism, two render sites, no
-                divergence). A failed OAuth round-trip / popup block must
-                read here, not one full home down. */}
-            {githubError && <p className="error" role="alert" style={{ marginTop: '0.5rem' }}>{githubError}</p>}
-          </>
-        )}
-        {/* #4946 item 3: the disconnect control. Its OPENER renders only while
-            connected, but the dialog lives OUTSIDE the connected arm — a
-            successful disconnect flips `github_connected` false, and an outcome
-            panel nested in the connected arm would unmount before the user
-            could read it (the honest "revocation was not confirmed" warning in
-            particular). This home owns the OAuth connection state. */}
-        <div style={{ marginTop: '0.5rem' }}>
-          <GithubDisconnectControl
-            connected={githubConnected}
-            open={githubDisconnect.open}
-            busy={githubDisconnect.busy}
-            error={githubDisconnect.error}
-            result={githubDisconnect.result}
-            onOpen={onOpenGithubDisconnect}
-            onClose={onCloseGithubDisconnect}
-            onConfirm={onConfirmGithubDisconnect}
-            dialogRef={githubDisconnectDialogRef}
-          />
-        </div>
-      </section>
+            )
+          })}
+        </nav>
+      </aside>
 
-      {/* ── Home 3: Memory sources — the ONLY live home of the four source
-          toggles (github_connected / github_indexed / github_docs_indexed /
-          session_recording). DE2E-2: reachable only via Settings → Memory
-          sources. ── */}
-      <section className="settings-home" aria-labelledby="settings-memory-heading">
-        {/* #3890: tabIndex -1 makes the heading a programmatic focus target —
-            the deep link from the Overview empty state moves focus here
-            (WCAG 2.4.3 / 2.4.11) and scroll-margin-top keeps it clear. */}
-        <h3 id="settings-memory-heading" tabIndex={-1}>Data sources</h3>
-        <p className="dim small">Choose what Tortoise should remember for this Organization. Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).</p>
-        <MemorySources {...memorySourcesProps} />
-        <div style={{ marginTop: '1.25rem' }}>
-          <DocumentUpload orgId={orgId} graphId={packs?.graphId || 'default'} graphs={graphs} />
-        </div>
-        {hostedConnectors && <HostedConnectorsPanel key={hostedConnectors.orgId || 'org'} graphs={graphs} {...hostedConnectors} />}
-      </section>
+      <div className="settings-content">
+        {section === 'integrations' && (
+          <div className="settings-panel" role="tabpanel" aria-label="Integrations">
+            <section className="settings-home" aria-labelledby="settings-memory-heading">
+              <h3 id="settings-memory-heading" tabIndex={-1}>Integrations</h3>
+              <p className="dim small">
+                Manage connected data sources for this Organization. Upload files and inspect captured sessions under Knowledge &rarr; Sources.
+              </p>
+              <p className="dim small" style={{ marginTop: 4 }}>
+                Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).
+              </p>
 
-      {/* ── Home 4: Captured sessions (DE2E-11 home). W6 consumer seam:
-          W6 adds transcript view + DELETE /v1/sessions/{id} + receipt
-          cleanup into this home. W4 renders the honest state: recording
-          flag + the captured-session list (read-only). ── */}
-      <section className="settings-home" aria-labelledby="settings-capture-heading">
-        <h3 id="settings-capture-heading">Captured sessions</h3>
-        <p className="dim small">
-          When session recording is on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to this Organization as memory sources. Past chats are not imported automatically, and extraction into memory is controlled under Data sources above.
-        </p>
-        {/* #4258: the extraction-off state is honest on this home too — a row
-            reading "0 extracted" must be distinguishable from a failure or a
-            missing provider key. */}
-        {!sessionsLoading && state && sessionsOn && state.capture_extract === false && (
-          <p className="dim small">
-            Extraction into memory is off. New captures are stored and searchable, but not extracted. They stay unextracted until extraction is turned back on under Data sources above and they are captured again.
-          </p>
-        )}
-        {/* #2000 (W4) review P2-3: honest states — never a fabricated
-            "recording is off" while the onboarding state is still loading
-            or failed to fetch (session_recording defaults ON, #1927). */}
-        {sessionsLoading ? (
-          <p className="dim">Loading capture status…</p>
-        ) : !state ? (
-          <p className="dim">Couldn't load capture status. Refresh to retry.</p>
-        ) : !sessionsOn ? (
-          <p className="dim">
-            Session recording is off, so new sessions are not captured. Turn it on under Data sources above.
-          </p>
-        ) : !sessionsLoaded ? (
-          /* #3520 (§8): the Captured-sessions screen's own fetch-error state —
-             retryable, and NEVER a fabricated empty list. `sessions` is [] both
-             when the read failed and when the org has no captures, so the
-             `sessionsLoaded` bit is what tells them apart; without it this arm
-             would be unreachable and a failed read would read as "no captures". */
-          <p className="dim small">
-            Couldn&apos;t load captured sessions.{' '}
-            {onRetrySessions && (
-              <button type="button" className="ghost small" onClick={onRetrySessions}>Retry</button>
-            )}
-          </p>
-        ) : sessions.length === 0 ? (
-          <p className="dim">No captured sessions yet — recordings appear here after your agent's first session.</p>
-        ) : (
-          <>
-            <ul className="captured-sessions" style={{ listStyle: 'none', margin: '0.4rem 0 0', padding: 0 }}>
-              {sessions.map((s) => {
-                const meta = sessionRowMeta(s)
-                const sid = String(s.id)
-                const open = openSessionId === sid
-                const deleting = deletingSessionId === sid
-                return (
-                  <li key={sid} className="captured-session" style={{ display: 'flex', gap: '0.75rem', alignItems: 'baseline', padding: '0.35rem 0', borderBottom: '1px solid var(--border,#1e293b)' }}>
-                    <span className="small">{fmt(s.created_at)}</span>
-                    <span className="dim small">{meta.turns} turns · {meta.extracted} extracted</span>
-                    {/* #3520: the PER-SESSION extraction status — the second
-                        status axis, and the only home for it. `stored`,
-                        `stored-and-processed` and `stored-extraction-failed`
-                        are distinguished here, so a capture that returned 200
-                        having extracted nothing no longer renders as a clean
-                        success. The label comes from capturedSessions.js and
-                        is null on a pre-#3520 payload — nothing is fabricated.
-                        R10: the status region is a POLITE live region, and the
-                        qualifier REPLACES the status word when the server
-                        recorded no outcome (`outcome not recorded`), so an
-                        unknown outcome can never read as `stored`.
-                        There is deliberately NO harness-level rollup of this
-                        axis: the install pill stays `active` beside a failed
-                        session, and no aggregate is computed anywhere. */}
-                    {meta.extractionLabel && (
-                      <span className="capture-state dim small" aria-live="polite"
-                        title={meta.extractionStatus ? `extraction: ${meta.extractionStatus}` : undefined}>
-                        {meta.extractionLabel}
-                      </span>
-                    )}
-                    {/* #2600: server-resolved actor (membership email when the
-                        seam retains it, else the raw id) — legacy null renders
-                        nothing, never a crash. */}
-                    {meta.actor && (
-                      <span className="dim small" style={{
-                        marginLeft: '0.4rem',
-                        maxWidth: '22ch',
-                        minWidth: 0,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                        verticalAlign: 'bottom',
-                      }} title={meta.actor}>{meta.actor.includes('@') ? `by ${meta.actor}` : meta.actor}</span>
-                    )}
-                    {/* #2599: machine_id + model — client-claimed informational
-                        fields; absent renders nothing (legacy / no-hook). */}
-                    {meta.machineId && meta.model && (
-                      <span className="dim small" style={{ marginLeft: '0.4rem' }} title={`${meta.machineId} · ${meta.model}`}>
-                        · {meta.machineId} · {meta.model}
-                      </span>
-                    )}
-                    {meta.machineId && !meta.model && (
-                      <span className="dim small" style={{ marginLeft: '0.4rem' }} title={meta.machineId}>· {meta.machineId}</span>
-                    )}
-                    {!meta.machineId && meta.model && (
-                      <span className="dim small" style={{ marginLeft: '0.4rem' }} title={meta.model}>· {meta.model}</span>
-                    )}
-                    <code className="dim small" style={{ marginLeft: 'auto' }}>{sid.slice(0, 12)}…</code>
-                    {/* #2002 (W6): per-row View (expands the transcript
-                        panel below) + Delete (confirm → DELETE
-                        /v1/sessions/{id} + receipt cleanup). */}
-                    <span style={{ display: 'flex', gap: '0.4rem' }}>
-                      <button type="button" className="ghost small"
-                        aria-expanded={open}
-                        onClick={() => (open ? onClearSessionDetail() : onViewSession(s.id))}
-                        disabled={!!deletingSessionId}>
-                        {open ? 'Close' : 'View'}
-                      </button>
-                      <button type="button" className="ghost small"
-                        style={{ color: 'var(--red,#f87171)' }}
-                        disabled={!!deletingSessionId}
-                        onClick={() => {
-                          // #3885 (e): arm the type-to-confirm modal — the
-                          // deletion itself only runs from the gated dialog.
-                          // Review P3-2c: clear the previous delete's reason
-                          // FIRST — otherwise session A's failure would appear
-                          // inside the dialog armed for session B.
-                          // #8670 (a11y): capture the trigger for the restore
-                          // half of the containment set — the dialog moves
-                          // focus into itself and hands it back here on close.
-                          rememberFocusedTrigger(sessionDeleteRestoreRef)
-                          onClearSessionsActionError()
-                          setConfirmSessionId(sid)
-                          setSessionConfirmTyped('')
-                        }}>
-                        {deleting ? 'Deleting…' : 'Delete'}
-                      </button>
-                    </span>
-                  </li>
-                )
-              })}
-            </ul>
-            {/* #2002 (W6): delete action error surfaces under the list (row-
-                level, never a fabricated success) + the transcript panel for
-                the open session (loading / honest error / transcript body).
-                #3885 (e) review P3-2: while the delete dialog is armed the same
-                reason renders INSIDE it (the backdrop paints over this line),
-                so this copy is suppressed then — one announcement, always on
-                the visible surface. The condition is `!sessionDeleteArmed`,
-                not `!confirmSessionId`: the dialog can be closed by its session
-                leaving the list while `confirmSessionId` stays set. */}
-            {sessionsActionError && !sessionDeleteArmed && (
-              <p className="error" role="alert" style={{ marginTop: '0.5rem' }}>{sessionsActionError}</p>
-            )}
-            {openSessionId && (
-              <SessionTranscriptPanel
-                sessionId={openSessionId}
-                detail={sessionDetail && String(sessionDetail.id) === openSessionId ? sessionDetail : null}
-                loading={detailLoading}
-                error={sessionDetailError}
-                onRetry={onViewSession ? () => onViewSession(openSessionId) : null}
-                onClose={onClearSessionDetail}
+              <CompactIntegrationsDirectory
+                rows={compactRows}
+                onConnectClick={(restoreFn) => {
+                  connectRestoreFnRef.current = restoreFn
+                  setConnectModalOpen(true)
+                }}
+                onConfigureRow={handleConfigureRow}
+                onOpenSources={onOpenKnowledgeSources}
               />
-            )}
-            {/* #3885 (e): the raw-delete confirmation. Owner requirement:
-                deleting the raw needs STRONG confirmation, consistent with
-                the graph-delete pattern (#2701) and applying to EVERY storage
-                mode — the gate is about the consequence, not about who holds
-                the bytes. Same `.graph-delete-modal` CSS vocabulary and the
-                same `deleteTypedMatches` gate as the graph modal, but the required
-                word is PASSED IN from capturedSessions.js (DELETE_CONFIRM_WORD)
-                so the word rendered and the word required are one value; the
-                consequence lines come from the same module, so copy and
-                tripwire cannot drift. A failure keeps the dialog armed AND
-                renders its reason INSIDE the dialog — the page-level banner
-                sits under this backdrop, so a reason left there would be
-                unreadable while the gate stays up. The dialog renders only
-                while its session is still listed, so a successful DELETE
-                closes it and a failed one keeps it armed. */}
-            {/* #8670 review P1: the render gate IS the derived flag, so the
-                inert effect's dependency cannot drift from "this card actually
-                renders". `ds` is still resolved below (a vanished row must not
-                render a card) — `sessionDeleteArmed` already proves the row is
-                in the list, so that guard is now belt-and-braces. */}
-            {sessionDeleteArmed && (() => {
-              const ds = sessions.find((x) => String(x.id) === confirmSessionId)
-              if (!ds) return null
-              const sessionTypedOk = deleteTypedMatches(sessionConfirmTyped, DELETE_CONFIRM_WORD)
-              const sessionBusy = deletingSessionId === confirmSessionId
-              return (
-                <div className="modal-backdrop" onClick={() => { if (!sessionBusy) sessionDeleteClose() }}>
-                  <div className="modal graph-delete-modal session-delete-modal" role="dialog" aria-modal="true" aria-label="Delete captured session" onClick={(e) => e.stopPropagation()}
-                       ref={sessionDeleteDialogRef}
-                       tabIndex={-1}
-                       onKeyDown={(e) => {
-                         // #8670: APG modal containment — wrap Tab/Shift+Tab at
-                         // the dialog boundary so the background can never take
-                         // the keyboard (the `inert` background above is the
-                         // screen-reader half; this is the keyboard half).
-                         if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
-                       }}>
-                    <h3>Delete this captured session?</h3>
-                    <p className="danger-note">This cannot be undone — think before you confirm.</p>
-                    <ul className="dim small">
-                      {DELETE_CONSEQUENCES.map((line) => <li key={line}>{line}</li>)}
-                    </ul>
-                    <p className="dim small" style={{ margin: '0.6rem 0 0.4rem' }}>
-                      Type <code>{DELETE_CONFIRM_WORD}</code> to confirm:
-                    </p>
-                    <input
-                      autoFocus
-                      className="delete-confirm-input"
-                      value={sessionConfirmTyped}
-                      aria-label={`Type ${DELETE_CONFIRM_WORD} to confirm`}
-                      onChange={(e) => setSessionConfirmTyped(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && sessionTypedOk && !sessionBusy) { e.preventDefault(); onDeleteSession(ds.id) }
-                        if (e.key === 'Escape' && !sessionBusy) { sessionDeleteClose() }
+
+              {/* Unified GitHub connection + disconnect card */}
+              {githubCardVisible && (
+                <div className="card" style={{ marginTop: 14 }}>
+                  {activeConfigPanel === 'github' && (
+                    <div className="row" style={{ marginBottom: 6, justifyContent: 'flex-end' }}>
+                      <button type="button" className="ghost small" onClick={closeGithubConfigPanel}>
+                        Done
+                      </button>
+                    </div>
+                  )}
+                  {githubCardUnavailable ? (
+                    <section className="settings-home" aria-labelledby="settings-github-unavailable-heading">
+                      <h3 id="settings-github-unavailable-heading" tabIndex={-1}>GitHub</h3>
+                      <p className="error" role="alert">Couldn't load GitHub status — refresh to try again.</p>
+                    </section>
+                  ) : (
+                  <section className="settings-home" aria-labelledby="settings-github-heading">
+                    <h3 id="settings-github-heading" tabIndex={-1}>GitHub</h3>
+                    {loading ? (
+                      <p className="dim">Loading GitHub status…</p>
+                    ) : githubConnected ? (
+                      <p className="dim small">
+                        <span className="live">Connected</span>{reposNote ? ` (${reposNote}). ` : '. '}
+                        Choose which repositories to sync under Data sources below.
+                      </p>
+                    ) : (
+                      <>
+                        <p className="dim small">
+                          Connect GitHub to bring issues, pull requests, and repository docs into your Organization.
+                        </p>
+                        <div style={{ marginTop: '0.5rem' }}>
+                          <button type="button" className="btn-primary" onClick={onConnectGithub} disabled={github.busy}>
+                            {github.busy ? 'Connecting…' : 'Connect GitHub'}
+                          </button>
+                        </div>
+                        {githubError && <p className="error" role="alert" style={{ marginTop: '0.5rem' }}>{githubError}</p>}
+                      </>
+                    )}
+                    <div style={{ marginTop: '0.5rem' }}>
+                      <GithubDisconnectControl
+                        connected={githubConnected}
+                        open={githubDisconnect.open}
+                        busy={githubDisconnect.busy}
+                        error={githubDisconnect.error}
+                        result={githubDisconnect.result}
+                        onOpen={onOpenGithubDisconnect}
+                        onClose={onCloseGithubDisconnect}
+                        onConfirm={onConfirmGithubDisconnect}
+                        dialogRef={githubDisconnectDialogRef}
+                      />
+                    </div>
+                  </section>
+                  )}
+                </div>
+              )}
+
+              {/* Source controls & demand catalog — visible beneath the compact
+                  connected directory for GitHub Issues/Docs modals, Agent session
+                  recording switches, hosted connectors, and #15900 demand capture. */}
+              <div className="settings-sources-body" style={{ marginTop: 18 }}>
+                <MemorySources
+                  {...memorySourcesProps}
+                  stateUnavailable={!loading && !state}
+                  requestedOpenTile={activeConfigPanel === 'sessions' ? 'sessions' : null}
+                  requestedOpenSeq={sessionsConfigureSeq}
+                  onRequestedOpenHandled={(seq) => {
+                    setSessionsConfigureSeq((cur) => (cur === seq ? 0 : cur))
+                  }}
+                />
+                {hostedConnectors && (() => {
+                  const effectiveHostedSource = openHostedSource || hostedConnectors.initialOpenSource
+                  const matchingHostedReturn = Boolean(
+                    effectiveHostedSource && effectiveHostedSource === hostedConnectors.initialOpenSource,
+                  )
+                  return (
+                    <HostedConnectorsPanel
+                      key={hostedConnectors.orgId || 'org'}
+                      graphs={graphs}
+                      {...hostedConnectors}
+                      deferModal={connectModalOpen || Boolean(hostedConnectors.deferModal)}
+                      onCatalogChange={setHostedCatalogRows}
+                      initialOpenSource={effectiveHostedSource}
+                      initialOpenSeq={openHostedSeq}
+                      initialReturnStatus={matchingHostedReturn ? hostedConnectors.initialReturnStatus : null}
+                      initialReturnReason={matchingHostedReturn ? hostedConnectors.initialReturnReason : null}
+                      initialOAuthPayload={matchingHostedReturn ? hostedConnectors.initialOAuthPayload : null}
+                      initialTriggerRef={hostedTriggerElRef}
+                      onClearReturn={() => {
+                        hostedTriggerElRef.current = null
+                        setOpenHostedSource(null)
+                        hostedConnectors.onClearReturn?.()
                       }}
                     />
-                    <div className="new-key-actions" style={{ marginTop: '0.8rem' }}>
-                      <button type="button" className="ghost" disabled={sessionBusy} onClick={() => sessionDeleteClose()}>Cancel</button>
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={!sessionTypedOk || sessionBusy}
-                        onClick={() => onDeleteSession(ds.id)}
-                      >{sessionBusy ? 'Deleting…' : 'Delete session'}</button>
-                    </div>
-                    {/* #3885 (e) review P3-2: the failure reason renders HERE,
-                        not only under the list — `.modal-backdrop` is a fixed,
-                        70%-opaque, z-60 layer, so a reason painted in the page
-                        flow is unreadable while the gate is still armed. */}
-                    {sessionsActionError && (
-                      <p className="error" role="alert" style={{ margin: '0.8rem 0 0' }}>{sessionsActionError}</p>
-                    )}
-                  </div>
-                </div>
-              )
-            })()}
-          </>
-        )}
-      </section>
+                  )
+                })()}
+              </div>
+            </section>
 
-      {/* ── Home 5: Configured packs (#2728) — which packs a graph draws its
-          vocabulary from, and the entry point to the Configured-packs modal.
-          It lives here (not only on the Graphs tab) because the owner directed
-          a Settings home for it; the Graphs tab keeps a per-row entry point as
-          the graph-contextual door. The graph SELECTOR is what resolves the
-          F3 tension (Settings itself has no graph context) — without it a
-          team-scoped panel would edit an unnamed per-graph object. ── */}
-      <section className="settings-home" aria-labelledby={PACK_SETTINGS_SECTION_ID}>
-        <h3 id={PACK_SETTINGS_SECTION_ID} tabIndex={-1}>Configured packs</h3>
-        <p className="dim small">
-          Each graph draws its vocabulary from the packs configured here.{' '}
-          <strong>Turn off</strong> — {PACK_CONSEQUENCE.disable} Changes apply to one graph only.
-        </p>
-        {selectorGraphs(graphs).length === 0 ? (
-          /* #2728 review P2-1: a FAILED graph read is not "still loading".
-             `graphsLoaded` is set only on a 200, so gating the empty copy on it
-             alone left a failed (or denied) first read rendering
-             "Loading graphs…" forever — with no error copy and no retry — the
-             same eternal-shimmer state #1842 P2-1 removed from the Graphs tab.
-             The status bit is what distinguishes "not read yet" from "read and
-             empty"; the error arm also carries the retry, because the Settings
-             door to the Configured-packs modal does not exist without a graph
-             to select. */
-          packs.graphsStatus === 'error' ? (
-            <>
-              <p className="dim small" role="alert">
-                Couldn't load graphs — check your connection and try again.
-              </p>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => packs.onRetryGraphs()}
-              >
-                Retry
-              </button>
-            </>
-          ) : (
-            <p className="dim small">
-              {packs.graphsStatus === 'denied'
-                ? 'Graph list is only visible to members.'
-                : packs.graphsStatus === 'ok'
-                  ? 'No graphs yet — create one on the Graphs tab, then configure its packs here.'
-                  : 'Loading graphs…'}
-            </p>
-          )
-        ) : (
-          <>
-            <div className="packs-home-controls">
-              <label htmlFor="packs-graph-select" className="dim small">Graph</label>
-              <select
-                id="packs-graph-select"
-                className="graph-recording-select"
-                aria-label="Graph whose packs to configure"
-                value={packs.graphId || ''}
-                onChange={(e) => packs.onSelectGraph(e.target.value)}
-              >
-                {selectorGraphs(graphs).map((g) => (
-                  <option key={g.graph_id} value={g.graph_id}>
-                    {graphLabel(g)}{g.kind === 'default' && graphLabel(g) !== g.graph_id ? ' (default)' : ''}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={!packs.graphId}
-                onClick={(e) => packs.onOpen(e.currentTarget)}
-              >
-                {packs.canManage ? 'Configure packs' : 'View packs'}
-              </button>
-            </div>
-            {/* #2728: honest states — a failed read must never read as
-                "0 active packs" (an EMPTY set is a legitimate, preservable
-                state on this graph, so the two are only distinguishable by
-                the status bit). */}
-            {packs.status === 'loading' ? (
-              <p className="dim small">Loading packs…</p>
-            ) : packs.status === 'error' ? (
-              <p className="error" role="alert">
-                {packs.error || 'Couldn\u2019t load this graph\u2019s packs.'}{' '}
-                <button type="button" className="ghost small" onClick={() => packs.onReload()}>Retry</button>
-              </p>
-            ) : packs.body ? (
-              <p className="dim small" aria-live="polite">{packCountLine(packs.body)}</p>
-            ) : null}
-            {!packs.canManage && (
-              <p className="dim small">Only owners and admins can change a graph’s packs.</p>
-            )}
-          </>
+            <ConnectDataSourceModal
+              open={connectModalOpen}
+              onClose={closeConnectModal}
+              githubConnected={state ? Boolean(githubConnected) : null}
+              hostedConnectors={hostedCatalogRows}
+              interestStates={pickerInterestStates}
+              onSelectGithub={() => handleConfigureRow(
+                { id: 'github' },
+                typeof document !== 'undefined' ? document.querySelector('[data-connect-data-source="true"]') : null,
+              )}
+              onSelectSessions={() => handleConfigureRow({ id: 'agent_sessions' })}
+              onSelectUpload={() => onOpenKnowledgeSources?.()}
+              onSelectHostedConnector={(srcType) => {
+                hostedTriggerElRef.current = typeof document !== 'undefined'
+                  ? document.querySelector('[data-connect-data-source="true"]')
+                  : null
+                setOpenHostedSource(srcType)
+                setOpenHostedSeq((n) => n + 1)
+              }}
+              onSelectComingSoon={(tileKey) => {
+                if (tileKey && memorySourcesProps?.demandSession && memorySourcesProps?.demandOrgId) {
+                  void runDemandInterest({
+                    session: memorySourcesProps.demandSession,
+                    orgId: memorySourcesProps.demandOrgId,
+                    memberId: memorySourcesProps.demandMemberId || '',
+                    integrationKey: tileKey,
+                    surface: DEMAND_SURFACE_SETTINGS,
+                    recordDemandClick: memorySourcesProps.recordDemandClick,
+                    loadDemandHistory: memorySourcesProps.loadDemandHistory,
+                  })
+                }
+                closeConnectModal()
+                setActiveConfigPanel('sessions')
+              }}
+            />
+          </div>
         )}
-      </section>
-      {permissions && <PermissionsPanel key={permissions.orgId} graphs={graphs} {...permissions} />}
+
+        {section === 'billing' && (
+          <div className="settings-panel" role="tabpanel" aria-label="Billing and Usage">
+            {billingContent}
+          </div>
+        )}
+
+        {section === 'general' && (
+          <div className="settings-panel" role="tabpanel" aria-label="General and Policies">
+            <section className="settings-home card" aria-label="Organization overview">
+              <h3>Organization</h3>
+              <p className="dim small">
+                <strong>{currentOrgName || 'Your Organization'}</strong>
+                {team?.tier ? ` · ${TIER_LABELS[team.tier] || team.tier} plan` : ''}
+                {team?.org_id ? <> · <code>{team.org_id}</code></> : null}
+              </p>
+            </section>
+
+            {dashboardKeyLoginNode}
+
+            <section className="settings-home" aria-labelledby="settings-setup-guide-heading">
+              <h3 id="settings-setup-guide-heading" tabIndex={-1}>Setup guide</h3>
+              <p className="dim small">Where your Organization is in setup — Resume reopens the setup wizard and walks you through what&apos;s left. Your Organization is already saved.</p>
+              <SetupGuideCard state={state} loading={loading} onResume={onResumeSetup} />
+            </section>
+
+            <section className="settings-home" aria-labelledby={PACK_SETTINGS_SECTION_ID}>
+              <h3 id={PACK_SETTINGS_SECTION_ID} tabIndex={-1}>Configured packs</h3>
+              <p className="dim small">
+                Each graph draws its vocabulary from the packs configured here.{' '}
+                <strong>Turn off</strong> — {PACK_CONSEQUENCE.disable} Changes apply to one graph only.
+              </p>
+              {selectorGraphs(graphs).length === 0 ? (
+                packs.graphsStatus === 'error' ? (
+                  <>
+                    <p className="dim small" role="alert">
+                      Couldn't load graphs — check your connection and try again.
+                    </p>
+                    <button type="button" className="btn-secondary" onClick={() => packs.onRetryGraphs()}>
+                      Retry
+                    </button>
+                  </>
+                ) : (
+                  <p className="dim small">
+                    {packs.graphsStatus === 'denied'
+                      ? 'Graph list is only visible to members.'
+                      : packs.graphsStatus === 'ok'
+                        ? 'No graphs yet — create one under Graphs & Access, then configure its packs here.'
+                        : 'Loading graphs…'}
+                  </p>
+                )
+              ) : (
+                <>
+                  <div className="packs-home-controls">
+                    <label htmlFor="packs-graph-select" className="dim small">Graph</label>
+                    <select
+                      id="packs-graph-select"
+                      className="graph-recording-select"
+                      aria-label="Graph whose packs to configure"
+                      value={packs.graphId || ''}
+                      onChange={(e) => packs.onSelectGraph(e.target.value)}
+                    >
+                      {selectorGraphs(graphs).map((g) => (
+                        <option key={g.graph_id} value={g.graph_id}>
+                          {graphLabel(g)}{g.kind === 'default' && graphLabel(g) !== g.graph_id ? ' (default)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={!packs.graphId}
+                      onClick={(e) => packs.onOpen(e.currentTarget)}
+                    >
+                      {packs.canManage ? 'Configure packs' : 'View packs'}
+                    </button>
+                  </div>
+                  {packs.status === 'loading' ? (
+                    <p className="dim small">Loading packs…</p>
+                  ) : packs.status === 'error' ? (
+                    <p className="error" role="alert">
+                      {packs.error || 'Couldn\u2019t load this graph\u2019s packs.'}{' '}
+                      <button type="button" className="ghost small" onClick={() => packs.onReload()}>Retry</button>
+                    </p>
+                  ) : packs.body ? (
+                    <p className="dim small" aria-live="polite">{packCountLine(packs.body)}</p>
+                  ) : null}
+                  {!packs.canManage && (
+                    <p className="dim small">Only owners and admins can change a graph’s packs.</p>
+                  )}
+                </>
+              )}
+            </section>
+          </div>
+        )}
+
+        {section === 'security' && (
+          <div className="settings-panel" role="tabpanel" aria-label="Security and Audit">
+            <section className="settings-home card" aria-labelledby="settings-security-export-heading">
+              <h3 id="settings-security-export-heading">Step-up Export Protection</h3>
+              <p className="dim small">
+                Exporting Organization or Graph data always requires owner authority, redacts secrets, writes an audit event, and enforces fresh sign-in verification.
+              </p>
+              <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {isOwner && typeof onOpenExportOrg === 'function' && (
+                  <button type="button" className="small" onClick={onOpenExportOrg}>
+                    Export Organization data
+                  </button>
+                )}
+                {typeof onOpenAccessActivity === 'function' && (
+                  <button type="button" className="ghost small" onClick={onOpenAccessActivity}>
+                    Open Audit Log &amp; Effective Access →
+                  </button>
+                )}
+                {typeof onOpenConnectedAgents === 'function' && (
+                  <button type="button" className="ghost small" onClick={onOpenConnectedAgents}>
+                    Manage my Connected Agents →
+                  </button>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+      </div>
     </section>
   )
 }
 
-// #2002 (W6): the transcript panel for one captured session — fed by
-// GET /v1/sessions/{id} (turn_points + extracted_points) and rendered with
-// the #714 session-detail CSS vocabulary (.turn-* / .kind-* — shipped with
-// the original session detail view). Honest states: loading, error (with
-// retry), or the transcript body (turns + extracted memory). Never
-// fabricates an empty transcript from a failed fetch.
-function SessionTranscriptPanel({ sessionId, detail, loading, error, onRetry, onClose }) {
-  if (loading && !detail) {
-    return (
-      <div className="session-detail" aria-label={`Session ${sessionId} transcript`}>
-        <p className="dim">Loading transcript…</p>
-      </div>
-    )
-  }
-  if (error && !detail) {
-    return (
-      <div className="session-detail" aria-label={`Session ${sessionId} transcript`}>
-        <p className="error" role="alert">{error}</p>
-        <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.5rem' }}>
-          {onRetry && <button type="button" className="ghost small" onClick={onRetry}>Retry</button>}
-          <button type="button" className="ghost small" onClick={onClose}>Close</button>
-        </div>
-      </div>
-    )
-  }
-  if (!detail) return null
-  const tm = transcriptModel(detail)
-  return (
-    <div className="session-detail" aria-label={`Session ${sessionId} transcript`}>
-      <div className="dim small" style={{ margin: '0.5rem 0 0.25rem' }}>
-        Transcript — {tm.counts.turns} turns · {tm.counts.extracted} extracted memory
-        {/* #3520: the SAME per-session extraction status the row shows. The
-            detail payload carries the same object and transcriptModel derives
-            it through the same helpers, so an expanded row cannot disagree
-            with the row that opened it — and the two endpoints agree on
-            `extracted` by construction (#3555's unified non-turn predicate). */}
-        {tm.extractionLabel && (
-          <span className="dim small" style={{ marginLeft: '0.5rem' }} aria-live="polite">
-            · {tm.extractionLabel}
-          </span>
-        )}
-        {/* #2600: same actor normalization as the row (display or raw id;
-            legacy null renders blank, never a crash). */}
-        {tm.actor && <span style={{ marginLeft: '0.5rem' }}>{tm.actor.includes('@') ? `by ${tm.actor}` : tm.actor}</span>}
-        {/* #2599: machine_id + model — client-claimed informational; absent
-            renders nothing (legacy / no-hook). */}
-        {tm.machineId && tm.model && (
-          <span className="dim small" style={{ marginLeft: '0.4rem' }} title={`${tm.machineId} · ${tm.model}`}>
-            · {tm.machineId} · {tm.model}
-          </span>
-        )}
-        {tm.machineId && !tm.model && (
-          <span className="dim small" style={{ marginLeft: '0.4rem' }} title={tm.machineId}>· {tm.machineId}</span>
-        )}
-        {!tm.machineId && tm.model && (
-          <span className="dim small" style={{ marginLeft: '0.4rem' }} title={tm.model}>· {tm.model}</span>
-        )}
-      </div>
-      {tm.turns.length === 0 ? (
-        <p className="dim small">No conversation turns stored for this session.</p>
-      ) : (
-        <div className="turn-list" style={{ marginTop: '0.5rem' }}>
-          {tm.turns.map((t, i) => (
-            <div key={t.id || `t${i}`} className={`turn-item ${turnRoleClass(t.role)}`}>
-              <div className="turn-header">
-                <span className="turn-role">{t.role || 'unknown'}</span>
-                {t.id && <span className="turn-index">{t.id}</span>}
-              </div>
-              <div className="turn-content">{t.content}</div>
-            </div>
-          ))}
-        </div>
-      )}
-      {tm.extracted.length > 0 && (
-        <div className="session-section">
-          <h3>Extracted memory</h3>
-          <div className="extracted-list">
-            {tm.extracted.map((p) => (
-              <div key={p.id || p.content} className="extracted-item">
-                <div className="extracted-header">
-                  <span className={`kind-badge ${kindBadgeClass(p.kind)}`}>{p.kind || 'statement'}</span>
-                </div>
-                <div className="turn-content">{p.content}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
+// Captured-session transcript rendering now lives in KnowledgeSourcesView.jsx
+// (`Knowledge → Sources`, #17585 / D19 Option A).
 
 
 
@@ -1399,8 +1385,9 @@ function bounceToAuth(search = "", hash = "") {
 // client consumes the fragment during init, so snapshot it FIRST (mirrors
 // welcome.html's landingHash) and read error params from BOTH surfaces.
 const landingHash = window.location.hash
-// #2509: known dashboard tab names for URL↔hash sync (deep-linkability).
-const KNOWN_TABS = ['overview', 'map', 'keys', 'graphs', 'members', 'billing', 'settings', 'profile']
+// #2509 / #17585: canonical 4 top-level tabs + Profile (+ legacy hashes mapped
+// cleanly via dashboardNav.js).
+const KNOWN_TABS = ['overview', 'map', 'access', 'settings', 'profile']
 const SETUP_HASH = '#/setup'
 function oauthErrorParams() {
   const p = new URLSearchParams(window.location.search)
@@ -1747,6 +1734,8 @@ function Dashboard({ initialHash, onAccountChange }) {
   const [githubDisconnect, setGithubDisconnect] = React.useState({
     open: false, busy: false, error: '', result: null,
   })
+  const [deleteAccountDeferredOpen, setDeleteAccountDeferredOpen] = React.useState(false)
+  const [githubDisconnectDeferredOpen, setGithubDisconnectDeferredOpen] = React.useState(false)
   // #2392 (a11y): focus-restore holder for the disconnect dialog — the opener
   // is captured at the gesture and every close hands focus back instead of
   // dropping it on <body>.
@@ -1802,6 +1791,7 @@ function Dashboard({ initialHash, onAccountChange }) {
     return () => cancelAnimationFrame(raf)
   }, [deleteAccountOpen, deleteAccountBusy])
   const [reauthOpen, setReauthOpen] = React.useState(false)
+  const reauthDialogRef = React.useRef(null)
   const [reauthBusy, setReauthBusy] = React.useState(false)
   const [reauthError, setReauthError] = React.useState('')
   const [reauthPasswordMode, setReauthPasswordMode] = React.useState(false)
@@ -1954,6 +1944,32 @@ function claimIntentInFlight() {
   const [newKeyWritesTo, setNewKeyWritesTo] = React.useState(KEY_GRAPH_ALL)
   const [newKeyReadsMode, setNewKeyReadsMode] = React.useState(KEY_READS_NONE)
   const [newKeyReadGraphIds, setNewKeyReadGraphIds] = React.useState([])
+  // #17585: reusable PermissionMatrix state for the unified Create API key modal.
+  const [newKeyMatrix, setNewKeyMatrix] = React.useState(() => ({
+    mode: 'all',
+    allCaps: { ...emptyCaps(), read: true, write: true, delete: true },
+    graphs: {},
+    spaces: {},
+  }))
+  // #17585 / #17584: re-authenticated Organization / Graph export dialog + custom reauth copy.
+  const [exportDialog, setExportDialog] = React.useState({
+    open: false,
+    orgId: '',
+    orgName: '',
+    graphId: null,
+    graphName: '',
+    format: 'tortoise',
+    liveOnly: false,
+    excludeEpisodic: false,
+    busy: false,
+    error: '',
+    notice: '',
+  })
+  const exportReqRef = React.useRef(0)
+  const exportDialogRestoreRef = React.useRef(null)
+  const exportDialogRef = React.useRef(null)
+  const [reauthReason, setReauthReason] = React.useState('')
+  const [permGraphId, setPermGraphId] = React.useState('')
   // #2426: the show-once card's authoritative server echo of the minted
   // key's expiry (ISO string, or null = Never). Cleared wherever newKey is.
   const [newKeyExpiresAt, setNewKeyExpiresAt] = React.useState(null)
@@ -3069,7 +3085,7 @@ function claimIntentInFlight() {
   // Returns the full response OBJECT {id, key, key_prefix, created_at, name,
   // expires_at?} — callers read .key for the shown-once plaintext and
   // .expires_at (when present) for the expiry echo.
-  async function mintKey(activeKey, name, expiresInDays, writeTo, readMode, readGraphIds) {
+  async function mintKey(activeKey, name, expiresInDays, writeTo, readMode, readGraphIds, matrixPayload = null) {
     // #2167 rule 4: session-mode durable-key CREATE (shared by createKey +
     // #2211's wizardMintDurableKey — #4355 moved rotate OFF this path, onto
     // the cap-neutral POST /v1/team/keys/{id}/rotate) rides the
@@ -3084,7 +3100,12 @@ function claimIntentInFlight() {
     const payload = {}
     if (name) payload.name = name
     if (expiresInDays != null && !Number.isNaN(expiresInDays)) payload.expires_in = expiresInDays
-    Object.assign(payload, keyMintPayload(writeTo, readMode, readGraphIds))
+    Object.assign(
+      payload,
+      matrixPayload && typeof matrixPayload === 'object'
+        ? matrixPayload
+        : keyMintPayload(writeTo, readMode, readGraphIds),
+    )
     const k = await api(`/v1/team/keys${q}`, {
       method: 'POST',
       // #3501/#4054: session-only. The proxy resolves the `__Host-session`
@@ -3160,83 +3181,155 @@ function claimIntentInFlight() {
   }
 
   const [initialMapRoute] = React.useState(() => resolveInitialMapRoute(initialHash))
-  const initialTab = (() => {
-    if (hostedConnectorReturn && hostedOAuthReturnCtx?.surface !== 'wizard') {
-      return 'settings'
-    }
+  const [initialNav] = React.useState(() => {
     const h = initialHash
-    if (h.startsWith('#/')) {
-      const candidate = h.slice(2)
-      if (KNOWN_TABS.includes(candidate)) return candidate
-    }
-    if (initialMapRoute) return 'map'
-    // #3890: a section deep-link (#settings-memory-heading) opens the tab that
-    // holds the section, so a middle-click / new-tab / shared URL lands on the
-    // source toggles rather than the Overview.
     const section = resolveSectionHash(h)
-    if (section) return section.tab
-    return 'overview'
-  })()
-  const [tab, setTab] = React.useState(initialTab)
-  const [mapRoute, setMapRoute] = React.useState(initialMapRoute)
-  const mapRouteRef = React.useRef(initialMapRoute)
+    if (section) return { tab: section.tab, settingsSection: 'integrations', sectionId: section.sectionId }
+    if (hostedConnectorReturn && hostedOAuthReturnCtx?.surface !== 'wizard') {
+      return { tab: 'settings', settingsSection: 'integrations' }
+    }
+    const resolved = resolveDashboardHash(h)
+    if (resolved) return resolved
+    if (initialMapRoute) return { tab: 'map', mapRoute: initialMapRoute }
+    return { tab: 'overview' }
+  })
+  const [tab, setRawTab] = React.useState(initialNav.tab || 'overview')
+  const [accessSubTab, setAccessSubTab] = React.useState(initialNav.accessSubTab || 'graphs')
+  const [settingsSection, setSettingsSection] = React.useState(initialNav.settingsSection || 'integrations')
+  const [profileSection, setProfileSection] = React.useState(initialNav.profileSection || 'login')
+  const [mapRoute, setMapRoute] = React.useState(() => (
+    initialNav.mapRoute
+      ? initialNav.mapRoute
+      : initialNav.knowledgeSources
+        ? { kind: 'sources', id: null }
+        : initialMapRoute
+  ))
+  const mapRouteRef = React.useRef(mapRoute)
   React.useEffect(() => { mapRouteRef.current = mapRoute }, [mapRoute])
+  const fromHistoryPopRef = React.useRef(false)
+  const setTab = React.useCallback((nextTab, opts = {}) => {
+    fromHistoryPopRef.current = false
+    const norm = normalizeNavTarget(nextTab, opts)
+    if (!norm) {
+      setRawTab(nextTab)
+      return
+    }
+    setRawTab(norm.tab)
+    if (norm.tab === 'access' && norm.accessSubTab) {
+      setAccessSubTab(norm.accessSubTab)
+    }
+    if (norm.tab === 'settings' && norm.settingsSection) {
+      setSettingsSection(norm.settingsSection)
+    }
+    if (norm.tab === 'profile' && norm.profileSection) {
+      setProfileSection(norm.profileSection)
+      if (norm.profileSection === 'agents') {
+        deepLinkRef.current = { tab: 'profile', sectionId: PROFILE_AGENTS_SECTION_ID }
+        setDeepLinkTick((n) => n + 1)
+      }
+    }
+    if (norm.tab === 'map' && norm.knowledgeSources) {
+      setMapRoute({ kind: 'sources', id: null })
+      deepLinkRef.current = { tab: 'map', sectionId: KNOWLEDGE_SOURCES_SECTION_ID }
+      setDeepLinkTick((n) => n + 1)
+    } else if (norm.tab === 'map' && opts.mapRoute) {
+      setMapRoute(opts.mapRoute)
+      if (deepLinkRef.current && deepLinkRef.current.tab === 'map') {
+        deepLinkRef.current = null
+      }
+    }
+  }, [])
   // #3890: the section a deep link is waiting to focus, seeded from the
   // landing hash so a new-tab deep link focuses too (the effect below runs
   // once the section's tab has rendered).
-  const deepLinkRef = React.useRef(resolveSectionHash(initialHash))
+  const deepLinkRef = React.useRef(
+    initialNav.sectionId
+      ? { tab: initialNav.tab, sectionId: initialNav.sectionId }
+      : resolveSectionHash(initialHash),
+  )
   // #3890: a re-run trigger for the focus effect. A hash change that targets
   // the tab we are ALREADY on does not change `tab`, so state alone would
   // never re-run the effect (address-bar paste / forward-nav onto the section).
   const [deepLinkTick, setDeepLinkTick] = React.useState(0)
-  // #2509: sync tab state → URL hash (pushState for tab switches,
-  // useRef guard skips initial mount to avoid strict-mode double effect).
+  const settingsGithubCounterRef = React.useRef(initialNav.sectionId === 'settings-github-heading' ? 1 : 0)
+  const [settingsGithubSeq, setSettingsGithubSeq] = React.useState(
+    () => settingsGithubCounterRef.current,
+  )
+  const handleConsumeGithubSeq = React.useCallback((seq) => {
+    setSettingsGithubSeq((cur) => (cur === seq ? 0 : cur))
+  }, [])
+  const handleSourcesRendered = React.useCallback(() => {
+    if (deepLinkRef.current && deepLinkRef.current.tab === 'map') {
+      setDeepLinkTick((n) => n + 1)
+    }
+  }, [])
+  const handleGithubPanelRendered = React.useCallback(() => {
+    if (deepLinkRef.current && deepLinkRef.current.sectionId === 'settings-github-heading') {
+      setDeepLinkTick((n) => n + 1)
+    }
+  }, [])
+  // #2509 / #17585: sync tab + sub-section state → canonical URL hash.
   const tabSyncRef = React.useRef(false)
   const programmaticTabChangeRef = React.useRef(false)
   const popProcessingRef = React.useRef(false)
   React.useEffect(() => {
+    const fromHistoryPop = fromHistoryPopRef.current
+    fromHistoryPopRef.current = false
     if (!tabSyncRef.current) { tabSyncRef.current = true; return }
-    const hash = tab === 'map' && mapRoute ? buildMapHash(mapRoute) : '#/' + tab
+    if (fromHistoryPop) return
+    const hash = tab === 'map' && mapRoute
+      ? buildMapHash(mapRoute)
+      : buildDashboardHash({
+          tab,
+          accessSubTab,
+          settingsSection,
+          profileSection,
+          knowledgeSources: tab === 'map' && mapRoute?.kind === 'sources',
+        })
     if (window.location.hash !== hash) {
       if (tab === 'map' && parseMapHash(window.location.hash)) return
-      // #3890: keep a section deep-link intact for the tab it targets —
-      // rewriting it to '#/<tab>' would drop the section the user landed on.
       const section = resolveSectionHash(window.location.hash)
       if (section && section.tab === tab) return
-      programmaticTabChangeRef.current = true
-      window.history.pushState({ tab }, '', hash)
+      const currentAnchor = resolveDashboardHash(window.location.hash)
+      if (currentAnchor && currentAnchor.sectionId && !currentAnchor.legacy && currentAnchor.tab === tab) return
+      if (
+        currentAnchor
+        && !currentAnchor.legacy
+        && currentAnchor.tab === tab
+        && tab !== 'map'
+        && (tab !== 'access' || (currentAnchor.accessSubTab || 'graphs') === (accessSubTab || 'graphs'))
+        && (tab !== 'settings' || (currentAnchor.settingsSection || 'integrations') === (settingsSection || 'integrations'))
+        && (tab !== 'profile' || (currentAnchor.profileSection || 'login') === (profileSection || 'login'))
+      ) {
+        return
+      }
+      // pushState does NOT fire hashchange/popstate, so never arm
+      // programmaticTabChangeRef here (would swallow the next real hashchange).
+      window.history.pushState({ tab, accessSubTab, settingsSection, profileSection }, '', hash)
     }
-  }, [tab, mapRoute])
-  // #2509: sync URL hash → tab on browser back/forward (popstate) or
-  // address-bar edits (hashchange). Clears intra-tab sub-state for parity
-  // with nav-button clicks.
+  }, [tab, accessSubTab, settingsSection, profileSection, mapRoute])
+  // #2509 / #17585: sync URL hash → canonical tab & sub-section on back/forward
+  // or address-bar edits, including legacy redirects (#/billing, #/keys,
+  // #/graphs, #/members, #/settings/sessions, #/settings/uploads).
   React.useEffect(() => {
     function onHashChange() {
-      // #2528: dedup guard — browsers that fire both popstate + hashchange
-      // for the same URL change must not run the handler twice.
       if (popProcessingRef.current) return
       popProcessingRef.current = true
       setTimeout(() => { popProcessingRef.current = false }, 0)
+      fromHistoryPopRef.current = true
       const h = window.location.hash
-      // Any hash other than the setup overlay leaves the wizard — this runs
-      // before the #2528 guard so a stale programmatic flag cannot keep the
-      // wizard mounted over the dashboard URL the user navigated back to.
       if (h !== SETUP_HASH) setWelcomeMode(false)
-      // #3890: a section deep-link (#settings-memory-heading) is NEVER
-      // self-produced — the tab-sync effect only ever writes '#/<tab>' — so it
-      // is always a real user navigation and must be resolved BEFORE the #2528
-      // self-trigger guard below. That guard's flag is set before every
-      // nav-button pushState, and pushState fires no event to clear it, so a
-      // stale flag would otherwise swallow the FIRST click of the deep link
-      // (the action would change the URL but never switch tab or focus).
       const section = resolveSectionHash(h)
       if (section) {
         programmaticTabChangeRef.current = false
         setWelcomeMode(false)
         deepLinkRef.current = section
-        setTab(section.tab)
-        // #3890: a hash change to the tab we are already on is a state no-op —
-        // bump the tick so the focus effect still runs.
+        setRawTab(section.tab)
+        if (section.tab === 'settings') setSettingsSection('integrations')
+        if (section.sectionId === 'settings-github-heading') {
+          settingsGithubCounterRef.current += 1
+          setSettingsGithubSeq(settingsGithubCounterRef.current)
+        }
         setDeepLinkTick((n) => n + 1)
         setSelectedSessionId(null)
         setSessionDetail(null)
@@ -3252,35 +3345,81 @@ function claimIntentInFlight() {
         programmaticTabChangeRef.current = false
         setWelcomeMode(false)
         setMapRoute(nextMapRoute)
-        setTab('map')
+        setRawTab('map')
+        if (nextMapRoute.kind === 'sources') {
+          deepLinkRef.current = { tab: 'map', sectionId: KNOWLEDGE_SOURCES_SECTION_ID }
+          setDeepLinkTick((n) => n + 1)
+        }
         setSelectedSessionId(null)
         setSessionDetail(null)
         return
       }
-      // #2528: Safari fires popstate on pushState — skip when the change
-      // was self-triggered (tab sync effect sets this ref before pushState).
+      const resolvedEarlyAnchor = resolveDashboardHash(h)
+      if (resolvedEarlyAnchor && resolvedEarlyAnchor.sectionId) {
+        programmaticTabChangeRef.current = false
+        setWelcomeMode(false)
+        setRawTab(resolvedEarlyAnchor.tab)
+        if (resolvedEarlyAnchor.accessSubTab) setAccessSubTab(resolvedEarlyAnchor.accessSubTab)
+        if (resolvedEarlyAnchor.settingsSection) setSettingsSection(resolvedEarlyAnchor.settingsSection)
+        if (resolvedEarlyAnchor.profileSection) setProfileSection(resolvedEarlyAnchor.profileSection)
+        if (resolvedEarlyAnchor.mapRoute) {
+          setMapRoute(resolvedEarlyAnchor.mapRoute)
+        } else if (resolvedEarlyAnchor.knowledgeSources) {
+          setMapRoute({ kind: 'sources', id: null })
+        }
+        deepLinkRef.current = { tab: resolvedEarlyAnchor.tab, sectionId: resolvedEarlyAnchor.sectionId }
+        if (resolvedEarlyAnchor.sectionId === 'settings-github-heading') {
+          settingsGithubCounterRef.current += 1
+          setSettingsGithubSeq(settingsGithubCounterRef.current)
+        }
+        setDeepLinkTick((n) => n + 1)
+        setSelectedSessionId(null)
+        setSessionDetail(null)
+        if (resolvedEarlyAnchor.legacy) {
+          const canonical = buildDashboardHash(resolvedEarlyAnchor)
+          if (window.location.hash !== canonical) {
+            window.history.replaceState({ tab: resolvedEarlyAnchor.tab }, '', canonical)
+          }
+        }
+        return
+      }
       if (programmaticTabChangeRef.current) {
         programmaticTabChangeRef.current = false
         return
       }
-      if (h.startsWith('#/')) {
-        const candidate = h.slice(2)
-        if (KNOWN_TABS.includes(candidate)) {
-          setWelcomeMode(false)
-          setTab(candidate)
-          setSelectedSessionId(null)
-          setSessionDetail(null)
-          return
+      const resolved = resolveDashboardHash(h)
+      if (resolved) {
+        setWelcomeMode(false)
+        setRawTab(resolved.tab)
+        if (resolved.accessSubTab) setAccessSubTab(resolved.accessSubTab)
+        if (resolved.settingsSection) setSettingsSection(resolved.settingsSection)
+        if (resolved.profileSection) setProfileSection(resolved.profileSection)
+        if (resolved.mapRoute) {
+          setMapRoute(resolved.mapRoute)
+        } else if (resolved.knowledgeSources) {
+          setMapRoute({ kind: 'sources', id: null })
         }
-      }
-      if (!h.startsWith('#/') && h.length > 0) {
-        // OAuth fragment or unknown hash — don't override tab.
+        if (resolved.sectionId) {
+          deepLinkRef.current = { tab: resolved.tab, sectionId: resolved.sectionId }
+          setDeepLinkTick((n) => n + 1)
+        }
+        setSelectedSessionId(null)
+        setSessionDetail(null)
+        if (resolved.legacy) {
+          const canonical = buildDashboardHash(resolved)
+          if (window.location.hash !== canonical) {
+            // replaceState does NOT fire popstate/hashchange, so never set
+            // programmaticTabChangeRef here (would swallow the next Back nav).
+            window.history.replaceState({ tab: resolved.tab }, '', canonical)
+          }
+        }
         return
       }
-      // Unknown/malformed hash — fallback with replaceState (avoids
-      // phantom history entry that pushState would create).
+      if (!h.startsWith('#/') && h.length > 0) {
+        return
+      }
       setWelcomeMode(false)
-      setTab('overview')
+      setRawTab('overview')
       if (window.location.hash !== '#/overview') {
         window.history.replaceState({ tab: 'overview' }, '', '#/overview')
       }
@@ -3293,35 +3432,7 @@ function claimIntentInFlight() {
     }
   }, [])
   const [authMode, setAuthMode] = React.useState('session') // 'session' | 'apikey'
-  // #8670 review P1: the two MODULE dialogs' inert effects are keyed on DERIVED
-  // flags that model their card's WHOLE render gate — the same failure class the
-  // inline flags (`sessionDeleteArmed`, `graphDeleteArmed`) carry, and here it
-  // bites HARDER because neither card is rendered by this component's own JSX at
-  // the point the effect lives:
-  //
-  //   • `GithubDisconnectControl` renders inside `<SettingsTab>`, which App
-  //     mounts only under `tab === 'settings' && team`;
-  //   • `DeleteAccountSection` renders only under `tab === 'profile' &&
-  //     authMode === 'session' && identityInv && !identityInv.unsupported`.
-  //
-  // Every one of those conditions can flip while the dialog is OPEN with
-  // `githubDisconnect.open` / `deleteAccountOpen` untouched, and the effect's
-  // owner (this component) stays mounted either way — so keyed on the open-bit
-  // alone the effect neither re-runs nor cleans up and the page outside the card
-  // keeps `inert` with no dialog left to release it (the page-wide keyboard
-  // lockout the pair of effects exists to prevent). Measured triggers, none of
-  // them exotic: `tab` moves on browser Back / an address-bar hash edit (#2509's
-  // popstate+hashchange handler calls `setTab` with no regard for an open
-  // dialog, and `inert` does not disable browser chrome); `team` nulls on an org
-  // transition; and `fetchIdentity()` — re-run on window focus — fails CLOSED to
-  // `setIdentityInv(null)`, so alt-tabbing away from an open Delete-account
-  // dialog and back during an identity-read blip unmounts the section with no
-  // navigation at all.
-  //
-  // Declared HERE, below `tab` (2563), `team` (1735) and `authMode` themselves:
-  // an expression is evaluated eagerly during render, so a flag that reads a
-  // later `const` is the #2709 TDZ class `tdzDepsTripwire.test.js` guards.
-  const githubDisconnectArmed = tab === 'settings' && !!team
+  const githubDisconnectArmed = tab === 'settings' && settingsSection === 'integrations' && !!team
     && githubDisconnect.open
   // #9170 review P1: TWO questions, not one. `DeleteAccountSection` renders its
   // OWNER and its dialog in the same component (`accountDeletion.js`: the
@@ -3375,11 +3486,27 @@ function claimIntentInFlight() {
   // abandoned when the user navigates to a different tab first). Declared
   // below `checking` because a deps array is evaluated eagerly during render
   // (the #2709 TDZ class — `tdzDepsTripwire.test.js` guards it).
+  const lateModalBlockingDeepLinkRef = React.useRef(false)
+  const modalBlockingDeepLink = Boolean(
+    exportDialog.open || reauthOpen || keyModalOpen || githubDisconnectArmed || deleteAccountArmed,
+  )
+  const modalBlockingDeepLinkRef = React.useRef(modalBlockingDeepLink)
+  modalBlockingDeepLinkRef.current = modalBlockingDeepLink
+  React.useEffect(() => {
+    if (!modalBlockingDeepLink && !lateModalBlockingDeepLinkRef.current && deepLinkRef.current) {
+      setDeepLinkTick((n) => n + 1)
+    }
+  }, [modalBlockingDeepLink])
   React.useEffect(() => {
     const route = deepLinkRef.current
     if (!route) return
     if (route.tab !== tab) { deepLinkRef.current = null; return }
+    if (modalBlockingDeepLinkRef.current || lateModalBlockingDeepLinkRef.current) return
     if (focusDeepLinkTarget(document, route.sectionId)) deepLinkRef.current = null
+    else if (
+      route.sectionId === 'settings-github-heading'
+      && focusDeepLinkTarget(document, 'settings-github-unavailable-heading')
+    ) deepLinkRef.current = null
   }, [tab, team, checking, authed, welcomeMode, deepLinkTick])
   const sessionTokenRef = React.useRef(null)
   // #1680: the session user metadata is captured at mount for component-
@@ -3704,8 +3831,10 @@ function claimIntentInFlight() {
   // untouched, so the flag has to carry the tab too; leaving it out strands
   // `inert` on the whole page with no dialog to release it. Returning to the
   // tab re-arms the flag, so the effect re-applies on the way back in.
-  const graphDeleteArmed = tab === 'graphs' && roleIsOwnerAdmin() && !!confirmDeleteId
-    && graphs.some((g) => g.graph_id === confirmDeleteId)
+  // #8670 (a11y): `graphDeleteArmed` and its background-inert containment effect
+  // are declared below right after `effectiveAccessSubTab` (derived from `permData`)
+  // so the delete dialog guard always matches the rendered Graphs panel, including
+  // when `#/access/activity` falls back to `graphs` on OSS 404.
   const graphDeleteDialogRef = React.useRef(null)
   const graphDeleteInertRef = React.useRef(null)
   // #2392 minimal set — the restore half (see the key-create dialog above: the
@@ -3718,16 +3847,6 @@ function claimIntentInFlight() {
     if (graphDeleteInertRef.current) graphDeleteInertRef.current()
     restoreFocus(graphDeleteRestoreRef)
   }
-  React.useEffect(() => {
-    if (!graphDeleteArmed || typeof document === 'undefined') return undefined
-    const el = graphDeleteDialogRef.current
-    if (!el) return undefined
-    const release = applyBackgroundInert(el, document)
-    graphDeleteInertRef.current = release
-    if (typeof el.focus === 'function'
-      && !(el.contains && el.contains(document.activeElement))) el.focus()
-    return () => { graphDeleteInertRef.current = null; release() }
-  }, [graphDeleteArmed])
   // #2701: inline graph rename (mirrors the API-Keys ✏️ inline edit).
   const [editingGraphId, setEditingGraphId] = React.useState(null) // row in inline rename (null = none)
   const [editingGraphName, setEditingGraphName] = React.useState('')
@@ -3790,6 +3909,12 @@ function claimIntentInFlight() {
       && !(el.contains && el.contains(document.activeElement))) el.focus()
     return () => { packsInertRef.current = null; release() }
   }, [packsGraphId])
+  React.useEffect(() => {
+    if (welcomeMode && packsGraphId && !packsSaving) {
+      if (packsInertRef.current) packsInertRef.current()
+      setPacksGraphId(null)
+    }
+  }, [welcomeMode, packsGraphId, packsSaving])
   // The Settings home's own summary read (graph selector + count line). Kept
   // separate from the modal's state: the home must show a live count WITHOUT
   // the dialog being open, and the dialog always re-reads on open (a stale
@@ -3810,6 +3935,126 @@ function claimIntentInFlight() {
   // or per-graph mint response; cleared on dismiss / team switch; no route
   // ever re-shows it (the API never re-serves plaintext).
   const [revealKey, setRevealKey] = React.useState(null)
+  const revealKeyDialogRef = React.useRef(null)
+  const [otherInertModalActive, setOtherInertModalActive] = React.useState(false)
+  const [otherInertForExport, setOtherInertForExport] = React.useState(false)
+  const [otherInertForReauth, setOtherInertForReauth] = React.useState(false)
+  const [otherInertForGithubDisconnect, setOtherInertForGithubDisconnect] = React.useState(false)
+  const [otherInertForDeleteAccount, setOtherInertForDeleteAccount] = React.useState(false)
+  React.useEffect(() => {
+    const sync = () => {
+      setOtherInertModalActive(hasActiveInertModal(revealKeyDialogRef.current))
+      setOtherInertForExport(hasActiveInertModal(exportDialogRef.current))
+      setOtherInertForReauth(hasActiveInertModal(reauthDialogRef.current))
+      setOtherInertForGithubDisconnect(hasActiveInertModal(githubDisconnectDialogRef.current))
+      setOtherInertForDeleteAccount(hasActiveInertModal(deleteAccountDialogRef.current))
+    }
+    sync()
+    return subscribeActiveInertModals(sync)
+  }, [])
+  const reauthDialogDeferred = Boolean(
+    keyModalOpen || packsGraphId || createTeamOpen || otherInertForReauth,
+  )
+  const reauthDialogVisible = Boolean(reauthOpen && !reauthDialogDeferred)
+  const exportDialogDeferred = Boolean(
+    reauthDialogVisible || keyModalOpen || packsGraphId || createTeamOpen || otherInertForExport,
+  )
+  const exportDialogVisible = Boolean(exportDialog.open && !exportDialogDeferred)
+  const revealKeyDeferred = Boolean(
+    exportDialogVisible || reauthDialogVisible || keyModalOpen || packsGraphId || createTeamOpen
+    || Boolean(confirmDeleteId && graphBusy)
+    || otherInertModalActive,
+  )
+  const revealKeyVisible = Boolean(revealKey && !revealKeyDeferred && !welcomeMode && !checking && authed)
+  const onIntegrationsForGithubDisconnect = tab === 'settings' && settingsSection === 'integrations'
+    && !!team && !welcomeMode && !checking && authed
+  const onProfileForDeleteAccount = deleteAccountGate && !welcomeMode && !checking && authed
+  const githubDisconnectBlocked = Boolean(
+    revealKeyVisible || exportDialogVisible || reauthDialogVisible
+    || keyModalOpen || packsGraphId || createTeamOpen
+    || deleteAccountArmed || otherInertForGithubDisconnect,
+  )
+  const deleteAccountBlocked = Boolean(
+    githubDisconnectArmed || revealKeyVisible || exportDialogVisible || reauthDialogVisible
+    || keyModalOpen || packsGraphId || createTeamOpen
+    || otherInertForDeleteAccount,
+  )
+  React.useEffect(() => {
+    if (onIntegrationsForGithubDisconnect) return
+    if (!githubDisconnect.open) return
+    if (githubDisconnectInertRef.current) githubDisconnectInertRef.current()
+    githubDisconnectRestoreRef.current = null
+    if (githubDisconnect.busy || githubDisconnect.result || githubDisconnect.error) {
+      // Suspend `open` while off-tab so returning via Forward while another
+      // modal (e.g. Configured packs) is active never mounts overlapping inert
+      // dialogs, while preserving pending, completed, and failed outcomes.
+      setGithubDisconnectDeferredOpen(true)
+      setGithubDisconnect((s) => (s.open ? { ...s, open: false } : s))
+    } else {
+      setGithubDisconnectDeferredOpen(false)
+      setGithubDisconnect({ open: false, busy: false, error: '', result: null })
+    }
+  }, [
+    onIntegrationsForGithubDisconnect,
+    githubDisconnect.open,
+    githubDisconnect.busy,
+    githubDisconnect.result,
+    githubDisconnect.error,
+  ])
+  React.useEffect(() => {
+    if (!githubDisconnectDeferredOpen || !onIntegrationsForGithubDisconnect || githubDisconnectBlocked) return
+    setGithubDisconnectDeferredOpen(false)
+    setGithubDisconnect((s) => (
+      (s.busy || s.result || s.error) ? { ...s, open: true } : s
+    ))
+  }, [githubDisconnectDeferredOpen, onIntegrationsForGithubDisconnect, githubDisconnectBlocked])
+  React.useEffect(() => {
+    if (onProfileForDeleteAccount) return
+    if (!deleteAccountOpen) return
+    if (deleteAccountInertRef.current) deleteAccountInertRef.current()
+    deleteAccountRestoreRef.current = null
+    if (deleteAccountBusy || deleteAccountResult || deleteAccountError) {
+      // Suspend `open` while off-tab so returning via Forward while another
+      // modal (e.g. Configured packs) is active never mounts overlapping inert
+      // dialogs, while preserving pending, completed, and failed outcomes.
+      setDeleteAccountDeferredOpen(true)
+      setDeleteAccountOpen(false)
+    } else {
+      setDeleteAccountDeferredOpen(false)
+      setDeleteAccountOpen(false)
+    }
+  }, [
+    onProfileForDeleteAccount,
+    deleteAccountOpen,
+    deleteAccountBusy,
+    deleteAccountResult,
+    deleteAccountError,
+  ])
+  React.useEffect(() => {
+    if (!deleteAccountDeferredOpen || !onProfileForDeleteAccount || deleteAccountBlocked) return
+    setDeleteAccountDeferredOpen(false)
+    if (deleteAccountBusy || deleteAccountResult || deleteAccountError) {
+      setDeleteAccountOpen(true)
+    }
+  }, [
+    deleteAccountDeferredOpen,
+    onProfileForDeleteAccount,
+    deleteAccountBlocked,
+    deleteAccountBusy,
+    deleteAccountResult,
+    deleteAccountError,
+  ])
+  const lateModalBlockingDeepLink = Boolean(
+    packsGraphId || createTeamOpen || revealKey
+    || (githubDisconnectDeferredOpen && onIntegrationsForGithubDisconnect)
+    || (deleteAccountDeferredOpen && onProfileForDeleteAccount),
+  )
+  lateModalBlockingDeepLinkRef.current = lateModalBlockingDeepLink
+  React.useEffect(() => {
+    if (!lateModalBlockingDeepLink && !modalBlockingDeepLinkRef.current && deepLinkRef.current) {
+      setDeepLinkTick((n) => n + 1)
+    }
+  }, [lateModalBlockingDeepLink])
   // #2392 (a11y): focus-restore holder for the reveal-key modal. The mint is
   // ASYNC (the modal mounts only when the POST resolves), so the trigger is
   // captured at the mint gesture start in createGraph/mintGraphKey — by the
@@ -3842,22 +4087,25 @@ function claimIntentInFlight() {
   const createTeamInertRef = React.useRef(null)
   React.useEffect(() => {
     if (!createTeamOpen || typeof document === 'undefined') return undefined
+    if (welcomeMode || checking || !authed) return undefined
     const el = createTeamDialogRef.current
     if (!el) return undefined
     const release = applyBackgroundInert(el, document)
     createTeamInertRef.current = release
     return () => { createTeamInertRef.current = null; release() }
-  }, [createTeamOpen])
-  const revealKeyDialogRef = React.useRef(null)
+  }, [createTeamOpen, welcomeMode, checking, authed])
   const revealKeyInertRef = React.useRef(null)
+  const revealKeyHidden = Boolean(revealKeyDeferred || welcomeMode || checking || !authed)
   React.useEffect(() => {
     if (!revealKey || typeof document === 'undefined') return undefined
+    if (revealKeyHidden) return undefined
     const el = revealKeyDialogRef.current
     if (!el) return undefined
     const release = applyBackgroundInert(el, document)
     revealKeyInertRef.current = release
+    if (el.focus && !el.contains?.(document.activeElement)) el.focus()
     return () => { revealKeyInertRef.current = null; release() }
-  }, [revealKey])
+  }, [revealKey, revealKeyHidden])
   // #2392 (a11y): the single create-team/reveal-key close path — every close
   // (backdrop, Escape, Cancel/Upgrade, success, Copy & done, I saved it)
   // restores focus to the opening trigger instead of dropping it on <body>.
@@ -3875,7 +4123,23 @@ function claimIntentInFlight() {
   function closeRevealKey() {
     setRevealKey(null)
     if (revealKeyInertRef.current) revealKeyInertRef.current()
-    restoreFocus(revealRestoreRef)
+    const restored = restoreFocus(revealRestoreRef)
+    if (!restored && !deepLinkRef.current && typeof document !== 'undefined') {
+      const selectors = [
+        'main [role="tab"][aria-selected="true"]',
+        'main h2[tabindex="-1"]',
+        'main h3[tabindex="-1"]',
+        'main button:not([disabled])',
+        'header nav button.active',
+      ]
+      for (const sel of selectors) {
+        const candidate = document.querySelector(sel)
+        if (candidate && candidate.isConnected && !candidate.disabled && typeof candidate.focus === 'function') {
+          candidate.focus()
+          break
+        }
+      }
+    }
   }
   const orgIdRef = React.useRef(null)
   const teamRefreshSeqRef = React.useRef(0) // #1906 (code-review P2): monotonic seq for the welcome-path team refreshes — a post-seed refire must win over a concurrent exit refresh (a pre-seed point_count must never clobber the post-seed count)
@@ -4292,10 +4556,16 @@ function claimIntentInFlight() {
       // #2479: success — reset attempt counter
       reauthAttemptRef.current = 0
       closeReauth()
+      setReauthReason('')
       await fetchIdentity()
       const pending = pendingReauthRef.current
       pendingReauthRef.current = null
       if (pending) {
+        if (pending.exportSpec) {
+          reauthRetriedRef.current = true
+          await runExportRequest(pending.exportSpec)
+          return
+        }
         if (pending.unlinkIdentityId) {
           // #2479: re-auth was for unlink — re-execute with fresh session
           reauthRetriedRef.current = true
@@ -4315,9 +4585,27 @@ function claimIntentInFlight() {
     } catch (e) {
       reauthAttemptRef.current += 1
       if (reauthAttemptRef.current >= MAX_REAUTH_ATTEMPTS) {
+        const pendingExport = pendingReauthRef.current?.exportSpec || null
         closeReauth()
         pendingReauthRef.current = null
-        setProfileError(REAUTH_EXCEEDED_MESSAGE)
+        setReauthReason('')
+        if (pendingExport) {
+          setExportDialog((prev) => ({
+            ...prev,
+            open: true,
+            orgId: pendingExport.orgId || prev.orgId || '',
+            orgName: pendingExport.orgName || prev.orgName || '',
+            graphId: pendingExport.graphId || null,
+            graphName: pendingExport.graphName || '',
+            format: pendingExport.format || 'tortoise',
+            liveOnly: Boolean(pendingExport.liveOnly),
+            excludeEpisodic: Boolean(pendingExport.excludeEpisodic),
+            busy: false,
+            error: REAUTH_EXCEEDED_MESSAGE,
+          }))
+        } else {
+          setProfileError(REAUTH_EXCEEDED_MESSAGE)
+        }
         return
       }
       setReauthError(e.message || 'Sign-in failed')
@@ -4403,7 +4691,8 @@ function claimIntentInFlight() {
         try {
           sessionStorage.setItem('tt_reauth_pending', JSON.stringify({
             email: pending.email, uid: beforeUidRef.current,
-            unlinkIdentityId: pending.unlinkIdentityId }))
+            unlinkIdentityId: pending.unlinkIdentityId,
+            exportSpec: pending.exportSpec || null }))
         } catch { /* best-effort */ }
       }
       // #4054: the BFF starts the provider flow (`GET /auth/start`) and returns
@@ -4535,6 +4824,27 @@ function claimIntentInFlight() {
             return
           }
           if (pending) {
+            if (pending.exportSpec) {
+              setReauthPasswordMode(false)
+              setReauthReason('')
+              reauthRetriedRef.current = true
+              setTab('access', { accessSubTab: 'graphs' })
+              setExportDialog({
+                open: true,
+                orgId: pending.exportSpec.orgId || '',
+                orgName: pending.exportSpec.orgName || '',
+                graphId: pending.exportSpec.graphId || null,
+                graphName: pending.exportSpec.graphName || '',
+                format: pending.exportSpec.format || 'tortoise',
+                liveOnly: Boolean(pending.exportSpec.liveOnly),
+                excludeEpisodic: Boolean(pending.exportSpec.excludeEpisodic),
+                busy: false,
+                error: '',
+                notice: '',
+              })
+              await runExportRequest(pending.exportSpec)
+              return
+            }
             // #2479: check if re-auth was for unlink
             if (pending.unlinkIdentityId) {
               setReauthPasswordMode(false)
@@ -5778,8 +6088,42 @@ function claimIntentInFlight() {
   // the just-revealed key. Idempotent: the Round-8 pin guards on
   // orgIdRef.current, so a call when currentOrgId is already set never
   // re-fires the currentOrgId effect (no duplicated members/graphs loads);
+  const liveRouteRef = React.useRef(null)
+  liveRouteRef.current = {
+    tab,
+    accessSubTab,
+    settingsSection,
+    profileSection,
+    mapRoute,
+    welcomeMode,
+  }
+
+  function currentRouteHash(tabOverride) {
+    const targetTab = tabOverride || tab
+    if (tabOverride && tabOverride !== tab) {
+      const norm = normalizeNavTarget(tabOverride)
+      return norm ? buildDashboardHash(norm) : `#/${tabOverride}`
+    }
+    if (targetTab === 'map' && mapRoute) {
+      return buildMapHash(mapRoute)
+    }
+    return buildDashboardHash({
+      tab: targetTab,
+      accessSubTab,
+      settingsSection,
+      profileSection,
+      knowledgeSources: targetTab === 'map' && mapRoute?.kind === 'sources',
+    })
+  }
+
   // the setTeams refresh + loadBackups re-fetch are harmless.
   async function finishWelcomeLoads(tabOverride) {
+    const startHash = typeof window !== 'undefined' ? window.location.hash : ''
+    const expectedNorm = tabOverride ? normalizeNavTarget(tabOverride) : null
+    const expectedTab = expectedNorm?.tab || tabOverride || tab
+    const expectedAccessSubTab = expectedNorm?.accessSubTab || accessSubTab
+    const expectedSettingsSection = expectedNorm?.settingsSection || settingsSection
+    const expectedProfileSection = expectedNorm?.profileSection || profileSection
     await loadTeams().catch(() => {})
     loadBackups('').catch(() => {})
     // #1906: the first-timer path never ran loadAll (keys+sessions) — the
@@ -5796,14 +6140,27 @@ function claimIntentInFlight() {
     // Pass the current refresh seq: if a seed refire bumps it mid-flight,
     // this pre-seed response is dropped (it must not clobber the count).
     refreshTeam('', undefined, teamRefreshSeqRef.current).catch(() => {})
-    // #2528: sync the URL hash to the target tab — exits from welcome that
-    // navigate to API Keys pass 'keys' through tabOverride so the replaceState
-    // uses the correct tab even though the closure holds 'overview'.
+    // #2528 / #17585: sync the URL hash to the canonical target route — exits
+    // from welcome preserve active sub-sections (#/settings/billing,
+    // #/access/agents, #/map/sources) instead of truncating to #/<tab>, while
+    // never overwriting navigation that happened while loadTeams() was in flight.
+    const curRoute = liveRouteRef.current
+    const routeUnchanged = Boolean(
+      curRoute
+      && !curRoute.welcomeMode
+      && curRoute.tab === expectedTab
+      && curRoute.accessSubTab === expectedAccessSubTab
+      && curRoute.settingsSection === expectedSettingsSection
+      && curRoute.profileSection === expectedProfileSection,
+    )
     const tabToUse = tabOverride || tab
-    if (tabToUse === 'map' && parseMapHash(window.location.hash)) {
+    const targetHash = currentRouteHash(tabOverride)
+    if (!routeUnchanged || (typeof window !== 'undefined' && window.location.hash !== startHash)) {
+      // User navigated or re-entered Setup while finishWelcomeLoads was in flight.
+    } else if (tabToUse === 'map' && parseMapHash(window.location.hash)) {
       // Preserve map deep-link route on post-setup exit.
-    } else if (window.location.hash !== '#/' + tabToUse) {
-      window.history.replaceState({ tab: tabToUse }, '', '#/' + tabToUse)
+    } else if (window.location.hash !== targetHash) {
+      window.history.replaceState({ tab: tabToUse }, '', targetHash)
     }
     // #1847/#2323 (Option B): re-fire the onboarding-state load NOW that the
     // team exists — the mount-time refreshOnboarding() fired BEFORE the
@@ -6900,6 +7257,32 @@ function claimIntentInFlight() {
     setNewKeyExpiresAt(null) // #2426: expiry echo rides the show-once card
     // #4330 (review cycle 2, P2): the dialog's cap notice is per-session data.
     setKeyModalCapNotice('')
+    // #17585: clear export, re-auth, permission-graph, and matrix modal state on logout.
+    exportReqRef.current += 1
+    setExportDialog({
+      open: false,
+      orgId: '',
+      orgName: '',
+      graphId: null,
+      graphName: '',
+      format: 'tortoise',
+      liveOnly: false,
+      excludeEpisodic: false,
+      busy: false,
+      error: '',
+      notice: '',
+    })
+    setPermGraphId('')
+    setReauthOpen(false)
+    setReauthReason('')
+    pendingReauthRef.current = null
+    reauthRetriedRef.current = false
+    setNewKeyMatrix({
+      mode: 'all',
+      allCaps: { ...emptyCaps(), read: true, write: true, delete: true },
+      graphs: {},
+      spaces: {},
+    })
     // #4429: the rotate outcomes belong to the old user. (A team switch
     // deliberately does NOT clear them — see `switchTeam`.)
     setRotateOutcomes({})
@@ -7703,6 +8086,33 @@ function claimIntentInFlight() {
     // so a stale dialog notice would render the PREVIOUS team's limit under the
     // new team's header.
     setKeyModalCapNotice('')
+    // #17585: invalidate any in-flight export or re-auth flow from the prior org
+    // and clear org-scoped permission graph selection.
+    exportReqRef.current += 1
+    setExportDialog({
+      open: false,
+      orgId: '',
+      orgName: '',
+      graphId: null,
+      graphName: '',
+      format: 'tortoise',
+      liveOnly: false,
+      excludeEpisodic: false,
+      busy: false,
+      error: '',
+      notice: '',
+    })
+    setPermGraphId('')
+    setReauthOpen(false)
+    setReauthReason('')
+    pendingReauthRef.current = null
+    reauthRetriedRef.current = false
+    setNewKeyMatrix({
+      mode: 'all',
+      allCaps: { ...emptyCaps(), read: true, write: true, delete: true },
+      graphs: {},
+      spaces: {},
+    })
     const prevOrgId = currentOrgId
     const prevMapRoute = mapRoute
     const prevMapHash = window.location.hash
@@ -8023,7 +8433,126 @@ function claimIntentInFlight() {
     const t = teams.find((x) => x.org_id === currentOrgId)
     return !!t && (t.role === 'owner' || t.role === 'admin')
   }
+  function roleIsOwner() {
+    const t = teams.find((x) => x.org_id === currentOrgId)
+    return !!t && t.role === 'owner'
+  }
   const isOwnerAdmin = roleIsOwnerAdmin()
+  const isOwner = roleIsOwner()
+
+  async function runExportRequest(spec) {
+    if (!spec || !spec.orgId) return
+    const reqSeq = ++exportReqRef.current
+    setExportDialog((prev) => ({
+      ...prev,
+      open: true,
+      orgId: spec.orgId,
+      orgName: spec.orgName || prev.orgName || '',
+      graphId: spec.graphId || null,
+      graphName: spec.graphName || '',
+      format: spec.format || 'tortoise',
+      liveOnly: Boolean(spec.liveOnly),
+      excludeEpisodic: Boolean(spec.excludeEpisodic),
+      busy: true,
+      error: '',
+      notice: '',
+    }))
+    try {
+      const outcome = await executeExportDownload(spec)
+      if (exportReqRef.current !== reqSeq) return
+      if (outcome.status === 'reauth_required') {
+        if (reauthRetriedRef.current) {
+          reauthRetriedRef.current = false
+          setExportDialog((prev) => ({
+            ...prev,
+            busy: false,
+            error: REAUTH_EXCEEDED_MESSAGE,
+          }))
+          return
+        }
+        reauthRetriedRef.current = false
+        pendingReauthRef.current = { exportSpec: spec }
+        setReauthReason('For security, sign in again before exporting your graph data.')
+        // Suspend ExportDialog before opening ReauthDialog so ExportDialog's
+        // background inertness does not lock out the header-mounted ReauthDialog.
+        setExportDialog((prev) => ({ ...prev, open: false, busy: false, error: '' }))
+        if (!identityInv && !identityLoading) {
+          void fetchIdentity()
+        }
+        setReauthOpen(true)
+        return
+      }
+      reauthRetriedRef.current = false
+      if (outcome.status === 'ok') {
+        setExportDialog((prev) => ({
+          ...prev,
+          busy: false,
+          error: '',
+          notice: `Export downloaded (${outcome.filename}).`,
+        }))
+      } else {
+        setExportDialog((prev) => ({
+          ...prev,
+          busy: false,
+          error: outcome.message || 'Export failed.',
+        }))
+      }
+    } catch (err) {
+      if (exportReqRef.current !== reqSeq) return
+      setExportDialog((prev) => ({
+        ...prev,
+        busy: false,
+        error: err?.message || 'Export failed — try again.',
+      }))
+    }
+  }
+
+  function openExportDialog(graph = null) {
+    rememberFocusedTrigger(exportDialogRestoreRef)
+    reauthRetriedRef.current = false
+    setExportDialog({
+      open: true,
+      orgId: permissionsOrgId,
+      orgName: currentOrgName,
+      graphId: graph ? (canonicalGraphId(graph) || graph.graph_id) : null,
+      graphName: graph ? (graph.name || graph.graph_id) : '',
+      format: 'tortoise',
+      liveOnly: false,
+      excludeEpisodic: false,
+      busy: false,
+      error: '',
+      notice: '',
+    })
+  }
+
+  function openNewKeyModal({ graph = null } = {}) {
+    rememberFocusedTrigger(keyModalRestoreRef)
+    setKeyModalStage('form')
+    setError('')
+    setNewKeyName(graph ? `${graph.name || graph.graph_id} key` : '')
+    setNewKeyExpiryPreset('30')
+    setNewKeyExpiryDate('')
+    setNewKeyWritesTo(KEY_GRAPH_ALL)
+    setNewKeyReadsMode(KEY_READS_NONE)
+    setNewKeyReadGraphIds([])
+    const gid = graph ? canonicalGraphId(graph) : ''
+    if (gid && gid !== 'default') {
+      setNewKeyMatrix({
+        mode: 'selected',
+        allCaps: emptyCaps(),
+        graphs: { [gid]: { ...emptyCaps(), read: true, write: true, delete: true } },
+        spaces: {},
+      })
+    } else {
+      setNewKeyMatrix({
+        mode: 'all',
+        allCaps: { ...emptyCaps(), read: true, write: true, delete: true },
+        graphs: {},
+        spaces: {},
+      })
+    }
+    setKeyModalCapNotice(''); setKeyModalOpen(true)
+  }
 
   async function loadGraphs(orgId) {
     const tok = sessionTokenRef.current
@@ -9106,7 +9635,12 @@ function claimIntentInFlight() {
       const days = newKeyExpiryPreset === 'never' ? null
         : (newKeyExpiryPreset === 'custom' ? expiryDaysFromDate(newKeyExpiryDate)
           : Number(newKeyExpiryPreset))
-      const mk = await mintKey('', newKeyName.trim() || undefined, days, newKeyWritesTo, newKeyReadsMode, newKeyReadGraphIds)
+      const matrixPayload = apiKeyPayloadFromMatrix(newKeyMatrix, graphs)
+      if (matrixPayload && matrixPayload.__invalid) {
+        setError(matrixPayload.__invalid)
+        return null
+      }
+      const mk = await mintKey('', newKeyName.trim() || undefined, days, newKeyWritesTo, newKeyReadsMode, newKeyReadGraphIds, matrixPayload)
       // Identity guard BEFORE any UI write: a team switch during the POST must
       // not render this team's plaintext key card or key table under the new
       // team's header (switchTeam's setNewKey(null) already ran for the new team).
@@ -10118,10 +10652,130 @@ function claimIntentInFlight() {
   // an infinite loop. The team is read from the ref at call time.
   const prevTabForBackupsRef = React.useRef(tab)
   React.useEffect(() => {
-    const entered = prevTabForBackupsRef.current !== 'graphs' && tab === 'graphs'
+    const entered = prevTabForBackupsRef.current !== 'access' && tab === 'access'
     prevTabForBackupsRef.current = tab
     if (entered && orgIdRef.current) loadBackups('').catch(() => {})
   }, [tab])
+
+  // #17585: Team/Enterprise Advanced Permission Management hook (declared
+  // unconditionally before any early returns per Rules of Hooks).
+  const activePermissionsOrgId = currentOrgId || team?.org_id || team?.id || ''
+  const permGraphRows = selectorGraphs(graphs)
+  const effectivePermGraphId = permGraphRows.length > 0
+    ? (permGraphRows.some((g) => g.graph_id === permGraphId) ? permGraphId : permGraphRows[0].graph_id)
+    : (graphsStatus === 'ok' ? 'default' : (permGraphId || 'default'))
+  React.useEffect(() => {
+    if (graphsStatus !== 'ok' || !permGraphId) return
+    if (!permGraphRows.some((g) => g.graph_id === permGraphId)) {
+      setPermGraphId(permGraphRows[0]?.graph_id || '')
+    }
+  }, [graphsStatus, permGraphId, graphs])
+  const permData = usePermissionsData({
+    permRequest: api,
+    orgId: activePermissionsOrgId,
+    graphId: effectivePermGraphId,
+    enabled: Boolean(
+      authed
+      && team
+      && isOwnerAdmin
+      && (tab === 'access' || isAdvancedPermissionsTier(team)),
+    ),
+  })
+  const connectedAgentsSession = useConnectedAgentsSession(Boolean(authed && authMode === 'session'))
+
+  const permissionsOrgId = currentOrgId || team?.org_id || team?.id
+  const advancedPermissions = !permData.unsupported && isAdvancedPermissionsTier(team, permData.config?.entitled === true)
+  const baseAccessSubTabs = accessSubTabsForTier(team, {
+    permEntitled: permData.config?.entitled === true,
+    permUnsupported: !advancedPermissions && isAdvancedPermissionsTier(team, permData.config?.entitled === true),
+    memberCount: Array.isArray(members) ? members.length : 0,
+    isOwnerAdmin,
+  })
+  const effectiveAccessSubTab = baseAccessSubTabs.some((t) => t.id === accessSubTab)
+    ? accessSubTab
+    : (accessSubTab === 'people' ? 'people' : baseAccessSubTabs[0].id)
+  const accessSubTabs = (
+    effectiveAccessSubTab === 'people' && !baseAccessSubTabs.some((t) => t.id === 'people')
+      ? [
+        baseAccessSubTabs[0],
+        { id: 'people', label: 'Collaborators' },
+        ...baseAccessSubTabs.slice(1),
+      ]
+      : baseAccessSubTabs
+  )
+
+  // Reconcile persisted one-time Public API key only when its backing endpoint
+  // is explicitly revoked or loses all of its published Spaces (e.g. deleted
+  // under Graphs & Spaces). Transient omissions in a stale config snapshot
+  // never discard an unacknowledged one-time key.
+  React.useEffect(() => {
+    const orgId = permissionsOrgId
+    if (!orgId) return
+    const issued = publicApiKeysByOrg[orgId]
+    if (!issued) return
+    const cfg = permData.config
+    if (!cfg || (cfg.org_id && cfg.org_id !== orgId)) return
+    const issuedScopes = Array.isArray(issued.allowed_scope_ids) ? issued.allowed_scope_ids : []
+    const deletedSpaces = permData.deletedSpaceIds
+    const lostAllSpaces = Boolean(
+      issuedScopes.length > 0
+      && deletedSpaces
+      && deletedSpaces.size > 0
+      && issuedScopes.every((sid) => deletedSpaces.has(sid)),
+    )
+    if (lostAllSpaces) {
+      setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
+      permData.clearEndpointFeedback?.('create')
+      return
+    }
+    const serverSnap = permData.serverEndpointsSnapshot
+    if (serverSnap && !permData.loading && !permData.mutating && !permData.error) {
+      const explicitlyRevoked = Boolean(
+        (issued.key_id && serverSnap.revokedKeyIds?.has(issued.key_id))
+        || (!issued.key_id && issued.slug && serverSnap.revokedSlugs?.has(issued.slug)),
+      )
+      if (explicitlyRevoked) {
+        setPublicApiKeysByOrg((prev) => withIssuedKey(prev, orgId, null))
+        permData.clearEndpointFeedback?.('create')
+      }
+    }
+  }, [
+    permissionsOrgId,
+    publicApiKeysByOrg,
+    permData.config,
+    permData.deletedSpaceIds,
+    permData.serverEndpointsSnapshot,
+    permData.loading,
+    permData.mutating,
+    permData.error,
+    permData.clearEndpointFeedback,
+  ])
+
+  const graphDeleteArmed = tab === 'access' && effectiveAccessSubTab === 'graphs' && roleIsOwnerAdmin() && !!confirmDeleteId
+    && graphs.some((g) => g.graph_id === confirmDeleteId)
+  React.useEffect(() => {
+    if (!graphDeleteArmed || typeof document === 'undefined') return undefined
+    const el = graphDeleteDialogRef.current
+    if (!el) return undefined
+    const release = applyBackgroundInert(el, document)
+    graphDeleteInertRef.current = release
+    if (typeof el.focus === 'function'
+      && !(el.contains && el.contains(document.activeElement))) el.focus()
+    return () => { graphDeleteInertRef.current = null; release() }
+  }, [graphDeleteArmed])
+  const otherBlockingModalOpen = Boolean(
+    exportDialog.open || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen || revealKey,
+  )
+  React.useEffect(() => {
+    if (!confirmDeleteId) return
+    const onGraphsView = tab === 'access' && effectiveAccessSubTab === 'graphs' && roleIsOwnerAdmin()
+    if (!onGraphsView || otherBlockingModalOpen) {
+      if (graphDeleteInertRef.current) graphDeleteInertRef.current()
+      graphDeleteRestoreRef.current = null
+      setConfirmDeleteId(null)
+      setDeleteConfirmTyped('')
+    }
+  }, [confirmDeleteId, tab, effectiveAccessSubTab, teams, currentOrgId, otherBlockingModalOpen])
 
   if (checking) {
     return (
@@ -10449,18 +11103,21 @@ function claimIntentInFlight() {
   // `onboardingRefreshedAtDoneRef` is reset on entry so the existing
   // step-3 landing refresh re-reads the server projection on this visit (its
   // once-per-landing latch, see the effect near its declaration).
-  function syncTabHash(nextTab) {
-    if (typeof window === 'undefined' || nextTab === 'map') return
-    const nextHash = '#/' + nextTab
+  function syncTabHash(nextTab, opts = {}) {
+    if (typeof window === 'undefined') return
+    const norm = normalizeNavTarget(nextTab, opts)
+    if (!norm) return
+    if (norm.tab === 'map' && !norm.knowledgeSources && !opts.mapRoute) return
+    const nextHash = (norm.tab === 'map' && opts.mapRoute)
+      ? buildMapHash(opts.mapRoute)
+      : buildDashboardHash(norm)
     if (window.location.hash === nextHash) return
-    // This pushState has no tab-sync effect behind it to consume the #2528
-    // guard, so clear any stale flag from an earlier programmatic push.
     programmaticTabChangeRef.current = false
-    window.history.pushState({ tab: nextTab }, '', nextHash)
+    window.history.pushState({ tab: norm.tab }, '', nextHash)
   }
-  function goTab(nextTab) {
-    setTab(nextTab)
-    syncTabHash(nextTab)
+  function goTab(nextTab, opts = {}) {
+    setTab(nextTab, opts)
+    syncTabHash(nextTab, opts)
   }
   function openResumeWizard() {
     setWizardPaused(false)
@@ -11112,7 +11769,7 @@ function claimIntentInFlight() {
                                       nothing to do with. */}
                                   <p className="dim small integration-disclosure">
                                     Captured sessions are filed to your Organization&apos;s graph. View or delete them anytime in
-                                    Settings → Captured sessions.
+                                    Knowledge → Sources → Captured sessions.
                                   </p>
                                   {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
                                 </div>
@@ -11424,6 +12081,8 @@ function claimIntentInFlight() {
   // is computed there and consumed nowhere. The prop is kept (deleting it moves
   // the world-projection census and its generated snapshot for no behavioural
   // gain); the archived legacy wizard block is the only other pass and is dead.
+  const currentOrgOnboarding =
+    onboarding && (!currentOrgId || onboardingOrgId === currentOrgId) ? onboarding : null
   const memorySourcesProps = {
     state: onboarding,
     loading: onboardingLoading,
@@ -11510,7 +12169,7 @@ function claimIntentInFlight() {
           <button
             className="ghost small"
             disabled={welcomeProvisioning || welcomeProvisionError || !welcomeHasOrg}
-            onClick={() => { if (wizardStep >= 4) setWizardDone(true); window.history.replaceState({}, '', '#/' + tab); setWelcomeMode(false); setWizardDurableKey(''); setWizardDurablePaste(''); setWizardDurableError(''); setWizardDurableCapped(false); setWizardShowPaste(false); setWizardPaused(false); setKeyModalOpen(false); setKeyModalStage('form'); if (wizardStep >= 2) setWelcomeKey(''); finishWelcomeLoads() }}
+            onClick={() => { if (wizardStep >= 4) setWizardDone(true); window.history.replaceState({}, '', currentRouteHash()); setWelcomeMode(false); setWizardDurableKey(''); setWizardDurablePaste(''); setWizardDurableError(''); setWizardDurableCapped(false); setWizardShowPaste(false); setWizardPaused(false); setKeyModalOpen(false); setKeyModalStage('form'); if (wizardStep >= 2) setWelcomeKey(''); finishWelcomeLoads() }}
           >
             Open my dashboard →
           </button>
@@ -12309,7 +12968,7 @@ function claimIntentInFlight() {
                     <div className="data-sources">
                       <p className="dim" style={{ lineHeight: 1.6 }}>
                         Choose what Tortoise should remember. Everything here is optional, and you can
-                        change it anytime in Settings → Data sources.
+                        change it anytime in Settings → Integrations.
                       </p>
                       <MemorySources
                         {...memorySourcesProps}
@@ -12805,7 +13464,180 @@ function claimIntentInFlight() {
     )
   }
 
-  const permissionsOrgId = currentOrgId || team?.org_id || team?.id
+  const dashboardKeyLoginNode = (team && !team.anon && isOwnerAdmin && authMode === 'session') ? (
+    <div className="toggle-row">
+      <button
+        className="switch"
+        role="switch"
+        aria-checked={team.dashboard_key_login !== false}
+        data-on={team.dashboard_key_login !== false}
+        onClick={toggleDashboardKeyLogin}
+        disabled={toggleBusy}
+        aria-label="API key dashboard login"
+      />
+      <div className="toggle-body">
+        <h4>
+          API key dashboard login{' '}
+          {team.dashboard_key_login !== false && <span style={{ color: 'var(--accent,#06b6d4)' }}>(recommended: disable)</span>}
+          {team.dashboard_key_login === false && <span style={{ color: 'var(--green,#4ade80)' }}>disabled ✓</span>}
+        </h4>
+        {team.dashboard_key_login !== false && (
+          <p>
+            We recommend disabling your API key as a dashboard sign-in
+            method. The key stays valid for graph operations — managing
+            keys, restoring backups, and billing will require your
+            GitHub/Google sign-in instead.
+          </p>
+        )}
+        {team.dashboard_key_login === false && (
+          <p>
+            Your API key can no longer sign in to this dashboard. It
+            still works for graph operations (SDK, CLI, MCP).
+          </p>
+        )}
+        {toggleError && <p className="error" role="alert">{toggleError}</p>}
+      </div>
+    </div>
+  ) : null
+
+  const billingContent = team ? (
+    <section className="billing">
+      <div className="row">
+        <h2>Billing — {currentOrgName || 'this organization'}</h2>
+        {teams.length > 1 && (
+          <select
+            className="billing-team-select"
+            aria-label="Billing organization"
+            value={currentOrgId || ''}
+            onChange={(e) => { switchTeam(e.target.value); setTab('billing') }}
+          >
+            {teams.map((t) => (
+              <option key={t.org_id} value={t.org_id}>{t.org_name}</option>
+            ))}
+          </select>
+        )}
+        {canManageSubscription && (
+          <button className="tier-badge tier-manage" onClick={manageBilling} disabled={billingPending}>
+            {billingPending ? 'Opening portal…' : 'Manage subscription'}
+          </button>
+        )}
+      </div>
+
+      <div className="card" style={{ marginBottom: 24 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+          <div>
+            <span className="tier-badge">{(TIER_LABELS[team.tier] || team.tier || 'free')} plan</span>
+            {team.subscription_status && (
+              <span className="dim small" style={{ marginLeft: '0.5rem' }}>
+                {STATUS_LABELS[team.subscription_status] || team.subscription_status}
+              </span>
+            )}
+          </div>
+          {team.customer_email && <span className="dim small">Billing: {team.customer_email}</span>}
+        </div>
+        <div className="cards" style={{ marginTop: 12, marginBottom: 0 }}>
+          <div className="card"><div className="card-val">{ingestState ? ingestState.text : '—'}</div><div className="card-label">Ingest tokens</div></div>
+          <div className="card"><div className="card-val">{storageState ? storageState.text : '—'}</div><div className="card-label">{storageState ? storageState.caption : 'Storage'}</div></div>
+          <div className="card"><div className="card-val">{recallState ? recallState.text : '—'}</div><div className="card-label">{recallState ? recallState.caption : 'Accelerated recall'}</div></div>
+          <div className="card"><div className="card-val">{team.graph_ready === false ? '—' : (team.point_count ?? 0)}</div><div className="card-label">Memories</div></div>
+          <div className="card"><div className="card-val">{team.max_graphs == null ? '∞' : team.max_graphs}</div><div className="card-label">Graphs</div></div>
+          <div className="card"><div className="card-val">{team.max_users == null ? '∞' : team.max_users}</div><div className="card-label">Collaborators</div></div>
+        </div>
+        {ingestState && ingestState.measured && ingestState.max > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
+              <div style={{ width: `${ingestState.pct}%`, background: nodeBarColor(ingestState.level), height: '100%' }} />
+            </div>
+            <p className="dim small" style={{ marginTop: 6 }}>{ingestState.pct}% of ingest tokens</p>
+          </div>
+        )}
+        {storageState && storageState.measured && storageState.max > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
+              <div style={{ width: `${storageState.pct}%`, background: nodeBarColor(storageState.level), height: '100%' }} />
+            </div>
+            <p className="dim small" style={{ marginTop: 6 }}>{storageState.pct}% of storage</p>
+          </div>
+        )}
+        {recallState && recallState.measured && recallState.max > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
+              <div style={{ width: `${recallState.pct}%`, background: nodeBarColor(recallState.level), height: '100%' }} />
+            </div>
+            <p className="dim small" style={{ marginTop: 6 }}>{recallState.pct}% of accelerated recall</p>
+            {recallHint && (
+              <p className="dim small" style={{ marginTop: 4 }}>
+                {recallHint}{' '}
+                {canManageSubscription ? (
+                  <button type="button" className="ghost small" onClick={manageBilling} disabled={billingPending}>
+                    {billingPending ? 'Opening portal…' : 'Manage subscription'}
+                  </button>
+                ) : nodeNext ? (
+                  <button type="button" className="ghost small" onClick={() => upgradeToPrice(team.checkout_price_ids[nodeNext.tier])} disabled={checkoutPending}>
+                    {checkoutPending ? 'Opening checkout…' : `Upgrade to ${nodeNext.label}`}
+                  </button>
+                ) : null}
+              </p>
+            )}
+          </div>
+        )}
+        {hasActiveSubscription && (
+          <p className="dim small" style={{ marginTop: 8 }}>
+            Changes to your plan (upgrade, downgrade, cancel, invoices) go through the Stripe customer portal.
+          </p>
+        )}
+      </div>
+
+      <div className="row" style={{ alignItems: 'baseline', marginBottom: 10 }}>
+        <h3 style={{ fontSize: 15, marginBottom: 0 }}>Plans</h3>
+        <a className="ghost small" href={COMPARE_PLANS_URL} target="_blank" rel="noreferrer">Compare plans</a>
+      </div>
+      <p className="dim small" style={{ marginBottom: 10 }}>
+        Every account includes <strong>one free organization</strong>. A second organization
+        needs its own paid subscription — start one from the account menu&apos;s
+        “+ Create new organization”.
+      </p>
+      {billingNotice && (
+        <p className="dim small" role="status" style={{ marginBottom: 10 }}>
+          {billingNotice}{' '}
+          <button type="button" className="ghost small" onClick={() => setBillingNotice('')}>Dismiss</button>
+        </p>
+      )}
+      <div className="plans-grid">
+        {planOptions().map((p) => {
+          const current = p.tier === team.tier
+          const hasPrice = Boolean(team.checkout_price_ids?.[p.tier])
+          return (
+            <div key={p.tier} className={`plan-card${current ? ' current' : ''}`}>
+              <div className="plan-card-head">
+                <strong>{p.label}</strong>
+                {p.popular && !current && <span className="dim small">popular</span>}
+                {current && <span className="tier-badge" style={{ fontSize: 10, padding: '1px 8px' }}>Current plan</span>}
+              </div>
+              <div className="plan-price">
+                {p.price === 0 ? '$0' : `$${p.price}`}<span className="dim small">/mo</span>
+              </div>
+              <ul className="plan-limits">
+                {p.limits.map((l) => <li key={l}>{l}</li>)}
+              </ul>
+              {p.overageLine && (
+                <p className="dim small" style={{ marginTop: 6 }}>{p.overageLine}</p>
+              )}
+              {current ? null : canManageSubscription ? (
+                <button className="ghost" onClick={manageBilling} disabled={billingPending}>
+                  {billingPending ? 'Opening portal…' : 'Manage subscription'}
+                </button>
+              ) : p.tier === 'free' ? (
+                <button className="ghost" disabled title="The free plan needs no checkout">Free — no card needed</button>
+              ) : (
+                <UpgradeCta priceId={hasPrice ? team.checkout_price_ids[p.tier] : ''} anyConfigured={Object.keys(team.checkout_price_ids || {}).length > 0} onUpgrade={() => upgradeToPrice(team.checkout_price_ids[p.tier])} pending={checkoutPending} className="btn-primary" block />
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  ) : null
 
   return (
     <div className="app">
@@ -12843,19 +13675,23 @@ function claimIntentInFlight() {
       )}
       <header className="dash-header">
         <div className="logo">Tortoise</div>
-        <nav ref={navRef} className={navFadesRight ? 'nav-fade-right' : undefined}>
-          <button className={tab === 'overview' ? 'active' : ''} onClick={() => { goTab('overview'); setSelectedSessionId(null); setSessionDetail(null); }}>Overview</button>
-          <button className={tab === 'map' ? 'active' : ''} data-tab="map" onClick={() => goTab('map')}>Map</button>
-          <button className={tab === 'keys' ? 'active' : ''} data-tab="keys" onClick={() => { goTab('keys'); setSelectedSessionId(null); setSessionDetail(null); }}>API Keys</button>
-          <button className={tab === 'graphs' ? 'active' : ''} data-tab="graphs" onClick={() => goTab('graphs')}>Graphs</button>
-          <button className={tab === 'members' ? 'active' : ''} onClick={() => goTab('members')}>Members</button>
-          {/* #1623: Billing — plan, usage, upgrade/portal. Session-gated like
-              the rest of the dashboard (anon teams get the Protect screen). */}
-          <button className={tab === 'billing' ? 'active' : ''} onClick={() => goTab('billing')}>Billing</button>
-          {/* #2000 (W4): Settings — the 7th tab (R2-11), owner of Memory
-              sources + GitHub connect + Setup guide + capture view/delete
-              homes (P3). W6/W9 consume (single-owner R2-10). */}
-          <button className={tab === 'settings' ? 'active' : ''} data-tab="settings" onClick={() => goTab('settings')}>Settings</button>
+        <nav ref={navRef} className={navFadesRight ? 'nav-fade-right' : undefined} aria-label="Primary navigation">
+          {TOP_NAV_TABS.map((item) => (
+            <button
+              key={item.id}
+              className={tab === item.id ? 'active' : ''}
+              data-tab={item.dataTab}
+              onClick={() => {
+                goTab(item.id)
+                if (item.id !== 'map') {
+                  setSelectedSessionId(null)
+                  setSessionDetail(null)
+                }
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
         </nav>
         {/* #2332: the right-side controls (Setup + account blob) are one
             atomic cluster — the CSS keeps them grouped at every width and
@@ -12912,12 +13748,38 @@ function claimIntentInFlight() {
             <span className="account-chevron" aria-hidden="true">▾</span>
           </button>
           <ReauthDialog
-        open={reauthOpen}
+        open={reauthDialogVisible}
+        dialogRef={reauthDialogRef}
         busy={reauthBusy}
         error={reauthError}
+        reason={reauthReason}
         providers={(identityInv && identityInv.methods || []).map((x) => x.provider)}
         passwordMode={reauthPasswordMode}
-        onClose={() => { closeReauth(); pendingReauthRef.current = null; setReauthPasswordMode(false) }}
+        identityLoading={identityLoading}
+        identityError={identityError}
+        onRetryIdentity={fetchIdentity}
+        onClose={() => {
+          const pendingExport = pendingReauthRef.current?.exportSpec || null
+          closeReauth()
+          pendingReauthRef.current = null
+          setReauthPasswordMode(false)
+          setReauthReason('')
+          if (pendingExport) {
+            setExportDialog((prev) => ({
+              ...prev,
+              open: true,
+              orgId: pendingExport.orgId || prev.orgId || '',
+              orgName: pendingExport.orgName || prev.orgName || '',
+              graphId: pendingExport.graphId || null,
+              graphName: pendingExport.graphName || '',
+              format: pendingExport.format || 'tortoise',
+              liveOnly: Boolean(pendingExport.liveOnly),
+              excludeEpisodic: Boolean(pendingExport.excludeEpisodic),
+              busy: false,
+              error: '',
+            }))
+          }
+        }}
         onPassword={handleReauthPassword}
         onProvider={handleReauthProvider}
       />
@@ -12957,7 +13819,7 @@ function claimIntentInFlight() {
                     value={newKeyName}
                     maxLength={64}
                     onChange={(e) => setNewKeyName(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && !(newKeyExpiryPreset === 'custom' && !expiryDaysFromDate(newKeyExpiryDate)) && (async () => { setKeyModalBusy(true); setKeyModalStage('form'); const mk = await createKey(); setKeyModalBusy(false); if (mk) setKeyModalStage('done') })()}
+                    onKeyDown={(e) => e.key === 'Enter' && !keyModalBusy && validateApiKeyMatrix(newKeyMatrix, graphs).ok && !(newKeyExpiryPreset === 'custom' && !expiryDaysFromDate(newKeyExpiryDate)) && (async () => { setKeyModalBusy(true); setKeyModalStage('form'); const mk = await createKey(); setKeyModalBusy(false); if (mk) setKeyModalStage('done') })()}
                   />
                   <select
                     aria-label="Expiry"
@@ -12979,66 +13841,23 @@ function claimIntentInFlight() {
                     />
                   )}
                 </div>
-                <div className="key-create-options">
-                  <label className="key-create-option">
-                    <span>Writes to</span>
-                    <select
-                      aria-label="Writes to"
-                      value={newKeyWritesTo}
-                      onChange={(e) => {
-                        setNewKeyWritesTo(e.target.value)
-                        setNewKeyReadsMode(KEY_READS_NONE)
-                        setNewKeyReadGraphIds([])
-                      }}
-                    >
-                      {keyWriteGraphOptions(graphs).map((g) => (
-                        <option key={g.id} value={g.id}>{g.name}</option>
-                      ))}
-                    </select>
-                  </label>
-                  {newKeyWritesTo !== KEY_GRAPH_ALL && (
-                    <label className="key-create-option">
-                      <span>Also reads</span>
-                      <select
-                        aria-label="Also reads"
-                        value={newKeyReadsMode}
-                        onChange={(e) => {
-                          const mode = e.target.value
-                          setNewKeyReadsMode(mode)
-                          if (mode !== KEY_READS_SELECTED) setNewKeyReadGraphIds([])
-                        }}
-                      >
-                        <option value={KEY_READS_NONE}>None</option>
-                        <option value={KEY_READS_ALL}>All graphs</option>
-                        {keyAlsoReadsGraphs(graphs, newKeyWritesTo).length > 0 && (
-                          <option value={KEY_READS_SELECTED}>Selected graphs…</option>
-                        )}
-                      </select>
-                    </label>
+                <div className="key-create-matrix" style={{ marginTop: 12 }}>
+                  <PermissionMatrix
+                    value={newKeyMatrix}
+                    onChange={setNewKeyMatrix}
+                    graphs={graphs}
+                    advanced={false}
+                    allowAllGraphs
+                    disabled={keyModalBusy}
+                    ariaLabel="New API key permissions"
+                    idPrefix="new-key-pm"
+                  />
+                  {!validateApiKeyMatrix(newKeyMatrix, graphs).ok && (
+                    <p className="error small" role="alert" style={{ marginTop: 6 }}>
+                      {validateApiKeyMatrix(newKeyMatrix, graphs).error}
+                    </p>
                   )}
                 </div>
-                {newKeyWritesTo !== KEY_GRAPH_ALL && newKeyReadsMode === KEY_READS_SELECTED && (
-                  <div className="key-create-reads" role="group" aria-label="Also reads graphs">
-                    {keyAlsoReadsGraphs(graphs, newKeyWritesTo).map((g) => (
-                      <label key={g.id} className="key-create-read-option">
-                        <input
-                          type="checkbox"
-                          checked={newKeyReadGraphIds.includes(g.id)}
-                          onChange={(e) => {
-                            setNewKeyReadGraphIds((prev) => {
-                              if (e.target.checked) return [...new Set([...prev, g.id])]
-                              return prev.filter((id) => id !== g.id)
-                            })
-                          }}
-                        />
-                        <span>{g.name}</span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-                <p className="dim small" data-key-scope-hint>
-                  {keySummaryLine(newKeyWritesTo, newKeyReadsMode, newKeyReadGraphIds, graphs)}
-                </p>
                 <div className="new-key-actions">
                   {/* #4330 (review cycle 2, P2): Cancel routes through the same
                       guarded dismiss as the backdrop/Done, so it clears the
@@ -13048,7 +13867,7 @@ function claimIntentInFlight() {
                   <button className="ghost" onClick={dismissKeyModal} disabled={keyModalBusy}>Cancel</button>
                   <button
                     onClick={async () => { setKeyModalBusy(true); const mk = await createKey(); setKeyModalBusy(false); if (mk) setKeyModalStage('done') }}
-                    disabled={keyModalBusy || (newKeyExpiryPreset === 'custom' && !expiryDaysFromDate(newKeyExpiryDate))}
+                    disabled={keyModalBusy || !validateApiKeyMatrix(newKeyMatrix, graphs).ok || (newKeyExpiryPreset === 'custom' && !expiryDaysFromDate(newKeyExpiryDate))}
                   >{keyModalBusy ? 'Creating…' : 'Create key'}</button>
                 </div>
                 {/* #4330: the failure reason must render INSIDE the modal. A
@@ -13122,8 +13941,11 @@ function claimIntentInFlight() {
                   )}
                 </div>
               </div>
-              <button className="account-menu-profile" onClick={() => { setTab('profile'); setAccountMenuOpen(false) }}>
+              <button className="account-menu-profile" onClick={() => { goTab('profile', { profileSection: 'login' }); setAccountMenuOpen(false) }}>
                 Profile
+              </button>
+              <button className="account-menu-profile" data-account-connected-agents="true" onClick={() => { goTab('profile', { profileSection: 'agents' }); setAccountMenuOpen(false) }}>
+                Connected Agents
               </button>
               <div className="account-menu-micro-divider" />
               <button className="account-menu-logout" onClick={logout}>
@@ -13658,30 +14480,26 @@ function claimIntentInFlight() {
             <div className="cards">
               <OverviewConnectionCard state={onboarding} loading={onboardingLoading} />
               <OverviewDigestCard points={team.point_count ?? 0} />
-              <OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => setTab('settings')} />
+              <OverviewNextActionCard state={onboarding} loading={onboardingLoading} onOpenSettings={() => goTab('settings', { settingsSection: 'general' })} />
             </div>
             <div className="overview-actions" style={{ marginTop: 12 }}>
-              <button type="button" className="ghost small" onClick={() => setTab('map')}>
+              <button type="button" className="ghost small" onClick={() => goTab('map', { mapRoute: { kind: 'index', id: null } })}>
                 Open Goal &amp; Decision Map →
               </button>
             </div>
           </section>
         )}
 
-        {/* #2000 (W4): Settings — the 7th tab (R2-11), owner of Memory
-            sources + GitHub connect + Setup guide + capture view/delete
-            homes (P3). Renders when the team is loaded (mirrors the Billing
-            tab gate). W6/W9 consume later (single-owner R2-10). */}
         {tab === 'settings' && team && (
           <SettingsTab
-            state={onboarding}
+            key={currentOrgId || 'no-org'}
+            section={settingsSection}
+            onSelectSection={(nextSec) => goTab('settings', { settingsSection: nextSec })}
+            state={currentOrgOnboarding}
             loading={onboardingLoading}
-            // #2005 (W9): door — Settings owns the Setup-guide home; the
-            // resume button opens the wizard at the step THIS card reports as
-            // open (openResumeWizard), so the card and the door agree.
             onResumeSetup={openResumeWizard}
             github={wizardGithub}
-            githubConnected={!!(onboarding && onboarding.github_connected)}
+            githubConnected={!!(currentOrgOnboarding && currentOrgOnboarding.github_connected)}
             reposCount={reposLoaded && !reposLoadFailed ? reposList.length : null}
             onConnectGithub={wizardConnectGithub}
             githubError={memoryErrors.issues}
@@ -13691,38 +14509,32 @@ function claimIntentInFlight() {
             onConfirmGithubDisconnect={disconnectGithub}
             githubDisconnectDialogRef={githubDisconnectDialogRef}
             sessions={sessions}
-            sessionsOn={!!(onboarding && onboarding.session_recording)}
-            sessionsLoading={onboardingLoading}
+            sessionsOn={currentOrgOnboarding ? Boolean(currentOrgOnboarding.session_recording) : null}
             sessionsLoaded={sessionsLoaded}
-            onRetrySessions={retrySessions}
-            selectedSessionId={selectedSessionId}
-            onViewSession={fetchSessionDetail}
-            onClearSessionDetail={clearSessionDetail}
-            sessionDetail={sessionDetail}
-            detailLoading={detailLoading}
-            sessionDetailError={sessionDetailError}
-            onDeleteSession={deleteCapturedSession}
-            deletingSessionId={sessionDeletingId}
-            sessionsActionError={sessionsActionError}
-            onClearSessionsActionError={() => setSessionsActionError(null)}
             memorySourcesProps={memorySourcesProps}
-            // #2728: the Configured-packs home (home 5). `graphs` is the prop
-            // this tab never carried — the graph selector needs it.
             graphs={graphs}
             orgId={currentOrgId}
-            permissions={isOwnerAdmin ? {
-              api, orgId: permissionsOrgId,
-              members: membersStatus === 'ok' ? members : [],
-              onBilling: () => goTab('billing'),
-              graphsStatus,
-              onRetryGraphs: () => loadGraphs(currentOrgId),
-              issued: permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null,
-              setIssued: next => setPublicApiKeysByOrg(prev => withIssuedKey(prev, permissionsOrgId, next)),
-            } : null}
+            team={team}
+            currentOrgName={currentOrgName}
+            isOwner={isOwner}
+            billingContent={billingContent}
+            dashboardKeyLoginNode={dashboardKeyLoginNode}
+            onOpenKnowledgeSources={() => goTab('map', { knowledgeSources: true })}
+            onOpenAccessActivity={advancedPermissions && isOwnerAdmin ? () => goTab('access', { accessSubTab: 'activity' }) : null}
+            onOpenConnectedAgents={() => goTab('profile', { profileSection: 'agents' })}
+            onOpenExportOrg={() => openExportDialog(null)}
+            requestedGithubSeq={settingsGithubSeq}
+            onGithubPanelRendered={handleGithubPanelRendered}
+            onConsumeGithubSeq={handleConsumeGithubSeq}
             hostedConnectors={isOwnerAdmin ? {
               api,
               orgId: permissionsOrgId,
               surface: 'settings',
+              deferModal: Boolean(
+                reauthDialogVisible || exportDialogVisible || revealKeyVisible
+                || keyModalOpen || packsGraphId || createTeamOpen
+                || githubDisconnectArmed || deleteAccountArmed,
+              ),
               initialOpenSource: hostedConnectorReturn?.sourceType || null,
               initialReturnStatus: hostedConnectorReturn?.status || null,
               initialReturnReason: hostedConnectorReturn?.reason || null,
@@ -13731,22 +14543,11 @@ function claimIntentInFlight() {
             } : null}
             packs={{
               graphId: packsHomeGraphId,
-              // 'idle' has not started yet; render it as loading so the home
-              // never flashes an empty count before the first read.
               status: packsHomeStatus === 'idle' ? 'loading' : packsHomeStatus,
               body: packsHomeBody,
               error: packsHomeError,
               canManage: isOwnerAdmin,
-              // A graph list that has not loaded yet is not "no graphs" — the
-              // empty copy must not be shown for a state we have not read.
-              // #2728 review P2-1: the three-way STATUS (loading / ok / error /
-              // denied), not the `graphsLoaded` boolean, is what the home reads:
-              // a failed load is not a load in progress, and a denied list is
-              // not an empty one. `graphsLoaded` stays true only on a 200, so
-              // it cannot answer either question on its own.
               graphsStatus,
-              // The error arm's retry: the SAME funnel every other refresh uses
-              // (team switch, delete, create) — never a bespoke fetch.
               onRetryGraphs: () => loadGraphs(currentOrgId),
               onSelectGraph: (gid) => {
                 setPacksHomeGraphId(gid)
@@ -13773,6 +14574,16 @@ function claimIntentInFlight() {
             addError={profileError}
             onResend={handleResend}
             resendBusy={profileBusy === 'resend'}
+            connectedAgentsProps={authMode === 'session' ? {
+              api,
+              currentOrgId: currentOrgId || '',
+              teams,
+              currentOrgGraphs: graphs,
+              currentOrgSpaces: (permData.config?.enabled && permData.config?.mode === 'enforce' && Array.isArray(permData.config?.spaces))
+                ? permData.config.spaces.filter((s) => s && s.preset !== 'restricted_exec_hr_finance')
+                : [],
+              session: connectedAgentsSession,
+            } : null}
           />
         )}
         {/* #4029: personal-account deletion lives on the Profile tab and only
@@ -13808,87 +14619,56 @@ function claimIntentInFlight() {
               // #8670: release the inert background BEFORE the restore — an inert
               // element is not focusable, so the restore would no-op (#2577).
               if (deleteAccountInertRef.current) deleteAccountInertRef.current()
-              restoreFocus(deleteAccountRestoreRef)
+              const restored = restoreFocus(deleteAccountRestoreRef)
+              if (!restored && typeof document !== 'undefined') {
+                const opener = document.querySelector('section[aria-labelledby="delete-account-heading"] > button')
+                if (opener && typeof opener.focus === 'function') opener.focus()
+              }
             }}
             onConfirm={deleteAccount}
             onDone={finishAccountDeletion}
             dialogRef={deleteAccountDialogRef}
           />
         )}
-        {tab === 'keys' && (
+        {tab === 'access' && (
+          <div className="access-shell" role="region" aria-label="Graphs and Access">
+            <div className="access-subnav" role="tablist" aria-label="Graphs and Access sections" aria-orientation="horizontal">
+              {accessSubTabs.map((st, idx) => {
+                const active = effectiveAccessSubTab === st.id
+                const qCount = st.id === 'activity' ? (permData.pendingQuarantineCount || 0) : 0
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    tabIndex={active ? 0 : -1}
+                    data-access-subtab={st.id}
+                    className={`access-subtab-btn${active ? ' active' : ''}`}
+                    onClick={() => goTab('access', { accessSubTab: st.id })}
+                    onKeyDown={(e) => handleTablistKeyDown(e, accessSubTabs, idx, (next) => goTab('access', { accessSubTab: next.id }))}
+                  >
+                    {st.label}
+                    {qCount > 0 && <span className="badge access-quarantine-badge">{qCount}</span>}
+                  </button>
+                )
+              })}
+            </div>
+
+        {effectiveAccessSubTab === 'agents' && (
           <section>
-            {/* #1148: dashboard API-login toggle — claimed teams only.
-                Anon teams get the prominent Protect banner instead (above
-                the tabs); this toggle lets a claimed owner stop using a raw
-                API key as a dashboard login credential. Key remains valid
-                for graph operations; management actions (keys, backups,
-                billing) require session sign-in when disabled. */}
-            {/* #1148 review P2-3/P3-2/P3-3: owner-only + session-authed only
-                (a key-login user or member must not see/flip this — the
-                server enforces session+owner; the API-key auth fallback is
-                dropped to avoid self-lockout). Switch is labeled by the
-                SETTING ("API key dashboard login"), not the action. */}
-            {team && !team.anon && isOwnerAdmin && authMode === 'session' && (
-              <div className="toggle-row">
-                <button
-                  className="switch"
-                  role="switch"
-                  aria-checked={team.dashboard_key_login !== false}
-                  data-on={team.dashboard_key_login !== false}
-                  onClick={toggleDashboardKeyLogin}
-                  disabled={toggleBusy}
-                  aria-label="API key dashboard login"
-                />
-                <div className="toggle-body">
-                  <h4>
-                    API key dashboard login{' '}
-                    {team.dashboard_key_login !== false && <span style={{ color: 'var(--accent,#06b6d4)' }}>(recommended: disable)</span>}
-                    {team.dashboard_key_login === false && <span style={{ color: 'var(--green,#4ade80)' }}>disabled ✓</span>}
-                  </h4>
-                  {/* #3136: the recommendation is ADVISORY — it renders
-                      only while the setting is ON (the agent-signup cohort
-                      that still signs in with a key). The OFF state renders
-                      the consequence line instead, never a stale nag. */}
-                  {team.dashboard_key_login !== false && (
-                    <p>
-                      We recommend disabling your API key as a dashboard sign-in
-                      method. The key stays valid for graph operations — managing
-                      keys, restoring backups, and billing will require your
-                      GitHub/Google sign-in instead.
-                    </p>
-                  )}
-                  {team.dashboard_key_login === false && (
-                    <p>
-                      Your API key can no longer sign in to this dashboard. It
-                      still works for graph operations (SDK, CLI, MCP).
-                    </p>
-                  )}
-                  {toggleError && <p className="error" role="alert">{toggleError}</p>}
-                </div>
-              </div>
-            )}
             <div className="row">
-              <h2>API Keys</h2>
-              {/* #2246 (review, P1/P2): member key creation is gated
-                  CLIENT-side as dashboard policy AND server-side since #2297
-                  POLICY A: the POST /v1/team/keys session lane is
-                  owner/admin-gated (_require_owner_admin — POST/DELETE since
-                  #2297, PATCH since #1148; list stays member-open #1828).
-                  Every row action + the create form are isOwnerAdmin
-                  render-gated; the dashboard treats key management as
-                  owner/admin-managed (Members tab + wizard member gate
-                  precedent), so members get a notice + the paste-into-setup
-                  escape instead of the create form. P2 (layout): the member
-                  notice renders as a FULL-WIDTH paragraph BELOW this .row
-                  (Members-tab precedent) — as a span inside the flex .row it
-                  wrapped badly beside the h2 on narrow viewports. */}
-              {/* #4330 (review cycle 2, P2): the handler clears the DIALOG's cap
-                  notice on open — BEFORE `setKeyModalOpen(true)`, so the #2710
-                  queue-site window (setKeyModalOpen(true) → "+ New key") stays
-                  intact. Without this a reopened dialog rendered the previous
-                  attempt's notice with no mint attempted. */}
+              <div>
+                <h2>Agents &amp; Keys</h2>
+                <p className="dim small" style={{ marginTop: 2 }}>
+                  Manage Organization API keys and agents. For personal OAuth agents you authorized, open{' '}
+                  <button type="button" className="ghost small" onClick={() => goTab('profile', { profileSection: 'agents' })}>
+                    Profile → Connected Agents
+                  </button>.
+                </p>
+              </div>
               {isOwnerAdmin && (
-                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyWritesTo(KEY_GRAPH_ALL); setNewKeyReadsMode(KEY_READS_NONE); setNewKeyReadGraphIds([]); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
+                <button className="ghost" onClick={() => openNewKeyModal()}>+ New key</button>
               )}
             </div>
             {/* #3874: the allowance stated BEFORE the cap — the same
@@ -14106,13 +14886,72 @@ function claimIntentInFlight() {
             </table>
             </div>
             <BackupsCard status={backupsStatus} count={(backupInfo && backupInfo.count) || null} />
+            {advancedPermissions && isOwnerAdmin && (
+              permData.config?.entitled === true ? (
+                <OrgAgentsDirectoryPanel
+                  permRequest={api}
+                  orgId={permissionsOrgId}
+                  graphs={graphs}
+                  graphsStatus={graphsStatus}
+                  selectedGraphId={effectivePermGraphId}
+                  onSelectGraph={setPermGraphId}
+                  spaces={permData.config?.spaces || []}
+                  deletedSpaceIds={permData.deletedSpaceIds}
+                  endpoints={permData.config?.public_endpoints || []}
+                  issued={permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null}
+                  setIssued={(next) => setPublicApiKeysByOrg((prev) => {
+                    const cur = permissionsOrgId ? prev[permissionsOrgId] ?? null : null
+                    const resolved = typeof next === 'function' ? next(cur) : next
+                    return withIssuedKey(prev, permissionsOrgId, resolved)
+                  })}
+                  mutateConfig={permData.mutate}
+                  version={permData.version}
+                  configLoading={permData.loading || permData.spaceMutating}
+                  configError={permData.error}
+                  onReloadConfig={permData.reload}
+                  pendingOrgAgentIds={permData.pendingOrgAgentIds}
+                  orgAgentStatusOverrides={permData.orgAgentStatusOverrides}
+                  orgAgentsVersion={permData.orgAgentsVersion}
+                  orgAgentFeedback={permData.orgAgentFeedback}
+                  runOrgAgentAction={permData.runOrgAgentAction}
+                  onClearOrgAgentFeedback={permData.clearOrgAgentFeedback}
+                  startOrgAgentsRead={permData.startOrgAgentsRead}
+                  reconcileOrgAgentsRead={permData.reconcileOrgAgentsRead}
+                  pendingRevokeEndpointIds={permData.pendingRevokeEndpointIds}
+                  creatingPublicEndpoint={permData.creatingPublicEndpoint}
+                  endpointFeedback={permData.endpointFeedback}
+                  onClearEndpointFeedback={permData.clearEndpointFeedback}
+                />
+              ) : permData.error ? (
+                <div className="card" style={{ marginTop: 16 }}>
+                  <h3>Organization Agents &amp; Public Endpoints</h3>
+                  <p className="error" role="alert">{permData.error}</p>
+                  <button type="button" className="ghost small" onClick={permData.reload}>Retry</button>
+                </div>
+              ) : permData.loading && !permData.config ? (
+                <p className="dim small" role="status" style={{ marginTop: 16 }}>
+                  Loading Organization agents &amp; public endpoints…
+                </p>
+              ) : null
+            )}
           </section>
         )}
 
-        {tab === 'graphs' && (
+        {effectiveAccessSubTab === 'graphs' && (
           <section>
-            <div className="row">
-              <h2>Graphs</h2>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 10 }}>
+              <h2>{advancedPermissions ? 'Graphs & Spaces' : 'Graphs'}</h2>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {isOwner && authMode === 'session' && (
+                  <button
+                    type="button"
+                    className="ghost small"
+                    data-export-org-btn="true"
+                    onClick={() => openExportDialog(null)}
+                  >
+                    Export organization
+                  </button>
+                )}
               {authMode === 'session' ? (
                 tierCreateLocked(team && team.tier) ? (
                   /* C7 indicator 5: free/anon create is locked with the 🔒
@@ -14156,6 +14995,7 @@ function claimIntentInFlight() {
               ) : (
                 <span className="dim small">Sign in required</span>
               )}
+              </div>
             </div>
             {/* #2308: free/anon (tierCreateLocked) SKIP the meter — the 🔒
                 "Your plan includes 1 graph" line + upgrade CTA right above
@@ -14283,7 +15123,7 @@ function claimIntentInFlight() {
                         <span
                           title={teamAutoInjectEnabled(team)
                             ? undefined
-                            : 'Disabled at the Organization level (Settings → Data sources)'}
+                            : 'Disabled at the Organization level (Settings → Integrations)'}
                         >
                           <select
                             className="graph-recording-select"
@@ -14303,17 +15143,13 @@ function claimIntentInFlight() {
                           className="dim small"
                           title={teamAutoInjectEnabled(team)
                             ? 'Only owners and admins can change per-graph memory injection.'
-                            : 'Disabled at the Organization level (Settings → Data sources)'}
+                            : 'Disabled at the Organization level (Settings → Integrations)'}
                         >
                           {graphAutoInjectLabel(g, teamAutoInjectEnabled(team))}
                         </span>
                       )}
                     </td>
                     <td className="graph-actions">
-                      {/* #2728: the graph-contextual door to Configured packs
-                          (the Settings home is the primary one). Any member
-                          may READ a graph's pack set; the dialog gates writes
-                          on owner/admin, mirroring the server's authz. */}
                       <button
                         className="ghost small"
                         onClick={(e) => loadGraphPacks(g.graph_id, e.currentTarget)}
@@ -14321,6 +15157,17 @@ function claimIntentInFlight() {
                       >
                         Packs
                       </button>
+                      {isOwnerAdmin && canManageGraphKeys(g) && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          data-inline-create-key={g.graph_id}
+                          onClick={() => openNewKeyModal({ graph: g })}
+                          aria-label={`Create key for graph ${g.name || g.graph_id}`}
+                        >
+                          + Create key
+                        </button>
+                      )}
                       {canManageGraphKeys(g) && (
                         <button
                           className="ghost small"
@@ -14329,6 +15176,17 @@ function claimIntentInFlight() {
                           aria-label={`Manage keys for graph ${g.name}`}
                         >
                           {panelGraphId === graphKeyApiId(g) ? 'Close' : 'Keys'}
+                        </button>
+                      )}
+                      {isOwner && authMode === 'session' && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          data-export-graph={g.graph_id}
+                          onClick={() => openExportDialog(g)}
+                          aria-label={`Export graph ${g.name || g.graph_id}`}
+                        >
+                          Export
                         </button>
                       )}
                       {/* #2701: trash = delete with a TYPE-TO-CONFIRM modal.
@@ -14602,6 +15460,7 @@ function claimIntentInFlight() {
                   <p className="dim small">{graphKeyPanelEmptyLine(isOwnerAdmin)}</p>
                 )}
                 {panelKeysStatus === 'ok' && panelKeys.length > 0 && (
+                  <div className="members-table-wrap" tabIndex={0} role="region" aria-label="Graph keys table">
                   <table>
                     <thead><tr><th scope="col">Name</th><th scope="col">Prefix</th><th scope="col">Created</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
                     <tbody>
@@ -14627,67 +15486,32 @@ function claimIntentInFlight() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 )}
               </div>
             )}
-            {revealKeyReveal && (
-              /* C7 indicator 2: the ONE-TIME reveal modal. Mounted only from
-                 a mint response (create-graph envelope or per-graph mint);
-                 the plaintext exists nowhere else (hash-only storage) — no
-                 show-key route ever re-renders it. Clipboard failure keeps
-                 the key visible in the modal text; dismissing clears state.
-                 #4370: gated on the DERIVED non-empty string, not the truthy
-                 object — `{revealKey && …}` mounts for `'   '`/`42`/`{}` and
-                 renders a blank `.key-value`. */
-              <div className="modal-backdrop"
-                   onPointerDown={(e) => {
-                     // Track where the press began: only a pointerdown on the
-                     // backdrop itself may later dismiss via click. A press that
-                     // started inside the card (text-selection drag, coarse
-                     // pointer) must never destroy the one-time secret (#2392
-                     // review P1) — even if the drag releases over the backdrop,
-                     // the click's common-ancestor target is the backdrop and a
-                     // plain onClick there would fire mid-copy.
-                     revealBackdropPressRef.current = !(e.target && e.target.closest && e.target.closest('.modal'))
-                   }}
-                   onClick={() => {
-                     if (revealBackdropPressRef.current) {
-                       revealBackdropPressRef.current = false
-                       closeRevealKey()
-                     }
-                   }}>
-                <div className="modal" role="dialog" aria-modal="true" aria-label="New key — shown once"
-                     ref={revealKeyDialogRef}
-                     tabIndex={-1}
-                     onClick={(e) => e.stopPropagation()}
-                     onKeyDown={(e) => {
-                       // #2577: APG modal containment (see create-team).
-                       if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
-                       else if (e.key === 'Escape') closeRevealKey()
-                     }}>
-                  <h2>{revealKey.title}</h2>
-                  <p className="dim small">Your new key — <strong>shown once</strong>. Copy it now; you won't see it again.</p>
-                  <code className="key-value">{revealKeyReveal}</code>
-                  <div className="claim-actions">
-                    {/* #2392 (a11y): autoFocus the primary control on open —
-                        before this the trigger behind the backdrop kept focus.
-                        closeRevealKey (backdrop/Escape/Copy & done/I saved it)
-                        restores focus to that trigger.
-                        #4370: the copy is a guarded handler reading the derived
-                        gate, not an inline `writeText(revealKey.plaintext)`. */}
-                    <button className="ghost" autoFocus onClick={copyRevealKey}>Copy &amp; done</button>
-                    <button className="ghost" onClick={closeRevealKey}>I saved it</button>
-                  </div>
-                </div>
-              </div>
+            {advancedPermissions && isOwnerAdmin && (
+              <SpacesAccessPanel
+                config={permData.config}
+                loading={permData.loading}
+                mutating={permData.mutating || permData.matrixSave.saving}
+                mutationError={permData.spaceMutationError}
+                error={permData.error}
+                graphs={graphs}
+                graphsStatus={graphsStatus}
+                selectedGraphId={effectivePermGraphId}
+                onSelectGraph={setPermGraphId}
+                mutate={permData.mutate}
+                onReload={permData.reload}
+              />
             )}
           </section>
         )}
 
-        {tab === 'members' && (
+        {effectiveAccessSubTab === 'people' && (
           <section>
             <div className="row">
-              <h2>Members</h2>
+              <h2>{advancedPermissions ? 'People & Groups' : 'Collaborators'}</h2>
               {isOwnerAdmin && (
                 <div className="inline-form">
                   <input
@@ -14732,6 +15556,7 @@ function claimIntentInFlight() {
             {team && team.tier !== 'pro' && team.tier !== 'team' && isOwnerAdmin && (
               <p className="dim small">Invites require the Builder or Team tier — <button type="button" className="ghost small" onClick={() => setTab('billing')}>Choose a plan</button>.{LIMIT_CONTACT}</p>
             )}
+            <div className="members-table-wrap" tabIndex={0} role="region" aria-label="Members table">
             <table>
               <thead><tr><th>Email / User</th><th>Role</th><th>Status</th><th></th></tr></thead>
               <tbody>
@@ -14762,197 +15587,67 @@ function claimIntentInFlight() {
                 })}
               </tbody>
             </table>
+            </div>
+            {advancedPermissions && isOwnerAdmin && (
+              permData.config?.entitled === true ? (
+                <PeopleGroupsMatrixPanel
+                  permRequest={api}
+                  orgId={permissionsOrgId}
+                  graphs={graphs}
+                  graphsStatus={graphsStatus}
+                  spaces={permData.config?.spaces || []}
+                  members={membersStatus === 'ok' ? members : []}
+                  version={permData.version}
+                  configLoading={permData.loading || permData.spaceMutating}
+                  configError={permData.error}
+                  onReloadConfig={permData.reload}
+                  matrixSave={permData.matrixSave}
+                  runMatrixSave={permData.runMatrixSave}
+                  onClearMatrixSaveStatus={permData.clearMatrixSaveStatus}
+                  groupMutating={permData.groupMutating}
+                  deletedGroupIds={permData.deletedGroupIds}
+                  groupsVersion={permData.groupsVersion}
+                  groupFeedback={permData.groupFeedback}
+                  runGroupMutation={permData.runGroupMutation}
+                  onClearGroupFeedback={permData.clearGroupFeedback}
+                />
+              ) : permData.error ? (
+                <div className="card" style={{ marginTop: 16 }}>
+                  <h3>Groups &amp; Permissions Matrix</h3>
+                  <p className="error" role="alert">{permData.error}</p>
+                  <button type="button" className="ghost small" onClick={permData.reload}>Retry</button>
+                </div>
+              ) : permData.loading && !permData.config ? (
+                <p className="dim small" role="status" style={{ marginTop: 16 }}>
+                  Loading groups &amp; permissions matrix…
+                </p>
+              ) : null
+            )}
           </section>
         )}
 
-        {/* #1623: Billing — current plan, limits/usage, plan options, upgrade
-            + Stripe portal CTAs. Renders only when team is loaded (the rest
-            of the dashboard guards the same way). Price ids come from
-            team.checkout_price_ids (server-resolved, #310) — never hardcoded. */}
-        {tab === 'billing' && team && (
-          <section className="billing">
-            <div className="row">
-              <h2>Billing — {currentOrgName || 'this organization'}</h2>
-              {/* #1876: per-tenant billing — in-section context selector
-                  (reuses switchTeam; single-team users get the name only). */}
-              {teams.length > 1 && (
-                <select
-                  className="billing-team-select"
-                  aria-label="Billing organization"
-                  value={currentOrgId || ''}
-                  onChange={(e) => { switchTeam(e.target.value); setTab('billing') }}
-                >
-                  {teams.map((t) => (
-                    <option key={t.org_id} value={t.org_id}>{t.org_name}</option>
-                  ))}
-                </select>
-              )}
-              {canManageSubscription && (
-                <button className="tier-badge tier-manage" onClick={manageBilling} disabled={billingPending}>
-                  {billingPending ? 'Opening portal…' : 'Manage subscription'}
-                </button>
-              )}
-            </div>
-
-            {/* Current plan card */}
-            <div className="card" style={{ marginBottom: 24 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-                <div>
-                  <span className="tier-badge">{(TIER_LABELS[team.tier] || team.tier || 'free')} plan</span>
-                  {team.subscription_status && (
-                    <span className="dim small" style={{ marginLeft: '0.5rem' }}>
-                      {STATUS_LABELS[team.subscription_status] || team.subscription_status}
-                    </span>
-                  )}
-                </div>
-                {team.customer_email && <span className="dim small">Billing: {team.customer_email}</span>}
-              </div>
-              <div className="cards" style={{ marginTop: 12, marginBottom: 0 }}>
-                {/* #17106: the three plan dimensions from product/pricing.json.
-                    None from the server renders "—", never a fabricated 0. */}
-                <div className="card"><div className="card-val">{ingestState ? ingestState.text : '—'}</div><div className="card-label">Ingest tokens</div></div>
-                <div className="card"><div className="card-val">{storageState ? storageState.text : '—'}</div><div className="card-label">{storageState ? storageState.caption : 'Storage'}</div></div>
-                <div className="card"><div className="card-val">{recallState ? recallState.text : '—'}</div><div className="card-label">{recallState ? recallState.caption : 'Accelerated recall'}</div></div>
-                {/* The sibling graph-derived count: a broken graph reads
-                    `graph_ready=false` with `point_count=0`, so show "—"
-                    instead of a fabricated 0. */}
-                <div className="card"><div className="card-val">{team.graph_ready === false ? '—' : (team.point_count ?? 0)}</div><div className="card-label">Memories</div></div>
-                <div className="card"><div className="card-val">{team.max_graphs == null ? '∞' : team.max_graphs}</div><div className="card-label">Graphs</div></div>
-                <div className="card"><div className="card-val">{team.max_users == null ? '∞' : team.max_users}</div><div className="card-label">Collaborators</div></div>
-              </div>
-              {ingestState && ingestState.measured && ingestState.max > 0 && (
-                <div style={{ marginTop: 10 }}>
-                  <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
-                    <div style={{
-                      width: `${ingestState.pct}%`,
-                      background: nodeBarColor(ingestState.level),
-                      height: '100%',
-                    }} />
-                  </div>
-                  <p className="dim small" style={{ marginTop: 6 }}>
-                    {ingestState.pct}% of ingest tokens
-                  </p>
-                </div>
-              )}
-              {storageState && storageState.measured && storageState.max > 0 && (
-                <div style={{ marginTop: 10 }}>
-                  <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
-                    <div style={{
-                      width: `${storageState.pct}%`,
-                      background: nodeBarColor(storageState.level),
-                      height: '100%',
-                    }} />
-                  </div>
-                  <p className="dim small" style={{ marginTop: 6 }}>
-                    {storageState.pct}% of storage
-                  </p>
-                </div>
-              )}
-              {recallState && recallState.measured && recallState.max > 0 && (
-                <div style={{ marginTop: 10 }}>
-                  <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
-                    <div style={{
-                      width: `${recallState.pct}%`,
-                      background: nodeBarColor(recallState.level),
-                      height: '100%',
-                    }} />
-                  </div>
-                  <p className="dim small" style={{ marginTop: 6 }}>
-                    {recallState.pct}% of accelerated recall
-                  </p>
-                  {recallHint && (
-                    <p className="dim small" style={{ marginTop: 4 }}>
-                      {recallHint}{' '}
-                      {/* Same remedy routing as the Billing plans grid below: an
-                          existing Stripe customer manages through the portal —
-                          checkout 409s on an active subscription — while
-                          everyone else gets the next purchasable plan. */}
-                      {canManageSubscription ? (
-                        <button
-                          type="button"
-                          className="ghost small"
-                          onClick={manageBilling}
-                          disabled={billingPending}
-                        >
-                          {billingPending ? 'Opening portal…' : 'Manage subscription'}
-                        </button>
-                      ) : nodeNext ? (
-                        <button
-                          type="button"
-                          className="ghost small"
-                          onClick={() => upgradeToPrice(team.checkout_price_ids[nodeNext.tier])}
-                          disabled={checkoutPending}
-                        >
-                          {checkoutPending ? 'Opening checkout…' : `Upgrade to ${nodeNext.label}`}
-                        </button>
-                      ) : null}
-                    </p>
-                  )}
-                </div>
-              )}
-              {hasActiveSubscription && (
-                <p className="dim small" style={{ marginTop: 8 }}>
-                  Changes to your plan (upgrade, downgrade, cancel, invoices) go through the Stripe customer portal.
-                </p>
-              )}
-            </div>
-
-            {/* Plan options */}
-            <div className="row" style={{ alignItems: 'baseline', marginBottom: 10 }}>
-              <h3 style={{ fontSize: 15, marginBottom: 0 }}>Plans</h3>
-              <a className="ghost small" href={COMPARE_PLANS_URL} target="_blank" rel="noreferrer">Compare plans</a>
-            </div>
-            {/* #2789: the entitlement is per PERSON — surface it where plans
-                are explained, with the door to the paid-new-org flow. */}
-            <p className="dim small" style={{ marginBottom: 10 }}>
-              Every account includes <strong>one free organization</strong>. A second organization
-              needs its own paid subscription — start one from the account menu's
-              “+ Create new organization”.
-            </p>
-            {billingNotice && (
-              <p className="dim small" role="status" style={{ marginBottom: 10 }}>
-                {billingNotice}{' '}
-                <button type="button" className="ghost small" onClick={() => setBillingNotice('')}>Dismiss</button>
-              </p>
-            )}
-            <div className="plans-grid">
-              {planOptions().map((p) => {
-                const current = p.tier === team.tier
-                const hasPrice = Boolean(team.checkout_price_ids?.[p.tier])
-                return (
-                  <div key={p.tier} className={`plan-card${current ? ' current' : ''}`}>
-                    <div className="plan-card-head">
-                      <strong>{p.label}</strong>
-                      {p.popular && !current && <span className="dim small">popular</span>}
-                      {current && <span className="tier-badge" style={{ fontSize: 10, padding: '1px 8px' }}>Current plan</span>}
-                    </div>
-                    <div className="plan-price">
-                      {p.price === 0 ? '$0' : `$${p.price}`}<span className="dim small">/mo</span>
-                    </div>
-                    <ul className="plan-limits">
-                      {p.limits.map((l) => <li key={l}>{l}</li>)}
-                    </ul>
-                    {/* #4815: metered-tier disclosure on the upgrade card (solo was the
-                        first tier where omitting it could mislead a buyer). */}
-                    {p.overageLine && (
-                      <p className="dim small" style={{ marginTop: 6 }}>{p.overageLine}</p>
-                    )}
-                    {current ? null : canManageSubscription ? (
-                      <button className="ghost" onClick={manageBilling} disabled={billingPending}>
-                        {billingPending ? 'Opening portal…' : 'Manage subscription'}
-                      </button>
-                    ) : p.tier === 'free' ? (
-                      // The $0 plan has no checkout by design — never render the
-                      // "temporarily unavailable" outage claim for it.
-                      <button className="ghost" disabled title="The free plan needs no checkout">Free — no card needed</button>
-                    ) : (
-                      <UpgradeCta priceId={hasPrice ? team.checkout_price_ids[p.tier] : ''} anyConfigured={Object.keys(team.checkout_price_ids || {}).length > 0} onUpgrade={() => upgradeToPrice(team.checkout_price_ids[p.tier])} pending={checkoutPending} className="btn-primary" block />
-                    )}
-                  </div>
-                )
-              })}
-            </div>
+        {effectiveAccessSubTab === 'activity' && advancedPermissions && isOwnerAdmin && (
+          <section>
+            <h2>Activity &amp; Effective Access</h2>
+            <AccessActivityPanel
+              permRequest={api}
+              orgId={permissionsOrgId}
+              graphs={graphs}
+              graphsStatus={graphsStatus}
+              members={membersStatus === 'ok' ? members : []}
+              pendingQuarantineCount={permData.pendingQuarantineCount || 0}
+              mutateConfig={permData.mutate}
+              version={permData.version}
+              pendingQuarantineIds={permData.pendingQuarantineIds}
+              resolvedQuarantineIds={permData.resolvedQuarantineIds}
+              quarantineVersion={permData.quarantineVersion}
+              quarantineFeedback={permData.quarantineFeedback}
+              onClearQuarantineFeedback={permData.clearQuarantineFeedback}
+              onQuarantineCountChange={permData.syncPendingQuarantineCount}
+            />
           </section>
+        )}
+          </div>
         )}
 
         {tab === 'map' && team && (
@@ -14968,15 +15663,92 @@ function claimIntentInFlight() {
               const parsed = parseMapHash(nextHash)
               if (parsed) setMapRoute(parsed)
               if (window.location.hash !== nextHash) {
-                programmaticTabChangeRef.current = true
+                // pushState never fires hashchange/popstate, so never arm
+                // programmaticTabChangeRef here.
                 window.history.pushState({ tab: 'map' }, '', nextHash)
               }
             }}
             onOpenDataSources={() => {
-              window.location.hash = '#settings-memory-heading'
+              goTab('settings', { settingsSection: 'integrations' })
+            }}
+            onSourcesRendered={handleSourcesRendered}
+            sourcesProps={{
+              state: currentOrgOnboarding,
+              sessions,
+              sessionsOn: !!(currentOrgOnboarding && currentOrgOnboarding.session_recording),
+              sessionsLoading: onboardingLoading,
+              sessionsLoaded,
+              onRetrySessions: retrySessions,
+              selectedSessionId,
+              onViewSession: fetchSessionDetail,
+              onClearSessionDetail: clearSessionDetail,
+              sessionDetail,
+              detailLoading,
+              sessionDetailError,
+              onDeleteSession: deleteCapturedSession,
+              deletingSessionId: sessionDeletingId,
+              sessionsActionError,
+              onClearSessionsActionError: () => setSessionsActionError(null),
+              onOpenIntegrations: () => goTab('settings', { settingsSection: 'integrations' }),
             }}
           />
         )}
+
+        {(() => {
+          const exportTargetOrgId = exportDialog.orgId || permissionsOrgId
+          const exportTargetTeam = teams.find((x) => x.org_id === exportTargetOrgId)
+          const exportTargetOrgName = exportTargetTeam?.org_name || exportTargetTeam?.name || exportDialog.orgName || currentOrgName
+          const exportIsOwner = exportTargetTeam
+            ? exportTargetTeam.role === 'owner'
+            : (exportDialog.orgId && teams.length === 0 ? true : isOwner)
+          return (
+        <ExportDialog
+          open={exportDialogVisible}
+          dialogRef={exportDialogRef}
+          orgId={exportTargetOrgId}
+          orgName={exportTargetOrgName}
+          graphId={exportDialog.graphId}
+          graphName={exportDialog.graphName}
+          initialFormat={exportDialog.format}
+          initialLiveOnly={exportDialog.liveOnly}
+          initialExcludeEpisodic={exportDialog.excludeEpisodic}
+          isOwner={exportIsOwner}
+          busy={exportDialog.busy}
+          error={exportDialog.error}
+          notice={exportDialog.notice}
+          onClose={() => {
+            if (!exportDialog.busy) {
+              setExportDialog((prev) => ({ ...prev, open: false, error: '', notice: '' }))
+              deferRestoreFocus(exportDialogRestoreRef, {
+                fallback: () => {
+                  if (typeof document === 'undefined') return
+                  const selectors = [
+                    'main [role="tab"][aria-selected="true"]',
+                    'main h2[tabindex="-1"]',
+                    'main h3[tabindex="-1"]',
+                    'main button:not([disabled])',
+                    'header nav button.active',
+                  ]
+                  for (const sel of selectors) {
+                    const candidate = document.querySelector(sel)
+                    if (
+                      candidate
+                      && candidate.isConnected
+                      && !candidate.disabled
+                      && typeof candidate.focus === 'function'
+                    ) {
+                      candidate.focus()
+                      return
+                    }
+                  }
+                },
+              })
+            }
+          }}
+          onStartExport={runExportRequest}
+        />
+          )
+        })()}
 
         {/* #2728: the Configured-packs dialog. Rendered at the App root (NOT
             inside the Settings tab or the Graphs tab) because BOTH entry
@@ -15004,6 +15776,46 @@ function claimIntentInFlight() {
             setPacksAddNs('')
           }}
         />
+
+        {!revealKeyDeferred && (
+          <>
+            {revealKeyReveal && (
+              /* C7 indicator 2: the ONE-TIME reveal modal. Mounted at the App
+                 root (not inside the Graphs tab) so browser Back/Forward never
+                 unmounts the dialog or orphans its inert containment, and
+                 serialized behind any already-open blocking modal via
+                 `revealKeyDeferred` so concurrent creation cannot mutually lock
+                 two dialogs. #4370: gated on the DERIVED non-empty string. */
+              <div className="modal-backdrop"
+                   onPointerDown={(e) => {
+                     revealBackdropPressRef.current = !(e.target && e.target.closest && e.target.closest('.modal'))
+                   }}
+                   onClick={() => {
+                     if (revealBackdropPressRef.current) {
+                       revealBackdropPressRef.current = false
+                       closeRevealKey()
+                     }
+                   }}>
+                <div className="modal" role="dialog" aria-modal="true" aria-label="New key — shown once"
+                     ref={revealKeyDialogRef}
+                     tabIndex={-1}
+                     onClick={(e) => e.stopPropagation()}
+                     onKeyDown={(e) => {
+                       if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
+                       else if (e.key === 'Escape') closeRevealKey()
+                     }}>
+                  <h2>{revealKey.title}</h2>
+                  <p className="dim small">Your new key — <strong>shown once</strong>. Copy it now; you won't see it again.</p>
+                  <code className="key-value">{revealKeyReveal}</code>
+                  <div className="claim-actions">
+                    <button className="ghost" autoFocus onClick={copyRevealKey}>Copy &amp; done</button>
+                    <button className="ghost" onClick={closeRevealKey}>I saved it</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
+        )}
 
               </main>
     </div>
@@ -15277,7 +16089,7 @@ function GraphBackupCell({ g, summary, status, backupsEnabled }) {
 // and the sessions toggle here is the quiet off-switch.
 function MemorySources(props) {
   const {
-    state, loading, wizardHarness, github,
+    state, stateUnavailable = false, loading, wizardHarness, github,
     issuesWantOn, docsWantOn,
     indexJob, docsJob,
     memoryBusy, memoryErrors,
@@ -15333,6 +16145,9 @@ function MemorySources(props) {
     demandMemberId = '',
     demandSession: sharedDemandSession = null,
     loadDemandHistory = null,
+    requestedOpenTile = null,
+    requestedOpenSeq = 0,
+    onRequestedOpenHandled = null,
   } = props
 
   // #1894: relative-time ticker — keeps "Indexed · 2 min ago" and the job
@@ -15356,6 +16171,70 @@ function MemorySources(props) {
   // not open on it either (an `openTile` naming a panel that is not rendered is
   // a permanent no-op that would also keep the first tile from expanding).
   const [openTile, setOpenTile] = React.useState(surface === DEMAND_SURFACE_WIZARD ? null : 'sessions')
+  const requestedTileKey = requestedOpenTile
+  const requestedTileSeq = requestedOpenSeq
+  const requestedTileSurface = surface
+  const requestedTileReady = !loading && !!state && !stateUnavailable
+  const requestedTileUnavailable = !loading && (!state || stateUnavailable)
+  const handledRequestedSeqRef = React.useRef(0)
+  const onRequestedOpenHandledRef = React.useRef(onRequestedOpenHandled)
+  onRequestedOpenHandledRef.current = onRequestedOpenHandled
+  React.useEffect(() => {
+    if (!requestedTileSeq || !requestedTileKey || requestedTileSurface === DEMAND_SURFACE_WIZARD) return undefined
+    if (handledRequestedSeqRef.current === requestedTileSeq) return undefined
+    if (requestedTileReady || requestedTileUnavailable) return undefined
+    if (typeof document === 'undefined') return undefined
+    const cancelIfMovedElsewhere = (ev) => {
+      const panel = document.getElementById(`integration-panel-${requestedTileKey}`)
+      if (panel && ev?.target && panel.contains(ev.target)) return
+      handledRequestedSeqRef.current = requestedTileSeq
+      onRequestedOpenHandledRef.current?.(requestedTileSeq)
+    }
+    document.addEventListener('focusin', cancelIfMovedElsewhere, true)
+    document.addEventListener('input', cancelIfMovedElsewhere, true)
+    document.addEventListener('change', cancelIfMovedElsewhere, true)
+    document.addEventListener('pointerdown', cancelIfMovedElsewhere, true)
+    return () => {
+      document.removeEventListener('focusin', cancelIfMovedElsewhere, true)
+      document.removeEventListener('input', cancelIfMovedElsewhere, true)
+      document.removeEventListener('change', cancelIfMovedElsewhere, true)
+      document.removeEventListener('pointerdown', cancelIfMovedElsewhere, true)
+    }
+  }, [requestedTileKey, requestedTileSeq, requestedTileSurface, requestedTileReady, requestedTileUnavailable])
+  React.useEffect(() => {
+    if (!requestedTileSeq || !requestedTileKey || requestedTileSurface === DEMAND_SURFACE_WIZARD) return
+    if (handledRequestedSeqRef.current === requestedTileSeq) return
+    if (requestedTileUnavailable) {
+      if (typeof document === 'undefined') return
+      const unavailableEl = document.getElementById('memory-sources-unavailable-alert')
+      if (!unavailableEl) return
+      handledRequestedSeqRef.current = requestedTileSeq
+      if (typeof unavailableEl.scrollIntoView === 'function') {
+        unavailableEl.scrollIntoView({ block: 'nearest' })
+      }
+      if (typeof unavailableEl.focus === 'function') {
+        unavailableEl.focus()
+      }
+      onRequestedOpenHandledRef.current?.(requestedTileSeq)
+      return
+    }
+    if (openTile !== requestedTileKey) {
+      setOpenTile(requestedTileKey)
+      return
+    }
+    if (!requestedTileReady || typeof document === 'undefined') return
+    const panel = document.getElementById(`integration-panel-${requestedTileKey}`)
+    if (!panel || panel.hidden) return
+    handledRequestedSeqRef.current = requestedTileSeq
+    if (typeof panel.scrollIntoView === 'function') {
+      panel.scrollIntoView({ block: 'nearest' })
+    }
+    const focusTarget = panel.querySelector('button[role="switch"], button, input') || panel
+    if (typeof focusTarget.focus === 'function') {
+      focusTarget.focus()
+    }
+    onRequestedOpenHandledRef.current?.(requestedTileSeq)
+  }, [requestedTileKey, requestedTileSeq, requestedTileSurface, requestedTileReady, requestedTileUnavailable, openTile])
   // #16013: shipped GitHub sources (issues / docs) open in a centered modal
   // dialog rather than an inline panel below the fold, while 'sessions' stays
   // inline on Settings so opening/closing a GitHub modal never collapses it.
@@ -15618,10 +16497,10 @@ function MemorySources(props) {
   if (loading) {
     return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
   }
-  if (!state) {
+  if (!state || stateUnavailable) {
     return (
       <div className="memory-sources">
-        <p className="error" role="alert">Couldn't load data sources — refresh to try again.</p>
+        <p id="memory-sources-unavailable-alert" tabIndex={-1} className="error" role="alert">Couldn't load data sources — refresh to try again.</p>
       </div>
     )
   }
@@ -15925,7 +16804,7 @@ function MemorySources(props) {
       {surface !== DEMAND_SURFACE_WIZARD && (
         <p className="dim small integration-disclosure">
           Captured sessions are filed to your Organization&rsquo;s graph. View or delete them any time in
-          Settings &rarr; Captured sessions.
+          Knowledge &rarr; Sources &rarr; Captured sessions.
         </p>
       )}
 
@@ -16629,7 +17508,7 @@ function DocsIndexStatus({ job, now }) {
   return null
 }
 
-export { MemorySources }
+export { App, MemorySources }
 
 if (typeof document !== 'undefined' && document.getElementById('root')) {
   createRoot(document.getElementById('root')).render(<App />)

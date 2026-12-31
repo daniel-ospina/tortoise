@@ -224,6 +224,35 @@ export function containTabFocus(container, opts) {
 // still needs inert, and a pre-existing `inert` the page already carried is
 // never removed on restore.
 const inertOwners = new Map()
+const activeInertModals = new Set()
+const activeInertListeners = new Set()
+
+function notifyActiveInertModals() {
+  for (const listener of [...activeInertListeners]) {
+    try { listener() } catch { /* isolate subscribers */ }
+  }
+}
+
+export function hasActiveInertModal(excludeNode = null) {
+  for (const entry of [...activeInertModals]) {
+    const node = entry?.node
+    if (!node || (typeof node.isConnected === 'boolean' && !node.isConnected)) {
+      activeInertModals.delete(entry)
+      continue
+    }
+    // Insertion order breaks simultaneous-mount ties: the earliest connected
+    // inert modal owns the foreground and never yields to a later arrival.
+    if (excludeNode && node === excludeNode) return false
+    return true
+  }
+  return false
+}
+
+export function subscribeActiveInertModals(listener) {
+  if (typeof listener !== 'function') return () => {}
+  activeInertListeners.add(listener)
+  return () => { activeInertListeners.delete(listener) }
+}
 
 // Make everything outside `modalNode` inert by marking the siblings of each
 // ancestor on the path up to <body> — the same isolation strategy as the
@@ -235,7 +264,20 @@ const inertOwners = new Map()
 export function applyBackgroundInert(modalNode, doc) {
   const d = doc || (typeof document !== 'undefined' ? document : null)
   const touched = []
+  const touchedSet = new Set()
+  const observers = []
+  let activeEntry = null
   const restore = () => {
+    for (const obs of observers) {
+      try { obs.disconnect() } catch { /* best-effort */ }
+    }
+    observers.length = 0
+    if (activeEntry && activeInertModals.delete(activeEntry)) {
+      activeEntry = null
+      notifyActiveInertModals()
+    } else {
+      activeEntry = null
+    }
     if (!touched.length) return
     for (const el of touched) {
       const rec = inertOwners.get(el)
@@ -246,11 +288,16 @@ export function applyBackgroundInert(modalNode, doc) {
       if (!rec.preExisting && typeof el.removeAttribute === 'function') el.removeAttribute('inert')
     }
     touched.length = 0
+    touchedSet.clear()
   }
   if (!d || !modalNode) return restore
+  activeEntry = { node: modalNode }
+  activeInertModals.add(activeEntry)
+  notifyActiveInertModals()
   const mark = (el) => {
-    if (!el) return
+    if (!el || touchedSet.has(el)) return
     if (typeof el.setAttribute !== 'function') return
+    touchedSet.add(el)
     const existing = inertOwners.get(el)
     if (existing) { existing.count += 1; touched.push(el); return }
     const preExisting = typeof el.hasAttribute === 'function' && el.hasAttribute('inert')
@@ -261,8 +308,33 @@ export function applyBackgroundInert(modalNode, doc) {
   let node = modalNode
   let parent = modalNode.parentElement
   while (parent) {
+    const excludedNode = node
     const siblings = parent.children
-    if (siblings) for (const sib of siblings) { if (sib !== node) mark(sib) }
+    if (siblings) for (const sib of siblings) { if (sib !== excludedNode) mark(sib) }
+    if (typeof MutationObserver === 'function' && typeof parent.nodeType === 'number') {
+      try {
+        const obs = new MutationObserver((records) => {
+          if (typeof modalNode.isConnected === 'boolean' && !modalNode.isConnected) {
+            restore()
+            return
+          }
+          for (const rec of records) {
+            for (const added of rec.addedNodes || []) {
+              if (
+                added
+                && added.nodeType === 1
+                && added !== excludedNode
+                && !(typeof added.contains === 'function' && added.contains(modalNode))
+              ) {
+                mark(added)
+              }
+            }
+          }
+        })
+        obs.observe(parent, { childList: true })
+        observers.push(obs)
+      } catch { /* non-DOM test double */ }
+    }
     if (parent === d.body || parent === d.documentElement) break
     node = parent
     parent = parent.parentElement

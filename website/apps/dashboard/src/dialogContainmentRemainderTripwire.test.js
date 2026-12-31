@@ -46,6 +46,9 @@ const profileJsx = read('profile.jsx')
 const githubJs = read('githubDisconnect.js')
 const accountJs = read('accountDeletion.js')
 const hostedConnectorsJsx = read('HostedConnectorsPanel.jsx')
+const knowledgeSourcesJsx = read('KnowledgeSourcesView.jsx')
+const exportDialogJsx = read('ExportDialog.jsx')
+const settingsIntegrationsJsx = read('SettingsIntegrationsMenu.jsx')
 
 /** The source window starting at `needle` (asserted present). */
 function windowFrom(src, needle, after) {
@@ -157,12 +160,24 @@ test('#8670: no new aria-modal surface escapes containment (family census)', () 
   // as a new pattern.
   // #16013: 11 → 12 — the GitHub issues/docs source configuration modal.
   // Hosted connectors: 12 → 13 — provider-neutral hosted connector dialog.
-  assert.equal(surfaces.length, 13,
-    `expected 13 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + #14907 advance warning + #16013 source modal + HostedConnectorsPanel), found ${surfaces.length}: `
+  // #17585 (Stage 5 Dashboard IA): captured-session delete moved to
+  // KnowledgeSourcesView.jsx (same total), + ExportDialog.jsx +
+  // ConnectDataSourceModal in SettingsIntegrationsMenu.jsx → 15 total.
+  assert.equal(surfaces.length, 15,
+    `expected 15 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + #14907 advance warning + #16013 source modal + HostedConnectorsPanel + ExportDialog + ConnectDataSourceModal), found ${surfaces.length}: `
     + surfaces.map((s) => `${s.file}@${s.index}`).join(', '))
   const files = [...new Set(surfaces.map((s) => s.file))].sort()
-  assert.deepEqual(files, ['HostedConnectorsPanel.jsx', 'accountDeletion.js', 'githubDisconnect.js', 'main.jsx', 'profile.jsx'],
-    'aria-modal must only be declared in the five files whose dialogs are pinned')
+  assert.deepEqual(files, [
+    'ExportDialog.jsx',
+    'HostedConnectorsPanel.jsx',
+    'KnowledgeSourcesView.jsx',
+    'SettingsIntegrationsMenu.jsx',
+    'accountDeletion.js',
+    'githubDisconnect.js',
+    'main.jsx',
+    'profile.jsx',
+  ],
+    'aria-modal must only be declared in the eight files whose dialogs are pinned')
   // Every one of them must wrap Tab shortly after its own declaration — the
   // window is generous because the handler sits in the same opening tag, and the
   // per-dialog pins below assert the exact association.
@@ -175,9 +190,9 @@ test('#8670: no new aria-modal surface escapes containment (family census)', () 
 
 test('#8670: each of the six remainder dialogs wraps Tab/Shift+Tab via containTabFocus', () => {
   // Anchored on each dialog's own identity, never on attribute adjacency.
-  assert.match(windowFrom(mainJsx, 'aria-label="Delete captured session"', 700),
+  assert.match(windowFrom(knowledgeSourcesJsx, 'aria-label="Delete captured session"', 700),
     /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
-    'captured-session delete: Tab containment')
+    'captured-session delete: Tab containment (in KnowledgeSourcesView.jsx)')
   assert.match(windowFrom(mainJsx, 'aria-label="Create API key"', 1200),
     /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
     'key-create: Tab containment')
@@ -198,31 +213,42 @@ test('#8670: each of the six remainder dialogs wraps Tab/Shift+Tab via containTa
     'hosted connectors: Tab containment')
   assert.match(hostedConnectorsJsx, /applyBackgroundInert\(el, document\)/,
     'hosted connectors: inert background')
+  assert.match(windowFrom(exportDialogJsx, 'aria-labelledby="export-modal-title"', 900),
+    /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
+    'ExportDialog: Tab containment')
+  assert.match(exportDialogJsx, /applyBackgroundInert\(el, document\)/,
+    'ExportDialog: inert background')
+  assert.match(windowFrom(settingsIntegrationsJsx, 'aria-labelledby="connect-source-modal-title"', 900),
+    /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
+    'ConnectDataSourceModal: Tab containment')
+  assert.match(settingsIntegrationsJsx, /applyBackgroundInert\(el, document\)/,
+    'ConnectDataSourceModal: inert background')
 })
 
 test('#8670: each of the six dialogs makes the background inert while open', () => {
   assert.match(mainJsx, /import \{[^}]*containTabFocus[^}]*applyBackgroundInert[^}]*\} from '\.\/dialogFocus\.js'/)
-  // The four inline dialogs: one ref'd container + one effect each, keyed on a
+  assert.match(knowledgeSourcesJsx, /import \{[^}]*applyBackgroundInert[^}]*containTabFocus[^}]*\} from '\.\/dialogFocus\.js'/)
+  // The inline dialogs: one ref'd container + one effect each, keyed on a
   // value that flips when the card opens/closes.
   const inline = [
-    ['captured-session delete', 'sessionDeleteDialogRef', 'applyBackgroundInert(el, document)', 'sessionDeleteArmed'],
-    ['key-create', 'keyModalDialogRef', 'applyBackgroundInert(el, document)', 'keyModalOpen'],
-    ['graph delete', 'graphDeleteDialogRef', 'applyBackgroundInert(el, document)', 'graphDeleteArmed'],
-    ['integration coming-soon', 'comingSoonDialogRef', 'applyBackgroundInert(el, document)', 'dialogArmed'],
-    ['integration source modal', 'sourceModalDialogRef', 'applyBackgroundInert(el, document)', 'sourceModalArmed'],
+    ['captured-session delete', knowledgeSourcesJsx, 'sessionDeleteDialogRef', 'applyBackgroundInert(el, document)', 'sessionDeleteArmed'],
+    ['key-create', mainJsx, 'keyModalDialogRef', 'applyBackgroundInert(el, document)', 'keyModalOpen'],
+    ['graph delete', mainJsx, 'graphDeleteDialogRef', 'applyBackgroundInert(el, document)', 'graphDeleteArmed'],
+    ['integration coming-soon', mainJsx, 'comingSoonDialogRef', 'applyBackgroundInert(el, document)', 'dialogArmed'],
+    ['integration source modal', mainJsx, 'sourceModalDialogRef', 'applyBackgroundInert(el, document)', 'sourceModalArmed'],
   ]
-  for (const [name, ref, call, dep] of inline) {
-    assert.ok(mainJsx.includes(`ref={${ref}}`), `${name}: the dialog needs its own ref`)
-    assert.match(windowFrom(mainJsx, `ref={${ref}}`, 80), /tabIndex=\{-1\}/,
+  for (const [name, src, ref, call, dep] of inline) {
+    assert.ok(src.includes(`ref={${ref}}`), `${name}: the dialog needs its own ref`)
+    assert.match(windowFrom(src, `ref={${ref}}`, 80), /tabIndex=\{-1\}/,
       `${name}: the container must be focusable for the all-controls-disabled state`)
-    const effect = windowFrom(mainJsx, `if (!${dep} || typeof document === 'undefined')`, 500)
+    const effect = windowFrom(src, `if (!${dep} || typeof document === 'undefined')`, 500)
     assert.match(effect, new RegExp(call.replace(/[().]/g, '\\$&')), `${name}: inert effect`)
     // …applied to THAT dialog's node. Without this, an effect that computed its
     // node from anywhere else (or a dead expression) still satisfies the shape.
     assert.match(effect, new RegExp(`const el = ${ref}\\.current`),
       `${name}: the effect must inert the dialog's own node (${ref})`)
     assert.match(effect, /return \(\) => \{[^}]*release\(\) \}/, `${name}: cleanup returned`)
-    assert.ok(mainJsx.includes(`}, [${dep}])`), `${name}: effect keyed on ${dep}`)
+    assert.ok(src.includes(`}, [${dep}])`), `${name}: effect keyed on ${dep}`)
   }
   // The two extracted modules stay hook-free (their guards call them as plain
   // functions — a hook there throws "Invalid hook call"), so the parent owns the
@@ -262,13 +288,13 @@ test('#8670: the inert effect cannot outlive its dialog (page-lockout guard)', (
   // does two things: it pins that the flag IS the render gate (one value, so the
   // two cannot drift), and it EVALUATES the real initializer against every state
   // in that gate — the assertions the pre-fix expressions fail.
-  assert.match(mainJsx, /\{sessionDeleteArmed && \(\(\) => \{/,
+  assert.match(knowledgeSourcesJsx, /\{sessionDeleteArmed && \(\(\) => \{/,
     'the session-delete card must RENDER from the same flag its inert effect is keyed on')
   assert.match(mainJsx, /\{graphDeleteArmed && \(\(\) => \{/,
     'the graph-delete card must RENDER from the same flag its inert effect is keyed on')
 
   // ── session delete: every condition of the render gate clears the flag ──
-  const sessionFlag = constExpr(mainJsx, 'sessionDeleteArmed')
+  const sessionFlag = constExpr(knowledgeSourcesJsx, 'sessionDeleteArmed')
   const sessionArmed = (over = {}) => evalFlag(
     sessionFlag,
     ['confirmSessionId', 'sessions', 'sessionsOn', 'sessionsLoaded', 'sessionsLoading', 'state'],
@@ -298,33 +324,32 @@ test('#8670: the inert effect cannot outlive its dialog (page-lockout guard)', (
   assert.equal(sessionArmed({ sessions: [{ id: 's8' }] }), false,
     'a row that leaves the live list unmounts the card')
 
-  // ── graph delete: the role and the OPEN TAB are part of the render gate too ──
-  // The card is nested in the Settings home's `tab === 'graphs'` block, and that
-  // tab moves without a click: the #2509 popstate/hashchange handler calls
-  // `setTab` straight from browser Back / an address-bar edit, which `inert`
-  // cannot block. So the tab belongs to the flag exactly as the role does.
-  const graphsTabAt = mainJsx.indexOf("{tab === 'graphs' && (")
+  // ── graph delete: the role, OPEN TAB, and SUB-TAB are part of the render gate too ──
+  const graphsTabAt = mainJsx.indexOf("{effectiveAccessSubTab === 'graphs' && (")
   const graphCardAt = mainJsx.indexOf('{graphDeleteArmed && (() => {')
   assert.ok(graphsTabAt >= 0 && graphCardAt > graphsTabAt,
-    'the graph-delete card renders INSIDE the `tab === \'graphs\'` block — so the tab is part of its render gate')
+    'the graph-delete card renders INSIDE the `effectiveAccessSubTab === \'graphs\'` block — so the tab + sub-tab are part of its render gate')
   const graphFlag = constExpr(mainJsx, 'graphDeleteArmed')
   const graphArmed = (over = {}) => evalFlag(
     graphFlag,
-    ['roleIsOwnerAdmin', 'confirmDeleteId', 'graphs', 'tab'],
+    ['roleIsOwnerAdmin', 'confirmDeleteId', 'graphs', 'tab', 'effectiveAccessSubTab'],
     Object.entries({
       roleIsOwnerAdmin: () => true,
       confirmDeleteId: 'g1',
       graphs: [{ graph_id: 'g1' }],
-      tab: 'graphs',
+      tab: 'access',
+      effectiveAccessSubTab: 'graphs',
       ...over,
     }).map(([, v]) => v))
-  assert.equal(graphArmed(), true, 'the literal: an armed dialog for an owner/admin on the Graphs tab')
+  assert.equal(graphArmed(), true, 'the literal: an armed dialog for an owner/admin on Graphs & Access → Graphs')
   // A demotion / org switch re-derives the role and unmounts the card.
   assert.equal(graphArmed({ roleIsOwnerAdmin: () => false }), false,
     'a role change unmounts the card — the flag must clear (page-lockout guard)')
-  // Browser Back / an address-bar hash edit while the dialog is open.
+  // Browser Back / an address-bar hash edit / sub-tab switch while the dialog is open.
   assert.equal(graphArmed({ tab: 'overview' }), false,
-    'leaving the Graphs tab unmounts the card — the flag must clear (page-lockout guard)')
+    'leaving the Graphs & Access tab unmounts the card — the flag must clear (page-lockout guard)')
+  assert.equal(graphArmed({ effectiveAccessSubTab: 'agents' }), false,
+    'switching away from the Graphs sub-tab unmounts the card — the flag must clear (page-lockout guard)')
   assert.equal(graphArmed({ confirmDeleteId: null }), false, 'no id, no dialog')
   assert.equal(graphArmed({ graphs: [{ graph_id: 'g2' }] }), false,
     'a row that leaves the live list unmounts the card')
@@ -419,16 +444,19 @@ test('#8670: the inert effect cannot outlive its dialog (page-lockout guard)', (
   const githubFlag = constExpr(mainJsx, 'githubDisconnectArmed')
   const githubArmed = (over = {}) => evalFlag(
     githubFlag,
-    ['tab', 'team', 'githubDisconnect'],
+    ['tab', 'settingsSection', 'team', 'githubDisconnect'],
     Object.entries({
       tab: 'settings',
+      settingsSection: 'integrations',
       team: { org_id: 'team_e2e' },
       githubDisconnect: { open: true, busy: false, error: '', result: null },
       ...over,
     }).map(([, v]) => v))
-  assert.equal(githubArmed(), true, 'the literal: an open disconnect dialog on the Settings tab')
+  assert.equal(githubArmed(), true, 'the literal: an open disconnect dialog on Settings → Integrations')
   assert.equal(githubArmed({ tab: 'overview' }), false,
     'leaving the Settings tab unmounts the card — the flag must clear (page-lockout guard)')
+  assert.equal(githubArmed({ settingsSection: 'billing' }), false,
+    'leaving Settings → Integrations unmounts the card — the flag must clear (page-lockout guard)')
   assert.equal(githubArmed({ team: null }), false,
     'an org transition unmounts SettingsTab — the flag must clear (page-lockout guard)')
   assert.equal(githubArmed({ githubDisconnect: { open: false } }), false, 'closed dialog')
@@ -441,12 +469,12 @@ test('#8670: the inert effect cannot outlive its dialog (page-lockout guard)', (
   assert.match(mainJsx, /function roleIsOwnerAdmin\(\) \{[^}]*t\.role === 'owner' \|\| t\.role === 'admin'/,
     'the shared role predicate must stay the owner/admin test')
 
-  assert.doesNotMatch(mainJsx, /if \(!confirmSessionId \|\| typeof document === 'undefined'\)/,
+  assert.doesNotMatch(knowledgeSourcesJsx, /if \(!confirmSessionId \|\| typeof document === 'undefined'\)/,
     'keying the inert effect on the ID would leak `inert` when the row leaves the list')
   assert.doesNotMatch(mainJsx, /if \(!confirmDeleteId \|\| typeof document === 'undefined'\)/,
     'keying the inert effect on the ID would leak `inert` when the graph leaves the list')
   // the modal really does return null on a vanished subject (the reason above)
-  assert.ok(mainJsx.includes('if (!ds) return null'), 'session-delete renders null once its session is gone')
+  assert.ok(knowledgeSourcesJsx.includes('if (!ds) return null'), 'session-delete renders null once its session is gone')
   assert.ok(mainJsx.includes('if (!dg) return null'), 'graph-delete renders null once its graph is gone')
 })
 
@@ -456,17 +484,17 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
   // does not model `inert`, so the ORDER is pinned in source. Each window starts
   // at its own close helper and reaches its own restore (`InertRef.current()` is
   // matched inside the named ref).
-  for (const [name, re] of [
-    ['captured-session delete',
+  for (const [name, src, re] of [
+    ['captured-session delete', knowledgeSourcesJsx,
       /const sessionDeleteClose = \(\) => \{[\s\S]{0,400}?[Ii]nertRef\.current\(\)[\s\S]{0,300}?restoreFocus\(sessionDeleteRestoreRef\)/],
-    ['key-create',
+    ['key-create', mainJsx,
       /function dismissKeyModal\(\) \{[\s\S]{0,900}?[Ii]nertRef\.current\(\)[\s\S]{0,300}?restoreFocus\(keyModalRestoreRef\)/],
-    ['graph delete',
+    ['graph delete', mainJsx,
       /const graphDeleteClose = \(\) => \{[\s\S]{0,400}?[Ii]nertRef\.current\(\)[\s\S]{0,300}?restoreFocus\(graphDeleteRestoreRef\)/],
-    ['GitHub disconnect',
+    ['GitHub disconnect', mainJsx,
       /function closeGithubDisconnect\(\) \{[\s\S]{0,1600}?[Ii]nertRef\.current\(\)[\s\S]{0,300}?restoreFocus\(githubDisconnectRestoreRef\)/],
   ]) {
-    assert.match(mainJsx, re,
+    assert.match(src, re,
       `${name}: the inert background must be released before the focus restore`)
   }
   // The three whose close helpers are arrow functions (not declarations).
@@ -479,18 +507,18 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
   // and the restore half actually exists on each (#2392 minimal set): the three
   // inline dialogs had none, so the containment would otherwise drop focus on
   // <body> when the card unmounts.
-  for (const [name, needle] of [
-    ['captured-session delete', 'rememberFocusedTrigger(sessionDeleteRestoreRef)'],
-    ['key-create', 'rememberFocusedTrigger(keyModalRestoreRef)'],
-    ['graph delete', 'rememberFocusedTrigger(graphDeleteRestoreRef)'],
+  for (const [name, src, needle] of [
+    ['captured-session delete', knowledgeSourcesJsx, 'rememberFocusedTrigger(sessionDeleteRestoreRef)'],
+    ['key-create', mainJsx, 'rememberFocusedTrigger(keyModalRestoreRef)'],
+    ['graph delete', mainJsx, 'rememberFocusedTrigger(graphDeleteRestoreRef)'],
     // #14907 wave 3 (code-review P2): the advance-warning modal claimed #2392's
     // full set in its comment while implementing only inert + containment +
     // focus-INTO, so every stay-put close dropped focus on <body>. Its restore is
     // captured at the OPENING gesture and run from the containment effect's
     // cleanup (release first), which the source-order pin below also grades.
-    ['advance warning (#14907 w3)', 'rememberFocusedTrigger(wizardAdvanceRestoreRef)'],
+    ['advance warning (#14907 w3)', mainJsx, 'rememberFocusedTrigger(wizardAdvanceRestoreRef)'],
   ]) {
-    assert.ok(mainJsx.includes(needle), `${name}: the opening gesture must capture the restore target`)
+    assert.ok(src.includes(needle), `${name}: the opening gesture must capture the restore target`)
   }
   // The advance-warning modal's restore: captured at the OPENING gesture and run
   // from the containment effect's cleanup, with the inert release FIRST (focusing a
@@ -529,7 +557,7 @@ test('#8670: every close path releases the inert BEFORE it restores focus', () =
 test('#8670: existing Escape / busy wiring is preserved on every wired dialog', () => {
   // The Escape guards that already existed must survive the containment edit —
   // a busy surface must never be dismissable mid-flight.
-  assert.match(windowFrom(mainJsx, 'aria-label="Delete captured session"', 2600),
+  assert.match(windowFrom(knowledgeSourcesJsx, 'aria-label="Delete captured session"', 2600),
     /e\.key === 'Escape' && !sessionBusy/, 'captured-session delete: Escape stays busy-guarded')
   assert.match(windowFrom(mainJsx, 'aria-label="Delete graph"', 2600),
     /e\.key === 'Escape' && !graphBusy/, 'graph delete: Escape stays busy-guarded')
@@ -541,11 +569,19 @@ test('#8670: existing Escape / busy wiring is preserved on every wired dialog', 
     /e\.key === 'Escape' && !busy/, 'account deletion: Escape stays busy-guarded')
   assert.match(windowFrom(mainJsx, 'aria-labelledby="integration-modal-title"', 900),
     /e\.key === 'Escape'/, 'integration coming-soon: Escape handler preserved')
+  assert.match(windowFrom(exportDialogJsx, 'aria-labelledby="export-modal-title"', 900),
+    /e\.key === 'Escape' && !busy/, 'ExportDialog: Escape stays busy-guarded')
+  assert.match(windowFrom(settingsIntegrationsJsx, 'aria-labelledby="connect-source-modal-title"', 900),
+    /e\.key === 'Escape'/, 'ConnectDataSourceModal: Escape closes it')
   // …and the modals still announce themselves as modal: an inert-trapped dialog
   // that stopped claiming modality would be a silent a11y regression.
-  // #14907 wave 3: 7 → 8 (the wizard's advance warning).
-  // #16013: 8 → 9 (the GitHub issues/docs source configuration modal).
-  assert.equal(count(mainJsx, 'aria-modal="true"'), 9)
+  // #17585 / D19 Option A: captured-session delete moved to KnowledgeSourcesView.jsx
+  // (9 → 8 in main.jsx, +1 in KnowledgeSourcesView.jsx, +1 in ExportDialog.jsx,
+  // +1 in SettingsIntegrationsMenu.jsx).
+  assert.equal(count(mainJsx, 'aria-modal="true"'), 8)
+  assert.equal(count(knowledgeSourcesJsx, 'aria-modal="true"'), 1)
+  assert.equal(count(exportDialogJsx, 'aria-modal="true"'), 1)
+  assert.equal(count(settingsIntegrationsJsx, 'aria-modal="true"'), 1)
   assert.match(windowFrom(mainJsx, 'aria-labelledby="integration-source-modal-title"', 900),
     /e\.key === 'Escape'/, '#16013 source modal: Escape closes it')
   assert.match(windowFrom(mainJsx, 'aria-labelledby="wizard-advance-warn-title"', 900),

@@ -34276,7 +34276,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             )
         else:
             detail = ("Session recording is disabled for this team. Enable it "
-                      "in the dashboard (Data sources > Agent sessions) or "
+                      "in the dashboard (Settings → Integrations > Agent sessions) or "
                       "via tortoise_manage_sources(action=\"enable\", "
                       "source=\"agent_sessions\") to capture sessions.")
         # #14700: typed, and the sentence the caller reads is unchanged — it
@@ -74250,10 +74250,16 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     from tortoise.team_permissions import ROLE_BUNDLES
     from tortoise.team_permissions import Permission as _Perm
 
-    allowed = {"capabilities", "actions", "graph_scope", "status"}
+    allowed = {
+        "capabilities", "actions", "graph_scope", "status",
+        "allow_all_graphs_collapse",
+    }
     unknown = set(body) - allowed
     if unknown:
         return "bad_request", f"Unknown fields: {sorted(unknown)}"
+    allow_all_collapse = body.get("allow_all_graphs_collapse", True)
+    if not isinstance(allow_all_collapse, bool):
+        return "bad_request", "allow_all_graphs_collapse must be a boolean"
     if ("capabilities" in body and "actions" in body
             and body["capabilities"] != body["actions"]):
         return "bad_request", "capabilities and actions disagree"
@@ -74287,6 +74293,7 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     key_row = None
     bound_gid = None
     key_graph_ceiling = None
+    key_ceiling = None
     if agent["kind"] == "api_key":
         krows = cp.query(
             "api_keys",
@@ -74295,30 +74302,17 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
             filters=[("id", "eq", agent.get("key_id")),
                      ("org_id", "eq", org_id)])
         key_row = krows[0] if krows else {}
-        k_scopes = key_row.get("scopes")
-        k_legacy = (key_row.get("delegation_depth") is None
-                    and not k_scopes)
-        key_actions = ap.actions_from_api_scopes(
-            k_scopes, legacy_full_access=k_legacy)
+        key_ceiling = ap.compute_api_key_ceiling(
+            cp, key_row, org_id, org_graph_ids=caps_info.get("active_graph_ids"))
+        key_actions = key_ceiling["actions"]
         if req_caps is not None:
             if new_caps - set(key_actions):
                 return "forbidden", (
                     "Requested capabilities exceed this API key's scope ceiling.")
         else:
             new_caps &= set(key_actions)
-        bound_gid = key_row.get("graph_id")
-        if not isinstance(bound_gid, str) or not bound_gid or bound_gid == "default":
-            bound_gid = None
-        key_graph_ceiling = ap._derived_key_graph_scope(
-            cp,
-            {
-                "org_id": org_id,
-                "graph_id": bound_gid,
-                "read_scope_mode": key_row.get("read_scope_mode") or "legacy",
-                "read_graph_ids": key_row.get("read_graph_ids") or [],
-            },
-            key_actions,
-        )
+        bound_gid = key_ceiling["bound_gid"]
+        key_graph_ceiling = key_ceiling["graph_scope"]
     initial_graph_scope = ap.normalize_graph_scope(agent.get("graph_scope"))
     explicit_scope = "graph_scope" in body
     clamp_explicit_scope = False
@@ -74395,6 +74389,14 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 and ap.scope_equivalent_to_all(
                     new_scope, new_caps, allowed_graph_ids=allowed_ids,
                     org_graphs=list(org_graphs.values()))):
+            if (not clamp_explicit_scope
+                    and not allow_all_collapse
+                    and initial_graph_scope.get("mode") != "all"):
+                return "conflict", (
+                    "Saving uniform permissions across every remaining active "
+                    "graph would convert this agent to All graphs (including "
+                    "future graphs). Refresh and confirm widening to continue."
+                )
             # A matrix covering every accessible graph IS the "all graphs"
             # scope; store it as mode "all" so org-level surfaces stay open.
             new_scope = {"mode": "all"}
@@ -74477,12 +74479,49 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     else:
         _invalidate_mcp_auth_cache(
             key_id=agent.get("key_id"), org_id=org_id, user_id=user_id)
-    updated = {
-        **agent,
-        "status": saved_grant["status"],
-        "capabilities": list(saved_grant["capabilities"]),
-        "graph_scope": saved_grant["graph_scope"],
-    }
+        # Derive the committed api_keys.scopes directly from the pre-fetched
+        # key_row + committed saved_grant["capabilities"] (mirroring the RPC's
+        # exact scope-update rule without issuing a post-write DB read that
+        # could fail after commit).
+        if isinstance(key_row, dict) and isinstance(key_ceiling, dict):
+            cur_scopes = list(key_row.get("scopes") or [])
+            was_legacy = (
+                key_row.get("delegation_depth") is None and not cur_scopes
+            )
+            final_caps = list(saved_grant["capabilities"])
+            raw_extras = [
+                s for s in cur_scopes
+                if isinstance(s, str) and s and s not in ap.DATA_ACTION_API_SCOPES
+            ]
+            kept_extras = raw_extras if allow_extra_key_scopes else []
+            if (req_caps is None
+                    and set(final_caps) == set(key_ceiling["actions"])
+                    and kept_extras == raw_extras):
+                committed_scopes = cur_scopes
+            elif (was_legacy and final_caps == ["read", "write", "delete"]
+                  and not kept_extras):
+                committed_scopes = []
+            else:
+                committed_scopes = (
+                    ap.api_scopes_for_actions(final_caps) + kept_extras
+                )
+            if committed_scopes != cur_scopes:
+                key_ceiling = ap.compute_api_key_ceiling(
+                    cp,
+                    {**key_row, "scopes": committed_scopes},
+                    org_id,
+                    org_graph_ids=caps_info.get("active_graph_ids"),
+                )
+    updated = ap.attach_user_ceiling_fields(
+        {
+            **agent,
+            "status": saved_grant["status"],
+            "capabilities": list(saved_grant["capabilities"]),
+            "graph_scope": saved_grant["graph_scope"],
+        },
+        caps_info,
+        key_ceiling=key_ceiling,
+    )
     before_snap = saved_grant.get("before")
     if not isinstance(before_snap, dict):
         before_snap = {
@@ -74624,6 +74663,8 @@ async def patch_my_agent(agent_id: str, request: Request, body: dict,
         raise HTTPException(status_code=400, detail=payload)
     if outcome == "forbidden":
         raise HTTPException(status_code=403, detail=payload)
+    if outcome == "conflict":
+        raise HTTPException(status_code=409, detail=payload)
     agent = payload["agent"]
     try:
         await _async_audit(
