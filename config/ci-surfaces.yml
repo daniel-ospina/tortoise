@@ -4380,6 +4380,7 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_17659_consolidation_recovery.py
   # #9879: atomic point write — embedded/SDK concurrency, the overlapping
   # abandoned-retry reproducer, and the record-lane advisory-lock double
   # (+ a live Postgres leg when TEST_RECORD_DB_URI is set).

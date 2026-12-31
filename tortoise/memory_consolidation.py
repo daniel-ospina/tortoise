@@ -40,9 +40,11 @@ import re
 import unicodedata
 from collections import deque
 from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
+from uuid import uuid4
 
 from .ep_visibility import current_ep_visibility_scope, is_id_visible
 from .live import DRAFT_STATUS, TERMINAL_EXCLUDED_STATUSES, _live_only, _terminal_excluded
@@ -615,8 +617,29 @@ def _select_spine_bridge_predicate(
 
 # ── Agent Source Provenance ──────────────────────────────────────────────────
 
+def _restore_consolidation_source(sdk: Any, expected: str | None = None) -> str | None:
+    """Prefer the journaled identity even if the first registration was cache-denied."""
+    from .allowance_gate import has_cache_fold_denial
+    from .projection import _replay_write_scope
+
+    proj = sdk._get_proj()
+    source = sdk._lookup_source_by_url_in_record(CONSOLIDATION_AGENT_SOURCE_URL)
+    if source and (expected is None or source.get("id") == expected):
+        sid = source["id"]
+        if not has_cache_fold_denial() and not proj.g.ro_query(
+            "MATCH (s:Source {id:$sid}) RETURN s.id", params={"sid": sid},
+        ).result_set:
+            with _replay_write_scope():
+                proj._upsert_source(source)
+        return sid
+    return None
+
+
 def ensure_consolidation_source(sdk: Any) -> str:
     """Register or retrieve the consolidation worker's agent ``:Source`` (T4 / agentSession)."""
+    restored = _restore_consolidation_source(sdk)
+    if restored:
+        return restored
     res = sdk.register_source(
         CONSOLIDATION_AGENT_SOURCE_URL,
         CONSOLIDATION_AGENT_SOURCE_KIND,
@@ -648,19 +671,701 @@ def _cite_agent_source(
     *,
     edge_type: str = "references",
     node_label: str = "Object",
+    effect: tuple[str, dict[str, str]] | None = None,
 ) -> None:
     """Ensure a provenance edge ``(node)-[:references|extractedFrom]->(agent_source)`` exists."""
     proj = sdk._get_proj()
     rel = "extractedFrom" if edge_type == "extractedFrom" else "references"
     label = node_label if node_label in _ALLOWED_CITE_LABELS else "Object"
+    guard = ""
+    params = {"nid": node_id, "sid": agent_source_id}
+    if effect:
+        guard, bindings = effect
+        params.update(bindings)
     _graph_query(
         proj.g,
-        f"MATCH (n:{label}), (s:Source) "
+        guard + f"MATCH (n:{label}), (s:Source) "
         f"WHERE n.id = $nid AND s.id = $sid "
         f"MERGE (n)-[r:{rel}]->(s) "
         f"SET r.consolidatedBy = 'memory_consolidation'",
-        {"nid": node_id, "sid": agent_source_id},
+        params,
     )
+
+
+def _outcome(receipts: list[dict[str, Any]], *, planned: int = 0) -> dict[str, Any]:
+    failed = [r for r in receipts if r.get("write_error")]
+    return {
+        "status": "incomplete" if failed else "complete",
+        "receipts": receipts,
+        "proposals_written": planned + sum(r["committed"] and not r.get("recovered") for r in receipts),
+        "proposals_cited": sum(bool(r.get("cited")) for r in receipts),
+        "proposal_write_failures": len(failed),
+        "nand_write_failures": sum(r.get("relation") == "refutes" for r in failed),
+    }
+
+
+def _creation_store(sdk: Any, *, operator: str = "", batch: str = "") -> str | None:
+    """Absence from a current view cannot distinguish a refused append from deletion."""
+    scope = sdk._pg_record_scope()
+    kind = "OperatorAdded" if operator else "DirectEdgeCreated"
+    if scope is not None:
+        org, graph = scope
+        identity = "payload->'point'->>'id'" if operator else "payload->>'batch_id'"
+        with sdk._scoped_pg_record(org) as (_, cur):
+            cur.execute(
+                "SELECT 1 FROM public.journal_event WHERE org_id=%s AND graph_id=%s "
+                f"AND event_type=%s AND {identity}=%s LIMIT 1", (org, graph, kind, operator or batch),
+            )
+            if cur.fetchone():
+                return "pg"
+    state = sdk._journal_live_state()
+    if state is None:
+        # Unmeasured is not absence: the effect may be in the journal.
+        raise RuntimeError("record cut-over state unmeasured")
+    if not state:
+        # A frozen cut-over journal prefix is a historical view, not the record.
+        return None
+    for line in sdk._iter_journal_lines():
+        if kind.encode() in line:
+            try:
+                event = json.loads(line)
+            except Exception:
+                # A torn trailing append is expected after a crash.
+                continue
+            if not isinstance(event, dict):
+                continue
+            point = event.get("point")
+            key = (point.get("id") if isinstance(point, dict) else None) if operator else event.get("batch_id")
+            if event.get("type") == kind and key == (operator or batch):
+                return "journal"
+    return None
+
+
+def _journal_point_removed(sdk: Any, oid: str) -> bool:
+    """Whether the journal's newest lifecycle record for *oid* is a removal."""
+    removed = False
+    needle = oid.encode()
+    for line in sdk._iter_journal_lines():
+        if needle not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except Exception:
+            continue
+        etype = event.get("type")
+        if etype in ("PointAdded", "OperatorAdded", "PointPromoted", "OperatorPromoted"):
+            point = event.get("point")
+            if isinstance(point, dict) and point.get("id") == oid:
+                removed = False
+        elif etype == "EntityMutated" and event.get("id") == oid:
+            if (event.get("op") == "delete" and event.get("cache_tier") != "record_only"
+                    and (event.get("label") or event.get("entity_label")) in (None, "Point")):
+                removed = True
+        elif etype in ("PointRetracted", "PointSuperseded", "PointInvalidated"):
+            if event.get("id") == oid:
+                removed = True
+        elif etype == "PointsMerged":
+            point = event.get("point")
+            ids = point.get("merge_ids") if isinstance(point, dict) else None
+            if ids is None:
+                ids = event.get("merge_ids")
+            if isinstance(ids, str):
+                ids = [ids]
+            if isinstance(ids, (list, tuple, set)) and oid in ids:
+                removed = True
+    return removed
+
+
+def _direct_journal_found(sdk: Any, src: str, dst: str, rel: str, batch: str) -> bool | None:
+    """The journal's verdict for one direct-edge attempt, tombstones included."""
+    found = None
+    seen_attempt = False
+    for line in sdk._iter_journal_lines():
+        if b"DirectEdge" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except Exception:
+            # A torn trailing append is expected after a crash.
+            continue
+        if not isinstance(event, dict):
+            continue
+        if (event.get("src"), event.get("tgt"), event.get("edge_type")) != (src, dst, rel):
+            continue
+        etype = event.get("type")
+        if etype == "DirectEdgeDeleted":
+            # A tombstone predating this creation leaves the record empty.
+            # A deletion of this attempt must never be repaired as a failed append.
+            found = False if seen_attempt else None
+            continue
+        if etype != "DirectEdgeCreated":
+            continue
+        event_batch = event.get("batch_id")
+        if event_batch == batch:
+            found = True
+            seen_attempt = True
+        elif event_batch is None and found is True:
+            # A batchless repeat of the same edge does not replace its identity.
+            continue
+        else:
+            found = False
+    return found
+
+
+def _operator_record_matches(sdk: Any, oid: str, mechanism: str, inputs: list[str]) -> bool:
+    """A subscription GraphEvent can precede a refused append. Read the current record."""
+    from .live import is_terminal_status
+
+    if sdk._pg_record_scope() is not None:
+        if sdk._journal_is_live_record() and _journal_point_removed(sdk, oid):
+            # A deletion can commit to the journal while its PG projection lags;
+            # the newer durable event outranks the stale row.
+            return False
+        record = sdk._lookup_nodes_in_record([oid], labels=("Point",))
+        props = record[oid][1] if oid in record else {}
+        slots = sdk._committed_operator_inputs_batch(
+            sdk._get_proj(), [oid], mechanism, authoritative=True,
+        ).get(oid)
+    else:
+        snapshot = sdk._journal_truth_snapshot()
+        props = snapshot["typed_nodes"].get(("Point", oid), {})
+        indexed = sorted((e["idx"], e["tgt"]) for e in snapshot["edges"]
+                         if e["src_label"] == "Point" and e["src"] == oid and e["rel"] == mechanism)
+        if indexed != list(enumerate(inputs)):
+            return False
+        slots = inputs
+    return bool(props.get("is_operator") and slots == inputs and not is_terminal_status(
+        props.get("status"), props.get("outdated", False),
+        is_closed=props.get("isClosed"), stage_slot=props.get("pipelineSlot"),
+    ))
+
+
+def _operator_journal_pending(sdk: Any, oid: str) -> bool:
+    """A journaled operator whose PostgreSQL projection has not converged yet."""
+    if not sdk._journal_is_live_record():
+        return False
+    from .live import is_terminal_status
+
+    journal_point = sdk._journal_truth_snapshot()["typed_nodes"].get(("Point", oid))
+    return isinstance(journal_point, dict) and not is_terminal_status(
+        journal_point.get("status"), journal_point.get("outdated", False),
+        is_closed=journal_point.get("isClosed"),
+        stage_slot=journal_point.get("pipelineSlot"))
+
+
+def _operator_ready(sdk: Any, point: dict[str, Any], receipt: dict[str, Any]) -> None:
+    """Resume the SDK's record-first write without allocating a second operator."""
+    from .allowance_gate import has_cache_fold_denial
+    from .ep import MECHANISM_REL_TYPES
+    from .projection import _replay_write_scope
+
+    proj = sdk._get_proj()
+    oid = receipt["operator_id"] = point["id"]
+    inputs = point["operator"]["inputs"]
+    mechanism = MECHANISM_REL_TYPES[point["operator"]["op_type"]]
+
+    def slots() -> list[Any]:
+        return proj.g.ro_query(
+            "MATCH (op:Point {id:$id}) OPTIONAL MATCH (op)-[r:IMPL|NAND]->(n) "
+            "RETURN op.id, r.idx, n.id ORDER BY r.idx", params={"id": oid},
+        ).result_set
+
+    record_configured = bool(sdk._event_log_path or sdk._pg_record_scope() is not None)
+    try:
+        rows = slots()
+    except Exception as exc:
+        # A lost projection read must not turn a record-committed operator into
+        # a zero-write failure.
+        if record_configured and (
+            _operator_record_matches(sdk, oid, mechanism, inputs)
+            or (sdk._pg_record_scope() is not None and _operator_journal_pending(sdk, oid))
+        ):
+            receipt["committed"] = True
+        raise RuntimeError("operator projection unreadable") from exc
+    if record_configured:
+        if not _operator_record_matches(sdk, oid, mechanism, inputs):
+            # The append can succeed before the PostgreSQL projection fails.
+            # Keep its citation obligation until replay converges.
+            if sdk._pg_record_scope() is not None and _operator_journal_pending(sdk, oid):
+                receipt["committed"] = True
+                raise RuntimeError("operator record projection pending")
+            return
+    elif not rows:
+        return
+    receipt["committed"] = True
+    expected = [[oid, idx, nid] for idx, nid in enumerate(inputs)]
+    if rows == expected:
+        return
+    if not receipt["recovered"] or has_cache_fold_denial():
+        raise RuntimeError("operator projection pending")
+    # The replay writer can synthesize stubs. Never do so for deleted endpoints.
+    live = proj.g.ro_query(
+        "MATCH (n) WHERE n.id IN $ids AND " + _terminal_excluded("n.status") +
+        " RETURN DISTINCT n.id", params={"ids": inputs},
+    ).result_set
+    if {row[0] for row in live} != set(inputs):
+        raise RuntimeError("operator endpoints changed")
+    with _replay_write_scope():
+        if not rows:
+            proj._upsert_point_props(point)
+        proj._create_edges(point)
+    sdk._mark_dirty(inputs)
+    sdk._get_ep().invalidate_messages(inputs)
+    if slots() != expected:
+        raise RuntimeError("operator projection incomplete")
+
+
+def _direct_record_committed(
+    sdk: Any, data: dict[str, Any], receipt: dict[str, Any] | None = None,
+) -> bool | None:
+    """Match an exact worker attempt, never just a human edge on the same pair."""
+    src, dst, rel = data["from_id"], data["to_id"], data["edge_type"]
+    batch = data["direct"]["batch_id"] if "direct" in data else data["attempt"]
+    src_label, tgt_label = data.get("src_label", "Object"), data.get("tgt_label", "Object")
+    scope = sdk._pg_record_scope()
+    if scope is not None:
+        org, graph = scope
+        with sdk._scoped_pg_record(org) as (_, cur):
+            cur.execute(
+                "SELECT batch_id FROM public.relation WHERE org_id=%s AND graph_id=%s "
+                "AND src_label=%s AND tgt_label=%s AND src_key=%s AND tgt_key=%s AND rel_type=%s",
+                (org, graph, src_label, tgt_label, src, dst, rel),
+            )
+            row = cur.fetchone()
+            if row:
+                if not bool(row[0] == batch):
+                    return False
+                # A deletion can commit to the journal while its PG projection lags.
+                return not (
+                    sdk._journal_is_live_record()
+                    and _direct_journal_found(sdk, src, dst, rel, batch) is False
+                )
+        store = _creation_store(sdk, batch=batch)
+        if store == "journal":
+            # A deletion of this attempt outranks its journaled creation.
+            if _direct_journal_found(sdk, src, dst, rel, batch) is False:
+                return False
+            # Replay still owes the creation. Neither re-emit nor discard it.
+            if receipt is not None:
+                receipt["committed"] = True
+            raise RuntimeError("direct record projection pending")
+        return False if store == "pg" else None
+    state = sdk._journal_live_state()
+    if state is None:
+        raise RuntimeError("record cut-over state unmeasured")
+    return _direct_journal_found(sdk, src, dst, rel, batch) if state else None
+
+
+def _direct_ready(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> None:
+    from .allowance_gate import has_cache_fold_denial
+    from .projection import _replay_write_scope
+
+    proj = sdk._get_proj()
+    attrs = data["direct"]
+    rel = data["edge_type"]
+    if rel not in ("IMPL", "NAND"):
+        raise ValueError("unexpected direct mechanism")
+    params = {"src": data["from_id"], "dst": data["to_id"]}
+    pattern = f"(a:Object {{id:$src}})-[r:{rel}]->(b:Object {{id:$dst}})"
+    record_configured = bool(sdk._event_log_path or sdk._pg_record_scope() is not None)
+    try:
+        rows = proj.g.ro_query(f"MATCH {pattern} RETURN r.batch_id", params=params).result_set
+    except Exception as exc:
+        # A lost projection read must not turn a record-committed edge into a
+        # zero-write failure.
+        if record_configured and _direct_record_committed(sdk, data, receipt):
+            receipt["committed"] = True
+        raise RuntimeError("direct edge projection unreadable") from exc
+    if record_configured:
+        if not _direct_record_committed(sdk, data, receipt):
+            return
+    elif not rows:
+        return
+    if rows:
+        receipt["committed"] = rows == [[attrs["batch_id"]]]
+        return
+    receipt["committed"] = True
+    if not receipt["recovered"] or has_cache_fold_denial():
+        raise RuntimeError("direct edge projection pending")
+    label = attrs.get("label")
+    if label:
+        # #11656: replay classifies the kind pair without refusing the
+        # committed effect it is recovering.
+        from .kind_pair_binding import enforce_kind_pair
+
+        kinds = sdk._endpoint_kind_map([data["from_id"], data["to_id"]])
+        from_label, from_kind = kinds.get(data["from_id"], (None, None))
+        to_label, to_kind = kinds.get(data["to_id"], (None, None))
+        ns_fn = getattr(proj, "get_installed_pack_namespaces", None)
+        enforce_kind_pair(
+            predicate=label,
+            from_kind=from_kind,
+            to_kind=to_kind,
+            from_label=from_label,
+            to_label=to_label,
+            bound_ns=ns_fn() if callable(ns_fn) else None,
+            direction=attrs.get("direction"),
+            replay=True,
+            surface="direct_edge.replay",
+        )
+    with _replay_write_scope():
+        result = _graph_query(
+            proj.g,
+            "MATCH (a:Object {id:$src}), (b:Object {id:$dst}) "
+            f"MERGE (a)-[r:{rel}]->(b) ON CREATE SET r.batch_id = $batch "
+            "WITH r WHERE r.batch_id = $batch SET r += $attrs RETURN r.batch_id",
+            {**params, "attrs": attrs, "batch": attrs["batch_id"]},
+        )
+    if not result.result_set:
+        raise RuntimeError("direct edge projection incomplete")
+    sdk._mark_dirty(list(params.values()))
+    sdk._get_ep().invalidate_messages(list(params.values()))
+
+
+def _effect_guard(data: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """Match the original effect in the same statement as the citation or acceptance."""
+    params = {"src": data["from_id"], "dst": data["to_id"]}
+    if "point" in data:
+        from .ep import MECHANISM_REL_TYPES
+
+        point = data["point"]
+        params.update(oid=point["id"], rel=MECHANISM_REL_TYPES[point["operator"]["op_type"]])
+        return (
+            "MATCH (op:Point {id:$oid})-[lhs]->(origin {id:$src}), (op)-[rhs]->(target {id:$dst}) "
+            "WHERE type(lhs)=$rel AND type(rhs)=$rel AND lhs.idx=0 AND rhs.idx=1 ", params,
+        )
+    batch = data["direct"]["batch_id"] if "direct" in data else data["attempt"]
+    params.update(rel=data["edge_type"], batch=batch)
+    return (
+        "MATCH (origin {id:$src})-[created]->(target {id:$dst}) "
+        "WHERE type(created)=$rel AND created.batch_id=$batch ", params,
+    )
+
+
+def _finish_link(sdk: Any, data: dict[str, Any], receipt: dict[str, Any]) -> None:
+    from .allowance_gate import has_cache_fold_denial
+
+    proj = sdk._get_proj()
+    effect = _effect_guard(data)
+    if "point" in data:
+        _operator_ready(sdk, data["point"], receipt)
+    elif "direct" in data:
+        _direct_ready(sdk, data, receipt)
+    else:
+        # ON CREATE stamps only the edge we minted. A replacement, even on
+        # the very same endpoints, cannot inherit a pending citation.
+        record_configured = bool(sdk._event_log_path or sdk._pg_record_scope() is not None)
+        if not data.get("attempt"):
+            receipt["discard"] = not data["item_id"]
+            raise RuntimeError("structural edge removed or replaced")
+        try:
+            present = bool(proj.g.ro_query(
+                effect[0] + "RETURN origin.id", params=effect[1]).result_set)
+        except Exception as exc:
+            # A lost projection read must not turn a record-committed edge into
+            # a zero-write failure.
+            if record_configured and _direct_record_committed(sdk, data, receipt):
+                receipt["committed"] = True
+            raise RuntimeError("structural edge unreadable") from exc
+        if not present:
+            receipt["discard"] = not data["item_id"]
+            raise RuntimeError("structural edge removed or replaced")
+        if record_configured:
+            recorded = _direct_record_committed(sdk, data, receipt)
+            if recorded is None and receipt["recovered"] and not has_cache_fold_denial():
+                sdk._record_structural_edge({
+                    "src": data["from_id"], "tgt": data["to_id"], "edge_type": data["edge_type"],
+                    "src_label": data["src_label"], "tgt_label": data["tgt_label"], "batch_id": data["attempt"],
+                })
+                recorded = _direct_record_committed(sdk, data, receipt)
+            if not recorded:
+                if recorded is False:
+                    receipt["discard"] = not data["item_id"]
+                raise RuntimeError("structural record pending")
+        receipt["committed"] = True
+    if not receipt["committed"]:
+        receipt["discard"] = not (data["item_id"] and receipt["recovered"])
+        receipt.setdefault("write_error", "uncommitted link")
+        return
+    if receipt.get("write_error"):
+        return
+    ids = [data["from_id"]]
+    if data["relation"] == "refutes":
+        ids.extend([data["to_id"], receipt["operator_id"]])
+    sid = data["source_id"]
+    if (receipt["recovered"] and not proj.g.ro_query(
+        "MATCH (s:Source {id:$sid}) RETURN s.id", params={"sid": sid},
+    ).result_set and (has_cache_fold_denial() or _restore_consolidation_source(sdk, sid) != sid)):
+        raise RuntimeError("consolidation source projection pending")
+
+    def cited_ids() -> set[str]:
+        return {row[0] for row in proj.g.ro_query(
+            "MATCH (n)-[:references]->(s:Source {id:$sid}) WHERE n.id IN $ids RETURN DISTINCT n.id",
+            params={"ids": ids, "sid": sid},
+        ).result_set}
+
+    present = cited_ids()
+    try:
+        for nid in ids:
+            if nid not in present:
+                if has_cache_fold_denial():
+                    raise RuntimeError("citation projection pending")
+                _cite_agent_source(sdk, nid, sid, node_label=data["label"], effect=effect)
+    finally:
+        receipt["citations_completed"] = len(cited_ids())
+        receipt["cited"] = receipt["citations_completed"] == len(ids)
+    if not receipt["cited"]:
+        raise RuntimeError("citation did not land")
+    if data["item_id"]:
+        receipt["_effect"] = effect
+    else:
+        receipt["discard"] = True
+
+
+def _record_has_link(sdk: Any, relation: str, src: str, dst: str, label: str) -> bool:
+    """Check the record even if a crash preceded the cache-skipped flag."""
+    if relation != "refutes" and sdk._has_edge_in_record(src, dst, relation, force=True):
+        return True
+    if label != "Object" and relation != "refutes":
+        return False
+    # A one-way operator prices source-to-target pairs, never two siblings.
+    # Use the SDK's full slot and terminal-state readers on both backends.
+    operators, direct = sdk._mechanism_population_in_record({src, dst}, force=True)
+    pair = frozenset((src, dst))
+    return any(pair in pairs and (relation != "refutes" or mechanism == "NAND")
+               for mechanism, pairs in operators.values()) or any(
+        {a, b} == pair and (relation != "refutes" or rel == "NAND") for a, b, rel in direct
+    )
+
+
+def _reserve_link_record(
+    sdk: Any, lease: dict[str, str], locks: ExitStack, claim: ExitStack,
+) -> bool:
+    """Serialize takeover with the actual append, even if a writer is suspended."""
+    scope = sdk._pg_record_scope()
+    if scope is not None:
+        from .record_projection import scope_connection
+        from .record_writer import _use_analytic_pre_replay_guard, record_owns_position
+
+        org, graph = scope
+        coordinate = json.dumps([org, graph, lease["key"]])
+
+        def reserve(cur: Any) -> None:
+            cur.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", (coordinate,))
+            if not cur.fetchone()[0]:
+                raise RuntimeError("link write in progress")
+
+        def fence(target: Any, org_id: str, graph_id: str, records: Any) -> None:
+            if (org_id, graph_id) != scope:
+                raise RuntimeError("link tenant changed")
+            # The lock must last until the writer commits, not merely until
+            # the last preflight read. An expired writer cannot reacquire it
+            # and append against a replacement's checkpoint.
+            with target.cursor() as cur:
+                reserve(cur)
+            if not sdk._get_proj().g.ro_query(
+                "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) RETURN w.id", params=lease,
+            ).result_set:
+                raise RuntimeError("link reservation lost")
+
+        conn = claim.enter_context(sdk._open_pg_record())
+        claim.callback(conn.rollback)
+        with scope_connection(conn, org) as cur:
+            reserve(cur)
+        locks.enter_context(_use_analytic_pre_replay_guard(fence))
+        if record_owns_position(tenant=scope):
+            return False
+    if sdk._event_log_path:
+        from pathlib import Path
+
+        from .log import fcntl
+
+        if fcntl is not None:
+            # EventLog itself locks the journal inode during append. Use a
+            # separate lock for the surrounding read/append/recovery sequence.
+            path = Path(sdk._event_log_path).resolve()
+            handle = locks.enter_context(path.with_name(path.name + ".consolidation.lock").open("a"))
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return scope is None
+    return False
+
+
+def _claim_transfer(sdk: Any, lease: dict[str, str], locks: ExitStack) -> list[Any]:
+    """Serialize graph takeover with the record transaction and any file append."""
+    with ExitStack() as claim:
+        locked = _reserve_link_record(sdk, lease, locks, claim)
+        rows = _graph_query(
+            sdk._get_proj().g,
+            "MERGE (w:ConsolidationWatermark {id:$key}) WITH w "
+            "WHERE $locked OR w.owner IS NULL OR w.expiresAt < timestamp() "
+            "SET w.owner=$owner, w.expiresAt=timestamp()+300000 RETURN w.progressJson, w.confirmed",
+            {**lease, "locked": locked},
+        ).result_set
+        if not rows:
+            raise RuntimeError("transfer in progress")
+        return rows
+
+
+def _release_transfer(
+    proj: Any, lease: dict[str, str], receipt: dict[str, Any], discard: bool,
+) -> None:
+    """A lost acknowledgement cannot erase the effect or release a successor."""
+    match = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+    release = ("DELETE w" if discard else
+               "SET w.confirmed=coalesce(w.confirmed,false) OR $committed "
+               "REMOVE w.owner, w.expiresAt WITH w WHERE w.progressJson IS NULL DELETE w")
+    params = {**lease, "committed": receipt.get("committed", False)}
+    try:
+        _graph_query(proj.g, match + release, params)
+    except Exception as exc:
+        receipt.setdefault("write_error", type(exc).__name__)
+        try:
+            if proj.g.ro_query(match + "RETURN w.id", params=lease).result_set:
+                _graph_query(proj.g, match + release, params)
+        except Exception:
+            receipt["release_pending"] = True
+
+
+def _intent_absent(sdk: Any, data: dict[str, Any]) -> bool:
+    """Only a record-first intent with neither effect can be safely restarted."""
+    proj = sdk._get_proj()
+    if "point" in data:
+        oid = data["point"]["id"]
+        return not _creation_store(sdk, operator=oid) and not proj.g.ro_query(
+            "MATCH (op:Point {id:$oid}) RETURN op.id", params={"oid": oid},
+        ).result_set
+    if "direct" in data:
+        return _direct_record_committed(sdk, data) is None and not sdk._probe_direct_edge_exists(
+            proj, "Object", "Object", data["edge_type"], data["from_id"], data["to_id"],
+        )
+    return False
+
+
+def _write_link(
+    sdk: Any, relation: str, src: str, dst: str, label: str, source_id: str | None,
+    *, item_id: str = "", recover: bool = False,
+) -> dict[str, Any]:
+    """Keep an effect-specific receipt until citation (and any approval) completes."""
+    from .projection.edges import _link_checkpoint, _LinkCheckpoint
+
+    proj = sdk._get_proj()
+    pair = sorted([src, dst]) if relation == "refutes" else [src, dst]
+    key = "citation:" + hashlib.sha256(json.dumps([relation, *pair]).encode()).hexdigest()
+    owner = uuid4().hex
+    lease = {"key": key, "owner": owner}
+    receipt: dict[str, Any] = {
+        "relation": relation, "from_id": src, "to_id": dst, "source_id": source_id,
+        "committed": False, "cited": False, "citations_completed": 0, "recovered": False,
+    }
+
+    locks = ExitStack()
+    acquired = False
+    data: dict[str, Any] = {}
+    try:
+        rows = _claim_transfer(sdk, lease, locks)
+        acquired = True
+        data = json.loads(rows[0][0]) if rows[0][0] else {}
+        if data:
+            if data["item_id"] != item_id:
+                if item_id or _clarify_item_open(proj, data["item_id"]):
+                    raise RuntimeError("link awaiting separate approval")
+                # A dismissed or muted approval item can never complete: release
+                # its intent instead of wedging the pair as pending forever.
+                if _intent_absent(sdk, data):
+                    _graph_query(proj.g, "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+                                 "REMOVE w.progressJson, w.attempt", lease)
+                    data = {}
+                else:
+                    data["item_id"] = ""
+            # An abandoned intent can precede the append. Revalidate after
+            # acquisition, without treating a previously confirmed deletion as new.
+            if item_id and not rows[0][1] and _intent_absent(sdk, data):
+                _graph_query(proj.g, "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+                             "REMOVE w.progressJson, w.attempt", lease)
+                data = {}
+        if data:
+            receipt["recovered"] = True
+            receipt["source_id"] = data["source_id"]
+        elif not recover:
+            if _record_has_link(sdk, relation, src, dst, label):
+                raise ValueError("link already recorded")
+            if relation == "refutes" and _load_existing_nand_pairs(proj, [src, dst]):
+                raise ValueError("existing conflict")
+            if label == "Object" and _operator_object_bridges(proj, {src, dst}):
+                raise ValueError("existing bridge")
+            receipt["source_id"] = source_id or ensure_consolidation_source(sdk)
+            checkpoint = _LinkCheckpoint(proj, key, owner, {
+                "attempt": owner,
+                "relation": relation, "from_id": src, "to_id": dst, "label": label,
+                "source_id": receipt["source_id"], "item_id": item_id,
+            })
+            token = _link_checkpoint.set(checkpoint)
+            try:
+                result = sdk.link_entities(relation, src, dst)
+                if item_id and relation == "refutes":
+                    receipt["result"] = result
+            except Exception as exc:
+                receipt["write_error"] = type(exc).__name__
+            finally:
+                _link_checkpoint.reset(token)
+            try:
+                rows = proj.g.ro_query(
+                    "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) RETURN w.progressJson",
+                    params=lease,
+                ).result_set
+                data = json.loads(rows[0][0]) if rows and rows[0][0] else {}
+            except Exception as exc:
+                # The in-flight intent identifies the effect. Its normal
+                # record and projection checks still have to prove commitment.
+                receipt["write_error"] = type(exc).__name__
+                data = checkpoint.data
+            if not data:
+                receipt["discard"] = True
+                receipt.setdefault("write_error", "link refused or already present")
+        if data:
+            _finish_link(sdk, data, receipt)
+            if item_id:
+                receipt["key"] = key
+                receipt["attempt"] = data.get("attempt")
+    except Exception as exc:
+        receipt.setdefault("write_error", str(exc) or type(exc).__name__)
+    finally:
+        with locks:
+            if acquired:
+                discard = receipt.pop("discard", False)
+                _release_transfer(proj, lease, receipt, discard)
+    return receipt
+
+
+def _clarify_item_open(proj: Any, item_id: str) -> bool:
+    """Whether the approval item that owns a pending intent is still open."""
+    rows = proj.g.ro_query(
+        "MATCH (c:ConsolidationClarify {id:$cid}) RETURN coalesce(c.status, 'open')",
+        params={"cid": item_id},
+    ).result_set
+    return bool(rows) and rows[0][0] == "open"
+
+
+def _recover_links(sdk: Any, limit: int) -> list[dict[str, Any]]:
+    proj = sdk._get_proj()
+    rows = proj.g.ro_query(
+        "MATCH (w:ConsolidationWatermark) WHERE w.id STARTS WITH 'citation:' "
+        "AND w.progressJson IS NOT NULL RETURN w.progressJson ORDER BY w.id"
+    ).result_set
+    # Approvals must pass through visibility and authorization again.
+    pending: list[dict[str, Any]] = []
+    for (raw,) in rows:
+        try:
+            entry = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(entry, dict) or not entry.get("relation"):
+            continue
+        if entry.get("item_id") and _clarify_item_open(proj, entry["item_id"]):
+            continue
+        pending.append(entry)
+    return [_write_link(sdk, d["relation"], d["from_id"], d["to_id"], d["label"],
+                        d["source_id"], recover=True) for d in pending[:limit]]
 
 
 # ── Connectedness Metric (Eval Track 5) ──────────────────────────────────────
@@ -1066,18 +1771,46 @@ def _apply_clarify_action(
     sdk: Any,
     item: Mapping[str, Any],
     *,
-    agent_source_id: str,
+    receipt: dict[str, Any],
 ) -> dict[str, Any]:
     """Execute the graph mutation for an accepted Clarify item."""
     kind = str(item.get("kind") or "")
     payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+
+    def link(relation: str, src: str, dst: str, label: str) -> Any:
+        receipt.update(_write_link(sdk, relation, src, dst, label, None, item_id=item["id"]))
+        if receipt.get("write_error"):
+            receipt.pop("_effect", None)
+            raise RuntimeError(receipt["write_error"])
+        return receipt.pop("result", None)
 
     if kind == "merge_entities":
         cand_id = str(payload.get("candidate_id") or "")
         surv_id = str(payload.get("survivor_id") or "")
         if not cand_id or not surv_id:
             raise ValueError("merge_entities payload missing candidate_id or survivor_id")
-        res = sdk.approve_merge(cand_id, action="merge", target_id=surv_id)
+        receipt.update(candidate_id=cand_id, survivor_id=surv_id)
+
+        def merge_state() -> list[Any]:
+            return sdk._get_proj().g.ro_query(
+                "MATCH (c:Object {id:$cid}), (s:Object {id:$sid}) "
+                "RETURN c.resolved_from, s.merge_history",
+                params={"cid": cand_id, "sid": surv_id},
+            ).result_set
+
+        before = merge_state()
+        try:
+            res = sdk.approve_merge(cand_id, action="merge", target_id=surv_id)
+            if not isinstance(res, Mapping) or res.get("action") != "merge":
+                raise RuntimeError("merge refused")
+            if res.get("already_reviewed") and res.get("survived_id") != surv_id:
+                raise ValueError("candidate was merged into a different survivor")
+        except Exception:
+            # Survivor history is saved before the candidate is retired.
+            after = merge_state()
+            receipt["committed"] = bool(after and after != before)
+            raise
+        receipt.update(committed=True, recovered=bool(res.get("already_reviewed")))
         return {"action": "merge_entities", "candidate_id": cand_id, "survivor_id": surv_id, "result": res}
 
     if kind == "spine_bridge":
@@ -1086,8 +1819,7 @@ def _apply_clarify_action(
         predicate = str(payload.get("predicate") or "addresses")
         if not from_id or not to_id:
             raise ValueError("spine_bridge payload missing from_id or to_id")
-        sdk.link_entities(predicate, from_id, to_id)
-        _cite_agent_source(sdk, from_id, agent_source_id, edge_type="references", node_label="Object")
+        link(predicate, from_id, to_id, "Object")
         return {"action": "spine_bridge", "from_id": from_id, "to_id": to_id, "predicate": predicate}
 
     if kind == "link_claim":
@@ -1096,8 +1828,7 @@ def _apply_clarify_action(
         relation = str(payload.get("relation") or "aboutObject")
         if not claim_id or not target_id:
             raise ValueError("link_claim payload missing claim_id or target_id")
-        sdk.link_entities(relation, claim_id, target_id)
-        _cite_agent_source(sdk, claim_id, agent_source_id, edge_type="references", node_label="Point")
+        link(relation, claim_id, target_id, "Point")
         return {"action": "link_claim", "claim_id": claim_id, "target_id": target_id, "relation": relation}
 
     if kind == RECONCILIATION_CLARIFY_KIND:
@@ -1109,9 +1840,7 @@ def _apply_clarify_action(
             )
         if len(_load_reconciliation_points(sdk._get_proj(), ids=[claim_a, claim_b])[0]) != 2:
             raise ValueError("conflict endpoints are no longer eligible")
-        res = sdk.link_entities("refutes", claim_a, claim_b)
-        _cite_agent_source(sdk, claim_a, agent_source_id, edge_type="references", node_label="Point")
-        _cite_agent_source(sdk, claim_b, agent_source_id, edge_type="references", node_label="Point")
+        res = link("refutes", claim_a, claim_b, "Point")
         return {
             "action": "cross_source_conflict",
             "claim_a_id": claim_a,
@@ -1185,25 +1914,42 @@ def batch_accept_clarify_items(
     skipped_ids: list[str] = []
     results: list[dict[str, Any]] = []
 
-    agent_source_id = ensure_consolidation_source(sdk) if candidates else None
+    receipts: list[dict[str, Any]] = []
     for item in candidates:
+        receipt: dict[str, Any] = {"item_id": item["id"], "committed": False}
+        receipts.append(receipt)
         try:
-            action_res = _apply_clarify_action(
-                sdk, item, agent_source_id=agent_source_id or ""
-            )
-            _graph_query(
-                proj.g,
-                "MATCH (c:ConsolidationClarify {id: $cid}) "
-                "SET c.status = 'accepted', c.updatedAt = $now_iso, c.acceptedBy = $actor",
-                {"cid": item["id"], "now_iso": now_iso, "actor": actor_id or ""},
-            )
+            action_res = _apply_clarify_action(sdk, item, receipt=receipt)
+            params = {"cid": item["id"], "now_iso": now_iso, "actor": actor_id or "",
+                      "key": receipt.get("key", ""), "attempt": receipt.get("attempt")}
+            guard, bindings = receipt.pop("_effect", ("", {}))
+            params.update(bindings)
+            try:
+                result = _graph_query(
+                    proj.g,
+                    guard + "MATCH (c:ConsolidationClarify {id: $cid}) WHERE coalesce(c.status, 'open')='open' "
+                    "SET c.status = 'accepted', c.updatedAt = $now_iso, c.acceptedBy = $actor "
+                    "WITH c OPTIONAL MATCH (w:ConsolidationWatermark {id:$key}) "
+                    "WHERE w.owner IS NULL AND w.attempt=$attempt DELETE w RETURN c.id", params,
+                )
+                if not result.result_set:
+                    raise RuntimeError("approval did not land")
+            except Exception:
+                confirmed = proj.g.ro_query(
+                    "MATCH (c:ConsolidationClarify {id:$cid}) RETURN c.status, c.acceptedBy, c.updatedAt",
+                    params={"cid": item["id"]},
+                ).result_set
+                if confirmed != [["accepted", actor_id or "", now_iso]]:
+                    raise
             accepted_ids.append(item["id"])
             results.append({"id": item["id"], **action_res})
         except Exception as exc:
+            receipt.setdefault("write_error", type(exc).__name__)
             skipped_ids.append(item["id"])
             results.append({"id": item["id"], "error": str(exc)})
 
     return {
+        **_outcome(receipts),
         "accepted_ids": accepted_ids,
         "skipped_ids": skipped_ids,
         "count": len(accepted_ids),
@@ -5081,11 +5827,70 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
                         pending.get("reviewed_flag"))
 
 
+def _record_point_props(sdk: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Point props from the record, including journal writes Postgres has not projected."""
+    found = sdk._lookup_nodes_in_record(ids, labels=("Point",))
+    props = {pid: dict(found[pid][1]) for pid in ids if pid in found}
+    if sdk._pg_record_scope() is not None and sdk._journal_is_live_record():
+        typed = sdk._journal_truth_snapshot().get("typed_nodes") or {}
+        for pid in ids:
+            node = typed.get(("Point", pid))
+            if isinstance(node, dict):
+                props.setdefault(pid, {}).update(node)
+    return props
+
+
+def _recover_fold_stage(
+    sdk: Any, sid: str, fid: str, reads: dict[str, str | None], fold: dict[str, Any],
+) -> None:
+    """Catch the cache up to a committed stage before issuing the next write."""
+    from .allowance_gate import has_cache_fold_denial
+    from .projection import _replay_write_scope
+    from .projection.entities import _point_source_refs
+    from .source_identity import resolve_source_key
+
+    record = _record_point_props(sdk, [sid, fid])
+    survivor = record.get(sid, {})
+    marker = record.get(fid, {})
+    if marker.get("dedup_reviewed") == "merge" and marker.get("dedup_target_id") == sid:
+        fold["recovered"] = True
+    proj = sdk._get_proj()
+    refs = survivor.get("extractedFromAll")
+    # Property refs keep the caller's raw spelling; reads are keyed by the
+    # stored Source url. Both sides resolve to one identity, as in _fold_provenance.
+    resolved_refs = {
+        resolve_source_key(proj.g, url) for url in _point_source_refs(refs)
+    }
+    if not set(reads) <= resolved_refs:
+        if fold.get("recovered"):
+            raise RuntimeError("committed fold evidence unavailable")
+        return
+    fold["evidence_recovered"] = True
+    transit = survivor.get("sourceVersionTransit")
+    versions = {
+        resolve_source_key(proj.g, url): version
+        for url, version in (transit or ())
+    }
+    if any(versions.get(url) != version for url, version in reads.items()):
+        raise RuntimeError("recorded fold versions changed")
+    if has_cache_fold_denial():
+        raise RuntimeError("fold projection pending")
+    edges, _, complete = _fold_provenance(proj, sid)
+    if not complete or not set(reads) <= set(edges.values()):
+        with _replay_write_scope():
+            proj._link_source(sid, sorted(reads), source_versions=versions)
+            _graph_query(
+                proj.g, "MATCH (n:Point {id:$id}) SET n.extractedFrom=$ref, "
+                "n.extractedFromAll=$refs, n.sourceVersionTransit=$transit",
+                {"id": sid, "ref": survivor.get("extractedFrom"), "refs": refs, "transit": transit},
+            )
+
+
 def _apply_reconciliation_fold(
     sdk: Any, survivor: dict[str, Any], folded: dict[str, Any],
     anchors: Mapping[str, Sequence[str]], required: dict[str, str],
     reads: dict[str, str | None], incoming_edges: dict[str, str],
-    incoming_versions: dict[str, str | None],
+    incoming_versions: dict[str, str | None], *, recovered: bool = False,
 ) -> list[str]:
     """Transfer and read back every source before recording a non-destructive fold."""
     proj = sdk._get_proj()
@@ -5106,8 +5911,15 @@ def _apply_reconciliation_fold(
         raise RuntimeError("source attachment incomplete")
     if _fold_provenance(proj, fid) != (incoming_edges, incoming_versions, True):
         raise RuntimeError("incoming evidence changed during attachment")
-    # Use the journaled update door. Forced merge aliases are user decisions.
-    if not sdk._update_point(
+    # Forced merge aliases are user decisions. A recovered marker is already in
+    # the record, so it converges in replay scope without a second journal append.
+    if recovered:
+        from .projection import _replay_write_scope
+
+        with _replay_write_scope():
+            _graph_query(proj.g, "MATCH (n:Point {id:$fid}) SET n.dedup_reviewed='merge', "
+                         "n.dedup_target_id=$sid, n.reviewed=true", {"sid": sid, "fid": fid})
+    elif not sdk._update_point(
         fid, _cas={"survivor_id": sid, "survivor": survivor, "folded": folded},
         dedup_reviewed="merge", dedup_target_id=sid, reviewed=True,
     ):
@@ -5118,7 +5930,8 @@ def _apply_reconciliation_fold(
     if (_fold_provenance(proj, sid) != (required, reads, True)
             or _fold_provenance(proj, fid) != (incoming_edges, incoming_versions, True)
             or not _fold_endpoints_intact(proj, survivor, folded, anchors)):
-        _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"])
+        if not recovered:
+            _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"])
         raise RuntimeError("evidence changed at merge boundary")
     return missing
 
@@ -5194,7 +6007,10 @@ def run_retrospective_reconciliation(
     ref_now = _now_utc(now)
     now_iso = ref_now.isoformat()
     proj = sdk._get_proj()
+    receipts: list[dict[str, Any]] = []
     stats: dict[str, Any] = {
+        **_outcome(receipts),
+        "proposal_attempts": 0,
         "mode": "full" if force_full else "incremental",
         "backend": "embedded_blocking",
         "retrieval_state": "unconfigured",
@@ -5216,6 +6032,15 @@ def run_retrospective_reconciliation(
         "agent_source_id": None,
         "budget_capped": False,
     }
+    # Structural links can be written even when pair discovery is disabled.
+    if not dry_run and cfg.max_nodes > 0 and cfg.max_proposals > 0:
+        receipts.extend(_recover_links(sdk, cfg.max_proposals))
+        stats.update(_outcome(receipts))
+        stats["proposal_attempts"] = len(receipts)
+        if len(receipts) >= cfg.max_proposals:
+            stats["budget_capped"] = True
+            return stats
+
     if (
         cfg.max_nodes <= 0
         or cfg.max_reconciliation_points <= 0
@@ -5273,6 +6098,12 @@ def run_retrospective_reconciliation(
     existing_nand = _load_existing_nand_pairs(proj, point_ids)
     existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
     resolved_pairs = existing_nand | existing_clarify_pairs
+    # Recovery already spent an attempt on each committed NAND, even when
+    # quota prevents its slots from appearing in the graph this pass.
+    for receipt in receipts:
+        if receipt["relation"] == "refutes" and receipt["committed"]:
+            left, right = sorted((receipt["from_id"], receipt["to_id"]))
+            resolved_pairs.add((left, right))
     # Pages depend on active postings, abstentions only on both endpoints.
     # Mutation retries are separate: attaching evidence can itself change the snapshot.
     sources = {pid: _point_source_identity_set(p, links, source_meta)
@@ -5393,7 +6224,7 @@ def run_retrospective_reconciliation(
     if pending:
         confirmed_pairs.sort(key=lambda item: {item["claim_a_id"], item["claim_b_id"]}
                              != {pending["survivor"], pending["folded"]})
-    writes = 0
+    writes = len(receipts)
     agent_source_id: str | None = None
     for position, assessment in enumerate(confirmed_pairs):
         ida, idb = assessment["claim_a_id"], assessment["claim_b_id"]
@@ -5468,7 +6299,13 @@ def run_retrospective_reconciliation(
                 fold["planned"] = True
                 continue
             pinned = None
+            kept_edges: dict[str, str] = {}
+            fold_locks = ExitStack()
             try:
+                key = "fold:" + hashlib.sha256(json.dumps(sorted([sid, fid])).encode()).hexdigest()
+                lease = {"key": key, "owner": uuid4().hex}
+                _claim_transfer(sdk, lease, fold_locks)
+                fold_locks.callback(_release_transfer, proj, lease, fold, True)
                 if not all(required.values()):
                     raise ValueError("source URL unavailable")
                 # Pin both sets of reads before the first journal append. A
@@ -5497,8 +6334,12 @@ def run_retrospective_reconciliation(
                            "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
                 pinned = (incoming_edges, incoming, True)
                 save_progress()
+                # A competing run may have committed after discovery but
+                # before reservation, including on a previously fresh pair.
+                _recover_fold_stage(sdk, sid, fid, reads, fold)
                 fold["sources_attached"] = _apply_reconciliation_fold(
-                    sdk, survivor, folded, anchors_by_point, required, reads, incoming_edges, incoming,
+                    sdk, survivor, folded, anchors_by_point, required, reads,
+                    incoming_edges, incoming, recovered=bool(fold.get("recovered")),
                 )
                 # Validate across the checkpoint write too. Keep the original
                 # journal available if either the read or compensation fails.
@@ -5515,22 +6356,48 @@ def run_retrospective_reconciliation(
                     pending = pending_snapshot
                     raise
                 if not intact:
-                    pending = pending_snapshot
-                    save_progress()
-                    reopened = _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"],
-                                            folded["reviewed_flag"])
-                    pending = {}
-                    if reopened:
-                        retrieval.deferred.add((ida, idb))
+                    if not fold.get("recovered"):
+                        pending = pending_snapshot
+                        save_progress()
+                        reopened = _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"],
+                                                folded["reviewed_flag"])
+                        pending = {}
+                        if reopened:
+                            retrieval.deferred.add((ida, idb))
                     retrieval.point_deferred.update((ida, idb))
                     assessment["action"] = "fold_failed"
-                    fold["source_fold_error"] = "RuntimeError"
+                    fold["write_error"] = fold["source_fold_error"] = "RuntimeError"
+                    receipts.append(fold)
                     save_progress()
                     continue
             except Exception as exc:
-                fold["source_fold_error"] = type(exc).__name__
+                if kept_edges:
+                    # Both SDK writes commit to the record before projection.
+                    # A lost response can leave the graph one step behind.
+                    from .projection.entities import _point_source_refs
+                    from .source_identity import resolve_source_key
+
+                    record = _record_point_props(sdk, [sid, fid])
+                    survivor_record = record.get(sid, {})
+                    current = set(_fold_provenance(proj, sid)[0].values())
+                    current.update(
+                        resolve_source_key(proj.g, url)
+                        for url in _point_source_refs(survivor_record.get("extractedFromAll"))
+                    )
+                    fold["sources_attached"] = sorted(
+                        current.intersection(required.values()) - set(kept_edges.values())
+                    )
+                    stored = record[fid] if fid in record else sdk._get_point(fid) or {}
+                    fold["written"] = (stored.get("dedup_reviewed") == "merge"
+                                       and stored.get("dedup_target_id") == sid)
+                    if fold.get("evidence_recovered") and not fold["written"]:
+                        fold["recovered"] = True
+                    stats["duplicates_folded"] += int(fold["written"] and not fold.get("recovered"))
+                fold["committed"] = bool(fold["sources_attached"] or fold["written"])
+                fold["write_error"] = fold["source_fold_error"] = type(exc).__name__
+                receipts.append(fold)
                 assessment["action"] = "fold_failed"
-                if pinned is not None:
+                if pinned is not None and not fold["written"]:
                     # Replan a changed transfer from live evidence. A transient
                     # failure (including a failed reread) needs the original journal.
                     try:
@@ -5546,8 +6413,13 @@ def run_retrospective_reconciliation(
                 for unhandled in confirmed_pairs[position:]:
                     retrieval.point_deferred.update((unhandled["claim_a_id"], unhandled["claim_b_id"]))
                 break
-            fold["written"] = True
-            stats["duplicates_folded"] += 1
+            finally:
+                fold_locks.close()
+            pending = {}
+            fold["committed"] = fold["written"] = True
+            receipts.append(fold)
+            pending_carried.discard((ida, idb))
+            stats["duplicates_folded"] += int(not fold.get("recovered"))
             continue
 
         if impact >= HIGH_IMPACT_NAND_THRESHOLD:
@@ -5586,24 +6458,20 @@ def run_retrospective_reconciliation(
 
         writes += 1
         op_id = None
+        assessment["action"] = "nand_written"
         if not dry_run:
-            try:
-                if agent_source_id is None:
-                    agent_source_id = ensure_consolidation_source(sdk)
-                res = sdk.link_entities("refutes", ida, idb)
-                pending_carried.discard((ida, idb))
-                op_id = res.get("id") if isinstance(res, Mapping) else None
-                for endpoint in (ida, idb, op_id):
-                    if endpoint:
-                        _cite_agent_source(sdk, str(endpoint), agent_source_id,
-                                           edge_type="references", node_label="Point")
-            except Exception as exc:
-                assessment["write_error"] = type(exc).__name__
+            receipt = _write_link(sdk, "refutes", ida, idb, "Point", agent_source_id)
+            receipts.append(receipt)
+            agent_source_id = receipt["source_id"]
+            op_id = receipt.get("operator_id")
+            if receipt.get("write_error"):
+                assessment["write_error"] = receipt["write_error"]
                 assessment["action"] = "nand_write_failed"
                 retrieval.point_deferred.update((ida, idb))
+            if not receipt["committed"]:
                 continue
+            pending_carried.discard((ida, idb))
         stats["nands_written"] += 1
-        assessment["action"] = "nand_written"
         stats["proposals"].append({
             "kind": "cross_source_nand", "claim_a": ida, "claim_b": idb,
             "confidence": confidence, "band": band, "evidence": evidence,
@@ -5611,6 +6479,8 @@ def run_retrospective_reconciliation(
             "operator_id": op_id,
         })
 
+    stats.update(_outcome(receipts, planned=writes if dry_run else 0))
+    stats["proposal_attempts"] = writes
     stats["agent_source_id"] = agent_source_id
     if not dry_run:
         if truncated or retrieval.point_deferred or retrieval.failed_legs:
@@ -5720,7 +6590,7 @@ def run_consolidation_cycle(
         return {
             "dry_run": dry_run,
             "agent_source_id": None,
-            "proposals_written": 0,
+            **_outcome([]),
             "proposals": [],
             "clarify_queued": 0,
             "clarify_items": [],
@@ -5732,6 +6602,7 @@ def run_consolidation_cycle(
             "monthly_cost_cap_usd": cfg.monthly_cost_cap_usd,
             "budget_capped": True,
             "reconciliation": {
+                **_outcome([]),
                 "mode": "skipped",
                 "backend": "embedded_blocking",
                 "scanned_points": 0,
@@ -5754,25 +6625,17 @@ def run_consolidation_cycle(
             "duplicates_folded": 0,
         }
 
-    objects, unlinked_claims, existing_pairs, neighbors = _load_graph_snapshot(
-        sdk, max_nodes=cfg.max_nodes
-    )
-
-    # Precompute structural grounding per object (reusing Wave 2B.1)
-    grounding_by_id: dict[str, dict[str, Any]] = {}
-    locked_by_id: dict[str, bool] = {}
-    for obj in objects:
-        g_info, locked = fetch_node_grounding(proj, obj["id"])
-        grounding_by_id[obj["id"]] = g_info
-        locked_by_id[obj["id"]] = locked
-
     agent_source_id: str | None = None
 
-    def _ensure_source() -> str:
-        nonlocal agent_source_id
-        if agent_source_id is None:
-            agent_source_id = ensure_consolidation_source(sdk)
-        return agent_source_id
+    def write_link(relation: str, src: str, dst: str, label: str) -> bool:
+        nonlocal agent_source_id, attempts
+        attempts += 1
+        if dry_run:
+            return True
+        receipt = _write_link(sdk, relation, src, dst, label, agent_source_id)
+        receipts.append(receipt)
+        agent_source_id = receipt["source_id"]
+        return bool(receipt["committed"])
 
     def _can_queue_clarify() -> bool:
         # max_proposals=0 disables Clarify writes too; max_clarify_items bounds
@@ -5785,12 +6648,27 @@ def run_consolidation_cycle(
     reconciliation = run_retrospective_reconciliation(
         sdk, budget=cfg, dry_run=dry_run, now=ref_now
     )
+    receipts = list(reconciliation["receipts"])
+    attempts = reconciliation["proposal_attempts"]
     if reconciliation.get("agent_source_id"):
         agent_source_id = reconciliation["agent_source_id"]
     written_proposals.extend(reconciliation.get("proposals") or [])
     queued_clarify.extend(reconciliation.get("clarify_items") or [])
     if reconciliation.get("budget_capped"):
         budget_capped = True
+
+    # Recovery can finish a bridge. Detect orphans against the repaired graph.
+    objects, unlinked_claims, existing_pairs, neighbors = _load_graph_snapshot(
+        sdk, max_nodes=cfg.max_nodes
+    )
+
+    # Precompute structural grounding per object (reusing Wave 2B.1)
+    grounding_by_id: dict[str, dict[str, Any]] = {}
+    locked_by_id: dict[str, bool] = {}
+    for obj in objects:
+        g_info, locked = fetch_node_grounding(proj, obj["id"])
+        grounding_by_id[obj["id"]] = g_info
+        locked_by_id[obj["id"]] = locked
 
     # ── Detector 1: Near-Duplicate Entity Detector -> Clarify (reversible merge) ─
     duplicate_pairs: set[tuple[str, str]] = set()
@@ -5892,7 +6770,7 @@ def run_consolidation_cycle(
     spine_id_set = {o["id"] for o in spine_objects}
 
     for src in spine_objects:
-        if len(written_proposals) + reconciliation["duplicates_folded"] >= cfg.max_proposals:
+        if attempts >= cfg.max_proposals:
             budget_capped = True
             break
         # Check if disconnected from other Spine nodes
@@ -5989,10 +6867,9 @@ def run_consolidation_cycle(
                 if active:
                     queued_clarify.append(item_dict)
         else:
+            if not write_link(best_pred, from_node["id"], to_node["id"], "Object"):
+                continue
             if not dry_run:
-                sid = _ensure_source()
-                sdk.link_entities(best_pred, from_node["id"], to_node["id"])
-                _cite_agent_source(sdk, src["id"], sid, edge_type="references", node_label="Object")
                 existing_pairs.add((from_node["id"], to_node["id"]))
                 existing_pairs.add((to_node["id"], from_node["id"]))
                 neighbors.setdefault(from_node["id"], set()).add(to_node["id"])
@@ -6009,7 +6886,7 @@ def run_consolidation_cycle(
 
     # ── Detector 3: Unlinked High-Signal Claim Promoter ──────────────────────
     for claim in unlinked_claims:
-        if len(written_proposals) + reconciliation["duplicates_folded"] >= cfg.max_proposals:
+        if attempts >= cfg.max_proposals:
             budget_capped = True
             break
         # Require corroboration: either >= 1 source or confidence >= 0.60
@@ -6094,10 +6971,8 @@ def run_consolidation_cycle(
                 if active:
                     queued_clarify.append(item_dict)
         else:
-            if not dry_run:
-                sid = _ensure_source()
-                sdk.link_entities("aboutObject", claim["id"], best_ent["id"])
-                _cite_agent_source(sdk, claim["id"], sid, edge_type="references", node_label="Point")
+            if not write_link("aboutObject", claim["id"], best_ent["id"], "Point"):
+                continue
             written_proposals.append({
                 "kind": "link_claim",
                 "relation": "aboutObject",
@@ -6124,7 +6999,7 @@ def run_consolidation_cycle(
     return {
         "dry_run": dry_run,
         "agent_source_id": agent_source_id,
-        "proposals_written": len(written_proposals),
+        **_outcome(receipts, planned=attempts if dry_run else 0),
         "proposals": written_proposals,
         "clarify_queued": len(queued_clarify),
         "clarify_items": queued_clarify,
