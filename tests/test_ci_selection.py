@@ -28103,8 +28103,10 @@ def test_every_cap_the_record_publishes_is_the_cap_its_workflow_ships():
     # it reads must DISCRIMINATE against the workflow — so a green here cannot be a reader that
     # matched nothing. `50` is the pre-#11063 value, i.e. the exact defect state.
     doc_text = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    mutated = doc_text.replace("| 15.43 | 20 |", "| 15.43 | **50** |", 1)
-    assert mutated != doc_text, (
+    mutated, count = re.subn(
+        r"^(\| `test-record-postgres` \|[^\n]*\| )\d+ \|$",
+        r"\g<1>**50** |", doc_text, flags=re.MULTILINE)
+    assert count == 1 and mutated != doc_text, (
         "the `test-record-postgres` row this control mutates is no longer in the shape it "
         "mutates — re-anchor the control so it still proves the reader reads the cell")
     assert _wall_clock_cap_rows(mutated)["test-record-postgres"] == 50, (

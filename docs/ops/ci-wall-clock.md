@@ -7,7 +7,7 @@ subjects.team: epistemic-team
 aboutSubjects: ci-wall-clock, ci-headroom-guards
 aboutObjects: tortoise, .github/workflows/python-ci.yml, .github/workflows/ci.yml, .github/workflows/ai-review-gate.yml, .github/workflows/drift-guard.yml
 created: 2026-10-27
-updated: 2026-11-06
+updated: 2026-12-31
 ---
 
 # CI wall-clock bounds on the merge path
@@ -128,7 +128,7 @@ Samples: `python-ci.yml` 60 newest runs (54 with visible jobs, `pull_request`-do
 | `test (a…i)` (9 shards) | 15–16 | 10.1–14.9 | 15.3–23.7 | **34.97** | 90 |
 | `test-slow (a…e)` (5 legs) | 18–19 | 8.0–9.9 | 9.9–12.7 | 12.92 | 60 |
 | `test-carve-out` (+`(b)`,`(c)`) | 20–23 | 8.3–8.6 | 8.7–9.2 | 19.85 | 30 |
-| `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | 20 |
+| `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | 40 |
 | `test-d14-hosted-api` | 22 | 4.71 | 7.23 | 8.03 | **70 (was 50)** |
 | `test-concurrency-falkor` | 18 | 2.02 | 2.71 | 2.95 | 15 |
 | `test-track-b` | 17 | 0.93 | 1.09 | 1.18 | **30 (was 10)** |
@@ -161,8 +161,20 @@ words *before* the runner would kill the job — and a job killed at its cap rep
 wall clock: `tests/test_ci_new_failure_gate.py`
 `::test_the_verdict_job_cap_leaves_room_for_the_verification_budget` pins the margin.
 
-⚠ `test-record-postgres` **false-killed on 2026-11-05 at its 20 m cap — and the remedy is
-RESTORE-ONLY, not a raised cap.** The false kill is real and worth keeping on the record.
+**PostgreSQL record tests (#17836).** The 12-minute pytest watchdog interrupted
+[the restore capstone after 1,110 passes](https://github.com/daniel-ospina/tortoise/actions/runs/53011088354/job/164156292326)
+and [an earlier migration test after 1,089 of 1,138 tests passed](https://github.com/daniel-ospina/tortoise/actions/runs/53025946076/job/164196594910).
+Both runs exited with 124. Twelve minutes is a lower bound on the time to finish.
+The record step now allows 18 minutes, a 50% increase. The 300-second individual
+test timeout, zero-skip check and mandatory capstone checks still apply.
+
+The job budget includes the subsequent five-minute cache-graph step, about a minute
+of measured setup and a minute for FalkorDB provisioning and teardown. The two
+watchdogs and setup total 25 minutes. Multiplying by 1.5 gives 37.5 minutes,
+rounded up to **40 minutes**. The historical timings in the table predate the
+move to a restore-only cache.
+
+**Earlier cache incident (#11063).** On 2026-11-05 a cache save exhausted the 20-minute limit.
 Run [41975408278](https://github.com/daniel-ospina/tortoise/actions/runs/41975408278), job
 `127110027242`, head `9e32e81a3`:
 
@@ -179,12 +191,11 @@ The work was green and never at risk; the whole red was the POST-step, on a diff
 this job. The first response was to raise the cap to 50 over a SUM that included that save — **and
 that arm is now VOID, because #11063 removed the save from this job.** It runs
 `actions/cache/restore@v4` with no post step, so nothing is charged against its cap but its own
-steps: **12 m in-step watchdog + ~1 m setup/provision ≈ 13 m; × 1.5 = 19.5 → 20**. Its own
+steps. The original estimate was 12 m for pytest plus ~1 m setup, or 19.5 m after the multiplier. Its own
 `.[test,postgres]` downloads (`python-ci.yml::test-record-postgres` — the `Install package + the postgres extra` step
 in `test-record-postgres`; `[embeddings]`/torch deliberately absent) are a rounding error beside the
-shared archive it now only restores. The cap is
-**20** — what `main` carried before #10962 raised it, re-derived here rather than inherited — keeping the raised
-cap would pin a per-PR concurrency slot at 50 m (#3239) against a SUM that can no longer occur.
+shared archive it now only restores. That brought the cap back to 20 minutes until the
+record suite grew beyond its step budget (#17836).
 
 That also retires the arm-2 ranking this row used to carry. Arm 2 exists for a job that pays the
 shared archive's save on a key change; this job no longer writes a cache at all, so the ~20 m term
@@ -461,7 +472,7 @@ document's own rule is to move a cap from a measurement instead of on suspicion.
 are still in that state — `test-slow`, `test-carve-out` and `test-concurrency-falkor`.
 `test-record-postgres` was the FIRST of them (22 m against 20 on the arm-2 estimate), and it
 false-killed on 2026-11-05 — which is why the job is restore-only, NOT why its cap rose: #11063 took that
-save out of its SUM (13 m × 1.5 → 20), so it clears 20 and leaves the three. `test-slow` sits exactly AT its cap
+save out of its SUM (then 13 m × 1.5 → 20). The later increase covers both test phases (§1). `test-slow` sits exactly AT its cap
 (10 m embedder + 40 m run + ~1 m + ~9 m = 60 m against 60 — no headroom at all; its own ungated `~/.cache/huggingface` POST is unmeasured) and
 `test-carve-out` sits at ~31.6 m against 30: 10 m embedder + 19 m shard watchdog + ~1 m, plus the 1 m 38 s
 `~/.cache/huggingface` POST (`python-ci.yml::test-carve-out`) — its `~/.cache/pip` save is NOT in that SUM (restore-only since #10182). The last has the least headroom of all:
@@ -524,8 +535,8 @@ produces no runs — and because a warn-only step added to that workflow never e
   shared key is not an arm-1 row, because on a key change its save IS the archive.
   `test-record-postgres` mounts that path (`python-ci.yml::test-record-postgres` — its `Restore pip dependency
   caches (#7612, RESTORE-ONLY — #11063)` step's `with:` block) but is **restore-only since #11063**,
-  so it pays no save: 20 is the ARM-2 SUM minus that term (13 m × 1.5 → 20), not an arm-1 reading,
-  and its retained `max` 15.43 m is save-era (§1 predates #11063), so arm 1 would say 30 — re-measure.
+  so it uses the second arm without the save term (25 m × 1.5 → 40, see §1).
+  Its retained `max` of 15.43 m dates from the save era.
   Arm 1 otherwise applies to a job whose save is small because nothing restores an archive into
   its cache path, not because its `pip install` line omits torch.
 - **The job's cold save IS that archive** — `2 × max` cannot see the POST-step at all, so the
@@ -543,7 +554,7 @@ kill that loses the pass/fail summary. TWO caps have moved since, both on the po
 `test-d14-hosted-api` 20 → 40 → 50 → 70 (#10182, re-sized in #10212 and #4387) and `test-track-b` 10 → 30 (the
 same class: an `actions/setup-python cache: pip` save). ⚠ `test-record-postgres` was raised 20 → 50
 on 2026-11-05 from the first measured false-kill; #11063 then made the job restore-only and removed
-the save that raise was derived from, and the cap is **put back to 20 by this change** — see the note under the table.
+the save that raise was derived from. The cap returned to 20 before #17836 raised it to 40 for the two test phases.
 
 `python-ci.yml` is now capped on **every** job, and `tests/test_ci_selection.py` asserts both
 that and the derived-required-context invariant, so the next added leg cannot silently inherit
