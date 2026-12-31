@@ -23958,9 +23958,16 @@ class TortoiseSDK:
         holder = stack[-1] if stack else None
         if holder is not None and "snapshot" in holder:
             return holder["snapshot"]
+        snapshot = self._fresh_journal_fold().to_snapshot()
+        if holder is not None:
+            holder["snapshot"] = snapshot
+        return snapshot
+
+    def _fresh_journal_fold(self):
+        """Write confirmation must see registrations and edges newer than any read scope."""
         import json as _json
 
-        from .journal_fold import fold_events, snapshot_from_state
+        from .journal_fold import fold_events
 
         parsed_events: list[dict] = []
         for raw_bytes in self._iter_journal_lines():
@@ -23973,11 +23980,7 @@ class TortoiseSDK:
                 continue
             if isinstance(_parsed_ev, dict):
                 parsed_events.append(_parsed_ev)
-        fold = fold_events(parsed_events)
-        snapshot = snapshot_from_state(fold)
-        if holder is not None:
-            holder["snapshot"] = snapshot
-        return snapshot
+        return fold_events(parsed_events)
 
     @staticmethod
     def _snapshot_endpoint_tokens(snap: dict) -> dict[tuple[str, str], set[str]]:
@@ -98987,13 +98990,24 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100 — never raise into a write
             return []
 
-    def _confirm_resident_edge(self, write) -> bool:
-        if self._pg_record_scope() is None:
-            return bool(write.appended)
-        from . import projection_worker
+    def _journal_edge_replays(
+        self, src: str, tgt: str, relation: str, labels: tuple[str, str],
+    ) -> bool:
+        state = self._fresh_journal_fold()
+        source, _ = state._resolve_typed_endpoint(src, labels[0])
+        target, _ = state._resolve_typed_endpoint(tgt, labels[1])
+        if source is None or target is None:
+            return False
+        # Entity relationships are unindexed direct edges (idx defaults to zero).
+        return (relation, source[1], target[1], *labels, 0) in state.edges
 
+    def _confirm_resident_edge(self, write) -> bool:
         event = write.event
         labels = (event["source_label"], event["target_label"])
+        if self._pg_record_scope() is None:
+            return write.appended and self._journal_edge_replays(
+                event["src"], event["tgt"], event["edge_type"], labels)
+        from . import projection_worker
 
         def persisted():
             return self._has_edge_in_record(
@@ -99175,6 +99189,15 @@ class TortoiseSDK:
                 bound_ns=_bound_ns,
                 surface="create_edge",
             )
+        confirm_jsonl = require_confirmation and self._pg_record_scope() is None and bool(self._event_log_path)
+        if confirm_jsonl:
+            # Check every label before the first cache MERGE or journal append.
+            state = self._fresh_journal_fold()
+            for pair in pairs:
+                for end in pair:
+                    key, _ = state._resolve_typed_endpoint(end["value"], end["label"])
+                    if key is None:
+                        return False
         if _cache_denial is None:
             if require_confirmation and resident:
                 # The projection records its own MERGE. Check that write without
@@ -99198,11 +99221,6 @@ class TortoiseSDK:
                 return True
             if not _has_truth_store:
                 return False
-        if require_confirmation and self._pg_record_scope() is None and self._event_log_path:
-            # A cache-only endpoint would leave an edge that replay cannot restore.
-            for s, t in pairs:
-                if not (self._resolve_entity_in_record(s["value"]) and self._resolve_entity_in_record(t["value"])):
-                    self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[])
         confirm_record = require_confirmation or bool(carrier_token) or relation in ("consideredIn", "selectedIn")
         for s, t in pairs:
             _edge_sink: list | None = (
@@ -99221,6 +99239,8 @@ class TortoiseSDK:
             )
             if require_confirmation:
                 if (_rc is not True or not _record_sink_confirmed(_edge_sink)
+                        or (confirm_jsonl and not self._journal_edge_replays(
+                            s["value"], t["value"], relation, (s["label"], t["label"])))
                         or (_edge_sink is not None and not self._has_edge_in_record(
                             s["value"], t["value"], relation, endpoint_labels=(s["label"], t["label"])))):
                     if _rc is True:

@@ -46,7 +46,9 @@ def test_unconfirmed_edge_raises(sdk, relation, monkeypatch):
 @by_relation
 def test_resident_relink_keeps_one_edge(sdk, relation):
     subject = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson")["node"]["id"]
-    entity = sdk.create_entity("object", "Report", **{relation: subject})["node"]["id"]
+    with sdk._truth_snapshot_scope():
+        sdk._journal_truth_snapshot()
+        entity = sdk.create_entity("object", "Report", **{relation: subject})["node"]["id"]
     graph = sdk._get_proj().g
 
     def count():
@@ -55,6 +57,8 @@ def test_resident_relink_keeps_one_edge(sdk, relation):
             params={"src": entity, "dst": subject},
         ).result_set[0][0]
 
+    assert count() == 1
+    sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
     assert count() == 1
     assert sdk.link_entities(relation, entity, subject)["created"] is True
     assert count() == 1
@@ -99,14 +103,86 @@ def test_jsonl_registration_failure(sdk, relation, monkeypatch):
     assert not edges(sdk)
 
 
-def test_jsonl_cold_edge_requires_both_endpoints(sdk, monkeypatch):
+@pytest.fixture
+def journal_attempts(sdk, monkeypatch):
+    from tortoise.log import EventLog
+
     monkeypatch.delenv("TEST_RECORD_DB_URI", raising=False)
     assert sdk._pg_record_scope() is None
+    attempts = []
+    append = EventLog.append
+
+    def capture(log, event):
+        attempts.append(event["type"])
+        if event["type"] == "SubjectAdded":
+            raise OSError("journal unavailable")
+        return append(log, event)
+
+    monkeypatch.setattr(EventLog, "append", capture)
+    return attempts
+
+
+def assert_unconfirmed(sdk, exc, attempts, relation):
+    assert exc.record == "DirectEdgeCreated"
+    assert exc.record_committed is False
+    assert not exc.detail and "returned created=False" in str(exc)
+    assert "DirectEdgeCreated" not in attempts
+    assert not edges(sdk)
+    proj = sdk._get_proj()
+    query = f"MATCH ()-[r:{relation}]->() RETURN count(r)"
+    assert proj.g.ro_query(query).result_set == [[0]]
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert proj.g.ro_query(query).result_set == [[0]]
+
+
+@by_relation
+def test_jsonl_resident_requires_recorded_subject(sdk, journal_attempts, relation):
+    subject = sdk.create_entity("subject", "Alice")["node"]["id"]
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (s:Subject {id:$id}) RETURN count(s)", params={"id": subject},
+    ).result_set == [[1]]
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("object", "Report", **{relation: subject})
+    assert "SubjectAdded" in journal_attempts and "ObjectRegistered" in journal_attempts
+    assert_unconfirmed(sdk, error.value, journal_attempts, relation)
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_jsonl_cold_edge_requires_both_endpoints(sdk, journal_attempts, collision):
+    if collision:
+        with denied():
+            sdk.create_entity("object", "Other", _server_id="cache-only")
+        assert sdk._resolve_entity_in_record("cache-only")[0]["label"] == "Object"
     sdk._get_proj().g.query("CREATE (:Subject {id:'cache-only', name:'Alice'})")
     with denied(), pytest.raises(WriteNotLandedError) as error:
         sdk.create_entity("event", "Review", eventKind="meeting", managedBy="cache-only")
-    check_failure(error.value, False)
-    assert not edges(sdk)
+    assert "EventRecorded" in journal_attempts
+    assert_unconfirmed(sdk, error.value, journal_attempts, "managedBy")
+
+
+@pytest.mark.parametrize("cache_denied", [False, True])
+def test_jsonl_append_requires_replayable_edge(sdk, monkeypatch, cache_denied):
+    from tortoise.log import EventLog
+
+    monkeypatch.delenv("TEST_RECORD_DB_URI", raising=False)
+    assert sdk._pg_record_scope() is None
+    subject = sdk.create_entity("subject", "Alice")["node"]["id"]
+    append = EventLog.append
+
+    def delete_after_append(log, event):
+        position = append(log, event)
+        if event["type"] == "DirectEdgeCreated":
+            append(log, {**event, "type": "DirectEdgeDeleted"})
+        return position
+
+    monkeypatch.setattr(EventLog, "append", delete_after_append)
+    with denied() if cache_denied else nullcontext(), pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("object", "Report", managedBy=subject)
+    check_failure(error.value, True)
+    assert edges(sdk) == [error.value.edge]
+    proj = sdk._get_proj()
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert proj.g.ro_query("MATCH ()-[r:managedBy]->() RETURN count(r)").result_set == [[0]]
 
 
 def edges(sdk):
