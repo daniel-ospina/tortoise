@@ -81442,13 +81442,15 @@ class TortoiseSDK:
                 continue
             if not self._create_structural_edge_with_denial(
                     canonical_id, target, relation, require_confirmation=True):
-                from .exceptions import WriteNotLandedError
+                self._raise_unconfirmed_edge(canonical_id, target, relation, appended=False)
 
-                raise WriteNotLandedError(
-                    f"{canonical_id}->{target}:{relation}", getattr(self._get_proj(), "graph_name", None),
-                    detail=f"Could not confirm {relation} from {canonical_id!r} to {target!r}",
-                    operation="create_edge", record="DirectEdgeCreated",
-                    edge=(relation, canonical_id, target))
+    def _raise_unconfirmed_edge(self, src: str, tgt: str, relation: str, *, appended: bool) -> None:
+        from .exceptions import WriteNotLandedError
+
+        raise WriteNotLandedError(
+            f"{src}->{tgt}:{relation}", getattr(self._get_proj(), "graph_name", None),
+            operation="create_edge", record="DirectEdgeCreated", record_committed=appended,
+            edge=(relation, src, tgt))
 
     @staticmethod
     def _validate_entity_relationships(props: dict) -> None:
@@ -81905,7 +81907,7 @@ class TortoiseSDK:
                 # A same-name retry cannot consult the skipped cache. Make the
                 # registration visible before an edge can fail and trigger it.
                 _ce_record_sink: list | None = (
-                    [] if event_type in ("SubjectAdded", "ObjectRegistered")
+                    [] if _decision_sink is None and (label == "Event" or event_type in ("SubjectAdded", "ObjectRegistered"))
                     and self._pg_record_scope() is not None else None
                 )
                 _ce_ws: list = []
@@ -81941,7 +81943,8 @@ class TortoiseSDK:
                         "EventRecorded",
                         id=event["id"], _skos_inferred=inferred,
                         recorded_ts=_record_ts,
-                        record_sink=_decision_sink, write_sink=_ce_ws,
+                        record_sink=_decision_sink if _decision_sink is not None else _ce_record_sink,
+                        write_sink=_ce_ws,
                         **{**_journal_record_payload(event),
                            **(_journal_extra or {})},
                     )
@@ -98877,6 +98880,36 @@ class TortoiseSDK:
         except Exception:  # noqa: BLE001, RUF100 — never raise into a write
             return []
 
+    def _confirm_resident_edge(self, write) -> bool:
+        if write.appended and write.deferred:
+            # The single consumer projects queued registrations before this edge.
+            return True
+        if self._pg_record_scope() is None:
+            return bool(write.appended)
+        from . import projection_worker
+
+        event = write.event
+        labels = (event["source_label"], event["target_label"])
+
+        def persisted():
+            return self._has_edge_in_record(
+                event["src"], event["tgt"], event["edge_type"], endpoint_labels=labels)
+
+        result = write.record
+        present = persisted()
+        if not present and write.appended and projection_worker.armed():
+            # A full queue runs this write inline, ahead of its endpoints. Reuse
+            # the original journal position so recovery cannot append twice.
+            if not projection_worker.wait_for_drain(timeout=5.0):
+                return False
+            try:
+                result = self._write_record_projection(event, write.seq, journal_skipped=False)
+            except Exception:
+                _logger.exception("DirectEdgeCreated projection retry failed")
+                return False
+            present = persisted()
+        return bool(getattr(result, "applied", False) and present)
+
     @_cache_fold_disclosing
     def _create_structural_edge_with_denial(
         self,
@@ -98966,6 +98999,12 @@ class TortoiseSDK:
             targets = proj._resolve_entity(
                 to_id, by_id=True, by_eventId=True, by_url=True)
             resident = bool(sources and targets)
+            if (require_confirmation and (not resident or _cache_denial is not None)
+                    and self._pg_record_scope() is not None):
+                from . import projection_worker
+
+                if projection_worker.armed():
+                    projection_worker.wait_for_drain(timeout=5.0)
             if not sources:
                 sources = self._resolve_entity_in_record(from_id)
             if not targets:
@@ -99043,14 +99082,10 @@ class TortoiseSDK:
                 with _write_outcome_scope(writes, outer[1] if outer else None):
                     if not proj.create_edge(from_id, to_id, relation):
                         return False
-                return len(writes) > start and all(
-                    getattr(write.record, "applied", False)
-                    or (
-                        write.appended
-                        and (write.deferred or self._pg_record_scope() is None)
-                    )
-                    for write in writes[start:]
-                )
+                for write in writes[start:]:
+                    if not self._confirm_resident_edge(write):
+                        self._raise_unconfirmed_edge(from_id, to_id, relation, appended=bool(write.appended))
+                return len(writes) > start
             if verify_record and proj.create_edge(from_id, to_id, relation):
                 return True
             if not _has_truth_store:
@@ -99071,8 +99106,15 @@ class TortoiseSDK:
                 write_sink=(_ws := []),
                 **({"carrierToken": carrier_token} if carrier_token else {}),
             )
-            if require_confirmation and (_rc is not True or not _record_sink_confirmed(_edge_sink)):
-                return False
+            if require_confirmation:
+                if (_rc is not True or not _record_sink_confirmed(_edge_sink)
+                        or (_edge_sink is not None and not self._has_edge_in_record(
+                            s["value"], t["value"], relation, endpoint_labels=(s["label"], t["label"])))):
+                    if _rc is True:
+                        self._mark_cache_skipped_write()
+                    self._raise_unconfirmed_edge(
+                        from_id, to_id, relation, appended=_rc is True and (not _ws or bool(_ws[-1].appended)))
+                continue
             if _rc is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(
