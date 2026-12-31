@@ -77032,8 +77032,10 @@ async def post_talking_point_outcome(
         do_audit = False
         with _book_lock:
             if not _book["meter_submitted"]:
+                _book["meter_submitted"] = True
                 do_meter = True
             if not _book["audit_submitted"]:
+                _book["audit_submitted"] = True
                 do_audit = True
 
         if do_meter:
@@ -77045,9 +77047,7 @@ async def post_talking_point_outcome(
                 _alert_meter_once(err)
             else:
                 with _book_lock:
-                    if not _book["meter_submitted"]:
-                        _book["meter_submitted"] = True
-                        _book["meter_future"] = m_fut
+                    _book["meter_future"] = m_fut
                 m_fut.add_done_callback(_on_outcome_meter_future_done)
 
         if do_audit:
@@ -77072,9 +77072,7 @@ async def post_talking_point_outcome(
                 _warn_audit_once(event_id, err)
             else:
                 with _book_lock:
-                    if not _book["audit_submitted"]:
-                        _book["audit_submitted"] = True
-                        _book["audit_future"] = a_fut
+                    _book["audit_future"] = a_fut
                 a_fut.add_done_callback(
                     lambda fut, _eid=event_id: _log_outcome_audit_future_failure(fut, _eid),
                 )
@@ -77339,15 +77337,12 @@ async def post_talking_point_outcome(
                         pg_org_id=pg_org_id,
                         pg_graph_id=pg_graph_id,
                     )
-                    with _sdk_lock:
-                        detached = _state["caller_detached"]
-                    if detached:
-                        _submit_first_commit_bookkeeping_once(
-                            res.event_id,
-                            res.canonical_graph_id,
-                            res.window,
-                            normalized_payload["schema_version"],
-                        )
+                    _submit_first_commit_bookkeeping_once(
+                        res.event_id,
+                        res.canonical_graph_id,
+                        res.window,
+                        normalized_payload["schema_version"],
+                    )
                 return res
             finally:
                 with _sdk_lock:

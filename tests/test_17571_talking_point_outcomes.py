@@ -314,6 +314,7 @@ def test_route_auth_401_and_403_and_permitted_scopes_before_lookup(monkeypatch):
         ha.app.dependency_overrides.update(prev)
 
 
+
 async def _awaitable(val: Any) -> Any:
     return val
 
@@ -382,6 +383,7 @@ def test_route_scope_400_403_404_and_carried_tenant_mismatch(monkeypatch):
     finally:
         ha.app.dependency_overrides.clear()
         ha.app.dependency_overrides.update(prev)
+
 
 
 # ── Row 4 & 5: Strict JSON, 413 body cap, INT64, overflow edit_distance, D4 ──
@@ -468,6 +470,95 @@ def test_route_413_malformed_json_duplicate_keys_int64_overflow_and_d4(monkeypat
     finally:
         ha.app.dependency_overrides.clear()
         ha.app.dependency_overrides.update(prev)
+
+
+def test_canonical_post_urls_malformed_urlsplit_and_strict_json_guards(monkeypatch):
+    # Valid platform-specific canonical public post URLs
+    valid_urls = [
+        ("twitter", "https://x.com/daniel/status/1876543210987654321"),
+        ("twitter", "https://x.com/i/web/status/1876543210987654321"),
+        ("twitter", "https://twitter.com/daniel_ops/status/1876543210987654321/"),
+        ("linkedin", "https://www.linkedin.com/feed/update/urn:li:activity:7123456789012345678"),
+        ("linkedin", "https://www.linkedin.com/posts/daniel_activity-7123456789012345678-Ab12"),
+    ]
+    for platform, url in valid_urls:
+        p = _payload(post_id=url)
+        p["platform"] = platform
+        assert osink.validate_outcome_sink_payload(p)["post_id"] == url
+
+    # Rejected URLs (arbitrary paths, percent-encoded text, invalid/explicit ports, cross-platform)
+    refused_d4 = [
+        ("twitter", "https://x.com/this%20is%20free%20text"),
+        ("twitter", "https://x.com:bad/path"),
+        ("twitter", "https://x.com:bad/daniel/status/123"),
+        ("twitter", "https://x.com:443/daniel/status/123"),
+        ("twitter", "https://x.com/arbitrary/path"),
+        ("linkedin", "https://www.linkedin.com/posts/daniel_free-text-words-activity-123-ab12"),
+        ("twitter", "https://www.linkedin.com/feed/update/urn:li:activity:7123456789012345678"),
+        ("linkedin", "https://x.com/daniel/status/1876543210987654321"),
+    ]
+    for platform, url in refused_d4:
+        p = _payload(post_id=url)
+        p["platform"] = platform
+        with pytest.raises(osink.D4RawCorpusRefusal):
+            osink.validate_outcome_sink_payload(p)
+
+    # Malformed URL raising ValueError inside urlsplit -> OutcomeSinkValidationError (HTTP 422, never 500)
+    bad_split = _payload(post_id="https://[")
+    with pytest.raises(osink.OutcomeSinkValidationError):
+        osink.validate_outcome_sink_payload(bad_split)
+
+    # Strict JSON overflow floats and excessive nesting depth
+    for token in ("1e400", "-1e400"):
+        raw = json.dumps(_payload()).replace('"edit_distance": 0.3333333333333333', f'"edit_distance": {token}')
+        with pytest.raises(osink.OutcomeSinkValidationError):
+            osink.parse_outcome_sink_json(raw.encode("utf-8"))
+    for raw_nested in (
+        "[" * 2000 + "]" * 2000,
+        '{"a":' * 2000 + "1" + "}" * 2000,
+    ):
+        with pytest.raises(osink.OutcomeSinkValidationError):
+            osink.parse_outcome_sink_json(raw_nested.encode("utf-8"))
+
+    # HTTP route checks: 400 for refused URLs, 422 for https://[, 400 for 1e400 / deep nesting
+    sdk_opened: list[int] = []
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", lambda *_a, **_kw: sdk_opened.append(1))
+    prev = dict(ha.app.dependency_overrides)
+    ha.app.dependency_overrides[ha.get_current_org_gated] = lambda: _org()
+    try:
+        client = TestClient(ha.app)
+        for platform, url in refused_d4:
+            p = _payload(post_id=url)
+            p["platform"] = platform
+            r = client.post(ROUTE_PATH, json=p)
+            assert r.status_code == 400
+            assert r.json()["detail"]["code"] == "d4_raw_corpus_refused"
+        r_bad_url = client.post(ROUTE_PATH, json=bad_split)
+        assert r_bad_url.status_code == 422
+        assert r_bad_url.json()["detail"]["code"] == "outcome_sink_invalid"
+        for bad_raw in (
+            b'{"edit_distance": 1e400}',
+            b'{"edit_distance": -1e400}',
+            ("[" * 2000 + "]" * 2000).encode("utf-8"),
+            ('{"a":' * 2000 + "1" + "}" * 2000).encode("utf-8"),
+        ):
+            r_bad_json = client.post(
+                ROUTE_PATH, content=bad_raw, headers={"Content-Type": "application/json"},
+            )
+            assert r_bad_json.status_code == 400
+            assert r_bad_json.json()["detail"]["code"] == "outcome_sink_invalid"
+        assert sdk_opened == []
+    finally:
+        ha.app.dependency_overrides.clear()
+        ha.app.dependency_overrides.update(prev)
+
+    # Linear email-like check avoids polynomial regex backtracking on repeated '%'.
+    assert osink._contains_email_like("%" * 10_000) is False
+    assert osink._contains_email_like("@daniel") is False
+    assert osink._contains_email_like("alice@example.com.") is True
+    with pytest.raises(osink.D4RawCorpusRefusal):
+        osink.validate_outcome_sink_payload(_payload(account="alice@example.com"))
+
 
 
 # ── Row 9 (DB-free): 429, 499, disclosure parity & bookkeeping failures ─────
@@ -687,6 +778,7 @@ def test_bookkeeping_sync_and_async_failures_are_independent_and_single_fire(
     finally:
         ha.app.dependency_overrides.clear()
         ha.app.dependency_overrides.update(prev)
+
 
 
 # ── Row 10: 4-phase _sdk_lock + real WaitBoundMiddleware 504 surviving task ──
@@ -1451,6 +1543,97 @@ def test_four_phase_sdk_lock_cancellation_and_detach_matrix(monkeypatch):
         release_write.set() if "release_write" in locals() else None
         ha.app.dependency_overrides.clear()
         ha.app.dependency_overrides.update(prev)
+
+
+def test_cancellation_at_completion_still_submits_metering_and_audit_once(monkeypatch):
+    class _FakeSdk:
+        def __init__(self):
+            self._record_tenant = ("org-1", "g-1")
+            self.closed = 0
+
+        def _pg_record_scope(self):
+            return ("org-1", "g-1")
+
+        def close(self):
+            self.closed += 1
+
+    fake_sdk = _FakeSdk()
+    meters: list[int] = []
+    audits: list[int] = []
+    orig_shield = asyncio.shield
+
+    async def _open(_org_arg, *, attach_projection=True, wrap_worker=None):
+        return wrap_worker(lambda: fake_sdk)() if wrap_worker else fake_sdk
+
+    async def _read(fn, *, op=""):
+        return fn()
+
+    async def _write(fn, *, op=""):
+        return fn()
+
+    def _win_tx(*_a, **_kw):
+        return opg.OutcomeTxResult(
+            status="accepted",
+            http_status=201,
+            body={"status": "accepted"},
+            winning_commit=True,
+            event_id="outcome_receipt_0000000000000000000000cc",
+            canonical_graph_id="g-canon",
+            window="24h",
+        )
+
+    def _sub(_ex, fn, /, *_a, **kw):
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        if fn is ha._record_write_op:
+            meters.append(kw.get("nodes_written", 0))
+            fut.set_result(None)
+        elif getattr(fn, "__self__", None) is ha._audit_logger and getattr(fn, "__name__", None) == "append":
+            audits.append(1)
+            fut.set_result(None)
+        else:
+            fut.set_result(None)
+        return fut
+
+    from tortoise import talking_points as _tp
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _open)
+    monkeypatch.setattr(ha, "_read_offload", _read)
+    monkeypatch.setattr(ha, "_write_offload", _write)
+    monkeypatch.setattr(ha, "_resolve_record_tenant", lambda _o: ("org-1", "g-1"))
+    monkeypatch.setattr(_tp, "_checked_graph_scope", lambda *_a, **_kw: "g-canon")
+    monkeypatch.setattr(opg, "preliminary_lookup_pg", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", lambda *_a, **_kw: _awaitable(None))
+    monkeypatch.setattr(opg, "execute_option_b_tx", _win_tx)
+    monkeypatch.setattr(opg, "finalize_outcome_winning_commit", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ha, "_submit_off_loop", _sub)
+
+    async def _run():
+        req = SimpleNamespace(
+            query_params=SimpleNamespace(getlist=lambda _k: []),
+            body=lambda: _awaitable(json.dumps(_payload("rcpt-cancel-done")).encode("utf-8")),
+        )
+        task = asyncio.create_task(ha.post_talking_point_outcome(req, org=_org()))
+
+        def _cancel_after_worker(awaitable):
+            inner = orig_shield(awaitable)
+
+            async def _wrap():
+                res = await inner
+                # Worker finished while caller_detached was still False; cancel right as HTTP resumes.
+                task.cancel()
+                await asyncio.sleep(0)
+                return res
+
+            return _wrap()
+
+        monkeypatch.setattr(asyncio, "shield", _cancel_after_worker)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_run())
+    assert meters == [1]
+    assert audits == [1]
+    assert fake_sdk.closed == 1
 
 
 # ── Live Postgres certification legs (required by record-postgres-leg-gate.py) ─

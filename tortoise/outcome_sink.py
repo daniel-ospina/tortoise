@@ -176,12 +176,28 @@ FORBIDDEN_RAW_CORPUS_KEYS = frozenset({
 _MISSING = object()
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _SAFE_ACCOUNT_RE = re.compile(r"^@?[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_EMAIL_LOCAL_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._%+-",
+)
+_EMAIL_DOMAIN_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-",
+)
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
-_CANONICAL_POST_HOSTS = frozenset({
+_TWITTER_POST_HOSTS = frozenset({
     "x.com", "www.x.com", "twitter.com", "www.twitter.com",
+})
+_LINKEDIN_POST_HOSTS = frozenset({
     "linkedin.com", "www.linkedin.com",
 })
+_CANONICAL_POST_HOSTS = _TWITTER_POST_HOSTS | _LINKEDIN_POST_HOSTS
+_TWITTER_POST_PATH_RE = re.compile(
+    r"^/(?:i/web|[A-Za-z0-9_]{1,15})/status/[0-9]{1,25}/?$",
+)
+_LINKEDIN_POST_PATH_RE = re.compile(
+    r"^(?:/feed/update/urn:li:(?:activity|share|ugcPost):[0-9]{1,25}"
+    r"|/posts/[A-Za-z0-9-]{1,100}_(?:activity|share|ugcPost)-[0-9]{1,25}-[A-Za-z0-9_-]{1,12})/?$",
+)
+_MAX_JSON_NESTING_DEPTH = 32
 _PRIVATE_URL_PARAM_TOKENS = (
     "token=", "auth=", "secret=", "key=", "sig=", "signature=",
     "email=", "phone=", "utm_", "session=",
@@ -288,33 +304,96 @@ def _reject_nonfinite_json(token: str) -> Any:
     )
 
 
+def _parse_finite_json_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise OutcomeSinkValidationError("non-finite JSON numeric value is refused")
+    return value
+
+
+def _check_json_nesting_depth(text: str, max_depth: int = _MAX_JSON_NESTING_DEPTH) -> None:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                raise OutcomeSinkValidationError(
+                    "request body JSON nesting exceeds maximum depth",
+                )
+        elif ch in "}]" and depth > 0:
+            depth -= 1
+
+
 def parse_outcome_sink_json(raw_bytes: bytes) -> dict[str, Any]:
-    """Strictly decode one JSON object without duplicate keys or non-finite numbers."""
+    """Strictly decode one JSON object without duplicate keys, deep nesting, or non-finite numbers."""
     try:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise OutcomeSinkValidationError("request body must be valid UTF-8 JSON") from None
+    _check_json_nesting_depth(text)
     try:
         parsed = json.loads(
             text,
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=_reject_nonfinite_json,
+            parse_float=_parse_finite_json_float,
         )
     except OutcomeSinkError:
         raise
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         raise OutcomeSinkValidationError("request body must be valid JSON") from None
     if not isinstance(parsed, dict):
         raise OutcomeSinkValidationError("dmeer.outcome_sink.v1 payload must be a JSON object")
     return parsed
 
 
-def _check_d4_string_value(value: str, field: str, *, allow_canonical_post_url: bool = False) -> None:
+def _contains_email_like(value: str) -> bool:
+    """Linear O(n) check for an email-like substring without regex backtracking."""
+    start = 0
+    n = len(value)
+    while True:
+        at = value.find("@", start)
+        if at < 0:
+            return False
+        start = at + 1
+        if at == 0 or value[at - 1] not in _EMAIL_LOCAL_CHARS:
+            continue
+        end = at + 1
+        while end < n and value[end] in _EMAIL_DOMAIN_CHARS:
+            end += 1
+        domain = value[at + 1 : end].rstrip(".")
+        dot = domain.rfind(".")
+        if dot <= 0:
+            continue
+        tld = domain[dot + 1 :]
+        if len(tld) >= 2 and tld.isascii() and tld.isalpha():
+            return True
+
+
+def _check_d4_string_value(
+    value: str,
+    field: str,
+    *,
+    allow_canonical_post_url: bool = False,
+    platform: str | None = None,
+) -> None:
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
         raise OutcomeSinkValidationError(
             f"{field} must not contain control characters", field=field,
         )
-    if _EMAIL_RE.search(value):
+    if _contains_email_like(value):
         raise D4RawCorpusRefusal(
             f"D4 boundary refused email-like value in {field}", field=field,
         )
@@ -332,20 +411,39 @@ def _check_d4_string_value(value: str, field: str, *, allow_canonical_post_url: 
             raise OutcomeSinkValidationError(
                 f"{field} exceeds maximum URL length", field=field,
             )
-        parsed = urlsplit(value)
+        try:
+            parsed = urlsplit(value)
+        except ValueError:
+            raise OutcomeSinkValidationError(
+                f"{field} is not a valid URL", field=field,
+            ) from None
+        netloc = parsed.netloc.lower()
         if (
             parsed.scheme != "https"
             or parsed.username is not None
             or parsed.password is not None
-            or (parsed.hostname or "").lower() not in _CANONICAL_POST_HOSTS
+            or netloc not in _CANONICAL_POST_HOSTS
             or parsed.query
             or parsed.fragment
-            or not parsed.path
-            or parsed.path == "/"
+            or "%" in value
+            or "\\" in value
             or any(ch.isspace() for ch in value)
         ):
             raise D4RawCorpusRefusal(
-                f"D4 boundary refused non-canonical or parameterized URL in {field}",
+                f"D4 boundary refused non-canonical or unsupported URL in {field}",
+                field=field,
+            )
+        if netloc in _TWITTER_POST_HOSTS:
+            valid_post = bool(_TWITTER_POST_PATH_RE.match(parsed.path)) and (
+                platform is None or platform == "twitter"
+            )
+        else:
+            valid_post = bool(_LINKEDIN_POST_PATH_RE.match(parsed.path)) and (
+                platform is None or platform == "linkedin"
+            )
+        if not valid_post:
+            raise D4RawCorpusRefusal(
+                f"D4 boundary refused non-canonical or unsupported URL in {field}",
                 field=field,
             )
         return
@@ -360,9 +458,15 @@ def _validate_identifier(
     field: str,
     *,
     allow_canonical_post_url: bool = False,
+    platform: str | None = None,
 ) -> str:
     value = _nonempty_string(payload, field)
-    _check_d4_string_value(value, field, allow_canonical_post_url=allow_canonical_post_url)
+    _check_d4_string_value(
+        value,
+        field,
+        allow_canonical_post_url=allow_canonical_post_url,
+        platform=platform,
+    )
     if allow_canonical_post_url and _URL_SCHEME_RE.match(value):
         return value
     if not _SAFE_ID_RE.match(value):
@@ -510,13 +614,16 @@ def validate_outcome_sink_payload(payload: object) -> dict[str, Any]:
             f"got {schema_version!r}",
             field="schema_version",
         )
+    platform = _strict_choice(payload, "platform", PLATFORMS)
     out: dict[str, Any] = {
         "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
         "receipt_id": _validate_identifier(payload, "receipt_id"),
-        "post_id": _validate_identifier(payload, "post_id", allow_canonical_post_url=True),
+        "post_id": _validate_identifier(
+            payload, "post_id", allow_canonical_post_url=True, platform=platform,
+        ),
         "workspace_id": _validate_identifier(payload, "workspace_id"),
         "account": _validate_account(payload),
-        "platform": _strict_choice(payload, "platform", PLATFORMS),
+        "platform": platform,
         "artifact_kind": _strict_choice(payload, "artifact_kind", ARTIFACT_KINDS),
         "format": _strict_choice(payload, "format", FORMATS),
     }
@@ -1022,7 +1129,7 @@ class OutcomeSink:
         conn.commit()
         return conn
 
-    def _graph_handle_for_sdk(self, sdk: object) -> Any:
+    def _graph_handle_for(self, sdk: object) -> Any:
         if hasattr(sdk, "_get_proj"):
             proj = sdk._get_proj()
             graph = getattr(proj, "g", proj)
@@ -1107,7 +1214,7 @@ class OutcomeSink:
             else:
                 digest = hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:OUTCOME_EVENT_ID_HEX_LEN]
                 expected_event_id = f"{OUTCOME_EVENT_ID_PREFIX}{digest}"
-        graph = self._graph_handle_for_sdk(sdk)
+        graph = self._graph_handle_for(sdk)
         return self._existing_graph_receipt_on_graph(
             graph,
             key_text,
@@ -1266,12 +1373,12 @@ class OutcomeSink:
         graph_payload: dict[str, Any] | None = None
 
         if self._sdk is not None:
-            wrapper_graph = self._graph_handle_for_sdk(self._sdk)
+            wrapper_graph = self._graph_handle_for(self._sdk)
             w_eid, w_payload, w_found = self._existing_graph_receipt_on_graph(
                 wrapper_graph, key_text, expected_event_id, key[1], key[2],
             )
             if terminal is not None:
-                terminal_graph = self._graph_handle_for_sdk(terminal)
+                terminal_graph = self._graph_handle_for(terminal)
                 if wrapper_graph is not terminal_graph:
                     t_eid, t_payload, t_found = self._existing_graph_receipt_on_graph(
                         terminal_graph, key_text, expected_event_id, key[1], key[2],
