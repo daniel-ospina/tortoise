@@ -1065,6 +1065,8 @@ def test_keep_separate_rolls_back_partial_guards_and_created_entity(
     sdk = seed_sdk()
     c1 = sdk.create_entity("object", "Rollback Cand One", objectKind="core:plan")["node"]["id"]
     c2 = sdk.create_entity("object", "Rollback Cand Two", objectKind="core:plan")["node"]["id"]
+    sdk._get_proj().g.query(
+        "CREATE (:Point {id:$id, never_merge_with:['original']})", params={"id": c1})
     item_id = persist_entity_holds(
         sdk,
         [{
@@ -1097,6 +1099,9 @@ def test_keep_separate_rolls_back_partial_guards_and_created_entity(
     sdk2 = seed_sdk()
     try:
         g = sdk2._get_proj().g
+        assert g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.never_merge_with",
+            params={"id": c1}).result_set == [[["original"]]]
         rows = g.ro_query(
             "MATCH (n:Object) WHERE n.name = 'Rollback Mention' RETURN n.id"
         ).result_set
@@ -1373,6 +1378,8 @@ def test_merge_rollback_restores_kind_acceptance_on_failure(
     cand = sdk.create_entity(
         "object", "Rollback Merge Acme", objectKind="core:plan"
     )["node"]["id"]
+    sdk._get_proj().g.query(
+        "CREATE (:Point {id:$id, aliases:['original']})", params={"id": cand})
     item_id = persist_entity_holds(
         sdk,
         [{
@@ -1395,6 +1402,9 @@ def test_merge_rollback_restores_kind_acceptance_on_failure(
     sdk2 = seed_sdk()
     try:
         g = sdk2._get_proj().g
+        assert g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.aliases",
+            params={"id": cand}).result_set == [[["original"]]]
         row = g.ro_query(
             "MATCH (n:Object {id:$id}) RETURN n.aliases, n.acceptedMentionKinds",
             params={"id": cand},
@@ -2333,7 +2343,7 @@ def test_unmerge_retries_each_guard_write(rest_env, monkeypatch, fail_at):
     ]
     mid = sdk._approve_merge(a, action="merge", target_id=b)["merge_id"]
     sdk.close()
-    original = TortoiseSDK.update_knowledge
+    original = TortoiseSDK._update_merge_entity
     writes = []
 
     def inject(self, eid, *args, **kwargs):
@@ -2345,7 +2355,7 @@ def test_unmerge_retries_each_guard_write(rest_env, monkeypatch, fail_at):
 
     url = f"/v1/sense-making/entities/{b}/unmerge"
     with monkeypatch.context() as patch:
-        patch.setattr(TortoiseSDK, "update_knowledge", inject)
+        patch.setattr(TortoiseSDK, "_update_merge_entity", inject)
         failed = client.post(url, json={"merge_id": mid})
         assert failed.status_code >= 400
         assert writes == [b, a][:fail_at]

@@ -216,6 +216,12 @@ class _FakeRegistry:
         c = " ".join(cypher.split())
         if "t.tier" in c:
             self.order.append("tier")
+            if "t.subscription_id" in c:
+                # #17903 pre-state read (_stored_billing_state_for_webhook)
+                # selects both columns; keep tier_raises bound to the
+                # handler's own tier read so its before-the-claim ordering
+                # stays falsifiable.
+                return _Rows([("pro", None)])
             if self.tier_raises:
                 raise _Boom("registry tier read failed")
             return _Rows([("pro",)])
@@ -264,9 +270,12 @@ def _wire_stripe_webhook(monkeypatch, order: list[str], *,
                         lambda self, payload, sig: event)
 
     class _Cp:
-        pass
+        def query(self, *args, **kwargs):
+            return []
 
     monkeypatch.setattr(sc, "get_control_plane", lambda: _Cp())
+    monkeypatch.setattr(billing.StripeClient, "get_subscription",
+                        lambda self, sub_id: {})
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: not registry_mode)
 
     def _marker(cp, event_id, etype):
@@ -395,6 +404,10 @@ def test_stripe_webhook_registry_tier_read_failure_leaves_the_event_unclaimed(
     reintroducing the defect: the ``WebhookEvent`` node is created, the tier
     read then raises, the route 500s, and Stripe's retry sees the event as
     already-seen — the notification is dropped permanently.
+
+    The ``_FakeRegistry`` lets the #17903 pre-state billing read succeed and
+    raises only on the handler's own tier read, so the ordering under test
+    stays the one that can regress.
 
     RED (mutation): reorder the registry branch's tier query below the claim
     → ``claim``/``claim-create`` appear in ``order`` before the failure.

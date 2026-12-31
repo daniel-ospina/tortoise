@@ -439,6 +439,46 @@ class TestNudges:
         }}, limit=2)
         assert out[0]["suggested_relation"] == "mitigate", (
             f"the anchor must survive the `nudges` window: {out}")
+        assert out[1]["candidate"] == "bb-nand"
+
+    def test_crowded_nudges_keep_an_anchor_and_a_stated_contradiction(self):
+        from copy import deepcopy
+
+        report = {"stored": {
+            "supports": [
+                {"candidate": name, "relation": "mitigate", "reason": "operator"}
+                for name in ("a2", "a0", "a1")
+            ],
+            "contradicts": [
+                {"candidate": "n", "relation": "NAND", "reason": "stated opposition"},
+            ],
+        }}
+        original = deepcopy(report)
+        nudges = TortoiseSDK._nudges_from(report)
+        assert [row["candidate"] for row in nudges] == ["a0", "a1", "n"]
+        assert report == original
+
+    @pytest.mark.parametrize(("limit", "expected"), [
+        (0, []),
+        (1, ["z"]),
+        (2, ["z", "n1"]),
+        (3, ["z", "a", "n1"]),
+        (4, ["z", "a", "n1", "n2"]),
+    ])
+    def test_mixed_nudge_limits_and_ties(self, limit, expected):
+        report = {"stored": {
+            "supports": [
+                {"candidate": "a", "relation": "IMPL", "reason": "shared term"},
+                {"candidate": "z", "relation": "mitigate", "reason": "operator"},
+            ],
+            "contradicts": [
+                {"candidate": name, "relation": "NAND", "score": 1, "reason": "opposed"}
+                for name in ("n2", "n1")
+            ],
+            "supersedes": [{"candidate": "0", "relation": "supersede", "reason": "old"}],
+        }}
+        out = TortoiseSDK._nudges_from(report, limit=limit)
+        assert [row["candidate"] for row in out] == expected
 
     def test_nudges_cap_at_three_and_exclude_self(self, sdk):
         for i in range(6):

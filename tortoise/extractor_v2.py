@@ -28323,6 +28323,26 @@ def _empty_llm_stats() -> dict:
             "by_stage": {}}
 
 
+def _escalate_spend_rows(stats: Mapping) -> Iterator[Mapping]:
+    """Expand the meter once, retaining flat receipts from older callers."""
+    routes = stats.get("by_route")
+    if not routes:
+        yield stats
+        return
+    succeeded = 0
+    for provider, models in routes.items():
+        for model, groups in models.items():
+            for group in groups.values():
+                succeeded += group["calls"]
+                yield {**group, "provider": provider, "model": model}
+
+    # Failed attempts had no serving response. The adapter's last route
+    # still describes a previous success and cannot own these attempts.
+    failed = int(stats.get("attempted") or 0) - succeeded
+    if failed > 0:
+        yield {"attempted": failed}
+
+
 def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
                           escalate_stats: Mapping | None = None) -> None:
     """``#15635``/``#15701``: fold Stage 3's TWO model rungs into the session row.
@@ -28354,7 +28374,7 @@ def rollup_dispatch_spend(llm_stats: dict, cd_stats: Mapping | None,
     rung beside every other stage rather than as one opaque number.
     """
     for stage, raw in (
-        ("dispatch_escalate", dict(escalate_stats or {})),
+        *(("dispatch_escalate", row) for row in _escalate_spend_rows(escalate_stats or {})),
         ("dispatch_jev", dict((cd_stats or {}).get("jev") or {})),
         # `#17491` (AD-2): a paid Stage-1 backend (the seam classifier) is a
         # real LLM call and belongs in `stats["llm"]` like the other two rungs;
