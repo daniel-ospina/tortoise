@@ -2466,6 +2466,14 @@ _SPEAKER_CORRECTION_VERBS: frozenset[str] = frozenset({
     "include", "included", "offer", "offered", "provide", "provided",
     "support", "supported", "cover", "covered",
 })
+_SPEAKER_INCLUSION_VERBS: frozenset[str] = frozenset({
+    "include", "included", "offer", "offered", "provide", "provided",
+    "support", "supported", "cover", "covered",
+})
+_SPEAKER_AUXILIARIES: frozenset[str] = frozenset({
+    "have", "had", "do", "does", "did", "ever", "actually", "already",
+    "still", "been",
+})
 _DEMONSTRATIVE_SUBJECTS: frozenset[str] = frozenset({"that", "this", "those", "these"})
 _RETRACTION_PREDICATES: frozenset[str] = frozenset(
     {"withdrawn", "retracted", "wrong", "incorrect", "false"}
@@ -2497,38 +2505,49 @@ def _names_concrete_object(words: Sequence[str]) -> bool:
     return False
 
 
+def _wrongness_holds(toks: Sequence[str]) -> bool:
+    for idx, tok in enumerate(toks):
+        if tok not in {"wrong", "incorrect", "mistaken"}:
+            continue
+        tail = toks[idx + 1:]
+        # "wrong about the invoice" names a separate object; anything else holds.
+        return not (tail and tail[0] in (_FOLLOWUP_PREPS | {"about"})
+                    and _names_concrete_object(tail[1:]))
+    return False
+
+
 def _speaker_retraction_holds(tokens: Sequence[str]) -> bool:
     """True when a first-person sentence retracts the prior claim itself."""
     if not tokens or tokens[0] not in {"i", "we"}:
         return False
     toks = list(tokens[1:])
     if toks and toks[0] in {"am", "are", "was", "were"}:
-        for idx, tok in enumerate(toks[1:], start=1):
-            if tok not in {"wrong", "incorrect", "mistaken"}:
-                continue
-            tail = toks[idx + 1:]
-            # "wrong about the invoice" names a separate object; anything else holds.
-            return not (tail and tail[0] in (_FOLLOWUP_PREPS | {"about"})
-                        and _names_concrete_object(tail[1:]))
-        return False
-    if toks and toks[0] == "have":
-        toks = toks[1:]
-    if len(toks) >= 2 and toks[0] in {"do", "does", "did"}:
-        if toks[1] == "not":
+        return _wrongness_holds(toks[1:])
+    # Strip auxiliaries and negations in any order: perfect aspect, "never did",
+    # "did not actually", "no longer".
+    negated = False
+    while toks:
+        head = toks[0]
+        if head in _SPEAKER_AUXILIARIES:
+            toks = toks[1:]
+        elif head in {"not", "never"}:
+            negated = True
+            toks = toks[1:]
+        elif head == "no" and len(toks) > 1 and toks[1] == "longer":
+            negated = True
             toks = toks[2:]
-        elif toks[1:3] == ["no", "longer"]:
-            toks = toks[3:]
         else:
-            return False
-    elif len(toks) >= 2 and toks[0] == "no" and toks[1] == "longer":
-        toks = toks[2:]
-    elif toks and toks[0] == "never":
-        toks = toks[1:]
-    if len(toks) < 2 or toks[0] not in _SPEAKER_CORRECTION_VERBS or toks[1] not in {"that", "this", "it"}:
+            break
+    if toks and toks[0] in {"wrong", "incorrect", "mistaken"}:
+        return _wrongness_holds(toks)
+    if not toks or toks[0] not in _SPEAKER_CORRECTION_VERBS:
         return False
-    tail = toks[2:]
+    if toks[0] in _SPEAKER_INCLUSION_VERBS and not negated:
+        return False
+    if len(toks) < 2 or toks[1] not in {"that", "this", "it"}:
+        return False
     # "removed that invoice" names a separate object; anything else holds.
-    return not _names_concrete_object(tail[:1])
+    return not _names_concrete_object(toks[2:3])
 
 
 def _retraction_subject(tokens: Sequence[str]) -> tuple[str, list[str]] | None:
@@ -2715,8 +2734,9 @@ def _is_followup_continuation(
             subject = _retraction_subject(_raw_token_seq(body))
             if subject is not None:
                 return not _separate_subject(*subject)
-        if body.startswith(("i ", "we ")) or _SPEAKER_CONTRACTION.match(body):
-            speaker = _expand_speaker_contractions(body)
+        speaker_body = _strip_leading_adverb(body, body)[0]
+        if speaker_body.startswith(("i ", "we ")) or _SPEAKER_CONTRACTION.match(speaker_body):
+            speaker = _expand_speaker_contractions(speaker_body)
             if (_speaker_retraction_holds(_raw_token_seq(speaker))
                     or _ZERO_COUNT.match(_norm_ws_fold(speaker))):
                 return True
