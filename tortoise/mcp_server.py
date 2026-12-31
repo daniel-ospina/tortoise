@@ -16335,6 +16335,7 @@ _UI_ENRICHED_TOOLS = frozenset({
     "tortoise_record_decision",
     "tortoise_search_knowledge",
     "tortoise_graph_overview",
+    "graph_overview",
     "tortoise_supersede_knowledge",
     "tortoise_get",
     "tortoise_search",
@@ -16946,6 +16947,90 @@ def _build_ui_enrichment_sync(
     return None, None
 
 
+def _no_live_points(sdk) -> bool:
+    """Probe the selected graph, independently of search filters or pagination."""
+    from tortoise import record_writer
+    from tortoise.live import DRAFT_STATUS, _live_only
+
+    if record_writer.record_dsn() is not None:
+        # Eviction can leave the projection empty. Never turn an unresolved
+        # record tenant or an unavailable record into evidence of absence.
+        from tortoise.record_projection import _terminal_point_sql
+
+        scope = sdk._pg_record_scope()
+        if scope is None:
+            return False
+        org_id, graph_id = scope
+        with sdk._scoped_pg_record(org_id) as (_, cur):
+            cur.execute(
+                "SELECT NOT EXISTS (SELECT 1 FROM public.point p "
+                "WHERE p.org_id = %s AND p.graph_id = %s "
+                "AND p.is_operator IS NOT TRUE AND p.op_type IS NULL "
+                "AND p.status IS DISTINCT FROM %s "
+                f"AND ({_terminal_point_sql('p')}) IS NOT TRUE)",
+                (org_id, graph_id, DRAFT_STATUS),
+            )
+            return cur.fetchone()[0] is True
+
+    if sdk._has_unprojected_jsonl_writes():
+        return False
+    rows = sdk._get_proj()._ro_query(
+        "MATCH (p:Point) WHERE coalesce(p.is_operator, false) = false "
+        f"AND p.op_type IS NULL AND {_live_only('p.status')} RETURN 1 LIMIT 1"
+    ).result_set
+    return rows == []
+
+
+def _has_capture_receipt(state: dict) -> bool:
+    """Match captureStatusForHarness: an install alone is still waiting."""
+    from datetime import datetime
+
+    from tortoise.hosted_api import _capture_receipt_buckets
+
+    for harness, key in _capture_receipt_buckets():
+        receipt = state.get(key)
+        if not receipt:
+            continue
+        if harness is None:
+            return True
+        stopped = state.get(f"record_off_{harness}")
+        if not stopped:
+            return True
+        # A stop is current only if it follows both observed signals.
+        probe = state.get(f"install_probe_{harness}")
+        if any(datetime.fromisoformat(stamp) > datetime.fromisoformat(stopped)
+               for stamp in (receipt, probe) if stamp):
+            return True
+    return False
+
+
+def _offer_first_ingest() -> bool:
+    """Only disclose workspace state to a caller with unrestricted visibility."""
+    if not _is_hosted_mcp() or _ep.resolve_visible_ids() is not None:
+        return False
+    if not _ep.action_allowed("can_read") or not _ep.action_allowed("can_write"):
+        return False
+    policy = _mcp_auth.current_effective_policy()
+    caps = _mcp_auth._current_agent_capabilities.get()
+    if (policy.read_mode != "all" or policy.write_mode != "all"
+            or (caps is not None and "write" not in caps)):
+        return False
+    org_id = _current_org_id.get()
+    graph_id = _current_graph_id.get()
+    if _resolve_ui_visibility(org_id, graph_id) is not None or not _no_live_points(_get_org_sdk()):
+        return False
+
+    from tortoise.hosted_api import _read_onboarding_state_and_version, _session_recording_allowed
+
+    state, version = _read_onboarding_state_and_version(org_id)
+    if version is None or not isinstance(state.get("session_recording"), bool):
+        return False
+    if not state["session_recording"] or not _has_capture_receipt(state):
+        return True
+    allowed, _ = _session_recording_allowed({"org_id": org_id, "graph_id": graph_id}, state)
+    return not allowed
+
+
 async def _dispatch_with_ui_enrichment(
     name: str,
     arguments: dict[str, Any] | None,
@@ -17015,7 +17100,8 @@ async def _dispatch_with_ui_enrichment(
         _current_graph_id.get() or _mcp_auth._current_default_graph_id.get(), action,
         _mcp_auth._current_agent_space_items.get(),
         capabilities=_mcp_auth._current_agent_capabilities.get())
-    with _vis_cm, _org_row_memo(), (ep_visibility_scope(ceiling) if ceiling else contextlib.nullcontext()):
+    with (_vis_cm, _org_row_memo(), _mcp_auth.org_sdk_memo(),
+          ep_visibility_scope(ceiling) if ceiling else contextlib.nullcontext()):
         admitted = _AGENT_ADMITTED.get()
         if admitted is not None:
             admitted.set()
@@ -17030,8 +17116,6 @@ async def _dispatch_with_ui_enrichment_inner(
     *,
     version=None,
 ):
-    from tortoise.mcp_auth import org_sdk_memo
-
     _direction_arg = None
     if name == "tortoise_link_entities" and isinstance(arguments, dict):
         _direction_arg = arguments.get("direction")
@@ -17045,9 +17129,8 @@ async def _dispatch_with_ui_enrichment_inner(
         else None
     )
     try:
-        with org_sdk_memo():
-            res = await _original_call_tool(
-                name, arguments, version=version, run_middleware=True)
+        res = await _original_call_tool(
+            name, arguments, version=version, run_middleware=True)
     finally:
         if _dir_tok is not None:
             _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
@@ -17085,6 +17168,7 @@ async def _dispatch_with_ui_enrichment_inner(
             return res
         _enrich_timeout = min(2.0, max(0.2, _enrich_rem - 0.3))
 
+    finish_by = _time.monotonic() + _enrich_timeout
     try:
         from tortoise import monitoring as _mon
 
@@ -17100,7 +17184,25 @@ async def _dispatch_with_ui_enrichment_inner(
         _log.debug("MCP UI enrichment failed for %s", name, exc_info=True)
         return res
 
-    if ui_meta is None and ws_url is None:
+    # Spend only the remaining enrichment budget. A slow optional probe must
+    # never discard the workspace link or UI metadata already computed.
+    offer = False
+    remaining = finish_by - _time.monotonic()
+    # A stringified dispatcher argument can switch graphs inside the handler
+    # and restore the outer graph before enrichment. Skip that ambiguous read.
+    if (_ui_name in ("tortoise_search_knowledge", "tortoise_graph_overview", "graph_overview")
+            and not (name == "tortoise_read_tool" and isinstance(arguments.get("arguments"), str))
+            and _is_hosted_mcp() and isinstance(raw_sc, dict)
+            and "error" not in payload and payload.get("ok") is not False and remaining > 0):
+        try:
+            offer = await _mon.run_control_plane_call(
+                _mon.confine_context(_offer_first_ingest),
+                op="mcp.first_ingest", pool="read", timeout=min(remaining, 0.5),
+            )
+        except Exception:
+            _log.debug("First-ingest check unavailable for %s", name)
+
+    if ui_meta is None and ws_url is None and not offer:
         return res
 
     updates: dict[str, Any] = {}
@@ -17136,6 +17238,13 @@ async def _dispatch_with_ui_enrichment_inner(
                 except Exception:
                     pass
 
+    if offer:
+        # HTTP clients concatenate text blocks and parse one JSON value.
+        # Keep the hint on the structured envelope, including for bare lists.
+        hint = {"nextStep": {"reason": "no_live_points", "action": "offer_ingest",
+                             "tool": "tortoise_ingest",
+                             "input": "user_approved_doc_or_decision"}}
+        updates["structured_content"] = {**updates.get("structured_content", raw_sc), **hint}
     if not updates:
         return res
     return res.model_copy(update=updates)
