@@ -293,3 +293,130 @@ def test_postgres_record_parity_for_cold_structural_edges(tmp_path, monkeypatch)
     finally:
         sdk.close()
         clear_cache_fold_denial()
+
+
+def _approval_inputs(sdk):
+    subject = sdk._create_subject("Reviewer", "naturalPerson")["id"]
+    artifact = sdk._create_object("Specification")["id"]
+    claim = sdk._create_point("statement", "The specification is complete", status="live")["id"]
+    return subject, artifact, claim
+
+
+@pytest.mark.parametrize("store", ["jsonl", "postgres"])
+@pytest.mark.parametrize("evicted", [True, False], ids=["evicted", "resident"])
+@pytest.mark.parametrize("document", [False, True], ids=["object", "source"])
+def test_approval_provenance(journal_sdk, monkeypatch, store, evicted, document):
+    sdk = journal_sdk
+    if store == "postgres":
+        from tests.test_9078_record_written_by_production_path import (
+            _app_role_dsn,
+            _ensure_record_schema,
+            _new_tenant,
+            _record_db,
+            _seed_tenant,
+        )
+
+        tenant = _new_tenant()
+        with closing(_record_db()) as admin:
+            _ensure_record_schema(admin)
+            _seed_tenant(admin, tenant)
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ[RECORD_DB_ENV]))
+        sdk._bind_record_tenant(*tenant)
+        assert sdk._pg_record_scope() == tenant
+        if not evicted:
+            from tortoise import projection_worker
+
+            # Offer only edge writes to the worker so endpoint setup is synchronous.
+            monkeypatch.setenv("TORTOISE_PROJECTION_WORKER", "1")
+            monkeypatch.setattr(
+                projection_worker, "submit",
+                lambda *, record, **kw: record["type"] == "DirectEdgeCreated",
+            )
+
+    subject, artifact, claim = _approval_inputs(sdk)
+    ref = artifact
+    if document:
+        doc = sdk._create_document("Specification document", "artifact")
+        artifact, ref = doc["id"], doc["url"]
+    if evicted:
+        _evict_from_falkor(sdk, [subject, artifact, claim])
+    event = sdk._record_decision(subject, ref, [claim])["event_id"]
+    expected = {
+        ("performs", subject, event),
+        ("access", event, artifact),
+        ("aboutPoint", event, claim),
+    }
+    assert expected <= {
+        (e["edge_type"], e["src"], e["tgt"])
+        for e in _journal_events(sdk) if e["type"] == "DirectEdgeCreated"
+    }
+    for relation, src, tgt in expected:
+        if store == "postgres":
+            assert sdk._has_edge_in_record(src, tgt, relation)
+        if not evicted:
+            assert sdk._get_proj().g.ro_query(
+                f"MATCH (a {{id:$src}})-[r:{relation}]->(b {{id:$tgt}}) RETURN count(r)",
+                params={"src": src, "tgt": tgt},
+            ).result_set == [[1]]
+
+
+@pytest.mark.parametrize("relation", ["performs", "access", "aboutPoint"])
+def test_approval_rejects_unconfirmed_edge(journal_sdk, monkeypatch, relation):
+    from tortoise.exceptions import WriteNotLandedError
+
+    sdk = journal_sdk
+    subject, artifact, claim = _approval_inputs(sdk)
+    proj = sdk._get_proj()
+    name = "create_about_edge" if relation == "aboutPoint" else "create_edge"
+    write = getattr(proj, name)
+
+    def refuse(src, tgt, rel, **kwargs):
+        if rel == relation:
+            return False
+        return write(src, tgt, rel, **kwargs)
+
+    monkeypatch.setattr(proj, name, refuse)
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk._record_decision(subject, artifact, [claim])
+    exc = error.value
+    assert exc.edge == {
+        "performs": (relation, subject, exc.point_id),
+        "access": (relation, exc.point_id, artifact),
+        "aboutPoint": (relation, exc.point_id, claim),
+    }[relation]
+    assert exc.operation == "record_decision"
+    assert relation in str(exc) and "do NOT blindly re-issue" in str(exc)
+    assert "journal" not in str(exc).lower()
+
+
+@pytest.mark.parametrize("failure", ["missing", "resident", "evicted"])
+def test_approval_requires_record_confirmation(journal_sdk, monkeypatch, failure):
+    from tortoise.exceptions import WriteNotLandedError
+
+    sdk = journal_sdk
+    subject, artifact, claim = _approval_inputs(sdk)
+    if failure != "resident":
+        _evict_from_falkor(sdk, [claim])
+    emit = sdk._emit_event
+
+    def intercept(kind, *args, **kwargs):
+        if kind == "DirectEdgeCreated" and kwargs.get("edge_type") == "aboutPoint":
+            return False
+        return emit(kind, *args, **kwargs)
+
+    if failure == "missing":
+        # Lose the endpoint after input validation, before provenance wiring.
+        create = sdk._create_event
+
+        def lose_claim(*args, **kwargs):
+            event = create(*args, **kwargs)
+            monkeypatch.setattr(sdk, "_lookup_nodes_by_label_in_record", lambda *a, **kw: {})
+            return event
+
+        monkeypatch.setattr(sdk, "_create_event", lose_claim)
+    else:
+        monkeypatch.setattr(sdk, "_emit_event", intercept)
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk._record_decision(subject, artifact, [claim])
+    assert error.value.edge == ("aboutPoint", error.value.point_id, claim)
+    assert "journal" not in str(error.value).lower()

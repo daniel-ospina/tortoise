@@ -58596,11 +58596,7 @@ class TortoiseSDK:
                 [artifact_id], labels=("Object", "Source")).get(artifact_id)
             if _rec_art is not None:
                 artifact_label, _art_props = _rec_art
-                resolved_artifact = (
-                    _art_props.get("id")
-                    if artifact_label == "Object"
-                    else (_art_props.get("url") or _art_props.get("id"))
-                ) or artifact_id
+                resolved_artifact = _art_props.get("id") or artifact_id
         if resolved_artifact is None:
             raise ValueError(
                 f"Cannot file human approval: artifact {artifact_id!r} does not exist"
@@ -58648,36 +58644,71 @@ class TortoiseSDK:
         _approval_report = _ep._QUESTION_EVIDENCE_WRITER.get()
         if _approval_report is not None:
             _approval_report(event_id)
-        # Wire provenance: approver performs; uses artifact; aboutPoint each claim.
-        if _cache_denial is not None:
-            _prov_edges: list[tuple[str, str, str, str, str]] = [
-                ("performs", approver_id, "Subject", event_id, "Event"),
-                ("access", event_id, "Event", artifact_id, "Object"),
-            ]
-            for pid in point_ids:
-                _prov_edges.append(
-                    ("aboutPoint", event_id, "Event", pid, "Point"))
-            for _rel, _src, _slbl, _tgt, _tlbl in _prov_edges:
-                _rc = self._emit_event(
-                    "DirectEdgeCreated",
-                    id=f"{_src}->{_tgt}:{_rel}",
-                    src=_src, tgt=_tgt, edge_type=_rel,
-                    source_label=_slbl, target_label=_tlbl,
-                    write_sink=(_ws := []),
+        # aboutPoint has its own projection writer. All three relations share
+        # the same typed DirectEdgeCreated descriptor when the cache misses.
+        pg_record = self._pg_record_scope() is not None
+        record_nodes = None
+
+        def write_approval_edge(rel: str, src: str, src_label: str,
+                                tgt: str, tgt_label: str) -> None:
+            nonlocal record_nodes
+
+            def unconfirmed(reason: str) -> None:
+                from .exceptions import WriteNotLandedError
+
+                raise WriteNotLandedError(
+                    event_id, getattr(proj, "graph_name", None), detail=reason,
+                    operation="record_decision", edge=(rel, src, tgt),
                 )
-                if _rc is False:
-                    from .live_write import raise_write_not_landed
-                    raise_write_not_landed(
-                        f"{_src}->{_tgt}:{_rel}",
-                        getattr(proj, "graph_name", None), _ws,
-                        operation="record_decision")
-                if _rc is not True:
-                    _raise_cache_fold_quota_exceeded(_cache_denial)
-        else:
-            proj.create_edge(approver_id, event_id, "performs")
-            proj.create_edge(event_id, artifact_id, "access")
-            for pid in point_ids:
-                proj.create_about_edge(event_id, pid, "aboutPoint")
+
+            if _cache_denial is None:
+                write = proj.create_about_edge if rel == "aboutPoint" else proj.create_edge
+                # The projection reports the MERGE. Its recorder has a separate
+                # outcome, which must also reach any enclosing write observer.
+                outer_writes, records = _active_write_outcome_sinks.get() or (None, None)
+                writes = outer_writes if outer_writes is not None else []
+                # Request an inline PostgreSQL result even with the projection worker enabled.
+                if pg_record and records is None:
+                    records = []
+                start = len(writes)
+                with _write_outcome_scope(writes, records):
+                    created = write(src, tgt, rel)
+                if created:
+                    if pg_record or self._event_log_path:
+                        result = writes[-1] if len(writes) > start else None
+                        if pg_record:
+                            confirmed = result and result.record and result.record.applied
+                        else:
+                            confirmed = result and result.appended
+                        if not confirmed:
+                            unconfirmed("The record did not confirm the edge write.")
+                    return
+
+                # A refusal with both endpoints resident is not an eviction.
+                if all(proj._resolve_entity(key, by_id=True) for key in (src, tgt)):
+                    unconfirmed("The projection did not confirm the edge.")
+                if record_nodes is None:
+                    record_nodes = self._lookup_nodes_by_label_in_record(
+                        [approver_id, event_id, artifact_id, *point_ids],
+                        labels=("Subject", "Event", artifact_label, "Point"),
+                    )
+                if (src_label, src) not in record_nodes or (tgt_label, tgt) not in record_nodes:
+                    unconfirmed("The record could not resolve both edge endpoints.")
+
+            sink = [] if pg_record else None
+            committed = self._emit_event(
+                "DirectEdgeCreated", id=f"{src}->{tgt}:{rel}",
+                src=src, tgt=tgt, edge_type=rel,
+                source_label=src_label, target_label=tgt_label, record_sink=sink,
+            )
+            if committed is not True or not _record_sink_confirmed(sink):
+                unconfirmed("The record did not confirm the edge write.")
+            self._mark_cache_skipped_write()
+
+        write_approval_edge("performs", approver_id, "Subject", event_id, "Event")
+        write_approval_edge("access", event_id, "Event", artifact_id, artifact_label)
+        for pid in point_ids:
+            write_approval_edge("aboutPoint", event_id, "Event", pid, "Point")
 
         # 5. Unidirectional IMPL fan-out: approval → each approved claim.
         op = self._create_operator(
