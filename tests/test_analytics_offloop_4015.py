@@ -264,9 +264,12 @@ def _wire_stripe_webhook(monkeypatch, order: list[str], *,
                         lambda self, payload, sig: event)
 
     class _Cp:
-        pass
+        def query(self, *args, **kwargs):
+            return []
 
     monkeypatch.setattr(sc, "get_control_plane", lambda: _Cp())
+    monkeypatch.setattr(billing.StripeClient, "get_subscription",
+                        lambda self, sub_id: {})
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: not registry_mode)
 
     def _marker(cp, event_id, etype):
