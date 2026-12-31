@@ -12025,6 +12025,7 @@ def _spool_transcript(args, api_url: str | None = None,
     ``rc != 0`` means nothing usable was spooled (and the reason is on stderr).
     """
     import sys as _sys  # noqa: I001
+    import time as _time
     from pathlib import Path
     from tortoise.capture_spool import (
         Snapshot,
@@ -12058,16 +12059,42 @@ def _spool_transcript(args, api_url: str | None = None,
             # destination, so a later configured snapshot can bind it.
             _destination = None
     transcript_path = Path(args.file)
+    harness = getattr(args, "harness", None) or "claude"
+    _parser_harness = {"desktop": "claude-desktop"}.get(harness, harness)
+    # Derive the spool session key before reading/parsing so a transcript-read
+    # failure breadcrumb and the later recovered spool entry always share one
+    # stable identity, even when the hook omitted `conversationId`.
+    session_id = (session_id_or_absent(getattr(args, "session_id", None))
+                  or _local_session_id(transcript_path))
+    from tortoise.session_import import (
+        PARSERS as _IMPORT_PARSERS,
+    )
+    from tortoise.session_import import (
+        parse_transcript as _parse_harness_transcript,
+    )
+    _use_import_parser = (
+        _parser_harness in _IMPORT_PARSERS
+        and _parser_harness not in ("hermes", "opencode")
+    )
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
     # same class as the spool-ROOT bug), so the guard below was unreachable and
     # the CLI exited 1 with a traceback and no record. The read classifies it:
     # ENOENT is "not found", every other failure is a recorded loss.
+    _transcript_observed_at_ns = _time.time_ns()
     try:
         text = transcript_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         print(f"Transcript file not found: {args.file}", file=_sys.stderr)
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"transcript file not found: {args.file}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
     except (OSError, UnicodeDecodeError) as exc:
         # `session spool` documents "always exits 0" because it is the per-turn
         # mechanism of record: an unreadable or non-UTF-8 transcript must not
@@ -12076,17 +12103,48 @@ def _spool_transcript(args, api_url: str | None = None,
         print(f"Transcript unreadable: {args.file} ({exc})", file=_sys.stderr)
         from tortoise.capture_spool import record_discard
         record_discard(spool_dir(), {
-            "session_id": _local_session_id(transcript_path),
+            "session_id": session_id,
             "reason": "transcript_unreadable",
             "detail": f"{args.file}: {exc}",
         })
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"transcript unreadable: {args.file} ({exc})",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
 
-    turns = _parse_transcript(text)
+    turns = []
+    if _use_import_parser:
+        try:
+            turns = _parse_harness_transcript(str(transcript_path), _parser_harness)
+        except ValueError as exc:
+            print(f"Transcript parse failed: {exc}", file=_sys.stderr)
+            _record_capture_error(
+                _parser_harness,
+                f"parse failed: {exc}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+            return {"rc": 1, "transcript_failure_handled": _use_import_parser}
+    if not turns:
+        turns = _parse_transcript(text)
 
     if not turns:
         print("No conversation turns found in transcript.", file=_sys.stderr)
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"no conversation turns parsed from {transcript_path.name}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
 
     # #3963: align the CLI leg with the server's legal window. The Pi leg caps
     # at the same bounds; without this a long Claude transcript POSTs >500 turns
@@ -12115,7 +12173,15 @@ def _spool_transcript(args, api_url: str | None = None,
     turns = conversational
     if not turns:
         print("No user/assistant turns found in transcript.", file=_sys.stderr)
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"no conversation turns parsed from {transcript_path.name}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
     turns, dropped = window_turns(turns)
     if dropped:
         print(f"windowed: dropped {dropped} oldest turn(s) past the {MAX_SESSION_TURNS}-turn cap",
@@ -12127,7 +12193,6 @@ def _spool_transcript(args, api_url: str | None = None,
     # form now derives a CONTENT-ADDRESSED id (#3963) instead of letting the
     # server mint a random one — so a replay of the same transcript is
     # idempotent even without the hook's metadata.
-    harness = getattr(args, "harness", None) or "claude"
     # Without an explicit `--session-id`, derive one anchored to the TRANSCRIPT
     # PATH — NOT to the content (#3963 review P2). A content-addressed id changes
     # on every snapshot of a growing conversation, so the per-turn spool created
@@ -12145,15 +12210,10 @@ def _spool_transcript(args, api_url: str | None = None,
     # spool key while the server files them as separate sessions. A blank is
     # therefore ABSENT, exactly as an absent one is, and takes the path-anchored
     # id: the entry keeps ONE stable key across snapshots.
-    session_id = (session_id_or_absent(getattr(args, "session_id", None))
-                  or _local_session_id(transcript_path))
-
     # #2681: derive machine_id + forward model when provided. Derive-only
     # sha256 of hostname\0username — never-throw, memoized per process.
     machine_id = sanitize_attribution_field(derive_machine_id(), max_length=256) or ""
     model = sanitize_attribution_field(getattr(args, "model", None), max_length=128) or None
-
-    import time as _time
 
     root = spool_dir()
     written = write_spool_entry(root, Snapshot(
@@ -12182,6 +12242,33 @@ def _spool_transcript(args, api_url: str | None = None,
         client_captured_at=_time.time(),
         client_captured_at_source="cli_observed",
     ))
+    if _use_import_parser:
+        from tortoise.capture_spool import (
+            _entry_is_filed,
+            _terminal_marker,
+            content_digest,
+            read_spool_meta,
+        )
+        _meta = read_spool_meta(root, session_id)
+        _cur_key = _meta.get("capture_key") if isinstance(_meta, dict) else None
+        _turns_digest = content_digest(turns)
+        if (
+            isinstance(_meta, dict)
+            and _meta.get("content_digest") == _turns_digest
+            and not _meta.get("pending_digest")
+            and _terminal_marker(_meta) is None
+            and isinstance(_cur_key, str)
+            and _cur_key
+        ):
+            _mark_transcript_failure_recovered(
+                _parser_harness,
+                session_id,
+                _cur_key,
+                already_filed=_entry_is_filed(_meta),
+                observed_at_ns=_transcript_observed_at_ns,
+                spool_root=root,
+                expected_digest=_turns_digest,
+            )
     return {
         "rc": 0,
         "root": root,
@@ -12203,6 +12290,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     *filing* only; the turns are already in ``~/.tortoise/capture-spool`` and
     ``tortoise session drain`` files them at the next opportunity.
     """
+    import os as _os
     import sys as _sys
 
     _routing_direct = _project_routing_for_capture()
@@ -12255,6 +12343,11 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
+        if prep.get("transcript_failure_handled") and _os.environ.get(
+            "TORTOISE_ANTIGRAVITY_STOP_WORKER"
+        ) == "1":
+            # Private hook status: the CLI recorded or superseded this failure.
+            return 3
         return prep["rc"]
     root = prep["root"]
     session_id = prep["session_id"]
@@ -12556,7 +12649,8 @@ def _cmd_session_drain_best_effort(args) -> int:
         try:
             return _cmd_session_drain(api_key, api_url,
                                       getattr(args, "exclude_session_id", None),
-                                      getattr(args, "retry_terminal", False))
+                                      getattr(args, "retry_terminal", False),
+                                      min_idle_seconds=getattr(args, "min_idle_seconds", None))
         finally:
             _PENDING_DRAIN_CONFIG = None
     except Exception as e:
@@ -12840,7 +12934,8 @@ def _record_drain_deferrals(root, summary) -> None:
 def _cmd_session_drain(api_key: str | None, api_url: str | None,
                        exclude_session_id: str | None = None,
                        retry_terminal: bool = False,
-                       *, config: dict | None = None) -> int:
+                       *, config: dict | None = None,
+                       min_idle_seconds: float | None = None) -> int:
     """Replay every spooled session that has not been filed (#3963).
 
     This is the "next opportunity" the SessionStart hook wires in: an
@@ -12899,11 +12994,14 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
         return 0
 
     root = spool_dir()
+    retry_ids: set[str] = set()
     if retry_terminal:
         # #7708 follow-up: the ONE supported exit from `terminal_failure`. The
         # entry is KEPT either way — this only removes the "do not retry" mark
         # and re-arms the window so THIS drain attempts it.
-        cleared = reset_terminal_entries(root)
+        cleared_list: list[str] = []
+        cleared = reset_terminal_entries(root, cleared_ids=cleared_list)
+        retry_ids = set(cleared_list)
         print(f"spool drain: cleared terminal state on {cleared} "
               f"entr{'y' if cleared == 1 else 'ies'} — retrying",
               file=_sys.stderr)
@@ -12933,9 +13031,14 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             _dest_cache[key] = post_fn
         return post_fn
 
+    # `--retry-terminal` promises to retry NOW (#17757 review), but ONLY the
+    # entries whose terminal marker it cleared may bypass the idle floor: a
+    # live Antigravity session must still be held by its 900s window.
     summary = flush_spool(
         root, _session_post(api_key or "", api_url or ""),
         exclude_session_id=exclude_session_id,
+        min_idle_seconds=min_idle_seconds,
+        bypass_idle_session_ids=retry_ids or None,
         destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
     # even when nothing else happened — a pass that refused to run, and a pass the
@@ -13056,7 +13159,7 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
         print(f"spool refusal: {r['session_id']} — {r['detail']}",
               file=_sys.stderr)
     if summary.attempted or summary.discarded or summary.probe_refusals \
-            or summary.held_by_backoff or summary.terminal \
+            or summary.held_by_backoff or summary.held_back or summary.terminal \
             or summary.held_unresolved_destination or summary.held_unresolved_credential:
         print(
             f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
@@ -13067,7 +13170,8 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             f"({refusal_code_list(summary.refusal_codes)}), "
             f"skipped {summary.skipped} "
             f"({summary.held_by_backoff} waiting on backoff), "
-            f"held back {summary.held_back}, "
+            f"held back {summary.held_back} "
+            f"({summary.idle_held} idle-debounced), "
             f"probe refusals {len(summary.probe_refusals)}, "
             f"terminal {summary.terminal} (kept, not retried; re-file with "
             f"'tortoise session drain --retry-terminal'), "
@@ -13781,8 +13885,78 @@ def _hook_run_json(harness: str, layout, root) -> dict | None:
     return out
 
 
+_TRANSCRIPT_OBSERVED_MAX_SESSIONS = 64
+
+
+def _transcript_observed_file(crumb_path: Path, harness: str) -> Path:
+    """Dot-prefixed per-harness sidecar holding latest successful transcript
+    ``observed_at_ns`` per session (invisible to ``*.json`` breadcrumb globs)."""
+    return crumb_path.parent / f".{harness}.observed"
+
+
+def _read_transcript_ok_ns_locked(
+    crumb_path: Path,
+    harness: str,
+    session_id: str,
+) -> int | None:
+    """Read a session's latest successful transcript timestamp under lock."""
+    import json as _json
+    obs_path = _transcript_observed_file(crumb_path, harness)
+    try:
+        data = _json.loads(obs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    val = data.get(session_id)
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
+def _record_transcript_ok_ns_locked(
+    crumb_path: Path,
+    harness: str,
+    session_id: str,
+    observed_at_ns: int,
+) -> None:
+    """Atomically advance a session's successful transcript watermark under lock."""
+    import contextlib
+    import json as _json
+    import os as _os
+    import threading as _threading
+    obs_path = _transcript_observed_file(crumb_path, harness)
+    try:
+        raw = _json.loads(obs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    cleaned: dict[str, int] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool):
+                cleaned[k] = v
+    prev = cleaned.get(session_id)
+    if prev is None or observed_at_ns > prev:
+        cleaned[session_id] = observed_at_ns
+    if len(cleaned) > _TRANSCRIPT_OBSERVED_MAX_SESSIONS:
+        newest = sorted(cleaned.items(), key=lambda kv: kv[1], reverse=True)
+        cleaned = dict(newest[:_TRANSCRIPT_OBSERVED_MAX_SESSIONS])
+    obs_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = obs_path.with_name(
+        f".{obs_path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+    )
+    try:
+        tmp.write_text(_json.dumps(cleaned, sort_keys=True), encoding="utf-8")
+        _os.replace(tmp, obs_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 def _record_capture_error(harness: str, detail: str,
-                          session_id: str | None = None) -> None:
+                          session_id: str | None = None,
+                          *, phase: str | None = None,
+                          observed_at_ns: int | None = None) -> None:
     """Write the local capture-failure breadcrumb. Best-effort only — a
     breadcrumb write must never break the capture path it observes.
 
@@ -13795,8 +13969,16 @@ def _record_capture_error(harness: str, detail: str,
     slot split is what keeps both facts on disk.  The slot comes from the ONE
     derivation (:func:`hook_install.breadcrumb_file`).
     """
+    import contextlib
     import json as _json
+    import os as _os
+    import threading as _threading
     import time
+    incoming_ns = (
+        observed_at_ns
+        if isinstance(observed_at_ns, int) and not isinstance(observed_at_ns, bool)
+        else time.time_ns()
+    )
     try:
         # INSIDE the guard on purpose: the derivation is FALLIBLE by contract
         # (`Path.home()` raises RuntimeError for `$HOME=~`/`~/x`), and this
@@ -13806,9 +13988,8 @@ def _record_capture_error(harness: str, detail: str,
     except (OSError, RuntimeError):
         return
     try:
-        from tortoise.hook_install import KIND_CAPTURE_FAILURE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_json.dumps({
+        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_lock
+        payload = {
             "harness": harness,
             "detail": detail,
             "kind": KIND_CAPTURE_FAILURE,
@@ -13819,19 +14000,187 @@ def _record_capture_error(harness: str, detail: str,
             # record (#4714 review).
             "session_id": session_id,
             "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }, indent=2), encoding="utf-8")
-    except OSError:
+            "recorded_at_ns": incoming_ns,
+        }
+        if phase is not None:
+            payload["phase"] = phase
+        with breadcrumb_lock(harness):
+            try:
+                existing = _json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                existing = None
+            if isinstance(existing, dict):
+                existing_ns = existing.get("recorded_at_ns")
+                if (
+                    isinstance(existing_ns, int)
+                    and not isinstance(existing_ns, bool)
+                    and existing_ns > incoming_ns
+                ):
+                    return
+            if phase == "transcript" and isinstance(session_id, str) and session_id:
+                ok_ns = _read_transcript_ok_ns_locked(path, harness, session_id)
+                if ok_ns is not None and ok_ns > incoming_ns:
+                    return
+            tmp = path.with_name(
+                f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+            )
+            try:
+                tmp.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
+                _os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+    except (OSError, RuntimeError):
         pass
 
 
-def _clear_capture_error(harness: str) -> None:
-    """Remove the failure breadcrumb after a 2xx receipt lands."""
+def _mark_transcript_failure_recovered(
+    harness: str,
+    session_id: str,
+    capture_key: str,
+    *,
+    already_filed: bool,
+    observed_at_ns: int | None = None,
+    spool_root=None,
+    expected_digest: str | None = None,
+) -> None:
+    """Bind a recovered spool snapshot to a matching transcript-phase failure.
+
+    A drain of an OLDER snapshot for the same session must not erase a newer
+    transcript-read/parse failure breadcrumb. Once a later valid snapshot lands
+    in the spool, either unlink (if that exact snapshot is already filed) or
+    stamp ``recovered_capture_key`` so only draining that key clears it. All
+    checks and mutations run under :func:`hook_install.breadcrumb_lock`, and
+    when ``spool_root`` is supplied the entry's live filed state is re-read
+    inside the lock so a drain completing right before recovery cannot leave
+    a permanent breadcrumb behind.
+    """
     import contextlib
+    import json as _json
+    import os as _os
+    import threading as _threading
+    if not harness or not session_id or not capture_key:
+        return
+    has_obs_ns = isinstance(observed_at_ns, int) and not isinstance(observed_at_ns, bool)
+    try:
+        path = _capture_error_file(harness)
+        if not path.exists() and not has_obs_ns:
+            return
+    except (OSError, RuntimeError):
+        return
+    try:
+        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_lock
+        with breadcrumb_lock(harness):
+            if has_obs_ns:
+                _record_transcript_ok_ns_locked(
+                    path, harness, session_id, observed_at_ns
+                )
+            if not path.exists():
+                return
+            record = _json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(record, dict):
+                return
+            if record.get("kind") != KIND_CAPTURE_FAILURE:
+                return
+            if record.get("phase") != "transcript":
+                return
+            if record.get("session_id") != session_id:
+                return
+            rec_ns = record.get("recorded_at_ns")
+            if (
+                observed_at_ns is not None
+                and isinstance(rec_ns, int)
+                and not isinstance(rec_ns, bool)
+                and rec_ns > observed_at_ns
+            ):
+                return
+            is_filed = already_filed
+            if spool_root is not None:
+                from tortoise.capture_spool import (
+                    _entry_is_filed,
+                    _terminal_marker,
+                    read_spool_meta,
+                )
+                live_meta = read_spool_meta(spool_root, session_id)
+                if (
+                    not isinstance(live_meta, dict)
+                    or live_meta.get("pending_digest")
+                    or _terminal_marker(live_meta) is not None
+                    or live_meta.get("capture_key") != capture_key
+                    or (
+                        expected_digest is not None
+                        and live_meta.get("content_digest") != expected_digest
+                    )
+                ):
+                    return
+                is_filed = _entry_is_filed(live_meta)
+            if is_filed:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                return
+            record["recovered_capture_key"] = capture_key
+            tmp = path.with_name(
+                f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+            )
+            try:
+                tmp.write_text(_json.dumps(record, indent=2), encoding="utf-8")
+                _os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+    except (OSError, RuntimeError, ValueError):
+        return
+
+
+def _clear_capture_error(
+    harness: str,
+    session_id: str | None = None,
+    *,
+    observed_at_ns: int | None = None,
+) -> None:
+    """Remove the failure breadcrumb after a 2xx receipt lands.
+
+    A ``phase="transcript"`` breadcrumb is preserved unless the successful
+    operation matches the failing ``session_id`` and did not observe a
+    snapshot older than the breadcrumb's ``recorded_at_ns``.
+    """
+    import contextlib
+    import json as _json
     # RuntimeError as well as OSError: the derivation raises it for
     # `$HOME=~`/`~/x` (see `_record_capture_error`), and clearing a breadcrumb
     # that was never writable is not a reason to fail a successful import.
-    with contextlib.suppress(OSError, RuntimeError):
-        _capture_error_file(harness).unlink()
+    try:
+        path = _capture_error_file(harness)
+        if not path.exists():
+            return
+        from tortoise.hook_install import breadcrumb_lock
+        with breadcrumb_lock(harness):
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return
+            except UnicodeDecodeError:
+                record = None
+            else:
+                try:
+                    record = _json.loads(raw)
+                except ValueError:
+                    record = None
+            if isinstance(record, dict) and record.get("phase") == "transcript":
+                if not session_id or record.get("session_id") != session_id:
+                    return
+                rec_ns = record.get("recorded_at_ns")
+                if (
+                    observed_at_ns is not None
+                    and isinstance(rec_ns, int)
+                    and not isinstance(rec_ns, bool)
+                    and rec_ns > observed_at_ns
+                ):
+                    return
+            with contextlib.suppress(OSError):
+                path.unlink()
+    except (OSError, RuntimeError, UnicodeDecodeError):
+        return
 
 
 # ── The saved-backlog offer and its action (#4197) ─────────────────────────
@@ -14676,6 +15025,7 @@ def _cmd_sessions_import(args) -> int:
         _record_capture_error(harness, f"session file not found: {args.file}")
         return 1
     expected = getattr(args, "_backlog_digest", None)
+    _import_read_at_ns = time.time_ns()
     try:
         if harness == "pi":
             from tortoise.session_import.parsers import _walk_codex_records
@@ -15333,7 +15683,9 @@ def _cmd_sessions_import(args) -> int:
         _CAPTURE_NO_PROVIDER_MODE,
         SESSION_DEFERRED_LANE,
     )
-    _clear_capture_error(harness)
+    _clear_capture_error(
+        harness, session_id=session_id, observed_at_ns=_import_read_at_ns
+    )
     from tortoise.capture_spool import outcome_unrecorded
     if outcome_unrecorded(result):
         print("import deferred: outcome not recorded yet — the turns are STORED; "
@@ -23023,6 +23375,13 @@ def main(argv: list[str] | None = None) -> int:
              "#7708) on every spooled entry and retry it now. The supported "
              "exit for a capture stranded by a refusal a fix has since made "
              "fileable; the transcript is always kept)")
+    session_drain.add_argument(
+        "--min-idle-seconds", type=float, default=None,
+        help="Hold back entries updated more recently than this many seconds "
+             "during an untargeted drain so active multi-turn sessions settle "
+             "before extraction (#17757). Omit to use the harness default "
+             "(Antigravity 900s); 0 disables the idle hold so the drain files "
+             "immediately")
     # #3963: the CHEAP per-turn capture. The Claude Code `UserPromptSubmit` hook
     # calls this: spool the transcript locally, no network. Filing is deferred
     # to the drain (SessionStart) or the final flush (session capture).
