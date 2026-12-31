@@ -26220,6 +26220,83 @@ class TortoiseSDK:
                 removed += int(res.result_set[0][0] or 0)
         return removed
 
+    def _check_fold_cas_record(
+        self, point_id: str, cas: Mapping[str, Any],
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Verify the durable record still matches a fold CAS before mutating."""
+        from pathlib import Path
+
+        log_path = getattr(self, "_event_log_path", None)
+        has_log = isinstance(log_path, (str, Path)) and bool(str(log_path))
+        if self._pg_record_scope() is None and not has_log:
+            return True, None
+        from .memory_consolidation import _record_point_props, _review_diverged_for_sdk
+
+        if "survivor_id" in cas:
+            sid = str(cas["survivor_id"])
+            rec = _record_point_props(self, [point_id, sid])
+            if point_id in rec:
+                rec_fid = rec[point_id]
+                rec_state = (
+                    rec_fid.get("dedup_reviewed"),
+                    rec_fid.get("dedup_target_id"),
+                    rec_fid.get("reviewed"),
+                )
+                folded = cas["folded"]
+                prior_state = (
+                    folded["reviewed"],
+                    folded["dedup_target_id"],
+                    folded["reviewed_flag"],
+                )
+                if _review_diverged_for_sdk(
+                    self,
+                    point_id,
+                    rec_state,
+                    prior_state,
+                    advisory_candidate=bool(folded.get("dedup_candidate")),
+                ):
+                    return False, {"id": point_id, "state": rec_state, "prior": prior_state}
+            if sid in rec:
+                rec_sid = rec[sid]
+                surv_state = (
+                    rec_sid.get("dedup_reviewed"),
+                    rec_sid.get("dedup_target_id"),
+                    rec_sid.get("reviewed"),
+                )
+                survivor = cas["survivor"]
+                surv_prior = (
+                    survivor["reviewed"],
+                    survivor["dedup_target_id"],
+                    survivor["reviewed_flag"],
+                )
+                if rec_sid.get("dedup_reviewed") in {"reject", "merge"} and surv_state != surv_prior:
+                    return False, {"id": sid, "state": surv_state, "prior": surv_prior}
+            return True, None
+        if "exact" in cas and "record_expected_merge_target" in cas:
+            rec = _record_point_props(self, [point_id])
+            if point_id in rec:
+                rec_fid = rec[point_id]
+                rec_state = (
+                    rec_fid.get("dedup_reviewed"),
+                    rec_fid.get("dedup_target_id"),
+                    rec_fid.get("reviewed"),
+                )
+                if rec_state[:2] != ("merge", cas["record_expected_merge_target"]):
+                    return False, {"id": point_id, "state": rec_state}
+            return True, None
+        if cas.get("dedup_reviewed") == "merge" and "dedup_target_id" in cas:
+            rec = _record_point_props(self, [point_id])
+            if point_id in rec:
+                rec_fid = rec[point_id]
+                rec_state = (
+                    rec_fid.get("dedup_reviewed"),
+                    rec_fid.get("dedup_target_id"),
+                    rec_fid.get("reviewed"),
+                )
+                if rec_state[:2] != ("merge", cas["dedup_target_id"]):
+                    return False, {"id": point_id, "state": rec_state}
+        return True, None
+
     def _emit_event(self, type_: str, payload: dict | None = None, *,
                     point: dict | None = None,
                     id: str | None = None,
@@ -26228,6 +26305,7 @@ class TortoiseSDK:
                     record_sink: list | None = None,
                     write_sink: list | None = None,
                     _defer_graph_events: list | None = None,
+                    _before_durable_write: Any = None,
                     **extra) -> bool | None:
         """Unified event emission: JSONL rebuild log (#548) + graph event store (#432).
 
@@ -26697,6 +26775,8 @@ class TortoiseSDK:
         _scoped_rs = _active_sinks[1] if _active_sinks is not None else None
         _effective_rs = record_sink if record_sink is not None else _scoped_rs
 
+        if _before_durable_write is not None and not _before_durable_write():
+            return None
         write: Any | None = None
         try:
             # #9190: the append's return value IS the record's journal position;
@@ -37444,6 +37524,60 @@ class TortoiseSDK:
         # append here would trade a stranded EP root for a LOST revision.
         _target_landed = True
         if _cas is not None:
+            from .projection import _replay_write_scope
+
+            def _converge_conflict(conflict_info: dict[str, Any], *, undo_local_merge: bool) -> None:
+                c_id = str(conflict_info["id"])
+                c_state = conflict_info["state"]
+                c_props = {
+                    "dedup_reviewed": c_state[0],
+                    "dedup_target_id": c_state[1],
+                    "reviewed": c_state[2],
+                }
+                with _replay_write_scope():
+                    if undo_local_merge and "survivor_id" in _cas:
+                        if c_id == id:
+                            c_stmt, c_params = _build_fold_cas_update(
+                                id, c_props,
+                                {"dedup_reviewed": "merge", "dedup_target_id": _cas["survivor_id"]},
+                            )
+                            proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+                        else:
+                            folded = _cas["folded"]
+                            r_stmt, r_params = _build_fold_cas_update(
+                                id,
+                                {"dedup_reviewed": folded["reviewed"],
+                                 "dedup_target_id": folded["dedup_target_id"],
+                                 "reviewed": folded["reviewed_flag"]},
+                                {"dedup_reviewed": "merge", "dedup_target_id": _cas["survivor_id"]},
+                            )
+                            proj.g.query(r_stmt + " RETURN count(n)", params=r_params)
+                            s_prior = conflict_info.get("prior")
+                            if s_prior is not None:
+                                s_stmt, s_params = _build_fold_cas_update(
+                                    c_id, c_props,
+                                    {"exact": {"dedup_reviewed": s_prior[0],
+                                               "dedup_target_id": s_prior[1],
+                                               "reviewed": s_prior[2]}},
+                                )
+                                proj.g.query(s_stmt + " RETURN count(n)", params=s_params)
+                    elif "prior" in conflict_info:
+                        p = conflict_info["prior"]
+                        c_stmt, c_params = _build_fold_cas_update(
+                            c_id, c_props,
+                            {"exact": {"dedup_reviewed": p[0],
+                                       "dedup_target_id": p[1],
+                                       "reviewed": p[2]}},
+                        )
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+                    elif "exact" in _cas:
+                        c_stmt, c_params = _build_fold_cas_update(c_id, c_props, {"exact": _cas["exact"]})
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+
+            cas_ok, cas_conflict = self._check_fold_cas_record(id, _cas)
+            if not cas_ok and cas_conflict is not None:
+                _converge_conflict(cas_conflict, undo_local_merge=False)
+                return {}
             # A fold may mark only the snapshots it assessed. Compensation
             # instead tests ownership of the marker, even on a retired Point.
             statement, params = _build_fold_cas_update(
@@ -37455,6 +37589,15 @@ class TortoiseSDK:
             )
             if not _landed_at_least_one(result_cas):
                 return {}
+            _record_conflict: list[dict[str, Any]] = []
+
+            def _guard_durable_write() -> bool:
+                ok_now, conflict_now = self._check_fold_cas_record(id, _cas)
+                if not ok_now and conflict_now is not None:
+                    _record_conflict.append(conflict_now)
+                    return False
+                return True
+
             if _sync_state["skos_events"]:
                 _committed, _failed_cids = self._commit_skos_tag_events(
                     proj, _sync_state["skos_events"],
@@ -37464,8 +37607,12 @@ class TortoiseSDK:
             _cas_committed = self._emit_event(
                 "PointRevised", id=id, write_sink=(_ws := []),
                 _skos_inferred=["kind"] if _upd_kcid else None,
+                _before_durable_write=_guard_durable_write,
                 new_content=props.get("content"), **emit_props,
             )
+            if _record_conflict:
+                _converge_conflict(_record_conflict[0], undo_local_merge=True)
+                return {}
             if _cas_committed is False:
                 from .live_write import raise_write_not_landed
                 raise_write_not_landed(id, getattr(proj, "graph_name", None),

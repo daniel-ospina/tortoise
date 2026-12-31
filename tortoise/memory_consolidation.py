@@ -2276,20 +2276,47 @@ def _read_reconciliation_watermark(proj: Any) -> dict[str, Any] | None:
 
 def _write_reconciliation_watermark(
     proj: Any, *, updated_at: str, last_id: str, last_run_at: str, draft_ids: Sequence[str] = (),
-) -> None:
-    _graph_query(
+    expected_version: int | None = None,
+) -> bool:
+    params: dict[str, Any] = {
+        "id": RECONCILIATION_WATERMARK_ID,
+        "updated_at": updated_at,
+        "last_id": last_id,
+        "last_run_at": last_run_at,
+        "draft_ids_json": json.dumps(sorted(set(draft_ids)), separators=(",", ":")),
+    }
+    if expected_version is None:
+        _graph_query(
+            proj.g,
+            "MERGE (w:ConsolidationWatermark {id: $id}) "
+            "SET w.updatedAt = $updated_at, w.lastId = $last_id, "
+            "w.lastRunAt = $last_run_at, w.draftIdsJson = $draft_ids_json",
+            params,
+        )
+        return True
+    if expected_version == 0:
+        res = _graph_query(
+            proj.g,
+            "MERGE (p:ConsolidationWatermark {id: $pid}) "
+            "WITH p WHERE coalesce(p.progressVersion, 0) = 0 "
+            "MERGE (w:ConsolidationWatermark {id: $id}) "
+            "SET w.updatedAt = $updated_at, w.lastId = $last_id, "
+            "w.lastRunAt = $last_run_at, w.draftIdsJson = $draft_ids_json "
+            "RETURN w.id",
+            {**params, "pid": "reconciliation-pairs"},
+        )
+        return bool(res.result_set)
+    res = _graph_query(
         proj.g,
+        "MATCH (p:ConsolidationWatermark {id: $pid}) "
+        "WHERE coalesce(p.progressVersion, 0) = $expected "
         "MERGE (w:ConsolidationWatermark {id: $id}) "
         "SET w.updatedAt = $updated_at, w.lastId = $last_id, "
-        "w.lastRunAt = $last_run_at, w.draftIdsJson = $draft_ids_json",
-        {
-            "id": RECONCILIATION_WATERMARK_ID,
-            "updated_at": updated_at,
-            "last_id": last_id,
-            "last_run_at": last_run_at,
-            "draft_ids_json": json.dumps(sorted(set(draft_ids)), separators=(",", ":")),
-        },
+        "w.lastRunAt = $last_run_at, w.draftIdsJson = $draft_ids_json "
+        "RETURN w.id",
+        {**params, "pid": "reconciliation-pairs", "expected": expected_version},
     )
+    return bool(res.result_set)
 
 
 def _is_live_survivor(point: Mapping[str, Any]) -> bool:
@@ -2320,7 +2347,8 @@ def _load_reconciliation_points(
         "coalesce(p.confidence, 0.5), coalesce(p.updatedAt, p.createdAt, ''), "
         "coalesce(p.pointKind, 'statement'), p.extractedFrom, p.source, "
         "p.source_id, p.sourceId, p.validFrom, p.validTo, p.asOf, p.scope, "
-        "p.subject, p.predicate, p.dedup_reviewed, p.dedup_target_id, p.reviewed, p.pointKind, p.status "
+        "p.subject, p.predicate, p.dedup_reviewed, p.dedup_target_id, p.reviewed, p.pointKind, p.status, "
+        "coalesce(p.dedup_candidate, false) "
         "ORDER BY coalesce(p.updatedAt, p.createdAt, '') ASC, p.id ASC "
     )
     truncated = False
@@ -2362,6 +2390,7 @@ def _load_reconciliation_points(
             "reviewed_flag": row[18],
             "raw_point_kind": row[19],
             "status": row[20],
+            "dedup_candidate": bool(row[21]),
         })
     return out, truncated
 
@@ -5928,18 +5957,85 @@ def _has_durable_record(sdk: Any) -> bool:
     return False
 
 
+def _record_had_explicit_target_clear(sdk: Any, point_id: str) -> bool:
+    """True when the journal explicitly cleared dedup_target_id to None after creation."""
+    if not getattr(sdk, "_event_log_path", None):
+        return False
+    if sdk._pg_record_scope() is not None and sdk._journal_live_state() is not True:
+        return False
+    log = sdk._get_event_log()
+    if log is None:
+        return False
+    cleared = False
+    for ev in log.read_all():
+        ev_type = ev.get("type")
+        if ev_type == "PointAdded":
+            pt = ev.get("point")
+            if isinstance(pt, Mapping) and pt.get("id") == point_id:
+                cleared = False
+        elif ev_type == "PointRevised" and ev.get("id") == point_id:
+            if "dedup_target_id" in ev:
+                cleared = ev["dedup_target_id"] is None
+        elif ev_type in ("DedupeRecorded", "DedupeRejected"):
+            pt = ev.get("point")
+            pid = (
+                pt.get("id")
+                if isinstance(pt, Mapping) and isinstance(pt.get("id"), str)
+                else ev.get("id")
+            )
+            if pid == point_id:
+                if isinstance(pt, Mapping) and "dedup_target_id" in pt:
+                    cleared = pt["dedup_target_id"] is None
+                elif "dedup_target_id" in ev:
+                    cleared = ev["dedup_target_id"] is None
+    return cleared
+
+
 def _durable_review_diverged(
-    record_state: tuple[Any, Any, Any], prior_state: tuple[Any, Any, Any],
+    record_state: tuple[Any, Any, Any],
+    prior_state: tuple[Any, Any, Any],
+    *,
+    advisory_candidate: bool = False,
+    durable_target_cleared: bool = False,
 ) -> bool:
     if record_state == prior_state:
         return False
     # _dedup_content_candidates writes an advisory dedup_target_id only on
     # the graph; an unreviewed record carrying no review fields is not a
-    # competing durable decision.
+    # competing durable decision unless the journal explicitly cleared the target.
     return not (
-        record_state == (None, None, None)
+        advisory_candidate
+        and not durable_target_cleared
+        and record_state == (None, None, None)
         and prior_state[0] is None
         and prior_state[2] is None
+    )
+
+
+def _review_diverged_for_sdk(
+    sdk: Any,
+    point_id: str,
+    record_state: tuple[Any, Any, Any],
+    prior_state: tuple[Any, Any, Any],
+    *,
+    advisory_candidate: bool = False,
+) -> bool:
+    if record_state == prior_state:
+        return False
+    durable_cleared = False
+    if (
+        advisory_candidate
+        and record_state == (None, None, None)
+        and prior_state[0] is None
+        and prior_state[2] is None
+        and prior_state[1] is not None
+    ):
+        durable_cleared = _record_had_explicit_target_clear(sdk, point_id)
+    return _durable_review_diverged(
+        record_state,
+        prior_state,
+        advisory_candidate=advisory_candidate,
+        durable_target_cleared=durable_cleared,
     )
 
 
@@ -5966,8 +6062,11 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
         record_merged = record_present and record_state[:2] == ("merge", sid)
     else:
         record_present, record_state, record_merged = graph_present, graph_state, graph_merged
+    advisory = bool(stored.get("dedup_candidate")) or bool(pending.get("advisory_candidate"))
     if not graph_merged and not record_merged:
-        if graph_present and record_present and _durable_review_diverged(record_state, prior_state) and graph_state == prior_state:
+        if graph_present and record_present and _review_diverged_for_sdk(
+            sdk, fid, record_state, prior_state, advisory_candidate=advisory,
+        ) and graph_state == prior_state:
             from .projection import _replay_write_scope
             from .sdk import _build_fold_cas_update
 
@@ -5988,7 +6087,9 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
         # the lagging graph without overwriting durable ownership.
         if not record_present:
             raise _FoldBoundaryError("fold marker record state unresolved")
-        diverged = _durable_review_diverged(record_state, prior_state)
+        diverged = _review_diverged_for_sdk(
+            sdk, fid, record_state, prior_state, advisory_candidate=advisory,
+        )
         target_state = record_state if diverged else prior_state
         from .projection import _replay_write_scope
         from .sdk import _build_fold_cas_update
@@ -6022,7 +6123,8 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
         res = sdk._update_point(
             fid,
             _cas={"exact": {"dedup_reviewed": prior_reviewed, "dedup_target_id": prior_target_id,
-                            "reviewed": prior_reviewed_flag}},
+                            "reviewed": prior_reviewed_flag},
+                  "record_expected_merge_target": sid},
             dedup_reviewed=prior_reviewed, dedup_target_id=prior_target_id,
             reviewed=prior_reviewed_flag,
         )
@@ -6074,6 +6176,7 @@ def _recover_fold_stage(
     *,
     prior_review: tuple[Any, Any, Any] | None = None,
     survivor_review: tuple[Any, Any, Any] | None = None,
+    advisory_candidate: bool = False,
 ) -> None:
     """Catch the cache up to a committed stage before issuing the next write."""
     from .allowance_gate import has_cache_fold_denial
@@ -6090,7 +6193,9 @@ def _recover_fold_stage(
                             marker.get("reviewed"))
             if marker_state[:2] == ("merge", sid):
                 fold["recovered"] = True
-            elif prior_review is not None and _durable_review_diverged(marker_state, prior_review):
+            elif prior_review is not None and _review_diverged_for_sdk(
+                sdk, fid, marker_state, prior_review, advisory_candidate=advisory_candidate,
+            ):
                 from .sdk import _build_fold_cas_update
 
                 proj = sdk._get_proj()
@@ -6237,15 +6342,32 @@ def _fold_metadata(
 def _valid_pending_fold(candidate: Any) -> bool:
     if not isinstance(candidate, Mapping):
         return False
-    raw_from = candidate.get("from", ())
-    raw_to = candidate.get("to", ())
+    sid = candidate.get("survivor")
+    fid = candidate.get("folded")
+    raw_from = candidate.get("from")
+    raw_to = candidate.get("to")
+    reads = candidate.get("reads")
+    urls = candidate.get("urls")
+    metadata = candidate.get("metadata")
     return (
-        isinstance(candidate.get("survivor"), str) and bool(candidate.get("survivor"))
-        and isinstance(candidate.get("folded"), str) and bool(candidate.get("folded"))
-        and isinstance(raw_from, (list, tuple)) and all(isinstance(x, str) for x in raw_from)
-        and isinstance(raw_to, (list, tuple)) and all(isinstance(x, str) for x in raw_to)
-        and (candidate.get("reads") is None or isinstance(candidate.get("reads"), Mapping))
-        and (candidate.get("urls") is None or isinstance(candidate.get("urls"), Mapping))
+        isinstance(sid, str) and bool(sid)
+        and isinstance(fid, str) and bool(fid) and sid != fid
+        and isinstance(raw_from, list) and bool(raw_from)
+        and all(isinstance(x, str) and bool(x) for x in raw_from)
+        and isinstance(raw_to, list) and bool(raw_to)
+        and all(isinstance(x, str) and bool(x) for x in raw_to)
+        and isinstance(reads, Mapping) and bool(reads)
+        and all(isinstance(k, str) and bool(k) and (v is None or isinstance(v, str)) for k, v in reads.items())
+        and isinstance(urls, Mapping) and bool(urls)
+        and all(isinstance(k, str) and bool(k) and isinstance(v, str) and bool(v) for k, v in urls.items())
+        and (set(raw_from) | set(raw_to)) == set(urls)
+        and set(urls.values()) == set(reads)
+        and isinstance(metadata, str) and bool(metadata)
+        and (candidate.get("reviewed") is None or isinstance(candidate.get("reviewed"), str))
+        and (candidate.get("target_id") is None or isinstance(candidate.get("target_id"), str))
+        and (candidate.get("reviewed_flag") is None or isinstance(candidate.get("reviewed_flag"), bool))
+        and (candidate.get("recheck") is None or isinstance(candidate.get("recheck"), bool))
+        and (candidate.get("advisory_candidate") is None or isinstance(candidate.get("advisory_candidate"), bool))
     )
 
 
@@ -6345,6 +6467,9 @@ def run_retrospective_reconciliation(
         receipts.extend(_recover_links(sdk, cfg.max_proposals, contended_out=recover_contended))
         stats.update(_outcome(receipts))
         stats["proposal_attempts"] = len(receipts)
+        if recover_contended:
+            stats["status"] = "incomplete"
+            return stats
         if len(receipts) >= cfg.max_proposals:
             stats["budget_capped"] = True
             return stats
@@ -6449,8 +6574,18 @@ def run_retrospective_reconciliation(
                                 pending.get("target_id"),
                                 pending.get("reviewed_flag"),
                             )
+                            fid_point = next((p for p in points if p["id"] == fid_p), None)
                             record_merged = record_state[:2] == ("merge", sid_p)
-                            record_diverged = _durable_review_diverged(record_state, prior_state)
+                            record_diverged = _review_diverged_for_sdk(
+                                sdk,
+                                fid_p,
+                                record_state,
+                                prior_state,
+                                advisory_candidate=(
+                                    bool((fid_point or {}).get("dedup_candidate"))
+                                    or bool(pending.get("advisory_candidate"))
+                                ),
+                            )
                     if not fid_live or record_merged or record_diverged:
                         key = orphan_fold_key or (
                             "fold:" + hashlib.sha256(json.dumps(sorted([sid_p, fid_p])).encode()).hexdigest()
@@ -6467,7 +6602,6 @@ def run_retrospective_reconciliation(
 
                         recovery_locks.callback(_release_recovery)
                         reopened_marker = _recover_fold_marker(sdk, pending)
-                        recovery_completed = True
                         if reopened_marker:
                             # A merge marker hides the incoming Point from the live scan. Put
                             # it back before loading Sources or advancing any cursor.
@@ -6476,12 +6610,28 @@ def run_retrospective_reconciliation(
                                 points.extend(reopened)
                             left_r, right_r = sorted((sid_p, fid_p))
                             recovered_reopen_pair = (left_r, right_r)
+                            if orphan_fold_key is not None:
+                                existing_def = {
+                                    (str(x[0]), str(x[1]))
+                                    for x in previous.get("deferred", ())
+                                    if isinstance(x, (list, tuple)) and len(x) == 2
+                                }
+                                existing_def.add((left_r, right_r))
+                                updated_prev = {
+                                    **previous,
+                                    "deferred": sorted(existing_def),
+                                    "fold": {**pending, "recheck": True},
+                                }
+                                _save_pair_progress(proj, updated_prev)
+                                previous = updated_prev
+                                pending = dict(updated_prev["fold"])
                         else:
                             if record_diverged:
                                 refreshed, _ = _load_reconciliation_points(proj, ids=[fid_p])
                                 points = [p for p in points if p["id"] != fid_p] + refreshed
                             if orphan_fold_key is not None:
                                 pending = {}
+                        recovery_completed = True
                     elif orphan_fold_key is not None:
                         key = orphan_fold_key
                         lease = {"key": key, "owner": uuid4().hex}
@@ -6495,8 +6645,32 @@ def run_retrospective_reconciliation(
                             )
 
                         recovery_locks.callback(_release_orphan)
+                        by_id_live = {p["id"]: p for p in points}
+                        if (
+                            sid_p in by_id_live
+                            and fid_p in by_id_live
+                            and by_id_live[sid_p]["reviewed"] != "reject"
+                            and by_id_live[fid_p]["reviewed"] != "reject"
+                        ):
+                            left_r, right_r = sorted((sid_p, fid_p))
+                            recovered_reopen_pair = (left_r, right_r)
+                            existing_def = {
+                                (str(x[0]), str(x[1]))
+                                for x in previous.get("deferred", ())
+                                if isinstance(x, (list, tuple)) and len(x) == 2
+                            }
+                            existing_def.add((left_r, right_r))
+                            updated_prev = {
+                                **previous,
+                                "deferred": sorted(existing_def),
+                                "fold": {**pending, "recheck": True},
+                            }
+                            _save_pair_progress(proj, updated_prev)
+                            previous = updated_prev
+                            pending = dict(updated_prev["fold"])
+                        else:
+                            pending = {}
                         recovery_completed = True
-                        pending = {}
                 except Exception as exc:
                     err_name = (
                         (type(exc.__cause__).__name__ if exc.__cause__ is not None else "RuntimeError")
@@ -6596,17 +6770,25 @@ def run_retrospective_reconciliation(
             else:
                 retrieval.deferred.add(recheck_pair)
                 truncated = True
+        preserved_pending: dict[str, Any] = {}
         if pending:
             left, right = sorted((pending["survivor"], pending["folded"]))
             retry = (left, right)
             if retry not in resolved_pairs:
                 if retry not in pairs and len(pairs) >= cfg.max_reconciliation_pairs:
-                    displaced = pairs.pop()
-                    retrieval.deferred.add(displaced)
-                    for pid in displaced:
-                        retrieval.point_more_pairs[pid] = True
-                    truncated = True
-                pairs = [retry] + [pair for pair in pairs if pair != retry]
+                    if recovered_reopen_pair is not None:
+                        preserved_pending = pending
+                        pending = {}
+                        truncated = True
+                    else:
+                        displaced = pairs.pop()
+                        retrieval.deferred.add(displaced)
+                        for pid in displaced:
+                            retrieval.point_more_pairs[pid] = True
+                        truncated = True
+                        pairs = [retry] + [pair for pair in pairs if pair != retry]
+                else:
+                    pairs = [retry] + [pair for pair in pairs if pair != retry]
             else:
                 pending = {}
         stats["retrieval_state"] = retrieval.state
@@ -6631,13 +6813,14 @@ def run_retrospective_reconciliation(
 
         def save_progress(*, finish: bool = False) -> None:
             nonlocal progress_cleared
-            progress_cleared = finish
-            if finish:
+            active_fold = pending or preserved_pending
+            progress_cleared = finish and not active_fold
+            if finish and not active_fold:
                 _save_pair_progress(proj, {})
                 return
             checkpoint_deferred = retrieval.deferred | pending_carried
-            if pending:
-                left, right = sorted((pending["survivor"], pending["folded"]))
+            if active_fold:
+                left, right = sorted((active_fold["survivor"], active_fold["folded"]))
                 checkpoint_deferred.discard((left, right))
             _save_pair_progress(proj, {
                 "points": retrieval.points,
@@ -6645,7 +6828,7 @@ def run_retrospective_reconciliation(
                 "next_pid": retrieval.next_pid,
                 "attempts": [[a, b, count] for (a, b), count in sorted(retrieval.attempts.items())],
                 "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
-                "fold": pending,
+                "fold": active_fold,
             })
 
         confirmed_pairs: list[dict[str, Any]] = []
@@ -6773,12 +6956,14 @@ def run_retrospective_reconciliation(
                 kept_edges: dict[str, str] = {}
                 verifying = False
                 fold_claimed = False
+                existing_orphan = False
                 fold_state = [False]
                 fold_locks = ExitStack()
                 try:
                     key = "fold:" + hashlib.sha256(json.dumps(sorted([sid, fid])).encode()).hexdigest()
                     lease = {"key": key, "owner": uuid4().hex}
-                    _claim_transfer(sdk, lease, fold_locks)
+                    claim_rows = _claim_transfer(sdk, lease, fold_locks)
+                    existing_orphan = bool(claim_rows and claim_rows[0][0] is not None)
                     fold_claimed = True
 
                     def _release_fold(
@@ -6789,6 +6974,8 @@ def run_retrospective_reconciliation(
                         _release_transfer(proj, lease_arg, fold_arg, state_arg[0])
 
                     fold_locks.callback(_release_fold)
+                    if existing_orphan:
+                        raise _ProgressConflictError("pending fold verification journal exists")
                     if not all(required.values()):
                         raise ValueError("source URL unavailable")
                     # Pin both sets of reads before the first journal append. A
@@ -6815,6 +7002,7 @@ def run_retrospective_reconciliation(
                                "to": sorted(prior_sources), "reads": reads, "urls": dict(required),
                                "reviewed": folded["reviewed"], "target_id": folded["dedup_target_id"],
                                "reviewed_flag": folded["reviewed_flag"],
+                               "advisory_candidate": bool(folded.get("dedup_candidate")),
                                "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
                     pinned = (incoming_edges, incoming, True)
                     save_progress()
@@ -6824,6 +7012,7 @@ def run_retrospective_reconciliation(
                         sdk, sid, fid, reads, fold,
                         prior_review=(folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"]),
                         survivor_review=(survivor["reviewed"], survivor["dedup_target_id"], survivor["reviewed_flag"]),
+                        advisory_candidate=bool(folded.get("dedup_candidate")),
                     )
                     fold["sources_attached"] = _apply_reconciliation_fold(
                         sdk, survivor, folded, anchors_by_point, required, reads,
@@ -6833,12 +7022,14 @@ def run_retrospective_reconciliation(
                     # clearing reconciliation-pairs so an abrupt termination
                     # between checkpoint clear and verification still recovers.
                     pending_snapshot = pending
-                    _graph_query(
+                    pin_res = _graph_query(
                         proj.g,
                         "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
-                        "SET w.progressJson = $data",
+                        "SET w.progressJson = $data RETURN w.id",
                         {**lease, "data": json.dumps(pending_snapshot, separators=(",", ":"))},
                     )
+                    if not pin_res.result_set:
+                        raise _FoldBoundaryError("fold verification lease lost")
                     pending = {}
                     pending_carried.discard((ida, idb))
                     verifying = True
@@ -6875,7 +7066,7 @@ def run_retrospective_reconciliation(
 
                     if isinstance(exc, _ProgressConflictError):
                         progress_conflict = True
-                        if not verifying:
+                        if not verifying and not existing_orphan:
                             fold_state[0] = True
                     elif isinstance(exc, _CompetingFoldDecisionError):
                         pending = {}
@@ -7030,6 +7221,12 @@ def run_retrospective_reconciliation(
                 )
                 if link_contended:
                     transfer_contended = True
+                    receipts.append(receipt)
+                    agent_source_id = receipt["source_id"]
+                    assessment["write_error"] = receipt.get("write_error")
+                    assessment["action"] = "nand_write_failed"
+                    retrieval.point_deferred.update((ida, idb))
+                    break
                 receipts.append(receipt)
                 agent_source_id = receipt["source_id"]
                 op_id = receipt.get("operator_id")
@@ -7083,10 +7280,12 @@ def run_retrospective_reconciliation(
                     # A full scan starts its own cursor, even if this page is empty.
                     if watermark is not None and mode == "incremental":
                         last_ts, last_id = max((last_ts, last_id), (watermark["updated_at"], watermark["last_id"]))
-                    _write_reconciliation_watermark(
+                    if not _write_reconciliation_watermark(
                         proj, updated_at=last_ts, last_id=last_id, last_run_at=now_iso,
-                        draft_ids=list(remaining_drafts),
-                    )
+                        draft_ids=list(remaining_drafts), expected_version=cas_box[0],
+                    ):
+                        stats["status"] = "incomplete"
+                        return stats
         return stats
     finally:
         _PROGRESS_CAS_STATE.reset(cas_token)
