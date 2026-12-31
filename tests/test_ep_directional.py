@@ -155,9 +155,16 @@ class TestE019DirectionalCascade:
         sdk._set_point_baseline(a_id, *TIER_MAP["T0"])
         sdk._set_point_baseline(b_id, *TIER_MAP[b_tier])
 
+        def c2_mean():
+            # The four-decimal confidence mirror can collapse distinct drops
+            # into a tie. Compare the persisted posterior means before rounding.
+            point = sdk._get_point(c2_id)
+            alpha, beta = point["posterior_alpha"], point["posterior_beta"]
+            return alpha / (alpha + beta)
+
         # Baseline EP
         result_before = run_ep(sdk)
-        c2_before = get_conf(result_before, c2_id)
+        c2_before = c2_mean()
         b_before = get_conf(result_before, b_id)
         c1_before = get_conf(result_before, shared_ids[0])
 
@@ -166,7 +173,7 @@ class TestE019DirectionalCascade:
 
         # After NAND EP
         result_after = run_ep(sdk)
-        c2_after = get_conf(result_after, c2_id)
+        c2_after = c2_mean()
         b_after = get_conf(result_after, b_id)
         c1_after = get_conf(result_after, shared_ids[0])
 
