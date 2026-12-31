@@ -424,7 +424,7 @@ export function setMatrixAllGraphsMode(matrix, useAll, graphs = [], spacesByGrap
     if (userCeiling?.allowAllGraphs === false) return matrix
     const union = unionCapabilities(matrix)
     const fallback = actionListFromCaps(union).length > 0
-      ? union
+      ? { ...union, allow_raw_sources: false }
       : { ...emptyCaps(), read: true }
     return { mode: 'all', allCaps: fallback, graphs: {}, spaces: {} }
   }
@@ -973,6 +973,9 @@ export function prepareConnectedAgentMatrix(
     if (effectiveCeiling) {
       effective = clampMatrixToCeiling(effective, effectiveCeiling, graphs, spacesByGraph)
     }
+  }
+  if (effective?.mode === 'all' && effective.allCaps?.allow_raw_sources) {
+    effective = { ...effective, allCaps: { ...effective.allCaps, allow_raw_sources: false } }
   }
   return effective
 }

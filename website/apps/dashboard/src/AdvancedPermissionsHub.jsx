@@ -499,6 +499,10 @@ async function executeSpaceMatrixSave({
 export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const [config, setConfig] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [loadedScopeKey, setLoadedScopeKey] = useState('')
+  const currentScopeKey = (enabled && orgId && typeof permRequest === 'function')
+    ? `${orgId}:${graphId || ''}`
+    : ''
   const [pendingMutCountByOrg, setPendingMutCountByOrg] = useState(() => ({}))
   const [pendingSpaceMutCountByOrg, setPendingSpaceMutCountByOrg] = useState(() => ({}))
   const [spaceMutErrorByOrg, setSpaceMutErrorByOrg] = useState(() => ({}))
@@ -571,9 +575,11 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   useEffect(() => {
     if (!enabled || !orgId || typeof reqRef.current !== 'function') {
       setConfig(null)
+      setLoadedScopeKey('')
       setLoading(false)
       return undefined
     }
+    const scopeKeyAtLoad = `${orgId}:${graphId || ''}`
     const ctrl = new AbortController()
     const loadStartClock = ++quarantineSyncClockRef.current
     setLoading(true)
@@ -744,6 +750,7 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
             }
             setConfig(nextData)
           }
+          setLoadedScopeKey(scopeKeyAtLoad)
           setLoading(false)
         }
       })
@@ -1479,12 +1486,19 @@ export function usePermissionsData({ permRequest, orgId, graphId, enabled }) {
   const serverEndpointsSnapshot = serverEndpointsByOrg[orgKey] || null
   const deletedSpaceIds = deletedSpacesByOrg[orgKey] || EMPTY_SET
 
+  const effectiveLoading = loading || (
+    Boolean(currentScopeKey)
+    && !error
+    && !unsupported
+    && loadedScopeKey !== currentScopeKey
+  )
+
   return {
     config,
     pendingQuarantineCount,
     serverEndpointsSnapshot,
     deletedSpaceIds,
-    loading,
+    loading: effectiveLoading,
     mutating,
     spaceMutating,
     spaceMutationError,

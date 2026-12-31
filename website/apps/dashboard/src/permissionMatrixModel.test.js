@@ -872,3 +872,51 @@ test('Round 58 P2-2: classifyScopeDelta honors per-Space userCeiling when materi
   assert.deepEqual(allCappedDelta.added, ['all:write'])
   assert.equal(summarizeScopeDeltaAdded(allCappedDelta.added, graphs, spaces), 'All graphs (Write)')
 })
+
+test('Round 59 P2: All-graphs mode strips unpersistable allow_raw_sources in setMatrixAllGraphsMode and prepareConnectedAgentMatrix', () => {
+  const graphs = [{ graph_id: 'g_research', name: 'Research' }]
+  const spaces = {
+    g_research: [{ scope_id: 's_alpha', name: 'Alpha' }],
+  }
+  const ceiling = {
+    actions: ['read'],
+    graphIds: null,
+    spaces: {
+      g_research: {
+        s_alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: true },
+      },
+    },
+  }
+  const selectedWithRaw = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { g_research: { ...emptyCaps(), read: true, allow_raw_sources: true } },
+    spaces: {
+      g_research: {
+        s_alpha: { ...emptyCaps(), read: true, allow_raw_sources: true },
+      },
+    },
+  }
+  const switchedToAll = setMatrixAllGraphsMode(selectedWithRaw, true, graphs, spaces, ceiling)
+  assert.equal(switchedToAll.mode, 'all')
+  assert.equal(switchedToAll.allCaps.read, true)
+  assert.equal(switchedToAll.allCaps.allow_raw_sources, false)
+
+  // Defense-in-depth: even if a mode='all' matrix carries allow_raw_sources=true,
+  // prepareConnectedAgentMatrix normalizes it off when remaining in mode='all'.
+  const directAllRaw = {
+    mode: 'all',
+    allCaps: { ...emptyCaps(), read: true, allow_raw_sources: true },
+    graphs: {},
+    spaces: {},
+  }
+  const prepared = prepareConnectedAgentMatrix(directAllRaw, {
+    ceiling,
+    graphs,
+    spacesByGraph: spaces,
+    includeSpaces: true,
+    preserveAllMode: true,
+  })
+  assert.equal(prepared.mode, 'all')
+  assert.equal(prepared.allCaps.allow_raw_sources, false)
+})

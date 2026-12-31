@@ -2159,11 +2159,13 @@ test('#17585 Round 16 P2-3: deleting the selected graph in Graphs & Spaces recon
   fireEvent.click(within(delDialog).getByRole('button', { name: /Delete/i }))
 
   // Wait for refreshed graph list to reconcile the Spaces graph filter back to default
+  // and for the replacement default-graph config reload to re-enable Save rules.
   await waitFor(() => {
     expect(screen.getByLabelText('Spaces graph filter').value).toBe('default')
-  })
+    expect(screen.getByRole('button', { name: 'Save rules' }).disabled).toBe(false)
+  }, { timeout: 10000 })
   fireEvent.click(screen.getByRole('button', { name: 'Save rules' }))
-  await screen.findByText(/Access rules saved\./i)
+  await screen.findByText(/Access rules saved\./i, {}, { timeout: 10000 })
   expect(putConfigs.length).toBe(1)
   expect(putConfigs[0].graph_id).toBe('default')
 })
@@ -5717,13 +5719,13 @@ test('Round 33 P1-1 & P2-1: PeopleGroupsMatrixPanel locks principal switching an
   }
 
   render(<SpacesReloadHarness />)
-  const defaultSel = await screen.findByLabelText('Default space')
+  const defaultSel = await screen.findByLabelText('Default space', {}, { timeout: 10000 })
   fireEvent.change(defaultSel, { target: { value: 'alpha' } })
   expect(defaultSel.value).toBe('alpha')
 
   fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Confirm delete' }))
-  expect(await screen.findByText(/Space "Alpha" removed/i)).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm delete' }, { timeout: 10000 }))
+  expect(await screen.findByText(/Space "Alpha" removed/i, {}, { timeout: 10000 })).toBeTruthy()
   await waitFor(() => expect(typeof resolveReloadConfig).toBe('function'))
 
   // While replacement GET /config is still pending:
@@ -12196,4 +12198,103 @@ test('Round 58 P2-2: All-graphs Write widening confirmation omits read-only Spac
   })
   expect(confirmBox.textContent).toContain('Adds Research / Alpha (Write).')
   expect(confirmBox.textContent).not.toContain('Beta')
+}, 60000)
+
+test('Round 59 P2: re-enabling All graphs clears per-Space Raw sources instead of confirming an unpersisted grant, while Space mode persists Raw sources', async () => {
+  let storedAgent = {
+    agent_id: 'ag_raw_all_mode',
+    label: 'Raw Sources Bot',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    status: 'active',
+    capabilities: ['read'],
+    allowed_actions: ['read'],
+    allowed_spaces: {
+      g_research: {
+        s_alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: true },
+        s_beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false },
+      },
+    },
+    graph_scope: {
+      mode: 'all',
+      graphs: {},
+      spaces: {},
+    },
+  }
+  const patchBodies = []
+  const api = vi.fn(async (path, opts = {}) => {
+    if (path === '/v1/me/agents' && (!opts.method || opts.method === 'GET')) {
+      return { agents: [storedAgent] }
+    }
+    if (path === '/v1/me/agents/ag_raw_all_mode' && opts.method === 'PATCH') {
+      const body = JSON.parse(opts.body)
+      patchBodies.push(body)
+      storedAgent = {
+        ...storedAgent,
+        capabilities: body.capabilities,
+        graph_scope: body.graph_scope || storedAgent.graph_scope,
+      }
+      return { agent: storedAgent }
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      teams={[{ id: 'org-1', org_id: 'org-1', name: 'Acme', tier: 'team', role: 'owner' }]}
+      graphsByOrg={{ 'org-1': [{ graph_id: 'g_research', name: 'Research' }] }}
+      spacesByOrg={{
+        'org-1': {
+          g_research: [
+            { scope_id: 's_alpha', name: 'Alpha', preset: 'team_scoped' },
+            { scope_id: 's_beta', name: 'Beta', preset: 'team_scoped' },
+          ],
+        },
+      }}
+      advancedByOrg={{ 'org-1': true }}
+    />,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: /Edit permissions/i }))
+  fireEvent.click(await screen.findByRole('button', { name: /Expand spaces for Research/i }))
+
+  // Enable Raw sources on Research / Alpha -> switches draft to selected mode with Raw sources checked
+  const alphaRaw = await screen.findByLabelText(/Research \/ Alpha — Raw sources/i)
+  expect(alphaRaw.checked).toBe(false)
+  fireEvent.click(alphaRaw)
+  expect(alphaRaw.checked).toBe(true)
+
+  // Re-enable All graphs -> Raw sources MUST immediately clear (All graphs cannot grant per-Space Raw sources)
+  const allGraphsToggle = screen.getByLabelText(/^All graphs$/i)
+  fireEvent.click(allGraphsToggle)
+  expect(allGraphsToggle.checked).toBe(true)
+  expect(alphaRaw.checked).toBe(false)
+
+  // Saving unchanged All graphs MUST NOT show a false Raw sources confirmation or send a no-op PATCH
+  fireEvent.click(screen.getByRole('button', { name: /Save permissions/i }))
+  await waitFor(() => {
+    expect(document.querySelector('[data-agent-editor="ag_raw_all_mode"]')).toBeNull()
+  })
+  expect(document.querySelector('.ca-widen-confirm')).toBeNull()
+  expect(patchBodies).toHaveLength(0)
+
+  // Now enable Raw sources on Research / Alpha and save WITHOUT switching back to All graphs -> MUST confirm & persist!
+  fireEvent.click(await screen.findByRole('button', { name: /Edit permissions/i }))
+  fireEvent.click(await screen.findByRole('button', { name: /Expand spaces for Research/i }))
+  const alphaRaw2 = await screen.findByLabelText(/Research \/ Alpha — Raw sources/i)
+  fireEvent.click(alphaRaw2)
+  expect(alphaRaw2.checked).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: /Save permissions/i }))
+  const confirmBox = await waitFor(() => {
+    const el = document.querySelector('.ca-widen-confirm')
+    expect(el).toBeTruthy()
+    return el
+  })
+  expect(confirmBox.textContent).toContain('Research / Alpha (Raw sources)')
+  fireEvent.click(within(confirmBox).getByRole('button', { name: 'Confirm & widen' }))
+  await waitFor(() => expect(patchBodies).toHaveLength(1))
+  expect(patchBodies[0].graph_scope?.mode).toBe('selected')
+  expect(patchBodies[0].graph_scope?.spaces?.g_research?.s_alpha?.allow_raw_sources).toBe(true)
 }, 60000)
