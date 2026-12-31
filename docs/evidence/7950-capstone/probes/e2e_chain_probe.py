@@ -210,7 +210,7 @@ RECORD_MIGRATIONS = [
     "20261228020000_record_lexical_space_prefilter.sql",
     "20261229070000_record_extraction_checkpoints.sql",
     "20261230183000_record_memory_feedback_scores.sql",
-    "20261231000000_record_outcome_sink_receipts.sql",
+    "20261231010000_record_outcome_sink_receipts.sql",
 ]
 DSN = os.environ.get(
     "CAPSTONE_PG_DSN", "postgresql://postgres:cap@127.0.0.1:15499/capstone")

@@ -30,7 +30,7 @@ from tortoise import record_projection as rp
 from tortoise.hosted_backup import MemoryStorage
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-MIGRATION_NAME = "20261231000000_record_outcome_sink_receipts.sql"
+MIGRATION_NAME = "20261231010000_record_outcome_sink_receipts.sql"
 MIGRATION_PATH = REPO_ROOT / "supabase" / "migrations" / MIGRATION_NAME
 TABLE_NAME = "outcome_sink_receipts"
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
