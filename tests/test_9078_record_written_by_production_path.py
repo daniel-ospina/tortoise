@@ -5622,7 +5622,7 @@ def test_cold_decision_refusal(tenant, capture_sdk, monkeypatch, relation, refus
     sdk, journal = capture_sdk()
     with use_record_tenant(*tenant), contextlib.closing(sdk):
         eid = sdk._create_event("Cold decision", "decision")["id"]
-        oid = sdk.create_entity("object", "Option", objectKind="core:concept")["node"]["id"]
+        oid = sdk.create_entity("object", "Option", objectKind="core:Object")["node"]["id"]
         _evict_from_falkor(sdk, [eid, oid])
         assert sdk.get_entity(eid)["servedFrom"] == "record"
         project = sdk._write_record_projection
