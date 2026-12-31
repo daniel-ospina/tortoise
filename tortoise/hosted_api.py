@@ -73301,6 +73301,12 @@ def _price_id_from_payload(payload: object) -> str | None:
     return None
 
 
+_CHECKOUT_CONVERSION_EVENTS = (
+    "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
+)
+
+
 def _paid_interval_currency(
     etype: str, data: dict, meta: dict, sub: dict | None = None
 ) -> tuple[str, str]:
@@ -73322,7 +73328,7 @@ def _paid_interval_currency(
         price_id = _price_id_from_payload(data) or meta_price or _price_id_from_payload(sub)
     else:
         price_id = meta_price or _price_id_from_payload(sub) or _price_id_from_payload(data)
-    if not price_id and etype == "checkout.session.completed" and sub is None:
+    if not price_id and etype in _CHECKOUT_CONVERSION_EVENTS and sub is None:
         sub_id = data.get("subscription")
         if isinstance(sub_id, str) and sub_id:
             try:
@@ -73423,7 +73429,7 @@ def _paid_conversion_event(
 ) -> str | None:
     """Pick the paid-conversion event name, or None when not a conversion.
 
-    ``checkout.session.completed`` always names ``subscription_started``: an
+    Settled Checkout sessions always name ``subscription_started``: an
     out-of-order duplicate is collapsed by the deterministic PostHog event
     uuid (subscription id + event + tier), never by inferring from the stored
     tier, which is already updated on a retry after an applied-but-unclaimed
@@ -73433,7 +73439,7 @@ def _paid_conversion_event(
     """
     if not _is_paid_tier(new_tier):
         return None
-    if etype == "checkout.session.completed":
+    if etype in _CHECKOUT_CONVERSION_EVENTS:
         if (isinstance(payment_status, str)
                 and payment_status
                 and payment_status not in _PAID_CHECKOUT_PAYMENT_STATUSES):
@@ -73492,6 +73498,8 @@ async def webhooks_stripe(request: Request):
     except Exception as exc:
         _logger.error("credit webhook failed (%s)", type(exc).__name__)
         return JSONResponse(status_code=500, content={"ok": False})
+    if etype == "checkout.session.async_payment_succeeded" and data.get("mode") != "subscription":
+        return JSONResponse(status_code=200, content={"ok": True})
     org_id = data.get("client_reference_id")
     if not org_id and etype in ("customer.subscription.updated", "customer.subscription.deleted",
                                  "invoice.payment_failed"):
@@ -73507,6 +73515,15 @@ async def webhooks_stripe(request: Request):
     # never constructed (a registry-namespaced SDK would be a write vector
     # post-delete; re-review P1, PR #878).
     from tortoise.supabase_control import is_supabase_enabled as _sb_enabled
+    if etype == "checkout.session.async_payment_succeeded" and not _sb_enabled():
+        meta = data.get("metadata")
+        if isinstance(meta, dict) and str(meta.get("new_org")) == "1":
+            # Registry provisioning assigns a different ID from the Checkout reference.
+            customer = data.get("customer")
+            effective_org = await _org_id_for_stripe_customer_off_loop(customer) if customer else None
+            if not effective_org:
+                return JSONResponse(status_code=503, content={"ok": False})
+            org_id = effective_org
     sdk = None if _sb_enabled() else _make_sdk(namespace="registry")
 
     try:
@@ -73690,7 +73707,7 @@ async def webhooks_stripe(request: Request):
                     price_tier = _tier_for_price_id(_price_id_from_payload(data))
                     if price_tier:
                         conversion_tier = price_tier
-                elif etype == "checkout.session.completed":
+                elif etype in _CHECKOUT_CONVERSION_EVENTS:
                     # A transient subscription-fetch failure leaves the stored
                     # tier stale (an existing free org stays free); the session
                     # metadata carries the server-resolved price id.

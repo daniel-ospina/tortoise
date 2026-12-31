@@ -469,7 +469,7 @@ def test_checkout_uses_metadata_tier_when_subscription_fetch_fails(
     assert started[0]["properties"]["tier"] == "pro"
 
 
-def test_unpaid_checkout_session_emits_no_conversion(
+def test_delayed_checkout_emits_one_conversion_after_payment(
         registry, events, monkeypatch):
     tc, sdk, org_id = registry
     sdk._get_registry().query(
@@ -481,7 +481,7 @@ def test_unpaid_checkout_session_emits_no_conversion(
         "data": {"object": {
             "client_reference_id": org_id, "customer": "cus_u2",
             "customer_details": {"email": "owner@example.com"},
-            "subscription": "sub_u2", "currency": "usd",
+            "mode": "subscription", "subscription": "sub_u2", "currency": "usd",
             "payment_status": "unpaid",
             "metadata": {"org_id": org_id, "user_id": UID,
                          "price_id": "price_200proMM"},
@@ -490,6 +490,19 @@ def test_unpaid_checkout_session_emits_no_conversion(
     assert _webhook(tc, monkeypatch, checkout).status_code == 200
     assert not [e for e in events if e["event"] in (
         "plan_upgraded", "subscription_started")], events
+
+    checkout["type"] = "checkout.session.async_payment_succeeded"
+    checkout["id"] = "evt_17903_settled_session"
+    checkout["data"]["object"]["payment_status"] = "paid"
+    assert _webhook(tc, monkeypatch, checkout).status_code == 200
+    assert _webhook(tc, monkeypatch, checkout).status_code == 200
+    conversions = [e for e in events if e["event"] in (
+        "plan_upgraded", "subscription_started")]
+    assert [(e["event"], e["uuid"]) for e in conversions] == [
+        ("subscription_started", str(uuid.uuid5(
+            uuid.NAMESPACE_URL, "tortoise:sub_u2:subscription_started:pro"))),
+    ]
+
 
 
 def test_paid_downgrade_emits_no_plan_upgraded(registry, events, monkeypatch):
