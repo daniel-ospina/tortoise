@@ -19,6 +19,7 @@ import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -76,7 +77,10 @@ CREATE TABLE IF NOT EXISTS public.graphs (
     org_id text NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
     name text NOT NULL,
     namespace text,
+    kind text NOT NULL DEFAULT 'custom',
+    status text NOT NULL DEFAULT 'active',
     deleted_at timestamptz,
+    purged_at timestamptz,
     UNIQUE (org_id, id)
 );
 """
@@ -486,19 +490,23 @@ def test_pg_two_tier_immutability_grant_drift_repair_and_unified_trigger(isolate
     # Graph soft-delete + restore preserves receipt row; purge_org_record as
     # service_role (matching production's EXECUTE grant) cascades both tables.
     with owner_conn.cursor() as cur:
-        cur.execute(
-            "UPDATE public.graphs SET deleted_at = now() WHERE org_id = %s AND id = %s",
-            (org_id, graph_id),
-        )
-        cur.execute(
-            "UPDATE public.graphs SET deleted_at = NULL WHERE org_id = %s AND id = %s",
-            (org_id, graph_id),
-        )
-        cur.execute(
-            "SELECT event_id FROM public.outcome_sink_receipts WHERE org_id = %s AND graph_id = %s",
-            (org_id, graph_id),
-        )
-        assert cur.fetchall() == [(eid,)]
+        for previous, status in (("active", "deleted"), ("deleted", "active")):
+            cur.execute(
+                "UPDATE public.graphs SET status = %s, "
+                "deleted_at = CASE WHEN %s THEN now() ELSE NULL END "
+                "WHERE org_id = %s AND id = %s AND kind = 'custom' "
+                "AND status = %s AND purged_at IS NULL "
+                "RETURNING status, deleted_at IS NOT NULL, purged_at",
+                (status, status == "deleted", org_id, graph_id, previous),
+            )
+            assert cur.rowcount == 1
+            assert cur.fetchone() == (status, status == "deleted", None)
+            cur.execute(
+                "SELECT event_id FROM public.outcome_sink_receipts "
+                "WHERE org_id = %s AND graph_id = %s",
+                (org_id, graph_id),
+            )
+            assert cur.fetchall() == [(eid,)]
 
     purge_conn = psycopg2.connect(test_dsn)
     purge_conn.autocommit = False
@@ -526,7 +534,10 @@ def test_pg_rls_force_rls_and_cross_tenant_isolation(isolated_record_db):
     test_dsn, owner_conn, psycopg2 = isolated_record_db
     tag = uuid.uuid4().hex[:8]
     org_a, graph_a = f"org-17571-a-{tag}", f"g-17571-a-{tag}"
+    graph_a2 = f"g-17571-a2-{tag}"
     org_b, graph_b = f"org-17571-b-{tag}", f"g-17571-b-{tag}"
+    tenants = [(org_a, graph_a), (org_a, graph_a2), (org_b, graph_b)]
+    shared_eid = _valid_event_id(f"shared-{tag}")
 
     with owner_conn.cursor() as cur:
         cur.execute(
@@ -534,22 +545,38 @@ def test_pg_rls_force_rls_and_cross_tenant_isolation(isolated_record_db):
             "FROM pg_class WHERE oid = 'public.outcome_sink_receipts'::regclass"
         )
         assert cur.fetchone() == (True, True)
-        _seed_org_and_graph(cur, org_a, graph_a)
-        _seed_org_and_graph(cur, org_b, graph_b)
-        _insert_receipt(cur, org_id=org_a, graph_id=graph_a, receipt_id="rcpt_a")
-        _insert_receipt(cur, org_id=org_b, graph_id=graph_b, receipt_id="rcpt_b")
+        assert _effective_privs(cur, "authenticated", TABLE_NAME) == {"SELECT"}
+        assert _effective_privs(cur, "anon", TABLE_NAME) == set()
+        for org, graph in tenants:
+            _seed_org_and_graph(cur, org, graph)
 
     app_conn = psycopg2.connect(_app_role_dsn(test_dsn))
     app_conn.autocommit = False
     try:
+        # Both keys must be reusable even within the same organization.
+        for org, graph in tenants:
+            with app_conn, rp.scope_connection(app_conn, org) as cur:
+                _insert_receipt(
+                    cur, org_id=org, graph_id=graph, receipt_id="rcpt_shared",
+                    window="24h", event_id=shared_eid,
+                )
+                assert cur.rowcount == 1
+
+        with contextlib.closing(psycopg2.connect(test_dsn)) as reader:
+            for scope, expected in ((org_a, tenants[:2]), (org_b, tenants[2:]), (None, [])):
+                with reader, reader.cursor() as cur:
+                    cur.execute("SET LOCAL ROLE authenticated")
+                    if scope is not None:
+                        cur.execute("SELECT set_config('app.current_org_id', %s, true)", (scope,))
+                    cur.execute("SELECT org_id, graph_id FROM public.outcome_sink_receipts")
+                    assert sorted(cur.fetchall()) == sorted(expected)
+
         with app_conn.cursor() as cur:
             rp.scope_connection(app_conn, org_a)
             cur.execute(
-                "SELECT org_id FROM public.outcome_sink_receipts "
-                "WHERE org_id IN (%s, %s)",
-                (org_a, org_b),
+                "SELECT org_id, graph_id FROM public.outcome_sink_receipts"
             )
-            assert cur.fetchall() == [(org_a,)]
+            assert sorted(cur.fetchall()) == sorted(tenants[:2])
 
             with pytest.raises(Exception) as cross_exc:
                 _insert_receipt(cur, org_id=org_b, graph_id=graph_b, receipt_id="rcpt_b_cross")
@@ -595,7 +622,7 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
         assert "jsonb_typeof(cache_fold_disclosure)" in joined
 
         cur.execute(
-            "SELECT c.conname, c.contype, "
+            "SELECT c.conname, c.contype, c.conindid, "
             "       ARRAY(SELECT a.attname "
             "             FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) "
             "             JOIN pg_catalog.pg_attribute a "
@@ -606,10 +633,16 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
             "  AND c.contype IN ('p', 'u')"
         )
         key_rows = cur.fetchall()
-        assert sorted(contype for _, contype, _ in key_rows) == ["p", "u"], (
+        assert sorted(contype for _, contype, _, _ in key_rows) == ["p", "u"], (
             f"unexpected key constraints on {TABLE_NAME}: {key_rows}"
         )
-        key_constraints = {contype: (conname, list(cols)) for conname, contype, cols in key_rows}
+        # Standalone unique indexes can reject writes without a pg_constraint row.
+        cur.execute(
+            "SELECT indexrelid FROM pg_catalog.pg_index "
+            "WHERE indrelid = 'public.outcome_sink_receipts'::regclass AND indisunique"
+        )
+        assert {oid for (oid,) in cur.fetchall()} == {oid for _, _, oid, _ in key_rows}
+        key_constraints = {contype: (conname, cols) for conname, contype, _, cols in key_rows}
         pk_conname, pk_cols = key_constraints["p"]
         uq_conname, uq_cols = key_constraints["u"]
         assert pk_cols == ["org_id", "graph_id", "receipt_id", "metrics_window"]
@@ -676,16 +709,32 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
             cur.execute("SELECT public.purge_org_record(%s)", (org_id,))
 
 
+def test_record_backup_refuses_equivalent_scratch_before_connecting(tmp_path, monkeypatch):
+    for name in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+        monkeypatch.delenv(name, raising=False)
+    driver = Mock()
+    with pytest.raises(rb.RecordRestoreRefused, match="SAME database"):
+        _run_backup_round_trip(
+            "postgresql://source@127.0.0.1:5432/record",
+            "postgresql://scratch@127.0.0.1/record",
+            driver,
+            tmp_path,
+        )
+    driver.connect.assert_not_called()
+
+
 def test_pg_record_backup_round_trip_reset_scratch_and_pre_migration_refusal(tmp_path):
     source_dsn, psycopg2 = _driver()
     scratch_dsn = os.environ.get(SCRATCH_DB_ENV)
     if not scratch_dsn:
         pytest.skip(f"{SCRATCH_DB_ENV} not set — no scratch Postgres for restore drill")
 
-    from tests.test_9078_record_written_by_production_path import (
-        _ensure_record_schema,
-        _seed_tenant,
-    )
+    _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path)
+
+
+def _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path):
+    rb.refuse_same_database(source_dsn, scratch_dsn)
+    from tests.test_9078_record_written_by_production_path import _ensure_record_schema
 
     tag = uuid.uuid4().hex[:8]
     org_id, graph_id = f"org-17571-bk-{tag}", f"g-17571-bk-{tag}"
@@ -709,8 +758,8 @@ def test_pg_record_backup_round_trip_reset_scratch_and_pre_migration_refusal(tmp
     source_conn.autocommit = True
     try:
         _ensure_record_schema(source_conn)
-        _seed_tenant(source_conn, (org_id, graph_id))
         with source_conn.cursor() as cur:
+            _seed_org_and_graph(cur, org_id, graph_id)
             eid = _insert_receipt(
                 cur,
                 org_id=org_id,
@@ -739,8 +788,9 @@ def test_pg_record_backup_round_trip_reset_scratch_and_pre_migration_refusal(tmp
     scratch_conn.autocommit = True
     try:
         _ensure_record_schema(scratch_conn)
-        for pair in tenancies:
-            _seed_tenant(scratch_conn, pair)
+        with scratch_conn.cursor() as cur:
+            for pair in tenancies:
+                _seed_org_and_graph(cur, *pair)
     finally:
         scratch_conn.close()
 

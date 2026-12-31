@@ -317,6 +317,17 @@ SELECT tests.assert(
   'R6: nothing beyond the tenant policy is granted — no TRUNCATE for the app role, nothing for anon, no write for authenticated');
 
 SELECT tests.assert(
+  has_table_privilege('authenticated', 'public.outcome_sink_receipts', 'SELECT')
+  AND NOT has_table_privilege('authenticated', 'public.outcome_sink_receipts',
+                              'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'),
+  'R6: authenticated can only read outcome receipts');
+
+SELECT tests.assert(
+  NOT has_table_privilege('anon', 'public.outcome_sink_receipts',
+                          'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'),
+  'R6: anon has no privileges on outcome receipts');
+
+SELECT tests.assert(
   NOT has_table_privilege('tortoise_record_app', 'public.organizations', 'UPDATE'),
   'R6: the app role cannot rewrite the tenant substrate it is keyed on');
 
