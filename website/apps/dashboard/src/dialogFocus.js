@@ -224,6 +224,33 @@ export function containTabFocus(container, opts) {
 // still needs inert, and a pre-existing `inert` the page already carried is
 // never removed on restore.
 const inertOwners = new Map()
+const activeInertModals = new Set()
+const activeInertListeners = new Set()
+
+function notifyActiveInertModals() {
+  for (const listener of [...activeInertListeners]) {
+    try { listener() } catch { /* isolate subscribers */ }
+  }
+}
+
+export function hasActiveInertModal(excludeNode = null) {
+  for (const entry of [...activeInertModals]) {
+    const node = entry?.node
+    if (!node || (typeof node.isConnected === 'boolean' && !node.isConnected)) {
+      activeInertModals.delete(entry)
+      continue
+    }
+    if (excludeNode && node === excludeNode) continue
+    return true
+  }
+  return false
+}
+
+export function subscribeActiveInertModals(listener) {
+  if (typeof listener !== 'function') return () => {}
+  activeInertListeners.add(listener)
+  return () => { activeInertListeners.delete(listener) }
+}
 
 // Make everything outside `modalNode` inert by marking the siblings of each
 // ancestor on the path up to <body> — the same isolation strategy as the
@@ -237,11 +264,18 @@ export function applyBackgroundInert(modalNode, doc) {
   const touched = []
   const touchedSet = new Set()
   const observers = []
+  let activeEntry = null
   const restore = () => {
     for (const obs of observers) {
       try { obs.disconnect() } catch { /* best-effort */ }
     }
     observers.length = 0
+    if (activeEntry && activeInertModals.delete(activeEntry)) {
+      activeEntry = null
+      notifyActiveInertModals()
+    } else {
+      activeEntry = null
+    }
     if (!touched.length) return
     for (const el of touched) {
       const rec = inertOwners.get(el)
@@ -255,6 +289,9 @@ export function applyBackgroundInert(modalNode, doc) {
     touchedSet.clear()
   }
   if (!d || !modalNode) return restore
+  activeEntry = { node: modalNode }
+  activeInertModals.add(activeEntry)
+  notifyActiveInertModals()
   const mark = (el) => {
     if (!el || touchedSet.has(el)) return
     if (typeof el.setAttribute !== 'function') return

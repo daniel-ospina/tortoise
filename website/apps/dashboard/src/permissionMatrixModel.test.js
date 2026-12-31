@@ -830,3 +830,45 @@ test('Round 57 P2: summarizeMatrix retains read-only Spaces alongside elevated S
   assert.equal(delta.kind, 'widening')
   assert.equal(summarizeScopeDeltaAdded(delta.added, graphs, spaces), 'Research / Beta (Read)')
 })
+
+test('Round 58 P2-2: classifyScopeDelta honors per-Space userCeiling when materializing All graphs', () => {
+  const graphs = [{ graph_id: 'g_research', name: 'Research' }]
+  const spaces = {
+    g_research: [
+      { scope_id: 's_alpha', name: 'Alpha' },
+      { scope_id: 's_beta', name: 'Beta' },
+    ],
+  }
+  const ceiling = {
+    actions: ['read', 'write'],
+    graphIds: null,
+    spaces: {
+      g_research: {
+        s_alpha: { name: 'Alpha', actions: ['read', 'write'], allow_raw_sources: false },
+        s_beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false },
+      },
+    },
+  }
+  const before = { mode: 'all', allCaps: { ...emptyCaps(), read: true }, graphs: {}, spaces: {} }
+  const after = { mode: 'all', allCaps: { ...emptyCaps(), read: true, write: true }, graphs: {}, spaces: {} }
+  const delta = classifyScopeDelta(before, after, graphs, spaces, { userCeiling: ceiling })
+  assert.equal(delta.kind, 'widening')
+  assert.deepEqual(delta.added, ['g_research/s_alpha:write'])
+  assert.equal(summarizeScopeDeltaAdded(delta.added, graphs, spaces), 'Research / Alpha (Write)')
+
+  // If every listed Space is read-only, All-graphs Write still classifies as widening (future Spaces/graphs)
+  const allReadOnlyCeiling = {
+    actions: ['read', 'write'],
+    graphIds: null,
+    spaces: {
+      g_research: {
+        s_alpha: { name: 'Alpha', actions: ['read'], allow_raw_sources: false },
+        s_beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false },
+      },
+    },
+  }
+  const allCappedDelta = classifyScopeDelta(before, after, graphs, spaces, { userCeiling: allReadOnlyCeiling })
+  assert.equal(allCappedDelta.kind, 'widening')
+  assert.deepEqual(allCappedDelta.added, ['all:write'])
+  assert.equal(summarizeScopeDeltaAdded(allCappedDelta.added, graphs, spaces), 'All graphs (Write)')
+})

@@ -1315,7 +1315,7 @@ export function apiKeyPayloadFromMatrix(matrix, graphs = []) {
  * 'widening' (for Profile → Connected Agents: live narrowing saves immediately;
  * widening inside user ceiling prompts a single confirmation).
  */
-export function classifyScopeDelta(before, after, graphs = [], spacesByGraph = {}) {
+export function classifyScopeDelta(before, after, graphs = [], spacesByGraph = {}, { userCeiling = null } = {}) {
   const knownGraphIds = new Set([
     ...graphs.map(canonicalGraphId).filter(Boolean),
     ...Object.keys(before?.graphs || {}),
@@ -1326,10 +1326,10 @@ export function classifyScopeDelta(before, after, graphs = [], spacesByGraph = {
     : [...knownGraphIds].map((gid) => ({ graph_id: gid, name: gid }))
 
   const bMat = before?.mode === 'all'
-    ? materializeSelectedMode(before, syntheticGraphs, spacesByGraph)
+    ? materializeSelectedMode(before, syntheticGraphs, spacesByGraph, userCeiling)
     : (before || { mode: 'selected', graphs: {}, spaces: {} })
   const aMat = after?.mode === 'all'
-    ? materializeSelectedMode(after, syntheticGraphs, spacesByGraph)
+    ? materializeSelectedMode(after, syntheticGraphs, spacesByGraph, userCeiling)
     : (after || { mode: 'selected', graphs: {}, spaces: {} })
 
   const added = []
@@ -1389,6 +1389,14 @@ export function classifyScopeDelta(before, after, graphs = [], spacesByGraph = {
           if (!bc[a] && ac[a]) added.push(`${gid}:${a}`)
           if (bc[a] && !ac[a]) removed.push(`${gid}:${a}`)
         }
+      }
+    }
+    if (before?.mode === 'all' && after?.mode === 'all') {
+      for (const a of [...MATRIX_ACTIONS, 'allow_raw_sources']) {
+        const bv = Boolean(before.allCaps?.[a])
+        const av = Boolean(after.allCaps?.[a])
+        if (!bv && av && !added.some((e) => e.endsWith(`:${a}`))) added.push(`all:${a}`)
+        if (bv && !av && !removed.some((e) => e.endsWith(`:${a}`))) removed.push(`all:${a}`)
       }
     }
   }

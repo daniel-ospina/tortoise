@@ -1269,7 +1269,7 @@ export function ConnectedAgentsPanel({
       preserveAllMode,
       activeGraphIds,
     })
-    const rawDelta = classifyScopeDelta(beforeEffective, afterEffective, orgGraphs, orgSpaces)
+    const rawDelta = classifyScopeDelta(beforeEffective, afterEffective, orgGraphs, orgSpaces, { userCeiling: ceiling })
     if (rawDelta.kind === 'unchanged') {
       if (isFocusOwnedByAgentOrLost(agent.agent_id)) {
         pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }
@@ -1284,7 +1284,7 @@ export function ConnectedAgentsPanel({
       hasFullGraphCatalog,
       serverCollapseGraphIds: agent?.all_graphs_equivalent_ids,
     })
-    const delta = classifyScopeDelta(beforeEffective, afterServerEffective, orgGraphs, orgSpaces)
+    const delta = classifyScopeDelta(beforeEffective, afterServerEffective, orgGraphs, orgSpaces, { userCeiling: ceiling })
     if (delta.kind === 'unchanged') {
       if (isFocusOwnedByAgentOrLost(agent.agent_id)) {
         pendingConfirmFocusRef.current = { kind: 'save-done', agentId: agent.agent_id }

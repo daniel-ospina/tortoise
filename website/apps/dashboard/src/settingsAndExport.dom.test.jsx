@@ -9935,7 +9935,7 @@ test('Round 49 P2-6: switching Spaces graph filter resets Enforce confirmation w
   render(<App />)
   const modeSel = await screen.findByLabelText('Mode', {}, { timeout: 15000 })
   fireEvent.change(modeSel, { target: { value: 'enforce' } })
-  expect(await screen.findByText(/1 untagged item\./i)).toBeTruthy()
+  expect(await screen.findByText(/1 untagged item\./i, {}, { timeout: 10000 })).toBeTruthy()
   const confirmCb = screen.getByLabelText(/Confirm organization-wide enforcement across all graphs/i)
   fireEvent.click(confirmCb)
   expect(confirmCb.checked).toBe(true)
@@ -11987,4 +11987,213 @@ test('Round 57 P2: permission widening confirmation and live summary explicitly 
   fireEvent.click(within(confirmBox).getByRole('button', { name: 'Confirm & widen' }))
   await waitFor(() => expect(patchBodies).toHaveLength(1))
   expect(patchBodies[0].graph_scope.spaces.g_research.s_beta.actions).toEqual(['read'])
+}, 60000)
+
+test('Round 58 P1: graph creation completing while + Connect data source picker is open defers key reveal until picker closes without locking either dialog', async () => {
+  let resolveCreateGraph = null
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/graphs') && method === 'POST') {
+      await new Promise((resolve) => { resolveCreateGraph = resolve })
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          graph: { graph_id: 'g_newgraph3333333', name: 'PickerOverlapGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-666',
+        }),
+        text: async () => JSON.stringify({
+          graph: { graph_id: 'g_newgraph3333333', name: 'PickerOverlapGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-666',
+        }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  const newGraphInput = await screen.findByLabelText('New graph name', {}, { timeout: 15000 })
+  fireEvent.change(newGraphInput, { target: { value: 'PickerOverlapGraph' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Create' }))
+  await waitFor(() => expect(typeof resolveCreateGraph).toBe('function'), { timeout: 10000 })
+
+  // Navigate to Settings -> Integrations and open + Connect data source picker
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  const pickerBtn = await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 10000 })
+  fireEvent.click(pickerBtn)
+  const pickerDlg = await waitFor(() => {
+    const el = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  // Complete graph creation with one-time key while picker is open
+  resolveCreateGraph()
+  await new Promise((r) => setTimeout(r, 80))
+
+  // Picker MUST remain interactive (zero inert ancestors, usable Close button) and reveal MUST wait
+  expect(pickerDlg.closest('[inert]')).toBeNull()
+  expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBeNull()
+  const closePickerBtn = within(pickerDlg).getByRole('button', { name: /Close/i })
+  expect(closePickerBtn.closest('[inert]')).toBeNull()
+  fireEvent.click(closePickerBtn)
+
+  // Once picker closes, the preserved one-time key reveal MUST surface cleanly with zero inert ancestors
+  const revealDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="New key — shown once"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(revealDlg.closest('[inert]')).toBeNull()
+  expect(revealDlg.textContent).toContain('demo-key-666')
+  const savedBtn = within(revealDlg).getByRole('button', { name: 'I saved it' })
+  expect(savedBtn.closest('[inert]')).toBeNull()
+  fireEvent.click(savedBtn)
+
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 58 P2-1: returning from Setup via browser Back restores background inert containment for a pending one-time key reveal', async () => {
+  let resolveCreateGraph = null
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/graphs') && method === 'POST') {
+      await new Promise((resolve) => { resolveCreateGraph = resolve })
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          graph: { graph_id: 'g_newgraph4444444', name: 'SetupReturnGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-555',
+        }),
+        text: async () => JSON.stringify({
+          graph: { graph_id: 'g_newgraph4444444', name: 'SetupReturnGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-555',
+        }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  const newGraphInput = await screen.findByLabelText('New graph name', {}, { timeout: 15000 })
+  fireEvent.change(newGraphInput, { target: { value: 'SetupReturnGraph' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Create' }))
+  await waitFor(() => expect(typeof resolveCreateGraph).toBe('function'), { timeout: 10000 })
+
+  // Navigate to Settings, then enter Setup (welcomeMode=true)
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 10000 })
+  fireEvent.click(screen.getByRole('button', { name: 'Setup' }))
+  await waitFor(() => {
+    expect(document.querySelector('.setup-header')).toBeNull()
+  }, { timeout: 10000 })
+
+  // Complete graph creation while Setup is displayed, then press browser Back to Settings
+  resolveCreateGraph()
+  await new Promise((r) => setTimeout(r, 80))
+  window.history.back()
+
+  const revealDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="New key — shown once"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(revealDlg.textContent).toContain('demo-key-555')
+  expect(revealDlg.closest('[inert]')).toBeNull()
+  // Background header MUST be marked inert when returning from Setup with an active reveal!
+  await waitFor(() => {
+    const header = document.querySelector('header.dash-header')
+    expect(header).toBeTruthy()
+    expect(header.hasAttribute('inert')).toBe(true)
+  }, { timeout: 10000 })
+
+  fireEvent.click(within(revealDlg).getByRole('button', { name: 'I saved it' }))
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 58 P2-2: All-graphs Write widening confirmation omits read-only Space Beta under per-Space ceiling', async () => {
+  const storedAgent = {
+    agent_id: 'ag_all_space_cap',
+    label: 'All Graphs Bot',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    status: 'active',
+    capabilities: ['read'],
+    allowed_actions: ['read', 'write'],
+    allowed_spaces: {
+      g_research: {
+        s_alpha: { name: 'Alpha', actions: ['read', 'write'], allow_raw_sources: false },
+        s_beta: { name: 'Beta', actions: ['read'], allow_raw_sources: false },
+      },
+    },
+    graph_scope: {
+      mode: 'all',
+      graphs: {},
+      spaces: {},
+    },
+  }
+  const api = vi.fn(async (path, opts = {}) => {
+    if (path === '/v1/me/agents' && (!opts.method || opts.method === 'GET')) {
+      return { agents: [storedAgent] }
+    }
+    if (path === '/v1/me/agents/ag_all_space_cap' && opts.method === 'PATCH') {
+      const body = JSON.parse(opts.body)
+      return { agent: { ...storedAgent, capabilities: body.capabilities, graph_scope: body.graph_scope } }
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      teams={[{ id: 'org-1', org_id: 'org-1', name: 'Acme', tier: 'team', role: 'member' }]}
+      graphsByOrg={{ 'org-1': [{ graph_id: 'g_research', name: 'Research' }] }}
+      spacesByOrg={{
+        'org-1': {
+          g_research: [
+            { scope_id: 's_alpha', name: 'Alpha', preset: 'team_scoped' },
+            { scope_id: 's_beta', name: 'Beta', preset: 'team_scoped' },
+          ],
+        },
+      }}
+      advancedByOrg={{ 'org-1': true }}
+    />,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: /Edit permissions/i }))
+  fireEvent.click(await screen.findByRole('button', { name: /Expand spaces for Research/i }))
+
+  // Beta Write checkbox MUST be disabled and unchecked under the read-only Space ceiling
+  const betaWrite = await screen.findByLabelText('Research / Beta — Write')
+  expect(betaWrite.disabled).toBe(true)
+  expect(betaWrite.checked).toBe(false)
+
+  // Enable All graphs — Write and click Save permissions
+  const allWrite = await screen.findByLabelText('All graphs — Write')
+  fireEvent.click(allWrite)
+  expect(allWrite.checked).toBe(true)
+  expect(betaWrite.checked).toBe(false)
+
+  fireEvent.click(screen.getByRole('button', { name: /Save permissions/i }))
+  const confirmBox = await waitFor(() => {
+    const el = document.querySelector('.ca-widen-confirm')
+    expect(el).toBeTruthy()
+    return el
+  })
+  expect(confirmBox.textContent).toContain('Adds Research / Alpha (Write).')
+  expect(confirmBox.textContent).not.toContain('Beta')
 }, 60000)

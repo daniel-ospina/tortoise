@@ -286,7 +286,7 @@ import { GithubDisconnectControl } from './githubDisconnect.js'
 // #2392: minimal a11y focus management for the dialog family — capture the
 // opening trigger, restore focus to it on close (pure, node --test
 // unit-tested — dialogFocus.test.js).
-import { rememberFocusedTrigger, rememberRestoreTarget, restoreFocus, deferRestoreFocus, cancelDeferredRestore, containTabFocus, applyBackgroundInert } from './dialogFocus.js'
+import { rememberFocusedTrigger, rememberRestoreTarget, restoreFocus, deferRestoreFocus, cancelDeferredRestore, containTabFocus, applyBackgroundInert, hasActiveInertModal, subscribeActiveInertModals } from './dialogFocus.js'
 // #3501/#4054: the BFF session gate — the ONE place a `/api/session` response is
 // interpreted, and the ONE place a redirect to /auth is authorized. Pure and
 // node --test unit-tested (sessionGate.test.js). This is the client half of the
@@ -3885,6 +3885,12 @@ function claimIntentInFlight() {
       && !(el.contains && el.contains(document.activeElement))) el.focus()
     return () => { packsInertRef.current = null; release() }
   }, [packsGraphId])
+  React.useEffect(() => {
+    if (welcomeMode && packsGraphId && !packsSaving) {
+      if (packsInertRef.current) packsInertRef.current()
+      setPacksGraphId(null)
+    }
+  }, [welcomeMode, packsGraphId, packsSaving])
   // The Settings home's own summary read (graph selector + count line). Kept
   // separate from the modal's state: the home must show a live count WITHOUT
   // the dialog being open, and the dialog always re-reads on open (a stale
@@ -3905,9 +3911,17 @@ function claimIntentInFlight() {
   // or per-graph mint response; cleared on dismiss / team switch; no route
   // ever re-shows it (the API never re-serves plaintext).
   const [revealKey, setRevealKey] = React.useState(null)
+  const revealKeyDialogRef = React.useRef(null)
+  const [otherInertModalActive, setOtherInertModalActive] = React.useState(false)
+  React.useEffect(() => {
+    const sync = () => setOtherInertModalActive(hasActiveInertModal(revealKeyDialogRef.current))
+    sync()
+    return subscribeActiveInertModals(sync)
+  }, [])
   const revealKeyDeferred = Boolean(
     exportDialog.open || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen
-    || githubDisconnectArmed || deleteAccountArmed || Boolean(confirmDeleteId && graphBusy),
+    || githubDisconnectArmed || deleteAccountArmed || Boolean(confirmDeleteId && graphBusy)
+    || otherInertModalActive,
   )
   const lateModalBlockingDeepLink = Boolean(packsGraphId || createTeamOpen || revealKey)
   lateModalBlockingDeepLinkRef.current = lateModalBlockingDeepLink
@@ -3948,24 +3962,25 @@ function claimIntentInFlight() {
   const createTeamInertRef = React.useRef(null)
   React.useEffect(() => {
     if (!createTeamOpen || typeof document === 'undefined') return undefined
+    if (welcomeMode || checking || !authed) return undefined
     const el = createTeamDialogRef.current
     if (!el) return undefined
     const release = applyBackgroundInert(el, document)
     createTeamInertRef.current = release
     return () => { createTeamInertRef.current = null; release() }
-  }, [createTeamOpen])
-  const revealKeyDialogRef = React.useRef(null)
+  }, [createTeamOpen, welcomeMode, checking, authed])
   const revealKeyInertRef = React.useRef(null)
+  const revealKeyHidden = Boolean(revealKeyDeferred || welcomeMode || checking || !authed)
   React.useEffect(() => {
     if (!revealKey || typeof document === 'undefined') return undefined
-    if (revealKeyDeferred) return undefined
+    if (revealKeyHidden) return undefined
     const el = revealKeyDialogRef.current
     if (!el) return undefined
     const release = applyBackgroundInert(el, document)
     revealKeyInertRef.current = release
     if (el.focus && !el.contains?.(document.activeElement)) el.focus()
     return () => { revealKeyInertRef.current = null; release() }
-  }, [revealKey, revealKeyDeferred])
+  }, [revealKey, revealKeyHidden])
   // #2392 (a11y): the single create-team/reveal-key close path — every close
   // (backdrop, Escape, Cancel/Upgrade, success, Copy & done, I saved it)
   // restores focus to the opening trigger instead of dropping it on <body>.
