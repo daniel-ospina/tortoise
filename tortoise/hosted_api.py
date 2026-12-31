@@ -1304,6 +1304,8 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
                 recovery_terminal=recovery)
     if matched and narrative is not None:
         records, writes = [], []
+        if recovery:
+            narrative = {**narrative, "recovery_terminal": True}
         try:
             journalled = sdk._emit_event(
                 NARRATIVE_RECORD_TYPE, record_sink=records, write_sink=writes,

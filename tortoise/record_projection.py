@@ -6318,6 +6318,14 @@ def _bind_session_journal_time(
     ))
 
 
+def _existing_session_sql(org_id: str, graph_id: str, session_id: str) -> _SqlExpr:
+    return _SqlExpr(
+        "EXISTS (SELECT 1 FROM public.session s "
+        "WHERE s.org_id = %s AND s.graph_id = %s AND s.node_key = %s)",
+        (org_id, graph_id, session_id),
+    )
+
+
 def _session_binding_plan(
     org_id: str, graph_id: str, record: Mapping[str, Any],
     position: int | _SourceAllocation | None,
@@ -6343,11 +6351,8 @@ def _session_binding_plan(
     if kind == "recorded" and record.get("recovery_terminal") is True:
         # Recovery writes the outcome of an existing Session. A delete ordered
         # ahead of that outcome takes precedence in both record and graph replay.
-        allow = _SqlExpr(
-            "(" + allow.sql + ") AND EXISTS (SELECT 1 FROM public.session s "
-            "WHERE s.org_id = %s AND s.graph_id = %s AND s.node_key = %s)",
-            (*allow.params, org_id, graph_id, session_id),
-        )
+        existing = _existing_session_sql(org_id, graph_id, session_id)
+        allow = _SqlExpr(f"({allow.sql}) AND {existing.sql}", (*allow.params, *existing.params))
     statements: list[Statement] = []
     gate = _SqlExpr("current_setting('app.session_apply', true) = '1'")
     if numbered:
@@ -11668,6 +11673,9 @@ def _narrative_statements(
     # rebuilds them carries that text.
     if not values:
         return []
+    if record.get("type") == NARRATIVE_RECORD_TYPE and record.get("recovery_terminal") is True:
+        # A delete ordered before the recovery carrier must also win for the narrative.
+        gate = _existing_session_sql(org_id, graph_id, session_id)
     return [_narrative_upsert_statement(org_id, graph_id, session_id, values,
                                         resets, gate)]
 
