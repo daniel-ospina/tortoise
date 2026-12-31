@@ -42186,7 +42186,8 @@ class TortoiseSDK:
             # (`entity_resolver._pair_reviewed`), so what comes back is the
             # pending queue — the same contract as the content branch, without a
             # second filter that would silently disagree with the first.
-            return entity_candidates(proj.g, limit=limit)
+            return entity_candidates(
+                proj.g, limit=limit, carried=getattr(self, "_record_tenant", None))
         from .ep_visibility import is_id_visible, resolve_visible_ids
 
         try:
@@ -42792,7 +42793,8 @@ class TortoiseSDK:
             pair_known = False
             _pair = None
             try:
-                _pair = entity_pair_for(proj.g, candidate_id)
+                _pair = entity_pair_for(
+                    proj.g, candidate_id, carried=getattr(self, "_record_tenant", None))
                 pair_known = True
                 target_id = (_pair or {}).get("survivor_id")
             except ValueError:
@@ -42997,7 +42999,8 @@ class TortoiseSDK:
             # queue showed, so `EntityScanUnavailable` (a truncated window)
             # propagates and the caller is told to re-list, rather than folding
             # into a guessed node.
-            pair = entity_pair_for(proj.g, candidate_id)
+            pair = entity_pair_for(
+                proj.g, candidate_id, carried=getattr(self, "_record_tenant", None))
         if pair is None:
             # An id can be carried by BOTH a Point and an Object/Subject (the
             # explicit-id doors make that reachable). The entity probes above run
