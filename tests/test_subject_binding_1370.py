@@ -2209,3 +2209,83 @@ def test_event_slots_bind_only_confident_topics(path, journal_sdk, monkeypatch):
         ("ev_both", "object", "unbound", "unresolved"),
         ("ev_both", "object", "unbound", "kind_mismatch"),
     } if path == "hosted" else set())
+
+
+def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
+    from contextlib import closing
+    from unittest.mock import Mock
+
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _record_db,
+        _seed_tenant,
+    )
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.entity_visibility import encode_alias_sources
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.subject_binding import bind_event_slots
+
+    sdk, journal = journal_sdk
+    tenant = _new_tenant()
+    visible = {"public-source"}
+    with closing(_record_db()) as db, db.cursor() as cur:
+        _ensure_record_schema(db)
+
+        def seed(key, name, *aliases, label="Object", scope=tenant, **props):
+            if scope == tenant and key != "hidden":
+                visible.add(key)
+            if aliases:
+                props["aliases"] = aliases
+                props["aliasSources"] = encode_alias_sources([
+                    {"alias": a, "sources": ["private" if a == "secret" else "public-source"]}
+                    for a in aliases])
+            props.setdefault("objectKind" if label == "Object" else "subjectKind",
+                             "plan" if label == "Object" else "naturalPerson")
+            cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                        "VALUES (%s,%s,%s,%s)", (*scope, label, key))
+            table = "public.object" if label == "Object" else "public.subject"
+            cur.execute(f"INSERT INTO {table} (org_id, graph_id, node_key, id, name, props) "
+                        "VALUES (%s,%s,%s,%s,%s,%s::jsonb)", (*scope, key, key, name, json.dumps(props)))
+
+        for scope in (tenant, (tenant[0], _new_tenant()[1]), _new_tenant()):
+            _seed_tenant(db, scope)
+            if scope != tenant:
+                seed("foreign", "Other", "roadmap", scope=scope)
+                seed("missing", "External", scope=scope)
+        visible.update({"foreign", "missing"})
+        seed("plan", "Launch", "roadmap", "secret", "shared", "collision")
+        seed("former", "Original", label="Subject", resolved_from="old")
+        seed("second", "collision", "shared")
+        seed("hidden", "Hidden", "invisible")
+        seed("retired", "Past", "obsolete")
+        cur.execute("INSERT INTO public.journal_event (org_id, graph_id, seq, event_type, payload) "
+                    "VALUES (%s,%s,1,'ObjectRegistered',%s)",
+                    (*tenant, json.dumps({"id": "retired", "name": "Past", "status": "deprecated"})))
+        seed("wrong", "Mismatch", "wrongkind", objectKind="tool")
+        seed("loop", "Cycle", resolved_from="back")
+        seed("back", "Back", resolved_from="loop")
+        seed("broken", "Dangling", resolved_from="missing")
+        seed("old", "Original", label="Subject", resolved_from="mid")
+        seed("mid", "Middle", label="Subject", resolved_from="live")
+        seed("live", "Current", label="Subject")
+
+    import psycopg2
+
+    monkeypatch.setattr(sdk, "_pg_record_scope", lambda: tenant)
+    monkeypatch.setattr(sdk, "_open_pg_record", lambda: closing(
+        psycopg2.connect(_app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))))
+    names = ["Roadmap", "secret", "shared", "collision", "invisible", "obsolete",
+             "wrongkind", "Cycle", "Dangling"]
+    slots = {"object": [{"name": n, "kind": "plan", "confidence": 0.9} for n in names],
+             "subject": [{"name": "Original", "kind": "naturalPerson", "confidence": 0.9}]}
+    denial = CacheFoldDenial(dimension="derived_layer", used=200, limit=100,
+                             allowance=100, estimated=False, detail="over cap")
+    projection = Mock()
+    with cache_fold_denial_scope(denial), ep_visibility_scope(visible):
+        outcomes = bind_event_slots(projection, sdk, event_id="ev_topics", slots=slots, from_record=True)
+    projection.g.query.assert_not_called()
+    assert [(e["edge_type"], e["target_id"]) for e in _journal(journal)
+            if e["type"] == "EntityLinked"] == [("aboutSubject", "live"), ("aboutObject", "plan")]
+    assert {r["name"] for r in outcomes if r["reason"] != "record_only"} == set(names[1:])

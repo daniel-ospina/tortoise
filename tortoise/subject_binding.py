@@ -419,9 +419,69 @@ def bind_event_slots(proj, sdk, *, event_id: str, slots: Any,
     return _bind_slots(proj, sdk, "Event", event_id, slots, from_record=from_record)
 
 
-def _record_target(sdk, label: str, name: str) -> tuple[str | None, str | None]:
+def _pg_event_target(sdk, scope: tuple[str, str], label: str, name: str,
+                     visible: frozenset[str] | None) -> tuple[str | None, str | None]:
+    """Resolve the union of name and alias holders before testing uniqueness."""
+    from tortoise.entity_resolver import normalize_entity_name
+    from tortoise.entity_visibility import filter_scoped_entity_payload
+    from tortoise.ep_visibility import is_id_visible
+    from tortoise.live import is_terminal_status
+    from tortoise.record_serve import read_nodes_batch
+
+    org_id, graph_id = scope
+    table = {"Object": "public.object", "Subject": "public.subject"}[label]
+    spellings = {name, normalize_entity_name(name)} - {""}
+    names = set(sdk._lookup_entity_ids_by_name_in_record(label, name))
+    with sdk._scoped_pg_record(org_id) as (conn, cur):
+        cur.execute(
+            f"SELECT node_key FROM {table} WHERE org_id = %s AND graph_id = %s "
+            "AND (props->'aliases') ?| %s",
+            (org_id, graph_id, list(spellings)),
+        )
+        pending = names | {row[0] for row in cur.fetchall()}
+        seen = set()
+        targets = {}
+        # A shared suffix (including an alias on the survivor) counts once.
+        # Process each carrier once, so cycles cannot become live endpoints.
+        for depth in range(32):
+            if not pending:
+                break
+            rows = read_nodes_batch(conn, org_id=org_id, graph_id=graph_id,
+                                    label=label, keys=pending, cur=cur)
+            pending = set()
+            for tid, props in rows.items():
+                if not is_id_visible(tid, visible) or is_terminal_status(
+                        props.get("status"), props.get("outdated"),
+                        is_closed=props.get("isClosed"), stage_slot=props.get("pipelineSlot")):
+                    continue
+                if depth == 0 and tid not in names:
+                    scoped = filter_scoped_entity_payload(props, visible_ids=visible, entity=True)
+                    aliases = scoped.get("aliases")
+                    if not isinstance(aliases, list) or not any(
+                            isinstance(a, str) and a in spellings for a in aliases):
+                        continue
+                seen.add(tid)
+                redirect = props.get("resolved_from")
+                if redirect is not None:
+                    if isinstance(redirect, str) and redirect:
+                        pending.add(redirect)
+                    continue
+                targets[tid] = props.get("subjectKind" if label == "Subject" else "objectKind")
+                if len(targets) > 1:
+                    return None, None
+            pending.difference_update(seen)
+        if pending or not targets:
+            return None, None
+        return next(iter(targets.items()))
+
+
+def _record_target(sdk, label: str, name: str, visible: frozenset[str] | None) -> tuple[str | None, str | None]:
     """Read a unique live target from the authoritative record, never a stale cache."""
     from tortoise.live import is_position_ended
+
+    scope = sdk._pg_record_scope()
+    if scope is not None:
+        return _pg_event_target(sdk, scope, label, name, visible)
 
     tid = sdk._lookup_entity_id_by_name_in_record(label, name)
     if not tid:
@@ -486,7 +546,7 @@ def _bind_slots(proj, sdk, source_label: str, source_id: str, slots: Any, *,
                 continue
 
             label, edge_type = _ROLE_TARGET[role]
-            target_id, stored_kind = (_record_target(sdk, label, name) if from_record
+            target_id, stored_kind = (_record_target(sdk, label, name, visible) if from_record
                                       else _resolve_target(proj, label, name))
             if not target_id or not is_id_visible(target_id, visible):
                 refuse(rec, "unresolved")
