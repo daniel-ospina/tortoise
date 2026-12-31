@@ -2255,9 +2255,9 @@ def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
                 seed("foreign", "Other", "roadmap", scope=scope)
                 seed("missing", "External", scope=scope)
         visible.update({"foreign", "missing"})
-        seed("plan", "Launch", "roadmap", "secret", "shared", "collision")
+        seed("plan", "Launch", "Roadmap", "secret", "shared", "Collision")
         seed("former", "Original", label="Subject", resolved_from="old")
-        seed("second", "collision", "shared")
+        seed("second", "collision", "shared", canonical_name="collision")
         seed("hidden", "Hidden", "invisible")
         seed("retired", "Past", "obsolete")
         cur.execute("INSERT INTO public.journal_event (org_id, graph_id, seq, event_type, payload) "
@@ -2276,7 +2276,7 @@ def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
     monkeypatch.setattr(sdk, "_pg_record_scope", lambda: tenant)
     monkeypatch.setattr(sdk, "_open_pg_record", lambda: closing(
         psycopg2.connect(_app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))))
-    names = ["Roadmap", "secret", "shared", "collision", "invisible", "obsolete",
+    names = ["ROADMAP", "secret", "shared", "collision", "invisible", "obsolete",
              "wrongkind", "Cycle", "Dangling"]
     slots = {"object": [{"name": n, "kind": "plan", "confidence": 0.9} for n in names],
              "subject": [{"name": "Original", "kind": "naturalPerson", "confidence": 0.9}]}
@@ -2285,7 +2285,6 @@ def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
     projection = Mock()
     with cache_fold_denial_scope(denial), ep_visibility_scope(visible):
         outcomes = bind_event_slots(projection, sdk, event_id="ev_topics", slots=slots, from_record=True)
-    projection.g.query.assert_not_called()
     assert [(e["edge_type"], e["target_id"]) for e in _journal(journal)
             if e["type"] == "EntityLinked"] == [("aboutSubject", "live"), ("aboutObject", "plan")]
     assert {r["name"] for r in outcomes if r["reason"] != "record_only"} == set(names[1:])

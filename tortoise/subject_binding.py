@@ -422,23 +422,32 @@ def bind_event_slots(proj, sdk, *, event_id: str, slots: Any,
 def _pg_event_target(sdk, scope: tuple[str, str], label: str, name: str,
                      visible: frozenset[str] | None) -> tuple[str | None, str | None]:
     """Resolve the union of name and alias holders before testing uniqueness."""
-    from tortoise.entity_resolver import normalize_entity_name
-    from tortoise.entity_visibility import filter_scoped_entity_payload
+    from tortoise.entity_visibility import alias_key, filter_scoped_entity_payload
     from tortoise.ep_visibility import is_id_visible
     from tortoise.live import is_terminal_status
     from tortoise.record_serve import read_nodes_batch
 
     org_id, graph_id = scope
     table = {"Object": "public.object", "Subject": "public.subject"}[label]
-    spellings = {name, normalize_entity_name(name)} - {""}
+    key = alias_key(name)
+
+    def matches_alias(aliases: object) -> bool:
+        return bool(key) and isinstance(aliases, list) and any(
+            isinstance(alias, str) and alias_key(alias) == key for alias in aliases
+        )
+
     names = set(sdk._lookup_entity_ids_by_name_in_record(label, name))
     with sdk._scoped_pg_record(org_id) as (conn, cur):
         cur.execute(
-            f"SELECT node_key FROM {table} WHERE org_id = %s AND graph_id = %s "
-            "AND (props->'aliases') ?| %s",
-            (org_id, graph_id, list(spellings)),
+            f"SELECT node_key, props->'aliases' FROM {table} "
+            "WHERE org_id = %s AND graph_id = %s "
+            "AND jsonb_typeof(props->'aliases') IN ('array', 'string')",
+            (org_id, graph_id),
         )
-        pending = names | {row[0] for row in cur.fetchall()}
+        pending = names | {
+            node_key for node_key, aliases in cur
+            if matches_alias([aliases] if isinstance(aliases, str) else aliases)
+        }
         seen = set()
         targets = {}
         # A shared suffix (including an alias on the survivor) counts once.
@@ -456,9 +465,7 @@ def _pg_event_target(sdk, scope: tuple[str, str], label: str, name: str,
                     continue
                 if depth == 0 and tid not in names:
                     scoped = filter_scoped_entity_payload(props, visible_ids=visible, entity=True)
-                    aliases = scoped.get("aliases")
-                    if not isinstance(aliases, list) or not any(
-                            isinstance(a, str) and a in spellings for a in aliases):
+                    if not matches_alias(scoped.get("aliases")):
                         continue
                 seen.add(tid)
                 redirect = props.get("resolved_from")
