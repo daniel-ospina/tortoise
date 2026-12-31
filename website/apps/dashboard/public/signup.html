@@ -1564,6 +1564,52 @@
       } catch (e) { /* best-effort */ }
     }
 
+    // #17903: bounded acquisition UTMs arriving on /auth. Byte-identical
+    // allowlist/bounds to functions/_shared/auth/utm.ts and
+    // tortoise/acquisition.py; an unknown or unsafe value is dropped.
+    var UTM_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
+    var UTM_VALUE_MAX = 256;
+    var UTM_VALUE_RE = /^[A-Za-z0-9._~+\-:=% ]+$/;
+    function readUtmParams() {
+      var out = {};
+      try {
+        var p = new URLSearchParams(window.location.search);
+        for (var i = 0; i < UTM_KEYS.length; i++) {
+          var key = UTM_KEYS[i];
+          var raw = p.get(key);
+          if (typeof raw !== "string") continue;
+          var v = raw.trim();
+          if (!v) continue;
+          if (v.length > UTM_VALUE_MAX) v = v.slice(0, UTM_VALUE_MAX);
+          if (!UTM_VALUE_RE.test(v)) continue;
+          out[key] = v;
+        }
+      } catch (e) { /* best-effort */ }
+      return out;
+    }
+    function utmQuerySuffix() {
+      var utm = readUtmParams();
+      var q = "";
+      for (var i = 0; i < UTM_KEYS.length; i++) {
+        var key = UTM_KEYS[i];
+        if (utm[key]) q += "&" + key + "=" + encodeURIComponent(utm[key]);
+      }
+      return q;
+    }
+    // #17903: OAuth sign-ins return through /welcome with a one-time
+    // conversion landing (welcome.html -> /api/v1/onboarding/x-conversion).
+    // The original same-origin return-to rides along as `next` and is
+    // re-validated by the server and the landing page.
+    function oauthLandingPath(nextPath) {
+      var base = "/welcome?oauth=1";
+      if (typeof nextPath === "string" && nextPath && nextPath !== "/") {
+        base += "&next=" + encodeURIComponent(nextPath);
+      }
+      return base;
+    }
+    window.oauthLandingPath = oauthLandingPath;
+    window.readUtmParams = readUtmParams;
+
     // ── OAuth sign in (#3501) ────────────────────────────────────────────
     // The OAuth flow MUST go through the BFF: `/auth/start` generates the PKCE
     // `code_verifier` SERVER-SIDE and stores it in a flow row, so `/auth/callback`
@@ -1573,12 +1619,10 @@
     function signInWithProvider(provider) {
       clearError();
       setLoading(true);
-      // X conversion (#736 Path A) is intentionally SKIPPED on OAuth signup: the
-      // provider redirect navigates the page away before any conversion event
-      // could be pushed/reliably attributed to the user id.
       try { window.setLastAuthMethod(provider); } catch (e) {}
       window.location.assign("/auth/start?provider=" + encodeURIComponent(provider)
-        + "&next=" + encodeURIComponent(oauthNextPath()));
+        + "&next=" + encodeURIComponent(oauthLandingPath(oauthNextPath()))
+        + utmQuerySuffix());
     }
 
     // ── BFF auth helper (#3501) ───────────────────────────────────────────
@@ -1620,7 +1664,12 @@
       try {
         if (hasSignupId(user) && window.posthog && window.consentState?.() === "granted") {
           window.posthog.identify(user.id);
-          window.posthog.capture("user_signed_up", { provider: "email" });
+          var signupProps = { provider: "email" };
+          var utm = readUtmParams();
+          for (var k in utm) {
+            if (Object.prototype.hasOwnProperty.call(utm, k)) signupProps[k] = utm[k];
+          }
+          window.posthog.capture("user_signed_up", signupProps);
         }
       } catch (analyticsErr) {
         console.warn("analytics skipped:", analyticsErr);
@@ -1683,6 +1732,8 @@
         // is NEVER called from here — it burns Supabase's project-wide SMTP
         // bucket and 429s every signup once exhausted.
         const body = { email: email, password: password };
+        const signupUtm = readUtmParams();
+        if (Object.keys(signupUtm).length) body.utm = signupUtm;
         if (TURNSTILE_SITE_KEY) body["cf-turnstile-response"] = turnstileToken || "";
         const resp = await bffPost("/auth/signup", body);
         const payload = resp.data || {};

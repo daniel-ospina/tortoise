@@ -172,9 +172,12 @@ class TestEmailSignupCaptcha:
         assert "gotrue" not in captured, "GoTrue must not be called for a failed CAPTCHA"
 
     def test_valid_token_verified_and_signup_proceeds(self, client, monkeypatch):
+        import tortoise.supabase_control as sc
+        from tests.fake_control_plane import FakeControlPlane
         monkeypatch.setenv("TURNSTILE_SECRET_KEY", "secret-123")
         monkeypatch.setenv("SUPABASE_URL", _SUPABASE_URL)
         monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", _SERVICE_KEY)
+        monkeypatch.setattr(sc, "get_control_plane", lambda: FakeControlPlane())
         fake, captured = _dispatch_post(
             httpx.Response(200, json={"success": True}),
             httpx.Response(201, json={"id": "user-abc", "email": "a@b.co"}),

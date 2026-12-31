@@ -13427,6 +13427,11 @@ class TestSiteIconAndSocialPreviewContract:
             "website/apps/dashboard/functions/admin/[[path]].ts": (
                 self.WEB / "apps" / "dashboard" / "functions" / "admin" / "[[path]].ts",
                 self.DASHBOARD_ROOT, self.ICON_ORIGINS, self.SITE_ROOT + "admin/"),
+            # #17903: the post-OAuth conversion landing (rendered for
+            # /welcome?oauth=1) is a fourth self-rendered document.
+            "website/apps/dashboard/functions/welcome.ts": (
+                self.WEB / "apps" / "dashboard" / "functions" / "welcome.ts",
+                self.DASHBOARD_ROOT, self.ICON_ORIGINS, self.SITE_ROOT + "welcome/"),
         }
         for source_label, (source, root, origins, page_url) in self_rendered.items():
             rendered = source.read_text()

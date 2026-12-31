@@ -854,6 +854,7 @@ const suites = [
   '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
   '20261229071703_oauth_signup_receipts.sql',  // #17703
   '20261229080000_org_credit_ledger.sql',  // #14245
+  '20261231000000_signup_acquisition.sql',  // #17903
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite

@@ -8,11 +8,11 @@ import { JSDOM, VirtualConsole } from 'jsdom'
 
 const page = readFileSync(new URL('../public/signup.html', import.meta.url), 'utf8')
 
-async function submit({ consent, login = false, status = 200, data = { user: { id: 'u1' } }, conversions }) {
+async function submit({ consent, login = false, status = 200, data = { user: { id: 'u1' } }, conversions, search = '', bodies }) {
   const calls = []
   const requests = []
   const { window } = new JSDOM(page, {
-    url: 'https://app.example/auth' + (login ? '?mode=login' : ''),
+    url: 'https://app.example/auth' + (login ? '?mode=login' : '') + search,
     runScripts: 'dangerously',
     virtualConsole: new VirtualConsole(),
   })
@@ -23,8 +23,9 @@ async function submit({ consent, login = false, status = 200, data = { user: { i
       identify: id => calls.push(['identify', id]),
       capture: (event, props) => calls.push([event, { ...props }]),
     }
-    window.fetch = async path => {
+    window.fetch = async (path, init) => {
       requests.push(path)
+      if (bodies) bodies.push(JSON.parse(init.body))
       return Response.json(data, { status })
     }
     window.document.getElementById('email').value = 'person@example.com'
@@ -74,12 +75,156 @@ test('returning password login never tracks a signup', async () => {
   assert.deepEqual(await submit({ consent: 'granted', login: true }), [])
 })
 
+test('email signup carries bounded UTMs into the request and PostHog event', async () => {
+  const bodies = []
+  const calls = await submit({
+    consent: 'granted', bodies,
+    search: '?utm_source=x&utm_medium=cpc&utm_campaign=launch&utm_content=ad1&utm_term=memory&extra=drop',
+  })
+  assert.deepEqual(calls, [
+    ['identify', 'u1'],
+    ['user_signed_up', {
+      provider: 'email', utm_source: 'x', utm_medium: 'cpc',
+      utm_campaign: 'launch', utm_content: 'ad1', utm_term: 'memory',
+    }],
+  ])
+  assert.deepEqual(bodies[0].utm, {
+    utm_source: 'x', utm_medium: 'cpc', utm_campaign: 'launch',
+    utm_content: 'ad1', utm_term: 'memory',
+  })
+  assert.equal(bodies[0].extra, undefined)
+})
+
+test('email signup drops unsafe UTMs and truncates overlong values', async () => {
+  const bodies = []
+  await submit({
+    consent: 'granted', bodies,
+    search: '?utm_source=' + 'a'.repeat(300) + '&utm_medium=bad%3Cscript%3E&utm_campaign=+ok_1+',
+  })
+  assert.deepEqual(bodies[0].utm, { utm_source: 'a'.repeat(256), utm_campaign: 'ok_1' })
+})
+
+test('OAuth start/landing helpers keep return-to and bound UTMs', () => {
+  const { window } = new JSDOM(page, {
+    url: 'https://app.example/auth?utm_source=x&utm_medium=cpc&utm_bad=1',
+    runScripts: 'dangerously',
+    virtualConsole: new VirtualConsole(),
+  })
+  try {
+    assert.equal(window.oauthLandingPath('/'), '/welcome?oauth=1')
+    assert.equal(window.oauthLandingPath('/?claim=1'),
+      '/welcome?oauth=1&next=%2F%3Fclaim%3D1')
+    assert.deepEqual(JSON.parse(JSON.stringify(window.readUtmParams())),
+      { utm_source: 'x', utm_medium: 'cpc' })
+  } finally {
+    window.close()
+  }
+})
+
 const bundle = buildSync({
   entryPoints: [fileURLToPath(new URL('../functions/auth/callback.ts', import.meta.url))],
   bundle: true, write: false, format: 'esm', platform: 'neutral',
 })
 const { onRequestGet } = await import('data:text/javascript;base64,' +
   Buffer.from(bundle.outputFiles[0].text).toString('base64'))
+
+test('OAuth callback forwards bounded flow UTMs and drops malformed ones', async t => {
+  let utm = JSON.stringify({
+    utm_source: 'x', utm_campaign: 'launch', email: 'drop@example.com',
+  })
+  const calls = []
+  const pending = []
+  const db = {
+    async exec() {},
+    prepare() {
+      return {
+        bind() { return this },
+        async first() {
+          return { flow_id: 'flow', verifier: 'verifier', kind: 'signin',
+            user_id: 'u1', utm, expires_at: Date.now() + 5000, next: '/welcome?oauth=1' }
+        },
+        async run() { return { meta: { changes: 1 } } },
+      }
+    },
+  }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.startsWith('https://auth.example/')) {
+      return Response.json({ access_token: 'access', refresh_token: 'refresh', user: { id: 'u1' } })
+    }
+    calls.push([url, options])
+    throw Error('analytics offline')
+  })
+  const result = await onRequestGet({
+    request: new Request('https://app.example/auth/callback?code=code', {
+      headers: { Cookie: '__Host-authflow=flow' },
+    }),
+    env: {
+      SESSIONS: db, API_ORIGIN: 'https://api.example',
+      SUPABASE_URL: 'https://auth.example', SUPABASE_ANON_KEY: 'anon',
+    },
+    waitUntil: promise => pending.push(promise),
+  })
+  assert.equal(result.status, 302)
+  assert.equal(result.headers.get('Location'), '/welcome?oauth=1')
+  await Promise.all(pending)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0][1].headers, {
+    Authorization: 'Bearer access', 'Content-Type': 'application/json',
+  })
+  assert.deepEqual(JSON.parse(calls[0][1].body), {
+    utm: { utm_source: 'x', utm_campaign: 'launch' },
+  })
+
+  utm = '{not-json'
+  const pending2 = []
+  await onRequestGet({
+    request: new Request('https://app.example/auth/callback?code=code', {
+      headers: { Cookie: '__Host-authflow=flow' },
+    }),
+    env: {
+      SESSIONS: db, API_ORIGIN: 'https://api.example',
+      SUPABASE_URL: 'https://auth.example', SUPABASE_ANON_KEY: 'anon',
+    },
+    waitUntil: promise => pending2.push(promise),
+  })
+  await Promise.all(pending2)
+  assert.deepEqual(calls[1][1], {
+    method: 'POST', headers: { Authorization: 'Bearer access' }, redirect: 'error',
+  })
+})
+
+const startBundle = buildSync({
+  entryPoints: [fileURLToPath(new URL('../functions/auth/start.ts', import.meta.url))],
+  bundle: true, write: false, format: 'esm', platform: 'neutral',
+})
+const start = await import('data:text/javascript;base64,' +
+  Buffer.from(startBundle.outputFiles[0].text).toString('base64'))
+
+test('auth/start persists only the bounded UTM allowlist in auth_flows', async () => {
+  const inserts = []
+  const db = {
+    async exec() {},
+    prepare(sql) {
+      return {
+        bind(...args) { this.args = args; this.sql = sql; return this },
+        async run() {
+          if (this.sql.startsWith('INSERT INTO auth_flows')) inserts.push(this.args)
+          return { meta: { changes: 1 } }
+        },
+        async all() { return { results: [] } },
+      }
+    },
+  }
+  const res = await start.onRequestGet({
+    request: new Request('https://app.example/auth/start?provider=github&next=%2F&utm_source=x&utm_medium=cpc&utm_campaign=bad%3Cscript%3E&utm_content=' + 'a'.repeat(300)),
+    env: { SESSIONS: db, SUPABASE_URL: 'https://auth.example' },
+  })
+  assert.equal(res.status, 302)
+  assert.equal(inserts.length, 1)
+  assert.deepEqual(JSON.parse(inserts[0][7]), {
+    utm_source: 'x', utm_medium: 'cpc', utm_content: 'a'.repeat(256),
+  })
+})
 
 test('OAuth callback delegates after session mint and isolates telemetry failure', async t => {
   let kind = 'signin'
