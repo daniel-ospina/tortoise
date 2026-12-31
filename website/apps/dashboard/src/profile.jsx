@@ -99,12 +99,14 @@ export function ReauthDialog({
   identityLoading = false,
   identityError = '',
   onRetryIdentity = null,
+  dialogRef: externalDialogRef = null,
 }) {
   const [password, setPassword] = React.useState('')
   // #2577 (a11y): APG modal containment — inert background + a Tab wrap at the
   // dialog boundary. Declared BEFORE the `!open` early return so the hook order
   // is stable across open/close.
-  const dialogRef = React.useRef(null)
+  const internalDialogRef = React.useRef(null)
+  const dialogRef = externalDialogRef || internalDialogRef
   React.useEffect(() => {
     if (!open || typeof document === 'undefined') return undefined
     const el = dialogRef.current

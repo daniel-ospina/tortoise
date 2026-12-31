@@ -1753,6 +1753,7 @@ function Dashboard({ initialHash, onAccountChange }) {
     return () => cancelAnimationFrame(raf)
   }, [deleteAccountOpen, deleteAccountBusy])
   const [reauthOpen, setReauthOpen] = React.useState(false)
+  const reauthDialogRef = React.useRef(null)
   const [reauthBusy, setReauthBusy] = React.useState(false)
   const [reauthError, setReauthError] = React.useState('')
   const [reauthPasswordMode, setReauthPasswordMode] = React.useState(false)
@@ -3424,12 +3425,12 @@ function claimIntentInFlight() {
   }, [githubDisconnectArmed])
   React.useEffect(() => {
     if (tab === 'settings' && settingsSection === 'integrations') return
-    if (githubDisconnect.open) {
+    if (githubDisconnect.open && !githubDisconnect.busy && !githubDisconnect.result) {
       if (githubDisconnectInertRef.current) githubDisconnectInertRef.current()
       githubDisconnectRestoreRef.current = null
-      setGithubDisconnect((prev) => ({ ...prev, open: false }))
+      setGithubDisconnect({ open: false, busy: false, error: '', result: null })
     }
-  }, [tab, settingsSection, githubDisconnect.open])
+  }, [tab, settingsSection, githubDisconnect.open, githubDisconnect.busy, githubDisconnect.result])
   React.useEffect(() => {
     if (!deleteAccountArmed || typeof document === 'undefined') return undefined
     const el = deleteAccountDialogRef.current
@@ -3442,12 +3443,12 @@ function claimIntentInFlight() {
   }, [deleteAccountArmed])
   React.useEffect(() => {
     if (tab === 'profile') return
-    if (deleteAccountOpen && !deleteAccountResult) {
+    if (deleteAccountOpen && !deleteAccountBusy && !deleteAccountResult) {
       if (deleteAccountInertRef.current) deleteAccountInertRef.current()
       deleteAccountRestoreRef.current = null
       setDeleteAccountOpen(false)
     }
-  }, [tab, deleteAccountOpen, deleteAccountResult])
+  }, [tab, deleteAccountOpen, deleteAccountBusy, deleteAccountResult])
   const [checking, setChecking] = React.useState(true)
   // #3890: move focus to the deep-linked section heading once its tab has
   // rendered (WCAG 2.4.3 Focus Order / 2.4.11 Focus Not Obscured). The tab
@@ -3915,21 +3916,28 @@ function claimIntentInFlight() {
   const revealKeyDialogRef = React.useRef(null)
   const [otherInertModalActive, setOtherInertModalActive] = React.useState(false)
   const [otherInertForExport, setOtherInertForExport] = React.useState(false)
+  const [otherInertForReauth, setOtherInertForReauth] = React.useState(false)
   React.useEffect(() => {
     const sync = () => {
       setOtherInertModalActive(hasActiveInertModal(revealKeyDialogRef.current))
       setOtherInertForExport(hasActiveInertModal(exportDialogRef.current))
+      setOtherInertForReauth(hasActiveInertModal(reauthDialogRef.current))
     }
     sync()
     return subscribeActiveInertModals(sync)
   }, [])
+  const reauthDialogDeferred = Boolean(
+    keyModalOpen || packsGraphId || createTeamOpen
+    || githubDisconnectArmed || deleteAccountArmed || otherInertForReauth,
+  )
+  const reauthDialogVisible = Boolean(reauthOpen && !reauthDialogDeferred)
   const exportDialogDeferred = Boolean(
-    reauthOpen || keyModalOpen || packsGraphId || createTeamOpen
+    reauthDialogVisible || keyModalOpen || packsGraphId || createTeamOpen
     || githubDisconnectArmed || deleteAccountArmed || otherInertForExport,
   )
   const exportDialogVisible = Boolean(exportDialog.open && !exportDialogDeferred)
   const revealKeyDeferred = Boolean(
-    exportDialogVisible || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen
+    exportDialogVisible || reauthDialogVisible || keyModalOpen || packsGraphId || createTeamOpen
     || githubDisconnectArmed || deleteAccountArmed || Boolean(confirmDeleteId && graphBusy)
     || otherInertModalActive,
   )
@@ -13633,7 +13641,8 @@ function claimIntentInFlight() {
             <span className="account-chevron" aria-hidden="true">▾</span>
           </button>
           <ReauthDialog
-        open={reauthOpen}
+        open={reauthDialogVisible}
+        dialogRef={reauthDialogRef}
         busy={reauthBusy}
         error={reauthError}
         reason={reauthReason}

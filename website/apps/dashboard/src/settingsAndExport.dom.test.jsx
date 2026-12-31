@@ -12519,3 +12519,229 @@ test('Round 60 P2-2: Clear filters in Connect a data source picker restores focu
     expect(document.querySelector('[inert]')).toBeNull()
   }, { timeout: 10000 })
 }, 60000)
+
+test('Round 61 P1: delayed login-method unlink 403 REAUTH_REQUIRED defers ReauthDialog behind open Connect a data source picker until picker closes', async () => {
+  let resolveUnlink = null
+  const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  try {
+    const { fetchMock: baseFetch } = makeFullAppFetch({
+      identityHandler: async () => ({
+        status: 200,
+        data: {
+          email: 'owner@acme.co',
+          email_confirmed_at: '2026-01-01T00:00:00Z',
+          login_methods: 3,
+          methods: [
+            { id: 'id_email', provider: 'email', provider_id: 'p_email' },
+            { id: 'id_github', provider: 'github', provider_id: 'p_github', login: 'octocat' },
+            { id: 'id_google', provider: 'google', provider_id: 'p_google', login: 'owner@acme.co' },
+          ],
+        },
+      }),
+    })
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      const u = String(url)
+      const method = (init.method || 'GET').toUpperCase()
+      if (u.includes('/v1/user/identity/unlink') && method === 'POST') {
+        await new Promise((resolve) => { resolveUnlink = resolve })
+        return {
+          ok: false,
+          status: 403,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ detail: 'REAUTH_REQUIRED' }),
+          text: async () => JSON.stringify({ detail: 'REAUTH_REQUIRED' }),
+        }
+      }
+      return baseFetch(url, init)
+    }))
+    window.history.replaceState({}, '', '/#/profile')
+
+    render(<App />)
+    const removeBtns = await screen.findAllByRole('button', { name: 'Remove' }, { timeout: 15000 })
+    expect(removeBtns.length).toBeGreaterThanOrEqual(1)
+    fireEvent.click(removeBtns[0])
+    await waitFor(() => expect(typeof resolveUnlink).toBe('function'), { timeout: 10000 })
+
+    // Navigate to Settings -> Integrations and open + Connect data source while unlink is pending
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    fireEvent.click(await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 10000 }))
+    const pickerDlg = await waitFor(() => {
+      const el = document.querySelector('.connect-source-modal[role="dialog"]')
+      expect(el).toBeTruthy()
+      return el
+    }, { timeout: 10000 })
+
+    // Resolve unlink with 403 REAUTH_REQUIRED while picker is open
+    resolveUnlink()
+    await new Promise((r) => setTimeout(r, 80))
+
+    // Picker MUST stay interactive with zero inert ancestors; ReauthDialog MUST defer until picker closes
+    expect(pickerDlg.closest('[inert]')).toBeNull()
+    expect(document.querySelector('[role="dialog"][aria-label="Confirm it\'s you"]')).toBeNull()
+    const closePickerBtn = within(pickerDlg).getByRole('button', { name: /Close/i })
+    expect(closePickerBtn.closest('[inert]')).toBeNull()
+    fireEvent.click(closePickerBtn)
+
+    // Once picker closes, ReauthDialog surfaces cleanly with zero inert ancestors and usable controls
+    const reauthDlg = await waitFor(() => {
+      const el = document.querySelector('[role="dialog"][aria-label="Confirm it\'s you"]')
+      expect(el).toBeTruthy()
+      return el
+    }, { timeout: 10000 })
+    expect(reauthDlg.closest('[inert]')).toBeNull()
+    const closeReauthBtn = within(reauthDlg).getByRole('button', { name: /Close/i })
+    expect(closeReauthBtn.closest('[inert]')).toBeNull()
+    fireEvent.click(closeReauthBtn)
+
+    await waitFor(() => {
+      expect(document.querySelector('[role="dialog"][aria-label="Confirm it\'s you"]')).toBeNull()
+      expect(document.querySelector('[inert]')).toBeNull()
+    }, { timeout: 10000 })
+  } finally {
+    confirmSpy.mockRestore()
+  }
+}, 60000)
+
+test('Round 61 P2-1: browser Back and Forward during pending account deletion preserves the Deletion scheduled receipt', async () => {
+  let resolveDeleteAccount = null
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/user/account') && method === 'DELETE') {
+      await new Promise((resolve) => { resolveDeleteAccount = resolve })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          teams_deleted: ['team-solo-1'],
+          hard_delete_after: '2027-02-01T00:00:00Z',
+        }),
+        text: async () => JSON.stringify({
+          teams_deleted: ['team-solo-1'],
+          hard_delete_after: '2027-02-01T00:00:00Z',
+        }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#settings-memory-heading')
+
+  render(<App />)
+  await waitFor(() => {
+    expect(document.getElementById('settings-memory-heading')).toBeTruthy()
+  }, { timeout: 15000 })
+
+  // Navigate to Profile via account menu
+  fireEvent.click(screen.getByRole('button', { name: /Account menu/i }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Profile' }, { timeout: 10000 }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }, { timeout: 10000 }))
+  const delDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="Delete account"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  fireEvent.click(within(delDlg).getByRole('button', { name: 'Delete my account' }))
+  await waitFor(() => expect(typeof resolveDeleteAccount).toBe('function'), { timeout: 10000 })
+
+  // Press Back while DELETE is pending, resolve with receipt, then press Forward back to Profile
+  window.history.back()
+  await waitFor(() => {
+    expect(document.getElementById('settings-memory-heading')).toBeTruthy()
+  }, { timeout: 10000 })
+
+  resolveDeleteAccount()
+  await new Promise((r) => setTimeout(r, 80))
+
+  window.history.forward()
+  const receiptDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="Delete account"]')
+    expect(el).toBeTruthy()
+    expect(el.textContent).toContain('Deletion scheduled')
+    return el
+  }, { timeout: 10000 })
+  expect(receiptDlg.textContent).toContain('team-solo-1')
+  expect(within(receiptDlg).getByRole('button', { name: 'Sign out' })).toBeTruthy()
+}, 60000)
+
+test('Round 61 P2-2: browser Back and Forward during pending GitHub disconnect preserves unconfirmed-revocation warning', async () => {
+  let resolveDisconnect = null
+  let githubConnected = true
+  const { fetchMock: baseFetch } = makeFullAppFetch({
+    onboardingState: { github_connected: true, github_account: 'octocat' },
+  })
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/onboarding/github/disconnect') && method === 'POST') {
+      await new Promise((resolve) => { resolveDisconnect = resolve })
+      githubConnected = false
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ revoked: false, revoke_reason: 'network' }),
+        text: async () => JSON.stringify({ revoked: false, revoke_reason: 'network' }),
+      }
+    }
+    if (u.includes('/v1/onboarding/state') && method === 'GET') {
+      const payload = {
+        onboarding: {
+          github_connected: githubConnected,
+          issues_enabled: false,
+          session_recording: true,
+          capture_extract: true,
+          auto_inject: true,
+        },
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => payload,
+        text: async () => JSON.stringify(payload),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/')
+
+  render(<App />)
+  await screen.findByRole('button', { name: 'Settings' }, { timeout: 15000 })
+
+  // Navigate from Overview to Settings -> Integrations, configure GitHub, confirm Disconnect
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  const ghRow = await waitFor(() => {
+    const row = document.querySelector('[data-integration-row="github"]')
+    expect(row).toBeTruthy()
+    return row
+  }, { timeout: 10000 })
+  fireEvent.click(within(ghRow).getByRole('button', { name: /Configure/i }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Disconnect GitHub' }, { timeout: 10000 }))
+  const discDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="Disconnect GitHub"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  fireEvent.click(within(discDlg).getByRole('button', { name: 'Disconnect' }))
+  await waitFor(() => expect(typeof resolveDisconnect).toBe('function'), { timeout: 10000 })
+
+  // Press Back to Overview while disconnect is pending, resolve with unconfirmed revocation, then press Forward
+  window.history.back()
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-label="Disconnect GitHub"]')).toBeNull()
+  }, { timeout: 10000 })
+
+  resolveDisconnect()
+  await new Promise((r) => setTimeout(r, 80))
+
+  window.history.forward()
+  const outcomeDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="Disconnect GitHub"]')
+    expect(el).toBeTruthy()
+    expect(el.textContent).toContain('revocation was not confirmed')
+    return el
+  }, { timeout: 10000 })
+  expect(outcomeDlg.textContent).toContain('GitHub → Settings → Applications')
+}, 60000)
