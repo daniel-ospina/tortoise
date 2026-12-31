@@ -147,6 +147,7 @@ export function ExportDialog({
   const [excludeEpisodic, setExcludeEpisodic] = useState(Boolean(initialExcludeEpisodic))
   const dialogRef = useRef(null)
   const prevOpenRef = useRef(false)
+  const prevBusyRef = useRef(false)
 
   useEffect(() => {
     setFormat(initialFormat || 'tortoise')
@@ -179,6 +180,25 @@ export function ExportDialog({
     }
     return () => release()
   }, [open])
+
+  useEffect(() => {
+    const wasBusy = prevBusyRef.current
+    prevBusyRef.current = Boolean(busy)
+    if (!open || typeof document === 'undefined') return
+    const el = dialogRef.current
+    if (!el) return
+    const active = document.activeElement
+    const lostOutside = !active || active === document.body || active === document.documentElement || !el.contains(active)
+    const stuckOnDisabled = Boolean(active && el.contains(active) && active.disabled)
+    if (busy) {
+      if ((lostOutside || stuckOnDisabled) && typeof el.focus === 'function') el.focus()
+    } else if ((wasBusy && (lostOutside || active === el)) || (Boolean(error || notice) && lostOutside)) {
+      const target = el.querySelector('button[type="submit"]:not([disabled])')
+        || el.querySelector('button:not([disabled])')
+        || el
+      if (target && typeof target.focus === 'function') target.focus()
+    }
+  }, [open, busy, error, notice])
 
   if (!open) return null
 

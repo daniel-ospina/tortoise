@@ -11561,3 +11561,198 @@ test('Round 55 P2: browser Back to Knowledge Sources while ExportDialog is open 
     expect(document.activeElement).toBe(sourcesHeading)
   }, { timeout: 10000 })
 }, 60000)
+
+test('Round 56 P1: Delete graph does not rearm over an active Export dialog across Back and Forward navigation', async () => {
+  window.history.replaceState({}, '', '/#/settings/security')
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  await screen.findByRole('button', { name: /Export Organization data/i }, { timeout: 15000 })
+
+  // Navigate to Graphs & Access and open Delete graph for Research
+  fireEvent.click(screen.getByRole('button', { name: 'Graphs & Access' }))
+  const delResearchBtn = await screen.findByRole('button', { name: 'Delete graph Research' }, { timeout: 10000 })
+  fireEvent.click(delResearchBtn)
+  await waitFor(() => {
+    expect(document.querySelector('.graph-delete-modal[role="dialog"]')).toBeTruthy()
+  }, { timeout: 10000 })
+
+  // Press Back to Security & Audit and open Export Organization data
+  window.history.back()
+  const exportBtn = await screen.findByRole('button', { name: /Export Organization data/i }, { timeout: 10000 })
+  exportBtn.focus()
+  fireEvent.click(exportBtn)
+  const exportDlg = await waitFor(() => {
+    const el = document.querySelector('.export-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  // Press Forward back to Graphs & Access -> Delete graph MUST NOT rearm or make Export inert!
+  window.history.forward()
+  await waitFor(() => {
+    const delBtn = document.querySelector('button[aria-label="Delete graph Research"]')
+    expect(delBtn).toBeTruthy()
+    expect(delBtn.closest('[inert]')).toBeTruthy()
+  }, { timeout: 10000 })
+  expect(document.querySelector('.graph-delete-modal[role="dialog"]')).toBeNull()
+  expect(exportDlg.closest('[inert]')).toBeNull()
+  expect(exportDlg.contains(document.activeElement)).toBe(true)
+
+  // Escape MUST still dismiss Export cleanly
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 56 P2-1: Configured packs and Create key modals defer deep-link focus on Back to Knowledge Sources and land focus on Escape', async () => {
+  // Variant A: Configured packs
+  window.history.replaceState({}, '', '/#/map/sources')
+  const { fetchMock: baseFetchA } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    if (String(url).includes('/packs')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ revision: 1, configured: [], available: [] }),
+        text: async () => JSON.stringify({ revision: 1, configured: [], available: [] }),
+      }
+    }
+    return baseFetchA(url, init)
+  }))
+
+  const viewA = render(<App />)
+  await waitFor(() => {
+    expect(document.getElementById('knowledge-sources-heading')).toBeTruthy()
+  }, { timeout: 15000 })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Graphs & Access' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Configured packs for graph Research' }, { timeout: 10000 }))
+  const packsDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-labelledby="packs-modal-title"]')
+    expect(el).toBeTruthy()
+    expect(el.contains(document.activeElement)).toBe(true)
+    return el
+  }, { timeout: 10000 })
+
+  window.history.back()
+  await waitFor(() => {
+    const heading = document.getElementById('knowledge-sources-heading')
+    expect(heading).toBeTruthy()
+    expect(heading.closest('[inert]')).toBeTruthy()
+  }, { timeout: 10000 })
+  expect(packsDlg.contains(document.activeElement)).toBe(true)
+
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-labelledby="packs-modal-title"]')).toBeNull()
+    const heading = document.getElementById('knowledge-sources-heading')
+    expect(heading?.closest('[inert]')).toBeNull()
+    expect(document.activeElement).toBe(heading)
+  }, { timeout: 10000 })
+  viewA.unmount()
+
+  // Variant B: Create key for Research
+  window.history.replaceState({}, '', '/#/map/sources')
+  const { fetchMock: fetchB } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchB)
+
+  const viewB = render(<App />)
+  await waitFor(() => {
+    expect(document.getElementById('knowledge-sources-heading')).toBeTruthy()
+  }, { timeout: 15000 })
+
+  fireEvent.click(screen.getByRole('button', { name: 'Graphs & Access' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Create key for graph Research' }, { timeout: 10000 }))
+  const keyDlg = await waitFor(() => {
+    const el = document.querySelector('.key-create-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    expect(el.contains(document.activeElement)).toBe(true)
+    return el
+  }, { timeout: 10000 })
+
+  window.history.back()
+  await waitFor(() => {
+    const heading = document.getElementById('knowledge-sources-heading')
+    expect(heading).toBeTruthy()
+    expect(heading.closest('[inert]')).toBeTruthy()
+  }, { timeout: 10000 })
+  expect(keyDlg.contains(document.activeElement)).toBe(true)
+
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('.key-create-modal[role="dialog"]')).toBeNull()
+    const heading = document.getElementById('knowledge-sources-heading')
+    expect(heading?.closest('[inert]')).toBeNull()
+    expect(document.activeElement).toBe(heading)
+  }, { timeout: 10000 })
+  viewB.unmount()
+}, 60000)
+
+test('Round 56 P2-2: failed export recovers keyboard containment after busy-disabled submit blur so Escape closes the dialog', async () => {
+  let resolveExport = null
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    if (String(url).includes('/export')) {
+      await new Promise((resolve) => { resolveExport = resolve })
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: () => null },
+        json: async () => ({ detail: 'Export upstream unavailable (503).' }),
+        text: async () => JSON.stringify({ detail: 'Export upstream unavailable (503).' }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Export organization' }, { timeout: 15000 }))
+  const exportDlg = await waitFor(() => {
+    const el = document.querySelector('.export-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  const submitBtn = within(exportDlg).getByRole('button', { name: 'Verify & export' })
+  submitBtn.focus()
+  expect(document.activeElement).toBe(submitBtn)
+  fireEvent.click(submitBtn)
+  await waitFor(() => expect(typeof resolveExport).toBe('function'), { timeout: 10000 })
+
+  // During busy state, focus MUST move off the disabled submit button onto the dialog container
+  expect(submitBtn.disabled).toBe(true)
+  await waitFor(() => {
+    expect(document.activeElement).toBe(exportDlg)
+  }, { timeout: 10000 })
+
+  // Also simulate Chromium dropping focus to document.body while busy
+  const activeBeforeBlur = document.activeElement
+  if (activeBeforeBlur && activeBeforeBlur !== document.body && typeof activeBeforeBlur.blur === 'function') {
+    if ('disabled' in activeBeforeBlur && activeBeforeBlur.disabled) {
+      activeBeforeBlur.disabled = false
+      activeBeforeBlur.blur()
+      activeBeforeBlur.disabled = true
+    } else {
+      activeBeforeBlur.blur()
+    }
+  }
+  expect(document.activeElement).toBe(document.body)
+
+  // Resolve HTTP 503 failure -> focus MUST recover inside ExportDialog (re-enabled submit button) so Escape closes it!
+  resolveExport()
+  await screen.findByText(/Export upstream unavailable \(503\)/i, {}, { timeout: 10000 })
+  await waitFor(() => {
+    expect(exportDlg.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toBe(submitBtn)
+  }, { timeout: 10000 })
+
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)

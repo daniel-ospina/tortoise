@@ -3439,6 +3439,14 @@ function claimIntentInFlight() {
       && !(el.contains && el.contains(document.activeElement))) el.focus()
     return () => { deleteAccountInertRef.current = null; release() }
   }, [deleteAccountArmed])
+  React.useEffect(() => {
+    if (tab === 'profile') return
+    if (deleteAccountOpen && !deleteAccountBusy) {
+      if (deleteAccountInertRef.current) deleteAccountInertRef.current()
+      deleteAccountRestoreRef.current = null
+      setDeleteAccountOpen(false)
+    }
+  }, [tab, deleteAccountOpen, deleteAccountBusy])
   const [checking, setChecking] = React.useState(true)
   // #3890: move focus to the deep-linked section heading once its tab has
   // rendered (WCAG 2.4.3 Focus Order / 2.4.11 Focus Not Obscured). The tab
@@ -3454,13 +3462,14 @@ function claimIntentInFlight() {
   // abandoned when the user navigates to a different tab first). Declared
   // below `checking` because a deps array is evaluated eagerly during render
   // (the #2709 TDZ class — `tdzDepsTripwire.test.js` guards it).
+  const lateModalBlockingDeepLinkRef = React.useRef(false)
   const modalBlockingDeepLink = Boolean(
-    exportDialog.open || reauthOpen || githubDisconnectArmed || deleteAccountArmed,
+    exportDialog.open || reauthOpen || keyModalOpen || githubDisconnectArmed || deleteAccountArmed,
   )
   const modalBlockingDeepLinkRef = React.useRef(modalBlockingDeepLink)
   modalBlockingDeepLinkRef.current = modalBlockingDeepLink
   React.useEffect(() => {
-    if (!modalBlockingDeepLink && deepLinkRef.current) {
+    if (!modalBlockingDeepLink && !lateModalBlockingDeepLinkRef.current && deepLinkRef.current) {
       setDeepLinkTick((n) => n + 1)
     }
   }, [modalBlockingDeepLink])
@@ -3468,7 +3477,7 @@ function claimIntentInFlight() {
     const route = deepLinkRef.current
     if (!route) return
     if (route.tab !== tab) { deepLinkRef.current = null; return }
-    if (modalBlockingDeepLinkRef.current) return
+    if (modalBlockingDeepLinkRef.current || lateModalBlockingDeepLinkRef.current) return
     if (focusDeepLinkTarget(document, route.sectionId)) deepLinkRef.current = null
     else if (
       route.sectionId === 'settings-github-heading'
@@ -3896,6 +3905,13 @@ function claimIntentInFlight() {
   // or per-graph mint response; cleared on dismiss / team switch; no route
   // ever re-shows it (the API never re-serves plaintext).
   const [revealKey, setRevealKey] = React.useState(null)
+  const lateModalBlockingDeepLink = Boolean(packsGraphId || createTeamOpen || revealKey)
+  lateModalBlockingDeepLinkRef.current = lateModalBlockingDeepLink
+  React.useEffect(() => {
+    if (!lateModalBlockingDeepLink && !modalBlockingDeepLinkRef.current && deepLinkRef.current) {
+      setDeepLinkTick((n) => n + 1)
+    }
+  }, [lateModalBlockingDeepLink])
   // #2392 (a11y): focus-restore holder for the reveal-key modal. The mint is
   // ASYNC (the modal mounts only when the POST resolves), so the trigger is
   // captured at the mint gesture start in createGraph/mintGraphKey — by the
@@ -10585,6 +10601,19 @@ function claimIntentInFlight() {
       && !(el.contains && el.contains(document.activeElement))) el.focus()
     return () => { graphDeleteInertRef.current = null; release() }
   }, [graphDeleteArmed])
+  const otherBlockingModalOpen = Boolean(
+    exportDialog.open || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen || revealKey,
+  )
+  React.useEffect(() => {
+    if (!confirmDeleteId || graphBusy) return
+    const onGraphsView = tab === 'access' && effectiveAccessSubTab === 'graphs' && roleIsOwnerAdmin()
+    if (!onGraphsView || otherBlockingModalOpen) {
+      if (graphDeleteInertRef.current) graphDeleteInertRef.current()
+      graphDeleteRestoreRef.current = null
+      setConfirmDeleteId(null)
+      setDeleteConfirmTyped('')
+    }
+  }, [confirmDeleteId, graphBusy, tab, effectiveAccessSubTab, teams, currentOrgId, otherBlockingModalOpen])
 
   if (checking) {
     return (
