@@ -43859,33 +43859,20 @@ async def get_current_user_graph_listing(request: Request) -> dict:
     provisioned successfully unable to ENUMERATE their graphs, answered by the
     identical "your key is bad" message.
 
-    ⛔ The remedy must name what actually EXISTS, and a first draft of this
-    message did not: it said no key-driven route returns a graph id. That is
-    false — `GET /v1/team/keys` returns each key's `graph_id`
-    (`list_api_keys`, via `_require_keys_manage`, which passes the account's
-    legacy full-access key or any key holding `keys:manage`), and the MCP tool
-    `tortoise_graph_overview(section="graphs")` answers an HTTP MCP caller with the
-    calling org's own graph names (it dispatches to the `list_graphs` body, #9340;
-    the `tortoise_list_graphs` spelling was retired forward into that section by
-    #11609 lane P7, so it is shim-only and a tool-grant client cannot call it).
-    What does NOT exist
-    is a key-driven **REST** graph listing — this endpoint's own shape — which
-    is a much narrower fact. A refusal that overstates the gap sends a builder
-    to rebuild graphs they could have enumerated.
+    API-key graph discovery is served by MCP: `section="graphs"` returns
+    namespaces and `section="graph_metadata"` supplies display names and IDs.
     """
     if _api_key_bearer(request):
         raise _provision_refusal(
             "GRAPH_LISTING_VIA_SESSION",
-            "This REST endpoint lists an account's graphs from a signed-in "
-            "session, so an API key cannot call it. The graph ids are still "
-            "reachable with a key: GET /v1/team/keys returns each key's "
-            "graph_id (it needs the account's full-access key, or a key "
-            "holding keys:manage), and the MCP tool "
-            "tortoise_graph_overview(section='graphs') lists the calling "
-            "account's graph names. Keep the graph id from "
-            f"the provisioning 201 ({_PROVISION_ENDPOINT}) as well — that "
-            "call returns it together with the graph's key, which is revealed "
-            "once and never again.")
+            "GET /v1/graphs requires a signed-in session. With an API key, "
+            'use the MCP tool tortoise_read_tool(name="graph_overview", '
+            'arguments={"section": "graph_metadata"}) '
+            "to list the display names, IDs, and namespaces of graphs your "
+            'credential can access. Pass {"section": "graphs"} for namespaces alone. '
+            "GET /v1/team/keys returns graph IDs for keys you can manage. "
+            "The graph provisioning response includes the new graph ID and "
+            "reveals its API key once.")
     return await _session_user_with_overrides(request)
 
 

@@ -314,6 +314,11 @@ allowed_transforms:
 - _HTTPToolFilter
 - _MCPV2Transform
 response_fields:
+- response: tortoise_read_tool
+  field: graphs[].name / graphs[].id / graphs[].namespace (graph_overview graph_metadata section)
+  emitted_when: 'When graph_overview is called with section="graph_metadata". Hosted rows use the same credential visibility
+    as namespace discovery. The stable ID is null for a legacy row without one. Approved in #17678.'
+  unchanged_when_off: Other sections keep their response shape, including the namespace list from section="graphs".
 - response: tortoise_get
   field: <row>.direction (type="governance" arm)
   emitted_when: 'the same #14852 key as tortoise_get_entity — `tortoise_get(id, type="governance")` dispatches to
