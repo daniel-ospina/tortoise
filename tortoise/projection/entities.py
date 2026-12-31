@@ -6614,10 +6614,12 @@ class _EntityHandlers:
             _embed_key_guard.acquire()
         try:
             if _writes_embedding:
-                # A rejected name must not clear the vector or invalidate a
-                # deferred encode for the surviving name. Check under key_guard.
+                # Decide before claiming a generation or clearing a vector.
+                # MERGE preserves even a legacy empty string. Only null adopts a name.
                 rows = self.g.query(
-                    "MATCH (s:Subject {id:$key}) WHERE s.name <> $name RETURN s.id",
+                    "MATCH (s:Subject {id:$key}) "
+                    "WHERE (s.name IS NOT NULL AND s.name <> $name) "
+                    "OR s.embedding IS NOT NULL RETURN s.id",
                     params={"key": sid, "name": name},
                 ).result_set
                 if rows:

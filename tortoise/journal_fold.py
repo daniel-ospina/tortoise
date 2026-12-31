@@ -97,6 +97,11 @@ def subject_registration_props(existing: dict | None, incoming: dict) -> dict:
     if existing is not None:
         # Absence at birth also latches: absent status reads as live.
         props.pop("status", None)
+        # A registration can only fill a missing vector for the surviving name.
+        if existing.get("embedding") is not None or (
+            existing.get("name") is not None and incoming.get("name") != existing["name"]
+        ):
+            props.pop("embedding", None)
         for key in ("name", "canonical_name"):
             if existing.get(key) is not None:
                 props.pop(key, None)

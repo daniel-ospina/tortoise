@@ -153,9 +153,10 @@ import re
 import threading
 import time
 import weakref
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -5541,6 +5542,20 @@ def _unicode_casefold_map() -> str:
     return json.dumps(changes, ensure_ascii=False, separators=(",", ":"))
 
 
+@cache
+def _unicode_alias_classes() -> tuple[str, str]:
+    """Compact PostgreSQL bracket ranges for Python's alphanumerics and whitespace."""
+    def ranges(matches: Callable[[str], bool]) -> str:
+        parts = []
+        for matched, run in groupby(map(chr, range(0x110000)), matches):
+            if matched:
+                span = "".join(run)
+                parts.append(span if len(span) == 1 else f"{span[0]}-{span[-1]}")
+        return "".join(parts)
+
+    return ranges(str.isalnum), ranges(str.isspace)
+
+
 def _subject_alias_merge(record: Mapping) -> _SqlExpr:
     """Bind admitted spellings before conflict resolution, including the incoming name.
 
@@ -5562,8 +5577,8 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
         record["aliases"], filter_generic=False, limit=MAX_ENTITY_ALIASES + 1,
     ):
         candidates.append([alias, sources.get(alias_key(alias))])
-    # Python whitespace includes non-breaking spaces excluded by some SQL locales.
-    ws = r"[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+    alnum, whitespace = _unicode_alias_classes()
+    ws = "[" + "".join(rf"\u{ord(ch):04x}" if ch != "-" else ch for ch in whitespace) + "]"
     # Fold source spellings with the same key as the aliases. Keep them
     # outside the winners so unattached provenance never admits an alias.
     sql = rf"""(
@@ -5608,30 +5623,35 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
             CROSS JOIN LATERAL (SELECT COALESCE(src->'sources', src->'scope_ids') AS ids) s
             WHERE json_typeof(src->'alias') = 'string'
         ), normalized AS (
-            SELECT *, btrim(regexp_replace(normalize(translate(spelling, '‘’ʼ', repeat(chr(39), 3)), NFKC),
+            SELECT *, CASE WHEN octet_length(spelling) = length(spelling)
+                           THEN '0-9A-Za-z' ELSE %s END AS alnum,
+                btrim(regexp_replace(normalize(translate(spelling, '‘’ʼ', repeat(chr(39), 3)), NFKC),
                 '{ws}+', ' ', 'g')) AS nfkc FROM spellings
         ), folded AS (
-            SELECT *, regexp_replace(btrim(CASE WHEN octet_length(nfkc) = length(nfkc)
+            -- All Python whitespace has already been collapsed to ASCII space.
+            SELECT *, '[' || alnum || '_]' AS word, '[' || alnum || ']' AS letter_or_number,
+                regexp_replace(btrim(CASE WHEN octet_length(nfkc) = length(nfkc)
                 THEN lower(nfkc COLLATE "C")
                 ELSE (SELECT string_agg(COALESCE(%s::jsonb ->> ch, ch), '' ORDER BY pos)
                       FROM unnest(string_to_array(nfkc, NULL)) WITH ORDINALITY letters(ch, pos))
-                END) COLLATE "default", '^(?:(?:the|an|a)(?=[[:space:]_])[[:space:]]*)+', '') AS raw
+                END) COLLATE "C", '^(?:(?:the|an|a)(?=[ _]) *)+', '') AS raw
             FROM normalized
         ), unhashed AS (
-            SELECT *, regexp_replace(raw, '^#+(?=\w)', '') AS token FROM folded
+            SELECT *, regexp_replace(raw, '^#+(?=' || word || ')', '') AS token FROM folded
         ), separated AS (
             SELECT *, btrim(regexp_replace(regexp_replace(token,
-                '(?<=\w)\.|(?<=.)[-–—−](?=.)|^[-–—−](?![[:alnum:]])|(?<![[:alnum:]])[-–—−]$', ' ', 'g'),
-                $sep$[[:space:]_\\/,;:|&'"()\[\]{{}}<>@!?]+$sep$, ' ', 'g')) AS clean
+                '(?<=' || word || ')\.|(?<=.)[-–—−](?=.)|^[-–—−](?!' || letter_or_number ||
+                ')|(?<!' || letter_or_number || ')[-–—−]$', ' ', 'g'),
+                $sep$[ _\\/,;:|&'"()\[\]{{}}<>@!?]+$sep$, ' ', 'g')) AS clean
             FROM unhashed
         ), keyed AS (
-            SELECT *, CASE WHEN clean ~ '\w' THEN clean WHEN clean = '' THEN token ELSE raw END AS key
+            SELECT *, CASE WHEN clean ~ word THEN clean WHEN clean = '' THEN token ELSE raw END AS key
             FROM separated
         ), winners AS (
             SELECT DISTINCT ON (key) * FROM keyed
             WHERE side IN (0, 2) OR (side = 1
                 AND length(spelling) BETWEEN 1 AND {MAX_ENTITY_ALIAS_CHARS}
-                AND regexp_count(spelling, '[[:alnum:]]+') <= {MAX_ENTITY_ALIAS_WORDS})
+                AND regexp_count(spelling COLLATE "C", letter_or_number || '+') <= {MAX_ENTITY_ALIAS_WORDS})
             ORDER BY key, side, ord
         ), admitted AS (
             -- Even filtered legacy spellings retain ownership of their sources.
@@ -5652,7 +5672,7 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
         FROM admitted
     )"""
     return _SqlExpr(sql, (json.dumps(candidates, ensure_ascii=False, separators=(",", ":")),
-                          _unicode_casefold_map()))
+                          alnum, _unicode_casefold_map()))
 
 
 def _upsert_statement(

@@ -1715,6 +1715,63 @@ rp.replay_plan([{"type": "PointTeleported", "id": "p1"}], org_id="o", graph_id="
   process.exit(1);
 }
 
+// The skipped pgvector migration also adds the JSONB input column. Provide
+// just that column inside this rollback so WASM executes the same upsert.
+try {
+  await db.exec(`
+    BEGIN;
+    ALTER TABLE public.subject ADD COLUMN IF NOT EXISTS embedding jsonb;
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('alias-org', 'alias-org', 'org_alias-org');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('alias-graph', 'alias-org', 'alias-graph', 'org_alias-org_alias-graph');
+  `);
+  const plan = JSON.parse(execFileSync('python3', ['-c', `
+import json
+from tortoise.entity_visibility import encode_alias_sources
+from tortoise.record_projection import replay_plan, to_dollar_placeholders
+
+records, derived = [], {}
+for key, second_name, initial, later in [
+    ("keep", "River", [1, 0], [0, 1]), ("fill", "River", None, [1, 0]),
+    ("reject", "Ocean", None, [0, 1]), ("retain", "Ocean", [1, 0], [0, 1]),
+]:
+    for name, vector, source, aliases in [
+        ("River", initial, "first", ["Team ➊.", "Group Ⅱ.", "Room ².", "The\\u00a0東.", "Cafe\\u0301.", "#➋"]),
+        (second_name, later, "second", ["Team ➊", "Group II", "Room 2", "東", "Café", "➋"]),
+    ]:
+        if vector:
+            derived[len(records)] = {"embedding": vector + [0] * 382}
+        records.append(dict(type="SubjectAdded", id=key, name=name, aliases=aliases,
+            ts="2026-12-01T00:00:00Z", aliasSources=encode_alias_sources([
+                dict(alias=a, sources=[source]) for a in aliases])))
+plan = replay_plan(records, org_id="alias-org", graph_id="alias-graph", derived=derived)
+print(json.dumps([to_dollar_placeholders(s) for s in plan]))
+`], { cwd: REPO_ROOT, encoding: 'utf8' }));
+  for (const [sql, params] of plan) await db.query(sql, params);
+  const { rows } = await db.query(`
+    SELECT node_key, name, props, embedding FROM public.subject WHERE org_id = 'alias-org'
+  `);
+  execFileSync('python3', ['-c', `
+import json, sys
+from tortoise.entity_visibility import filter_scoped_entity_payload
+
+rows = json.load(sys.stdin)
+assert {r["node_key"] for r in rows} == {"keep", "fill", "reject", "retain"}
+for row in rows:
+    assert row["name"] == "River"
+    assert row["embedding"] == (None if row["node_key"] == "reject" else [1, 0] + [0] * 382)
+    props = row["props"]
+    assert props["aliases"] == ["Team ➊.", "Group Ⅱ.", "Room ².", "The 東.", "Cafe\\u0301.", "#➋"], props
+    assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == [], props
+`], { cwd: REPO_ROOT, input: JSON.stringify(rows) });
+  await db.exec('ROLLBACK');
+  console.log('✓ Subject re-mentions preserve Unicode alias scope and surviving vectors');
+} catch (e) {
+  console.error(`✗ Subject re-mention replay failed: ${e.message}`);
+  process.exit(1);
+}
+
 // ── #16015: a replay that OMITS `behavior` must not wipe what is stored ─────
 //
 // `public.concept.behavior` is `NOT NULL DEFAULT '{}'`, so a replay always binds a

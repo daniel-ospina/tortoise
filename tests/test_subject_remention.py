@@ -221,11 +221,31 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
 
             # Older rows could store an empty name. Use the incoming canonical key.
             with conn.cursor() as cur:
-                cur.execute("UPDATE public.subject SET name = '' WHERE org_id = %s AND graph_id = %s "
+                cur.execute("UPDATE public.subject SET name = '', embedding = NULL "
+                            "WHERE org_id = %s AND graph_id = %s "
                             "AND node_key = 'unicode'", tenant)
-            apply([dict(last, aliases=["Ocean", "New"])], 12, {})
+            apply([dict(last, aliases=["Ocean", "New"])], 12, {0: {"embedding": [1.0] + [0.0] * 383}})
             adopted = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
             assert adopted["aliases"] == ["Unsourced", "New"]
+            with conn.cursor() as cur:
+                cur.execute("SELECT name, embedding FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = 'unicode'", tenant)
+                assert cur.fetchone() == ("", None)
+
+            scoped = list(_scoped_unicode_events())
+            apply(scoped, 13, {0: {"embedding": [1.0] + [0.0] * 383},
+                               1: {"embedding": [0.0, 1.0] + [0.0] * 382}})
+            _check_unicode_scope(record_serve.read_node(conn, **scope, label="Subject", key="scope"))
+            with conn.cursor() as cur:
+                cur.execute("SELECT embedding->0 FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = 'scope'", tenant)
+                assert cur.fetchone() == (1.0,)
+                # Apply the word limit to a legacy spelling before compatibility normalization.
+                cur.execute("UPDATE public.subject SET props = props || %s::jsonb "
+                            "WHERE org_id = %s AND graph_id = %s AND node_key = 'scope'",
+                            (json.dumps({"aliases": ["➊ " * 9]}), *tenant))
+            apply([dict(scoped[0], aliases=["New"])], 15, {})
+            assert record_serve.read_node(conn, **scope, label="Subject", key="scope")["aliases"] == ["New"]
 
 
 @pytest.mark.parametrize("denied", [False, True])
@@ -386,3 +406,99 @@ def test_graph_embedding_follows_stored_subject_name(tmp_path, monkeypatch, defe
             _check_unicode(props)
             assert (props["name"], *list(vector)[:2]) == (events[0]["name"], 1.0, 0.0)
             assert not submitted
+
+
+def _scoped_unicode_events():
+    pairs = [
+        ("Team ➊.", "Team ➊"), ("Group Ⅱ.", "Group II"), ("Room ².", "Room 2"),
+        ("The\u00a0東.", "東"), ("Cafe\u0301.", "Café"), ("#➋", "➋"),
+        ("-➌.", "-➌"), ("➍-", "#➍-"), ("𐐀.", "𐐨"), ("!!!", "!!!"), ("🌊", "🌊"),
+    ]
+    for source, aliases in zip(("first", "second"), zip(*pairs, strict=True), strict=True):
+        yield dict(type="SubjectAdded", id="scope", name="River", aliases=list(aliases),
+                   aliasSources=encode_alias_sources([dict(alias=a, sources=[source]) for a in aliases]),
+                   ts="2026-12-01T00:00:00Z")
+
+
+def _check_unicode_scope(props):
+    expected = next(_scoped_unicode_events())["aliases"]
+    assert props["aliases"] == [a.replace("\u00a0", " ") for a in expected]
+    assert filter_scoped_entity_payload(props, visible_ids={"first"})["aliases"] == props["aliases"]
+    assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == []
+
+
+def test_unicode_alias_scope(tmp_path):
+    events = list(_scoped_unicode_events())
+    key = ("Subject", "scope")
+    _check_unicode_scope(fold_events(events).typed_nodes[key])
+    with closing(TortoiseSDK(str(tmp_path / "scope.db"),
+                             event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
+        for event in events:
+            sdk._get_event_log().append(event)
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        rows = proj.g.ro_query("MATCH (s:Subject {id:'scope'}) RETURN properties(s)").result_set
+        _check_unicode_scope(rows[0][0])
+        sdk._get_event_log().mark_cache_skipped()
+        _check_unicode_scope(sdk._lookup_nodes_by_label_in_record(["scope"], labels=("Subject",))[key])
+
+
+@pytest.mark.parametrize("denied", [False, True])
+@pytest.mark.parametrize("second", ["Ocean", "River"])
+@pytest.mark.parametrize("established", [False, True])
+def test_subject_vector_survives_remention(tmp_path, monkeypatch, denied, second, established):
+    from tortoise.projection import entities
+
+    river = [1.0, 0.0] + [0.0] * 382
+    other = [0.0, 1.0] + [0.0] * 382
+    first_vector = river if established else None
+    next_vector = river if not established and second == "River" else other
+    expected = river if established or second == "River" else None
+    events = [dict(type="SubjectAdded", id="vector", name=name, embedding=vector)
+              for name, vector in [("River", first_vector), (second, next_vector)]]
+    monkeypatch.setattr(entities, "_derived_mirror_required", lambda *a, **kw: True)
+    monkeypatch.setattr(entities, "_defer_derived_embedding_allowed", lambda name: False)
+    vectors = iter([first_vector, next_vector])
+    monkeypatch.setattr("tortoise.derived_embedding.encode", lambda *a, **kw: next(vectors))
+    denial = CacheFoldDenial("graph_storage", 3, 2, 1, False, "over cap")
+    with closing(TortoiseSDK(str(tmp_path / "vector.db"),
+                             event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
+        proj = sdk._get_proj()
+        with cache_fold_denial_scope(denial if denied else None):
+            for event in events:
+                sdk._apply_and_journal(proj, event)
+        query = "MATCH (s:Subject {id:'vector'}) RETURN s.name, s.embedding"
+        if denied:
+            assert not proj.g.ro_query(query).result_set
+            proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        name, vector = proj.g.ro_query(query).result_set[0]
+        assert list(vectors) == []
+        assert (name, list(vector) if vector is not None else None) == ("River", expected)
+        key = ("Subject", "vector")
+        flat = sdk._lookup_nodes_by_label_in_record(["vector"], labels=("Subject",))[key]
+        typed = fold_events(sdk._get_event_log().read_all()).typed_nodes[key]
+        for props in (flat, typed):
+            assert (props["name"], props.get("embedding")) == ("River", expected)
+
+
+def test_only_nameless_stubs_adopt_the_registration_vector(tmp_path, monkeypatch):
+    from tortoise.projection import entities
+
+    vector = [1.0] + [0.0] * 383
+    monkeypatch.setattr(entities, "_derived_mirror_required", lambda *a, **kw: True)
+    monkeypatch.setattr(entities, "_defer_derived_embedding_allowed", lambda name: False)
+    monkeypatch.setattr("tortoise.derived_embedding.encode", lambda *a, **kw: vector)
+    with closing(TortoiseSDK(str(tmp_path / "stub.db"),
+                             event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
+        proj = sdk._get_proj()
+        for key, old_name in (("stub", None), ("legacy", "")):
+            proj.g.query("CREATE (:Subject {id:$id, name:$name})", params={"id": key, "name": old_name})
+            event = dict(type="SubjectAdded", id=key, name="River", embedding=vector)
+            sdk._apply_and_journal(proj, event)
+            name, stored = proj.g.ro_query(
+                "MATCH (s:Subject {id:$id}) RETURN s.name, s.embedding", params={"id": key},
+            ).result_set[0]
+            expected = ("River", vector) if old_name is None else ("", None)
+            patch = subject_registration_props({"name": old_name}, event)
+            assert (patch.get("name", old_name), patch.get("embedding")) == expected
+            assert (name, list(stored) if stored is not None else None) == expected
