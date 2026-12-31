@@ -636,6 +636,8 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # EXISTS` / `REVOKE ALL` before `GRANT`), so `creates=None`.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261231010000_record_outcome_sink_receipts.sql", None),
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261231165437_record_entity_trgm.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

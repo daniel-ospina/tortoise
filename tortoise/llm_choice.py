@@ -343,6 +343,10 @@ _SYSTEM_NLI_CONFIRM_REASONED = (
 #: raised from 120 for the added Decision-A `KIND:` line (`#15835` raised it for `NEWER:`).
 CONFIRM_MAX_TOKENS = 140
 
+# The longest of 83 claim-relations pairs including provenance was 392 chars
+# (#16097). Match the Jev allowance with >4x that headroom per batch item.
+NLI_CONFIRM_ITEM_MAX = 1600
+
 #: Stage 2 cap for grounded ``part_of`` / ``declared`` confirmations: two short
 #: lines (``REASON:`` and ``LABEL:``).
 CHOICE_CONFIRM_MAX_TOKENS = 120
@@ -1012,6 +1016,19 @@ def _offered_in(reply: str, offered: Sequence[str]) -> str | None:
     return None
 
 
+def _hold_oversize_confirm(text: str, stats: dict | None, meta: dict | None) -> bool:
+    """Hold before reserving a call. Clipping could hide a negation or provenance."""
+    if len(text) <= NLI_CONFIRM_ITEM_MAX:
+        return False
+    if stats is not None:
+        stats["confirm_prompt_truncations"] = int(stats.get("confirm_prompt_truncations") or 0) + 1
+    if meta is not None:
+        meta["confirm_prompt_truncated"] = True
+        # Dispatch assumes one attempt if absent. Preserve any Stage-1 attempt.
+        meta.setdefault("model_calls", 0)
+    return True
+
+
 def _confirm_user(text: str, labels: Sequence[str], proposed: str) -> str:
     """Stage 2's user message: the same pair, the proposed label, the three-line format.
 
@@ -1226,7 +1243,9 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
         if meta is not None:
             meta["stage1_proposed"] = matched
         return matched
-    if gate is not None and (getattr(gate, "is_cancelled", False) or not gate()):
+    if _hold_oversize_confirm(plain_text, stats, meta) or (
+        gate is not None and (getattr(gate, "is_cancelled", False) or not gate())
+    ):
         _note_confirm_outcome(stats if _record_outcomes else None, meta, matched, None, False, False)
         return None
     reply = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
@@ -1496,7 +1515,12 @@ def confirm_batch(
             out[iid] = (matched, meta)
             continue
         confirmable_proposed[iid] = matched
-        work.append((iid, text, labels, matched))
+        plain_text = str(text)
+        if _hold_oversize_confirm(plain_text, stats, meta):
+            _note_confirm_outcome(None, meta, matched, None, False, False)
+            out[iid] = (None, meta)
+            continue
+        work.append((iid, plain_text, labels, matched))
     if not work:
         return _finalize_batch_out()
     if len(work) < BATCH_VERIFY_MIN:

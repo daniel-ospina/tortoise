@@ -1640,3 +1640,104 @@ def test_halfvec_contract_drops_legacy_hnsw_and_fails_closed_without_valid_repla
                 cur.execute("SET lock_timeout = '10s'")
                 for t in tables:
                     cur.execute(f"DROP INDEX IF EXISTS public.idx_{t}_embedding_vec_hnsw")
+
+
+def test_entity_indexed_review_is_scoped_and_rederived(schema, monkeypatch):
+    from types import SimpleNamespace
+
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise import embeddings, entity_resolver, record_writer
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.sdk import TortoiseSDK
+
+    dsn = _app_role_dsn(os.environ[RECORD_DB_ENV])
+    monkeypatch.setattr(record_writer, "record_dsn", lambda *a, **kw: dsn)
+    monkeypatch.setattr(embeddings, "_encode", lambda texts: ([[1., 0.]] * len(texts), False))
+    monkeypatch.setattr(entity_resolver, "apply_entity_merge", lambda sdk, cid, sid, **kw: {
+        "survivor_id": sid, "aliases": [], "merge_id": "reviewed"})
+    subjects = [["a", "quartz", None, "role", 1, None, None, []],
+                ["b", "zulu", None, "role", 2, None, None, []]]
+    objects = [["o", "quartz", None, "other", 0, None, None, []]]
+
+    def query(sql, **kwargs):
+        assert "RETURN n.id, n.name" in sql
+        return SimpleNamespace(result_set=subjects if "n:Subject" in sql else objects)
+
+    updates = []
+    sdk = SimpleNamespace(_get_proj=lambda: SimpleNamespace(g=SimpleNamespace(query=query)),
+                          _record_tenant=(ORG, GRAPH),
+                          _update_entity_any=lambda cid, **kw: updates.append(kw))
+    assert not entity_resolver.entity_candidates(sdk._get_proj().g)
+    isolated = TortoiseSDK._list_dedup_candidates(sdk, "entity")
+    assert [(r["id"], r["existing_id"], r["method"], r["auto_mergeable"])
+            for r in isolated] == [("b", "a", "semantic", False)]
+    subjects.append(["h", "hidden", None, "role", 0, None, None, []])
+    with ep_visibility_scope(frozenset({"a", "b", "o"})):
+        assert TortoiseSDK._list_dedup_candidates(sdk, "entity") == isolated
+        for action in ("merge", "reject"):
+            review = TortoiseSDK._approve_entity_merge(sdk, "b", action, (["Subject"], {}))
+            assert review["target_id"] == "a"
+        assert updates[0]["dedup_rejected_targets"] == ["a"]
+        subjects[1][5:8] = ["reject", "a", ["a"]]
+        assert not TortoiseSDK._list_dedup_candidates(sdk, "entity")
+
+    subjects[:] = [[str(i), name, None, "role", i, None, None, []]
+                   for i, name in enumerate(("C", "C++", "C#"))]
+    assert not TortoiseSDK._list_dedup_candidates(sdk, "entity")
+    # GiST alone can recover a fuzzy pair with no shared lexical block.
+    subjects[:] = [["a", "moss", None, "role", 1, None, None, []],
+                   ["b", "boss", None, "role", 2, None, None, []]]
+    monkeypatch.setattr(embeddings, "_encode", lambda texts: (None, False))
+    assert not entity_resolver.entity_candidates(sdk._get_proj().g)
+    row, = TortoiseSDK._list_dedup_candidates(sdk, "entity")
+    assert row["method"] == "fuzzy" and not row["auto_mergeable"]
+
+
+def test_entity_index_plans_and_transaction_cleanup(schema, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    import psycopg2.extensions
+
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise import entity_semantic as semantic
+    from tortoise import record_serve, record_writer
+
+    dsn = _app_role_dsn(os.environ[RECORD_DB_ENV])
+    monkeypatch.setattr(record_writer, "record_dsn", lambda *a, **kw: dsn)
+    plans = {}
+
+    class Inspect(psycopg2.extensions.cursor):
+        def execute(self, query, *args):
+            if fail == "missing" and isinstance(query, str) and "gist_trgm_ops" in query:
+                query = query.replace("gist_trgm_ops", "unavailable_trgm_ops")
+            if query in (semantic._TRIGRAM, semantic._VECTOR):
+                super().execute("EXPLAIN " + query)
+                plans[query] = "\n".join(row[0] for row in self)
+                if fail == "abort" and query == semantic._VECTOR:
+                    # Abort the real transaction after the first lookup.
+                    super().execute("SELECT 1/0")
+            return super().execute(query, *args)
+
+    rng = Random(17487)
+    rows = [{"id": str(i), "label": "Subject", "folded": f"{rng.getrandbits(48):012x}"}
+            for i in range(2501)]
+    vectors = semantic.encode_names(
+        rows, lambda texts: ([[rng.random(), rng.random()] for _ in texts], False))
+    with closing(record_serve.open_record(dsn)) as conn:
+        # Inspect this exact session before it goes back to the pool.
+        borrowed = SimpleNamespace(cursor=lambda: conn.cursor(cursor_factory=Inspect),
+                                   rollback=conn.rollback, close=lambda: None)
+        monkeypatch.setattr(record_serve, "open_record", lambda _: borrowed)
+        for fail in (None, "abort", "missing"):
+            pairs = semantic.indexed_pairs(rows, vectors, (ORG, GRAPH))
+            if fail:
+                error = "DivisionByZero" if fail == "abort" else "UndefinedObject"
+                assert not pairs and error in caplog.text
+            else:
+                assert pairs
+                assert "Index Scan using er_name" in plans[semantic._TRIGRAM]
+                assert "Index Scan using er_vector" in plans[semantic._VECTOR]
+            with conn.cursor() as cur:
+                cur.execute("SELECT relname FROM pg_class "
+                            "WHERE relname IN ('er_admitted', 'er_name', 'er_vector')")
+                assert cur.fetchall() == []

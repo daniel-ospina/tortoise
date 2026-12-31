@@ -76,6 +76,9 @@ therefore **blocked** — the standard record-linkage reduction — on the MULTI
 union :func:`tortoise.entity_blocking.block_keys` yields, partitioned per
 ``(label, key)``: ``E`` the folded name, ``B`` a path basename, ``P`` the
 ``MIN_BLOCK_CHARS`` prefix, one ``T`` per word-prefix, and 8 ``S`` minhash bands.
+Hosted scans also add per-label nearest neighbours from transaction-local
+indexes over the visible names. The lexical union remains available without a
+record connection. Neither index grants merge authority.
 Equal folded names always share ``E``, so the exact rung can never be missed by
 blocking. ⛔ The bound the prefix ALONE imposed is gone for names whose tokens clear the `T`
 key's own floor (#12295): a pair whose folded names share no 3-character prefix is no longer
@@ -190,11 +193,6 @@ ENTITY_LABELS = ("Object", "Subject")
 
 #: label → the kind property ONTOLOGY §4.1/§4.2 declares for it.
 _KIND_PROP = {"Object": "objectKind", "Subject": "subjectKind"}
-
-#: Above this many scanned entities the semantic rung is skipped (logged), because
-#: encoding every name on a read path is unbounded work. The fuzzy + exact rungs
-#: still run; the skip is named rather than silent.
-SEMANTIC_MAX_ENTITIES = 2000
 
 #: Merge provenance receipt properties persisted as compact JSON scalars on
 #: entity nodes so unmerge survives ``rebuild_all`` without relying on FalkorDB
@@ -783,79 +781,12 @@ def scan_entities(
     return entities
 
 
-def _semantic_matrix(entities: list[dict], encode_fn) -> dict:
-    """Cosine similarity per (id, id) over the FOLDED names — bounded, degrade-safe.
-
-    The rung is not a second identity authority: it only proposes pairs the
-    deterministic + fuzzy rungs could not see. ⚠️ It is scoped by the SAME block
-    SET as every other rung — since #12295 that is the multi-key union, not one
-    prefix — so a pair that shares NO block with this mention is not proposed.
-    (It is NOT scoped by a 3-character prefix: a semantically-close pair whose
-    folded names share no prefix is compared whenever any key of the union — a
-    token, a shingle band — puts them in one block, and the union is a superset of
-    the old prefix key, so the semantic pool is WIDER than it was.) That is
-    deliberate: cross-block all-pairs is the pair explosion the ladder forbids,
-    and a bounded rung that says so is better than an unbounded one. (The semantic
-    test therefore places its pair inside one block.) ⛔ It is NOT scoped by any other rung's arithmetic:
-    the fuzzy rung's length prune is a LEXICAL bound, so `entity_candidates` only
-    applies it to a pair the vectors cannot answer for (#12047 round-3 P2) — a
-    lexical omission must never cap the vector pool's recall. The threshold it
-    compares against
-    is ``embeddings.DEFAULT_THRESHOLD`` — reused, never re-invented (#2730 §5: a
-    second similarity constant was REFUSED).
-
-    Returns ``{(id_a, id_b): cosine}`` for every pair ``i < j``; empty on any
-    degrade (numpy/model/math failure) — and says so in the log, because a
-    silently skipped rung reads as "nothing found".
-    """
-    if len(entities) < 2:
-        return {}
-    try:
-        import numpy as np
-    except Exception as exc:
-        _logger.warning("entity semantic rung skipped — numpy unavailable: %s", exc)
-        return {}
-    ids = [e["id"] for e in entities]
-    texts = [e["folded"] for e in entities]
-    if encode_fn is None:
-        from .embeddings import _encode as encode_fn  # local: heavy import
-    try:
-        vectors, _degraded = encode_fn(texts)
-    except Exception as exc:
-        _logger.warning("entity semantic rung skipped — encoder failed: %s", exc)
-        return {}
-    if vectors is None or len(vectors) != len(texts):
-        _logger.warning(
-            "entity semantic rung skipped — encoder returned %s rows for %s names",
-            None if vectors is None else len(vectors), len(texts))
-        return {}
-    try:
-        mat = np.asarray(vectors, dtype=float)
-        norms = np.linalg.norm(mat, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
-        unit = mat / norms
-        sims = unit @ unit.T
-    except Exception as exc:
-        # ⛔ The MATH is a degrade path too, not just the encoder call. A
-        # length-matching but non-2-D encoder result (e.g. `[1.0, 1.0]`) passed
-        # the row check above and then raised `numpy.AxisError` from
-        # `np.linalg.norm` OUTSIDE this guard — and because `AxisError` subclasses
-        # `ValueError`, `entity_candidates`' caller-error clause re-raised it
-        # verbatim, so the whole queue refused with a bare numpy error where this
-        # docstring promised a logged degrade.
-        _logger.warning(
-            "entity semantic rung skipped — similarity math failed %s: %s",
-            type(exc).__name__, exc)
-        return {}
-    return {(ids[i], ids[j]): float(sims[i][j])
-            for i in range(len(ids)) for j in range(i + 1, len(ids))}
-
-
 def entity_candidates(graph, *, limit: int | None = 50,
                       review_threshold: float = REVIEW_THRESHOLD,
                       include_semantic: bool = True,
                       encode_fn=None,
                       labels=ENTITY_LABELS,
+                      carried: tuple[str, str] | None = None,
                       visible_ids: object = None) -> list[dict]:
     """Ambiguity pairs over live ``:Object`` / ``:Subject`` — blocked, deterministic.
 
@@ -1016,20 +947,24 @@ def entity_candidates(graph, *, limit: int | None = 50,
         #: still happens (a pair in 6 blocks measured 6 ``similarity`` calls, and a
         #: never-emitted transposition 3 — #12295 round-2 B4).
 
-        sem: dict = {}
-        if include_semantic and len(entities) <= SEMANTIC_MAX_ENTITIES:
-            sem = _semantic_matrix(entities, encode_fn)
-        elif include_semantic:
-            _logger.warning(
-                "entity semantic rung skipped — %d entities exceeds the bounded "
-                "scan of %d; the exact and fuzzy rungs still ran",
-                len(entities), SEMANTIC_MAX_ENTITIES)
+        from .entity_semantic import encode_names, indexed_pairs
+
+        sem = encode_names(entities, encode_fn) if include_semantic else None
         if sem:
             from .embeddings import DEFAULT_THRESHOLD as _SEM_FLOOR
         else:
             _SEM_FLOOR = 1.0
 
-        for member_ids in blocks:
+        lexical_count = len(blocks)
+        if include_semantic and len(entities) > 1:
+            blocks.extend(list(pair) for pair in indexed_pairs(entities, sem, carried))
+        # An approximate neighbour must not displace a survivor already
+        # offered by the embedded scan when the index comes and goes.
+        embedded_candidates = set()
+        for block_num, member_ids in enumerate(blocks):
+            if block_num == lexical_count:
+                embedded_candidates = {p["candidate_id"] for p in pairs}
+            indexed_only = block_num >= lexical_count
             members = [by_id[i] for i in member_ids if i in by_id]
             if len(members) < 2:
                 continue
@@ -1037,7 +972,7 @@ def entity_candidates(graph, *, limit: int | None = 50,
             settled: set[str] = set()
             for i, left in enumerate(members):
                 for right in members[i + 1:]:
-                    if right["id"] in settled:
+                    if right["id"] in settled or right["id"] in embedded_candidates:
                         continue
                     # Already COMPARED from another block this pair shares — the
                     # verdict, not just the row, is a pure function of the pair,
@@ -1053,6 +988,13 @@ def entity_candidates(graph, *, limit: int | None = 50,
                     # #17488: the blocker itself refuses a never-merge pair.
                     if index.pair_excluded(left["id"], right["id"]):
                         continue
+                    # A trigram lookup ignores punctuation. Do not reintroduce
+                    # punctuation-only collisions (C, C++, C#) via either index.
+                    if indexed_only and left["folded"] != right["folded"]:
+                        a = _NON_ALNUM.sub(" ", left["folded"]).strip()
+                        b = _NON_ALNUM.sub(" ", right["folded"]).strip()
+                        if a == b:
+                            continue
                     # ⛔ TWO rungs, TWO candidate pools (#12047 round-3 P2). The
                     # length bound below is a LEXICAL one: difflib's ratio is
                     # <= 2*min/(sum), so a pair that cannot reach the review
@@ -1061,14 +1003,12 @@ def entity_candidates(graph, *, limit: int | None = 50,
                     # 'abc corp' vs 'abc corporation international holdings' is
                     # scored by the vectors and was dropped unlooked-at, an
                     # undeclared bound and exactly the under-report this module
-                    # exists to remove. So the vector is read FIRST (a dict hit),
+                    # exists to remove. So the vector is scored FIRST,
                     # and the prune applies only when the semantic rung cannot
                     # answer for this pair — `_SEM_FLOOR` is 1.0 when `sem` is
                     # empty, so an off/absent rung prunes exactly as before.
                     _la, _lb = len(left["folded"]), len(right["folded"])
-                    sem_sim = sem.get((left["id"], right["id"]))
-                    if sem_sim is None:
-                        sem_sim = sem.get((right["id"], left["id"]))
+                    sem_sim = sem.cosine(*_pair_key) if sem else None
                     _sem_can_answer = sem_sim is not None and sem_sim >= _SEM_FLOOR
                     if (not _sem_can_answer and _la and _lb
                             and 2 * min(_la, _lb) < review_threshold * (_la + _lb)):
@@ -1126,7 +1066,7 @@ def entity_candidates(graph, *, limit: int | None = 50,
                         # review verdict, and a mismatched-kind pair never
                         # qualifies (the kinds are evidence AGAINST identity).
                         "auto_mergeable": bool(
-                            method in ("exact", "fuzzy")
+                            not indexed_only and method in ("exact", "fuzzy")
                             and sim >= AUTO_MERGE_THRESHOLD
                             and not kind_mismatch),
                         "candidate_type": "entity",
@@ -2987,6 +2927,7 @@ unmerge_entity = reverse_entity_merge
 def entity_pair_for(graph, candidate_id: str, *,
                     review_threshold: float = REVIEW_THRESHOLD,
                     encode_fn=None,
+                    carried: tuple[str, str] | None = None,
                     visible_ids: object = None) -> dict | None:
     """The pair ``approve_merge`` applies — **the same row the queue showed**.
 
@@ -3032,6 +2973,7 @@ def entity_pair_for(graph, candidate_id: str, *,
         return None
     rows = entity_candidates(
         graph, limit=None, include_semantic=True,
+        **({"carried": carried} if carried is not None else {}),
         encode_fn=encode_fn,
         review_threshold=review_threshold,
         **({} if vis is None else {"visible_ids": vis}),

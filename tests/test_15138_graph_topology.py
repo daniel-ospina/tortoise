@@ -28,6 +28,8 @@ LEGACY row (1) and the ID-SHAPED row (2), and each is marked below.
 """
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from tortoise import acl_graph_users, graph_identity, mcp_auth
@@ -65,6 +67,37 @@ def test_the_declared_row_wins_over_the_derivation():
     # …and with nothing declared, the historical derivation is unchanged.
     assert graph_identity.namespace_for(ORG, GID) == f"org_{ORG}_{GID}"
     assert graph_identity.namespace_for(ORG, None) == f"org_{ORG}"
+
+
+@pytest.mark.parametrize("graph_id, expected", [(GID, f"org_{ORG}_{GID}"), (None, f"org_{ORG}")])
+def test_namespace_fallback_warns_without_disclosing_the_row(graph_id, expected, caplog):
+    rejected = "foreign-namespace-marker"
+    with caplog.at_level(logging.WARNING, logger=graph_identity.__name__):
+        assert graph_identity.namespace_for(ORG, graph_id, rejected) == expected
+
+    assert any(r.name == graph_identity.__name__ and r.levelno == logging.WARNING
+               and "namespace" in r.getMessage() for r in caplog.records)
+    for value in (rejected, ORG, GID):
+        assert value not in caplog.text
+
+
+def test_namespace_lookup_failure_keeps_control_plane_details_out_of_logs(monkeypatch, caplog):
+    from tortoise import hosted_api, supabase_control
+
+    def unavailable():
+        raise RuntimeError("control-plane-marker")
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(supabase_control, "get_control_plane", unavailable)
+    with caplog.at_level(logging.DEBUG, logger=hosted_api.__name__):
+        assert hosted_api._declared_graph_namespace(ORG, GID) is None
+
+    diagnostics = [r for r in caplog.records if r.name == hosted_api.__name__
+                   and r.levelno == logging.DEBUG and "namespace" in r.getMessage()]
+    assert diagnostics
+    for value in (ORG, GID, "control-plane-marker"):
+        assert value not in caplog.text
+    assert all(r.exc_info is None for r in diagnostics)
 
 
 def test_both_arms_of_the_resolver_check_the_tenant_id():
