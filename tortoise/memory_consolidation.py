@@ -6492,8 +6492,10 @@ def run_retrospective_reconciliation(
     cas_token = _PROGRESS_CAS_STATE.set(cas_box)
     try:
         raw_fold = previous.get("fold")
+        raw_preserved = previous.get("preserved_fold")
         orphan_fold_key: str | None = None
         orphan_fold_raw: Any = None
+        preserved_pending: dict[str, Any] = {}
         if raw_fold in (None, {}):
             orphan_rows = proj.g.ro_query(
                 "MATCH (w:ConsolidationWatermark) "
@@ -6506,6 +6508,9 @@ def run_retrospective_reconciliation(
                 orphan_rows = sorted(orphan_rows, key=lambda r: (not bool(r[2]), str(r[0])))
                 orphan_fold_key = str(orphan_rows[0][0])
                 orphan_fold_raw = orphan_rows[0][1]
+            elif raw_preserved not in (None, {}):
+                raw_fold = raw_preserved
+                raw_preserved = None
 
         def _recovery_failure(err_name: str, fold_obj: Any = None) -> dict[str, Any]:
             surv = fold_obj.get("survivor") if isinstance(fold_obj, Mapping) else None
@@ -6531,6 +6536,10 @@ def run_retrospective_reconciliation(
         pending: dict[str, Any] = {}
         recovered_reopen_pair: tuple[str, str] | None = None
         has_raw_fold = raw_fold not in (None, {}) or orphan_fold_key is not None
+        if raw_preserved not in (None, {}):
+            if not _valid_pending_fold(raw_preserved):
+                return _recovery_failure("RuntimeError", raw_preserved)
+            preserved_pending = dict(raw_preserved)
         if has_raw_fold:
             if dry_run:
                 candidate = raw_fold
@@ -6586,12 +6595,26 @@ def run_retrospective_reconciliation(
                                     or bool(pending.get("advisory_candidate"))
                                 ),
                             )
-                    if not fid_live or record_merged or record_diverged:
-                        key = orphan_fold_key or (
-                            "fold:" + hashlib.sha256(json.dumps(sorted([sid_p, fid_p])).encode()).hexdigest()
-                        )
-                        lease = {"key": key, "owner": uuid4().hex}
-                        _claim_transfer(sdk, lease, recovery_locks)
+                    fold_key = orphan_fold_key or (
+                        "fold:" + hashlib.sha256(json.dumps(sorted([sid_p, fid_p])).encode()).hexdigest()
+                    )
+                    has_pair_orphan = False
+                    if orphan_fold_key is None:
+                        pair_orphan_rows = proj.g.ro_query(
+                            "MATCH (w:ConsolidationWatermark {id:$key}) "
+                            "WHERE w.progressJson IS NOT NULL RETURN w.progressJson",
+                            params={"key": fold_key},
+                        ).result_set
+                        has_pair_orphan = bool(pair_orphan_rows)
+                    if (
+                        not fid_live
+                        or record_merged
+                        or record_diverged
+                        or orphan_fold_key is not None
+                        or has_pair_orphan
+                    ):
+                        lease = {"key": fold_key, "owner": uuid4().hex}
+                        claim_rows = _claim_transfer(sdk, lease, recovery_locks)
 
                         def _release_recovery(
                             lease_arg: dict[str, str] = lease,
@@ -6601,16 +6624,60 @@ def run_retrospective_reconciliation(
                             )
 
                         recovery_locks.callback(_release_recovery)
-                        reopened_marker = _recover_fold_marker(sdk, pending)
-                        if reopened_marker:
-                            # A merge marker hides the incoming Point from the live scan. Put
-                            # it back before loading Sources or advancing any cursor.
-                            if not fid_live:
-                                reopened, _ = _load_reconciliation_points(proj, ids=[fid_p])
-                                points.extend(reopened)
-                            left_r, right_r = sorted((sid_p, fid_p))
-                            recovered_reopen_pair = (left_r, right_r)
-                            if orphan_fold_key is not None:
+                        _, cur_ver = _read_pair_progress_versioned(proj)
+                        if cur_ver != cas_box[0]:
+                            raise _ProgressConflictError("reconciliation progress changed before recovery")
+                        if orphan_fold_key is None and claim_rows and claim_rows[0][0] is not None:
+                            try:
+                                claim_orphan = json.loads(claim_rows[0][0])
+                            except Exception as exc:
+                                raise _FoldBoundaryError("malformed pending fold journal") from exc
+                            if not _valid_pending_fold(claim_orphan):
+                                raise _FoldBoundaryError("malformed pending fold journal")
+                        if not fid_live or record_merged or record_diverged:
+                            reopened_marker = _recover_fold_marker(sdk, pending)
+                            if reopened_marker:
+                                # A merge marker hides the incoming Point from the live scan. Put
+                                # it back before loading Sources or advancing any cursor.
+                                if not fid_live:
+                                    reopened, _ = _load_reconciliation_points(proj, ids=[fid_p])
+                                    points.extend(reopened)
+                                left_r, right_r = sorted((sid_p, fid_p))
+                                recovered_reopen_pair = (left_r, right_r)
+                                if orphan_fold_key is not None:
+                                    existing_def = {
+                                        (str(x[0]), str(x[1]))
+                                        for x in previous.get("deferred", ())
+                                        if isinstance(x, (list, tuple)) and len(x) == 2
+                                    }
+                                    existing_def.add((left_r, right_r))
+                                    updated_prev: dict[str, Any] = {
+                                        **previous,
+                                        "deferred": sorted(existing_def),
+                                        "fold": {**pending, "recheck": True},
+                                    }
+                                    if preserved_pending:
+                                        updated_prev["preserved_fold"] = preserved_pending
+                                    _save_pair_progress(proj, updated_prev)
+                                    previous = updated_prev
+                                    pending = dict(updated_prev["fold"])
+                            else:
+                                if record_diverged:
+                                    refreshed, _ = _load_reconciliation_points(proj, ids=[fid_p])
+                                    points = [p for p in points if p["id"] != fid_p] + refreshed
+                                if orphan_fold_key is not None:
+                                    pending = {}
+                            recovery_completed = True
+                        elif orphan_fold_key is not None:
+                            by_id_live = {p["id"]: p for p in points}
+                            if (
+                                sid_p in by_id_live
+                                and fid_p in by_id_live
+                                and by_id_live[sid_p]["reviewed"] != "reject"
+                                and by_id_live[fid_p]["reviewed"] != "reject"
+                            ):
+                                left_r, right_r = sorted((sid_p, fid_p))
+                                recovered_reopen_pair = (left_r, right_r)
                                 existing_def = {
                                     (str(x[0]), str(x[1]))
                                     for x in previous.get("deferred", ())
@@ -6622,55 +6689,18 @@ def run_retrospective_reconciliation(
                                     "deferred": sorted(existing_def),
                                     "fold": {**pending, "recheck": True},
                                 }
+                                if preserved_pending:
+                                    updated_prev["preserved_fold"] = preserved_pending
                                 _save_pair_progress(proj, updated_prev)
                                 previous = updated_prev
                                 pending = dict(updated_prev["fold"])
-                        else:
-                            if record_diverged:
-                                refreshed, _ = _load_reconciliation_points(proj, ids=[fid_p])
-                                points = [p for p in points if p["id"] != fid_p] + refreshed
-                            if orphan_fold_key is not None:
+                            else:
                                 pending = {}
-                        recovery_completed = True
-                    elif orphan_fold_key is not None:
-                        key = orphan_fold_key
-                        lease = {"key": key, "owner": uuid4().hex}
-                        _claim_transfer(sdk, lease, recovery_locks)
-
-                        def _release_orphan(
-                            lease_arg: dict[str, str] = lease,
-                        ) -> None:
-                            _release_transfer(
-                                proj, lease_arg, {"committed": False}, recovery_completed,
-                            )
-
-                        recovery_locks.callback(_release_orphan)
-                        by_id_live = {p["id"]: p for p in points}
-                        if (
-                            sid_p in by_id_live
-                            and fid_p in by_id_live
-                            and by_id_live[sid_p]["reviewed"] != "reject"
-                            and by_id_live[fid_p]["reviewed"] != "reject"
-                        ):
-                            left_r, right_r = sorted((sid_p, fid_p))
-                            recovered_reopen_pair = (left_r, right_r)
-                            existing_def = {
-                                (str(x[0]), str(x[1]))
-                                for x in previous.get("deferred", ())
-                                if isinstance(x, (list, tuple)) and len(x) == 2
-                            }
-                            existing_def.add((left_r, right_r))
-                            updated_prev = {
-                                **previous,
-                                "deferred": sorted(existing_def),
-                                "fold": {**pending, "recheck": True},
-                            }
-                            _save_pair_progress(proj, updated_prev)
-                            previous = updated_prev
-                            pending = dict(updated_prev["fold"])
+                            recovery_completed = True
                         else:
-                            pending = {}
-                        recovery_completed = True
+                            # Pair progress already holds the retry at the verified version
+                            # and fid is live & unmerged; safe to drop the stale duplicate orphan.
+                            recovery_completed = True
                 except Exception as exc:
                     err_name = (
                         (type(exc.__cause__).__name__ if exc.__cause__ is not None else "RuntimeError")
@@ -6770,7 +6800,6 @@ def run_retrospective_reconciliation(
             else:
                 retrieval.deferred.add(recheck_pair)
                 truncated = True
-        preserved_pending: dict[str, Any] = {}
         if pending:
             left, right = sorted((pending["survivor"], pending["folded"]))
             retry = (left, right)
@@ -6791,6 +6820,8 @@ def run_retrospective_reconciliation(
                     pairs = [retry] + [pair for pair in pairs if pair != retry]
             else:
                 pending = {}
+        if preserved_pending:
+            truncated = True
         stats["retrieval_state"] = retrieval.state
         stats["failed_legs"] = list(retrieval.failed_legs)
         if retrieval.state != "unconfigured":
@@ -6814,22 +6845,31 @@ def run_retrospective_reconciliation(
         def save_progress(*, finish: bool = False) -> None:
             nonlocal progress_cleared
             active_fold = pending or preserved_pending
+            extra_preserved = (
+                preserved_pending
+                if (pending and preserved_pending and pending != preserved_pending)
+                else {}
+            )
             progress_cleared = finish and not active_fold
             if finish and not active_fold:
                 _save_pair_progress(proj, {})
                 return
             checkpoint_deferred = retrieval.deferred | pending_carried
-            if active_fold:
-                left, right = sorted((active_fold["survivor"], active_fold["folded"]))
-                checkpoint_deferred.discard((left, right))
-            _save_pair_progress(proj, {
+            for entry in (active_fold, extra_preserved):
+                if entry:
+                    left, right = sorted((entry["survivor"], entry["folded"]))
+                    checkpoint_deferred.discard((left, right))
+            payload: dict[str, Any] = {
                 "points": retrieval.points,
                 "deferred": sorted(checkpoint_deferred),
                 "next_pid": retrieval.next_pid,
                 "attempts": [[a, b, count] for (a, b), count in sorted(retrieval.attempts.items())],
                 "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
                 "fold": active_fold,
-            })
+            }
+            if extra_preserved:
+                payload["preserved_fold"] = extra_preserved
+            _save_pair_progress(proj, payload)
 
         confirmed_pairs: list[dict[str, Any]] = []
         # Loading the pack catalog for every pair makes dense pages prohibitively

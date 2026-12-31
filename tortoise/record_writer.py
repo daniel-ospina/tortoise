@@ -3243,8 +3243,9 @@ class RecordWriter:
                 )
         except Exception as exc:
             from .connectors.analytic_base import StaleSourceRevisionError
+            from .log import _AppendVetoedError
 
-            if isinstance(exc, StaleSourceRevisionError):
+            if isinstance(exc, (StaleSourceRevisionError, _AppendVetoedError)):
                 if opened is not None:
                     with contextlib.suppress(Exception):
                         opened.rollback()

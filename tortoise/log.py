@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import errno
 import inspect
 import io
@@ -49,8 +50,34 @@ import stat
 import threading
 import time
 import weakref
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
+from typing import Any
+
+
+class _AppendVetoedError(RuntimeError):
+    """Raised when a pre-write CAS guard vetoes a journal append under lock."""
+
+
+_APPEND_PRE_WRITE_GUARD: contextvars.ContextVar[Callable[[Any], bool] | None] = (
+    contextvars.ContextVar("tortoise_append_pre_write_guard", default=None)
+)
+
+
+@contextlib.contextmanager
+def _use_append_pre_write_guard(guard: Callable[[Any], bool] | None):
+    prev = _APPEND_PRE_WRITE_GUARD.get()
+    if prev is not None and guard is not None:
+        def _composed(ev: Any) -> bool:
+            return prev(ev) and guard(ev)
+
+        token = _APPEND_PRE_WRITE_GUARD.set(_composed)
+    else:
+        token = _APPEND_PRE_WRITE_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _APPEND_PRE_WRITE_GUARD.reset(token)
 
 try:                      # advisory locking is POSIX-only; Windows has none
     import fcntl
@@ -1636,6 +1663,9 @@ class EventLog:
         # buffering rules or the record's size.
         with (_append_lock(key), io.FileIO(self.path, mode="a+b") as f):
             locked = _lock_exclusive(f.fileno(), key)
+            _pre_write_guard = _APPEND_PRE_WRITE_GUARD.get()
+            if _pre_write_guard is not None and not _pre_write_guard(event):
+                raise _AppendVetoedError("durable append vetoed by pre-write guard")
             # BEFORE the write: the file state this append starts from — both
             # the cache-identity check and the offset the cache records. An
             # ``fstat`` that fails (ESTALE/EIO on the networked volumes this

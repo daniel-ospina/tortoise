@@ -8548,3 +8548,369 @@ def test_r9_malformed_nested_read_values_not_discarded(graph, monkeypatch):
     assert live["status"] == "incomplete"
     assert live["folds"][0]["write_error"] == "RuntimeError"
     assert mc._read_pair_progress(proj)["fold"]["reads"][bad_url] == []
+
+
+def test_r10_stale_startup_recovery_preserves_newer_orphan_verification_journal(
+    tmp_path, monkeypatch,
+):
+    import contextvars
+
+    class Crash(BaseException):
+        pass
+
+    db_path = str(tmp_path / "r10_stale_rec.db")
+    log_path = str(tmp_path / "r10_stale_rec.jsonl")
+    worker_a = TortoiseSDK(db_path, namespace="test_r10_stale_rec", event_log_path=log_path)
+    worker_b = TortoiseSDK(db_path, namespace="test_r10_stale_rec", event_log_path=log_path)
+    try:
+        proj = worker_a._get_proj()
+        gamma = "https://gamma.example/report"
+        delta = "https://delta.example/report"
+        for url in (SRC_A, SRC_B, gamma, delta):
+            worker_a.register_source(url, "document")
+        sid = _add_point(worker_a, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(worker_a, LIMIT, SRC_B)
+        update, get_point = worker_a._update_point, worker_a._get_point
+        marked, timed_out = [], []
+
+        def mark(pid, **kwargs):
+            res = update(pid, **kwargs)
+            if kwargs.get("dedup_reviewed") == "merge" and not marked:
+                marked.append(True)
+                worker_b._fold_source_evidence(fid, [SRC_B], [gamma])
+            return res
+
+        def read_point(pid):
+            if marked and not timed_out and pid == fid:
+                timed_out.append(True)
+                raise TimeoutError("readback timeout")
+            return get_point(pid)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(worker_a, "_update_point", mark)
+            patch.setattr(worker_a, "_get_point", read_point)
+            first = run_retrospective_reconciliation(worker_a)
+        assert first["duplicates_folded"] == 0
+        claim = mc._claim_transfer
+        save = mc._save_pair_progress
+        nested = []
+
+        def pause_a_before_recovery_claim(client, lease, locks):
+            if client is worker_a and not nested:
+                nested.append(True)
+
+                def crash_b_after_clear(projection, progress):
+                    save(projection, progress)
+                    if not progress.get("fold"):
+                        worker_b._fold_source_evidence(fid, [SRC_B, gamma], [delta])
+                        raise Crash
+
+                with monkeypatch.context() as inner:
+                    inner.setattr(mc, "_claim_transfer", claim)
+                    inner.setattr(mc, "_save_pair_progress", crash_b_after_clear)
+                    with pytest.raises(Crash):
+                        contextvars.Context().run(run_retrospective_reconciliation, worker_b)
+            return claim(client, lease, locks)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(mc, "_claim_transfer", pause_a_before_recovery_claim)
+            res_a = run_retrospective_reconciliation(worker_a)
+        assert nested == [True]
+        assert res_a["status"] == "incomplete"
+        orphans = proj.g.ro_query(
+            "MATCH (w:ConsolidationWatermark) "
+            "WHERE w.id STARTS WITH 'fold:' AND w.progressJson IS NOT NULL RETURN w.id, w.owner"
+        ).result_set
+        assert len(orphans) == 1 and orphans[0][1] is None
+
+        recovered = run_retrospective_reconciliation(worker_b, since="2199-01-01")
+        assert recovered["duplicates_folded"] == 1
+        assert set(mc._point_source_urls(proj, sid)) == {SRC_A, SRC_B, gamma, delta}
+    finally:
+        worker_b.close()
+        worker_a.close()
+
+
+@pytest.mark.parametrize("mode", [
+    "merge",
+    "ordinary_compensation",
+    "exact_compensation",
+    "before_ordinary_compensation",
+])
+def test_r10_rejection_at_live_write_entry_not_overwritten_for_merge_or_compensation(
+    tmp_path, monkeypatch, mode,
+):
+    from tortoise import live_write as lw
+
+    db_path = str(tmp_path / f"r10_lw_{mode}.db")
+    log_path = str(tmp_path / f"r10_lw_{mode}.jsonl")
+    ns = f"test_r10_lw_{mode}"
+    graph = TortoiseSDK(db_path, namespace=ns, event_log_path=log_path)
+    second = TortoiseSDK(db_path, namespace=ns, event_log_path=log_path)
+    try:
+        for url in (SRC_A, SRC_B):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+
+        def reject_concurrently():
+            second._update_point(
+                fid, dedup_reviewed="reject", dedup_target_id="manual", reviewed=True,
+            )
+
+        if mode == "merge":
+            orig_write = lw.write
+            injected = []
+
+            def inject_at_write(event, **kwargs):
+                if (
+                    event.get("type") == "PointRevised"
+                    and event.get("id") == fid
+                    and event.get("dedup_reviewed") == "merge"
+                    and not injected
+                ):
+                    injected.append(True)
+                    reject_concurrently()
+                return orig_write(event, **kwargs)
+
+            monkeypatch.setattr(lw, "write", inject_at_write)
+            res = run_retrospective_reconciliation(graph)
+            assert injected == [True]
+            assert res["duplicates_folded"] == 0
+        else:
+            assert graph._update_point(
+                fid,
+                _cas={"exact": {"dedup_reviewed": None, "dedup_target_id": None, "reviewed": None}},
+                dedup_reviewed="merge", dedup_target_id=sid, reviewed=True,
+            )
+            if mode == "before_ordinary_compensation":
+                reject_concurrently()
+                res = graph._update_point(
+                    fid,
+                    _cas={"dedup_reviewed": "merge", "dedup_target_id": sid},
+                    dedup_reviewed=None, dedup_target_id=None, reviewed=None,
+                )
+                assert res == {}
+            else:
+                orig_write = lw.write
+                injected = []
+
+                def inject_comp(event, **kwargs):
+                    if (
+                        event.get("type") == "PointRevised"
+                        and event.get("id") == fid
+                        and event.get("dedup_reviewed") is None
+                        and not injected
+                    ):
+                        injected.append(True)
+                        reject_concurrently()
+                    return orig_write(event, **kwargs)
+
+                monkeypatch.setattr(lw, "write", inject_comp)
+                cas = (
+                    {"dedup_reviewed": "merge", "dedup_target_id": sid}
+                    if mode == "ordinary_compensation"
+                    else {
+                        "exact": {"dedup_reviewed": "merge", "dedup_target_id": sid, "reviewed": True},
+                        "record_expected_merge_target": sid,
+                    }
+                )
+                res = graph._update_point(
+                    fid, _cas=cas, dedup_reviewed=None, dedup_target_id=None, reviewed=None,
+                )
+                assert injected == [True]
+                assert res == {}
+
+        rec = mc._record_point_props(graph, [fid]).get(fid, {})
+        assert (rec.get("dedup_reviewed"), rec.get("dedup_target_id"), rec.get("reviewed")) == (
+            "reject", "manual", True,
+        )
+        assert _review_state(graph, fid) == ("reject", "manual", True)
+        with open(log_path, encoding="utf-8") as fh:
+            events = [json.loads(line) for line in fh if line.strip()]
+        fid_revs = [
+            e.get("dedup_reviewed")
+            for e in events
+            if e.get("type") == "PointRevised" and e.get("id") == fid
+        ]
+        assert fid_revs[-1] == "reject"
+    finally:
+        second.close()
+        graph.close()
+
+
+@pytest.mark.parametrize("ev_type", ["DedupeRejected", "DedupeRecorded"])
+@pytest.mark.parametrize("advisory", [False, True])
+def test_r10_dedupe_snapshot_events_block_stale_fold(tmp_path, ev_type, advisory):
+    db_path = str(tmp_path / f"r10_snap_{ev_type}_{advisory}.db")
+    log_path = str(tmp_path / f"r10_snap_{ev_type}_{advisory}.jsonl")
+    graph = TortoiseSDK(db_path, namespace=f"test_r10_snap_{ev_type}_{advisory}", event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        for url in (SRC_A, SRC_B):
+            graph.register_source(url, "document")
+        _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        mc._graph_query(
+            proj.g,
+            "MATCH (p:Point {id:$id}) SET p.dedup_target_id='manual', p.dedup_candidate=$adv",
+            {"id": fid, "adv": advisory},
+        )
+        with open(log_path, "a", encoding="utf-8") as fh:
+            if ev_type == "DedupeRejected":
+                fh.write(json.dumps({
+                    "type": "DedupeRejected",
+                    "point": {"id": fid, "dedup_reviewed": "reject", "dedup_target_id": None, "reviewed": True},
+                }) + "\n")
+            else:
+                fh.write(json.dumps({
+                    "type": "PointRevised", "id": fid, "dedup_target_id": "manual",
+                }) + "\n")
+                fh.write(json.dumps({
+                    "type": "DedupeRecorded",
+                    "point": {"id": fid, "dedup_target_id": None},
+                }) + "\n")
+        res = run_retrospective_reconciliation(graph)
+        assert res["duplicates_folded"] == 0
+        expected = ("reject", None, True) if ev_type == "DedupeRejected" else (None, None, None)
+        assert _review_state(graph, fid) == expected
+    finally:
+        graph.close()
+
+
+def test_r10_crash_after_orphan_retry_persistence_before_delete_recovers(
+    tmp_path, monkeypatch,
+):
+    class Crash(BaseException):
+        pass
+
+    db_path = str(tmp_path / "r10_orphan_persist.db")
+    log_path = str(tmp_path / "r10_orphan_persist.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r10_orphan_persist", event_log_path=log_path)
+    second_writer = TortoiseSDK(db_path, namespace="test_r10_orphan_persist", event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        gamma = "https://gamma.example/report"
+        for url in (SRC_A, SRC_B, gamma):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        save = mc._save_pair_progress
+        crashed = []
+
+        def crash_on_clear(projection, progress):
+            save(projection, progress)
+            if not progress.get("fold") and not crashed:
+                crashed.append(True)
+                second_writer._fold_source_evidence(fid, [SRC_B], [gamma])
+                raise Crash
+
+        with monkeypatch.context() as patch:
+            patch.setattr(mc, "_save_pair_progress", crash_on_clear)
+            with pytest.raises(Crash):
+                run_retrospective_reconciliation(graph)
+        assert crashed == [True]
+
+        crashed_persist = []
+
+        def crash_after_persist(projection, progress):
+            save(projection, progress)
+            if progress.get("fold", {}).get("recheck") and not crashed_persist:
+                crashed_persist.append(True)
+                raise Crash
+
+        with monkeypatch.context() as patch:
+            patch.setattr(mc, "_save_pair_progress", crash_after_persist)
+            with pytest.raises(Crash):
+                run_retrospective_reconciliation(graph, since="2199-01-01")
+        assert crashed_persist == [True]
+
+        recovered = run_retrospective_reconciliation(graph, force_full=True)
+        assert recovered["duplicates_folded"] == 1
+        assert set(mc._point_source_urls(proj, sid)) == {SRC_A, SRC_B, gamma}
+        leftover = proj.g.ro_query(
+            "MATCH (w:ConsolidationWatermark) "
+            "WHERE w.id STARTS WITH 'fold:' AND w.progressJson IS NOT NULL RETURN w.id"
+        ).result_set
+        assert leftover == []
+    finally:
+        second_writer.close()
+        graph.close()
+
+
+def test_r10_unrelated_duplicate_interruption_preserves_compatible_recovery_retry(
+    tmp_path, monkeypatch,
+):
+    db_path = str(tmp_path / "r10_preserve.db")
+    log_path = str(tmp_path / "r10_preserve.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r10_preserve", event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        for url in (SRC_A, SRC_B):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        update, get_point = graph._update_point, graph._get_point
+        marked, timed_out = [], []
+
+        def mark(pid, **kwargs):
+            res = update(pid, **kwargs)
+            if kwargs.get("dedup_reviewed") == "merge" and not marked:
+                marked.append(True)
+            return res
+
+        def read_point(pid):
+            if marked and not timed_out and pid == fid:
+                timed_out.append(True)
+                raise TimeoutError("readback timeout")
+            return get_point(pid)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(graph, "_update_point", mark)
+            patch.setattr(graph, "_get_point", read_point)
+            first = run_retrospective_reconciliation(graph)
+        assert first["duplicates_folded"] == 0
+
+        # Add an unrelated duplicate pair (u, v) and interrupt after its initial checkpoint.
+        other_claim = "Pine timeout limit is 45 seconds."
+        u = _add_point(graph, other_claim, SRC_A, confidence=0.65)
+        v = _add_point(graph, other_claim, SRC_B)
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2090-01-01'", {"id": u})
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2091-01-01'", {"id": v})
+        orig_rec = mc._record_point_props
+        orig_fold_ev = graph._fold_source_evidence
+        interrupted = []
+
+        def fail_unrelated_fold(target_sid, *args, **kwargs):
+            if target_sid in {u, v} and not interrupted:
+                interrupted.append(True)
+                raise RuntimeError("interrupted unrelated fold")
+            return orig_fold_ev(target_sid, *args, **kwargs)
+
+        budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=1)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                mc, "_record_point_props",
+                lambda sdk, ids: {
+                    k: {**val, "dedup_reviewed": None, "dedup_target_id": None, "reviewed": None}
+                    if k == fid else val
+                    for k, val in orig_rec(sdk, ids).items()
+                },
+            )
+            patch.setattr(graph, "_fold_source_evidence", fail_unrelated_fold)
+            mid = run_retrospective_reconciliation(graph, budget=budget, since="2089-01-01")
+        assert interrupted == [True]
+        saved = mc._read_pair_progress(proj)
+        assert saved.get("fold", {}).get("folded") == v
+        assert saved.get("preserved_fold", {}).get("folded") == fid
+        assert mid["duplicates_folded"] == 0
+
+        # Follow-up scans must fold BOTH (u, v) and the preserved original pair (sid, fid).
+        after_u = run_retrospective_reconciliation(graph, force_full=True)
+        after_s = run_retrospective_reconciliation(graph, force_full=True)
+        total_folded = after_u["duplicates_folded"] + after_s["duplicates_folded"]
+        assert total_folded == 2
+        assert _review_state(graph, fid) == ("merge", sid, True)
+        assert _review_state(graph, v) == ("merge", u, True)
+    finally:
+        graph.close()

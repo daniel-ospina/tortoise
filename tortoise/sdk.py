@@ -22798,6 +22798,19 @@ class TortoiseSDK:
                             {**replayed[_key], **_props}
                             if _key in replayed else dict(_props)
                         )
+            elif etype in ("DedupeRecorded", "DedupeRejected"):
+                from .projection import _dedupe_review_props, _store_holds_prop_value
+
+                pid, updates = _dedupe_review_props(ev)
+                _key = ("Point", pid)
+                if pid and _key in replayed:
+                    cur = dict(replayed[_key])
+                    for field, value in updates.items():
+                        if value is None or not _store_holds_prop_value(value):
+                            cur.pop(field, None)
+                        else:
+                            cur[field] = value
+                    replayed[_key] = cur
             elif etype in ("PointRevised", "OperatorAnnotated"):
                 pid = ev.get("id")
                 _key = ("Point", pid)
@@ -26782,35 +26795,82 @@ class TortoiseSDK:
             # #9190: the append's return value IS the record's journal position;
             # it is threaded to the record so layer 1 stops being empty on live
             # writes. `None` (an in-memory log) means there is nothing to number.
-            write = live_write.write(
-                # ⛔ THE TENANT IS LOAD-BEARING HERE SINCE #14002 (#13345 review
-                # P3-2 reviewed the opposite). The chokepoint asks
-                # `record_owns_position` — which graph is cut over — BEFORE it
-                # appends, and it can only ask for the tenant this write belongs
-                # to. #9192's rule is that this door's tenant is the one the
-                # request RESOLVED, so it is passed by value rather than left to
-                # the chokepoint's ambient resolution: a chokepoint that resolved
-                # scope/env while this SDK carried a different pair would skip the
-                # append on one graph and allocate on another.
-                # ⚠️ AND "SAME VALUE" IS A PROPERTY OF THIS SDK'S LIFETIME, NOT
-                # OF THE CODE (#14002 review cycle 4, P3):
-                # `_write_record_projection` reads `self._record_tenant` AGAIN,
-                # after the append, so the two reads agree only because a hosted
-                # data path builds a fresh SDK per request —
-                # `_bind_record_tenant`'s own docstring names the cached-SDK
-                # shape that would break it. A shared SDK that re-binds
-                # mid-write could skip the append on one graph and allocate on
-                # another; the fix then is to capture the pair once and hand the
-                # SAME value to both halves, not to lean on the attribute.
-                event, log=log, fold=False,
-                tenant=self._record_tenant,
-                record_sink=_effective_rs,
-                project=self._write_record_projection,
-                scope_label="sdk._emit_event")
+            if _before_durable_write is not None:
+                from contextlib import ExitStack
+
+                from .log import _AppendVetoedError, _use_append_pre_write_guard
+                from .record_writer import (
+                    _ANALYTIC_PRE_REPLAY_GUARD,
+                    _use_analytic_pre_replay_guard,
+                )
+
+                _target_event_id = event.get("event_id")
+                _append_checked = [False]
+
+                def _append_guard(ev: Any) -> bool:
+                    if not isinstance(ev, Mapping) or ev.get("event_id") != _target_event_id:
+                        return True
+                    ok = bool(_before_durable_write())
+                    if ok:
+                        _append_checked[0] = True
+                    return ok
+
+                _prev_pg_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
+
+                def _pg_guard(
+                    target: Any, org_id: str, graph_id: str, records: Any,
+                ) -> None:
+                    if _prev_pg_guard is not None:
+                        _prev_pg_guard(target, org_id, graph_id, records)
+                    if not _append_checked[0] and any(
+                        isinstance(r, Mapping) and r.get("event_id") == _target_event_id
+                        for r in records
+                    ) and not _before_durable_write():
+                        raise _AppendVetoedError("durable replay vetoed by pre-write guard")
+
+                with ExitStack() as _guard_stack:
+                    _guard_stack.enter_context(_use_append_pre_write_guard(_append_guard))
+                    if self._pg_record_scope() is not None:
+                        _guard_stack.enter_context(_use_analytic_pre_replay_guard(_pg_guard))
+                    write = live_write.write(
+                        event, log=log, fold=False,
+                        tenant=self._record_tenant,
+                        record_sink=_effective_rs,
+                        project=self._write_record_projection,
+                        scope_label="sdk._emit_event")
+            else:
+                write = live_write.write(
+                    # ⛔ THE TENANT IS LOAD-BEARING HERE SINCE #14002 (#13345 review
+                    # P3-2 reviewed the opposite). The chokepoint asks
+                    # `record_owns_position` — which graph is cut over — BEFORE it
+                    # appends, and it can only ask for the tenant this write belongs
+                    # to. #9192's rule is that this door's tenant is the one the
+                    # request RESOLVED, so it is passed by value rather than left to
+                    # the chokepoint's ambient resolution: a chokepoint that resolved
+                    # scope/env while this SDK carried a different pair would skip the
+                    # append on one graph and allocate on another.
+                    # ⚠️ AND "SAME VALUE" IS A PROPERTY OF THIS SDK'S LIFETIME, NOT
+                    # OF THE CODE (#14002 review cycle 4, P3):
+                    # `_write_record_projection` reads `self._record_tenant` AGAIN,
+                    # after the append, so the two reads agree only because a hosted
+                    # data path builds a fresh SDK per request —
+                    # `_bind_record_tenant`'s own docstring names the cached-SDK
+                    # shape that would break it. A shared SDK that re-binds
+                    # mid-write could skip the append on one graph and allocate on
+                    # another; the fix then is to capture the pair once and hand the
+                    # SAME value to both halves, not to lean on the attribute.
+                    event, log=log, fold=False,
+                    tenant=self._record_tenant,
+                    record_sink=_effective_rs,
+                    project=self._write_record_projection,
+                    scope_label="sdk._emit_event")
         except Exception as exc:
             from .connectors.analytic_base import StaleSourceRevisionError
+            from .log import _AppendVetoedError
             from .record_writer import _RetryableAnalyticTxError
 
+            if isinstance(exc, _AppendVetoedError):
+                return None
             if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
                 raise
             # The graph mutation already succeeded — a log-write failure must
@@ -37561,6 +37621,22 @@ class TortoiseSDK:
                                                "reviewed": s_prior[2]}},
                                 )
                                 proj.g.query(s_stmt + " RETURN count(n)", params=s_params)
+                    elif undo_local_merge and (
+                        _cas.get("dedup_reviewed") == "merge" or "exact" in _cas
+                    ):
+                        c_stmt, c_params = _build_fold_cas_update(
+                            id, c_props,
+                            {"exact": {"dedup_reviewed": _props_param.get("dedup_reviewed"),
+                                       "dedup_target_id": _props_param.get("dedup_target_id"),
+                                       "reviewed": _props_param.get("reviewed")}},
+                        )
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+                    elif not undo_local_merge and _cas.get("dedup_reviewed") == "merge":
+                        c_stmt, c_params = _build_fold_cas_update(
+                            id, c_props,
+                            {"dedup_reviewed": "merge", "dedup_target_id": _cas["dedup_target_id"]},
+                        )
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
                     elif "prior" in conflict_info:
                         p = conflict_info["prior"]
                         c_stmt, c_params = _build_fold_cas_update(
