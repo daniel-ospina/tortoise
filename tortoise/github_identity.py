@@ -2,20 +2,23 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterable, Mapping
+from string import ascii_letters, digits
 from typing import Any
 
 from .ep_visibility import is_id_visible, resolve_visible_ids
 
 _PREFIX = "github-issue-"
-_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_REPO_CHARS = frozenset(ascii_letters + digits + "_.-")
 _SCOPE = ("orgId", "graphId", "logicalSourceKey", "connectorId", "admissionScope")
 
 
 def repo_key(repo: str) -> str:
     """Only GitHub owner/name is case-insensitive. Never fold arbitrary URLs."""
-    return repo.lower() if _REPO.fullmatch(repo) else repo
+    owner, _, name = repo.partition("/")
+    if owner and name and _REPO_CHARS.issuperset(owner) and _REPO_CHARS.issuperset(name):
+        return repo.lower()
+    return repo
 
 
 def issue_repo(repo: str, number: int | str, url: str, repository_url: str = "") -> str:
