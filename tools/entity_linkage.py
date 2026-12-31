@@ -18,12 +18,20 @@ Only aggregate counts leave the CLI. No graph access, model deployment or merges
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):  # noqa: UP036 — guard before Python 3.12 imports
+    raise SystemExit(
+        f"tools/entity_linkage.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — install the linkage extra and run "
+        "`uv run python tools/entity_linkage.py TRAIN.json TEST.json`"
+    )
+
 import argparse
 import hashlib
 import json
 import math
 import subprocess
-import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 from itertools import batched

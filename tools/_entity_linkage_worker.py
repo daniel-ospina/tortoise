@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 12):  # noqa: UP036 — guard before native imports
+    raise SystemExit(
+        f"tools/_entity_linkage_worker.py requires Python >= 3.12 (got "
+        f"{sys.version_info[0]}.{sys.version_info[1]}) — run it as "
+        "`uv run python tools/_entity_linkage_worker.py` with the linkage extra and JSON input"
+    )
+
 
 def main():
     import os
@@ -12,7 +21,7 @@ def main():
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
 
     import json
-    import sys
+    from pathlib import Path
 
     import duckdb
     from splink import DuckDBAPI, Linker, SettingsCreator, block_on
@@ -57,9 +66,11 @@ def main():
             ]
             for p in predictions
         ]
-    json.dump(
-        [output, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss], sys.stdout, allow_nan=False
-    )
+    # Linux ru_maxrss can include the launcher's pre-exec address space.
+    # VmHWM belongs to the current memory map and is reported in KiB.
+    status = Path("/proc/self/status").read_text().splitlines()
+    peak = next(int(line.split()[1]) for line in status if line.startswith("VmHWM:"))
+    json.dump([output, peak], sys.stdout, allow_nan=False)
 
 
 if __name__ == "__main__":
