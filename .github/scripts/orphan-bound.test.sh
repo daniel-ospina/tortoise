@@ -1078,9 +1078,26 @@ run_gate 3 0 declined_unmeasured.json argv_own3.txt
 assert_eq "$RC" "0" "an incomplete scan supplies no evidence of a declined survivor"
 assert_contains "$OUT" "::warning::redislite orphan gate: the full sweep could not measure declined servers" "exposes the incomplete measurement"
 
+# #10255-style shape pin: dropping `declined_left_pids` (or supplying a
+# non-pid entry) must fail CLOSED. Without this fixture, deleting the
+# `not declined_ok` term leaves every other case green and falls through to
+# `declined_now=0` (a measured mutant reaches the PASS line).
+sed 's/,"declined_left_pids":\[9003,8001\]//' "$WORK/declined.json" > "$WORK/declined_absent.json"
+run_gate 3 0 declined_absent.json argv_own3.txt
+assert_eq "$RC" "1" "exits 1: a report without declined_left_pids cannot be measured against"
+assert_contains "$OUT" "the redislite-hygiene end-sweep report is unreadable (unreadable)" \
+  "names the unusable report (not a leak claim)"
+assert_not_contains "$OUT" "within the sweep's own measurement" \
+  "never reaches the pass line (fail-open pin)"
+for bad in '"x"' '0' 'true'; do
+  sed "s/\"declined_left_pids\":\[9003,8001\]/\"declined_left_pids\":[$bad]/" "$WORK/declined.json" > "$WORK/declined_bad.json"
+  run_gate 3 0 declined_bad.json argv_own3.txt
+  assert_eq "$RC" "1" "exits 1: declined_left_pids=[$bad] is not a pid list"
+done
+
 # A LOST case must not be indistinguishable from success: deleting a case
 # leaves FAIL=0 and merely a LOWER count, so the count is pinned too.
-expected_assertions=266
+expected_assertions=272
 if [ "$PASS" -eq "$expected_assertions" ]; then
   PASS=$((PASS + 1))
   echo "  ✅ assertion count pinned at $expected_assertions (a lost case is not a green run)"

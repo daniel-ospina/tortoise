@@ -3929,6 +3929,12 @@ def _hygiene_report(reaped, cleared, left, before, exited, own_left,
     at the same post-sweep seam as ``left`` — see :func:`own_live_server_count`.
     `None` means the attribution could not be measured (no run roots, or the
     probe failed), never a plausible 0.
+    ``declined_left_pids`` (#4546/#4884) is the sorted list of pids the full
+    sweep DECLINED to act on that were still live at the post-sweep probe
+    (``declined & left_pids``); the CI gate intersects it with the pids
+    attributed to this run after atexit. ``[]`` is a measured empty set;
+    `None` means the decline census or the post-sweep probe was unmeasured,
+    never a plausible empty list.
     Keeping the construction out of ``_sweep`` also leaves no local report
     literal there for a dead branch or a subscript store to bypass (the
     round-5 pin's hole).
