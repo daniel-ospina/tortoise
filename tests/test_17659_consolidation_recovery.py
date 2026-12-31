@@ -1820,3 +1820,101 @@ def test_operator_approvals_preserve_undo_receipt_fresh_and_recovered(
         })
         undo = _link_receipt(sdk, item, action)
         assert undo is not None and undo["operator_id"] == oid
+
+
+def test_unmeasured_cut_over_blocks_duplicate_fresh_link(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    with _open(tmp_path) as sdk:
+        a, b = _seed(sdk, "aboutObject")
+        c, d = _claims(sdk)
+
+        class _EmptyCursor:
+            def execute(self, sql, params=None):
+                self.sql = sql
+
+            def fetchone(self):
+                return None
+
+            def fetchall(self):
+                return []
+
+        monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "graph-1"))
+        monkeypatch.setattr(sdk, "_scoped_pg_record", lambda org: nullcontext((None, _EmptyCursor())))
+        monkeypatch.setattr(sdk, "_mechanism_population_pg", lambda scope, ids: ({}, []))
+        monkeypatch.setattr(sdk, "_journal_live_state", lambda: None)
+
+        assert sdk._has_edge_in_record(a, b, "aboutObject") is False
+        assert sdk._mechanism_population_in_record({c, d}) == ({}, [])
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            sdk._has_edge_in_record(a, b, "aboutObject", force=True)
+        with pytest.raises(RuntimeError, match="unmeasured"):
+            sdk._mechanism_population_in_record({c, d}, force=True)
+
+        allocated = []
+        link_entities = sdk.link_entities
+
+        def guard_link(*args, **kwargs):
+            allocated.append(args)
+            return link_entities(*args, **kwargs)
+
+        monkeypatch.setattr(sdk, "link_entities", guard_link)
+        monkeypatch.setattr(worker, "_reserve_link_record", lambda *args, **kwargs: True)
+        receipt = worker._write_link(sdk, "refutes", c, d, "Point", None)
+        assert receipt["committed"] is False
+        assert "unmeasured" in receipt.get("write_error", "")
+        assert allocated == []
+
+
+def test_persistent_citation_failure_rotates_to_second_pending_citation(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a1, b1 = _seed(sdk, "aboutObject")
+        b2 = sdk.create_entity("object", "Kestrel Metrics Engine", objectKind="product")["node"]["id"]
+        a2 = sdk.create_entity(
+            "point", "Kestrel Metrics Engine tracks latency.", pointKind="statement",
+            status="live", confidence=0.82, props={"dedup": False},
+        )["node"]["id"]
+        source_id = worker.ensure_consolidation_source(sdk)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            r1 = worker._write_link(sdk, "aboutObject", a1, b1, "Point", source_id)
+            r2 = worker._write_link(sdk, "aboutObject", a2, b2, "Point", source_id)
+        assert r1["committed"] and not r1["cited"]
+        assert r2["committed"] and not r2["cited"]
+
+        proj = sdk._get_proj()
+        rows = proj.g.ro_query(
+            "MATCH (w:ConsolidationWatermark) WHERE w.id STARTS WITH 'citation:' "
+            "AND w.progressJson IS NOT NULL RETURN w.progressJson "
+            "ORDER BY coalesce(w.recoveryAttempts, 0) ASC, coalesce(w.lastAttemptAt, 0) ASC, w.id ASC"
+        ).result_set
+        assert len(rows) == 2
+        first_src = json.loads(rows[0][0])["from_id"]
+        second_src = json.loads(rows[1][0])["from_id"]
+
+        cite = worker._cite_agent_source
+        attempted = []
+
+        def flaky_cite(client, nid, sid, **kwargs):
+            attempted.append(nid)
+            if nid == first_src:
+                raise RuntimeError("persistent citation failure")
+            return cite(client, nid, sid, **kwargs)
+
+        budget = worker.ConsolidationBudget(max_proposals=1)
+        monkeypatch.setattr(worker, "_cite_agent_source", flaky_cite)
+        pass1 = worker.run_retrospective_reconciliation(sdk, budget=budget)
+        assert pass1["status"] == "incomplete"
+        assert pass1["proposal_attempts"] == 1
+        assert attempted == [first_src]
+
+        pass2 = worker.run_retrospective_reconciliation(sdk, budget=budget)
+        assert pass2["status"] == "complete"
+        assert pass2["proposal_attempts"] == 1
+        assert pass2["proposals_cited"] == 1
+        assert attempted == [first_src, second_src]
+
+        pass3 = worker.run_retrospective_reconciliation(sdk, budget=budget)
+        assert pass3["status"] == "incomplete"
+        assert pass3["proposal_attempts"] == 1
+        assert attempted == [first_src, second_src, first_src]

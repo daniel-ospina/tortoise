@@ -23855,7 +23855,10 @@ class TortoiseSDK:
                     return True
             # The projection can lag a live journal; a miss there is not proof
             # the edge is absent from the record.
-            if not self._journal_is_live_record():
+            live_state = self._journal_live_state()
+            if force and live_state is None:
+                raise RuntimeError("record cut-over state unmeasured")
+            if live_state is not True:
                 return False
         if not getattr(self, "_event_log_path", None):
             return False
@@ -25369,7 +25372,10 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             operators, direct = self._mechanism_population_pg(pg_scope, sorted_ids)
-            if self._journal_is_live_record():
+            live_state = self._journal_live_state()
+            if force and live_state is None:
+                raise RuntimeError("record cut-over state unmeasured")
+            if live_state is True:
                 # A lagging projection must not hide a committed journal write.
                 j_ops, j_direct = self._mechanism_population_jsonl(
                     set(sorted_ids), force=True)
