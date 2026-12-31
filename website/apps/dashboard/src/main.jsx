@@ -798,6 +798,27 @@ function SettingsTab(props) {
   }, [githubReqSeq])
 
   const githubCardUnavailable = !loading && !state && !githubDisconnect.open && !githubDisconnect.result
+  const githubCardVisible = activeConfigPanel === 'github' || Boolean(githubDisconnect.open || githubDisconnect.result)
+
+  const prevGithubCardVisibleRef = React.useRef(githubCardVisible)
+  React.useEffect(() => {
+    const wasVisible = prevGithubCardVisibleRef.current
+    prevGithubCardVisibleRef.current = githubCardVisible
+    if (
+      wasVisible
+      && !githubCardVisible
+      && settingsTabSection === 'integrations'
+      && typeof document !== 'undefined'
+      && (!document.activeElement || document.activeElement === document.body)
+      && !hasActiveInertModal()
+    ) {
+      const fallbackEl = document.querySelector('[data-integration-row="github"] button')
+        || document.getElementById('settings-memory-heading')
+      if (fallbackEl && typeof fallbackEl.focus === 'function') {
+        fallbackEl.focus()
+      }
+    }
+  }, [settingsTabSection, githubCardVisible])
 
   React.useEffect(() => {
     if (
@@ -1013,7 +1034,7 @@ function SettingsTab(props) {
               />
 
               {/* Unified GitHub connection + disconnect card */}
-              {(activeConfigPanel === 'github' || githubDisconnect.open || githubDisconnect.result) && (
+              {githubCardVisible && (
                 <div className="card" style={{ marginTop: 14 }}>
                   {activeConfigPanel === 'github' && (
                     <div className="row" style={{ marginBottom: 6, justifyContent: 'flex-end' }}>
@@ -1698,6 +1719,8 @@ function Dashboard({ initialHash, onAccountChange }) {
   const [githubDisconnect, setGithubDisconnect] = React.useState({
     open: false, busy: false, error: '', result: null,
   })
+  const [deleteAccountDeferredOpen, setDeleteAccountDeferredOpen] = React.useState(false)
+  const [githubDisconnectDeferredOpen, setGithubDisconnectDeferredOpen] = React.useState(false)
   // #2392 (a11y): focus-restore holder for the disconnect dialog — the opener
   // is captured at the gesture and every close hands focus back instead of
   // dropping it on <body>.
@@ -3424,14 +3447,6 @@ function claimIntentInFlight() {
     return () => { githubDisconnectInertRef.current = null; release() }
   }, [githubDisconnectArmed])
   React.useEffect(() => {
-    if (tab === 'settings' && settingsSection === 'integrations') return
-    if (githubDisconnect.open && !githubDisconnect.busy && !githubDisconnect.result) {
-      if (githubDisconnectInertRef.current) githubDisconnectInertRef.current()
-      githubDisconnectRestoreRef.current = null
-      setGithubDisconnect({ open: false, busy: false, error: '', result: null })
-    }
-  }, [tab, settingsSection, githubDisconnect.open, githubDisconnect.busy, githubDisconnect.result])
-  React.useEffect(() => {
     if (!deleteAccountArmed || typeof document === 'undefined') return undefined
     const el = deleteAccountDialogRef.current
     if (!el) return undefined
@@ -3441,14 +3456,6 @@ function claimIntentInFlight() {
       && !(el.contains && el.contains(document.activeElement))) el.focus()
     return () => { deleteAccountInertRef.current = null; release() }
   }, [deleteAccountArmed])
-  React.useEffect(() => {
-    if (tab === 'profile') return
-    if (deleteAccountOpen && !deleteAccountBusy && !deleteAccountResult) {
-      if (deleteAccountInertRef.current) deleteAccountInertRef.current()
-      deleteAccountRestoreRef.current = null
-      setDeleteAccountOpen(false)
-    }
-  }, [tab, deleteAccountOpen, deleteAccountBusy, deleteAccountResult])
   const [checking, setChecking] = React.useState(true)
   // #3890: move focus to the deep-linked section heading once its tab has
   // rendered (WCAG 2.4.3 Focus Order / 2.4.11 Focus Not Obscured). The tab
@@ -3917,31 +3924,116 @@ function claimIntentInFlight() {
   const [otherInertModalActive, setOtherInertModalActive] = React.useState(false)
   const [otherInertForExport, setOtherInertForExport] = React.useState(false)
   const [otherInertForReauth, setOtherInertForReauth] = React.useState(false)
+  const [otherInertForGithubDisconnect, setOtherInertForGithubDisconnect] = React.useState(false)
+  const [otherInertForDeleteAccount, setOtherInertForDeleteAccount] = React.useState(false)
   React.useEffect(() => {
     const sync = () => {
       setOtherInertModalActive(hasActiveInertModal(revealKeyDialogRef.current))
       setOtherInertForExport(hasActiveInertModal(exportDialogRef.current))
       setOtherInertForReauth(hasActiveInertModal(reauthDialogRef.current))
+      setOtherInertForGithubDisconnect(hasActiveInertModal(githubDisconnectDialogRef.current))
+      setOtherInertForDeleteAccount(hasActiveInertModal(deleteAccountDialogRef.current))
     }
     sync()
     return subscribeActiveInertModals(sync)
   }, [])
   const reauthDialogDeferred = Boolean(
-    keyModalOpen || packsGraphId || createTeamOpen
-    || githubDisconnectArmed || deleteAccountArmed || otherInertForReauth,
+    keyModalOpen || packsGraphId || createTeamOpen || otherInertForReauth,
   )
   const reauthDialogVisible = Boolean(reauthOpen && !reauthDialogDeferred)
   const exportDialogDeferred = Boolean(
-    reauthDialogVisible || keyModalOpen || packsGraphId || createTeamOpen
-    || githubDisconnectArmed || deleteAccountArmed || otherInertForExport,
+    reauthDialogVisible || keyModalOpen || packsGraphId || createTeamOpen || otherInertForExport,
   )
   const exportDialogVisible = Boolean(exportDialog.open && !exportDialogDeferred)
   const revealKeyDeferred = Boolean(
     exportDialogVisible || reauthDialogVisible || keyModalOpen || packsGraphId || createTeamOpen
-    || githubDisconnectArmed || deleteAccountArmed || Boolean(confirmDeleteId && graphBusy)
+    || Boolean(confirmDeleteId && graphBusy)
     || otherInertModalActive,
   )
-  const lateModalBlockingDeepLink = Boolean(packsGraphId || createTeamOpen || revealKey)
+  const revealKeyVisible = Boolean(revealKey && !revealKeyDeferred && !welcomeMode && !checking && authed)
+  const onIntegrationsForGithubDisconnect = tab === 'settings' && settingsSection === 'integrations'
+    && !!team && !welcomeMode && !checking && authed
+  const onProfileForDeleteAccount = deleteAccountGate && !welcomeMode && !checking && authed
+  const githubDisconnectBlocked = Boolean(
+    revealKeyVisible || exportDialogVisible || reauthDialogVisible
+    || keyModalOpen || packsGraphId || createTeamOpen
+    || deleteAccountArmed || otherInertForGithubDisconnect,
+  )
+  const deleteAccountBlocked = Boolean(
+    githubDisconnectArmed || revealKeyVisible || exportDialogVisible || reauthDialogVisible
+    || keyModalOpen || packsGraphId || createTeamOpen
+    || otherInertForDeleteAccount,
+  )
+  React.useEffect(() => {
+    if (onIntegrationsForGithubDisconnect) return
+    if (!githubDisconnect.open) return
+    if (githubDisconnectInertRef.current) githubDisconnectInertRef.current()
+    githubDisconnectRestoreRef.current = null
+    if (githubDisconnect.busy || githubDisconnect.result || githubDisconnect.error) {
+      // Suspend `open` while off-tab so returning via Forward while another
+      // modal (e.g. Configured packs) is active never mounts overlapping inert
+      // dialogs, while preserving pending, completed, and failed outcomes.
+      setGithubDisconnectDeferredOpen(true)
+      setGithubDisconnect((s) => (s.open ? { ...s, open: false } : s))
+    } else {
+      setGithubDisconnectDeferredOpen(false)
+      setGithubDisconnect({ open: false, busy: false, error: '', result: null })
+    }
+  }, [
+    onIntegrationsForGithubDisconnect,
+    githubDisconnect.open,
+    githubDisconnect.busy,
+    githubDisconnect.result,
+    githubDisconnect.error,
+  ])
+  React.useEffect(() => {
+    if (!githubDisconnectDeferredOpen || !onIntegrationsForGithubDisconnect || githubDisconnectBlocked) return
+    setGithubDisconnectDeferredOpen(false)
+    setGithubDisconnect((s) => (
+      (s.busy || s.result || s.error) ? { ...s, open: true } : s
+    ))
+  }, [githubDisconnectDeferredOpen, onIntegrationsForGithubDisconnect, githubDisconnectBlocked])
+  React.useEffect(() => {
+    if (onProfileForDeleteAccount) return
+    if (!deleteAccountOpen) return
+    if (deleteAccountInertRef.current) deleteAccountInertRef.current()
+    deleteAccountRestoreRef.current = null
+    if (deleteAccountBusy || deleteAccountResult || deleteAccountError) {
+      // Suspend `open` while off-tab so returning via Forward while another
+      // modal (e.g. Configured packs) is active never mounts overlapping inert
+      // dialogs, while preserving pending, completed, and failed outcomes.
+      setDeleteAccountDeferredOpen(true)
+      setDeleteAccountOpen(false)
+    } else {
+      setDeleteAccountDeferredOpen(false)
+      setDeleteAccountOpen(false)
+    }
+  }, [
+    onProfileForDeleteAccount,
+    deleteAccountOpen,
+    deleteAccountBusy,
+    deleteAccountResult,
+    deleteAccountError,
+  ])
+  React.useEffect(() => {
+    if (!deleteAccountDeferredOpen || !onProfileForDeleteAccount || deleteAccountBlocked) return
+    setDeleteAccountDeferredOpen(false)
+    if (deleteAccountBusy || deleteAccountResult || deleteAccountError) {
+      setDeleteAccountOpen(true)
+    }
+  }, [
+    deleteAccountDeferredOpen,
+    onProfileForDeleteAccount,
+    deleteAccountBlocked,
+    deleteAccountBusy,
+    deleteAccountResult,
+    deleteAccountError,
+  ])
+  const lateModalBlockingDeepLink = Boolean(
+    packsGraphId || createTeamOpen || revealKey
+    || (githubDisconnectDeferredOpen && onIntegrationsForGithubDisconnect)
+    || (deleteAccountDeferredOpen && onProfileForDeleteAccount),
+  )
   lateModalBlockingDeepLinkRef.current = lateModalBlockingDeepLink
   React.useEffect(() => {
     if (!lateModalBlockingDeepLink && !modalBlockingDeepLinkRef.current && deepLinkRef.current) {
@@ -14507,7 +14599,11 @@ function claimIntentInFlight() {
               // #8670: release the inert background BEFORE the restore — an inert
               // element is not focusable, so the restore would no-op (#2577).
               if (deleteAccountInertRef.current) deleteAccountInertRef.current()
-              restoreFocus(deleteAccountRestoreRef)
+              const restored = restoreFocus(deleteAccountRestoreRef)
+              if (!restored && typeof document !== 'undefined') {
+                const opener = document.querySelector('section[aria-labelledby="delete-account-heading"] > button')
+                if (opener && typeof opener.focus === 'function') opener.focus()
+              }
             }}
             onConfirm={deleteAccount}
             onDone={finishAccountDeletion}
