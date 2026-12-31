@@ -567,9 +567,24 @@ def test_date_only_offset_anchors_midnight_in_the_stated_zone():
 
     for value in ("20230229Z", "2021-W53-1+05:00", "2026W248-0500"):
         assert calendar_datetime(value) is None, value
+    # An out-of-range offset field still names a written day, so the day view
+    # keeps it while the instant view refuses to invent one from it.
+    for spelling, day in (
+        ("20230520", date(2023, 5, 20)),
+        ("2023-W43-2", date(2023, 10, 24)),
+        ("2026W243", date(2026, 6, 10)),
+    ):
+        for tail in ("+24:00", "-0060", "+00:00:60"):
+            value = spelling + tail
+            assert calendar_datetime(value) is None, value
+            assert calendar_date(value, utc_truncate=True) == day, value
+    # A tail that is not an offset shape at all leaves the compact spelling
+    # undated in both views.
     for spelling in ("20230520", "2023-W43-2", "2026W243"):
-        for tail in ("+24:00", "-0060", "+00:00:60", "+5:00", "+050", "Z PDT", "-0500?"):
-            assert calendar_datetime(spelling + tail) is None, spelling + tail
+        for tail in ("+5:00", "+050", "Z PDT", "-0500?"):
+            value = spelling + tail
+            assert calendar_datetime(value) is None, value
+            assert calendar_date(value, utc_truncate=True) is None, value
 
 
 # ── UNION parity: no value that parsed before may stop parsing ─────────────
