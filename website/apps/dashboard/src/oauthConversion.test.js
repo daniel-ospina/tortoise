@@ -70,10 +70,10 @@ test('welcome oauth landing renders server-validated target and conversion scrip
   assert.match(res.headers.get('Content-Security-Policy'), /default-src 'self'/)
   assert.equal(res.headers.get('Cache-Control'), 'no-store')
   const html = await res.text()
-  assert.match(html, /api\/v1\/onboarding\/x-conversion/)
-  assert.ok(html.includes('x_signup'))
+  // Consent-gated GTM loader must be present; the endpoint and x_signup
+  // behavior are asserted in the JSDOM tests below rather than by pinning
+  // the inline script's source text.
   assert.ok(html.includes('consent.js'))
-  assert.ok(html.includes('setTimeout(finish, 2000)'))
   const targetMatch = html.match(/var target = ("(?:[^"\\]|\\.)*");/)
   assert.ok(targetMatch, 'target literal missing from landing page')
   assert.equal(JSON.parse(targetMatch[1]),

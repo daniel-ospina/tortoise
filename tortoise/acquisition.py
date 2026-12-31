@@ -62,8 +62,8 @@ _X_CONVERSION_FIELDS = ("user_id", "provider")
 def normalize_utm(raw: object) -> dict[str, str]:
     """Return the bounded, allowlisted subset of ``raw`` (fail-closed).
 
-    Accepts a dict (JSON body / Stripe metadata) or a list of ``(key, value)``
-    pairs; anything else yields ``{}``. Each value is trimmed, capped at
+    Accepts a dict (JSON body / Stripe metadata); anything else yields ``{}``.
+    Each value is trimmed, capped at
     ``UTM_VALUE_MAX`` and rejected unless it matches the printable campaign
     vocabulary. Empty values are omitted, never stored as ``""``.
     """
