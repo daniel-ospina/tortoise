@@ -172,8 +172,16 @@ and are not renumbered). Status against the tree at this commit:
 | **Shrinking window** | A window shorter than what this file already delivered is **REFUSED**: cursor retained, nothing posted, the refusal counted (`shrunk`). Shipping it would make the turn store hard-delete the turns past the new window (#1920). The rule is not gated on a `compaction` entry — a tree append whose `parentId` bypasses the old leaf shortens the branch too — with ONE exception: a **re-anchored** plan (truncate-then-rewrite, dev/ino or header change) resets the cursor to 0 and is shipped, because that is Pi's `_rewriteFile` and the old offset is not the same index space — unless it ALSO hits the unproven arm (a `compaction` window with no provable prior delivery), which still refuses it. | `a /compact SHRINK is refused, never shipped (it would delete filed turns)`. Mutation control: delete the guard → the row POSTs. |
 | **Truncation / rotation / replacement** | `cursor > file_size` (L6), an inode change, or a changed header sha ⇒ **re-read from the header and re-ship**, reason recorded. | `planFile re-anchors to the header on cursor > file_size`; `…when the file is REPLACED under the same path`; `test_a_truncated_file_is_re_anchored_not_silently_skipped`. Mutation control: deleting the past-EOF branch reds the planFile row. |
 
-Two workers over one file cannot corrupt the cursor (single `rename`), and both may
-POST the same window: the server's turn MERGE is the idempotency boundary.
+Each cursor directory admits one writing sweep across the CLI drains and the
+Node log worker. A contender leaves the backlog for the active sweep or a later
+invocation. Claims from dead processes are reclaimed on the next invocation.
+The log worker gives each sweep 30 seconds and stops early on repeated capacity
+or timeout responses. A sweep limited by its deadline or by saturation resumes
+traversal after the last file it reached, then wraps around. The delivery cursor still follows the rules
+above. The scanner reads chunks, keeps the branch index, and loads text only
+for the active branch's most recent capture turns. The CLI also stops starting
+session-events POSTs after 30 seconds, giving any in-flight request time to
+finish before persisting that drain's cursor.
 `--dry-run` is genuinely read-only for **BOTH halves**: it POSTs nothing, drains no
 spool entry (so no `filed_key` / backoff / terminal stamp is written — the plan
 stays reproducible), moves no offset, and does not create the cursor store —
