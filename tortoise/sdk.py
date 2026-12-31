@@ -82128,12 +82128,21 @@ class TortoiseSDK:
                     if _return_apply_result:
                         return _publish_entity_payload(entity), apply_result
                     return _publish_entity_payload(entity)
-                if props.get("authoredBy"):
-                    proj.create_authored_by(canonical_id, props["authoredBy"])
-                if props.get("ownedBy"):
-                    proj.create_owned_by(canonical_id, props["ownedBy"])
-                if props.get("managedBy"):
-                    proj.create_managed_by(canonical_id, props["managedBy"])
+                for relation, writer in (
+                    ("authoredBy", proj.create_authored_by),
+                    ("ownedBy", proj.create_owned_by),
+                    ("managedBy", proj.create_managed_by),
+                ):
+                    target = props.get(relation)
+                    if not target or writer(canonical_id, target):
+                        continue
+                    if not self._create_structural_edge_with_denial(
+                            canonical_id, target, relation, projection_missed=True):
+                        from .exceptions import WriteNotLandedError
+
+                        raise WriteNotLandedError(
+                            f"{canonical_id}->{target}:{relation}", getattr(proj, "graph_name", None),
+                            operation="create_edge", record="DirectEdgeCreated")
                 if event_type != "SourceCreated" and "tags" in props and isinstance(_ce_tags_for_sync, (list, tuple)):
                     tag_entity_label = "Source" if label == "Document" else label
                     tag_entity_id = canonical_id
@@ -98848,6 +98857,7 @@ class TortoiseSDK:
         *,
         asked_relation: str | None = None,
         carrier_token: str | None = None,
+        projection_missed: bool = False,
         projected_sink: list[bool] | None = None,
     ) -> bool:
         """Write a structural edge, honoring ``CacheFoldDenial`` record-first (#16385).
@@ -98868,7 +98878,9 @@ class TortoiseSDK:
         )
         if carrier_token and relation != "hasMember":
             raise ValueError("Only hasMember edges carry choice bindings")
-        if _cache_denial is None and not verify_record and not carrier_token:
+        if projection_missed and not _has_truth_store:
+            return False
+        if _cache_denial is None and not verify_record and not carrier_token and not projection_missed:
             if (relation == "ownedBy"
                     and from_id != to_id
                     and self._has_owned_by_path_in_record([to_id], [from_id])):
@@ -98923,10 +98935,13 @@ class TortoiseSDK:
         else:
             sources = proj._resolve_entity(
                 from_id, by_id=True, by_eventId=True, by_url=True)
-            if not sources:
-                sources = self._resolve_entity_in_record(from_id)
             targets = proj._resolve_entity(
                 to_id, by_id=True, by_eventId=True, by_url=True)
+            # A failed typed write with both endpoints resident is not an eviction.
+            if projection_missed and sources and targets:
+                return False
+            if not sources:
+                sources = self._resolve_entity_in_record(from_id)
             if not targets:
                 targets = self._resolve_entity_in_record(to_id)
         if not sources or not targets:
@@ -98995,7 +99010,7 @@ class TortoiseSDK:
                 return True
             if not _has_truth_store:
                 return False
-        confirm_record = bool(carrier_token) or relation in ("consideredIn", "selectedIn")
+        confirm_record = projection_missed or bool(carrier_token) or relation in ("consideredIn", "selectedIn")
         for s, t in pairs:
             _edge_sink: list | None = (
                 [] if confirm_record and self._pg_record_scope() is not None else None)
