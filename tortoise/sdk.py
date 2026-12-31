@@ -36241,7 +36241,7 @@ class TortoiseSDK:
                 guards = ["coalesce(s.dedup_reviewed, '') <> 'merge'"]
                 context_fields = ("validFrom", "validTo", "asOf", "scope", "subject", "predicate")
                 for alias, snapshot in (("n", _cas["folded"]), ("s", _cas["survivor"])):
-                    guards.append(_terminal_excluded(f"{alias}.status"))
+                    guards.append(_live_only("s.status") if alias == "s" else _terminal_excluded("n.status"))
                     guards.append(f"coalesce({alias}.status, '') <> 'deleted'")
                     expected = {
                         "content": snapshot["content"], "pointKind": snapshot["raw_point_kind"],
@@ -36249,6 +36249,8 @@ class TortoiseSDK:
                         "reviewed": snapshot["reviewed_flag"],
                         **dict(zip(context_fields, snapshot["context"], strict=True)),
                     }
+                    if "status" in snapshot:
+                        expected["status"] = snapshot["status"]
                     for field, value in expected.items():
                         # Specialize NULL at construction, without a sentinel
                         # that could collapse false, absent and empty values.

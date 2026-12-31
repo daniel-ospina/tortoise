@@ -288,38 +288,99 @@ bound, a duplicate-heavy prefix signals another page only if it contains
 an unconsumed ID. A longer duplicate run can hide hits beyond that bound.
 Negative assessments survive page changes and apply across graph and record
 retrieval until either endpoint version changes or the scan completes.
-Only a completed pass advances the dirty watermark. A dry run writes neither
-progress nor graph changes.
+Only a completed pass advances the dirty watermark. The watermark records
+draft Point IDs so a promotion to live re-enters incremental reconciliation
+even when its timestamp stays unchanged. Incremental passes retain unprocessed
+promotions without rewinding the cursor and remove folded IDs only after a
+successful write. A forced scan resets the cursor to its last processed Point
+or clears it if the scan is empty, so the next incremental pass can resume.
+A dry run writes neither progress nor graph changes.
 
 AD-2 separates candidate generation, deterministic classification and
 confirmation. Every path, including arithmetic constraints and duplicate
 folds, first requires two declarative claims. The worker normalizes curly
 quotes and checks the entire claim for modality and uncertainty before
 removing any framing. A prefix such as `Reportedly -` or `If funding arrives:`
-cannot turn a qualified statement into an assertion. The worker skips
-list markers and checks consecutive leading labels. It uses
+cannot turn a qualified statement into an assertion. Before checking modality,
+conditions, framing and trailing tags, the worker replaces CLI long options
+(including `` `--draft` ``, `--provided` and `--given`) with a neutral token so
+that `--verbose:` leaves a subsequent `Rejected:` label visible. The worker checks
+both the assignment value and subsequent labels, whether spaced or adjacent,
+as in `--mode=fast+safe: Rejected:`, `--mode=fast:Rejected:`,
+`--mode="fast_mode":` and `--mode="":`.
+`-draft`, `--draft-`, `--draft--idea` and explicit draft labels still trigger
+abstention. The worker skips list markers and checks consecutive leading labels. It uses
 adjacent whitespace to distinguish a bullet in `* **Draft**:` from nested
 emphasis in `*Note: **Draft***`. Quotes, brackets and parentheses can also
 nest. A benign first label does not end the scan. For example,
 `**“Draft”**:`, `**Note** **Draft**:` and `**Note** [Draft]:` all cause
 abstention. The scanner checks labels without a character or word limit.
-Colons, en and em dashes, and space-delimited hyphens can end labels.
+Colons, en and em dashes, spaced hyphens (` - `) and double hyphens
+(` -- ` or `word--word`) can end labels.
 It recognizes `Draft for review -` and `Project status, **Idea**:` while
 preserving hyphenated names. Only short, benign headers are discarded at
 a dash. Slash and pipe separators, numbered labels and adjacent brackets
 are supported, including `Note / **Idea**:`, `Note | **Idea**:`, `Idea #2:`
 and `Idea(v2):`. Each label segment is checked for conditional openers,
-including `Note / **Given funding**:`. Expressions of uncertainty such as
+including after commas and semicolons in `Note, Given funding:` and
+`Note; Given funding:`. Expressions of uncertainty such as
 `probably` and `unconfirmed` disqualify the claim even in its body. Discarded
 frames and trailing tags also reject negation, contractions such as
 `won't` and disavowals such as `Rejected:`. The scanner works backwards
 through consecutive parenthetical, bracketed, quoted, emphasized and
-dash-separated tags. A benign suffix cannot hide an earlier qualification
-in `(Idea) [v2].` or `— idea — verified.`. Without a separator, a benign emphasized
+dash-separated tags, ignoring intervening punctuation. After a closing
+wrapper it checks consecutive comma- or semicolon-separated comments
+of one to four tokens each. A longer comment stops that wrapper scan.
+The dash parser checks the entire trailing clause, including longer
+comments. This exposes `(Idea), verified, confirmed.`, `-- idea, verified.`
+and `— idea, verified by the finance team.` without treating a correction such as
+`60%, not 50%` as a tag. Without a separator, a benign emphasized
 subject stays in the claim, as in `**Kestrel** provided 10 seats.`
 The worker also abstains on recognized questions, hypothetical language,
 modals including `must` and
 `shall`, and embedded conditions such as `in case` and `provided that`.
+Deterministic question recognition rejects question marks (`?` or `？`),
+clauses opening with a recognized question, auxiliary or conditional opener
+(such as `Did it pass.` or `Does this work.`) at the start of the claim,
+after a hard blank-line paragraph break, or after sentence-terminating
+punctuation (`.`, `!`, `;`, `！`, `。`, `；`, or `．`; single soft line
+breaks and Unicode ellipses (`…`) do not force a clause break so wrapped or
+paused statements such as `Kestrel\nis active.` and `Kestrel… is active.`
+keep folding, while ASCII ellipses (`...`) are context-dependent: an attached
+ellipsis on a plain word such as `Kestrel...` ends the token with `.` and
+breaks the clause, whereas a standalone multi-dot token such as ` ... ` or
+`...` after an emphasized capitalized subject (`**Kestrel**...`) breaks the
+clause only when already at a boundary or without a capitalized subject, as
+in `The service ... is active.` versus `Kestrel ... is active.`), and
+ambiguous period-separated
+continuations after an abbreviated subject followed by an inverted-copula
+possessive construction (`Kestrel Inc. is this team's vendor. Acme runs.`
+abstains conservatively unless terminated by `!`). Without a part-of-speech
+tagger or model call, unpunctuated statements opening with an arbitrary
+non-opener capitalized word before a lowercase auxiliary (such as
+`Really did it pass.` versus `IBM did it well.`) remain outside deterministic
+question classification and rely on explicit question punctuation or opener
+position. Likewise, when an emphasized phrase inside a discarded label opens
+with a lowercase subject verb (`is`/`are`/`was`/`were`/`am`/`has`/`have`/`had`/`do`/`does`/`did`)
+followed by a determiner or possessive subject and a lowercase predicate or
+verb token inside the emphasis (including trailing objects, numbers, tags, or
+sentence periods), deterministic AD-2 classification abstains conservatively
+rather than guessing part-of-speech between inverted questions
+(`[Kestrel Inc. **is the service ready**.]`,
+`[Kestrel Inc. **has the service failed**.]`,
+`[Kestrel Inc. **is the service safe**]`) and multi-word predicate nominals
+(`[Kestrel Inc. **is the primary vendor**.]`,
+`[Kestrel Inc. **is the primary vendor**]`); unemphasized labels
+(`[Kestrel Inc. is the primary vendor.]`), verb-only emphasis
+(`[Kestrel Inc. **is** the primary vendor.]`), single-noun, proper-noun,
+non-determiner or single-possessive predicates
+(`[Kestrel Inc. **is the vendor**.]`,
+`[Kestrel Inc. **is the Acme Corp**.]`,
+`[Kestrel Inc. **is very active now**.]`,
+`[Kestrel Inc. **is Acme's vendor**.]`,
+`[Kestrel Inc. **is the team's vendor**.]`), and phrases whose predicate falls
+outside the emphasis (`[Kestrel Inc. **does the service** work]`) continue to
+fold.
 Bare `provided` and `providing` require a simple alphabetic subject and
 direct object, as in `Kestrel provided 10 seats.` The subject must be a
 capitalized name or a single noun after an article. Selected auxiliary
@@ -365,6 +426,10 @@ D7 slots. Clarify stores graph Source IDs. Low-impact conflicts use NAND under
 `#14924`. The worker rechecks both endpoints before writing.
 
 An automatic fold requires a shared dedup decision and a proposal slot.
+Only a live Point can survive a fold. It takes precedence over a draft
+regardless of source count or confidence. A draft can fold into a live
+Point, but two drafts await promotion. A status change invalidates the
+previous assessment and the interrupted transfer's snapshot.
 Before attachment, the worker journals the original witnesses, the URL
 for each Source ID (`urls`) and the edge read version for each URL
 (`reads`). The journal and graph retain those
@@ -383,8 +448,9 @@ Incompatible reads of the same Source keep both Points live.
 Immediately before marking the duplicate, the worker checks live claim
 eligibility and reads the evidence on both Points. The incoming edges
 must agree with their replayable properties throughout the transfer.
-A single conditional graph write compares both live Points' content, kind,
-context and review fields with the assessed snapshots. A missed comparison
+A single conditional graph write requires a live survivor and compares
+both Points' content, kind, status, context and review fields with the
+assessed snapshots. A missed comparison
 writes no marker, revision event or dirty root. The worker reads back the
 marker, endpoints, anchors and evidence after the write and again after
 clearing the fold checkpoint. If the latter check fails it restores the
@@ -395,17 +461,32 @@ and nullable review flag. Compensation restores those exact values only
 while the Point still carries this merge to this survivor. A different
 decision or target belongs to the concurrent writer. If the original
 marker remains after attempted compensation, the journal stays open.
+
+The in-memory `fold()`, single-event `apply()` and batch `rebuild_all()`
+replay `DedupeRecorded` and `DedupeRejected` snapshots in sequence with
+`PointRevised`. They update only the review decision, target and flag
+present in the snapshot of an existing Point. A temporal review can set
+the flag alone. An omitted field retains its value, explicit null clears
+it and `false` remains stored. A later creation in the same journal
+supersedes only the fields it writes. Batch replay applies the same
+precedence to review fields on `PointPromoted` and `OperatorPromoted`
+snapshots. Deleting and recreating a Point resets all three fields,
+including when a promotion preceded deletion.
+
 On restart, a non-dry pass checks an outstanding marker even without dirty
-Points. A retired or merged survivor, an incomplete evidence read or an
-incoming edge or read version missing from the survivor triggers reopening
-and reconsideration. The marker write is atomic. Evidence transfer,
+Points. It requires a live, unrejected survivor, a nonterminal incoming
+Point, two declarative claims and a match against the saved content,
+kind, status, context and anchor digest. A failed check, an incomplete evidence
+read or an incoming edge or read version missing from the survivor
+triggers an attempt to reopen the owned marker for reconsideration.
+The marker write is atomic. Evidence transfer,
 checkpointing and verification are separate operations, so these checks
 cannot cover a crash after journal clearance or edits after verification.
 
 Only the interrupted pair can use those saved witnesses on retry. The
-worker rechecks both live Points, their claim kinds, contexts, anchors,
+worker rechecks both Points, their lifecycle status, claim kinds, contexts, anchors,
 declarative content and review status. A digest binds both endpoints to
-their original content, kind, context and anchors. The original witnesses
+their original content, kind, status, context and anchors. The original witnesses
 must still be independent, the incoming Sources unchanged and the survivor's
 Sources between its original set and the intended union. Before reserving
 a retry slot, the worker checks each saved ID-to-URL binding against the

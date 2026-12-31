@@ -114,6 +114,10 @@ logger = logging.getLogger(__name__)
 _UNSET_CATALOGUE_ROWS = object()
 _CATALOGUE_INVALIDATED = object()
 
+# A fold or compensation revises these independently. Absence means no
+# change, while an explicit null clears a previously stored decision.
+_DEDUP_REVIEW_FIELDS: tuple[str, ...] = ("dedup_reviewed", "dedup_target_id", "reviewed")
+
 # ── #2969: bounded graph socket reads (env-tunable) ─────────────────────────
 # The server/Docker FalkorDB client MUST carry a bounded socket READ timeout:
 # a server-side stall (FalkorDB active-defrag loop / MERGE lock — #2969,
@@ -9091,8 +9095,6 @@ _NO_PROJECTION_FOLD = frozenset({
                             # fold, `direct_edge_created_events`. A type with
                             # a real fold branch must never sit in this set.)
     "CalibrationRecorded",  # :Meta milestone marker (audit)
-    "DedupeRecorded",       # #784 content-dedup audit
-    "DedupeRejected",       # #784 content-dedup audit
     # #1370: a refused/suspected subject binding is an AUDIT record — the
     # edge it declined to write must NOT be replayed from it (the confidence
     # gate is a write-time policy decision, not graph state). Recognized-and-
@@ -11030,6 +11032,17 @@ def _fold_point_kind(raw: object, concept_cache) -> str | None:
     )
 
 
+def _dedupe_review_props(ev: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """A review snapshot can be partial or temporal. Never infer a verdict from its event type."""
+    point = ev.get("point")
+    if not isinstance(point, Mapping):
+        return None, {}
+    pid = point.get("id") or ev.get("id")
+    if not _writable_id(pid):
+        return None, {}
+    return pid, {key: point[key] for key in _DEDUP_REVIEW_FIELDS if key in point}
+
+
 def _apply_one(points: dict[str, dict], ev: dict,
                journal_first_materialized: dict[tuple[str, str], int]
                | None = None,
@@ -11214,7 +11227,7 @@ def _apply_one(points: dict[str, dict], ev: dict,
                 # `fold()` / `rebuild_all` would disagree (the `tags` class,
                 # one shape over). Gated on `journal_recreate` (the enclosing
                 # block), which mirrors the pass-1a wipe above.
-                for _qk in QUANTITY_VALUE_FIELDS:
+                for _qk in (*QUANTITY_VALUE_FIELDS, *_DEDUP_REVIEW_FIELDS):
                     if _qk not in _prev:
                         continue
                     if p.get(_qk) is None or not _is_persistable_prop_value(p[_qk]):
@@ -11342,6 +11355,14 @@ def _apply_one(points: dict[str, dict], ev: dict,
         prov = p.get("provenance", {})
         if isinstance(prov, dict) and prov.get("speaker"):
             p["speaker"] = prov["speaker"]
+    elif t in ("DedupeRecorded", "DedupeRejected"):
+        pid, updates = _dedupe_review_props(ev)
+        if pid and pid in points:
+            for field, value in updates.items():
+                if value is None or not _store_holds_prop_value(value):
+                    points[pid].pop(field, None)
+                else:
+                    points[pid][field] = value
     elif t == "PointRevised":
         # #331 (review r4): str-only lookup — dict.get(unhashable) raises.
         rid = ev.get("id")
@@ -11369,7 +11390,7 @@ def _apply_one(points: dict[str, dict], ev: dict,
             # carries (an ordinary edit of a quantity-bearing entity). Presence-
             # conditional with the writer's `None`-deletes contract, so a live
             # clear folds as absence too.
-            for _qk in QUANTITY_VALUE_FIELDS:
+            for _qk in (*QUANTITY_VALUE_FIELDS, *_DEDUP_REVIEW_FIELDS):
                 if _qk not in ev:
                     continue
                 if ev[_qk] is None or not _store_holds_prop_value(ev[_qk]):
@@ -15227,6 +15248,9 @@ class FalkorProjection(
             # derivation from `synthetic_events` is what keeps the proof from
             # claiming coverage the replay does not stage.
             self._upsert(p, contains_session=contains_session, inferred=ev.get("_skos_inferred"))
+        elif t in ("DedupeRecorded", "DedupeRejected"):
+            if not self._fold_dedupe_review(ev):
+                return _skip()
         elif t == "PointRevised":
             # Phase 1: discard new_context for v2+ events (#49)
             if ev.get("projection_version", 0) >= 2:
@@ -18131,6 +18155,8 @@ class FalkorProjection(
         # Keyed ``((kind, id), ordinal) -> {field: seq}``.
         last_qty_write_by_source: dict[
             tuple[tuple[tuple[str, str], int], str], int] = {}
+        last_review_write_by_source: dict[
+            tuple[tuple[tuple[str, str], int], str], int] = {}
         # #2350 (E-prec): the same open-set conditional-write class again, one
         # anchor per end (a creation that wrote only ONE of the two props did
         # not clear the other live, so a single shared anchor would
@@ -18499,6 +18525,7 @@ class FalkorProjection(
                         # OFF on this same boundary).
                         "    n.quantityMinor = NULL, n.quantityExponent = NULL, "
                         "    n.unit = NULL, n.verbatim = NULL, "
+                        "    n.dedup_reviewed = NULL, n.dedup_target_id = NULL, n.reviewed = NULL, "
                         "    n.eventId = NULL, n.source_session = NULL, "
                         "    n.source_harness = NULL, n.ingested_at = NULL, "
                         "    n.validFrom = NULL, n.validTo = NULL, "
@@ -18589,6 +18616,9 @@ class FalkorProjection(
                     for _qk in QUANTITY_VALUE_FIELDS:
                         if _qk in persisted_extras:
                             last_qty_write_by_source[(key, _qk)] = seq
+                    for _rk in _DEDUP_REVIEW_FIELDS:
+                        if _rk in persisted_extras:
+                            last_review_write_by_source[(key, _rk)] = seq
                     # #2350 (E-prec): the two per-end precision props ride the
                     # same reported set — the passthrough writes each only when
                     # the creation payload carries a non-None value, so the
@@ -18887,6 +18917,30 @@ class FalkorProjection(
             return {field: write for field in source_fields
                     if (write := last_prov_write_by_source.get((key, field), -1)) > seq}
 
+        def superseded_review_fields(pid: str, seq: int) -> frozenset[str]:
+            # Hoisting a creation must not move a review into another lifetime.
+            identity = ("Point", pid)
+            src = event_source[seq]
+            first = first_journal_point.get(pid, first_materialized.get(identity))
+            if first is not None and seq < first and event_source[first] == src:
+                return frozenset(_DEDUP_REVIEW_FIELDS)
+            if seq <= last_ann_drop_seq.get(identity, -1):
+                creates, deletes = epistemic_existence.get(identity, ((), ()))
+                if (_hard_delete_suppresses(hard_delete_seqs, pid, "Point", seq)
+                        or _existence_state(creates, deletes, seq) != _EXISTENCE_EXISTS):
+                    return frozenset(_DEDUP_REVIEW_FIELDS)
+            if src is None:
+                return frozenset()
+            key = (identity, src)
+            return frozenset(
+                field for field in _DEDUP_REVIEW_FIELDS
+                if last_review_write_by_source.get((key, field), -1) > seq
+            )
+
+        def promotion_review_props(props: dict, seq: int) -> dict:
+            skip = superseded_review_fields(props["id"], seq)
+            return {k: v for k, v in props.items() if k not in skip} if skip else props
+
         def semantics_superseded(rid: str, seq: int) -> bool:
             identity = ("Point", rid)
             src = event_source[seq]
@@ -19084,7 +19138,7 @@ class FalkorProjection(
                     if isinstance(p["id"], str):
                         _promote_folds.setdefault(p["id"], []).append((seq, p))
                     _prom_props = gated_promote_payload(
-                        _prom_props, self._point_status(p["id"]))
+                        promotion_review_props(_prom_props, seq), self._point_status(p["id"]))
                     _prom_props, inferred, skip_id = replay_kind_fields(
                         p["id"], seq, _prom_props, ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
@@ -19122,7 +19176,8 @@ class FalkorProjection(
                     if ev.get("projection_version", 0) >= 2:
                         p.pop("context", None)
                     op_p, inferred, skip_id = replay_kind_fields(
-                        p["id"], seq, _promotion_point_with_operator(p), ev.get("_skos_inferred"))
+                        p["id"], seq, promotion_review_props(_promotion_point_with_operator(p), seq),
+                        ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
                         self._upsert_point_props(
                             op_p, inferred=inferred, skip_kind_resolution=skip_id,
@@ -19329,6 +19384,10 @@ class FalkorProjection(
                         "(unjournaled creation, legacy journal, or delete "
                         "race)",
                         ev.get("event_id"), rid, ev.get("label"))
+            elif t in ("DedupeRecorded", "DedupeRejected"):
+                pid, updates = _dedupe_review_props(ev)
+                if pid and updates:
+                    self._fold_dedupe_review(ev, skip_review_fields=superseded_review_fields(pid, seq))
             elif t == "PointRevised":
                 # Phase 1: discard new_context for v2+ events (#49)
                 if ev.get("projection_version", 0) >= 2:
@@ -19376,6 +19435,7 @@ class FalkorProjection(
                 skip_mentions = False
                 skip_semantics = semantics_superseded(rid, seq) if isinstance(rid, str) else False
                 skip_quantity_fields: frozenset[str] = frozenset()
+                skip_review_fields = superseded_review_fields(rid, seq) if isinstance(rid, str) else frozenset()
                 skip_valid_from = False
                 skip_valid_to = False
                 skip_valid_from_precision = False
@@ -19492,6 +19552,7 @@ class FalkorProjection(
                     skip_mentions=skip_mentions,
                     skip_semantics=skip_semantics,
                     skip_quantity_fields=skip_quantity_fields,
+                    skip_review_fields=skip_review_fields,
                     skip_valid_from=skip_valid_from,
                     skip_valid_to=skip_valid_to,
                     skip_valid_from_precision=skip_valid_from_precision,
@@ -27271,6 +27332,18 @@ class FalkorProjection(
         )
         return len(res.result_set or [])
 
+    def _fold_dedupe_review(self, ev: dict, *, skip_review_fields: frozenset[str] = frozenset()) -> int:
+        pid, updates = _dedupe_review_props(ev)
+        props = {key: value if _store_holds_prop_value(value) else None
+                 for key, value in updates.items() if key not in skip_review_fields}
+        if not pid or not props:
+            return 0
+        result = self.g.query(
+            "MATCH (n:Point {id:$id}) SET n += $props RETURN n.id",
+            params={"id": pid, "props": props},
+        )
+        return len(result.result_set or [])
+
     def _revise_point(self, ev: dict, set_updated_at: bool = False,
                       skip_annotator_dims: bool = False,
                       skip_belief_props: bool = False,
@@ -27289,6 +27362,7 @@ class FalkorProjection(
                       skip_provenance: frozenset[str] = frozenset(),
                       skip_raw_kind: bool = False,
                       skip_kind_concept: bool = False,
+                      skip_review_fields: frozenset[str] = frozenset(),
                       ) -> tuple[bool, bool]:
         """Apply PointRevised event — update content, context, and re-compute embedding.
 
@@ -27494,8 +27568,9 @@ class FalkorProjection(
         # the final value for THAT field, so a superseded PointRevised quantity
         # edit cannot overwrite (or re-inject) the later creation's state for
         # it.
-        for _qk in QUANTITY_VALUE_FIELDS:
-            if _qk in skip_quantity_fields:
+        # Review decisions use the same per-property overwrite rule.
+        for _qk in (*QUANTITY_VALUE_FIELDS, *_DEDUP_REVIEW_FIELDS):
+            if _qk in skip_quantity_fields or _qk in skip_review_fields:
                 continue
             if _qk not in ev:
                 continue

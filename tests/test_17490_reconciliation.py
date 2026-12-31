@@ -1,8 +1,11 @@
 """#17490 — retrospective cross-source reconciliation + FTS/pgvector authored seed."""
 from __future__ import annotations
 
+import json
 import math
 import os
+import sys
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -781,13 +784,40 @@ def test_scalar_emphasis_cannot_erase_uncertainty(graph, left, right, tail):
 
 @pytest.mark.parametrize(("claim", "body"), [
     ("**Kestrel** provided 10 seats.", "Kestrel provided 10 seats."),
-    ("**Kestrel** (v2) is active.", "Kestrel v2 is active."),
+    ("**Kestrel** (v2) is active.", "Kestrel (v2) is active."),
     ("**Note** [Info]: Kestrel is active.", "Kestrel is active."),
     ("'Editor's note': Kestrel is active.", "Kestrel is active."),
     ("Kestrel timeout is 10 seconds — verified.", "Kestrel timeout is 10 seconds — verified."),
     ("**Note: *Draft*** Kestrel is active.", ""),
     ("**Note** Draft: Kestrel is active.", ""),
     ('([**"Draft"**]): Kestrel is active.', ""),
+    ("A: Service runs.", "Service runs."),
+    ('(a)-b="x: y" Service runs.', 'a-b="x: y" Service runs.'),
+    ("Kestrel / v2 is active.", "Kestrel / v2 is active."),
+    ("Kestrel | v2 is active.", "Kestrel | v2 is active."),
+    (", is Kestrel active.", ""),
+    ("(a)-é: Service runs.", "Service runs."),
+    ("(a)-é is active.", "a-é is active."),
+    ("(a)-@ Service runs.", "Service runs."),
+    ("Note: is Kestrel active.", ""),
+    ("1.5 seconds is fast.", "1.5 seconds is fast."),
+    ("Kestrel ... — verified.", "Kestrel ... — verified."),
+    ("日本語 runs.", "日本語 runs."),
+    ("Ελλάδα runs.", "Ελλάδα runs."),
+    ("Кафе runs.", "Кафе runs."),
+    ("हिन्दी runs.", "हिन्दी runs."),
+    ("Cafe\u0301 provided 10 seats.", "Café provided 10 seats."),
+    ("Noël: Service runs.", "Service runs."),
+    ("日本語 a b c — verified.", "日本語 a b c — verified."),
+    ("fast___mode is active.", "fast___mode is active."),
+    ("a b c fast___mode — verified.", "a b c fast___mode — verified."),
+    ("Kestrel*v2* is active.", "Kestrel*v2* is active."),
+    ("हिन्दी a — Service runs.", "Service runs."),
+    ("हिन्दी a b c — verified.", "हिन्दी a b c — verified."),
+    ("हिन्\u200dदी runs.", "हिन्\u200dदी runs."),
+    ("हिन्\u200cदी runs.", "हिन्\u200cदी runs."),
+    ("Kestrel*हिन्दी* is active.", "Kestrel*हिन्दी* is active."),
+    ("Fund A takes 60% of the budget.", "Fund A takes 60% of the budget."),
 ])
 def test_nested_label_scanning_preserves_the_claim(claim, body):
     assert mc._declarative_body(claim) == body
@@ -802,9 +832,62 @@ def test_nested_label_scanning_preserves_the_claim(claim, body):
     ("[ Draft ]:", (" Draft ", ":")),
     ("( Draft )", (" Draft ", "")),
     ("[Note * text]", ("Note * text", "")),
+    ('"": rest', ("", ": rest")),
+    ('"fast_mode": rest', ("fast_mode", ": rest")),
+    ("'a*b': rest", ("a*b", ": rest")),
+    ("**fast_mode**: rest", ("fast_mode", ": rest")),
+    ("'Editor's note': rest", ("Editor's note", ": rest")),
+    ('(cliopt=" ") rest', ('cliopt=" "', " rest")),
+    ('(Note " draft) rest', ('Note " draft', " rest")),
+    ("(Owners' note) rest", ("Owners' note", " rest")),
+    ("(Owners' note) 'rest'", ("Owners' note", " 'rest'")),
+    ("(cliopt=' note) rest", ("cliopt=' note", " rest")),
+    ("(cliopt=' note) 'rest'", ("cliopt=' note", " 'rest'")),
+    ('(cliopt=" note) "rest"', ('cliopt=" note', ' "rest"')),
+    ("(cliopt=' ') rest", ("cliopt=' '", " rest")),
+    ("(cliopt=' )') rest", ("cliopt=' )'", " rest")),
+    ('(cliopt=" )") rest', ('cliopt=" )"', " rest")),
+    ("(Note ' )') rest", ("Note ' ", "') rest")),
+    ('(Note " )") rest', ('Note " ', '") rest')),
+    ("(cliopt=' a) x' ] rest", ("cliopt=' a", " x' ] rest")),
+    ("[cliopt=' a] x') rest", ("cliopt=' a", " x') rest")),
+    ('"Note ": rest', ("Note ", ": rest")),
+    ("(cliopt=* ) rest", ("cliopt=* ", " rest")),
+    ('(6") "rest"', ('6"', ' "rest"')),
+    ("(Owners') 'rest'", ("Owners'", " 'rest'")),
+    ("(fast___mode) rest", ("fast___mode", " rest")),
+    ("(_Draft_) rest", ("_Draft_", " rest")),
+    ("**__Draft__**: rest", ("__Draft__", ": rest")),
 ])
 def test_delimiter_flanking_preserves_span_and_suffix(text, expected):
     assert mc._peel_wrapped_head(text) == expected
+
+
+@pytest.mark.parametrize("value", [
+    "fast+safe", "fast-safe+ok", "fast@host", "a=b", "host:8080", "a:1.5", "a:1.5.x", "https://kestrel.dev",
+    '"a*b_c(1"', "'fast (mode'", '" "', '""', "''", "",
+])
+def test_assignment_value_stops_at_the_label_separator(value):
+    token = f"mode={value}"
+    for suffix in (": Rejected: Service runs.", ":Rejected:Service runs."):
+        match = mc._ASSIGN_TOKEN.match(token + suffix)
+        assert match and match[0] == token
+
+
+def test_assignment_value_keeps_wrapper_boundaries_and_internal_colons():
+    lead = mc._ASSIGN_TOKEN.match("mode=fast+safe **Rejected**: Service runs.")
+    assert lead and lead[0] == "mode=fast+safe"
+    for delimiter in "()[]":
+        match = mc._ASSIGN_TOKEN.match(f"mode=fast+safe{delimiter}Rejected: Service runs.")
+        assert match and match[0] == "mode=fast+safe"
+    for separator in ("：", "—", "–", "--"):
+        match = mc._ASSIGN_TOKEN.match(f"mode=fast+safe{separator}Rejected: Service runs.")
+        assert match and match[0] == "mode=fast+safe"
+    url_match = mc._ASSIGN_TOKEN.match("url=https://kestrel.dev")
+    assert url_match and url_match[0] == "url=https://kestrel.dev"
+    for value in ('"fast: safe"', "'fast: safe'", '"fast--safe"', '"fast (safe)"'):
+        claim = f"mode={value} enabled."
+        assert mc._declarative_body(claim) == claim
 
 
 _EXTENDED_LABELS = (
@@ -830,8 +913,8 @@ def test_r18_labels_cannot_strip_qualification(prefix):
 
 def test_r18_raw_modality_survives_frame_removal():
     assert not mc._assertion_eligible("We shouldn't: Kestrel is active.")
-    assert mc._declarative_body("Kestrel(v2) is active.") == "Kestrel v2 is active."
-    assert mc._declarative_body("Kestrel (v2) is active.") == "Kestrel v2 is active."
+    assert mc._declarative_body("Kestrel(v2) is active.") == "Kestrel (v2) is active."
+    assert mc._declarative_body("Kestrel (v2) is active.") == "Kestrel (v2) is active."
     assert mc._assertion_eligible("Kestrel timeout is 10 seconds — verified.")
     assert mc._assertion_eligible("Kestrel provided 10 seats.")
     assert not mc._assertion_eligible("Kestrel-v2 provided 10 seats.")
@@ -871,6 +954,120 @@ def test_r17_label_scanner_rejects_unbounded_headers(prefix):
     ("Kestrel grew 20% — verified.", "Kestrel grew 20% — verified."),
     ("Kestrel launched. — verified.", "Kestrel launched. — verified."),
     ("Editor's Q4/March & April; v2. **Note**: Kestrel is active.", "Kestrel is active."),
+    ("Service runs — (v2).", "Service runs"),
+    ("Service runs — *(v2)*.", "Service runs"),
+    ("**Service runs** — (v2).", "Service runs"),
+    ('"Service runs" — [ok].', "Service runs"),
+    ("Kestrel **runs** — (v2).", "Kestrel runs"),
+    ("**[Note] Service runs** — (v2).", "Service runs"),
+    ("**A B C D** — Service runs.", "Service runs."),
+    ("Kestrel is active — **(v2)**.", "Kestrel is active"),
+    ("Kestrel Inc. runs — **(v2)**.", "Kestrel Inc. runs"),
+    ("Kestrel checks https://a.org — **(v2)**.", "Kestrel checks https:// a.org"),
+    ("Service runs — (v2)！", "Service runs"),
+    ("Service runs — (v2)。", "Service runs"),
+    ("Service runs — (v2)．", "Service runs"),
+    ("Service runs — (v2)；", "Service runs"),
+    ("Service runs — (v2)…", "Service runs"),
+    ("Kestrel **is** active — (v2).", "Kestrel is active"),
+    ("Kestrel **is** active — **(v2)**.", "Kestrel is active"),
+    ("**U.S. is** active — (v2).", "U.S. is active"),
+    ("U.S. is **active** — (v2).", "U.S. is active"),
+    ("Kestrel rejected **the report** — (v2).", "Kestrel rejected the report"),
+    ("**Service runs — (v2)**.", "Service runs"),
+    ("**Service runs — (v2).**", "Service runs"),
+    ("**Note: [Note] Service runs** — (v2).", "Service runs"),
+    ("**Note: Service runs — (v2)**.", "Service runs"),
+    ("**Note: _Service runs — (v2)_**.", "Service runs"),
+    ("**Service runs** — ([v2] (v3)).", "Service runs"),
+    ('**Service runs — ([v2] "v3")**.', "Service runs"),
+    ("**Kestrel *provided* 10 seats** — (v2).", "Kestrel provided 10 seats"),
+    ("**Kestrel _provided_ 10 seats** — (v2).", "Kestrel provided 10 seats"),
+    ("**Service runs _provided_ funding holds** — (v2).", "Service runs provided funding holds"),
+    ("**Kestrel keeps my_provided_var active** — (v2).", "Kestrel keeps my_provided_var active"),
+    ("**Kestrel is active — (v2)**.", "Kestrel is active"),
+    ("**Note: _Kestrel is active — (v2)_**.", "Kestrel is active"),
+    ("**Kestrel is active — [v2]** — (v3).", ""),
+    ("**Service runs very fast — (v2)** — (v3).", ""),
+    ("U.S. **is** active — (v2).", "U.S. is active"),
+    ("Kestrel Inc. **is** active — (v2).", "Kestrel Inc. is active"),
+    ("Kestrel Inc. **has** shipped — (v2).", "Kestrel Inc. has shipped"),
+    ("Kestrel **Inc.** **is** active — (v2).", "Kestrel Inc. is active"),
+    ("**Kestrel rejected the report** — (v2).", "Kestrel rejected the report"),
+    ("Kestrel **rejected the report** — (v2).", "Kestrel rejected the report"),
+    ("**Kestrel rejected the report — (v2)**.", "Kestrel rejected the report"),
+    ("Note: **Kestrel rejected the report** — (v2).", "Kestrel rejected the report"),
+    ("**Kestrel** **rejected** **the report** — (v2).", "Kestrel rejected the report"),
+    ("Service runs **Rejected**.", ""),
+    ("Service runs **not confirmed**.", ""),
+    ("**Rejected**.", ""),
+    ("Kestrel Inc. **is not active** — (v2).", "Kestrel Inc. is not active"),
+    ("U.S. **is not active** — (v2).", "U.S. is not active"),
+    ("The team **rejected the report** — (v2).", "The team rejected the report"),
+    ("**Kestrel (Rejected) provided 10 seats** — (v2).", "Kestrel (Rejected) provided 10 seats"),
+    ("**Kestrel [Rejected] provided 10 seats**.", "Kestrel [Rejected] provided 10 seats ."),
+    ("**Kestrel (Corp) provided 10 seats**.", "Kestrel (Corp) provided 10 seats ."),
+    ("Kestrel (Rejected) provided 10 seats.", "Kestrel (Rejected) provided 10 seats."),
+    ("**@Kestrel provided 10 seats** — (v2).", "@ Kestrel provided 10 seats"),
+    ("@Kestrel provided 10 seats.", "@ Kestrel provided 10 seats."),
+    ("**@**Kestrel provided 10 seats.", "@ Kestrel provided 10 seats."),
+    ("**## Kestrel provided 10 seats**.", "Kestrel provided 10 seats ."),
+    ("[Acme](https://acme.com) is active.", "Acme (https://acme.com) is active."),
+    ("**_Kestrel rejected the report_**.", "Kestrel rejected the report ."),
+    ("_Kestrel rejected the report_ — (v2).", "Kestrel rejected the report"),
+    ("Service runs very fast — (v2) **...**.", "Service runs very fast — (v2) ... ."),
+    ("**Kestrel **is** active — (v2)** — (v3).", ""),
+    ("**Service runs — (v2--does Acme work)**.", ""),
+    ("Service runs — (v2--does Acme work).", ""),
+    ("Service runs — (v2--v3).", "Service runs"),
+    ("[Kestrel Inc. **is** active.] Service runs.", "Service runs."),
+    ("[Kestrel (v2) **is** active.] Service runs.", "Service runs."),
+    ("Kestrel **rejected** **the report**.", "Kestrel rejected the report ."),
+    ("Kestrel **rejected** _the report_ (v2).", "Kestrel rejected the report (v2) ."),
+    ("Service runs **Rejected** **by QA**.", ""),
+    ("Service runs **not** _confirmed today_.", ""),
+    ("[Kestrel (v2) **does** work] Service runs.", "Service runs."),
+    ("[Kestrel (v2) **does Acme work**] Service runs.", ""),
+    ("[Kestrel Inc. **is** Acme ready.] Service runs.", ""),
+    ("1. Kestrel **rejected the report**.", "Kestrel rejected the report ."),
+    ("[Note] The team **is not active**.", "The team is not active ."),
+    ("1. **Kestrel rejected the report** — (v2).", "Kestrel rejected the report"),
+    ("**[Note] Service runs** **Rejected by QA**.", ""),
+    ("**(v2) Service runs** **Rejected by QA**.", ""),
+    ("**(v2)** The team **is not active**.", "The team is not active ."),
+    ("[Kestrel (v2) **_does_ the service work**] Service runs.", ""),
+    ("[Kestrel Inc. **does Acme Corp work**] Service runs.", ""),
+    ("[Kestrel Inc. **does Acme Inc. work**] Service runs.", ""),
+    ("[Kestrel (v2) **does Acme's service work**] Service runs.", ""),
+    ("[Kestrel Inc. **is the service safe**] Service runs.", ""),
+    ("[Kestrel Inc. **has the team won**] Service runs.", ""),
+    ("[Kestrel Inc. **is the new service ready**] Service runs.", ""),
+    ("[Kestrel Inc. **has the service been stopped**] Service runs.", ""),
+    ("[Kestrel Inc. **is Acme's new service ready**] Service runs.", ""),
+    ("[Kestrel Inc. **does the Acme Corp work**] Service runs.", ""),
+    ("[Kestrel Inc. **does Acme Inc.'s service work**] Service runs.", ""),
+    ("[Kestrel Inc. **has the service failed**.] Service runs.", ""),
+    ("[Kestrel Inc. **is the service ready**.] Service runs.", ""),
+    ("[Kestrel Inc. **is the service ready.**] Service runs.", ""),
+    ("[Kestrel Inc. **_is the service ready_**.] Service runs.", ""),
+    ("[Kestrel Inc. **does the service use HTTPS**] Service runs.", ""),
+    ("[Kestrel Inc. **does the service support version 2**] Service runs.", ""),
+    ("[Kestrel Inc. **does the service work (v2)**] Service runs.", ""),
+    ("[Kestrel Inc. **does the service work — verified**] Service runs.", ""),
+    ("[Kestrel Inc. **is the primary vendor**.] Service runs.", ""),
+    ("[Kestrel Inc. **is the largest holding**.] Service runs.", ""),
+    ("[Kestrel Inc. **does the version 2 release work**] Service runs.", ""),
+    ("[Kestrel Inc. **is the Windows 11 service ready**] Service runs.", ""),
+    ("[Kestrel Inc. **does Acme's version 2 release work**] Service runs.", ""),
+    ("[Kestrel Inc. **does the service 2FA work**] Service runs.", ""),
+    ("[Kestrel Inc. **does the version 2.1 release work**] Service runs.", ""),
+    ("[Kestrel Inc. **is the TLS 1.3 service ready**] Service runs.", ""),
+    ("[Kestrel Inc. **does the v2.1 release work**] Service runs.", ""),
+    ("[Kestrel Inc. **is the v2.1's vendor**.] Service runs.", "Service runs."),
+    ("[Kestrel Inc. **is the 2.1's vendor**.] Service runs.", "Service runs."),
+    ("[Kestrel Inc. **is the 2.1.3's vendor**.] Service runs.", "Service runs."),
+    ("[Kestrel Inc. **is the version 2's vendor**.] Service runs.", "Service runs."),
+    ("[Kestrel Inc. **is the v2.1's service ready**.] Service runs.", ""),
 ])
 def test_r17_benign_framing_preserves_claim(claim, body):
     assert mc._declarative_body(claim) == body
@@ -879,6 +1076,8 @@ def test_r17_benign_framing_preserves_claim(claim, body):
 def test_dash_separator_is_not_subject_emphasis():
     claim = "**Kestrel** - timeout is 10 seconds."
     assert mc._unwrap_leading_emphasis(claim) == claim
+    assert mc._unwrap_leading_emphasis("*_*a*_* Service runs.") == "a Service runs."
+    assert mc._unwrap_leading_emphasis("**[Note]** Service runs.") == "[Note] Service runs."
 
 
 _FLANKING_DRAFT_FRAMES = (
@@ -941,6 +1140,11 @@ def test_r19_benign_compound_tags(graph, tail, duplicate):
 
 
 @pytest.mark.parametrize("frame", [
+    *(pytest.param(prefix, id=f"r20-{prefix}") for prefix in ("Note, Given funding:", "Note; Given funding:")),
+    *(pytest.param((tag,), id=f"r20-{tag}") for tag in (
+        "(Idea), (verified).", "(Idea); [v2].", "(Idea) [v2], verified.", "(Idea), not confirmed.",
+        "(Q4), not confirmed.", "— idea, verified.", "(Idea); verified.", "(Idea):",
+    )),
     *(pytest.param(prefix, id=f"r19-{prefix}") for prefix in _R19_HEADERS),
     *(pytest.param((tag,), id=f"r19-tail-{tag}") for tag in _R19_TAILS),
     *(pytest.param(prefix, id=f"r18-{prefix}") for prefix in _R18_HEADERS),
@@ -962,6 +1166,8 @@ def test_markdown_framing_cannot_hide_draft(graph, frame, duplicate):
     if isinstance(frame, tuple):
         left = f"{claim} {frame[0]}"
     right = left if duplicate else "Fund B takes 70% of the 2027 budget."
+    if frame == ("(Q4), not confirmed.",) and not duplicate:
+        right = "Fund B takes 70% of the 2027 budget (Q4)."
     if frame == ("(Idea) (Q4).",) and not duplicate:
         right = "Fund B takes 70% of the 2027 budget (Q4)."
     ids = [_add_point(graph, left, SRC_A), _add_point(graph, right, SRC_B)]
@@ -1321,6 +1527,9 @@ def test_r19_crash_restores_exact_flag(graph, monkeypatch, flag):
 
 
 @pytest.mark.parametrize("change", ["reject", "retarget", "draft", "kind", "context", "target", "flag",
+                                    pytest.param("sid_flag", id="r20-sid-flag"),
+                                    pytest.param("sid_target", id="r20-sid-target"),
+                                    pytest.param("predicate", id="r20-predicate"),
                                     "deleted", "outdated", "merged", "survivor_content", "folded_deleted"])
 def test_r19_marker_compare_and_swap(graph, second_writer, monkeypatch, change):
     sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
@@ -1333,6 +1542,9 @@ def test_r19_marker_compare_and_swap(graph, second_writer, monkeypatch, change):
         "context": (fid, "scope='other'"),
         "target": (fid, "dedup_target_id='pending'"),
         "flag": (fid, "reviewed=false"),
+        "sid_flag": (sid, "reviewed=false"),
+        "sid_target": (sid, "dedup_target_id='other'"),
+        "predicate": (fid, "predicate='other'"),
         "deleted": (sid, "status='deleted'"),
         "outdated": (sid, "outdated=true"),
         "merged": (sid, "dedup_reviewed='merge'"),
@@ -1479,9 +1691,15 @@ def test_recover_only_incomplete_owned_marker(monkeypatch, change):
         return {url_id: SRC_B}, {SRC_B: version}, pid != change
 
     monkeypatch.setattr(mc, "_fold_provenance", read)
-    monkeypatch.setattr(mc, "_load_reconciliation_points", lambda *_a, **_kw: ([{"id": "sid"}], False))
-    reopened = mc._recover_fold_marker(sdk, {"survivor": "sid", "folded": "fid", "reviewed": "keep",
-                                             "target_id": "pending", "reviewed_flag": True})
+    points = {pid: {"id": pid, "content": LIMIT, "context": (), "point_kind": "statement", "reviewed": None}
+              for pid in ("sid", "fid")}
+    anchors = {"sid": [], "fid": []}
+    monkeypatch.setattr(mc, "_load_reconciliation_points", lambda proj, ids, **kw: ([points[ids[0]]], False))
+    monkeypatch.setattr(mc, "_load_reconciliation_anchors", lambda *_: (anchors, {}))
+    reopened = mc._recover_fold_marker(sdk, {
+        "survivor": "sid", "folded": "fid", "reviewed": "keep", "target_id": "pending", "reviewed_flag": True,
+        "metadata": mc._fold_metadata(("sid", "fid"), points, anchors),
+    })
     if change in {"wrong_target", "reject"}:
         sdk._get_proj.assert_not_called()
     if change in {"clean", "wrong_target", "reject"}:
@@ -2664,3 +2882,4482 @@ def test_r19_rejects_already_merged_survivor_snapshot(graph):
         dedup_reviewed="merge", dedup_target_id=sid, reviewed=True,
     )
     assert result == {} and _review_state(graph, fid) == before
+
+
+@pytest.mark.parametrize("claim", [
+    "In Q4, Kestrel is not closed.", "Fund A takes 60%, not 50%.",
+    "Kestrel is active (Q4), verified.", "Kestrel is active (v2); verified.",
+    "Note, Q4: Kestrel is active.", "Note; v2: Kestrel is active.",
+    "Kestrel (v2), the vendor is not closed today.",
+])
+def test_r20_factual_punctuation(claim):
+    assert mc._assertion_eligible(claim)
+
+
+def _marker_snapshot(graph, sid, fid):
+    rows, _ = mc._load_reconciliation_points(graph._get_proj(), ids=[sid, fid])
+    points = {row["id"]: row for row in rows}
+    assert set(points) == {sid, fid}
+    return {"survivor_id": sid, "survivor": points[sid], "folded": points[fid]}
+
+
+@pytest.mark.parametrize("case", ["visibility", "scope", "episodic", "object", "plain"])
+def test_r20_marker_contract(graph, case):
+    from tortoise import ep_visibility
+
+    sid = _add_point(graph, LIMIT, SRC_A)
+    fid = _add_point(graph, LIMIT, SRC_B)
+    proj = graph._get_proj()
+    if case == "object":
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p:Object, p.version=7, p.updatedAt='old'", {"id": fid})
+    elif case == "plain":
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) REMOVE p:Object, p.version", {"id": fid})
+    props = dict(_cas=_marker_snapshot(graph, sid, fid), dedup_reviewed="merge", dedup_target_id=sid, reviewed=True)
+    if case == "visibility":
+        with ep_visibility.ep_visibility_scope({fid}):
+            assert ep_visibility.resolve_visible_ids() == {fid}
+            assert graph._update_point(fid, **props) == {}
+    elif case in {"scope", "episodic"}:
+        extra = {"scope": "other"} if case == "scope" else {"is_episodic": False}
+        try:
+            graph._update_point(fid, **props, **extra)
+        except ValueError as exc:
+            assert "fold guard" in str(exc)
+        else:
+            raise AssertionError("CAS accepted a non-review property")
+    else:
+        assert graph._update_point(fid, **props)
+        assert _review_state(graph, fid) == ("merge", sid, True)
+        rows = proj.g.ro_query("MATCH (p:Point {id:$id}) RETURN p.version, p.updatedAt", params={"id": fid}).result_set
+        assert len(rows) == 1
+        version, updated = rows[0]
+        if case == "object":
+            assert version == 8 and updated and updated != "old"
+        else:
+            assert version is None
+        return
+    assert _review_state(graph, fid) == (None, None, None)
+
+
+@pytest.mark.parametrize("change", ["incoming_draft", "survivor_draft", "subject", "predicate", "scope",
+                                    "anchor", "survivor_reject", "incoming_deleted", "clean",
+                                    "saved_incoming_draft", "saved_survivor_draft"])
+def test_r20_recover_checks_claim_snapshot(graph, monkeypatch, change):
+    class Crash(BaseException):
+        pass
+
+    sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+    fid = _add_point(graph, LIMIT, SRC_B)
+    update = graph._update_point
+
+    def interrupt(pid, **kwargs):
+        assert update(pid, **kwargs)
+        raise Crash
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_update_point", interrupt)
+        with pytest.raises(Crash):
+            run_retrospective_reconciliation(graph)
+    assert _review_state(graph, fid) == ("merge", sid, True)
+    proj = graph._get_proj()
+    if change.startswith("saved_"):
+        # Even a matching digest cannot license a non-declarative claim.
+        pid = sid if change == "saved_survivor_draft" else fid
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.content='Draft: Kestrel'", {"id": pid})
+        rows, _ = mc._load_reconciliation_points(proj, ids=[sid, fid], include_merged=True)
+        anchors, _ = mc._load_reconciliation_anchors(proj, [sid, fid])
+        progress = mc._read_pair_progress(proj)
+        assert progress.get("fold", {}).get("folded") == fid
+        progress["fold"]["metadata"] = mc._fold_metadata((sid, fid), {r["id"]: r for r in rows}, anchors)
+        mc._save_pair_progress(proj, progress)
+    elif change == "anchor":
+        anchor = graph.create_entity("object", "Project", objectKind="note")["node"]["id"]
+        graph.link_entities("aboutObject", fid, anchor)
+    elif change != "clean":
+        edit = {
+            "incoming_draft": "content='Draft: Kestrel'", "survivor_draft": "content='Draft: Kestrel'",
+            "survivor_reject": "dedup_reviewed='reject'", "incoming_deleted": "status='deleted'",
+        }.get(change, f"{change}='changed'")
+        mc._graph_query(proj.g, f"MATCH (p:Point {{id:$id}}) SET p.{edit}",
+                        {"id": sid if change.startswith("survivor") else fid})
+    result = run_retrospective_reconciliation(graph, since="2199-01-01")
+    assert result["dirty_points"] == 0 and result["duplicates_folded"] == 0
+    assert _review_state(graph, fid) == (("merge", sid, True) if change == "clean" else (None, None, None))
+
+
+@pytest.mark.parametrize("case", ["merge", "marker_refusal", "compensate", "reject", "actual", "refusal",
+                                  "clear", "partial", "recreate", "seeded_recreate", "restate_flag"])
+def test_r20_review_replay(tmp_path, case):
+    from tortoise.projection import fold
+
+    events = tmp_path / "events"
+    events.mkdir()
+    journal = events / "points.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "replay.db"), event_log_path=str(journal))
+    try:
+        for url in (SRC_A, SRC_B):
+            sdk.register_source(url, "document")
+        sid = _add_point(sdk, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(sdk, LIMIT, SRC_B)
+        marker = dict(_cas=_marker_snapshot(sdk, sid, fid), dedup_reviewed="merge", dedup_target_id=sid, reviewed=True)
+        expected = ("merge", sid, True)
+        if case == "actual":
+            assert run_retrospective_reconciliation(sdk)["duplicates_folded"] == 1
+        elif case != "refusal":
+            assert sdk._update_point(fid, **marker)
+        if case in {"refusal", "marker_refusal"}:
+            refused = sdk._update_point(fid, _cas={"dedup_reviewed": "merge", "dedup_target_id": "other"},
+                                        dedup_reviewed="keep", dedup_target_id="pending", reviewed=False)
+            assert refused == {}
+            if case == "refusal":
+                expected = (None, None, None)
+        elif case == "reject":
+            sdk._update_point(fid, dedup_reviewed="reject", dedup_target_id="pending", reviewed=True)
+            expected = ("reject", "pending", True)
+        elif case in {"compensate", "clear"}:
+            expected = ("keep", "pending", False) if case == "compensate" else (None, None, None)
+            assert mc._reopen_fold(sdk, fid, sid, *expected)
+        assert _review_state(sdk, fid) == expected
+        if case in {"partial", "recreate", "seeded_recreate", "restate_flag"}:
+            if case == "seeded_recreate":
+                sdk._emit_event("PointAdded", point={"id": fid, "content": LIMIT, "pointKind": "statement",
+                                                    "dedup_reviewed": "reject", "dedup_target_id": sid, "reviewed": True})
+            if case in {"recreate", "seeded_recreate"}:
+                sdk._emit_event("EntityMutated", op="delete", label="Point", id=fid)
+                expected = (None, None, None)
+            else:
+                expected = ("keep", sid, True)
+            point = {"id": fid, "content": LIMIT, "pointKind": "statement"}
+            if case == "restate_flag":
+                point["reviewed"] = False
+                expected = ("merge", sid, False)
+            if case == "partial":
+                point["dedup_reviewed"] = "keep"
+            sdk._emit_event("PointAdded", point=point)
+        records = [json.loads(line) for line in journal.read_text().splitlines() if line.strip()]
+        revisions = [r for r in records if r["type"] == "PointRevised" and r.get("id") == fid]
+        assert len(revisions) == (0 if case == "refusal" else 2 if case in {"reject", "compensate", "clear"} else 1)
+        index = fold(records)
+        assert fid in index
+        pure = tuple(index[fid].get(k) for k in ("dedup_reviewed", "dedup_target_id", "reviewed"))
+        sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+        assert (_review_state(sdk, fid), pure) == (expected, expected)
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize(("tail", "qualified"), [
+    ("(Idea), verified, confirmed.", True),
+    ("(Idea); verified, confirmed;", True),
+    ("(Q4), not confirmed, verified.", True),
+    ("(Idea), verified by the team.", True),
+    ("(not confirmed), verified by the team.", True),
+    ("(not confirmed), verified by the finance team.", False),
+    ("— idea, verified.", True),
+    ("— idea, verified, confirmed.", True),
+    ("-- idea, verified.", True),
+    ("— idea, verified by the finance team.", True),
+    ("(Q4), verified, confirmed.", False),
+])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_r21_chained_comments(graph, tail, qualified, duplicate):
+    claim = f"Fund A takes 60% of the 2027 budget {tail}"
+    peer = "Fund B takes 70% of the 2027 budget" + (" (Q4)." if "Q4" in tail else ".")
+    ids = [_add_point(graph, claim, SRC_A), _add_point(graph, claim if duplicate else peer, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    expected = "abstain" if qualified else "duplicate" if duplicate else "contradiction"
+    assert [a["verdict"] for a in result["assessments"]] == [expected]
+    assert bool(_nand_pairs(graph, ids)) == (not qualified and not duplicate)
+    assert sum(_review_state(graph, pid)[0] == "merge" for pid in ids) == int(duplicate and not qualified)
+    assert mc._qualified_tail(claim) is qualified
+
+
+@pytest.mark.parametrize(("claim", "qualified"), [
+    ("Fund A takes 60%, net — idea.", True),
+    ("In 2027, it takes 60% — idea.", True),
+    ("Fund A takes 60% of the 2027 budget, Q1 — idea.", True),
+    ("Fund A takes 60%, net — idea, verified.", True),
+    ("Fund A — US — takes 60%, net — idea.", True),
+    ("Fund A takes 60% (Q4), net — Given funding.", True),
+    ("Fund A takes 60% of the 2027 budget, not 50%.", False),
+    ("Fund A takes 60% of the 2027 budget (not confirmed), verified by the finance team.", False),
+])
+def test_comma_before_dash_qualification(graph, claim, qualified):
+    ids = [_add_point(graph, claim, source) for source in (SRC_A, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert [a["verdict"] for a in result["assessments"]] == ["abstain" if qualified else "duplicate"]
+    assert sum(_review_state(graph, pid)[0] == "merge" for pid in ids) == int(not qualified)
+    assert mc._qualified_tail(claim) is qualified
+    assert mc._assertion_eligible(claim) is not qualified
+
+
+@pytest.mark.parametrize(("tag", "expected"), [("idea", False), ("verified", True)])
+def test_comma_before_dash_arithmetic(graph, tag, expected):
+    ids = [
+        _add_point(graph, f"Fund A takes 60% of the 2027 budget, Q1 — {tag}.", SRC_A),
+        _add_point(graph, "Fund B takes 70% of the 2027 budget, Q1.", SRC_B),
+    ]
+    result = run_retrospective_reconciliation(graph)
+    assert [a["verdict"] for a in result["assessments"]] == ["contradiction" if expected else "abstain"]
+    assert bool(_nand_pairs(graph, ids)) is expected
+
+
+@pytest.mark.parametrize("claim", ["Fund A takes 60%, not 50%.", "In Q4, Kestrel is not closed, confirmed."])
+def test_r21_ordinary_comma_corrections(graph, claim):
+    ids = [_add_point(graph, claim, source) for source in (SRC_A, SRC_B)]
+    assert not mc._qualified_tail(claim)
+    assert run_retrospective_reconciliation(graph)["duplicates_folded"] == 1
+    assert sum(_review_state(graph, pid)[0] == "merge" for pid in ids) == 1
+
+
+@pytest.mark.parametrize("case", [
+    "reject", "keep", "merge", "temporal", "clear", "target", "flag", "partial_reject",
+    "partial_keep", "recreate_reject", "recreate_keep", "sparse", "missing",
+])
+def test_r21_review_event_order(tmp_path, case):
+    from tortoise.log import EventLog
+    from tortoise.projection import fold
+
+    events = tmp_path / "events"
+    events.mkdir()
+    journal = events / "review.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "review.db"), event_log_path=str(journal))
+    try:
+        for url in (SRC_A, SRC_B):
+            sdk.register_source(url, "document")
+        sid, fid = [
+            sdk._create_point("decision", LIMIT, status=status, confidence=confidence,
+                              extractedFrom=url, dedup=False)["id"]
+            for url, status, confidence in ((SRC_A, "live", 0.65), (SRC_B, "draft", 0.5))
+        ]
+        proj = sdk._get_proj()
+        if case == "temporal":
+            mc._graph_query(proj.g, "MATCH (n:Point {id:$id}) SET n.temporal_candidate=true, "
+                            "n.temporal_target_id=$target", {"id": fid, "target": sid})
+            assert sdk.approve_merge(fid, action="merge")["candidate_type"] == "temporal"
+            expected = (None, None, True)
+        else:
+            assert sdk._dedup_content_candidates([fid])["hits"] == 1
+            assert run_retrospective_reconciliation(sdk)["duplicates_folded"] == 1
+            expected = ("merge", sid, True)
+            assert _review_state(sdk, fid) == expected
+            if case not in {"target", "flag", "sparse", "missing"}:
+                action = "reject" if case == "clear" else case.split("_")[-1]
+                if action == "keep":
+                    # The public door refuses keep. A stored review snapshot can still carry it.
+                    with pytest.raises(ValueError, match="action must be"):
+                        sdk.approve_merge(fid, action=action)
+                else:
+                    if action == "merge":
+                        sdk.approve_merge(fid, action="reject")
+                    assert sdk.approve_merge(fid, action=action)["action"] == action
+                    expected = (action, sid, True)
+        assert _review_state(sdk, fid) == expected
+        point = {"id": fid, "content": LIMIT, "pointKind": "decision"}
+        if case.endswith("keep"):
+            sdk._emit_event("DedupeRecorded", point={"id": fid, "dedup_reviewed": "keep"})
+            expected = ("keep", sid, True)
+        if case == "clear":
+            sdk._update_point(fid, dedup_reviewed=None, reviewed=None, dedup_target_id=None)
+            expected = (None, None, None)
+        elif case == "flag":
+            sdk._emit_event("PointRevised", id=fid, reviewed=False)
+            expected = ("merge", sid, False)
+        elif case == "target":
+            sdk._emit_event("PointRevised", id=fid, dedup_target_id="old")
+            sdk._emit_event("PointAdded", point={**point, "dedup_target_id": "new"})
+            expected = ("merge", "new", True)
+        elif case.startswith("partial"):
+            sdk._emit_event("PointAdded", point={**point, "reviewed": False})
+            expected = (expected[0], sid, False)
+        elif case.startswith("recreate"):
+            sdk._emit_event("EntityMutated", op="delete", label="Point", id=fid)
+            sdk._emit_event("PointAdded", point=point)
+            expected = (None, None, None)
+        elif case == "sparse":
+            sdk._emit_event("DedupeRejected", id=fid, point={"dedup_target_id": None, "reviewed": False})
+            sdk._emit_event("DedupeRecorded", point={"id": fid})
+            expected = ("merge", None, False)
+        elif case == "missing":
+            sdk._emit_event("DedupeRejected", point={"id": "absent", "reviewed": True})
+            sdk._emit_event("DedupeRecorded", point={"id": "later", "reviewed": True})
+            sdk._emit_event("PointAdded", point={**point, "id": "later"})
+        records = [json.loads(line) for line in journal.read_text().splitlines() if line.strip()]
+        index = fold(records)
+        assert fid in index and "absent" not in index
+        pure = tuple(index[fid].get(k) for k in ("dedup_reviewed", "dedup_target_id", "reviewed"))
+        if case == "missing":
+            assert "later" in index and "reviewed" not in index["later"]
+        proj.rebuild(EventLog(str(journal)), confirm_destructive=True)
+        single = _review_state(sdk, fid)
+        assert not proj.g.ro_query("MATCH (p:Point {id:'absent'}) RETURN p").result_set
+        proj.rebuild_all(str(events), confirm_destructive=True)
+        assert not proj.g.ro_query("MATCH (p:Point {id:'absent'}) RETURN p").result_set
+        if case == "missing":
+            assert _review_state(sdk, "later") == (None, None, None)
+        assert (pure, single, _review_state(sdk, fid)) == (expected,) * 3
+        rows, _ = mc._load_reconciliation_points(proj, ids=[fid])
+        assert bool(rows) == (expected[0] != "merge")
+    finally:
+        sdk.close()
+
+
+def test_r21_snapshot_only_reads_stated_review_fields():
+    from tortoise.projection import _dedupe_review_props
+
+    for point in (None, [], {"id": []}, {"id": 1, "reviewed": True}, {"id": "", "reviewed": True}):
+        assert _dedupe_review_props({"point": point}) == (None, {})
+    assert _dedupe_review_props({
+        "id": "other", "reviewed": True,
+        "point": {"id": "p", "content": "stale", "reviewed": False, "dedup_target_id": None},
+    }) == ("p", {"reviewed": False, "dedup_target_id": None})
+
+
+def test_r21_unmatched_snapshots_do_not_count_as_writes(graph):
+    from tortoise.cache_leg import cache_write_targets
+
+    fid = _add_point(graph, LIMIT, SRC_A)
+    proj = graph._get_proj()
+    before = sum(cache_write_targets().values())
+    for point in ({"id": "absent", "reviewed": True}, {"id": fid}, None):
+        proj.apply({"type": "DedupeRecorded", "point": point})
+    assert sum(cache_write_targets().values()) == before
+    proj.apply({"type": "DedupeRecorded", "point": {"id": fid, "reviewed": True, "content": "stale"}})
+    assert sum(cache_write_targets().values()) == before + 1
+    assert _review_state(graph, fid) == (None, None, True)
+    assert graph._get_point(fid)["content"] == LIMIT
+
+
+@pytest.mark.parametrize("case", [
+    "real", "promotion", "restated", "reviewedonly", "rejectafter", "promoted-rejected", "operator",
+    "target_set", "target_clear", "PointRevised", "DedupeRecorded", "DedupeRejected",
+])
+def test_r22_review_boundaries(tmp_path, case):
+    from tortoise.log import EventLog
+    from tortoise.projection import fold
+
+    events = tmp_path / "events"
+    events.mkdir()
+    journal = events / "review.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "review.db"), event_log_path=str(journal))
+    try:
+        expected = (None, None, None)
+        sid, fid = "survivor", "incoming"
+        point = {"id": fid, "content": LIMIT, "pointKind": "decision"}
+        marker = {"dedup_reviewed": "merge", "dedup_target_id": sid, "reviewed": True}
+        emit = sdk._emit_event
+        if case in {"DedupeRecorded", "DedupeRejected", "PointRevised"}:
+            if case == "PointRevised":
+                emit(case, id=fid, **marker)
+            else:
+                emit(case, point={"id": fid, **marker})
+            emit("PointAdded", point=point)
+        elif case.startswith("target"):
+            emit("PointAdded", point={**point, **marker})
+            target = "target_x" if case == "target_set" else None
+            emit("PointRevised", id=fid, dedup_target_id=target)
+            expected = ("merge", target, True)
+        else:
+            if case == "real":
+                for url in (SRC_A, SRC_B):
+                    sdk.register_source(url, "document")
+                sid, fid = [
+                    sdk._create_point("decision", LIMIT, status=status, confidence=confidence,
+                                      extractedFrom=url, dedup=False)["id"]
+                    for url, status, confidence in ((SRC_A, "live", 0.65), (SRC_B, "draft", 0.5))
+                ]
+                point["id"] = fid
+                assert sdk._dedup_content_candidates([fid])["hits"] == 1
+                assert run_retrospective_reconciliation(sdk)["duplicates_folded"] == 1
+                assert sdk.approve_merge(fid, action="merge")["action"] == "merge"
+                assert sdk._promote_point(fid)["promoted"]
+                assert _review_state(sdk, fid) == ("merge", sid, True)
+            else:
+                emit("PointAdded", point={**point, "status": "draft"})
+                emit("PointRevised", id=fid, **marker)
+                if case == "promoted-rejected":
+                    marker["dedup_reviewed"] = "reject"
+                    emit("DedupeRejected", point={"id": fid, **marker})
+                emit("OperatorPromoted" if case == "operator" else "PointPromoted",
+                     point={**point, **marker, "status": "live"})
+            emit("EntityMutated", op="delete", label="Point", id=fid)
+            if case == "restated":
+                point["dedup_target_id"] = "replacement"
+                expected = (None, "replacement", None)
+            elif case == "reviewedonly":
+                point["reviewed"] = False
+                expected = (None, None, False)
+            emit("PointAdded", point=point)
+            if case == "rejectafter":
+                emit("DedupeRejected", point={"id": fid, "dedup_reviewed": "reject"})
+                expected = ("reject", None, None)
+
+        index = fold([json.loads(line) for line in journal.read_text().splitlines() if line.strip()])
+        assert fid in index
+        assert tuple(index[fid].get(k) for k in ("dedup_reviewed", "dedup_target_id", "reviewed")) == expected
+        proj = sdk._get_proj()
+        proj.rebuild(EventLog(str(journal)), confirm_destructive=True)
+        assert _review_state(sdk, fid) == expected
+        proj.rebuild_all(str(events), confirm_destructive=True)
+        assert _review_state(sdk, fid) == expected
+    finally:
+        sdk.close()
+
+
+def test_r22_review_classification():
+    from tortoise.log import TORN_TAIL_HARMLESS_EVENT_TYPES
+    from tortoise.projection import _NO_PROJECTION_FOLD
+
+    for event in ("DedupeRecorded", "DedupeRejected"):
+        assert event not in _NO_PROJECTION_FOLD
+        assert event in TORN_TAIL_HARMLESS_EVENT_TYPES
+
+
+@pytest.mark.parametrize(("claim", "qualified"), [
+    ("Fund A takes 60% (Idea), ✓.", False),
+    ("Fund A takes 60% of the 2027 budget -- idea, verified.", True),
+    ("Fund A takes 60%--idea.", True),
+    ("Fund A takes 60% --- idea.", True),
+    ("Fund A takes 60% — idea, verified by the finance team.", True),
+    ("Service runs with --draft enabled.", False),
+    ("--draft enabled.", False),
+    ("Read-only access is enabled.", False),
+])
+def test_r22_tail_boundaries(claim, qualified):
+    assert mc._qualified_tail(claim) is qualified
+    if "--draft" in claim or "Read-only" in claim:
+        assert not mc._DASH.search(claim)
+
+
+@pytest.mark.parametrize(("status", "live"), [
+    (None, True), ("live", True), ("draft", False), ("deleted", False), ("outdated", False),
+])
+def test_r22_survivor_lifecycle(status, live):
+    assert mc._is_live_survivor({"status": status}) is live
+
+
+@pytest.mark.parametrize("phase", ["assessment", "before", "after", "crash", "both"])
+def test_r22_live_survivor(graph, second_writer, monkeypatch, phase):
+    class Crash(BaseException):
+        pass
+
+    sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+    fid = _add_point(graph, LIMIT, SRC_B)
+    proj = graph._get_proj()
+
+    def status(pid, value):
+        mc._graph_query(second_writer._get_proj().g, "MATCH (p:Point {id:$id}) SET p.status=$value",
+                        {"id": pid, "value": value})
+
+    update = graph._update_point
+    marks = []
+
+    def race(pid, **props):
+        if props.get("dedup_reviewed") != "merge":
+            return update(pid, **props)
+        if phase == "before":
+            status(sid, "draft")
+        result = update(pid, **props)
+        marks.append((pid, bool(result)))
+        if phase == "after":
+            status(sid, "draft")
+        if phase == "crash":
+            raise Crash
+        return result
+
+    if phase in {"assessment", "both"}:
+        status(sid, "draft")
+    if phase == "both":
+        status(fid, "draft")
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_update_point", race)
+        if phase == "crash":
+            with pytest.raises(Crash):
+                run_retrospective_reconciliation(graph)
+            assert marks == [(fid, True)]
+            status(sid, "draft")
+            result = run_retrospective_reconciliation(graph, since="2199-01-01")
+        else:
+            result = run_retrospective_reconciliation(graph)
+    if phase == "both":
+        assert result["duplicates_folded"] == 0 and not marks
+        assert [a["verdict"] for a in result["assessments"]] == ["abstain"]
+        assert graph._promote_point(fid)["promoted"]
+        result = run_retrospective_reconciliation(graph)
+        assert result["mode"] == "incremental" and result["dirty_points"] == 1
+    if phase in {"both", "assessment"}:
+        assert result["duplicates_folded"] == 1
+        assert _review_state(graph, sid) == ("merge", fid, True)
+    else:
+        assert result["duplicates_folded"] == 0
+        assert marks == [(fid, phase != "before")]
+    assert _review_state(graph, fid)[0] is None
+    assert proj.g.ro_query("MATCH (p:Point) WHERE p.id IN $ids AND p.status='live' "
+                           "AND coalesce(p.dedup_reviewed,'') <> 'merge' RETURN p.id",
+                           params={"ids": [sid, fid]}).result_set == [[fid]]
+
+
+@pytest.mark.parametrize("case", ["synthetic", "before_delete", "after_delete", "partial"])
+def test_r22_review_lifetime(graph, tmp_path, monkeypatch, case):
+    from tortoise import projection
+
+    point = {"id": "p", "content": LIMIT, "pointKind": "decision"}
+    add = {"type": "PointAdded", "point": point}
+    revise = {"type": "PointRevised", "id": "p", "dedup_target_id": "old"}
+    delete = {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "p"}
+    expected = (None, None, None)
+    events = tmp_path / "events"
+    events.mkdir()
+    if case == "synthetic":
+        union = projection._union_prewipe_snapshot
+
+        def snapshot(leftover, fresh):
+            merged = union(leftover, fresh)
+            merged["synthetic_events"] = [add, revise]
+            return merged
+
+        monkeypatch.setattr(projection, "_union_prewipe_snapshot", snapshot)
+        expected = (None, "old", None)
+        batches = [[add]]
+    elif case == "partial":
+        promoted = {"type": "PointPromoted", "point": {**point, "reviewed": True, "dedup_target_id": "old"}}
+        batches = [[add, promoted, {"type": "PointAdded", "point": {**point, "dedup_target_id": "new"}}]]
+        expected = (None, "new", True)
+    else:
+        batches = [[add, revise, delete] if case == "before_delete" else [add, delete, revise], [add]]
+    for i, batch in enumerate(batches):
+        (events / f"{i}.jsonl").write_text("".join(json.dumps(event) + "\n" for event in batch))
+    graph._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    assert _review_state(graph, "p") == expected
+
+
+@pytest.mark.parametrize("case", ["draft_snapshot", "incoming_changed", "legacy_changed", "matched_draft", "recovery"])
+def test_r22_status_boundary(graph, case):
+    sid = _add_point(graph, LIMIT, SRC_A)
+    fid = _add_point(graph, LIMIT, SRC_B)
+    proj = graph._get_proj()
+    cas = _marker_snapshot(graph, sid, fid)
+    target = fid if case == "incoming_changed" else sid
+    status = None if case == "legacy_changed" else "draft"
+    mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.status=$status", {"id": target, "status": status})
+    if case in {"draft_snapshot", "matched_draft", "recovery"}:
+        cas = _marker_snapshot(graph, sid, fid)
+    if case in {"draft_snapshot", "incoming_changed", "legacy_changed"}:
+        result = graph._update_point(fid, _cas=cas, dedup_reviewed="merge", dedup_target_id=sid, reviewed=True)
+        assert result == {}
+        assert _review_state(graph, fid)[0] is None
+        return
+    # Even an internally consistent snapshot cannot authorize a draft survivor.
+    graph._fold_source_evidence(sid, [SRC_A], [SRC_B])
+    graph._update_point(fid, dedup_reviewed="merge", dedup_target_id=sid, reviewed=True)
+    anchors, _ = mc._load_reconciliation_anchors(proj, [sid, fid])
+    if case == "matched_draft":
+        assert not mc._fold_endpoints_intact(proj, cas["survivor"], cas["folded"], anchors)
+    else:
+        points = {sid: cas["survivor"], fid: cas["folded"]}
+        pending = {"survivor": sid, "folded": fid, "metadata": mc._fold_metadata((sid, fid), points, anchors)}
+        assert mc._recover_fold_marker(graph, pending)
+        assert _review_state(graph, fid)[0] is None
+
+
+@pytest.mark.parametrize("role", ["s", "f"])
+def test_r22_pending_status(valid_fold_journal, role):
+    entry, points, anchors, sources, meta = valid_fold_journal
+    entry["metadata"] = mc._fold_metadata(("s", "f"), points, anchors)
+    points[role]["status"] = "draft"
+    assert not mc._pending_fold_eligible(None, entry, points, anchors, sources, meta)
+    entry["metadata"] = mc._fold_metadata(("s", "f"), points, anchors)
+    assert mc._pending_fold_eligible(None, entry, points, anchors, sources, meta) == (role == "f")
+
+
+@pytest.mark.parametrize(("claim", "eligible"), [
+    ("Service runs with --draft enabled.", True),
+    ("Service runs with --draft-mode enabled.", True),
+    ("Service runs with --maybe enabled.", True),
+    ("--draft enables preview mode.", True),
+    ("Service runs with --draft=true enabled.", True),
+    ("Service runs with --allow-preview-draft enabled.", True),
+    ("Service runs with --draft enabled — verified.", True),
+    ("Service runs with --draft enabled -- verified.", True),
+    ("--draft enables preview mode — verified.", True),
+    ("--given enables preview mode.", True),
+    ("--2-draft enables preview mode — verified.", True),
+    ("Service runs -- --draft.", True),
+    ("--verbose: Rejected: Service runs.", False),
+    ("--verbose: Idea: Service runs.", False),
+    ("--verbose: Given funding: Service runs.", False),
+    ("--draft: **Rejected**: Service runs.", False),
+    ("CLI: --draft: Rejected: Service runs.", False),
+    ("**--draft**: Rejected: Service runs.", False),
+    ("[--draft] Rejected: Service runs.", False),
+    ("--draft: Service runs.", True),
+    ("CLI: --draft: Service runs.", True),
+    ("[--draft] Service runs.", True),
+    ("--draft=true: Rejected: Service runs.", False),
+    ("--draft=true: Given funding: Service runs.", False),
+    ("--draft=true: Idea: Service runs.", False),
+    ("--mode=fast: Rejected: Service runs.", False),
+    ("--mode=fast: Given funding: Service runs.", False),
+    ("CLI: --mode=fast: Idea: Service runs.", False),
+    ("--mode=fast **Rejected**: Service runs.", False),
+    ("CLI --mode=fast **Rejected**: Service runs.", False),
+    ('--mode="fast": Rejected: Service runs.', False),
+    ('--mode="fast": Given funding: Service runs.', False),
+    ('CLI: --mode="fast": Idea: Service runs.', False),
+    ('--mode="fast" **Rejected**: Service runs.', False),
+    ('--mode="rejected": Service runs.', False),
+    ('--mode="fast": Service runs.', True),
+    ('CLI: --mode="fast": Service runs.', True),
+    ('Kestrel 6" rack uses Redis.', True),
+    ('--mode="fast": Rejected: "Service runs."', False),
+    ("--mode='fast': Rejected: 'Service runs.'", False),
+    ('--mode="":Rejected:Service runs.', False),
+    ("--mode='':Rejected:Service runs.", False),
+    ('--mode=""@host: Rejected: Service runs.', False),
+    ("--mode=''@host: Rejected: Service runs.", False),
+    ('--mode="": Service runs.', True),
+    ("--mode='': Service runs.", True),
+    ('"Note"Rejected: Service runs.', False),
+    ('Kestrel"Rejected": Service runs.', True),
+    ("--mode=fast:Rejected:Service runs.", False),
+    ("--mode=fast:Idea:Service runs.", False),
+    ("--mode=rejected:Service runs.", False),
+    ("--url=https://kestrel.dev:Rejected:Service runs.", False),
+    ("--addr=host:8080:Rejected:Service runs.", False),
+    ("--mode=fast:Service runs.", True),
+    ("(--mode=' ') Rejected: Service runs.", False),
+    ("(--mode=' a') Rejected: Service runs.", False),
+    ("[--mode=' '] Rejected: Service runs.", False),
+    ("(--mode=fast__mode) Rejected: Service runs.", False),
+    ("**fast__mode**: Rejected: Service runs.", False),
+    ("Service runs (**fast__mode**, Draft).", False),
+    ('(--mode=" a") Rejected: Service runs.', False),
+    ("(--mode=' )') Rejected: Service runs.", False),
+    ('(--mode=" )") Rejected: Service runs.', False),
+    ("(--mode=' a) Rejected: 'Service runs.'", False),
+    ('(--mode=" a) Rejected: "Service runs."', False),
+    ("(--mode='a) Rejected: 'Service runs.'", False),
+    ('(--mode="a) Rejected: "Service runs."', False),
+    ("[--mode=' a] Rejected: 'Service runs.'", False),
+    ('[--mode=" a] Rejected: "Service runs."', False),
+    ("(--mode=' a) Rejected: x'] Service runs.", False),
+    ("[--mode=' a] Rejected: x') Service runs.", False),
+    ('"Note ": Rejected: Service runs.', False),
+    ("(--mode=* ) Rejected: Service runs.", False),
+    ("--mode=fast:11) Rejected: Service runs.", False),
+    ("--mode=fast:12) Rejected: Service runs.", False),
+    ("--mode=fast:20) Rejected: Service runs.", False),
+    ("--addr=host:8080:12) Idea: Service runs.", False),
+    ("--mode=fast:12. Rejected: Service runs.", False),
+    ("mode=fast:1. [Rejected] Service runs.", False),
+    ("--mode='fast: 1) Rejected: 'Service runs.'", False),
+    ("--mode='fast: (note) Rejected: 'Service runs.'", False),
+    ('mode="AA": 1) Rejected: "Service runs."', False),
+    ("mode='AA': 1) Rejected: 'Service runs.'", False),
+    ('mode=""@host: 1) Rejected: "Service runs."', False),
+    ("mode=''@host: 1) Rejected: 'Service runs.'", False),
+    ("[[']Rejected: Service runs.", False),
+    ("mode='a: k='a:1) ': Rejected: 'Service runs.'", False),
+    ("mode='rejected: 'Service runs.'", False),
+    ("mode='a: [note]: Rejected: 'Service runs.'", False),
+    ("mode='a: [(--@ok)] Given funding: 'Service runs.'", False),
+    ("mode='a: (note) : Rejected: 'Service runs.'", False),
+    ("mode='a: [ok: now] Rejected: 'Service runs.'", False),
+    ("mode='a: (note) Rejected: 'Service runs.'", False),
+    ("mode='a: [(Rejected)]: note: 'Service runs.'", False),
+    ('mode=\'ok: k="bb: safe" Rejected: \'Service runs.\'', False),
+    ('mode=\'ok: k="a: Rejected: " (note) Rejected: \'Service runs.\'', False),
+    ("mode='a: note: Rejected: 'Service runs.'", False),
+    ("mode='a:1) ok: 'runs'", True),
+    ("addr=host:8080 Service runs.", True),
+    ("ratio=a:1.5 Service runs.", True),
+    ('mode="fast: safe" enabled.', True),
+    ("--mode=fast:1) Rejected: Service runs.", False),
+    ("--mode=fast:1) Idea: Service runs.", False),
+    ("--mode=fast:1) Given funding: Service runs.", False),
+    ("--addr=host:8080:1) Rejected: Service runs.", False),
+    ("--mode=fast:1. Rejected: Service runs.", False),
+    ("--mode=fast:1) Service runs.", True),
+    ("--ratio=a:1.5:Rejected:Service runs.", False),
+    ("--ratio=a:1.5:Service runs.", True),
+    ("--mode='fast: Rejected: 'Service runs.'", False),
+    ("--mode=' a: Rejected: 'Service runs.'", False),
+    ('--mode="fast: Rejected: "Service runs."', False),
+    ('--mode=" a: Rejected: "Service runs."', False),
+    ("--mode='fast: Rejected: Service runs.'", False),
+    ('--mode="fast: Rejected: Service runs."', False),
+    ("--mode='fast: Service runs.'", True),
+    ('(6") Rejected: "Service runs."', False),
+    ("(Owners') Rejected: 'Service runs.'", False),
+    ("**--mode=' a**: Rejected: 'Service runs.'", False),
+    ('**6"**: Rejected: "Service runs."', False),
+    ("(Owners') Service runs. 'ok'", True),
+    ('(6") Service runs. "ok"', True),
+    *((f'--mode="fast_mode": {label}: Service runs.', False)
+      for label in ("Rejected", "Given funding", "Idea")),
+    *((f"--mode={value}: Rejected: Service runs.", False) for value in (
+        '"fast_v2"', '""', '" "', '"a*b_c(1"', '"fast:a"', "'fast_mode'", "''",
+        "'fast mode'", "'fast (mode'", "fast+safe", "fast@host", "a=b",
+    )),
+    *((f"{prefix} Service runs.", False) for prefix in (
+        "--mode=fast+safe(Rejected):", "--mode=fast+safe[Rejected]:",
+        "--mode=fast+safe—Rejected:", "--mode=fast+safe–Rejected:", "--mode=fast+safe：Rejected:",
+        "--url=https://kestrel.dev: Rejected:", "--addr=host:8080: Rejected:",
+        "--mode=fast+safe **Rejected**:", "CLI --mode=fast+safe **Rejected**:",
+        '(--mode="fast_mode") Rejected:', '(--mode="a*b") Rejected:', '(--mode="") Rejected:',
+        '(--mode=" ") Rejected:', "(--mode='a*b') Rejected:", "**fast_mode**: Rejected:",
+        '"fast_mode": Rejected:', '"": Rejected:', "(Owners' note) Rejected:", '(Note " draft) Rejected:',
+        '--mode="Given funding":', "--mode=fast+draft:", "--mode=draft@host:", 'status="rejected":',
+    )),
+    ("--mode=fast--Given funding.", False),
+    ("Service runs (**fast_mode**, Draft).", False),
+    ('Service runs ("a*b", Draft).', False),
+    ("(Owners' note) Service runs.", True),
+    ('--mode="fast_mode": Service runs.', True),
+    ("--mode='fast mode': Service runs.", True),
+    ('(--mode=" ") Service runs.', True),
+    ("--url=https://kestrel.dev: Service runs.", True),
+    ("--addr=host:8080: Service runs.", True),
+    ("--draft=true: Service runs.", True),
+    ("CLI: --mode=fast: Service runs.", True),
+    ("Service runs with --draft=true enabled — verified.", True),
+    ("--draft=draft: Service runs.", False),
+    ("status=rejected: Service runs.", False),
+    ("3 are online.", True),
+    ("Kestrel runs in draft2 mode.", True),
+    ("Kestrel runs in draft0 mode.", True),
+    ("Kestrel runs in draft9 mode.", True),
+    ("Kestrel uses Maybe2 for previews.", True),
+    ("Service runs with `--draft` enabled.", True),
+    ("Service runs with “--draft” enabled — verified.", True),
+    ('Service runs with "--draft" enabled.', True),
+    ("Service runs with '--draft' enabled.", True),
+    ("Service runs with ‘--draft’ enabled.", True),
+    ("Service runs with (--draft) enabled.", True),
+    ("Service runs with [--draft] enabled.", True),
+    ("Service runs with **--draft** enabled.", True),
+    ("Service runs with _--draft_ enabled.", True),
+    ("Service runs with\t--draft\nenabled.", True),
+    ("Service runs with --provided enabled.", True),
+    ("Service runs with --allow-provided-data enabled.", True),
+    ("Service runs with --given that value.", True),
+    ("Service runs with --DRAFT enabled.", True),
+    ("Kestrel provided --draft.", True),
+    ("Service runs with --a-draft enabled.", True),
+    ("Service runs with --z-draft enabled.", True),
+    ("Service runs with --0-draft enabled.", True),
+    ("Service runs with --9-draft enabled.", True),
+    ("Service runs with --draft-a enabled.", True),
+    ("Service runs with --draft-z enabled.", True),
+    ("Service runs with --allow-0-draft enabled.", True),
+    ("Service runs with --allow-9-draft enabled.", True),
+    ("Service runs, provided --draft is enabled.", False),
+    ("Service runs provided that --draft is enabled.", False),
+    ("Service runs with --draft- enabled.", False),
+    ("Service runs with --draft-- enabled.", False),
+    ("Service runs with ---draft enabled.", False),
+    ("Service runs with a--draft enabled.", False),
+    ("Service runs -- --draft, rejected.", False),
+    ("Service runs with --draft=draft enabled.", False),
+    ("Fund A takes 60% -- not confirmed.", False),
+    ("Service runs with -draft enabled.", False),
+    ("Service runs with --draft enabled — draft.", False),
+    ("Service runs with --draft enabled -- not confirmed.", False),
+    ("Service runs with --draft enabled — verified (Q4), not confirmed.", False),
+    ("Service runs with --draft-mode=draft enabled.", False),
+    ("Service runs --draft--idea.", False),
+    ("- Draft: Service runs.", False),
+    ("-- Draft: Service runs.", False),
+    ("Draft: Service runs with --draft enabled.", False),
+    ("Draft: Service runs with --verbose enabled.", False),
+    ("Service runs in draft mode.", False),
+    ("Fund A takes 60% of the 2027 budget -- idea, verified.", False),
+    ("Fund A takes 60%--idea.", False),
+    ("Fund A takes 60%--draft.", False),
+    ("Fund A takes 60% -- draft.", False),
+    ('mode=\'a: k="x: y" [ok] Rejected: \'Service runs.\'', False),
+    ('mode=\'a: k="x: y" [ok] Given funding: \'Service runs.\'', False),
+    ('mode=\'a: k="b: Rejected: " [ok] Service runs.\'', False),
+    ("--mode=fast:12) [Note] / Rejected: Service runs.", False),
+    ("--mode=fast:12) (Note) | Rejected: Service runs.", False),
+    ("--mode=fast:12) [Note], Rejected: Service runs.", False),
+    ("--mode=fast:12) (Note); Rejected: Service runs.", False),
+    ("mode='a: 12) [Note] / Rejected: 'Service runs.'", False),
+    ("--mode=fast:12) --debug Given funding: Service runs.", False),
+    ("--mode=fast:12) --debug --verbose Given funding: Service runs.", False),
+    ("--mode=fast Given funding: Service runs.", False),
+    ("--draft is enabled — verified.", True),
+    ("--mode=fast:1.2) Rejected: Service runs.", False),
+    ("--mode=fast:1.2. Rejected: Service runs.", False),
+    ("--mode=fast:1.2.3) Rejected: Service runs.", False),
+    ('mode=\'a: k="a: b" Rejected: "Service runs."', False),
+    ('k="a: b" [ok] Rejected: "Service runs."', False),
+    ("k='a: b' [ok] Rejected: 'Service runs.'", False),
+    ('mode=\'ok\': k="x: y" [ok] Rejected: \'Service runs.\'', False),
+    ('mode=""@x: Kestrel provided 10 seats.', True),
+    ("mode=''@x: Kestrel provided 10 seats.", True),
+    ('mode="a: x" [(--@ok)] Kestrel provided 10 seats.', False),
+    ("Service runs (Q4), rejected (Q3), confirmed.", False),
+    ("：Rejected: Service runs.", False),
+    ("False (note) : Service runs.", False),
+    ("False (note): Service runs.", False),
+    ("False (ok: now) Service runs.", False),
+    ("[Not] Service runs.", False),
+    ("False positive (v2) is active.", True),
+    ("Kestrel (v2): Service runs.", True),
+    ("(a)-b: Rejected: Service runs.", False),
+    ("(a)-2: Rejected: Service runs.", False),
+    ("(a)-b='x: Rejected: 'Service runs.'", False),
+    ("**Kestrel**-v2 **Rejected**: Service runs.", False),
+    ("**Not**-v2: Service runs.", False),
+    ("Q: Service runs.", False),
+    ("a='x: y' b='z' [ok] Rejected: 'Service runs.'", False),
+    (", Rejected: Service runs.", False),
+    ("; Rejected: Service runs.", False),
+    ('(a)-b="x: y" Rejected: Service runs.', False),
+    ("(a)-b: Kestrel provided 10 seats.", True),
+    ('k="x: y" Given funding: Service runs.', False),
+    ('k="x: y" Given funding: Kestrel is active.', False),
+    ("mode=fast Given funding: Service runs.", False),
+    ('mode=\'a: k="x: y" Given funding: Service runs.\'', False),
+    ('mode=\'a: k="x: y" Given funding: \'Service runs.\'', False),
+    ("--mode=fast 1) Rejected: Service runs.", False),
+    ("--debug 1) Rejected: Service runs.", False),
+    ("--mode=fast 1.2) [Note] / Rejected: Service runs.", False),
+    ("--mode=fast:12) --debug 1.2) Rejected: Service runs.", False),
+    ("--mode=fast:12) --debug 1.2. Given funding: Service runs.", False),
+    ("--mode=fast:12) [Note] / A. Given funding: Service runs.", False),
+    ("A. Given funding: Service runs.", False),
+    ("1.2. Given funding: Service runs.", False),
+    ("mode='a:Rejected: 'Service runs.'", False),
+    ("mode='a: Rejected (Note) : 'Service runs.'", False),
+    ("mode='a: Rejected (Note): 'Service runs.'", False),
+    ("mode='a: False (ok: now) 'Service runs.'", False),
+    ('mode=\'a: k="a: Rejected: " [ok] \'Service runs.\'', False),
+    ("mode='a: False (ok) (Note): 'Service runs.'", False),
+    ("**Rejected** (Note): Service runs.", False),
+    ('**Rejected**-a="x: y" Service runs.', False),
+    ('**Not**-a="x: y" Note: Service runs.', False),
+    ("False a b c k='x -- (ok): 'Service runs.'", False),
+    ("Given funding — Kestrel is active.", False),
+    ("***Kestrel** provided 10 seats.", True),
+    ("mode=fast Given funding — Service runs.", False),
+    ('k="x: y" Given funding — Service runs.', False),
+    ("mode=fast Given funding - Service runs.", False),
+    ("mode=fast Given funding, Service runs.", False),
+    ("mode=fast When funded, Service runs.", False),
+    ("--debug 1) Given funding — Service runs.", False),
+    ("--debug 1) Given funding – Service runs.", False),
+    ("--debug 1.2) Given funding — Service runs.", False),
+    ("--debug 1) [Note] / Given funding — Service runs.", False),
+    ("--debug 1) --mode=fast Given funding — Service runs.", False),
+    ("--debug 1) Given funding — Kestrel is active.", False),
+    ("mode=fast 1) Given funding — Service runs.", False),
+    ("--debug 1) Given funding, Service runs.", False),
+    ("--debug Given funding — Service runs.", False),
+    ("--debug 1) [Rejected] Service runs.", False),
+    ("mode=fast [Rejected] Service runs.", False),
+    ("--debug 1) [Note] Is Kestrel active.", False),
+    ("--debug 1) [Note] / Is Kestrel active.", False),
+    ("--debug 1) [Note] | Is Kestrel active.", False),
+    ("False / [Note] Service runs.", False),
+    ("Note / Given funding — Service runs.", False),
+    ("mode='a: Given funding — 'Service runs.'", False),
+    ("mode='x Given funding — 'Service runs.'", False),
+    ("--draft will: Service runs.", False),
+    ("--draft is: Service runs.", False),
+    ("--debug 1) Service runs — verified.", True),
+    ("mode=fast Service runs — verified.", True),
+    ("mode=fast is enabled — verified.", True),
+    ("--debug 1) Verified: Service runs.", True),
+    ("--debug 1) [Note] Service runs.", True),
+    ('mode="a: x" [:ok] Kestrel provided 10 seats.', True),
+    ("1)Rejected: Service runs.", False),
+    ("1.2)Rejected: Service runs.", False),
+    ("A)Rejected: Service runs.", False),
+    ("--debug 1)Rejected: Service runs.", False),
+    ("--mode=fast:1)Rejected: Service runs.", False),
+    ("--mode=fast:1.2)Rejected: Service runs.", False),
+    ("1)Given funding — Service runs.", False),
+    ("A)Given funding, Service runs.", False),
+    ("1)Service runs.", True),
+    ("1.5 seconds is fast.", True),
+    ("U.S. policy is active.", True),
+    ("mode='a: False (ok) — 'Service runs.", False),
+    ("(Note, Given funding): Service runs.", False),
+    ("(Note; Given funding): Service runs.", False),
+    ("**Rejected: Service runs.", False),
+    ("mode='x Given funding: 'Service runs.", False),
+    ("mode='ok'Given funding: Service runs.", False),
+    ("mode='ok'k=x Given funding: Service runs.", False),
+    ("False mode='x — 'Service runs.", False),
+    ("False a b mode='x — 'Service runs.", True),
+    ('a=\': b="(ok) is \' " , : Service runs.', False),
+    ('x y z a=\': b="1. 1) \' " — [Note] is Service runs.', False),
+    ('a=\': b=": \'False "c d — Service runs.', False),
+    ('mode="ok""Rejected": Service runs.', False),
+    ('"not" Kestrel is active.', True),
+    ("1.Given funding — Service runs.", False),
+    ("False | [Note] Service runs.", False),
+    ("Kestrel, is active.", True),
+    ("Kestrel, Given funding: Service runs.", False),
+    ("mode='x is a b c d — ok.'", True),
+    ("--debug 1) [Note] is Kestrel active.", False),
+    ("--debug 1) # Given funding — Service runs.", False),
+    ("--debug 1) # When funded, Service runs.", False),
+    ("--debug 1) ## Given funding, Service runs.", False),
+    ("--debug 1) ## Given funding: Service runs.", False),
+    ("mode=fast # Given funding: Service runs.", False),
+    ("mode=fast ## Given funding, Service runs.", False),
+    ("mode=fast # is Kestrel active.", False),
+    ('mode=fast # "Rejected": Service runs.', False),
+    ('mode=fast #"Rejected": Service runs.', False),
+    ("mode=fast given funding — Service runs.", False),
+    ("Kestrel & Team provided 10 seats.", False),
+    ("## Kestrel provided 10 seats.", True),
+    ("--debug 1) ## Service runs.", True),
+    ("Kestrel #2 is active.", True),
+    ("Kestrel ... is active.", True),
+    ("--debug Has Kestrel enabled backups", False),
+    ("mode=fast Has Kestrel enabled backups", False),
+    ("--debug 1) --verbose Has Kestrel enabled backups", False),
+    ("--debug 1) --verbose Is Kestrel active.", False),
+    ("--debug 1) mode=fast Is Kestrel active.", False),
+    ("--debug 1) **Note** Is Kestrel active.", False),
+    ("--debug 1) “Note” Is Kestrel active.", False),
+    ("--debug is enabled — verified.", True),
+    ("--debug 1) **Kestrel** is active.", True),
+    ("Kestrel (v2) has Redis enabled.", True),
+    ("mode=fast is Linux only.", True),
+    ("(Note): Given funding: Service runs.", False),
+    ("(Note): [Note] is Kestrel active.", False),
+    ("mode=fast:1. is Kestrel active.", False),
+    ("Kestrel, has provided 10 seats.", False),
+    ("/ Kestrel provided 10 seats.", True),
+    ("Kestrel 1) Team provided 10 seats.", False),
+    ("1)Kestrel provided 10 seats.", True),
+    ("mode=fast % Is Kestrel active.", False),
+    ("mode=fast % Given funding, Service runs.", False),
+    ("--debug 1) % Is Kestrel active.", False),
+    ("--debug 1) % Given funding, Service runs.", False),
+    ("--debug 1) % is Kestrel active.", False),
+    ("mode=fast # % Is Kestrel active.", False),
+    ("mode=fast # % Given funding, Service runs.", False),
+    ("--debug 1) ### % Is Kestrel active.", False),
+    ("--debug 1) ### % Given funding, Service runs.", False),
+    ("mode=fast % Service runs.", True),
+    ("Kestrel grew 20% — verified.", True),
+    ("Kestrel % Team provided 10 seats.", False),
+    ("% Kestrel provided 10 seats.", True),
+    ("--debug 1)% Given funding, Service runs.", False),
+    ("Kestrel %% Team provided 10 seats.", False),
+    ("Kestrel %# Team provided 10 seats.", False),
+    ("Kestrel %/ Team provided 10 seats.", False),
+    ("mode=fast %# is Kestrel active.", False),
+    ("Kestrel %# Is Kestrel active.", False),
+    ("Kestrel %# Given funding, Service runs.", False),
+    ("Kestrel %/ is Kestrel active.", False),
+    ("Kestrel %| is Kestrel active.", False),
+    ("Kestrel % Is Kestrel active.", False),
+    ("Kestrel % Given funding, Service runs.", False),
+    ("Kestrel // Team provided 10 seats.", False),
+    ("mode=fast % @ Is Kestrel active.", False),
+    ("mode=fast % ! Given funding, Service runs.", False),
+    ("--debug 1) % = Is Kestrel active.", False),
+    ("mode=fast … Is Kestrel active.", False),
+    ("mode=fast @ Given funding, Service runs.", False),
+    ("--debug 1) @ is Kestrel active.", False),
+    ("--debug 1) … is Kestrel active.", False),
+    ("Kestrel @ Given funding, Service runs.", False),
+    ("Kestrel ! Team provided 10 seats.", False),
+    ("mode=fast @ Service runs.", True),
+    ("mode=fast … Service runs.", True),
+    ("Kestrel costs $100 — verified.", True),
+    ("! Kestrel provided 10 seats.", True),
+    ("Kestrel! is active.", False),
+    ("--debug 1) , is Kestrel active.", False),
+    ("mode=fast # , is Kestrel active.", False),
+    ("--debug 1) ... is Kestrel active.", False),
+    ("Kestrel ... Is Kestrel active.", False),
+    ("Kestrel & Given funding, Service runs.", False),
+    ("Kestrel %% Is Kestrel active — verified.", False),
+    ('mode=fast @"Rejected": Service runs.', False),
+    ("Café provided 10 seats.", True),
+    ("Kestrel*Rejected*: Service runs.", True),
+    ("Kestrel`Rejected`: Service runs.", True),
+    ("Kestrel~Rejected~: Service runs.", True),
+    ("Kestrel * Given funding: Service runs.", False),
+    ("Kestrel ~ Given funding — Service runs.", False),
+    ("Kestrel * Team provided 10 seats.", False),
+    ("Kestrel ** Is Kestrel active.", False),
+    ("Kestrel ` Given funding, Service runs.", False),
+    ("Kestrel _ Given funding, Service runs.", False),
+    ("--debug 1) * is Kestrel active.", False),
+    ('mode=fast *"Rejected": Service runs.', False),
+    ("Kestrel * is active.", True),
+    ("Kestrel * Service runs.", True),
+    ("~ Kestrel provided 10 seats.", True),
+    ("Café * Rejected: Service runs.", False),
+    ("Cafe * Rejected: Service runs.", False),
+    ("Café: Given funding, Service runs.", False),
+    ("Café: Is Kestrel active.", False),
+    ("Café: Rejected: Service runs.", False),
+    ("Über: Given funding, Service runs.", False),
+    ("Über * Rejected: Service runs.", False),
+    ("Über provided 10 seats.", True),
+    ("日本語: Given funding, Service runs.", False),
+    ("日本語 * Rejected: Service runs.", False),
+    ("(a)-é: Rejected: Service runs.", False),
+    ('Café"Rejected": Service runs.', True),
+    ("Kestrel*: Rejected: Service runs.", False),
+    ("Kestrel**: Rejected: Service runs.", False),
+    ("Café*: Rejected: Service runs.", False),
+    ("Kestrel*: Given funding, Service runs.", False),
+    ("Kestrel*: Is Kestrel active.", False),
+    ("Kestrel* Given funding: Service runs.", False),
+    ("Kestrel~ Given funding: Service runs.", False),
+    ("Kestrel` Given funding: Service runs.", False),
+    ('Kestrel" Given funding: Service runs.', False),
+    ("Kestrel_ Given funding: Service runs.", False),
+    ("Kestrel__ Given funding, Service runs.", False),
+    ("Kestrel_: Rejected: Service runs.", False),
+    ("Kestrel*Rejected: Service runs.", False),
+    ("Kestrel*: Service runs.", True),
+    ("Kestrel_ is active.", True),
+    ('日本語"Rejected": Service runs.', True),
+    ('Cafe\u0301"Rejected": Service runs.', True),
+    ('Ελλάδα"Rejected": Service runs.', True),
+    ('Кафе"Rejected": Service runs.', True),
+    ("Cafe\u0301 provided 10 seats.", True),
+    ("Cafe\u0301 * Rejected: Service runs.", False),
+    ("Cafe\u0301: Given funding, Service runs.", False),
+    ("Ελλάδα: Given funding, Service runs.", False),
+    ("Кафе: Rejected: Service runs.", False),
+    ("日本語 is active.", True),
+    ("Ελλάδα provided 10 seats.", True),
+    ("Кафе provided 10 seats.", True),
+    ("Ifé is active.", True),
+    ("Can\u0303 is active.", True),
+    ("Fund A takes 60% — Noël.", True),
+    ("Fund A takes 60% (Q4), 日本語, idea.", False),
+    ('Kestrel\u0301"Rejected": Service runs.', True),
+    ('हिन्दी"Rejected": Service runs.', True),
+    ("हिन्दी: Given funding, Service runs.", False),
+    ("日本語*: Rejected: Service runs.", False),
+    ("日本語 — Given funding, Service runs.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified in हिन्दी.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified in Hindi.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified in 日本語.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), हिन्दी में सत्यापित.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), वित्त विभाग.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified by the finance team.", False),
+    ("Fund A takes 60% of the 2027 budget (not confirmed), verified by the finance team.", True),
+    ("Fund A takes 60% of the 2027 budget (not confirmed), verified here in हिन्दी.", False),
+    ("Fund A takes 60% of the 2027 budget (not confirmed), verified here in हिन्\u200dदी.", False),
+    ("Fund A takes 60% of the 2027 budget (not confirmed), verified here in हिन्\u200cदी.", False),
+    ("Fund A takes 60% of the 2027 budget (not confirmed), verified here in हिन्\u200c\u200dदी.", False),
+    ("Fund A takes 60% — not\u0301able.", True),
+    ("Kestrel uses draft\u0301able mode.", True),
+    ("Kestrel*: Rejected: Service runs.*", False),
+    ("Kestrel*: Rejected: Service runs.**", False),
+    ("Kestrel**: Rejected: Service runs.***", False),
+    ("Kestrel*: Rejected: Service runs.* Verified.", False),
+    ("Kestrel*: Given funding, Service runs.**", False),
+    ("Kestrel*: Is Kestrel active.**", False),
+    ("Kestrel~: Rejected: Service runs.~~", False),
+    ("Kestrel*Rejected**: Service runs.", False),
+    ("Kestrel*a:Rejected*: Service runs.", False),
+    ("Kestrel*a Rejected*: Service runs.", False),
+    ("Kestrel*Rejected*: Given funding, Service runs.", False),
+    ("Kestrel*Rejected* Given funding, Service runs.", False),
+    ("Kestrel*Rejected* is active.", True),
+    ("Kestrel*Rejected* Team provided 10 seats.", False),
+    ('Kestrel*v2*"Rejected": Service runs.', False),
+    ("Kestrel*v2*% Given funding, Service runs.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified here in हिन्दी.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified here in हिन्\u200dदी.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified here in हिन्\u200cदी.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified here in Hindi.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified here in 日本語.", False),
+    ('हिन्\u200cदी"Rejected": Service runs.', True),
+    ("Kestrel*a|Rejected*: Service runs.", False),
+    ("Kestrel*a/Rejected*: Service runs.", False),
+    ("Kestrel*a,Rejected*: Service runs.", False),
+    ("Kestrel*a;Rejected*: Service runs.", False),
+    ("Kestrel*a=Rejected*: Service runs.", False),
+    ("Kestrel*a@Rejected*: Service runs.", False),
+    ("Kestrel*a!Rejected*: Service runs.", False),
+    ("Kestrel*:Rejected*: Service runs.", False),
+    ("Kestrel*a|Given*: Service runs.", False),
+    ("Kestrel*a=Given*: Service runs.", False),
+    ("Kestrel*a@Given*: Service runs.", False),
+    ("Kestrel*हिन्दी*: Service runs.", True),
+    ("Kestrel operates in Case\u0301.", True),
+    ("Draft\u200c: Service runs.", False),
+    ("Rejected\u200d: Service runs.", False),
+    ("Given\u200c funding, Service runs.", False),
+    ("Fund A takes 60% (Idea\u200d), verified.", False),
+    ("Kestrel*a|Rejected\u200c*: Service runs.", False),
+    ("Draft\u200c\u200d: Service runs.", False),
+    ("Kestrel*Rejected\u200c*: Service runs.", False),
+    ("Kestrel\u200c*Rejected*: Service runs.", False),
+    ("Won't\u200d enable preview.", False),
+    ("a\u200cDraft: Service runs.", False),
+    ("हिन्दी\u200cDraft: Service runs.", False),
+    ("Draft\u200cहिन्दी: Service runs.", False),
+    ("हिन्दी\u200c… Given funding: Service runs.", False),
+    ("Fund A takes 60% of the 2027 budget (Idea), verified here in हिन्\u200c\u200dदी.", False),
+    ("Kestrel**a@Given funding**: Service runs.", False),
+    ("Kestrel**a@Given**: Service runs.", False),
+    ("Kestrel**a!Given**: Service runs.", False),
+    ("Kestrel~~a@Given~~: Service runs.", False),
+    ("Kestrel``a@Given``: Service runs.", False),
+    ("Kestrel***a@Given**: Service runs.", False),
+    ("Kestrel**a@is**: Service runs.", False),
+    ("Kestrel~~a@is~~: Service runs.", False),
+    ("Kestrel``a@is``: Service runs.", False),
+    ("(a@Given): Service runs.", False),
+    ("(a@given): Service runs.", False),
+    ("(a@Is Kestrel active): Service runs.", False),
+    ("(a:is): Service runs.", False),
+    ("(a|is): Service runs.", False),
+    ("(a/is): Service runs.", False),
+    ("(a, is): Service runs.", False),
+    ("(a; is): Service runs.", False),
+    ("(a=is): Service runs.", False),
+    ("(a：is): Service runs.", False),
+    ("(a:____ is): Service runs.", False),
+    ("(a_ Given): Service runs.", False),
+    ("(a -Given): Service runs.", False),
+    ("(a 'Given): Service runs.", False),
+    ("[a!Given funding]: Service runs.", False),
+    ("**a@Given funding**: Service runs.", False),
+    ("**1. Given funding**: Service runs.", False),
+    ("Kestrel**a 'Given**: Service runs.", False),
+    ("Kestrel*a#Given*: Service runs.", False),
+    ("Kestrel*a&Given*: Service runs.", False),
+    ("Kestrel*a%Given*: Service runs.", False),
+    ("20%*Rejected*: Service runs.", False),
+    ("20% is: Service runs.", False),
+    ("Fund A takes 60% of the 2027 budget (a @ Given funding).", False),
+    ("C# is active.", True),
+    ("(pre-given): Service runs.", True),
+    ("(app.when): Service runs.", True),
+    ("(fast_given): Service runs.", True),
+    ("(fast___given): Service runs.", True),
+    ('"Kestrel (v2) is active."', True),
+    ('"U.S. is active."', True),
+    ('"Kestrel! is active."', False),
+    ("Kestrel**Rejected**: Service runs.", True),
+    ("Kestrel**a@is** is active.", True),
+    ("Kestrel*हिन्\u200dदी* is active.", True),
+    ("(a: @ is): Service runs.", False),
+    ('mode="don\'t" Service runs.', True),
+    ("Option\ufe0f: Service runs.", False),
+    ("Service runs. (Option\ufe0e)", False),
+    ("Option\u034f: Service runs.", False),
+    ("Option\U000e0100: Service runs.", False),
+    ("Option\u180b: Service runs.", False),
+    ("Option\u180f: Service runs.", False),
+    ("Option\u17b4: Service runs.", False),
+    ("Kestrel*Option\ufe0f*: Service runs.", False),
+    ("Kestrel\ufe0f*Rejected*: Service runs.", False),
+    ("Service runs. (Rejected)\u200c.", False),
+    ("Service runs. (Rejected)\ufe0f.", False),
+    ("Service runs. (Rejected)\u200b.", False),
+    ("Service runs. (Rejected)\u200c (v2).", False),
+    ("Service runs. (Rejected)\u200c, verified.", False),
+    ("Service runs. (Rejected)\u200c — verified.", False),
+    ("Service runs. (we_don’t).", False),
+    ("Service runs. (we_don't).", False),
+    ("Service runs. (we_don't_now).", False),
+    ("We_don't: Kestrel is active.", False),
+    ("Service runs. (we DON'T).", False),
+    ("Kestrel%Given funding, Service runs.", False),
+    ("Kestrel%Option, Service runs.", False),
+    ("Kestrel%Is Kestrel active.", False),
+    ("Kestrel%*Given* is active.", False),
+    ("60% Given funding, Service runs.", False),
+    ("Kestrel&Given funding, Service runs.", False),
+    ("Kestrel#Given funding, Service runs.", False),
+    ("(is Kestrel active): Service runs.", False),
+    ("(a _Given_): Service runs.", False),
+    ("हिन्दी\ufe0f runs.", True),
+    ("Service runs. (2don't).", True),
+    ("Service runs. (don't2).", True),
+    ("Op\ufe0ftion: Service runs.", False),
+    ("Dr\u200baft: Service runs.", False),
+    ("Service runs. (Re\u200cjected).", False),
+    ("Kestrel*Op\u034ftion*: Service runs.", False),
+    ("Service runs. (we_do\u200bn’t).", False),
+    ("Kestrel%Gi\ufe0fven funding, Service runs.", False),
+    ("Service runs. (we_don\u200b’t).", False),
+    ("Option\u3164: Service runs.", False),
+    ("Op\u3164tion: Service runs.", False),
+    ('mode="a: b" 20% savings.', True),
+    ('mode="a: b" Kestrel*v2* is active.', True),
+    ("Op\u2065tion: Service runs.", False),
+    ("Op\ufff0tion: Service runs.", False),
+    ("Op\U000e0000tion: Service runs.", False),
+    ("Op\U000e01f0tion: Service runs.", False),
+    ("Op\U000e0ffftion: Service runs.", False),
+    ("a\u200cDr\u200baft: Service runs.", False),
+    ("a\u200bDr\u200baft: Service runs.", False),
+    ("a\u200cd\u200braft: Service runs.", False),
+    ("Service runs. (a\u200cRe\u200bjected).", False),
+    ("Service runs. (2\u200cdo\u200bn’t).", False),
+    ("a\u200c'Gi\u200bven: Service runs.", False),
+    ("a\u200chypo\u200bthetically: Service runs.", False),
+    ("Service runs with --dr\u200baft- enabled.", False),
+    ("Service runs with --draft\u200b- enabled.", False),
+    ("Service runs in \u200b case of fire.", False),
+    ("Kestrel is in pro\u00adduction.", True),
+    ("Kestrel is not\u200b active.", True),
+    ("Plan I F\u200b runs.", True),
+    ("a\u200cDr\u3164aft: Service runs.", False),
+    ("a\u200cDr\u115faft: Service runs.", False),
+    ("a\u200cDr\u1160aft: Service runs.", False),
+    ("a\u200cDr\uffa0aft: Service runs.", False),
+    ("Service runs. (2\u200cdo\u200bn\u2018t).", False),
+    ("Service runs. (2\u200cdon\u200b\u2018\u200bt).", False),
+    ("Service runs. (2\u200cdon\u200b'\u200bt).", False),
+    ("a\u200chypo\u200bthetically\u2019: Service runs.", False),
+    ("a\u200c''''hypo\u200bthetically'''': Service runs.", False),
+    ("a\u200ch\u200by\u200bp\u200bo\u200bt\u200bh\u200be\u200bt\u200bi\u200bc\u200ba\u200bll\u200by: Service runs.", False),
+    ("Service runs in\u200bcase of fire.", False),
+    ("Service runs subject\u200bto approval.", False),
+    ("Service runs given\u200bthat funding arrives.", False),
+    ("Service runs i\u200bn\u200bc\u200base of fire.", False),
+    ("Service runs subj\u200bect\u200bto approval.", False),
+    ("Service runs in\u200bthe event of failure.", False),
+    ("Service runs in\u200bth\u200be event of failure.", False),
+    ("Service runs in th\u200be\u200bevent of failure.", False),
+    ("Service runs as\u200blong as funding holds.", False),
+    ("Service runs as\u200blo\u200bng as funding holds.", False),
+    ("Service runs as lo\u200bng\u200bas funding holds.", False),
+    ("Service runs x\u200cin ca\u200bse of fire.", False),
+    ("Service runs x\u200cin \u200b ca\u200bse of fire.", False),
+    ("Service runs in ca\u200bse\u3164x of fire.", False),
+    ("Service runs x\u200cin ca\u200bse'\u200cy of fire.", False),
+    ("Service runs x\u200c'i\u200bn ca\u200bse\u200cy of fire.", False),
+    ("Service runs x\u200cas lo\u200bng as\u200cy funding holds.", False),
+    ("Service runs x\u200cin th\u200be ev\u200bent\u200cy of failure.", False),
+    ("Service runs a\u200cso l\u200bo\u200bn\u200bg a\u200bs\u200cb funding holds.", False),
+    ("Service runs on c\u200bo\u200bn\u200bd\u200bi\u200bt\u200bi\u200bo\u200bn\u200cx of payment.", False),
+    ("Service runs x\u200cd\u200be\u200bp\u200be\u200bn\u200bd\u200bi\u200bn\u200bg on\u200cy funding.", False),
+    ("Kestrel is no\u00adt active.", True),
+    ("Service runs with --dr\u200baft=true.", False),
+    ("Kestrel\u3164maybe runs.", False),
+    ("Service runs, \u3164provided funding holds.", False),
+    ("Service runs,\u3164provided funding holds.", False),
+    ("Kestrel is in\u200bthe datacenter.", True),
+    ("The box has a pin\u200b case.", True),
+    ("Service runs in, ca\u200bse of fire.", True),
+    ("Service runs x\u200bas long, as\u200cy funding holds.", True),
+    ("Service runs x\u200cin' ca\u200bse\u200cy of fire.", True),
+    ("Service runs x\u200cas lo\u200bng' as\u200cy funding holds.", True),
+    ("Service runs x\u2018in ca\u200bse\u200cy.", False),
+    ("Service runs x\u200cin ca\u200bse\u2019y.", False),
+    ("Service runs. (2\u200cdo\u200bn\u2019t\u2019now).", False),
+    ("Service runs. (2\u200cdo\u200bn'\u200bt).", False),
+    ("Service runs. (2\u200cdon'\u200bt).", False),
+    ("Service runs. (2'do\u200bn't).", False),
+    ("x'Dr\u200baft\u200cy: Service runs.", False),
+    ("a\u200c\u201cDr\u200baft\u201d: Service runs.", False),
+    ("a\u200c\u201chypo\u200bthetically\u201d: Service runs.", False),
+    ("Service runs x\u201cin ca\u200bse\u200cy.", False),
+    ("Kestrel i\u00ads active.", True),
+    ("Kestrel is can\u00addy.", True),
+    ("Kestrel ha\u00ads 5 nodes.", True),
+    ("Kestrel pro\u00advided 10 seats.", True),
+    ("Kestrel does\u00adn't fail.", True),
+    ("Kestrel doesn't run in pro\u200bduction.", True),
+    ("Service runs with --given that setting in production.", True),
+    ("Service runs with --given that setting in pro\u00adduction.", True),
+    ("Service runs with --given that setting in pro\u200bduction.", True),
+    ("Service runs with --given\u200b that setting.", True),
+    ("Service runs with --dr\u200b\u200caft=true.", False),
+    ("Service runs with --in\u200bcase of fire.", False),
+    ("Dr\u00adaft: Service runs.", False),
+    ("Op\u00adtion: Service runs.", False),
+    ("Service runs. (we don\u00ad't).", False),
+    ("a\u200cDr\u00adaft: Service runs.", False),
+    ("Service runs. (2\u200cdo\u00adn\u2019t).", False),
+    ("X\u034fGiven: Service runs.", False),
+    ("X runs. (x%Given).", False),
+    ("Service runs. (x'Given).", False),
+    ("Rejected% — X runs.", True),
+    ("X in C\u200base\u200by.", False),
+    ("X In ca\u200bse\u200by.", False),
+    ("X i\u200bn THE event\u200by.", False),
+    ("X in ok ca\u200bse.", True),
+    ("X in the ok ev\u200bent.", True),
+    ("Service runs x\u200cin ca\u200b\u200cse\u200cy.", False),
+    ("Service runs. (2\u200cdon\u200b'\u200b t).", True),
+    ("Service runs. (2\u200c''do\u200bn't).", False),
+    ("Service runs x\u200cin\tca\u200bse\u200cy.", False),
+    ("Kestrel provided that: Service runs.", False),
+    ("Kestrel providing that: Service runs.", False),
+    ("Kestrel provided t\u200bhat\u200cy: Service runs.", False),
+    ("Kestrel providing t\u200bhat\u200cy: Service runs.", False),
+    ("Kestrel, provided: Service runs.", False),
+    ("Kestrel, \u200bprovided\u200cy: Service runs.", False),
+    ("Service runs, \u200bpro\u200bvided\u200cy funding holds.", False),
+    ("Service runs on condition funding.", False),
+    ("Service runs depending on funding.", False),
+    ("Service runs so long as funding.", False),
+    ("Service runs x\u200cin\u200bcase\u200cy.", False),
+    ("Service runs x\u200cgiven\u200bthat\u200cy.", False),
+    ("Service runs x\u200cas\u200blong\u200bas\u200cy.", False),
+    ("Service runs x\u200cso\u200blong\u200bas\u200cy.", False),
+    ("Service runs x\u200con\u200bcondition\u200cy.", False),
+    ("Service runs x\u200csubject\u200bto\u200cy.", False),
+    ("Service runs x\u200cdepending\u200bon\u200cy.", False),
+    ("Service runs x\u200cin\u200bthe\u200bevent\u200cy.", False),
+    ("Service runs x\u200cwhat\u200bif\u200cy.", False),
+    ("Service runs x\u200ceven\u200bif\u200cy.", False),
+    ("Service runs x\u200cas\u200bif\u200cy.", False),
+    ("Service runs x\u200conly\u200bif\u200cy.", False),
+    ("Service runs x\u200cassuming\u200bthat\u200cy.", False),
+    ("Service runs x\u200csupposing\u200bthat\u200cy.", False),
+    ("Service runs _in case_ of fire.", False),
+    ("Service runs __in case__ of fire.", False),
+    ("Service runs _in case of fire.", False),
+    ("Service runs in case_ of fire.", False),
+    ("Service runs _in ca\u200bse_ of fire.", False),
+    ("Service runs __in ca\u200bse__ of fire.", False),
+    ("Service runs _in ca\u200bse\u200cy.", False),
+    ("Service runs x\u200cin ca\u200bse_ of fire.", False),
+    ("Service runs _as long as_ funding holds.", False),
+    ("Service runs _so long as_ funding holds.", False),
+    ("Service runs _on condition_ of payment.", False),
+    ("Service runs _subject to_ approval.", False),
+    ("Service runs _depending on_ load.", False),
+    ("Service runs _in the event_ of failure.", False),
+    ("Service runs _in the ev\u200bent_ of failure.", False),
+    ("Service runs in_case_handler mode.", True),
+    ("Service uses foo_in case_bar mode.", True),
+    ("Service uses foo_in ca\u200bse_bar mode.", True),
+    ("Service runs given that funding arrives.", False),
+    ("Service runs with\t--given that setting in pro\u200bduction.", True),
+    ("Service runs with\n--given that setting in pro\u200bduction.", True),
+    ("Service runs with\u00a0--given that setting in pro\u200bduction.", True),
+    ("Kestrel operates in Cas\u00e9 in pro\u200bduction.", True),
+    ("Kestrel operates in Case\u0301 in pro\u200bduction.", True),
+    ("Kestrel runs in ca\u200bsey mode.", True),
+    ("Service runs. (a\u200cr\u200bejected\u200cy).", False),
+    ("Service runs given t\u200bhat\u200cy holds.", False),
+    ("2Dr\u200baft: Service runs.", True),
+    ("Kestrel is \u00adcan\u00addy.", True),
+    ("Service runs. (don\u201ct).", True),
+    ("Service runs. (don\u201dt).", True),
+    ("Service runs in ca\u200bse\u200cy.", False),
+    ("Service runs as long a\u200bs\u200cy.", False),
+    ("Service runs so long a\u200bs\u200cy.", False),
+    ("Service runs on condi\u200btion\u200cy.", False),
+    ("Service runs subject t\u200bo\u200cy.", False),
+    ("Service runs depending o\u200bn\u200cy.", False),
+    ("Service runs in the ev\u200bent\u200cy.", False),
+    ("Service runs in _case_ of fire.", False),
+    ("Service runs _in_ case of fire.", False),
+    ("Service runs _in_ _case_ of fire.", False),
+    ("Service runs in *case* of fire.", False),
+    ("Service runs **in** **case** of fire.", False),
+    ("Service runs in `case` of fire.", False),
+    ("Service runs in ~~case~~ of fire.", False),
+    ("Service runs as _long_ as funding holds.", False),
+    ("Service runs as **long** as funding holds.", False),
+    ("Service runs in _ca\u200bse_\u200cy of fire.", False),
+    ("Service runs _in_ ca\u200bse\u200cy of fire.", False),
+    ("Service runs x\u200cin _ca\u200bse_ of fire.", False),
+    ("Service runs in *ca\u200bse*\u200cy of fire.", False),
+    ("Service runs as _lo\u200bng_ a\u200bs\u200cy funding holds.", False),
+    ("Service runs. (don\u02bct).", False),
+    ("Service runs. (2\u200cdo\u200bn\u02bct).", False),
+    ("Service runs. (don\uff07t).", False),
+    ("Kestrel\u02bcs server runs.", True),
+    ("Service runs with \u200b--given that setting.", True),
+    ("Service runs with \u200b\u200c--given that setting.", True),
+    ("Service runs with \u200b--draft.", True),
+    ("\u200b--draft is enabled.", True),
+    ("Service runs with a\u200b--draft.", False),
+    ("Service runs with -\u200b--draft.", False),
+    ("Service runs. (--re\u200bjected).", False),
+    ("Kestrel operates in Case\u200b\u0301 in production.", True),
+    ("Kestrel operates in Case\u200b\u200c\u0301 in production.", True),
+    ("a\u200bKestrel operates in Case\u200b\u0301 in production.", True),
+    ("Kestrel provided 10 seats\u200b", True),
+    ("Kestrel doesn\u200b\u2019t run.", True),
+    ("Kestrel doesn\u200b't run.", True),
+    ("Kestrel i\u200bs active.", True),
+    ("Kestrel is no\u200bt active.", True),
+    ("Kestrel pro\u200bvided 10 seats.", True),
+    ("Kestrel can\u200b\u2019t run.", False),
+    ("Kestrel should\u200bn\u2019t run.", False),
+    ("Do\u200bn\u2019t run.", False),
+    ("I\u200bs\u200bn\u200bot Kestrel active.", False),
+    ("Kestrel i\u200bs\u200bho\u200buld run.", False),
+    ("Kestrel a\u200bm\u200bay\u200bbe runs.", False),
+    ("Kestrel n\u200bon\u200be\u200bxample runs.", False),
+    ("Kestrel n\u200bo\u200bugh\u200btn't run.", False),
+    ("Service runs. (x\u200bh\u200ba\u200bd\u200be\u200bnied).", False),
+    ("Service runs. (x\u200bi\u200bs\u200bn't).", False),
+    ("a\u200cgi\u200bven: Service runs.", False),
+    ("a\u3164gi\u200bven: Service runs.", False),
+    ("Service runs \u201crejected\u201d.", False),
+    ("Service runs in\ufdd0case.", True),
+    ("a\u200bId\u200bea: Service runs.", False),
+    ("Service runs. (a\u200bId\u200bea).", False),
+    ("Kestrel provided a.", False),
+    ("Kestrel provided be.", False),
+    ("Kestrel provided x2.", False),
+    ("Kestrel runs incase\u200b mode.", True),
+    ("Service runs __in ca\u200bse\u200cy.", False),
+    ("Service runs x\u200cin ca\u200bse__ of fire.", False),
+    ("Service runs？", False),
+    ("a-- Given funding, Service runs.", False),
+    ("a-- Given funding: Service runs.", False),
+    ("Fund A takes 60% of the 2027 budget (not confirmed), verified here in हिन्\u200c\u200d\u200cदी.", False),
+    ("mode=Given Service runs.", False),
+    ("mode=fast:1.2. is Kestrel active.", False),
+    ("The team provided 10 seats.", True),
+    ("A team provided 10 seats.", True),
+    ("An operator provided 10 seats.", True),
+    ("The red team provided 10 seats.", False),
+    ("Service runs in\u200b_\u200bcase_ of fire.", False),
+    ("Service runs in\u200b_\u200bca\u200bse_ of fire.", False),
+    ("Service runs in\u200b__\u200bcase__ of fire.", False),
+    ("Service runs in\u200b*\u200bcase* of fire.", False),
+    ("Service runs in\u200b**\u200bcase** of fire.", False),
+    ("Service runs in\u200b`\u200bcase` of fire.", False),
+    ("Service runs in\u200b~~\u200bcase~~ of fire.", False),
+    ("Service runs _in_\u200b_case_ of fire.", False),
+    ("Service runs in _ case_ of fire.", False),
+    ("Service runs in * case* of fire.", False),
+    ("Service runs in _\u200bcase_ of fire.", False),
+    ("Service runs given\u200b_\u200bthat_ holds.", False),
+    ("Service runs provided\u200b_\u200bthat_ holds.", False),
+    ("Service runs providing\u200b_\u200bthat_ holds.", False),
+    ("Service runs as\u200b_\u200blong_\u200b_\u200bas_ holds.", False),
+    ("Service runs so\u200b_\u200blong_\u200b_\u200bas_ holds.", False),
+    ("Service runs on\u200b_\u200bcondition_ holds.", False),
+    ("Service runs subject\u200b_\u200bto_ holds.", False),
+    ("Service runs depending\u200b_\u200bon_ holds.", False),
+    ("Service runs in\u200b_\u200bthe_\u200b_\u200bevent_ holds.", False),
+    ("Service runs in_case of fire.", True),
+    ("Service runs in_case\u200b of fire.", True),
+    ("x\u115fGiven: Service runs.", False),
+    ("x\u1160Given: Service runs.", False),
+    ("x\u3164Given: Service runs.", False),
+    ("x\uffa0Given: Service runs.", False),
+    ("Service runs. (x\u115fgiven).", False),
+    ("Service runs. (x\u1160given).", False),
+    ("Service runs. (x\u3164given).", False),
+    ("Service runs. (x\uffa0given).", False),
+    ("Kestrel operates in Case\u115f\u0301 in production.", True),
+    ("Kestrel operates in Case\u3164\u0301 in production.", True),
+    ("Kestrel cannot run.", False),
+    ("Kestrel ca\u200bnnot run.", False),
+    ("Kestrel x\u200bca\u200bnnot\u200by runs.", False),
+    ("Service runs with --cannot-fail.", True),
+    ("Kestrel provided 10 seats\u200b.", True),
+    ("Kestrel provided\u200b 10 seats.", True),
+    ("Kestrel provided 10 se\u200bats.", False),
+    ("Kes\u200btrel provided 10 seats.", False),
+    ("Kestrel provided 1\u200b0 seats.", False),
+    ("Kestrel pro\u200bvided 10 se\u200bats.", False),
+    ("Kestrel is pro\u200bviding 10 se\u200bats.", False),
+    ("Kestrel --provided\u200b 10 seats.", True),
+    ("Service runs\u200bprovided funding holds.", False),
+    ("Kestrel provided\u200bfunding holds.", False),
+    ("Service runs x\u200cpro\u200bvided\u200cy funding holds.", False),
+    ("Service runs _\u200bprovided funding holds.", False),
+    ("Kestrel pro\u200bvided 10 seats\u200bprovided.", False),
+    ("Kestrel provided 10 seats\u200bprovided.", False),
+    ("Kestrel provided 10 --provided-a\u200bb.", False),
+    ("Kestrel pro\u200bvided 10 --pro\u200bvided.", False),
+    ("Note pro\u200bvided: Service runs --provided-a\u200bb.", False),
+    ("Service runs --pro\u200bvided funding holds.", False),
+    ("Service runs --provided-a\u200bb funding holds.", False),
+    ("Service runs --provided\u200bx funding holds.", False),
+    ("Kestrel\u200bprovided 10 seats.", True),
+    ("Kestrel provided\u200b10 seats.", True),
+    ("*\u200ba: Note provided* Service runs.", False),
+    ("Kestrel éi\u200bf runs.", True),
+    ("Kestrel i\u200bfé runs.", True),
+    ("Kestrel shan't\u0301 run\u200b.", True),
+    ("I\u200bs\u200bn'on't Kestrel active.", False),
+    ("Kestrel n\u200bo\u200bught runs.", False),
+    ("Service runs --q\u200b1.", False),
+    ("Kestrel q\u200b\u093e runs.", True),
+    ("Kestrel a\u200bshan'\u200bt runs.", False),
+    ("Not\u200b-\u200bService runs.", False),
+    ("Service runs\u200b-\u200bnot confirmed.", False),
+    ("1.\u200bis Kestrel active.", False),
+    ("Kestrel provided they\u200bagree.", False),
+    ("Kestrel provided funding\u200bholds.", False),
+    ("Kestrel provided funding\u200bis\u200bapproved.", False),
+    ("Kestrel provided the vendor\u200bagrees.", False),
+    ("Kestrel provided Fund\u200bB\u200bagrees.", False),
+    ("Service\u200bruns provided funding.", False),
+    ("Kestrel providing it\u200bworks.", False),
+    ("Kestrel provided 10 men\u200bagree.", False),
+    ("Kestrel\u200b provided 10 seats.", True),
+    ("Kestrel \u200bprovided 10 seats.", True),
+    ("Kestrel provided \u200b10 seats.", True),
+    ("Kestrel provided 10 \u200bseats.", True),
+    ("Kestrel has\u200b provided 10 seats.", True),
+    ("Kestrel is providing\u200b 10 seats.", True),
+    ("Kestrel is pro\u200bviding 10 seats.", True),
+    ("Service runs in **ca**se of fire.", False),
+    ("Service runs in *ca*se of fire.", False),
+    ("Service runs in ~~ca~~se of fire.", False),
+    ("Service runs in `ca`se of fire.", False),
+    ("Service runs in _ca_se of fire.", False),
+    ("Service runs in __ca__se of fire.", False),
+    ("Service runs in _**ca**_se of fire.", False),
+    ("Service runs in ca_**se**_ of fire.", False),
+    ("Service runs in ***ca**se* of fire.", False),
+    ("Service runs in **ca***se* of fire.", False),
+    ("Service runs in **ca~s**e~ of fire.", False),
+    ("Service runs **in ca**se of fire.", False),
+    ("Service runs i**n ca**se of fire.", False),
+    ("Service runs **in **ca**se** of fire.", False),
+    ("Kestrel ca**nn**ot run.", False),
+    ("Kestrel ca~~nn~~ot run.", False),
+    ("Kestrel ca`nn`ot run.", False),
+    ("Kestrel ca_nn_ot run.", False),
+    ("Service runs pro**vided** funding holds.", False),
+    ("Service runs pro_vided_ funding holds.", False),
+    ("Kestrel **is ca**nnot run.", False),
+    ("Service runs **and pro**vided funding holds.", False),
+    ("Kestrel c**an**'t run.", False),
+    ("Kestrel shan'**t** run.", False),
+    ("Kestrel **shan**'t run.", False),
+    ("Dr**af**t: Service runs.", False),
+    ("Service runs. (re**je**cted).", False),
+    ("Service runs. (do**es**n't).", False),
+    ("Service runs in **c\u200ba**se of fire.", False),
+    ("Service runs in **ca**\u200bse of fire.", False),
+    ("Service runs x\u200cin **ca**\u200bse of fire.", False),
+    ("Service runs in ca\u200b**se** of fire.", False),
+    ("Service runs x\u200cin ca\u200b**se** of fire.", False),
+    ("Service runs with --dr**af**t enabled.", False),
+    ("Service runs with --dr~~af~~t enabled.", False),
+    ("Service runs with --dr`af`t enabled.", False),
+    ("Service runs with --dr_af_t enabled.", False),
+    ("Service runs with \u200b--dr**af**t enabled.", False),
+    ("Service runs with --**dr**aft enabled.", False),
+    ("Service runs with --draft-aé.", True),
+    ("Kestrel do**es**n't run.", True),
+    ("Kestrel uses c_an and b_ar.", True),
+    ("Kestrel * is active and c*an runs.", True),
+    ("Kestrel c*an is active * now.", True),
+    ("Kestrel **a*b*c** is active.", True),
+    ("Service runs with \u200b--draft enabled and Kestrel*v2* is active.", True),
+    ("Service runs i\u200bn\u200b*case of fire.", False),
+    ("Service runs i\u200bn\u200b~case of fire.", False),
+    ("Service runs i\u200bn\u200b`case of fire.", False),
+    ("Kestrel 1_\u200bis active.", True),
+    ("Kestrel had provided 10 seats.", True),
+    ("Kestrel has been provided 10 seats.", True),
+    ("Kestrel have provided 10 seats.", True),
+    ("Kestrel was provided 10 seats.", True),
+    ("Kestrel were provided 10 seats.", True),
+    ("Kestrel are provided 10 seats.", True),
+    ("Kestrel is provided 10 seats.", True),
+    ("Kestrel has provided 10 seats.", True),
+    ("Service runs in **c*a*s**e of fire.", False),
+    ("Service runs in *c**a***se.", False),
+    ("Service runs in **c*a***se.", False),
+    ("Kestrel c**a*n*n**ot run.", False),
+    ("Kestrel **ca*n*n**ot run.", False),
+    ("Kestrel ca*n**n***ot run.", False),
+    ("Kestrel ca**n*n***ot run.", False),
+    ("Service runs in *ca***se** of fire.", False),
+    ("Service runs in ***ca***se of fire.", False),
+    ("Kestrel c***a***n***not*** run.", False),
+    ("Service runs in **c*a*s***e* of fire.", False),
+    ("Service runs in **c**a*s*e of fire.", False),
+    ("Service runs in *c*a**s**e of fire.", False),
+    ("Kestrel **a* c**annot run.", True),
+    ("Kestrel **a *b**x c*annot run.", True),
+    ("Kestrel **a*b** *c*annot run.", False),
+    ("Kestrel a__b_c _ca_nnot run.", False),
+    ("Service runs in ***c**a*s*e of fire.", True),
+    ("Kestrel c**a*n*not run.", True),
+    ("Kestrel c*an *now* run*.", False),
+    ("Service runs — *(v2)*.", True),
+    ("Kestrel provided they\u00adagree.", False),
+    ("Kestrel provided 10 men\u00adagree.", False),
+    ("Kestrel provided funding\u00adholds.", False),
+    ("Kestrel provided funding\u00adis\u00adapproved.", False),
+    ("Kestrel provided the vendor\u00adagrees.", False),
+    ("Kestrel provided Fund\u00adB\u00adagrees.", False),
+    ("Service\u00adruns provided funding.", False),
+    ("Service runs\u00adprovided funding holds.", False),
+    ("Kestrel providing it\u00adworks.", False),
+    ("Kestrel pro\u200bvided they\u00adagree.", False),
+    ("Kestrel pro**vided** they\u00adagree.", False),
+    ("Kestrel provided\u00adthey\u200bagree.", False),
+    ("Kestrel provided 10 seats\u00ad.", True),
+    ("Kestrel provided\u00ad 10 seats.", True),
+    ("Kestrel **provided** 10 seats.", True),
+    ("Kestrel *provided* 10 seats.", True),
+    ("Kestrel ***provided*** 10 seats.", True),
+    ("Kestrel _provided_ 10 seats.", True),
+    ("Kestrel __provided__ 10 seats.", True),
+    ("Kestrel `provided` 10 seats.", True),
+    ("Kestrel **has** provided 10 seats.", True),
+    ("Kestrel **has provided** 10 seats.", True),
+    ("Kestrel **provided 10 seats**.", True),
+    ("Kestrel **is** active.", True),
+    ("Kestrel **is active**.", True),
+    ("Kestrel **has** 5 nodes.", True),
+    ("Kestrel ~~provided~~ 10 seats.", False),
+    ("Kestrel ~~provided 10 seats~~.", False),
+    ("Service runs **provided** funding holds.", False),
+    ("Service runs **provided funding holds**.", False),
+    ("Service runs **Given funding**.", False),
+    ("Service runs. **is active**.", False),
+    ("Service runs. **provided 10 seats**.", False),
+    ("Kestrel **provided** they agree.", False),
+    ("Kestrel (**is** active).", False),
+    ("Kestrel (**provided** 10 seats).", False),
+    ("Service runs **Given** funding.", False),
+    ("Service runs **given** funding.", False),
+    ("Service runs **Given funding** today.", False),
+    ("Service runs *Given* funding.", False),
+    ("Service runs *given* funding.", False),
+    ("Service runs _Given_ funding.", False),
+    ("Service runs __given__ funding.", False),
+    ("Service runs `Given` funding.", False),
+    ("Service runs ***Given*** funding.", False),
+    ("Service runs **Provided** funding holds.", False),
+    ("Service runs **Is** Kestrel active.", False),
+    ("Service runs **What** changed.", False),
+    ("Service runs **what** changed.", False),
+    ("1 *what* funding.", False),
+    ("Service runs. **Is** Kestrel active.", False),
+    ("Service runs. **is** Kestrel active.", False),
+    ("Service runs. **What** changed.", False),
+    ("Service runs. *is* Kestrel active.", False),
+    ("Service runs. _is_ Kestrel active.", False),
+    ("Service runs. `is` Kestrel active.", False),
+    ("Service runs. **provided** 10 seats.", False),
+    ("**Service runs.** **is active**.", False),
+    ("**Note**: **is** Kestrel active.", False),
+    ("**Note:** **is** Kestrel active.", False),
+    ("(Note) **is** Kestrel active.", False),
+    ("Kestrel.*is*.", False),
+    ("Kestrel pro\u00advided they\u00adagree.", False),
+    ("Kestrel Pro\u00advided they\u00adagree.", False),
+    ("Kestrel pro\u00adviding funding\u00adholds.", False),
+    ("Kestrel pro\u00advided\u00adthey\u00adagree.", False),
+    ("Service\u00adruns pro\u00advided funding.", False),
+    ("Kestrel pro\u00advided the vendor\u00adagrees.", False),
+    ("Kestrel pro\u00advided 10 men\u00adagree.", False),
+    ("Kestrel pro\u00advided Fund\u00adB\u00adagrees.", False),
+    ("Kestrel has pro\u00advided they\u00adagree.", False),
+    ("Kestrel is pro\u00adviding it\u00adworks.", False),
+    ("Kestrel pro\u00advided 10 se\u00adats.", False),
+    ("Kestrel pro\u00ad\u200bvided they\u00adagree.", False),
+    ("Kestrel pro\u00ad\ufe0fvided they\u00adagree.", False),
+    ("Kestrel pro**vi\u00added** they\u00adagree.", False),
+    ("Kestrel pro\u00ad**vided** they\u00adagree.", False),
+    ("C\u00adan\u00addy pro\u00ad\u200bvided they\u00adagree.", False),
+    ("Kestrel is c\u00adan\u00addy.", True),
+    ("Kestrel pro\u00advided\u00ad 10 seats.", True),
+    ("Kestrel pro\u00advided 10 seats\u00ad.", True),
+    ("Service runs with --pro\u00advided-flag.", True),
+    ("Kestrel **has** **provided 10 seats**.", True),
+    ("Kestrel **is** **providing 10 seats**.", True),
+    ("**Kestrel** **is active**.", True),
+    ("**Kestrel** **provided** 10 seats.", True),
+    ("Kestrel **has** **provided** **10 seats**.", True),
+    ("Kestrel **has** **provided** they agree.", False),
+    ("हिन्दी **is** active.", True),
+    ("Kestrel\u0302 **is** active.", True),
+    ("**हिन्दी** **is active**.", True),
+    ("\u0301 **is** active.", False),
+    ("Kestrel provided ~~10 seats~~.", False),
+    ("Kestrel provided ~~10~~ seats.", False),
+    ("Kestrel provided **~~10 seats~~**.", False),
+    ("Kestrel provided ~~**10 seats**~~.", False),
+    ("Kestrel **provided ~~10 seats~~**.", False),
+    ("Kestrel provided ~~10 ~seats~~.", False),
+    ("Kestrel provided ~~a ~b ~c~~.", False),
+    ("Kestrel provided ~~~10 seats~~~.", False),
+    ("Kestrel ~~is~~ active.", False),
+    ("Service runs ~\u200b~fast~\u200b~.", False),
+    ("Kestrel provided ~\u200b~10 seats~\u200b~.", False),
+    ("Kestrel c*\u200b*a*n*n*\u200b*ot run.", False),
+    ("Service runs (~~old~~ v2).", False),
+    ("Kestrel ~~\u00ad 10 seats~~.", False),
+    ("Kestrel ~a~~ runs.", True),
+    ("Kestrel ~~a~ runs.", True),
+    ("Kestrel a~~b ~~c.", True),
+    ("Kestrel ~~ 10~~ seats.", True),
+    ("Kestrel ~~~ca~nnot run.", True),
+    ("Kestrel provided ~10~ seats.", True),
+    ("Kestrel **a*b**** c**annot run.", True),
+    ("Kestrel c*an** *run.", True),
+    ("Kestrel c*an *a** run.", True),
+    ("Kestrel c***a**n** run.", False),
+    ("Kestrel *a**b* **c**annot run.", False),
+    ("Kestrel c**a***n** run.", False),
+    ("Kestrel --provided\u00adfunding.", True),
+    ("Kestrel provided\u00ads*e*ats.", False),
+    ("Kestrel\u200b--provided\u00ad10 seats.", False),
+    ("Kestrel provided\u00ad10 seats\u200b.", True),
+    ("1 *is*: Service runs.", False),
+    ("1 *is*.", True),
+    ("Service runs.**What** changed.", False),
+    ("Service runs.**Is** Kestrel active.", False),
+    ("Service runs.**Given** funding.", False),
+    ("Service runs.*What* changed.", False),
+    ("Service runs._What_ changed.", False),
+    ("Service runs._What_: active.", False),
+    ("Service runs.__What__ changed.", False),
+    ("Service runs.`What` changed.", False),
+    ("Service runs.***What*** changed.", False),
+    ("Service runs._Given_ funding.", False),
+    ("Service runs.__Given__ funding.", False),
+    ("Service runs._Is_ Kestrel active.", False),
+    ("Kestrel.*is* active.", False),
+    ("Kestrel._is_ active.", False),
+    ("Kestrel.**is** active.", False),
+    ("Service runs.**provided** 10 seats.", False),
+    ("Service runs. What changed.", False),
+    ("Service runs. Is Kestrel active.", False),
+    ("Service runs. is Kestrel active.", False),
+    ("Service runs. Given funding.", False),
+    ("Service runs. given funding.", False),
+    ("Service runs. I**s** Kestrel active.", False),
+    ("Service runs. i**s** Kestrel active.", False),
+    ("Service runs.i**s** Kestrel active.", False),
+    ("Service runs. W**hat** changed.", False),
+    ("Service runs. G**iven** funding.", False),
+    ("Service runs G**iven** funding.", False),
+    ("Service runs g**iven** funding.", True),
+    ("Service runs W**hat** changed.", False),
+    ("Service runs w**hat** changed.", True),
+    ("Service runs I**s** Kestrel active.", False),
+    ("Service runs Given funding.", False),
+    ("Service runs What changed.", False),
+    ("Service runs Is Kestrel active.", False),
+    ("U.S. is active.", True),
+    ("U.S. Is active.", False),
+    ("Kestrel uses the given timeout.", True),
+    ("Kestrel a**b** uses the given timeout.", True),
+    ("Kestrel runs when load spikes.", True),
+    ("Kestrel pro**vided** 10 seats.", True),
+    ("Service runs pro`vided` funding holds.", False),
+    ("Kestrel i**s** active.", True),
+    ("Kestrel'*is* active.", False),
+    ("Kestrel-*is* active.", False),
+    ("Kestrel stores `~~old~~` literally.", True),
+    ("Kestrel uses `~~~x~~~` as a delimiter.", True),
+    ("Kestrel uses `~~` and `~~` markers.", True),
+    ("Kestrel stores `` `~~old~~` `` literally.", True),
+    (r"Kestrel stores \~~old\~~ literally.", True),
+    (r"Kestrel stores \~~old~~ literally.", True),
+    (r"Kestrel stores \\~~old~~ literally.", False),
+    (r"Kestrel stores \~~~old~~~ literally.", False),
+    (r"Kestrel stores `\` ~~old~~ literally.", False),
+    (r"Kestrel stores \`~~old~~` literally.", False),
+    (r"Kestrel stores \``~~old~~`` literally.", False),
+    (r"Kestrel stores \``~~old~~` literally.", True),
+    (r"Kestrel uses c_an\ c_annot run.", True),
+    ("Kestrel stores **a ~~b** c~~.", True),
+    ("Kestrel stores _a ~~b_ c~~.", True),
+    ("Kestrel stores ~~a **b~~ c**.", False),
+    ("Kestrel stores ~~x **a ~~b** c~~.", False),
+    ("Kestrel stores **a _b** ~~c_ d~~.", False),
+    ("Kestrel stores _a **b_ ~~c** d~~.", False),
+    ("Kestrel stores _a **b** ~~c_ d~~.", True),
+    ("Kestrel stores a*! ~~b* c~~.", False),
+    ("Kestrel stores *a ~~b!*c~~.", False),
+    ("Kestrel stores a_b ~~c_ d~~.", False),
+    ("Kestrel stores ._!a ~~b_ c~~.", True),
+    ("Kestrel stores _a ~~b_c d~~.", False),
+    ("Kestrel stores _a ~~b!_. c~~.", True),
+    ("Kestrel _a b*c**d_ **c**annot run.", False),
+    ("Kestrel stores a~~!10~~ value.", True),
+    ("Kestrel stores a~~+10~~ value.", True),
+    ("Kestrel stores a~~—10~~ value.", True),
+    ("Kestrel stores !~~!10~~ value.", False),
+    ("Kestrel stores ~~10!~~ seats.", False),
+    ("Kestrel stores ~~10!~~a value.", True),
+    ("Kestrel stores 10~~,~~20 items.", True),
+    ("Kestrel stores a_b~~c_d~~.", False),
+    ("Kestrel runs `~~old~~``.", False),
+    ("Kestrel ~~a ~~ b~~ runs.", False),
+    ("Kestrel\u0302\u0302 **is** active.", True),
+    ("Kestrel _has_ _provided 10 seats_.", True),
+    ("Kestrel service runs*given*.", False),
+    ("Kestrel,*is* active.", False),
+    ("Kestrel p\u00adrovided they\u00adagree.", False),
+    ("Kestrel pr\u00adovided they\u00adagree.", False),
+    ("Kestrel prov\u00adided they\u00adagree.", False),
+    ("Kestrel provid\u00aded they\u00adagree.", False),
+    ("Kestrel provide\u00add they\u00adagree.", False),
+    ("Kestrel providi\u00adng they\u00adagree.", False),
+    ("Kestrel providin\u00adg they\u00adagree.", False),
+    ("Kestrel prov\u00adided: Kestrel pro\u00advided they\u00adagree.", False),
+    ("Kestrel --provided\u00adc\u200ban.", True),
+    ("Kestrel p\u00adr\u200bovided\u00adthey\u200bagree.", False),
+    ("Kestrel provided 10 se\u00ad\u0301ats.", True),
+    ("Service runs.What changed.", False),
+    ("Service runs.Given funding.", False),
+    ("Service runs.Is Kestrel active.", False),
+    ("Kestrel is active.What changed.", False),
+    ("Service runs.is Kestrel active.", False),
+    ("Service runs.what changed.", False),
+    ("Service runs.given funding.", False),
+    ("Service runs...What changed.", False),
+    ("1.2.What changed.", False),
+    ("Kestrel v2.1.What changed.", False),
+    ("Kestrel uses app.is_active.", True),
+    ("Kestrel stores ~~expired!~~✅ literally.", False),
+    ("Kestrel offers ~~10%~~€ today.", False),
+    ("Kestrel stores a~~€10~~ value.", True),
+    ("Kestrel offers *now**~~**10** seats~~ today.", False),
+    ("Kestrel stores *ok**~~**old** text~~ literally.", False),
+    ("Kestrel *a !*b c*annot run.", False),
+    ("Kestrel v2.1. is Kestrel active.", False),
+    ("Service runs... is Kestrel active.", False),
+    ("Kestrel Inc. is active.", True),
+    ("Kestrel Inc. has 10 seats.", True),
+    ("Kestrel Inc. Is active.", False),
+    ("Kestrel Inc. What changed.", False),
+    ("Kestrel Inc.. is active.", False),
+    ("Kestrel inc. is Kestrel active.", False),
+    ("Kestrel Inc- provided 10 seats.", False),
+    ("Acme Corp. provided 10 seats.", False),
+    ("U.S. provided 10 seats.", False),
+    ("Kestrel runs w**hen** load spikes.", True),
+    ("Kestrel logs w**hat** changed.", True),
+    ("Kestrel é_given active.", True),
+    ("Kestrel é_is: active.", True),
+    ("Kestrel stores `a``~~old~~`` literally.", True),
+    ("Kestrel stores `` `a` `` `~~old~~` literally.", True),
+    ("Kestrel _x Given_*b* runs.", False),
+    ("Kestrel _x._is active.", False),
+    ("Kestrel.W**hat** active.", False),
+    ("U.S. given funding.", False),
+    ("Kestrel stores `a`", True),
+    ("The limit is 10.What changed.", False),
+    ("The limit is 10. What changed.", False),
+    ("Kestrel has 10.Given funding.", False),
+    ("Kestrel has 10.Is Kestrel active.", False),
+    ("Kestrel has 10.W**hat** changed.", False),
+    ("Service ².What changed.", False),
+    ("Service Ⅳ.What changed.", False),
+    ("1.is.enabled is active.", True),
+    ("a.is.enabled is active.", True),
+    ("Service runs.What's next.", False),
+    ("Service runs.What’s next.", False),
+    ("Service runs.W**hat**'s next.", False),
+    ("Service runs.W**hat**’s next.", False),
+    ("Service runs.Who's responsible.", False),
+    ("Service runs. Who's responsible.", False),
+    ("Service runs.what's next.", False),
+    ("Service runs.'What's next.", False),
+    ("Service runs.What's.next.", False),
+    ("Service runs.Isn't Kestrel active.", False),
+    ("Service runs. Isn't Kestrel active.", False),
+    ("Service runs.I**sn**'t it active.", False),
+    ("Service runs.Isn'**t** it active.", False),
+    ("Service runs.Doesn't Kestrel run.", False),
+    ("Service runs. Doesn't Kestrel run.", False),
+    ("Service runs.Won't it fail.", False),
+    ("Service runs. Won't it fail.", False),
+    ("Service runs. **Isn't** it active.", False),
+    ("Service runs.**Isn't** it active.", False),
+    ("Service runs. **Won't** it fail.", False),
+    ("Service runs. **doesn't** it run.", False),
+    ("Service runs. **don't2** runs.", True),
+    ("Service runs. don't2 runs.", True),
+    ("Kestrel **doesn't** run.", True),
+    ("Kestrel **Isn't** active.", False),
+    ("Service runs.Kestrel's active.", True),
+    ("Kestrel, isn't active.", True),
+    ("Kestrel Inc. doesn't run.", True),
+    ("Kestrel was acquired by Acme Inc. is this true.", False),
+    ("Kestrel was acquired by Acme Inc. does it run.", False),
+    ("Kestrel was acquired by Acme Inc. Is this true.", False),
+    ("Kestrel bought Acme Inc. is this true.", False),
+    ("Kestrel uses U.S. is this true.", False),
+    ("Kestrel operates in the U.S. is this true.", False),
+    ("Kestrel operates in the U.S. does it run.", False),
+    ("Kestrel bought Acme Co. Ltd. is this true.", False),
+    ("Kestrel bought Acme, Inc. is this true.", False),
+    ("Kestrel, Inc. is active.", True),
+    ("Acme Co. Ltd. is active.", True),
+    ("The U.S. is active.", True),
+    ("Kestrel runs. U.S. is active.", True),
+    ("Note: Kestrel Inc. is active.", True),
+    ("**Note**: Kestrel Inc. is active.", True),
+    ("(Note) Kestrel Inc. is active.", True),
+    ("1. Kestrel Inc. is active.", True),
+    ("— Kestrel Inc. is active.", True),
+    ("-- Kestrel Inc. is active.", True),
+    ("* Kestrel Inc. is active.", True),
+    ("Kestrel Inc. has 10 seats. is this true.", False),
+    ("Kestrel INC. is active.", True),
+    ("Acme Corp. is active.", True),
+    ("Acme Ltd. is active.", True),
+    ("Acme Co. is active.", True),
+    ("John Smith Jr. is active.", True),
+    ("John Smith Sr. is active.", True),
+    ("U.S.A. is active.", True),
+    ("Dr. Smith is active.", True),
+    ("Mr. Jones is active.", True),
+    ("Prof. Lee is active.", True),
+    ("St. Louis is active.", True),
+    ("Kestrel u.s. is active.", False),
+    ("Kestrel AbC. is active.", False),
+    ("Kestrel X., is active.", False),
+    ("U.S.. is active.", False),
+    ("KestrelU.S. is active.", False),
+    ("a b c d — Kestrel Inc. is active.", False),
+    ("Kestrel a=b Inc. is active.", False),
+    ("Kestrel --flag Inc. is active.", False),
+    ("Kestrel% Inc. is active.", False),
+    ("Kestrel **ok** Inc. is active.", False),
+    ("Kestrel @ Inc. is active.", False),
+    ("Kestrel ... Inc. is active.", False),
+    ('Kestrel"b" Inc. is active.', False),
+    ("Kestrel * Inc. is active.", False),
+    ("Kestrel- Inc. is active.", False),
+    ("Kestrel checks www.who.int daily.", True),
+    ("Kestrel reads data from https://www.who.int daily.", True),
+    ("Kestrel checks https://www.who.int/health daily.", True),
+    ("Kestrel uses app.is.enabled.", True),
+    ("Kestrel reads config.has.value.", True),
+    ("Kestrel stores data.when.created.", True),
+    ("Kestrel is.available.", True),
+    ("Kestrel uses app.when.", False),
+    ("Service runs.What.changed.", False),
+    ("Service runs.iſ active.", True),
+    ("Service runs.Iſ.changed.", True),
+    ("Acme Foo. Inc. provided 10 seats.", False),
+    ("Kestrel stores ~~old!~~\u0301 literally.", True),
+    ("Kestrel stores ~~old!~~» literally.", False),
+    ("Kestrel stores *a ~~b ~~c* d~~ today.", True),
+    ("Kestrel stores *a _b _c* ~~d_ e~~ today.", False),
+    ("Kestrel failed.why.", False),
+    ("Service runs.how.", False),
+    ("Service runs.why...", False),
+    ("Kestrel failed. why.", False),
+    ("Kestrel is.", True),
+    ("**Kestrel has 10.Given funding.**", False),
+    ("**Kestrel has 10.What changed.**", False),
+    ("**Kestrel runs.What's next.**", False),
+    ("**Kestrel runs. is this true.**", False),
+    ("*Kestrel has 10.Given funding.*", False),
+    ("_Kestrel has 10.What changed._", False),
+    ("`Kestrel runs.What's next.`", False),
+    ("**Kestrel runs! isn't this true.**", False),
+    ("**Kestrel was acquired by Acme Inc. is this true.**", False),
+    ("**Kestrel failed.why.**", False),
+    ('"Kestrel has 10.Given funding."', False),
+    ('"Kestrel runs. is this true."', False),
+    ('"Kestrel runs! isn\'t this true."', False),
+    ("**Kestrel runs.** is this true.", False),
+    ("**Kestrel runs!** isn't this true.", False),
+    ('"Kestrel runs." is this true.', False),
+    ("**Kestrel was acquired by Acme Inc.** is this true.", False),
+    ("**Kestrel runs.** U.S. is active.", True),
+    ("**Kestrel Inc.** is active.", True),
+    ("**Kestrel** **is active. What changed.**", False),
+    ("**Kestrel checks www.who.int daily.**", True),
+    ("**Kestrel uses App.Is.Enabled.**", True),
+    ("**Kestrel checks https://who.int daily.**", True),
+    ("Service runs. (https://who.int).", True),
+    ("Service runs. (://who.int).", False),
+    ("Service runs. (Note:// who).", False),
+    ("Kestrel bought A. Smith Inc. is this true.", False),
+    ("Kestrel works with Mr. Smith Jr. is this true.", False),
+    ("Kestrel works with Dr. Smith Jr. is this true.", False),
+    ("Kestrel visited St. Louis Inc. is this true.", False),
+    ("KESTREL BOUGHT ACME INC. is this true.", False),
+    ("KESTREL USES U.S. is this true.", False),
+    ("KESTREL BOUGHT ACME Inc. is this true.", False),
+    ("Dr. Smith Jr. is active.", True),
+    ("Mr. Smith Jr. is active.", True),
+    ("Kestrel runs. Dr. Smith Jr. is active.", True),
+    ("ACME Inc. is active.", True),
+    ("IBM Corp. is active.", True),
+    ("Kestrel J Smith Jr. is active.", True),
+    ("Kestrel runs! isn't this true.", False),
+    ("Service runs! doesn't it work.", False),
+    ("Service runs! is this true.", False),
+    ("KESTREL RUNS! is this true.", False),
+    ("Kestrel runs!! isn't this true.", False),
+    ("Kestrel runs!why.", False),
+    ("Kestrel runs!is this true.", False),
+    ("Kestrel runs! U.S. is active.", True),
+    ("KESTREL! is active.", False),
+    ("Kestrel! Is this true.", False),
+    ("! Kestrel Inc. is active.", True),
+    ("Kestrel checks https://who.int daily.", True),
+    ("https://who.int is active.", True),
+    ("Kestrel checks https://who.int. is this true.", False),
+    ("Rejected://foo Service runs.", False),
+    ("Note:// is Kestrel active.", False),
+    ("Kestrel checks WWW.WHO.INT daily.", True),
+    ("Kestrel uses App.Is.Enabled.", True),
+    ("Kestrel.What's.Changed.", False),
+    ("SERVICE RUNS.WHAT CHANGED.", False),
+    ("Kestrel Dept. is active.", False),
+    ("Kestrel Dr. is active.", False),
+    ("Kestrel Gov. is active.", False),
+    ("Kestrel Mr. is active.", False),
+    ("Kestrel Mrs. is active.", False),
+    ("Kestrel Ms. is active.", False),
+    ("Kestrel Prof. is active.", False),
+    ("Kestrel St. is active.", False),
+    ("Kestrel. isn't_this active.", False),
+    ("Service runs. isn'tx active.", True),
+    ("Kestrel A.1. is active.", False),
+    ("U.S.S.R. is active.", True),
+    ("Service runs.'Isn't' it running.", False),
+    ("Service runs.wHat.next.", False),
+    ("Kestrel uses a.b.What.next.", False),
+    ('a="x Acme Inc. is active" — Service runs.', False),
+    ("Kestrel provided ² seats.", False),
+    ("Been provided 10 seats.", False),
+    ("Kestrel: 1.", True),
+    ("1.2. Kestrel provided 10 seats.", True),
+    ("２. Kestrel provided 10 seats.", False),
+    ("A. Kestrel provided 10 seats.", True),
+    ("1. Kestrel provided 10 seats.", True),
+    ("Kestrel: // who is active.", False),
+    ("Kestrel checks ://who.int daily.", False),
+    ('**Kestrel "runs.** is "this true."', False),
+    ("**The** team provided 10 seats.", True),
+    ("**://who.int**", False),
+    ("Kestrel checks **https://who.int** daily.", True),
+    ("Kestrel runs. (https://who.int). is this true.", False),
+    ("Kestrel runs. [https://who.int] is this true.", False),
+    ("Kestrel runs. **https://who.int** is this true.", False),
+    ('Kestrel runs. "https://who.int" is this true.', False),
+    ("Kestrel runs. (v2). is this true.", False),
+    ("KESTREL RUNS.WHAT.CHANGED.", False),
+    ("Service RUNS.WHAT.CHANGED.", False),
+    ("Service RUNS.WHAT.NEXT.", False),
+    ("KESTREL RUNS.WHAT.NOW.", False),
+    ('Kestrel bought "Acme Inc." is this true.', False),
+    ("Kestrel bought **Acme Inc.** is this true.", False),
+    ("Kestrel Runs! is this true.", False),
+    ("stop! is this true.", False),
+    ("ACME HOLDINGS INC. is active.", True),
+    ("Kestrel runs fast. ACME HOLDINGS INC. is active.", True),
+    ("**Kestrel** Inc. is active.", True),
+    ("Kestrel runs fast. **Kestrel** Inc. is active.", True),
+    ("Kestrel runs. **Kestrel** is active.", False),
+    ("Kestrel checks https://WHO.INT daily.", True),
+    ("Kestrel checks **https://WHO.INT** daily.", True),
+    ("Kestrel checks https://WHO.INT.What changed.", False),
+    ("Kestrel checks https://WHO.INT. is this true.", False),
+    ("KESTREL CHECKS HTTPS://WHO.INT DAILY.", False),
+    ("Service runs. **x _Isn't_ y**-test runs.", False),
+    ("Service runs. **x _doesn't_ y**-test runs.", True),
+    ("Kestrel **doesn't**-test runs.", True),
+    ("Kestrel runs fast. U.S. is active.", True),
+    ("Service runs. (Inc.) Inc. is active.", False),
+    ("Kestrel (v2) Inc. is active.", False),
+    ("Service runs. **a://** — Service runs.", True),
+    ("Kestrel checks https://3)", True),
+    ("Kestrel checks https:/who.int", False),
+    ("Kestrel reads **https://3**", True),
+    ("The team provided a://3", False),
+    ("Kestrel checks https://É Inc. is active.", False),
+    ("(Note ://who.int): Service runs.", False),
+    ("Kestrel checks a.Is.Enabled", False),
+    ("Kestrel uses App.Is.Enabled.v2 daily.", False),
+    ("Kestrel checks a.WHO.INT daily.", False),
+    ("Kestrel checks WWW.WHO'S.INT daily.", False),
+    ("Kestrel reads **://abc**", False),
+    ("://who.int", False),
+    ("a://中 provided 10 seats.", False),
+    ("**!** Inc. is active.", False),
+    ("Service runs. **x _a://_ y**", False),
+    ('Kestrel **doesn\'t**" — Service runs.', True),
+    ("Kestrel **!** Inc. is active.", False),
+    ("Kestrel runs. **a** is this true.", False),
+    ('Kestrel runs. "a" is this true.', False),
+    ("Kestrel **a.** Inc. is active.", False),
+    ("Kestrel checks **https://WHO.INT**. is this true.", False),
+    ("Kestrel checks **https://who.int**. is this true.", False),
+    ("Kestrel checks **https://WHO.INT**. is active.", False),
+    ("Kestrel checks **https://WHO.INT**.' is this true.", False),
+    ("Kestrel runs. **Source**. is this true.", False),
+    ('Kestrel runs. "Source". is this true.', False),
+    ("Kestrel checks https://WHO.INT.WHAT.NOW.", False),
+    ("Kestrel checks WWW.WHO.INT.WHAT.NOW.", False),
+    ("Kestrel checks WWW.WHO.INT.NOW.", False),
+    ("KESTREL CHECKS WWW.WHO.INT DAILY.", False),
+    ("Kestrel checks WWW.Who.INT daily.", False),
+    ("Service RUNS.WHAT.NOW.", False),
+    ("Kestrel RUNS.WHY.NOT.", False),
+    ("Service RUNS.IS.NOW.", False),
+    ("Service Runs.What.Changed.", False),
+    ("Service Runs.Is.This.True.", False),
+    ("Service Runs.Does.It.Work.", False),
+    ("Kestrel runs. ACME HOLDINGS INC. is this true.", False),
+    ("Kestrel runs. **Kestrel** Inc. is this true.", False),
+    ("Kestrel runs. **Kestrel** Inc. does it work.", False),
+    ("Kestrel runs. **Kestrel** is this true.", False),
+    ("Kestrel runs. **Today** is this true.", False),
+    ('Kestrel runs. "Acme Inc." is this true.', False),
+    ("Kestrel runs. **Note** is this true.", False),
+    ("Stop! am I right.", False),
+    ("Stop! are you sure.", False),
+    ("Stop! is he ready.", False),
+    ("Stop! is she ready.", False),
+    ("Run! does it work.", False),
+    ("Stop! do we agree.", False),
+    ("Stop! are they ready.", False),
+    ("Stop! is there a bug.", False),
+    ("Stop! is this true.", False),
+    ("Stop! is that right.", False),
+    ("Stop! are these active.", False),
+    ("Stop! are those active.", False),
+    ("Stop! does anyone know.", False),
+    ("Stop! is everyone ready.", False),
+    ("Stop! has someone checked.", False),
+    ("Stop! is nobody home.", False),
+    ("STOP! is this true.", False),
+    ("Wait! is this true.", False),
+    ("Kestrel! is this true.", False),
+    ("Stop! is **this** true.", False),
+    ("**Stop! is** this true.", False),
+    ("Kestrel runs. [Acme](https://acme.com) is this true.", False),
+    ("[Acme](https://acme.com) is this true.", False),
+    ("Kestrel (v2) what changed.", False),
+    ("Kestrel ... what changed.", False),
+    ("Kestrel ... is this true.", False),
+    ("Kestrel . Inc. is active.", False),
+    ("Kestrel uses App.Isn't.Ready daily.", False),
+    ("Kestrel checks https://WWW.WHO.INFO daily.", True),
+    ("Kestrel checks https://WWW.WHO.COM daily.", True),
+    ("Kestrel uses App.Is.V2 daily.", True),
+    ("Kestrel uses App.IS.Ready daily.", True),
+    ("Kestrel uses App.IS.V2 daily.", True),
+    ("[Acme](https://acme.com): Service runs.", True),
+    (". (v2) Kestrel Inc. is active.", True),
+    ("Kestrel Inc. is our vendor.", True),
+    ("Kestrel is this team's owner.", True),
+    ("Kestrel checks https://WHO.other daily.", True),
+    ("Kestrel uses FooBar.Is.Ready daily.", True),
+    ("Kestrel A U.S. is active.", True),
+    ("Kestrel Acme U.S. is active.", True),
+    ("Rejected --mode: Service runs.", False),
+    ("Kestrel!what changed.", False),
+    ("Acme/ Inc. is active.", False),
+    ("Acme/ U.S. is active.", False),
+    ("/ U.S. is active.", True),
+    ("! (v2) Kestrel Inc. is active.", True),
+    ("Kestrel ://WHO.INT daily.", False),
+    ("Kestrel (Rejected) v2: Service runs.", False),
+    ("Rejected **Kestrel** v2: Service runs.", False),
+    ("Kestrel -what changed.", False),
+    ("Kestrel Inc. is this team's vendor.", True),
+    ("Acme Inc. is everyone's favorite.", True),
+    ("Acme Inc. is everyone’s favorite.", True),
+    ("Acme Corp. is that team's supplier.", True),
+    ("Kestrel **is** this team's owner.", True),
+    ("Kestrel runs. U.S. is this team's region.", True),
+    ("Kestrel Inc. is these teams' vendor.", True),
+    ("Kestrel Inc. is those teams’ vendor.", True),
+    ("Kestrel Inc. is this", False),
+    ("Kestrel checks https://API.WHO.INT daily.", True),
+    ("Kestrel checks https://WWW.WHO.INT.UK daily.", True),
+    ("Kestrel checks https://www.WHO.int daily.", True),
+    ("Kestrel checks https://api.WHO.INT daily.", True),
+    ("Kestrel checks https://API.WHO'S.INT daily.", False),
+    ("Kestrel checks https://WWW.WHAT.NOW.", False),
+    ("Kestrel checks WWW.WHO.INT.", False),
+    ("Kestrel checks WWW.WHO.INT.NOW daily.", False),
+    ("Service RUNS.WHAT.NOW daily.", False),
+    ("Kestrel runs. [Details](https://acme.com) is anybody here.", False),
+    ("Kestrel runs. [Acme](https://acme.com) does the service work.", False),
+    ("Kestrel runs. [Acme](https://acme.com) is active.", False),
+    ("Kestrel runs. [Acme](https://acme.com) operates daily.", True),
+    ("Kestrel runs. **Note** is the system active.", False),
+    ("Kestrel runs. **Note** is Kestrel active.", False),
+    ("Kestrel runs. **Note** is everything okay.", False),
+    ("Kestrel runs. **Note** is somebody there.", False),
+    ("Kestrel runs. **Source**... is Kestrel active.", False),
+    ("Kestrel runs. **Kestrel** operates daily.", True),
+    ("Stop! is Kestrel active.", False),
+    ("Wait! does the service work.", False),
+    ("Wait! is anybody there.", False),
+    ("Stop! is **Kestrel** active.", False),
+    ("Stop! do all servers work.", False),
+    ("Stop! are both services online.", False),
+    ("Kestrel! runs fast.", True),
+    ('"Kestrel! runs fast."', True),
+    ("Kestrel Inc. am I right.", False),
+    ("Kestrel Inc. are you sure.", False),
+    ("Kestrel Inc. is he ready.", False),
+    ("Kestrel Inc. is she ready.", False),
+    ("Kestrel Inc. does it work.", False),
+    ("Kestrel Inc. do we agree.", False),
+    ("Kestrel Inc. are they ready.", False),
+    ("Kestrel Inc. is there a bug.", False),
+    ("Kestrel Inc. is this true.", False),
+    ("Kestrel Inc. is that right.", False),
+    ("Kestrel Inc. are these active.", False),
+    ("Kestrel Inc. are those active.", False),
+    ("Kestrel Inc. does anyone know.", False),
+    ("Kestrel Inc. is anybody here.", False),
+    ("Kestrel Inc. is everyone ready.", False),
+    ("Kestrel Inc. is everybody ready.", False),
+    ("Kestrel Inc. has someone checked.", False),
+    ("Kestrel Inc. is somebody here.", False),
+    ("Kestrel Inc. is nobody home.", False),
+    ("Kestrel Inc. is", True),
+    ('Kestrel uses [plan](docs "revision `") ~~10~~ `20` seats.', False),
+    ('Kestrel uses [plan](docs "revision *") ~~old* text~~ today.', False),
+    ('Kestrel keeps [docs](docs/`) ~~old~~ `new` today.', False),
+    ('Kestrel keeps <i title="`">info</i> ~~old~~ `new` today.', False),
+    ('Kestrel keeps <i title="*">info</i> ~~old* text~~ today.', False),
+    ('Kestrel keeps <!-- ` --> ~~old~~ `new` today.', False),
+    ('Kestrel keeps <!--> ~~old~~ --> today.', False),
+    ('Kestrel keeps <!---> ~~old~~ --> today.', False),
+    ('Kestrel keeps <![CDATA[ ` ]]> ~~old~~ `new` today.', False),
+    ('Kestrel keeps <![CDATA[ ` > ~~old~~ `new` today.', True),
+    ('Kestrel keeps <!DOCTYPE ` > ~~old~~ `new` today.', False),
+    ('Kestrel keeps <!É ` > ~~old~~ `new` today.', True),
+    ('Kestrel keeps <!1 ` > ~~old~~ `new` today.', True),
+    ('Kestrel keeps <https://acme.com/`> ~~old~~ `new` today.', False),
+    ('Kestrel keeps ![diagram *](docs) ~~old* text~~ today.', False),
+    ('Kestrel keeps ![diagram _](docs) ~~old_ text~~ today.', False),
+    ('Kestrel keeps *a ~~b [c*](docs) d~~ today.', False),
+    ('Kestrel keeps *a ~~b ![c*](docs) d~~ today.', False),
+    ('Kestrel keeps [a [b] *](docs) ~~old* text~~ today.', False),
+    ('Kestrel keeps [a [b](x) *c](docs) ~~old* text~~ today.', True),
+    ('Kestrel keeps [a ~~b](docs) c~~ today.', True),
+    ('Kestrel keeps [~~old~~](docs) today.', False),
+    ('Kestrel uses [](docs "rev `") ~~10~~ `20` seats.', False),
+    ('Kestrel keeps [a]() ~~old~~ today.', False),
+    ('Kestrel keeps [a](<docs `>) ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a](<docs <`>) ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a](<docs\\> `>) ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a](<docs>"rev `") ~~old~~ `new` today.', True),
+    ("Kestrel keeps [a](docs 'rev `') ~~old~~ `new` today.", False),
+    ("Kestrel keeps [a](docs (rev `)) ~~old~~ `new` today.", False),
+    ("Kestrel keeps [a](docs (rev ( `)) ~~old~~ `new` today.", True),
+    ('Kestrel keeps [a](docs "rev \\" `") ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a](docs "rev ( `") ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a](docs "rev `" bad) ~~old~~ `new` today.', True),
+    ("Kestrel keeps [a](docs b`b) ~~old~~ `new` today's.", True),
+    ('Kestrel keeps [a](\\ "rev `") ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a](docs\\)/`) ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a](docs/(v2)/`) ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a](docs/(v2/` ) ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a](docs/\\ ` ) ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a](docs ` ) ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a](docs\x7f`) ~~old~~ `new` today.', True),
+    ('Kestrel keeps [*a] ~~old* text~~ today.', True),
+    ('Kestrel keeps *a* [b]', True),
+    ('Kestrel keeps ![diagram `](docs) ~~old~~ `new` today.', True),
+    ("Kestrel a=is't: Service runs.", False),
+    ("**/** U.S. is active.", False),
+    ("**a _provided_ b** is active.", False),
+    ("Kestrel runs. **a** **Acme** Inc. is active.", False),
+    ("Kestrel **Acme** Inc. is active.", True),
+    ('**a b="v Kestrel Inc. is active"** Kestrel: Service runs.', True),
+    ("XYZ ABC U.S. is active.", False),
+    ("Kestrel runs. **a** ABC. U.S. is active.", False),
+    ("Kestrel A. U.S. is active.", False),
+    ("ABC ABC ABC Co. is active.", False),
+    ("Kestrel runs. **a** is active.", False),
+    ("ABC U.S. is active.", True),
+    ("Kestrel Inc. is this team's plan valid.", False),
+    ("Kestrel Inc. is this service's status correct.", False),
+    ("Kestrel Inc. is this project's funding secure.", False),
+    ("Kestrel Inc. does this team's plan work.", False),
+    ("Kestrel Inc. has this team's plan changed.", False),
+    ("Kestrel Inc. has this team's changed.", False),
+    ("Kestrel Inc. does this team's run.", False),
+    ("Kestrel Inc. is it team's fault.", False),
+    ("Kestrel Inc. is he team's owner.", False),
+    ("Acme Inc. does this company's API work.", False),
+    ("Kestrel runs. U.S. does this company's API work.", False),
+    ("Kestrel Inc. is this the team's vendor.", False),
+    ("Kestrel Inc. is this what's next.", False),
+    ("Kestrel Inc. is this he's ready.", False),
+    ("Kestrel Inc. is this team's is.", False),
+    ("Kestrel Inc. is this team's.", False),
+    ("Kestrel Inc. is this don't work.", False),
+    ("Kestrel Inc. are these teams' vendors.", True),
+    ("Kestrel Inc. was this team's vendor.", True),
+    ("Kestrel Inc. were these teams' vendors.", True),
+    ("I **am** this team's owner.", True),
+    ("Kestrel **a.** U.S. is active.", True),
+    ("Kestrel runs. Inc. is active.", False),
+    ("Inc. is active.", False),
+    ("Kestrel runs. Inc. does the service work.", False),
+    ("Inc. is Kestrel active.", False),
+    ("Acme runs. Inc. is Kestrel active.", False),
+    ("Kestrel runs. **a** ABC U.S. is active.", False),
+    ("Kestrel ABC Co. is active.", True),
+    ("Kestrel runs. **a** ABC Co. is active.", False),
+    ("ACME HOLDINGS Kestrel Inc. is active.", True),
+    ("ACME HOLDINGS Kestrel U.S. is active.", False),
+    ("Kestrel runs. **Note** **is** Kestrel active.", False),
+    ("Kestrel runs. **Note** **does** the service work.", False),
+    ("Stop! **does** the service work.", False),
+    ("Kestrel uses [plan](docs “revision ~~10~~ 20”) today.", False),
+    ("Kestrel uses [plan](docs “~~old~~ plan”) today.", False),
+    ("Kestrel keeps [a](<docs\n~~old~~>) today.", False),
+    ("Kestrel keeps [a](<docs\r~~old~~>) today.", False),
+    ('Kestrel keeps [a](docs\xa0"~~old~~ plan") today.', False),
+    ('Kestrel keeps [a](docs\f"~~old~~") today.', False),
+    ('Kestrel keeps [a](docs\v"~~old~~") today.', False),
+    ("Kestrel keeps [a](docs/\\\t`) ~~old~~ `new` today.", False),
+    ("Kestrel keeps [docs](a/`) ~~old~~ `new` today.", False),
+    ("Kestrel uses [link](url 'title ~~old~~ plan') today.", True),
+    ('Kestrel keeps [a](docs "a “~~old~~” b") today.', True),
+    ("Kestrel keeps [a](docs \"a ’~~old~~’ b\") today.", True),
+    ('Kestrel uses [plan](docs\r"~~old~~ plan") today.', True),
+    ('Kestrel uses [plan](docs\\\r\n"~~old~~ plan") today.', False),
+    ('Kestrel keeps `a\n\n~~old~~` today.', False),
+    ('Kestrel keeps `a\n \n~~old~~` today.', False),
+    ('Kestrel uses [plan](docs "a\n\n~~old~~") today.', False),
+    ("Kestrel keeps *a*.\n\nKestrel runs.", True),
+    ("Kestrel keeps `a`\n \nKestrel runs.", True),
+    ("Kestrel keeps `a\r\n~~old~~` today.", True),
+    ("Kestrel keeps ~\u3164~old~\u3164~ today.", False),
+    ('Kestrel uses “--option=1” *f*ast today.', True),
+    ('Kestrel uses \t--option=1 *f*ast today.', True),
+    ('Kestrel uses “--o*p*tion=1” today.', False),
+    ('Kestrel keeps [a ![b [c](d)](x)](docs "rev `") ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a ![b [c](d)](x)](x "`") ~~old~~ ` today.', False),
+    ('Kestrel keeps [a ![b [c](d)](x)](docs "rev *") ~~old* text~~ today.', False),
+    ('Kestrel keeps [![a [b](c)](d)](docs "rev `") ~~old~~ `new` today.', False),
+    ('Kestrel keeps [a [b](c)](docs "rev `") ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a ![b [c](d)]](docs "rev `") ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a [b [c](d)]](docs "rev `") ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a ![b [c](d)](x) [e](f)](docs "rev `") ~~old~~ `new` today.', True),
+    ('Kestrel keeps [a] docs "rev `") ~~old~~ `new` today.', True),
+    ("[Acme](https://acme.com) is active.", True),
+    ("[Acme](docs) is active.", True),
+    ("[Kestrel](https://acme.com) is the vendor.", True),
+    ("[Details](https://acme.com) is anybody here.", False),
+    ("[Acme](https://acme.com) is this team's plan valid.", False),
+    ("[Acme](https://acme.com) does this company's API work.", False),
+    ("Kestrel / [Acme](https://acme.com) does the service work.", False),
+    ("(Acme)(https://acme.com) is active.", False),
+    ("[Acme][https://acme.com] is active.", False),
+    ('"[Acme](") is active.', False),
+    ("Kestrel checks **https://WHO.INT**. Kestrel Inc. is active.", True),
+    ("Kestrel checks **https://WHO.INT**. Acme Inc. is active.", True),
+    ("Kestrel checks **https://WHO.INT**. U.S. is active.", True),
+    ("Kestrel checks **https://WHO.INT**. Inc. is active.", False),
+    ("Kestrel checks **https://WHO.INT**. does the service work.", False),
+    ("://api.WHO.INT daily.", False),
+    ("Kestrel keeps `<a`~~old~~ ` today.", False),
+    ("Kestrel keeps [a ~~b ![x](y) *old](docs) c~~ today.", True),
+    ("**a *old** is*", True),
+    ("Kestrel keeps *x* [a](d(a)\n\nKestrel runs.", True),
+    ("Kestrel keeps *x* [a](d(a))\n\nKestrel runs.", True),
+    ("Kestrel keeps *x* [a](d(a)", True),
+    ("Kestrel keeps *x* [a](d(a)  ", True),
+    ("Kestrel keeps ~~old [a](d(a)\n\nnew~~ today.", True),
+    ("Kestrel keeps [a](d(a)\n\n~~old~~ today.", False),
+    ("Kestrel keeps `x\n- ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n* ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n+ ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n1. ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n1) ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n> ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n>~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n# ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n###### ~~old~~\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n- ` today.", False),
+    ("Kestrel keeps `x ~~old~~\n-\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n#\n` today.", False),
+    ('Kestrel keeps [a](docs "notes\n- ~~old~~") today.', False),
+    ("Kestrel keeps <!-- x\n- ~~old~~ --> today.", False),
+    ("Kestrel keeps <!--x\n***\n~~old~~ --> today.", False),
+    ("Kestrel keeps <!--x\n---\n~~old~~ --> today.", False),
+    ("Kestrel keeps <!--x\n===\n~~old~~ --> today.", False),
+    ("Kestrel keeps `x\n___\n~~old~~\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n```\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n~~~a~b\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n<div>\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n<!--\n` today.", False),
+    ("Kestrel keeps `x\n<!--\n~~old~~\n-->\n~~bad~~` today.", False),
+    ("Kestrel keeps `x\n<![CDATA[\n~~old~~\n]]>\n~~bad~~` today.", False),
+    ("Kestrel keeps `x\n<!DOCTYPE html\n~~old~~\n>\n~~bad~~` today.", False),
+    ("Kestrel keeps `x\n<pre>\n~~old~~\n</pre>\n~~bad~~` today.", False),
+    ("Kestrel keeps `x\n<div>\n~~old~~\n\n~~bad~~` today.", False),
+    ("Kestrel keeps `x\n```\n~~old~~\n```\n~~bad~~` today.", False),
+    ("Kestrel keeps `x\n````\n~~old~~\n```\n~~bad~~\n````\n` today.", True),
+    ("Kestrel keeps `x\n```\n~~old~~\n``` extra\n~~bad~~\n```\n` today.", True),
+    ("Kestrel keeps `x\n~~~\n~~old~~\n~~~\n` today.", True),
+    ("Kestrel keeps `x\n<div>\n~~old~~\n` today.", True),
+    ("Kestrel keeps `x\n<!--\n~~old~~\n-->\n` today.", True),
+    ("Kestrel keeps `x\n<!-- ~~old~~ -->\n` today.", True),
+    ("Kestrel keeps `x\n<![CDATA[ ~~old~~ ]]>\n` today.", True),
+    ("Kestrel keeps `x\n<!DOCTYPE ~~old~~>\n` today.", True),
+    ("Kestrel keeps `x\n<pre>~~old~~</pre>\n` today.", True),
+    ("Kestrel keeps `x\n~~old~~\n` today.", True),
+    ("Kestrel keeps `x\n2. ~~old~~\n` today.", True),
+    ("Kestrel keeps `x\n    - ~~old~~\n` today.", True),
+    ("Kestrel keeps `x\n-~~old~~\n` today.", True),
+    ("Kestrel keeps `x\n#~~old~~\n` today.", True),
+    ("Kestrel keeps `x\n\n    ~~old~~\n` today.", True),
+    ("Kestrel keeps `x\n\n\t~~old~~\n` today.", True),
+    ("> Kestrel keeps `x\n> ~~old~~\n> ` today.", True),
+    ("> > Kestrel keeps `x\n> ~~old~~\n> ` today.", True),
+    ("> Kestrel keeps `x\n~~old~~\n` today.", True),
+    ("> Kestrel keeps `x\n>\n> ~~old~~\n> ` today.", False),
+    ("> Kestrel keeps `x\n> > ~~old~~\n> ` today.", False),
+    ("Kestrel keeps `x\n> # ~~old~~\n` today.", False),
+    ("1. <!-- \n _ --> ~~old_ text~~ today.", False),
+    ("1. <!-- \n   _ --> ~~old_ text~~ today.", True),
+    ("1. <!-- \n\tline\n   ~~old~~\n   --> today.", True),
+    ("1. <!--\n\n   ~~old~~\n   --> today.", False),
+    ("1. ```\n\n   ~~old~~\n   ``` today.", True),
+    ("<!--\n\n~~old~~\n--> today.", True),
+    ("* <!-- \n * --> ~~old* text~~ today.", False),
+    ("> <!--\n~~old~~\n--> today.", False),
+    ("> <!--\n>\n> ~~old~~\n> --> today.", True),
+    ("> <!--\n\n> ~~old~~\n> --> today.", False),
+    ("> ```\n~~old~~\n``` today.", False),
+    ("* ```\n ~~old~~\n``` today.", False),
+    ("* ```\n  ~~old~~\n  ``` today.", True),
+    ("Kestrel keeps `x\n- a\n  - ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n\n2. `a\n2. ~~old~~\n` today.", False),
+    ("Kestrel keeps `x\n- `a\n  2. ~~old~~\n` today.", True),
+    ("Kestrel checks **https://api.WHO.INT:443/path**. **Note** **does** the service work.", False),
+    ("Kestrel checks **12:00**. **Note** is Kestrel active.", False),
+    ("Kestrel checks **12:00**! **Note** is Kestrel active.", False),
+    ("Kestrel checks (a: b). **Note** is Kestrel active.", False),
+    ("Kestrel checks (a: b)! **Note** is Kestrel active.", False),
+    ('Kestrel runs. "**12:00**. **Note** is Kestrel active."', False),
+    ("Kestrel checks **12:00**. (v2) **Note** is Kestrel active.", False),
+    ("Kestrel checks **12:00**. [Acme](https://acme.com) does the service work.", False),
+    ("! **Note** is Kestrel active.", False),
+    (". **Note** is Kestrel active.", False),
+    ("Kestrel checks **12:00**. Kestrel Inc. is active.", True),
+    ("Kestrel checks **12:00**. U.S. is active.", True),
+    ("Kestrel checks **12:00**! U.S. is active.", True),
+    ("Kestrel checks **https://api.WHO.INT:443/path**. Kestrel Inc. is active.", True),
+    ("Kestrel checks **https://api.WHO.INT:443/path**. U.S. is active.", True),
+    ("**!** U.S. is active.", False),
+    ("Kestrel **!** U.S. is active.", False),
+    ("**.** U.S. is active.", False),
+    ("Kestrel Inc. is this team's vendor. Acme runs.", False),
+    ("Kestrel Inc. is this team's vendor. Kestrel runs.", False),
+    ("Kestrel Inc. is this team's vendor! Acme runs.", True),
+    ("Kestrel Inc. is this team's vendor. Does Acme run.", False),
+    ("Kestrel Inc. is this team's vendor. is Acme active.", False),
+    ("Kestrel Inc. is this team's vendor! does the service work.", False),
+    ("Kestrel Inc. is this team's vendor; is it active.", False),
+    ("Kestrel Inc. is this team's U.S. plan valid.", False),
+    ("Kestrel Inc. is this team's v2.0 plan valid.", False),
+    ("[A](docs) U.S. is active.", False),
+    ("a=1 U.S. is active.", False),
+    ("--foo U.S. is active.", False),
+    ("a- U.S. is active.", False),
+    ("a% U.S. is active.", False),
+    ("Kestrel keeps ~\u115f~old~\u115f~ today.", False),
+    ("Kestrel keeps ~\u1160~old~\u1160~ today.", False),
+    ("Kestrel keeps ~\uffa0~old~\uffa0~ today.", False),
+    ("Kestrel keeps `a\n\t\n~~old~~` today.", False),
+    ("Kestrel runs.\n- item\n  ~~~\n~~old~~ today.", False),
+    ("Kestrel runs.\n- item\n  ~~~\n  ~~old~~ today.", True),
+    ("Kestrel runs.\n- item\n  ```\n  x\n~~old~~ today.", False),
+    ("Kestrel runs.\n- item\n  <div>\n~~old~~ today.", False),
+    ("Kestrel runs.\n- item\n  <!--\n~~old~~ today.", False),
+    ("Kestrel runs.\n- item\n  <pre>\n  x\n~~old~~ today.", False),
+    ("Kestrel runs.\n- item\n\n    ~~old~~ today.", False),
+    ("Kestrel runs.\n- item\n\n      ~~old~~ today.", True),
+    ("Kestrel runs.\n- > ~~~\n> ~~old~~ today.\n> ~~~", False),
+    ("Kestrel runs.\n- > ~~~\n\n  > ~~old~~ today.", False),
+    ("Kestrel runs.\n- > ~~~\n  >\n  > ~~old~~ today.", True),
+    ("Kestrel runs.\n- > <div>\n> ~~old~~ today.\n> ", False),
+    ("Kestrel runs.\n- <div>\n\n    ~~old~~ today.", False),
+    ("Kestrel runs.\n- <div>\n\n      ~~old~~ today.", True),
+    ("Kestrel runs.\n- <!--\n\n    ~~old~~ today.\n    -->", False),
+    ("Kestrel runs.\n- <!--\n\n      ~~old~~ today.\n      -->", True),
+    ("Kestrel runs.\n- - ~~~\n  ~~old~~ today.", False),
+    ("Kestrel runs.\n- - ~~~\n    ~~old~~ today.", True),
+    ("Kestrel keeps `a\n>\t~~old~~ ` today.", False),
+    ("Kestrel keeps `a\n>\t~~old~~\n` today.", False),
+    ("Kestrel keeps `a\n01. ~~old~~ ` today.", False),
+    ("Kestrel keeps `a\n01) ~~old~~ ` today.", False),
+    ("Kestrel keeps `a\n01. ~~old~~\n` today.", False),
+    ("- Kestrel keeps `a\n    - ~~old~~ ` today.", False),
+    ("- Kestrel keeps `a ~~old~~\n    #\n    ` today.", False),
+    ("- Kestrel keeps `a ~~old~~\n    -\n    ` today.", False),
+    ("- > Kestrel keeps `a\n> ~~old~~ ` today.", False),
+    ("Kestrel keeps `a\n- \xa0~~old~~ ` today.", False),
+    ("-\tKestrel keeps `a ~~old~~\n\t#\n\t` today.", False),
+    ("Kestrel runs.\n-\t~~~\n  ~~old~~ today.\n  ~~~", False),
+    ("Kestrel runs.\n-\t~~~\n\t~~old~~ today.\n\t~~~", True),
+    ("Kestrel Inc. is this team’s Jan. budget valid.", False),
+    ("Kestrel Inc. is this team’s No. 1 priority valid.", False),
+    ("Kestrel Inc. is this team’s Dr. Smith active.", False),
+    ("Kestrel Inc. is this team’s est. budget valid.", False),
+    ("Kestrel Inc. is this team's vendor; Acme runs.", False),
+    ("Kestrel checks **12:00**... **Note** is Kestrel active.", False),
+    ("Kestrel checks **12:00**; **Note** is Kestrel active.", False),
+    ("Kestrel checks **12:00**; **Note** does the service work.", False),
+    ("Kestrel checks **12:00**; U.S. is active.", True),
+    ("Kestrel checks **12:00**... U.S. is active.", True),
+    ("Kestrel checks ... is Kestrel active.", False),
+    ("Kestrel . is active.", False),
+    ("Kestrel keeps `x ~~old~~\n```a`\n` today.", True),
+    ("Kestrel keeps `x ~~old~~\n####### hi\n` today.", True),
+    ("Kestrel keeps `x ~~old~~\n=\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n= \n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n1) \n` today.", True),
+    ("Kestrel runs.\n\n123456789) ~~~\n           ~~old~~ today.", True),
+    ("Kestrel runs.\n\n1234567890) ~~~\n            ~~old~~ today.", False),
+    ("Kestrel runs.\n+ ~~~\n  ~~old~~ today.", True),
+    ("Kestrel runs.\n1) ~~~\n   ~~old~~ today.", True),
+    ("Kestrel keeps `x ~~old~~\n<script>\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n<style>\n` today.", False),
+    ("Kestrel keeps `x ~~old~~\n<textarea>\n` today.", False),
+    ("Kestrel runs.\n<script>\nx\n</script>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<style>\nx\n</style>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<textarea>\nx\n</textarea>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<pre>\nx\n~~old~~ today.\n</pre>", True),
+    ("Kestrel runs.\n<!DOCTYPE\nx\n~~old~~ today.\n>", True),
+    ("Kestrel runs.\n<![CDATA[\nx\n~~old~~ today.\n]]>", True),
+    ("Kestrel runs.\n<pre></pre>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<!DOCTYPE>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<![CDATA[]]>\n~~old~~ today.", False),
+    ("Kestrel keeps `x ~~old~~\n<!1\n` today.", True),
+    ("Kestrel keeps `x ~~old~~\n<!A\n` today.", False),
+    ("Kestrel runs.\n<div>\nx\n~~old~~ today.", True),
+    ("Kestrel runs.\n<div>\n \n~~old~~ today.", False),
+    ("Kestrel runs.\n<div>\n\t\n~~old~~ today.", False),
+    ("Kestrel runs.\n   >~~~\n   > ~~old~~ today.", True),
+    ("Kestrel runs.\n> ~~~\n    > x\n> ~~old~~ today.", False),
+    ("Kestrel keeps `x\n~~~\na\n~~~~\n~~old~~ ` today.", False),
+    ("Kestrel runs.\n~~~\nx\n   ~~~\n~~old~~ today.", False),
+    ("Kestrel keeps `x ~~old~~\n   > -\n   > ` today.", False),
+    ("Kestrel runs.\n-    ~~old~~ today.", False),
+    ("Kestrel runs.\n-     ~~old~~ today.", True),
+    ("Kestrel runs.\n-    ~~~\n  ~~old~~ today.", False),
+    ("Kestrel runs.\n\n-\n  ~~~\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n-   \n    ~~~\n  ~~old~~ today.", True),
+    ("Kestrel runs.\n\n- \n\n    ~~old~~ today.", True),
+    ("Kestrel runs.\n\n- \n  - \n\n    ~~old~~ today.", False),
+    ("Kestrel runs.\n- > item\n  # x\n  - y\n\n      ~~old~~ today.", False),
+    ("Kestrel runs.\n> - item\n\n    ~~old~~ today.", True),
+    ("Kestrel runs.\n> - item\n>\n>     ~~old~~ today.", False),
+    ("Kestrel runs.\n> - item\n>\n>       ~~old~~ today.", True),
+    ("Kestrel runs.\n- - -\n    ~~old~~ today.", True),
+    ("Kestrel keeps `x ~~old~~\n- - \n` today.", False),
+    ("> Kestrel keeps `x\n~~old~~\n> ` today.", True),
+    ("Kestrel keeps `x ~~old~~\n- - -\n` today.", False),
+    ("Kestrel runs.\n<div/bad>\n~~old~~ today.", False),
+    ("Kestrel runs.\n</div/other>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<div/\n~~old~~ today.", False),
+    ("Kestrel runs.\n<div/ >\n~~old~~ today.", False),
+    ("Kestrel runs.\n<div/>\n~~old~~ today.", True),
+    ("Kestrel runs.\n<div/>\n\n~~old~~ today.", False),
+    ("Kestrel runs.\n<div\n~~old~~ today.", True),
+    ("Kestrel runs.\n<div foo=bar>\n~~old~~ today.", True),
+    ("Kestrel runs.\n<pre\n~~old~~ today.\n</pre>", True),
+    ("Kestrel Inc. is this team’s avg. CPU usage high.", False),
+    ("Kestrel Inc. is this team’s average CPU usage high.", False),
+    ("Kestrel Inc. is this team’s avg. usage high.", False),
+    ("Kestrel Inc. is this team’s max. API latency acceptable.", False),
+    ("Kestrel Inc. is this team’s max. latency acceptable.", False),
+    ("Kestrel Inc. is this team’s est. April budget valid.", False),
+    ("Kestrel Inc. is this team’s approx. USD cost valid.", False),
+    ("Kestrel Inc. is this team’s dept. A ready.", False),
+    ("Kestrel Inc. is this team’s dept. A runs.", False),
+    ("Kestrel Inc. is this team’s est. budget runs.", False),
+    ("Kestrel Inc. is this team’s avg. CPU runs.", False),
+    ("Kestrel Inc. is this team’s est. Jan. runs.", False),
+    ("Kestrel Inc. is this team’s est. April Runs.", False),
+    ("Kestrel Inc. is this team’s dept. Acme headless.", False),
+    ("Kestrel Inc. is this team’s corp. Acme serious.", False),
+    ("Kestrel Inc. is this team’s est. April basis.", False),
+    ("Kestrel Inc. are these teams' est. April costs high.", False),
+    ("Kestrel Inc. is this team’s vendor. U.S. is active.", False),
+    ("Kestrel Inc. is this team’s vendor. Acme has 10 seats.", False),
+    ("Kestrel Inc. is this team’s vendor. Acme runs. Kestrel works.", False),
+    ("Kestrel Inc. is this team’s vendor. Acme runs! Kestrel works.", False),
+    ("Kestrel runs. ... U.S. is active.", True),
+    ('Kestrel keeps <A title="~~old~~"> today.', True),
+    ('Kestrel keeps <a-x title="~~old~~"> today.', True),
+    ('Kestrel keeps <A\ttitle="~~old~~"> today.', True),
+    ("Kestrel keeps <xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:~~old~~> today.", True),
+    ("Kestrel keeps <xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:~~old~~> today.", False),
+    ("Kestrel keeps <x:~~old~~> today.", False),
+    ("Kestrel keeps <~~old~~@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.org> today.", True),
+    ("Kestrel keeps <~~old~~@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.org> today.", False),
+    ("> + ~~~\n>  ~~old~~ today.", False),
+    ("> + ~~~\n>   ~~old~~ today.", True),
+    ("Kestrel runs.\n>\t  ~~old~~ today.", True),
+    ("Kestrel runs.\n>\t ~~old~~ today.", False),
+    ("Kestrel runs.\n>\t\t~~old~~ today.", True),
+    ("Kestrel runs.\n> \t~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom>\n~~old~~ today.", True),
+    ("Kestrel runs.\n<custom>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom>\n\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom> extra\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n</custom>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom/> \t\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<pre/>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<Pre/>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<script/>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<style/>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<textarea/>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<pre />\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n</pre>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<prelude/>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<pre/>\n\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom\xa0id=x>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom\u2003id=x>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom\x0bid=x>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom\x0cid=x>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom id\xa0=x>\n~~old~~ today.", False),
+    ('Kestrel runs.\n\n<custom id=\xa0"x">\n~~old~~ today.', False),
+    ('Kestrel runs.\n\n<custom id=\x0b"x">\n~~old~~ today.', False),
+    ("Kestrel runs.\n\n<custom\xa0/>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom\xa0>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n</custom\xa0>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom>\xa0\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<custom id=x>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom\tid=x>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom id =x>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom id\t=x>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom id= x>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom id=\tx>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom id=\x0bx>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom id=\x0cx>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom id=\xa0x>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom />\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<custom\t/>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n</custom >\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n</custom\t>\n~~old~~ today.", True),
+    ('Kestrel keeps <a\ntitle="~~old~~"> today.', True),
+    ('Kestrel keeps <a title\n="~~old~~"> today.', True),
+    ('Kestrel keeps <a title=\n"~~old~~"> today.', True),
+    ('Kestrel keeps <a title="~~old~~"\n/> today.', True),
+    ("Kestrel keeps <a id=x ~~old~~> today.", False),
+    ("Kestrel keeps <a id=x\t~~old~~> today.", False),
+    ("Kestrel keeps <a id=x\n~~old~~> today.", False),
+    ("Kestrel runs.\n\n<![cdata[\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<![Cdata[\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<![CDATA[\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<![CDATA[x]]>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<dİv>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<DIV>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<ſcript>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<PRE>\nx\n~~old~~ today.\n</PRE>", True),
+    ("Kestrel runs.\n<script>\nx\n</SCRIPT>\n~~old~~ today.", False),
+    ("Kestrel runs.\n<script>\nx\n</ſcript>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<?xml\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<?xml?>\n~~old~~ today.", False),
+    ("Kestrel Inc. is this team’s mgr. Smith overseas.", False),
+    ("Kestrel Inc. is this team’s manager Smith overseas.", False),
+    ("Kestrel Inc. is this team’s mgr. Smith overseas?", False),
+    ("Kestrel Inc. is this team’s mgr. Smith abroad.", False),
+    ("Kestrel Inc. is this team’s mgr. Smith upstairs.", False),
+    ("Kestrel Inc. is this team’s mgr. Smith downstairs.", False),
+    ("Kestrel Inc. is this team’s dept. Acme overseas.", False),
+    ("Kestrel Inc. is this team’s department Acme overseas.", False),
+    ("Kestrel Inc. is this team’s dept. Acme abroad.", False),
+    ("Kestrel Inc. is this team’s dept. Acme providing support.", False),
+    ("Kestrel Inc. is this team’s avg. April sales.", False),
+    ("Kestrel Inc. is this team’s max. April sales.", False),
+    ("Kestrel Inc. are these teams’ est. April costs.", False),
+    ("Kestrel Inc. is this team’s mgr. Smith overseas; Acme runs.", False),
+    ("Kestrel Inc. is this team’s mgr. Smith abroad; Acme runs.", False),
+    ("Kestrel Inc. is this team’s Dr. Smith is active.", False),
+    ("Kestrel Inc. is this team’s Dr. Smith overseas.", False),
+    ("Kestrel Inc. is this team’s Dr. Smith abroad.", False),
+    ("Kestrel is this team’s vendor. Acme runs daily.", True),
+    ("Kestrel is this team’s vendor. Acme works here.", True),
+    ("Kestrel Inc. is this team’s vendor! Acme runs daily.", True),
+    ("Kestrel Inc. is this team’s vendor! Acme works here.", True),
+    ("Kestrel runs.\n\n<lin\u212a>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<linK>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<b\u212a>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<bK>\n~~old~~ today.", True),
+    ("Kestrel runs.\n\n<x i\u212a=x>\n~~old~~ today.", False),
+    ("Kestrel runs.\n\n<x iK=x>\n~~old~~ today.", True),
+    ('Kestrel keeps <\u212a title="~~old~~"> today.', False),
+    ('Kestrel keeps <K title="~~old~~"> today.', True),
+    ("Kestrel keeps \u1fef~~old~~\u1fef today.", False),
+    ("Kestrel runs.\n\u1fef\u1fef\u1fef\n~~old~~ today.", False),
+    ('Kestrel keeps <x --foo="~~old~~"> today.', False),
+    ('Kestrel keeps <x foo="~~old~~"> today.', True),
+    ("Kestrel Inc. is this team’s foo!bar valid.", False),
+    ("Kestrel Inc. is this team’s vendor. Again did… they pass.", False),
+    ("Kestrel Inc. is this team’s vendor. Seriously did… they pass!", False),
+    ("Kestrel Inc. is this team’s vendor. Seriously was… it approved.", False),
+    ("Kestrel Inc. is this team’s vendor. Seriously does it often fail.", False),
+    ("Kestrel Inc. is this team’s vendor. Really did it already ship.", False),
+    ("Kestrel Inc. is this team’s vendor. Really has it ever worked.", False),
+    ("Kestrel Inc. is this team’s vendor. First did Acme pass.", False),
+    ("Kestrel Inc. is this team’s vendor. IBM does it well.", False),
+    ("Kestrel is this team’s vendor. IBM does it well.", True),
+    ("Kestrel is this team’s vendor. IBM does it quickly.", True),
+    ("Kestrel is this team’s vendor. IBM does. We agree.", True),
+    ("Kestrel is this team’s vendor. IBM has it shipped.", True),
+    ('Kestrel keeps \u1fef<x\u00ad a="~~old~~">\u1fef today.', False),
+    ('Kestrel keeps \u1fef<x a="~~old~~">\u1fef today.', True),
+    ('Kestrel keeps \u1fef\u00ad`~~old~~\u00ad`\u1fef today.', False),
+    ('Kestrel keeps \u1fef`~~old~~`\u1fef today.', True),
+    ("Kestrel runs\n\ndoes this work.", False),
+    ("Kestrel runs\n\ndid Kestrel pass.", False),
+    ("Kestrel runs\n\nwhy did it fail.", False),
+    ("Kestrel runs\n\nis the service ready.", False),
+    ("Kestrel runs\n\ndoes Acme work？", False),
+    ("Kestrel runs\n   \ndoes this work.", False),
+    ("Kestrel runs\r\rdoes this work.", False),
+    ("Kestrel runs\n\u00ad\ndoes this work.", False),
+    ("Kestrel runs\n\u200b\nd\u200boes Acme work.", False),
+    ("Kestrel runs\n\u200b\ndoes\u200bAcme work.", False),
+    ("Kestrel runs\n\n*does* Acme work.", False),
+    ("Kestrel runs\n\nd**oe**s this work.", False),
+    ("Kestrel runs in\n\ncase it fails.", False),
+    ("Kestrel runs\n\nAcme scales.", True),
+    ("Kestrel runs\n\nU.S. is active.", True),
+    ("Kestrel\nis active.", True),
+    ("Kestrel\r\nis active.", True),
+    ("Kestrel runs！ does Acme work.", False),
+    ("Kestrel runs！ Acme works.", True),
+    ("Kestrel runs！ does Acme work？", False),
+    ("Kestrel runs。 does Acme work.", False),
+    ("Kestrel runs。 Acme works.", True),
+    ("Kestrel runs。 does Acme work？", False),
+    ("Kestrel runs； does Acme work.", False),
+    ("Kestrel runs； Acme works.", True),
+    ("Kestrel runs． does Acme work.", False),
+    ("Kestrel runs． Acme works.", True),
+    ("Kestrel Inc. does! It works.", True),
+    ("Kestrel Inc. does! Acme agrees.", True),
+    ("Kestrel does! It works.", True),
+    ("U.S. does! We agree.", True),
+    ("Kestrel Inc. did! They confirmed it.", True),
+    ("Kestrel Inc. did; they confirmed it.", True),
+    ("Kestrel Inc. does\n\nIt works.", True),
+    ("Kestrel Inc. did. They confirmed it.", False),
+    ("Dr**a**ft\u02bc: Service runs.", False),
+    ("N**o**te\u02bc: Service runs.", True),
+    ("Service runs (Dr**a**ft\u02bc).", False),
+    ("Service runs (N**o**te\u02bc).", True),
+    ("Kestrel runs in\n\nca\u200bse\u200bof rain.", False),
+    ("Service runs in\n\nca\u200bse\u200cy.", False),
+    ("Kestrel runs in\n\u200b\nca\u200bse\u200bof rain.", False),
+    ("Kestrel runs\n\u200b\nd\u200boes\u200bAcme work.", False),
+    ("Kestrel runs\n\u200b\nAc\u200bme\u200bscales.", True),
+    ("Kestrel runs\n \u200b \nd\u200boes\u200bAcme work.", False),
+    ("Kestrel --mode=fast！ does Acme work.", False),
+    ("Kestrel --mode=fast! does Acme work.", False),
+    ("Kestrel --mode=fast; does Acme work.", False),
+    ("Kestrel --mode=fast。 does Acme work.", False),
+    ("Kestrel --mode=fast； does Acme work.", False),
+    ("Kestrel --mode=fast． does Acme work.", False),
+    ("Kestrel --mode=fast. does Acme work.", False),
+    ("Kestrel --mode=fast! **Note** does Acme work.", False),
+    ("Kestrel --mode=fast！ Acme works.", True),
+    ("Kestrel --mode=fast. U.S. is active.", True),
+    ("Kestrel --mode=a!b does daily audits.", True),
+    ("Kestrel --mode=a;b does daily audits.", True),
+    ("Kestrel --mode=v1.2 does daily audits.", True),
+    ('Kestrel --mode="fast!" does daily audits.', True),
+    ("Kestrel… is active.", True),
+    ("Kestrel... is active.", False),
+    ("Kestrel Inc. does ... it work.", False),
+    ("Kestrel Inc. does ... Acme agrees.", True),
+    ("Rejected /\n\u200b\n[Note] Service runs.", False),
+    ("False |\n\u200b\n[Note] Service runs.", False),
+    ("Rejected /\n\u200b\n(Note) Service runs.", False),
+    ("Rejected /\n\n[Note] Service runs.", False),
+    ("Reported /\n\u200b\n[Note] Service runs.", True),
+    ("Reported |\n\u200b\n[Note] Service runs.", True),
+    ("Kestrel --mode=fast!\u200b d\u200boes\u200bAcme work.", False),
+    ("Kestrel --mode=fast!\u200bd\u200boes\u200bAcme work.", False),
+    ("Kestrel --mode=fast!\u200b Ac\u200bme\u200bscales.", True),
+    ("Kestrel --mode=fast!\u200bAc\u200bme\u200bscales.", True),
+    ("The service ... is active.", False),
+    ("The service… is active.", True),
+    ("**Kestrel**... is active.", True),
+    ("**Kestrel**. is active.", False),
+    ("Kestrel**1** U.S. is active.", False),
+    ("Kestrel**1**. U.S. is active.", True),
+    ("**[Rejected]** Service runs.", False),
+    ("[**Rejected**] Service runs.", False),
+    ("[Rejected] Service runs.", False),
+    ("**(Denied)** Service runs.", False),
+    ("Rejected /\n\u200b\n**[Note]** Service runs.", False),
+    ("False |\n\u200b\n*(Note)* Service runs.", False),
+    ("False / **[Note]** Service runs.", False),
+    ("False / [**Note**] Service runs.", False),
+    ("Reported /\n\u200b\n**[Note]** Service runs.", True),
+    ("**[Note]** Service runs.", True),
+    ("**[Note]** **[Rejected]** Service runs.", False),
+    ("**[Note]** does Acme work.", False),
+    ("`[Rejected]` Service runs.", False),
+    ('"[Rejected]" Service runs.', False),
+    ("Rejected / **[Note]**.", False),
+    ("mode=fast **[Rejected]** Service runs.", False),
+    ("Kestrel. **[Rejected]** Service runs.", False),
+    ("Kestrel **[Note]** is active.", True),
+    ("**[Note. does it work.]** Service runs.", False),
+    ("**[Update. did it pass.]** Service runs.", False),
+    ("**(Note! is it ready)** Service runs.", False),
+    ("**(Note! does Acme work.)** Service runs.", False),
+    ("**[Note！ is Acme ready.]** Service runs.", False),
+    ("**[Note。 does Acme work.]** Service runs.", False),
+    ("**[Note\n\nDoes it work.]** Service runs.", False),
+    ("**[Note\n\u200b\nDoes it work.]** Service runs.", False),
+    ("**[Note\n\nAcme runs.]** Service runs.", True),
+    ("[Note. does it work] Service runs.", False),
+    ("[Note. does Acme work.] Service runs.", False),
+    ("[Note\n\nDoes it work.] Service runs.", False),
+    ("(Note! is it ready) Service runs.", False),
+    ("[Kestrel Inc. is active] Service runs.", True),
+    ("[U.S. is active] Service runs.", True),
+    ("[Kestrel Inc. does it work.] Service runs.", False),
+    ("[U.S. does it work.] Service runs.", False),
+    ("[Inc. is active] Service runs.", False),
+    ("**[Kestrel... is active.]** Service runs.", False),
+    ("**[Kestrel ... is active.]** Service runs.", True),
+    ("**[Kestrel ... does it work.]** Service runs.", False),
+    ("**[The service ... is active.]** Service runs.", False),
+    ("**[... is active.]** Service runs.", False),
+    ("[Kestrel-Inc. is active] Service runs.", False),
+    ("[Kestrel_Inc. is active] Service runs.", False),
+    ("[Kestrel\n\nInc. is active] Service runs.", False),
+    ("Service runs (Note. does it work).", False),
+    ("Service runs — Kestrel Inc. does it work.", False),
+    ("Kestrel **[does it work]** remains active.", False),
+    ("Kestrel **[is it ready]** is active.", False),
+    ("False / **[Note] [Update]** Service runs.", False),
+    ("False / **(Note) (Update)** Service runs.", False),
+    ("False / **[Note].** Service runs.", False),
+    ("False / **[Note].[Update]** Service runs.", False),
+    ("Reported / **[Note] [Update]** Service runs.", True),
+    ("Reported / **[Note].** Service runs.", True),
+    ('False / "[x](d)".', False),
+    ('False / "**[Note]** [Update]" Service runs.', False),
+    ('"[**Rejected**]" Service runs.', False),
+    ("**[Rejected]** X", False),
+    ("**[x provided]** X", True),
+    ('"**[Rejected]**." Service runs.', False),
+    ('"*(Denied)*." Service runs.', False),
+    ("([Note] Rejected) Service runs.", False),
+    ("Kestrel [ - a ] is active.", True),
+    ("Kestrel [ x provided - ] runs.", False),
+    ("Kestrel. **[x provided]** Service runs.", False),
+    ("**.** [Note] does Acme work.", False),
+    ("**[Note]** U.S. is active.", True),
+    ('"**[Note]**." U.S. is active.', True),
+    ('"**[Note]**." does Acme work.', False),
+    ("**[Note] Service** runs.", True),
+    ("**[Note] does Acme work.**", False),
+    ("**Kestrel / *[Note]*** U.S. is active.", True),
+    ("**[Note] Kestrel** is active.", True),
+    ('"[ **Rejected** ]" Service runs.', False),
+    ("Service runs — (v2).", True),
+    ("**[Rejected]**-v2 Service runs.", False),
+    ("[Rejected]-v2 Service runs.", False),
+    ("**[Rejected]** v2 Service runs.", False),
+    ("**(Denied)**-v2 Service runs.", False),
+    ('"[Rejected]"-v2 Service runs.', False),
+    ("False / **[Note]**-1 Service runs.", False),
+    ("False / [Note]-1 Service runs.", False),
+    ("Reported / **[Note]**-1 Service runs.", True),
+    ("Rejected / **[Note]**-2026 Service runs.", False),
+    ("**[Rejected]**-v2: Service runs.", False),
+    ("**[Note] [Rejected]**-v2 Service runs.", False),
+    ("False / **a / [Note]**-1 Service runs.", False),
+    ("**[Kestrel]**-based tools run.", True),
+    ("**[Note]**-does Acme work.", False),
+    ("[Note]", False),
+    ("[Note] [Update].", False),
+    ("Note: [Update].", False),
+    ("**[Note]** (v2).", False),
+    ("[Note] [Status update].", False),
+    ("Service runs: (v2).", False),
+    ("[Service runs.]", False),
+    ("Reported: [Update].", False),
+    ("Note — [Update].", False),
+    ("Note — (v2).", False),
+    ("Kestrel runs — (v2).", True),
+    ("**Kestrel** runs — (v2).", True),
+    ("Kestrel **runs** — (v2).", True),
+    ("Kestrel **x provided** — (v2).", False),
+    ("Kestrel **runs**: (v2).", False),
+    ("Kestrel [Note] — (v2).", False),
+    ("**Note** — (v2).", False),
+    ("Service runs — *(v2)* [ok].", True),
+    ("Service runs — **(v2) [ok]**.", True),
+    ("Service runs — *(v2) extra*.", True),
+    ("Service runs — *(v2) does Acme work*.", False),
+    ("Service runs — (Rejected).", False),
+    ("Service runs — *(Rejected)*.", False),
+    ("Service runs — *(Note. does it work.)*.", False),
+    ("Service runs — *(does it work)*.", False),
+    ("Rejected runs — (v2).", False),
+    ("Kestrel provided — (v2).", False),
+    ("Note — [Update] Service runs.", True),
+    ("Service runs — [v2] — (v3).", False),
+    ("Kestrel **runs** — *(does it work)*.", False),
+    ("mode=fast runs — (v2).", True),
+    ("--debug runs — (v2).", True),
+    ("Kestrel: Note — (v2).", False),
+    ("Reported / [Note] Note — (v2).", False),
+    ("Service runs —", False),
+    ("[**Kestrel**... is active.] Service runs.", True),
+    ("Service runs. [**Kestrel**... is active.]", True),
+    ("[**Kestrel** Inc. is active.] Service runs.", True),
+    ("[Kestrel **Inc.** is active.] Service runs.", True),
+    ("[**Kestrel** **Inc.** is active.] Service runs.", True),
+    ("[_Kestrel_... is active.] Service runs.", True),
+    ("[`Kestrel`... is active.] Service runs.", True),
+    ('["Kestrel"... is active.] Service runs.', True),
+    ('["**Kestrel**" ... is active.] Service runs.', True),
+    ("[*_*Kestrel*_*... is active.] Service runs.", True),
+    ("[**Kestrel**... does it work.] Service runs.", False),
+    ("[**Kestrel**... Does Acme work.] Service runs.", False),
+    ("[**kestrel**... is active.] Service runs.", False),
+    ("[Kestrel * ... is active.] Service runs.", False),
+    ("[Kestrel**... is active.] Service runs.", False),
+    ("[`Kestrel``... is active.`] Service runs.", False),
+    ("[**Kestrel*... is active.] Service runs.", False),
+    ("[**Kestrel **... is active.] Service runs.", False),
+    ("[** Kestrel**... is active.] Service runs.", False),
+    ("[**Kestrel** * ... is active.] Service runs.", False),
+    ("[**Note\n\nKestrel**... is active.] Service runs.", False),
+    ("[**Note; Kestrel**... is active.] Service runs.", False),
+    ("(Note． does Acme work.) Service runs.", False),
+    ("(Note； does Acme work.) Service runs.", False),
+    ('"[Note] **X**" ... is active.', False),
+    ('"Kestrel Inc." ... is active.', False),
+    ('"X / [Note]" U.S. is active.', True),
+    ("**[Note] Kestrel [x provided]** Service runs.", False),
+    ("**[Note] mode=fast**.", True),
+    ("**[Note] Kestrel ....** provided 10 seats.", False),
+    ("**[Note] Kestrel…** provided 10 seats.", False),
+    ("Service runs — *[v] _[v] [v]_*.", True),
+    ('Service runs — "**(v2)** **(ok)**".', True),
+    ("Service runs — *(v2)* **.**", False),
+    ('Service runs — **""**.', False),
+    ("Note **[Update]** — (v2).", False),
+    ("Kestrel **[Note]** — (v2).", False),
+    ('Kestrel "[Note]" — (v2).', False),
+    ("**Kestrel** **[Note]** — (v2).", False),
+    ("**Kestrel** [Note] **[Update]** — (v2).", False),
+    ("**Kestrel [Note]** — (v2).", False),
+    ("**[Note] Update** — (v2).", False),
+    ("**[Note] [Update]** — (v2).", False),
+    ("Note: **[Update]** — (v2).", False),
+    ("Kestrel **[Rejected]** — (v2).", False),
+    ("Service runs [Note] — (v2).", False),
+    ("Note. — (v2).", False),
+    ('[Kestrel "... is active.] Service runs.', False),
+    ('[Kestrel "... is Acme ready.] Service runs.', False),
+    ('[Kestrel "Inc. is active.] Service runs.', False),
+    ("[Kestrel '... is active.] Service runs.", False),
+    ("[Kestrel 'Inc. is active.] Service runs.", False),
+    ('[Kestrel “... is active.] Service runs.', False),
+    ('[**Kestrel**"... is active.] Service runs.', False),
+    ('[**Kestrel**"Inc. is active.] Service runs.', False),
+    ('[Kestrel "Inc. is active.] Service runs". ok.', False),
+    ('[Kestrel "... is active."] Service runs.', False),
+    ("[Kestrel *... is active.*] Service runs.", False),
+    ('[Kestrel "Inc." is active.] Service runs.', True),
+    ('[**Kestrel** "Inc." is active.] Service runs.', True),
+    ('a="x: y" [Kestrel "Inc. is active; ok."] Service runs.', True),
+    ("[Kestrel + ... is active.] Service runs.", False),
+    ("**Service runs** — (v2).", True),
+    ('"Service runs" — [ok].', True),
+    ("**[Note] Service runs** — (v2).", True),
+    ("[Note] **Service runs** — (v2).", True),
+    ("Note — **Service runs** — (v2).", True),
+    ("**Kestrel** **runs** — (v2).", True),
+    ("**Kestrel provided** — Service runs.", True),
+    ("**Rejected** — (v2).", False),
+    ("**Rejected runs** — (v2).", False),
+    ("**Rejected** runs — (v2).", False),
+    ("Rejected **runs** — (v2).", False),
+    ("Kestrel Rejected runs — (v2).", False),
+    ("**Rejected** **runs** — (v2).", False),
+    ("**Rejected** **[Note]** — (v2).", False),
+    ("Rejected **runs** **[Note]** — (v2).", False),
+    ("**Service runs** : (v2).", False),
+    ("**Kestrel provided** — (v2).", False),
+    ("**Service runs [x provided]** — (v2).", False),
+    ("Kestrel is active — **(v2)**.", True),
+    ("Kestrel Inc. runs — **(v2)**.", True),
+    ("Kestrel checks https://a.org — **(v2)**.", True),
+    ("U.S. is active — **(v2)**.", True),
+    ("Kestrel Inc. is active — **(v2)**.", True),
+    ("**Kestrel is active** — **(v2)**.", True),
+    ("**U.S. is active** — **(v2)**.", True),
+    ("Service runs — *(v2) (is Acme ready)*.", False),
+    ("Service runs — *(v2) (does Acme work)*.", False),
+    ("Kestrel Inc. runs — *(v2) (is Acme ready)*.", False),
+    ("**Service runs** — *(v2) (is Acme ready)*.", False),
+    ("Service runs — *(v2)* *(is Acme ready)*.", False),
+    ("Service runs — (v2)!", True),
+    ("Service runs — (v2)！", True),
+    ("Service runs — (v2)。", True),
+    ("Service runs — (v2)．", True),
+    ("Service runs — (v2)；", True),
+    ("Service runs — (v2)…", True),
+    ("Service runs — (v2)：", True),
+    ("Service runs — (v2):", True),
+    ("Service runs — (v2), (v3).", True),
+    ("Service runs — (v2); (v3).", True),
+    ("Service runs — (v2)\n\n(v3).", True),
+    ("Service runs — (Rejected)。", False),
+    ("Service runs — (Rejected)！", False),
+    ("Service runs — (Rejected)．", False),
+    ("Service runs — (Rejected)；", False),
+    ("Service runs — (Rejected)…", False),
+    ("Service runs — (v2) (is Acme ready)。", False),
+    ("Service runs (Rejected)。", False),
+    ("Service runs (Rejected)！", False),
+    ("Service runs (Rejected)．", False),
+    ("Service runs (Rejected)；", False),
+    ("Service runs (Rejected)…", False),
+    ("Service runs (Rejected)：", False),
+    ("Kestrel **Inc.** — [v2] — [ok].", False),
+    ("[Note] a=b — (v2).", False),
+    ("[Note] mode=fast — (v2).", False),
+    ("mode=fast — (v2).", False),
+    ("[Note] --debug — (v2).", False),
+    ("--debug — (v2).", False),
+    ("**a=b** — (v2).", False),
+    ("Kestrel **a=b** — (v2).", True),
+    ("Kestrel **Inc.** — (v2).", True),
+    ("**Service runs** — ([v2] (is Acme ready)).", False),
+    ("**Service runs** — [[v2] [does Acme work]].", False),
+    ("Service runs — ((v2) (does Acme work)).", False),
+    ("**Service runs** — ([v2] (v3)).", True),
+    ("**Service runs** — **[v] (_(is Acme ready)_)**.", False),
+    ("Service runs — [v2] [is Acme ready].", False),
+    ("Service runs ([v2] (is Acme ready)).", False),
+    ("Service runs [[v2] [does Acme work]].", False),
+    ("Service runs ([v2] (v3)).", True),
+    ("Kestrel (v2) is active.", True),
+    ('["a (*is Acme ready "c ] d"*)] Service runs.', False),
+    ("Kestrel **is** active — (v2).", True),
+    ("Kestrel **is** active — **(v2)**.", True),
+    ("**U.S. is** active — (v2).", True),
+    ("U.S. is **active** — (v2).", True),
+    ("Kestrel **has** shipped — (v2).", True),
+    ("Kestrel **provided** 10 seats — (v2).", True),
+    ("Kestrel **Inc. is** active — (v2).", True),
+    ("**U.S. is active (v2)** — (v2).", True),
+    ("Kestrel rejected **the report** — (v2).", True),
+    ("Kestrel **rejected** the report — (v2).", True),
+    ("**Kestrel** rejected the report — (v2).", True),
+    ("Rejected **A B C** — (v2).", True),
+    ("**Service runs — (v2)**.", True),
+    ("**Service runs — (v2)** .", True),
+    ("**Service runs — (v2).**", True),
+    ("**Note: [Note] Service runs** — (v2).", True),
+    ("**Note: Service runs** — (v2).", True),
+    ("**Note: Service runs — (v2)**.", True),
+    ("**Note: _Service runs — (v2)_**.", True),
+    ("[Note] **Service runs — (v2)**.", True),
+    ("Note: **Service runs — (v2)**.", True),
+    ("**Service runs — (Rejected)**.", False),
+    ("**Kestrel is active — (Rejected)**.", False),
+    ("**Kestrel is active — (is Acme ready)**.", False),
+    ("**Service runs — (is Acme ready)**.", False),
+    ("**Service runs — [v2]** — (v3).", False),
+    ("**_Service runs — (v2)_ — (v3)**.", False),
+    ("**_Service runs — (v2)_ — (Rejected)**.", False),
+    ("**Note: _Service runs — (v2)_** — (v3).", False),
+    ("**Note: _Service runs — (v2)_** — (Rejected).", False),
+    ("**Note: Kestrel** — (v2).", False),
+    ("**Draft: Service runs** — (v2).", False),
+    ("**Rejected runs — (v2)**.", False),
+    ("**Note: Service** runs — (v2).", False),
+    ("**Service runs — (v2)** — (Rejected).", False),
+    ("[Kestrel/Inc. is Acme ready.] Service runs.", False),
+    ("Service runs (Rejected), [Note].", False),
+    ("Note **[v]**: A — (v2).", False),
+    ("Service runs (Rejected),", False),
+    ('**Service runs — ([Note] "does Acme work")**.', False),
+    ("**Service runs — ([v2] _is Acme ready_)**.", False),
+    ('**Note: ([v2] "does Acme work") Service runs** — (v2).', False),
+    ("**Service runs — (v2 — does Acme work)**.", False),
+    ('**Service runs — ([v2] "is it ready")**.', False),
+    ('**Service runs — ([v2] "v3")**.', True),
+    ("**Service runs — ([v2] is Acme ready)**.", False),
+    ("([v2] does Acme work) Service runs.", False),
+    ("Service runs — ] is Acme ready.", False),
+    ("Service runs very fast — ] is Acme ready.", False),
+    ("**Service runs — (v2 - does Acme work)**.", False),
+    ("**Service runs — (v2 -- does Acme work)**.", False),
+    ("**Service runs — (v2 ---does Acme work)**.", False),
+    ("**Service runs — ([v2] – is Acme ready)**.", False),
+    ('Service runs — ([Note] "does Acme work").', False),
+    ("Service runs — ([v2] _is Acme ready_).", False),
+    ("Service runs — (v2 — does Acme work).", False),
+    ('Service runs — ([v2] "v3").', True),
+    ("[Kestrel (v2) is active.] Service runs.", True),
+    ('[Kestrel (v2) "is Acme ready"] Service runs.', False),
+    ("[Kestrel **is** active.] Service runs.", True),
+    ("**Service runs _provided_ funding holds** — (v2).", False),
+    ("**Kestrel _provided_ Fund B agrees** — (v2).", False),
+    ("**Service runs _providing_ funding holds** — (v2).", False),
+    ("Service runs _provided_ funding holds — (v2).", False),
+    ("**Service runs _provided_ funding holds — (v2)**.", False),
+    ("**Kestrel *provided* 10 seats** — (v2).", True),
+    ("**Kestrel _provided_ 10 seats** — (v2).", True),
+    ("**Kestrel keeps my_provided_var active** — (v2).", True),
+    ("**Kestrel is active — [v2]** — (v3).", False),
+    ("**Note: _Kestrel is active — (v2)_** — (v3).", False),
+    ("**Service runs very fast — (v2)** — (v3).", False),
+    ("**Service runs very fast — (Rejected)** — (v3).", False),
+    ("**Kestrel is active — (Rejected)** — (v3).", False),
+    ("**Kestrel is active — (v2)**.", True),
+    ("**Note: Kestrel is active — (v2)**.", True),
+    ("**Note: _Kestrel is active — (v2)_**.", True),
+    ("U.S. **is** active — (v2).", True),
+    ("Kestrel Inc. **is** active — (v2).", True),
+    ("Kestrel Inc. **has** shipped — (v2).", True),
+    ("Kestrel **Inc.** **is** active — (v2).", True),
+    ("U.S. **is** active.", True),
+    ("Kestrel Inc. **is** active.", True),
+    ("Kestrel runs. **is** Acme ready — (v2).", False),
+    ("Kestrel **runs.** **is** Acme ready — (v2).", False),
+    ("Inc. **is** active — (v2).", False),
+    ("Kestrel runs. Inc. **is** active — (v2).", False),
+    ("Kestrel... *is* active.", False),
+    ("**Kestrel rejected the report** — (v2).", True),
+    ("Kestrel **rejected the report** — (v2).", True),
+    ("**Kestrel rejected the report — (v2)**.", True),
+    ("**Kestrel rejected the report**.", True),
+    ("Kestrel **rejected the report**.", True),
+    ("Note: **Kestrel rejected the report** — (v2).", True),
+    ("**Note: Kestrel rejected the report** — (v2).", True),
+    ("**Note: Kestrel rejected the report — (v2)**.", True),
+    ("**Kestrel** **rejected** **the report** — (v2).", True),
+    ("Kestrel **is not active** — (v2).", True),
+    ("**Kestrel rejected the report (Rejected)** — (v2).", False),
+    ("Kestrel **runs (Rejected)**.", False),
+    ("Kestrel **runs (Rejected)** — (v2).", False),
+    ("Kestrel **runs very fast (Rejected)** — (v2).", False),
+    ("Service runs — **v2** **Rejected**.", False),
+    ("Service runs — **Rejected**.", False),
+    ("Service runs (v2) **Rejected**.", False),
+    ("Service runs, **Rejected**.", False),
+    ("Kestrel (Rejected) **runs**.", False),
+    ("Service runs very fast — Rejected Kestrel **runs**.", False),
+    ("Service runs very fast — Rejected **(v2)**.", False),
+    ("Note — Kestrel **rejected the report**.", False),
+    ("Service runs — **Kestrel rejected the report**.", False),
+    ('Service runs "rejected".', False),
+    ("Note: **Service runs — (Rejected)**.", False),
+    ("Kestrel **a — Rejected** — (v2).", False),
+    ("Kestrel **a, (v2), Rejected**.", False),
+    ("Service runs (v2), Rejected **runs**.", False),
+    ('Service runs — **([v2] "does Acme work")**.', False),
+    ("Service runs very fast — is Acme ready.", False),
+    ("Denied A B **(v2)** — [v].", False),
+    ("Rejected (v2), — Service runs.", True),
+    ("Service runs **Rejected**.", False),
+    ("Service runs **Rejected** (v2).", False),
+    ("Service runs **Rejected**, confirmed.", False),
+    ("Service runs **not confirmed**.", False),
+    ("Service runs _retracted_.", False),
+    ("**Rejected**.", False),
+    ("Note: **Rejected**.", False),
+    ("Service runs **don't**.", False),
+    ("**Don't**.", False),
+    ("Service runs **isn't confirmed**.", False),
+    ("Service runs **rejected by review**.", False),
+    ("Service runs **was retracted**.", False),
+    ("Kestrel **not confirmed**.", False),
+    ("Kestrel **false alarm**.", False),
+    ("Kestrel **Rejected the report** — (v2).", False),
+    ("Note: Inc. **is not active** — (v2).", False),
+    ("Kestrel runs. **is not active** — (v2).", False),
+    ("Kestrel runs. **rejected the report** — (v2).", False),
+    ("Kestrel (Rejected) **runs fast**.", False),
+    ("the Inc. **rejected the report** — (v2).", False),
+    ("Kestrel Inc. **is not active** — (v2).", True),
+    ("U.S. **is not active** — (v2).", True),
+    ("Kestrel **Inc.** **is not active** — (v2).", True),
+    ("Kestrel **U.S.** **is not active** — (v2).", True),
+    ("Note: Kestrel Inc. **is not active** — (v2).", True),
+    ("Note： Kestrel Inc. **is not active** — (v2).", True),
+    ("note: Kestrel **rejected the report** — (v2).", True),
+    ("note： Kestrel **rejected the report** — (v2).", True),
+    ("Kestrel Inc. **rejected the report** — (v2).", True),
+    ("The team **rejected the report** — (v2).", True),
+    ("The team **is not active** — (v2).", True),
+    ("Kestrel **isn't active**.", True),
+    ("**Kestrel (Rejected) provided 10 seats** — (v2).", False),
+    ("**Kestrel [Rejected] provided 10 seats**.", False),
+    ("**Kestrel (Rejected) provided 10 seats**.", False),
+    ("Kestrel (Rejected) provided 10 seats.", False),
+    ("**Kestrel (Corp) provided 10 seats**.", False),
+    ("Kestrel (Corp) provided 10 seats.", False),
+    ("**@Kestrel provided 10 seats** — (v2).", False),
+    ("**@Kestrel provided 10 seats**.", False),
+    ("@Kestrel provided 10 seats.", False),
+    ("@**Kestrel** provided 10 seats.", False),
+    ("**@**Kestrel provided 10 seats.", False),
+    ("##Kestrel provided 10 seats.", False),
+    ("**##Kestrel provided 10 seats**.", False),
+    ("**## Kestrel provided 10 seats**.", True),
+    ("**!** Kestrel provided 10 seats.", True),
+    ("**Kestrel provided 10 seats** — (v2).", True),
+    ("**Service runs — (v2--does Acme work)**.", False),
+    ("Service runs — (v2--does Acme work).", False),
+    ("Service runs — (v2---does Acme work).", False),
+    ("Service runs — (v2 -- does Acme work).", False),
+    ("Service runs — (v2--**is** Acme ready).", False),
+    ('Service runs — (v2--"is Acme ready").', False),
+    ("Service runs — (v2--v3).", True),
+    ("Service runs — (Kestrel-v2 is active).", True),
+    ("Service runs — (--draft).", True),
+    ("[Kestrel- is active] Service runs.", True),
+    ("[v2--**Kestrel**... is active.] Service runs.", True),
+    ("[Kestrel Inc. **is** active.] Service runs.", True),
+    ("[Kestrel (v2) **is** active.] Service runs.", True),
+    ("[Kestrel Inc. **has** shipped.] Service runs.", True),
+    ("Service runs — (U.S. **is** active).", True),
+    ("[Kestrel Inc. is active.] Service runs.", True),
+    ("[Kestrel Inc. **Is** active.] Service runs.", False),
+    ("[Kestrel (v2) _is it ready_] Service runs.", False),
+    ("[Kestrel (v2) 'is Acme ready'] Service runs.", False),
+    ("Service runs — (v2 – does Acme work).", False),
+    ("[(v2) does Acme work] Service runs.", False),
+    ("**_Kestrel rejected the report_**.", True),
+    ("_Kestrel rejected the report_ — (v2).", True),
+    ("Service runs very fast — (v2) **...**.", True),
+    ("**Kestrel **is** active — (v2)** — (v3).", False),
+    # Finding 1 (adjacent emphasized spans hiding disavowals + controls)
+    ("Service runs **Rejected** **by QA**.", False),
+    ("Service runs **Rejected** _after review_ (v2).", False),
+    ("Service runs **not** _confirmed today_.", False),
+    ("Service runs **rejected** **by QA**.", False),
+    ("**Rejected** **by QA**.", False),
+    ("Kestrel **rejected** (v2).", False),
+    ("Kestrel **rejected** **the report**.", True),
+    ("Kestrel **rejected** _the report_ (v2).", True),
+    ("**Kestrel** **rejected** **the report**.", True),
+    ("Kestrel **Rejected** **the report**.", False),
+    ("Kestrel **not** **confirmed**.", False),
+    ("Kestrel **rejected**, **the report**.", False),
+    ("Kestrel **rejected**, verified **the report**.", False),
+    ("1. **Rejected** **by QA**.", False),
+    ("[Note] **Rejected** **by QA**.", False),
+    # Finding 2 (emphasized questions inheriting label subject + controls + I062/I063/I064)
+    ("[Kestrel (v2) **does Acme work**] Service runs.", False),
+    ('[Kestrel (v2) "does Acme work"] Service runs.', False),
+    ("[Kestrel (v2) **does it work**] Service runs.", False),
+    ("[Kestrel (v2) **does** work] Service runs.", True),
+    ("[Kestrel Inc. **is** Acme ready.] Service runs.", False),
+    ("[Kestrel Inc. **is** _Acme_ ready.] Service runs.", False),
+    ("[Kestrel Inc. _is_ active] Service runs.", True),
+    ("[Kestrel Inc. `is` active] Service runs.", True),
+    ('[Kestrel "is active"] Service runs.', True),
+    ('[Kestrel "is Acme ready"] Service runs.', False),
+    ("[Kestrel Inc. **is** Acme's vendor.] Service runs.", True),
+    ("[Kestrel Inc. **is** Fund A.] Service runs.", True),
+    ("[Kestrel Inc. **is** the primary vendor.] Service runs.", True),
+    ("[Kestrel Inc. **is the vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the vendor.**] Service runs.", True),
+    ("[Kestrel Inc. **is very active now**.] Service runs.", True),
+    ("[Kestrel Inc. **is the Acme Corp**.] Service runs.", True),
+    ("[Kestrel (v2) **does the service work**] Service runs.", False),
+    ("[Kestrel (v2) **does the _service_ work**] Service runs.", False),
+    ("[Kestrel (v2) **is the service ready**] Service runs.", False),
+    ("[Kestrel Inc. **is**: Acme runs.] Service runs.", True),
+    ("[Kestrel Inc. **is** (v2) active.] Service runs.", True),
+    ("[Kestrel Inc. **is** Acme, runs.] Service runs.", True),
+    ("[Kestrel Inc. **is the, service work**.] Service runs.", True),
+    ("[Kestrel Inc. **is the service, work**.] Service runs.", True),
+    # Finding 5 (benign list/label prefixes + _strip_prefix_frames edge cases)
+    ("1. Kestrel **rejected the report**.", True),
+    ("1. Kestrel **isn't active**.", True),
+    ("[Note] The team **is not active**.", True),
+    ("**[Note]** The team **is not active**.", True),
+    ("1. **Kestrel rejected the report** — (v2).", True),
+    ("[Note] **Kestrel rejected the report** — (v2).", True),
+    ("- **Kestrel rejected the report** — (v2).", True),
+    ("## **Kestrel rejected the report** — (v2).", True),
+    ("1. **Rejected**.", False),
+    ("[Note] **Rejected**.", False),
+    ("note: [info： v2] Kestrel **denied the report**.", True),
+    ("note： **denied the report**.", True),
+    ("Note:Kestrel **denied the report**.", True),
+    ("note: status: Kestrel **denied the report**.", True),
+    ("[Draft] Kestrel **rejected the report**.", False),
+    ("@1. Kestrel **rejected the report**.", False),
+    # Remaining R77 independent-sweep graph survivors (I047..I140)
+    ("[**Kestrel**- is active] Service runs.", False),
+    ("[Kestrel-- ... is active] Service runs.", False),
+    ("Kestrel runs **denied the report**.", False),
+    ("Kestrel**denied the report**.", False),
+    ("_U.S._ **denied the report**.", True),
+    ("`U.S.` **denied the report**.", True),
+    ("U.K. Inc. **denied the report**.", True),
+    ("Kestrel **no confirmation**.", False),
+    ("Kestrel **never confirmed**.", False),
+    ("Kestrel **incorrect information**.", False),
+    ("Kestrel **wrong answer**.", False),
+    ("Kestrel **none valid**.", False),
+    ("Kestrel **untrue story**.", False),
+    ("Kestrel **nor correct**.", False),
+    ("Kestrel **neither valid**.", False),
+    ("The small dog **denied the report**.", False),
+    ("a **denied the report**.", False),
+    ("a dog **denied the report**.", True),
+    ("an owl **denied the report**.", True),
+    ("Note: our Company Inc. **denied the report**.", False),
+    ("****@** **Kestrel** provided 10 seats** — (v2).", False),
+    # R79 Finding 1 (complete-bracket check inside emphasis)
+    ("**[Note] Service runs** **Rejected by QA**.", False),
+    ("**(v2) Service runs** **Rejected by QA**.", False),
+    ("**[Note] Service runs** **not confirmed**.", False),
+    ("**[Note]** Service runs **Rejected by QA**.", False),
+    ("**(v2)** The team **is not active**.", True),
+    ("**(v2) Service runs** Kestrel **rejected the report**.", False),
+    # R79 Finding 2 (outermost emphasis, multiword/abbreviated/possessive subjects + controls)
+    ("[Kestrel (v2) **_does_ the service work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme Corp work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme Inc. work**] Service runs.", False),
+    ("[Kestrel Inc. **does U.S. work**] Service runs.", False),
+    ("[Kestrel (v2) **does Acme's service work**] Service runs.", False),
+    ("[Kestrel (v2) **does Acme Corp's service work**] Service runs.", False),
+    ("[Kestrel Inc. **is** Acme Inc. ready.] Service runs.", False),
+    ("[Kestrel Inc. **is** Acme Corp ready.] Service runs.", False),
+    ("[Kestrel (v2) **is Acme's service ready**] Service runs.", False),
+    ("[Kestrel Inc. **is Acme's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is Acme's primary vendor**.] Service runs.", False),
+    ("[Kestrel Inc. **is** Acme Corp.] Service runs.", True),
+    ("[Kestrel Inc. **is** Acme Inc.] Service runs.", True),
+    ("[Kestrel Inc. **is** Acme. Service runs.] Service runs.", True),
+    ("[Kestrel Inc. **provided** Acme support.] Service runs.", True),
+    ("[Kestrel Inc. **providing** Acme support.] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's, service work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's service, work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's service 2**] Service runs.", True),
+    # R79/R81 AD-2 boundary (plain/verb-only nominals fold; fully emphasized multi-word clauses abstain)
+    ("[Kestrel Inc. is the primary vendor.] Service runs.", True),
+    ("[Kestrel Inc. **is the primary vendor**.] Service runs.", False),
+    ("[Kestrel Inc. **is the primary vendor**] Service runs.", False),
+    ("[Kestrel Inc. **has the service shipped**] Service runs.", False),
+    ("[Kestrel Inc. **do the teams agree**] Service runs.", False),
+    ("[Kestrel Inc. **did the job pass**] Service runs.", False),
+    ("[Kestrel (v2) **is the service active**] Service runs.", False),
+    ("[Kestrel (v2) **is the service running**] Service runs.", False),
+    # R78 independent-sweep graph survivors
+    ("[Kestrel (v2) **does the service x**] Service runs.", False),
+    ('[""""Kestrel"""" ... is active] Service runs.', True),
+    ('[Kestrel Inc. "is active"] Service runs.', False),
+    ('[Kestrel Inc. "does Acme Corp work"] Service runs.', False),
+    ("(1) Kestrel **rejected the report**.", True),
+    ("_([Note])_ The team **is not active**.", True),
+    ("(v2)Kestrel Kestrel **denied the report**.", True),
+    ("_**[Note]**_ The team **is not active**.", True),
+    ("**[Note]**a The team **is not active**.", False),
+    ("_Note:_ **rejected by QA**.", True),
+    ("① Kestrel **rejected the report**.", False),
+    ("># **rejected the report**.", True),
+    ("Note: [info: v2] Kestrel **denied the report**.", True),
+    ("Note： [info： v2] Kestrel **denied the report**.", True),
+    ("Note： [info: v2] Kestrel **rejected the report**.", True),
+    ("Kestrel **rejected**.", False),
+    ("Kestrel **rejected**. **the report**.", False),
+    ("Kestrel **_denied it_**.", True),
+    ("1. **denied it**.", True),
+    ("**Kestrel _rejected_**.", False),
+    ("**Kestrel _rejected_** **the report**.", False),
+    ("[Note] **Kestrel _rejected_**.", False),
+    ("[Note] **Kestrel _rejected_** **the report**.", False),
+    ("[Note] **_denied it_**.", True),
+    ("Kestrel **rejected** `it`.", True),
+    ("(v2)Kestrel **rejected** **it**.", True),
+    ("[Kestrel (v2) **does** `Acme` work] Service runs.", False),
+    ("[Kestrel (v2) **does** Acme.work] Service runs.", True),
+    ("[Kestrel (v2) **does** NASA work] Service runs.", False),
+    ("[Kestrel (v2) **is** Jets' vendor] Service runs.", True),
+    ("[Kestrel (v2) **is** JETS' vendor] Service runs.", True),
+    ("[Kestrel (v2) **is** Acme x] Service runs.", False),
+    ("[Kestrel (v2) **does** Acme aBc] Service runs.", False),
+    ("[Kestrel (v2) **does** Acme 2] Service runs.", True),
+    ("[Kestrel Inc. **does our service work**] Service runs.", False),
+    ("[Kestrel (v2) **does tHe service work**] Service runs.", False),
+    ("[Kestrel Inc. **does the service** work] Service runs.", True),
+    ("[Kestrel (v2) **does the service aBc**] Service runs.", False),
+    ("[Kestrel (v2) **does the service 2**] Service runs.", True),
+    ("[Kestrel (v2) _**does the service** work] Service runs.", False),
+    # R80/R81 Findings (adjectives, irregular verbs, period-ended questions, trailing objects/tags)
+    ("[Kestrel Inc. **is the service safe**] Service runs.", False),
+    ("[Kestrel Inc. **has the team won**] Service runs.", False),
+    ("[Kestrel Inc. **was the job late**] Service runs.", False),
+    ("[Kestrel Inc. **were the servers slow**] Service runs.", False),
+    ("[Kestrel Inc. **are the servers safe**] Service runs.", False),
+    ("[Kestrel Inc. **is Acme's service safe**] Service runs.", False),
+    ("[Kestrel Inc. **has the service failed**.] Service runs.", False),
+    ("[Kestrel Inc. **is the service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the service ready.**] Service runs.", False),
+    ("[Kestrel Inc. **_is the service ready_**.] Service runs.", False),
+    ("[Kestrel Inc. **is Acme's service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **have the tests passed**.] Service runs.", False),
+    ("[Kestrel Inc. **is the new service ready**] Service runs.", False),
+    ("[Kestrel Inc. **has the service been stopped**] Service runs.", False),
+    ("[Kestrel Inc. **is Acme's new service ready**] Service runs.", False),
+    ("[Kestrel Inc. **does the service use HTTPS**] Service runs.", False),
+    ("[Kestrel Inc. **does the service support version 2**] Service runs.", False),
+    ("[Kestrel Inc. **does the service work (v2)**] Service runs.", False),
+    ("[Kestrel Inc. **does the service work — verified**] Service runs.", False),
+    ("[Kestrel Inc. **does the service work, today**] Service runs.", False),
+    ("[Kestrel Inc. **does the service work on-call**] Service runs.", False),
+    ("[Kestrel Inc. **does the Acme Corp work in 2026**] Service runs.", False),
+    ("[Kestrel Inc. **is the service ready (v2)**] Service runs.", False),
+    ("[Kestrel Inc. **is the service ready for QA**] Service runs.", False),
+    # Multi-word/compound proper nouns, abbreviations, possessives + controls
+    ("[Kestrel Inc. **does the Acme Corp work**] Service runs.", False),
+    ("[Kestrel Inc. **does the US Team work**] Service runs.", False),
+    ("[Kestrel Inc. **does the U.S. team work**] Service runs.", False),
+    ("[Kestrel Inc. **does the new Acme Corp work**] Service runs.", False),
+    ("[Kestrel Inc. **does the new Acme Inc. work**] Service runs.", False),
+    ("[Kestrel Inc. **does the new U.S. team work**] Service runs.", False),
+    ("[Kestrel Inc. **is the new Acme Corp.**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme Inc.'s service work**] Service runs.", False),
+    ("[Kestrel Inc. **does U.S.'s service work**] Service runs.", False),
+    ("[Kestrel Inc. **does U.S.'S service work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme Inc.'service work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme Inc.'s2 service work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme Inc.'s,service work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme Inc.work**] Service runs.", False),
+    ("[Kestrel Inc. **does the Acme Corp** work] Service runs.", True),
+    ("[Kestrel Inc. **is the Acme Corp ready**] Service runs.", False),
+    ("[Kestrel Inc. **is the Acme Corp 2**] Service runs.", True),
+    ("[Kestrel Inc. **is the Acme Corp, ready**] Service runs.", True),
+    ("[Kestrel Inc. **is Acme's U.S. service ready**] Service runs.", False),
+    ("[Kestrel Inc. **is Acme's U.S.** ready] Service runs.", True),
+    ("[Kestrel Inc. **is Acme's Acme Inc. ready**] Service runs.", False),
+    ("[Kestrel Inc. **is the team's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the teams' vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **does the team's service work**] Service runs.", False),
+    ("[Kestrel Inc. **does the Acme's service**] Service runs.", True),
+    # Paired plain / verb-only nominal controls vs AD-2 §4.2 conservative boundary
+    ("[Kestrel Inc. is the largest holding.] Service runs.", True),
+    ("[Kestrel Inc. **is** the largest holding.] Service runs.", True),
+    ("[Kestrel Inc. **is the largest holding**.] Service runs.", False),
+    # R79 & R80 independent-sweep structural graph survivors
+    ("**[]**[a] **denied the report**.", True),
+    ("**[v]**[a] **denied the report**.", True),
+    (":[a] **denied the report**.", True),
+    ("[Kestrel Inc. **is Acme Corp's work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's service** work] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's service aBc**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's service Work**] Service runs.", True),
+    ("[Kestrel Inc. **does the service x2**] Service runs.", False),
+    ("[Kestrel Inc. **does** U.S. work] Service runs.", False),
+    ("[Kestrel Inc. **is New York Corp work**] Service runs.", False),
+    ("[Kestrel Inc. **is a service ready**] Service runs.", False),
+    ("[Kestrel Inc. **is their service ready**] Service runs.", False),
+    ("[Kestrel Inc. **is an item ready**] Service runs.", False),
+    ("[Kestrel Inc. **does the, service work**] Service runs.", True),
+    ("[Kestrel Inc. **does their team, work**] Service runs.", True),
+    ("[Kestrel Inc. **does,Acme work**] Service runs.", True),
+    ("[Kestrel Inc. **does acme work**] Service runs.", True),
+    ("[Kestrel Inc. **does the,service work**] Service runs.", True),
+    # R82 numeric/decimal/v2.1 subject components (closes all 12 R81 VGATE false merges + controls)
+    ("[Kestrel Inc. **does the version 2 release work**] Service runs.", False),
+    ("[Kestrel Inc. **is the Windows 11 service ready**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's version 2 release work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme\u2019s version 2 release work**] Service runs.", False),
+    ("[Kestrel Inc. **does the service 2FA work**] Service runs.", False),
+    ("[Kestrel Inc. **is the model 3 ready**] Service runs.", False),
+    ("[Kestrel Inc. **does the new 2026 service work**] Service runs.", False),
+    ("[Kestrel Inc. **does the team 2FA work**] Service runs.", False),
+    ("[Kestrel Inc. **does the version 2 release work.**] Service runs.", False),
+    ("[Kestrel Inc. **does the tier 1 service work**] Service runs.", False),
+    ("[Kestrel Inc. **does the version 2 work**] Service runs.", False),
+    ("[Kestrel Inc. **does the service 2 work**] Service runs.", False),
+    ("[Kestrel Inc. **does the version 2.1 release work**] Service runs.", False),
+    ("[Kestrel Inc. **is the TLS 1.3 service ready**] Service runs.", False),
+    ("[Kestrel Inc. **does the Python 3.12.1 service work**] Service runs.", False),
+    ("[Kestrel Inc. **does the 2.1 release work**] Service runs.", False),
+    ("[Kestrel Inc. **does the v2.1 release work**] Service runs.", False),
+    ("[Kestrel Inc. **is V2.1 ready**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's 2.1 release work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's v2.1 release work**] Service runs.", False),
+    ("[Kestrel Inc. **is Windows 11 ready**] Service runs.", False),
+    ("[Kestrel Inc. **is Windows 11 Pro ready**] Service runs.", False),
+    ("[Kestrel Inc. **is Windows 11's service ready**] Service runs.", False),
+    ("[Kestrel Inc. **is Windows 11.2's service ready**] Service runs.", False),
+    ("[Kestrel Inc. **is Windows 11's vendor.**] Service runs.", True),
+    ("[Kestrel Inc. **is Windows 11.2's vendor.**] Service runs.", True),
+    ("[Kestrel Inc. **is the Windows 11**] Service runs.", True),
+    ("[Kestrel Inc. **is the version 2.1**] Service runs.", True),
+    ("[Kestrel Inc. **is the v2.1**] Service runs.", True),
+    ("[Kestrel Inc. **is the version 2.1a**] Service runs.", True),
+    ("[Kestrel Inc. **does the version 2.work release**] Service runs.", True),
+    ("[Kestrel Inc. **does the version 2,1 release work**] Service runs.", True),
+    ("[Kestrel Inc. **does the version 2** work] Service runs.", True),
+    ("[Kestrel Inc. **does Acme.2 work**] Service runs.", True),
+    ("[Kestrel Inc. **is** Acme 2. Service runs.] Service runs.", True),
+    ("[Kestrel Inc. **is** Acme 2.1 ready.] Service runs.", False),
+    ("[Kestrel Inc. **is** 10 times faster.] Service runs.", True),
+    ("[Kestrel Inc. **is 10 times faster**.] Service runs.", True),
+    ("[Kestrel (v2) **does** Acme \u4e2d] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's service \u4e2d**] Service runs.", True),
+    # R81 independent-sweep non-Unicode graph survivors (S050/S051, S062, S076, S082, S084)
+    ("[Kestrel Inc. **does Acme Inc.'s service**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme U.S. work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's Acme.work**] Service runs.", True),
+    ("[Kestrel Inc. **does the new Acme Inc.work**] Service runs.", False),
+    ("[Kestrel Inc. **does the service,work**] Service runs.", True),
+    # R83 unified possessive loop (closes R82 P2 decimal/numeric possessives + paired controls + loop-2 witnesses)
+    ("[Kestrel Inc. **is the v2.1's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the 2.1's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the 2.1.3's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the v2.1\u2019s vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the V2.1's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the v2's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the 2's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the version 2's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the model 3's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the Model 3's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the version 2.1's vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the new Acme Inc.'s vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the 1990s' vendor**.] Service runs.", True),
+    ("[Kestrel Inc. **is the v2.1's service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the 2.1's service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the 2.1.3's service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the version 2's service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the model 3's service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the new Acme Inc.'s service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the 1990s' service ready**.] Service runs.", False),
+    ("[Kestrel Inc. **is the v2.1's** vendor.] Service runs.", True),
+    ("[Kestrel Inc. **is the team's 2.1**] Service runs.", True),
+    ("[Kestrel Inc. **is the team's 2.1 release**] Service runs.", False),
+    ("[Kestrel Inc. **does the inc. work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme x2**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's service x**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's service x2**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's service 2FA work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's new Acme Corp work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's new Acme Inc. work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's new Acme Inc.work**] Service runs.", False),
+    ("[Kestrel Inc. **does Acme's service,work**] Service runs.", True),
+    ("[Kestrel Inc. **does Acme's version 2.1 release work**] Service runs.", False),
+])
+def test_r23_option_or_qualification(graph, claim, eligible):
+    ids = [_add_point(graph, claim, source) for source in (SRC_A, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert [a["verdict"] for a in result["assessments"]] == ["duplicate" if eligible else "abstain"]
+    assert result["duplicates_folded"] == int(eligible)
+    assert sum(_review_state(graph, pid)[0] == "merge" for pid in ids) == int(eligible)
+    assert mc._assertion_eligible(claim) is eligible
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("Café is active.", "Cafe\u0301 is active."),
+    ("Cafe\u0301 is active.", "Café is active."),
+    ("Cañ is active.", "Can\u0303 is active."),
+    ("Can\u0303 is active.", "Cañ is active."),
+    ("Cañ is up.", "Can\u0303 is up."),
+    ("Kestrel operates in Casé.", "Kestrel operates in Case\u0301."),
+    ("Kestrel operates in Case\u0301.", "Kestrel operates in Casé."),
+])
+def test_r39_mixed_nfc_nfd_duplicate_folds(graph, left, right):
+    ids = [_add_point(graph, left, SRC_A), _add_point(graph, right, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert result["candidate_pairs"] == 1
+    assert [a["verdict"] for a in result["assessments"]] == ["duplicate"]
+    assert [a["band"] for a in result["assessments"]] == ["identity"]
+    assert result["duplicates_folded"] == 1
+    assert sum(_review_state(graph, pid)[0] == "merge" for pid in ids) == 1
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("Café is not ok.", "Cafe\u0301 is ok."),
+    ("Café is not open.", "Cafe\u0301 is open."),
+])
+def test_r39_mixed_nfc_nfd_contradiction(graph, left, right):
+    ids = [_add_point(graph, left, SRC_A), _add_point(graph, right, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert result["candidate_pairs"] == 1
+    assert [a["verdict"] for a in result["assessments"]] == ["contradiction"]
+    assert [a["band"] for a in result["assessments"]] == ["stated_opposition"]
+    assert bool(_nand_pairs(graph, ids)) is True
+
+
+def test_r23_option_tokens():
+    options = "--draft-mode enables --maybe2 --draft=true --draft-v2 --allow-preview-draft"
+    assert mc._CLI_OPTION_RE.findall(options) == [
+        "--draft-mode", "--maybe2", "--draft", "--draft-v2", "--allow-preview-draft",
+    ]
+    assert mc._CLI_OPTION_RE.sub("cliopt", "--draft=true --draft=draft") == "cliopt=true cliopt=draft"
+    assert mc._CLI_OPTION_RE.findall("a -- b --- c --draft") == ["--draft"]
+    assert not mc._CLI_OPTION_RE.search("60%--idea -draft ---draft --draft- --draft--idea")
+    assert mc._assertion_eligible("a\t--draft")
+    assert mc._assertion_words("Won't enable preview") == ["will", "enable", "preview"]
+    assert mc._assertion_words("don't2 enable preview") == ["don", "t2", "enable", "preview"]
+    assert mc._declarative_body("1.5 seconds is fast.") == "1.5 seconds is fast."
+    assert mc._declarative_body("-- Service runs.") == "Service runs."
+    assert mc._declarative_body("-- Draft: Service runs.") == ""
+    assert mc._scan_frames("a b c d — is Kestrel: active.") == "active."
+    assert mc._scan_frames("a b c d — Is Kestrel: active.") is None
+    assert list(mc._iter_lex_tokens("हिन्दी\u200c…")) == ["हिन्दी"]
+    assert list(mc._iter_lex_tokens("हिन्\u200c\u200dदी")) == ["हिन्\u200c\u200dदी"]
+    assert mc._is_lex_token("हिन्दी\u200c", 0, len("हिन्दी\u200c")) is False
+    assert mc._scan_label("a: b: c", 0, 7, is_frame=True) == (False, 1)
+    assert mc._span_disqualifies("a: draft", 3, 8, is_frame=True, safe_from={(8, True): 1}) is True
+    assert mc._span_disqualifies("a: draft", 0, 8, is_frame=True, safe_from={(8, True): 20}) is True
+    safe_from: dict[tuple[int, bool], int] = {}
+    assert mc._span_disqualifies("a: ok", 0, 5, is_frame=True, safe_from=safe_from) is False
+    assert safe_from == {(5, True): 1}
+    assert mc._declarative_body("Service runs. (we don’t).") == ""
+    assert list(mc._iter_lex_tokens("हिन्\u200c\u200d\u200cदी")) == ["हिन्\u200c\u200d\u200cदी"]
+    dec_assign = mc._ASSIGN_TOKEN.match("mode=fast:1.2. is Kestrel active.")
+    assert dec_assign and dec_assign[0] == "mode=fast"
+    for cp in (
+        0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F,
+        0x2065, 0x3164, 0xFE00, 0xFE0E, 0xFE0F, 0xFFA0, 0xFFF0, 0xFFF8,
+        0xE0000, 0xE0080, 0xE0100, 0xE01EF, 0xE01F0, 0xE0FFF,
+    ):
+        assert not mc._assertion_eligible(f"Option{chr(cp)}: Service runs.")
+        assert not mc._assertion_eligible(f"Op{chr(cp)}tion: Service runs.")
+    for cp in (0x0301, 0x034E, 0x0350, 0x17B6, 0xFE20):
+        assert mc._is_lex_token(f"a{chr(cp)}", 0, 2)
+    assert not mc._assertion_eligible("Kestrel keeps [x](a\x00`) ~~old~~ ` today.")
+    assert mc._qualified_tail("Service runs (Rejected)：") is True
+    assert mc._qualified_tail('[Service runs **denied the report** "]".') is True
+    peel_cache: dict[tuple[object, ...], object] = {}
+    mc._peel_wrapped_span("_a''=' a'````_ ", 0, _cache=peel_cache)
+    assert mc._peel_wrapped_span("_a''=' a'````_ ", 5, _cache=peel_cache) is None
+    bracket_cache: dict[tuple[object, ...], object] = {}
+    mc._peel_wrapped_span("( a )", 0, _cache=bracket_cache)
+    assert mc._peel_wrapped_span("( a )", 0, _cache=bracket_cache) == (1, 4, 5)
+    for txt, idxs, expected in (
+        ("`[ ]", (0, 1), (2, 3, 4)),
+        ('*s *"*"', (0, 3), (4, 5, 6)),
+        ('[\'`\' "x""', (0, 2, 5), (6, 7, 8)),
+        ("'2 'x", (0,), None),
+        ("['[ '", (0, 2), None),
+        ("*'*'\"*", (2, 0), (1, 2, 3)),
+        ('"**z" ~ "****w" ~ "***y" ~ a** b****', (19, 9, 1), (3, 28, 30)),
+        ('"*x" "**x" "a**" a* a**', (1, 6), (8, 21, 23)),
+        ('"_____x" "_____x" "__x" "____x" "______x" ~ a___ a__ a__ "', (25, 1, 19), (21, 45, 47)),
+        ("[*x'**]", (1, 0), None),
+        ("***[]*a***", (1, 0), None),
+        ("_*=**'*", (0, 3), None),
+        ("[***'****a*]", (5, 0), (1, 11, 12)),
+        ('"___x" "_x" ~ "__x" a_ ', (15, 1, 8), (9, 21, 22)),
+        ('"*z" ~ "***w" ~ "**y" ~ a* b***', (17, 8, 1), (2, 25, 26)),
+        ('***"""***" ()**', (6, 0), (3, 6, 9)),
+        ('_"___" """__" a_ ()()__', (10, 2, 0), (1, 15, 16)),
+        ('~~~~~~~~" """""""~~~~~~~" []~ [][]~~~~~~', (1, 0, 17), None),
+        ('______"_____" "__"[]()_ a_____', (0, 2, 7), (12, 25, 30)),
+        ('_"_" "_" []()_', (6, 2, 0), (1, 13, 14)),
+        ('[*****x"**""*****', (0, 2, 4), (6, 8, 10)),
+        ('*a ***a **"****"***"***', (0, 4), (6, 13, 15)),
+        ('[*"****x**""*****"******', (0, 3), None),
+    ):
+        rcache: dict[tuple[object, ...], object] = {}
+        last = None
+        for idx in idxs:
+            last = mc._peel_wrapped_span(txt, idx, _cache=rcache)
+            assert last == mc._peel_wrapped_span(txt, idx)
+        assert last == expected
+    for txt, idxs in (
+        ('_a]a[_****"[~[[] \'*"', tuple(range(14))),
+        ('`a=]**"( "[\'***")`_', tuple(range(8))),
+        ('**__**~*)(_)_***\'"*_', (19, 18, 17, 16, 15, 14)),
+        ('**~_=_"~~~`_a)(]', (0, 1, 2)),
+        ('(`( *"\'**"=(a`a"~**', tuple(range(10))),
+        ("__a=' _a__``\"", tuple(range(10))),
+    ):
+        rcache = {}
+        for idx in idxs:
+            assert mc._peel_wrapped_span(txt, idx, _cache=rcache) == mc._peel_wrapped_span(txt, idx)
+    mixed_cache: dict[tuple[object, ...], object] = {}
+    mixed_txt = '____"___x__x" =_"____"____'
+    mixed_last = None
+    for idx, allow_quotes in ((10, False), (9, True), (0, False)):
+        mixed_last = mc._peel_wrapped_span(
+            mixed_txt, idx, _allow_quotes=allow_quotes, _cache=mixed_cache,
+        )
+        assert mixed_last == mc._peel_wrapped_span(mixed_txt, idx, _allow_quotes=allow_quotes)
+    assert mixed_last == (4, 22, 26)
+    s129_cache: dict[tuple[object, ...], object] = {}
+    s129_txt = '"**z" ~ "****w" ~ "***y" ~ a** b****'
+    s129_last = None
+    for idx, allow_quotes in ((19, True), (9, True), (9, False)):
+        s129_last = mc._peel_wrapped_span(
+            s129_txt, idx, _allow_quotes=allow_quotes, _cache=s129_cache,
+        )
+        assert s129_last == mc._peel_wrapped_span(
+            s129_txt, idx, _allow_quotes=allow_quotes,
+        )
+    assert s129_last is None
+    assert mc._skip_subject_dot("2.", 0, 1, "2", 2) == 1
+    assert mc._scan_frames("Service runs very fast — (Rejected).") is None
+
+
+def test_deep_nested_trailing_tags_exceeding_recursion_limit(graph, tmp_path):
+    depth = sys.getrecursionlimit() + 100
+    half = depth // 2
+    claim = "Service runs — " + "*[v] _[v] " * half + "[v]" + "_*" * half + "."
+    assert mc._declarative_body(claim) == "Service runs"
+    assert mc._assertion_eligible(claim) is True
+    ids = [_add_point(graph, claim, source) for source in (SRC_A, SRC_B)]
+    result = run_retrospective_reconciliation(graph)
+    assert [a["verdict"] for a in result["assessments"]] == ["duplicate"]
+    assert result["duplicates_folded"] == 1
+    assert sum(_review_state(graph, pid)[0] == "merge" for pid in ids) == 1
+    for chars in ("*_`", "*`_", "**_", "*~_"):
+        op = (chars * depth)[:depth]
+        deep_claim = "Service runs — " + "".join(ch + "[v] " for ch in op) + "[v]" + op[::-1] + "."
+        assert mc._declarative_body(deep_claim) == "Service runs"
+        assert mc._assertion_eligible(deep_claim) is True
+    for name, inner, body, eligible in (
+        ("nested_neutral", "[v]", "Service runs", True),
+        ("nested_disq", "[v] (is Acme ready)", "", False),
+    ):
+        nested = "Service runs — " + "(" * depth + inner + ")" * depth + "."
+        assert mc._declarative_body(nested) == body
+        assert mc._assertion_eligible(nested) is eligible
+        sub_sdk = _open_sdk(tmp_path, f"t17490_deep_{name}")
+        try:
+            for url in (SRC_A, SRC_B):
+                sub_sdk.register_source(url, "document")
+            n_ids = [_add_point(sub_sdk, nested, source) for source in (SRC_A, SRC_B)]
+            n_res = run_retrospective_reconciliation(sub_sdk)
+            assert [a["verdict"] for a in n_res["assessments"]] == [
+                "duplicate" if eligible else "abstain"
+            ]
+            assert n_res["duplicates_folded"] == int(eligible)
+            assert sum(_review_state(sub_sdk, pid)[0] == "merge" for pid in n_ids) == int(eligible)
+        finally:
+            sub_sdk.close()
+
+
+@pytest.mark.parametrize("claim", [
+    "Fund A takes 60% — verified (Q4), not confirmed.",
+    "Fund A takes 60% — confirmed (Q4), Given funding.",
+    "Fund A takes 60% — confirmed (Q4), idea.",
+    "Fund A takes 60% — idea — verified.",
+])
+def test_r23_dash_before_wrapped_comment(claim):
+    assert mc._qualified_tail(claim) is True
+    assert mc._assertion_eligible(claim) is False
+
+
+@pytest.mark.parametrize("promote_first", [False, True])
+def test_r23_promotion_either_side_of_delete(graph, tmp_path, promote_first):
+    from tortoise.log import EventLog
+    from tortoise.projection import fold
+
+    point = {"id": "p", "content": LIMIT, "pointKind": "decision"}
+    add = {"type": "PointAdded", "point": point}
+    promote = {"type": "PointPromoted", "point": {**point, "status": "live", "reviewed": True}}
+    delete = {"type": "EntityMutated", "op": "delete", "label": "Point", "id": "p"}
+    records = [add, promote, delete, add] if promote_first else [add, delete, promote, add]
+    events = tmp_path / "events"
+    events.mkdir()
+    journal = events / "promotion.jsonl"
+    journal.write_text("".join(json.dumps(event) + "\n" for event in records))
+    expected = (None, None, None if promote_first else True)
+    if promote_first:
+        index = fold(records)
+        assert "p" in index
+        assert tuple(index["p"].get(k) for k in ("dedup_reviewed", "dedup_target_id", "reviewed")) == expected
+    proj = graph._get_proj()
+    proj.rebuild(EventLog(str(journal)), confirm_destructive=True)
+    assert _review_state(graph, "p") == expected
+    proj.rebuild_all(str(events), confirm_destructive=True)
+    assert _review_state(graph, "p") == expected
+
+
+def _set_status_only(graph, ids, status):
+    mc._graph_query(
+        graph._get_proj().g, "MATCH (p:Point) WHERE p.id IN $ids SET p.status=$status",
+        {"ids": ids, "status": status},
+    )
+
+
+def test_forced_rescan_resumes_after_the_last_processed_point(graph):
+    proj = graph._get_proj()
+    for day, pid in enumerate("abc", 1):
+        _posting_points(graph, [pid], LIMIT, SRC_A, f"2090-01-0{day}")
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 3
+    original = mc._read_reconciliation_watermark(proj)
+    assert original and (original["updated_at"], original["last_id"]) == ("2090-01-03", "c")
+
+    capped = run_retrospective_reconciliation(
+        graph, force_full=True, budget=ConsolidationBudget(max_reconciliation_points=1),
+    )
+    assert capped["mode"] == "full" and capped["dirty_points"] == 1 and capped["dirty_points_truncated"]
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and (saved["updated_at"], saved["last_id"]) == ("2090-01-01", "a")
+    resumed = run_retrospective_reconciliation(graph)
+    assert (resumed["mode"], resumed["dirty_points"]) == ("incremental", 2)
+    final = mc._read_reconciliation_watermark(proj)
+    assert final and (final["updated_at"], final["last_id"]) == ("2090-01-03", "c")
+
+
+def test_empty_forced_rescan_resets_stale_cursor(graph):
+    proj = graph._get_proj()
+    mc._write_reconciliation_watermark(proj, updated_at="2090-01-03", last_id="c", last_run_at="2090-01-04")
+    assert run_retrospective_reconciliation(graph, force_full=True)["dirty_points"] == 0
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and (saved["updated_at"], saved["last_id"]) == ("", "")
+
+
+@pytest.mark.parametrize("promoted", [False, True])
+def test_folded_draft_leaves_watermark_immediately(graph, promoted):
+    proj = graph._get_proj()
+    survivor = _add_point(graph, LIMIT, SRC_A, confidence=0.9)
+    incoming = _add_point(graph, LIMIT, SRC_B)
+    _set_status_only(graph, [incoming], "draft")
+    if promoted:
+        # The incoming Point is beyond this page's budget but can still be folded.
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2090-01-01'", {"id": incoming})
+        _set_status_only(graph, [survivor], "draft")
+        assert run_retrospective_reconciliation(graph)["duplicates_folded"] == 0
+        _set_status_only(graph, [survivor, incoming], "live")
+    result = run_retrospective_reconciliation(
+        graph, budget=ConsolidationBudget(max_reconciliation_points=1) if promoted else None,
+    )
+    assert result["dirty_points_truncated"] is promoted
+    assert result["duplicates_folded"] == 1
+    assert _review_state(graph, incoming) == ("merge", survivor, True)
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and saved["draft_ids"] == []
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 0
+    assert mc._read_reconciliation_watermark(proj) == saved
+
+
+def test_unwritten_fold_keeps_draft_in_watermark(graph):
+    proj = graph._get_proj()
+    survivor = _add_point(graph, LIMIT, SRC_A)
+    incoming = _add_point(graph, LIMIT, SRC_B)
+    _set_status_only(graph, [incoming], "draft")
+    shared = "https://docs.test/shared"
+    graph.register_source(shared, "document")
+    mc._graph_query(proj.g, "MATCH (s:Source {url:$url}), (p:Point) WHERE p.id IN $ids "
+                    "CREATE (p)-[:extractedFrom {sourceVersion:p.id}]->(s)",
+                    {"url": shared, "ids": [survivor, incoming]})
+    result = run_retrospective_reconciliation(graph)
+    assert [a["action"] for a in result["assessments"]] == ["incompatible_source_reads"]
+    assert [(f["folded_id"], f["written"]) for f in result["folds"]] == [(incoming, False)]
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and saved["draft_ids"] == [incoming]
+
+
+def test_completed_draft_scan_detects_status_only_promotion(graph):
+    ids = sorted(_add_point(graph, LIMIT, source) for source in (SRC_A, SRC_B))
+    _set_status_only(graph, ids, "draft")
+    first = run_retrospective_reconciliation(graph)
+    assert first["duplicates_folded"] == 0 and first["candidate_pairs"] == 1
+    assert mc._read_reconciliation_watermark(graph._get_proj()) is not None
+
+    _set_status_only(graph, ids[:1], "live")
+    second = run_retrospective_reconciliation(graph)
+    assert (second["mode"], second["dirty_points"], second["duplicates_folded"]) == ("incremental", 1, 1)
+    assert _review_state(graph, ids[1]) == ("merge", ids[0], True)
+    third = run_retrospective_reconciliation(graph)
+    assert (third["dirty_points"], third["candidate_pairs"], third["duplicates_folded"]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("later", ["2090-01-01", "2090-01-02"])
+def test_promotion_preserves_timestamp_and_id_cursor(graph, later):
+    proj = graph._get_proj()
+    _posting_points(graph, ["a"], LIMIT, SRC_A, "2090-01-01")
+    _posting_points(graph, ["c"], "Other notes.", SRC_B, later)
+    _set_status_only(graph, ["a"], "draft")
+    run_retrospective_reconciliation(graph)
+    _set_status_only(graph, ["a"], "live")
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 1
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and (saved["updated_at"], saved["last_id"], saved.get("draft_ids")) == (later, "c", [])
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 0
+    assert mc._read_reconciliation_watermark(proj) == saved
+
+
+def test_capped_promotions_keep_unprocessed_drafts(graph):
+    proj = graph._get_proj()
+    _posting_points(graph, ["b", "a"], LIMIT, SRC_A, "2090-01-01")
+    _set_status_only(graph, ["b", "a"], "draft")
+    run_retrospective_reconciliation(graph)
+    _set_status_only(graph, ["a", "b"], "live")
+    budget = ConsolidationBudget(max_reconciliation_points=1)
+    for remaining in (["b"], []):
+        result = run_retrospective_reconciliation(graph, budget=budget)
+        assert (result["dirty_points"], result["dirty_points_truncated"]) == (1, bool(remaining))
+        saved = mc._read_reconciliation_watermark(proj)
+        assert saved and saved.get("draft_ids") == remaining
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 0
+
+
+def test_promotion_and_newer_edits_share_one_incremental_cursor(graph):
+    proj = graph._get_proj()
+    _posting_points(graph, ["a", "b"], LIMIT, SRC_A, "2090-01-01")
+    _set_status_only(graph, ["a", "b"], "draft")
+    run_retrospective_reconciliation(graph)
+    before = mc._read_reconciliation_watermark(proj)
+    assert before and before.get("draft_ids") == ["a", "b"]
+    _set_status_only(graph, ["a"], "live")
+    _posting_points(graph, ["c"], "Other notes.", SRC_B, "2090-01-02")
+    assert run_retrospective_reconciliation(graph, dry_run=True)["dirty_points"] == 2
+    assert mc._read_reconciliation_watermark(proj) == before
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 2
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and saved.get("draft_ids") == ["b"]
+    assert (saved["updated_at"], saved["last_id"]) == ("2090-01-02", "c")
+    # A normal edit must still advance the cursor when the draft set is unchanged.
+    _posting_points(graph, ["d"], "Release schedule.", SRC_B, "2090-01-02")
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 1
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 0
+
+
+def test_idle_scan_remembers_demotion_before_promotion(graph):
+    proj = graph._get_proj()
+    a = _add_point(graph, LIMIT, SRC_A)
+    mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2090-01-02'", {"id": a})
+    run_retrospective_reconciliation(graph)
+    initial = mc._read_reconciliation_watermark(proj)
+    assert initial and initial.get("draft_ids") == []
+    _set_status_only(graph, [a], "draft")
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 0
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and saved.get("draft_ids") == [a]
+    assert (saved["updated_at"], saved["last_id"]) == ("2090-01-02", a)
+
+    # The older draft is outside the cursor. Only the promotion can trigger the fold.
+    b = _add_point(graph, LIMIT, SRC_B)
+    _set_status_only(graph, [b], "draft")
+    _set_status_only(graph, [a], "live")
+    result = run_retrospective_reconciliation(graph)
+    assert (result["dirty_points"], result["duplicates_folded"]) == (1, 1)
+    assert _review_state(graph, b) == ("merge", a, True)
+
+
+def test_parser_linear_work_across_adversarial_families(monkeypatch):
+    class _CountingPattern:
+        def __init__(self, pat):
+            self._pat = pat
+            self.steps = 0
+
+        def match(self, *args, **kwargs):
+            m = self._pat.match(*args, **kwargs)
+            self.steps += (len(m[0]) + 1) if m else 1
+            return m
+
+        def fullmatch(self, *args, **kwargs):
+            m = self._pat.fullmatch(*args, **kwargs)
+            self.steps += (len(m[0]) + 1) if m else 1
+            return m
+
+        def search(self, *args, **kwargs):
+            m = self._pat.search(*args, **kwargs)
+            self.steps += (len(m[0]) + 1) if m else 1
+            return m
+
+        def finditer(self, *args, **kwargs):
+            for m in self._pat.finditer(*args, **kwargs):
+                self.steps += len(m[0]) + 1
+                yield m
+
+        def findall(self, *args, **kwargs):
+            res = self._pat.findall(*args, **kwargs)
+            self.steps += sum(len(x) + 1 for x in res) + 1
+            return res
+
+        def split(self, *args, **kwargs):
+            res = self._pat.split(*args, **kwargs)
+            self.steps += sum(len(x) + 1 for x in res) + 1
+            return res
+
+    wrappers = {
+        name: _CountingPattern(getattr(mc, name))
+        for name in (
+            "_DELIMITER", "_ASSIGN_TOKEN", "_ASSIGN_UNQUOTED",
+            "_HYPHEN_ASSIGN", "_HYPHEN_ASSIGN_UNQUOTED", "_WORD_TOKEN",
+            "_WORD_TOKEN_SEP", "_LIST_MARKER",
+            "_FRAME_SEPARATOR", "_FRAME_COLON_RE", "_DASH", "_LEX_TOKEN_RE", "_ASSERTION_WORD_RE", "_CONTRACTION_RE",
+            "_CONDITIONAL_PHRASE_RE",
+            "_CONDITIONAL_OBF_RE",
+            "_INTRA_EMPH_TOKEN_RE",
+            "_SHY_PROVIDE_RE",
+            "_BACKTICK_RUN_RE",
+            "_INITIALISM_RE",
+            "_CM_SCAN_TOKEN_RE",
+            "_CM_HTML_TAG_RE",
+            "_CM_AUTOLINK_RE",
+            "_CM_FENCE_RE",
+            "_CM_ATX_RE",
+            "_CM_SETEXT_RE",
+            "_CM_HR_RE",
+            "_CM_LIST_MARKER_RE",
+            "_CM_HTML_BLOCK_RE",
+            "_CM_HTML_TYPE1_END_RE",
+            "_TAIL_WORD_RE",
+        )
+    }
+    for name, wrapper in wrappers.items():
+        monkeypatch.setattr(mc, name, wrapper)
+
+    def measure(fn, text):
+        for wrapper in wrappers.values():
+            wrapper.steps = 0
+        fn(text)
+        return sum(wrapper.steps for wrapper in wrappers.values())
+
+    def count_lines(fn, text):
+        target = mc.__file__
+        lines = 0
+
+        def tracer(frame, event, _arg):
+            nonlocal lines
+            if event == "line" and frame.f_code.co_filename == target:
+                lines += 1
+            return tracer
+
+        prev = sys.gettrace()
+        sys.settrace(tracer)
+        try:
+            fn(text)
+        finally:
+            sys.settrace(prev)
+        return lines
+
+    mc._assertion_eligible("a")
+    # Small-n guard catches exponential regression if seen-state memoization breaks.
+    s6 = count_lines(mc._assertion_eligible, 'a="a: " (ok) ' * 6)
+    s12 = count_lines(mc._assertion_eligible, 'a="a: " (ok) ' * 12)
+    assert s12 <= 2.5 * s6, f"seen-state exponential growth: {s6} -> {s12}"
+    def vary_widths(n, fmt, *, dec=False, tail=None):
+        k = math.isqrt(2 * n)
+        widths = range(k, 0, -1) if dec else range(1, k + 1)
+        left = "".join('"' + "*" * i + 'x" ' for i in widths)
+        suf = ("~ " * (2 * n)) if tail is None else tail(k, n)
+        return fmt.format(left + suf)
+
+    def crossed_widths(n, fmt):
+        k = math.isqrt(2 * n)
+        left = "".join('"' + "*" * i + 'x" ' for i in range(k, 0, -1))
+        right = "".join("a" + "*" * i + " " for i in range(1, k + 1))
+        return fmt.format(left + "~ " * (2 * n) + right)
+
+    def asc_under(n, fmt):
+        widths = range(1, math.isqrt(2 * n) + 1)
+        left = "".join('"' + "_" * i + 'x" ' for i in widths)
+        right = "".join("x" + "_" * i + "~ " for i in widths)
+        return fmt.format(left + right)
+
+    def desc_star(n, fmt):
+        k = math.isqrt(2 * n)
+        left = "".join('"' + "*" * i + 'x" ' for i in range(k, 0, -1))
+        right = "".join("x" + "*" * i + " " for i in range(1, k + 1))
+        return fmt.format(left + right)
+
+    families = [
+        ('"a ', lambda n: '"a ' * n),
+        ("deep-parens", lambda n: "(" * n + "a" + ")" * n),
+        ("(--mode=' ", lambda n: "(--mode=' " * n),
+        ("(--mode=' +)", lambda n: "(--mode=' " * n + ")"),
+        ("**a ", lambda n: "**a " * n),
+        ("cliopt='a: ", lambda n: "cliopt='a: " * n),
+        (",+;ok", lambda n: ", " + "; ok" * n),
+        ("(ok), a; ", lambda n: "(ok), a; " * n),
+        ("--mode=fast:", lambda n: "--mode=fast:" * n),
+        ("(a)-b: ", lambda n: "(a)-b: " * n),
+        ("[ok]-test: ", lambda n: "[ok]-test: " * n),
+        ('a="a: b" (ok) ', lambda n: 'a="a: b" (ok) ' * n),
+        ("(a)-b: x ", lambda n: "(a)-b: x " * n),
+        ('a="a: " (ok) ', lambda n: 'a="a: " (ok) ' * n),
+        ("a=b ", lambda n: "a=b " * n),
+        ('a="a: (ok) " ', lambda n: 'a="a: (ok) " ' * n),
+        ('a="a: [ok] " ', lambda n: 'a="a: [ok] " ' * n),
+        ('a="a: (x " ', lambda n: 'a="a: (x " ' * n),
+        ('a="a: (x " +)', lambda n: 'a="a: (x " ' * n + ")"),
+        ('a="a: *x " ', lambda n: 'a="a: *x " ' * n),
+        ('a="a: **x " ', lambda n: 'a="a: **x " ' * n),
+        ("a=\"a: 'x \" ", lambda n: "a=\"a: 'x \" " * n),
+        ("unmatched-*", lambda n: "*" * n + "Service runs."),
+        ("unmatched-*-ws", lambda n: "*" * n + " Service runs."),
+        ("unmatched-*-[", lambda n: "*" * n + "[a" + "*" * n),
+        ("oversized-*", lambda n: "*a " * n + "b" + "*" * (4 * n)),
+        ("tail-unmatched", lambda n: "a" + " — x)" * n),
+        ("dash-after-comma", lambda n: "Service runs, ok" + " — x" * n),
+        ("dash-verified-after-comma", lambda n: "Service runs, ok" + " — verified" * n),
+        ("long-comma-then-dashes", lambda n: "Service runs, " + "a " * n + " — x" * n),
+        ("interleaved-comma-dash", lambda n: "a, ok, ok — " * n + "x"),
+        ("hdr-cap-assign", lambda n: 'a="a: " ' * n),
+        ("hash-markers", lambda n: "# " * n + "Service runs."),
+        ("percent-markers", lambda n: "% " * n + "Service runs."),
+        ("symbol-markers", lambda n: "@ ! … " * n + "Service runs."),
+        ("grouped-percent", lambda n: "%% " * n + "Service runs."),
+        ("unmatched-*-mid", lambda n: "a " + "* " * n + "Service runs."),
+        ("attached-*", lambda n: "a* " * n + "Service runs."),
+        ("underscores", lambda n: "a" + "_" * n + " Service runs."),
+        ("surplus-*", lambda n: "a*: " * n + "Service runs.**"),
+        ("attached-span", lambda n: "a*b* " * n + "Service runs."),
+        ("hindi-tail", lambda n: "Service runs, " + "हिन्दी " * n),
+        ("dangling-joiner", lambda n: "Draft\u200c " * n + "Service runs."),
+        ("hindi-joiners", lambda n: "हिन्" + "\u200d" * n + "दी runs."),
+        ("hindi-dangling-run", lambda n: "हिन्" + "\u200d" * n + "… Service runs."),
+        ("repeated-attached-**", lambda n: "a**b@c** " * n + "Service runs."),
+        ("nested-soft-sep", lambda n: 'a="a@ (ok) " ' * n + ":"),
+        ("label-underscores", lambda n: "(" + "a" + "_" * n + "b): Service runs."),
+        ("label-dangling-underscores", lambda n: "(" + "a" + "_" * n + " b): Service runs."),
+        ("label-symbols", lambda n: "(" + "a@b!c# " * n + "): Service runs."),
+        ("vs-marks", lambda n: "Option\ufe0f " * n + "Service runs."),
+        ("tail-ignorable", lambda n: "Service runs. (ok)" + "\u200c\ufe0f" * n + "."),
+        ("tail-ignorable-tags", lambda n: "Service runs." + " (ok)\u200c" * n + "."),
+        ("attached-pct-chain", lambda n: "a% " * n + "Service runs."),
+        ("inword-zwsp", lambda n: "Dr\u200baft " * n + "Service runs."),
+        ("pending-pct", lambda n: 'mode="a: b" 20% ' * n + "savings."),
+        ("inword-obf-chain", lambda n: "a\u200b" * n + " Service runs."),
+        ("reserved-ignorable", lambda n: "Op\u2065tion " * n + "Service runs."),
+        ("cond-ws-zwsp", lambda n: "in \u200b " * n + "Service runs."),
+        ("cli-obf-flag", lambda n: "--ok\u200b " * n + "Service runs."),
+        ("obf-apos-chain", lambda n: "a" + "'\u200b" * n + " Service runs."),
+        ("obf-hangul-chain", lambda n: "a\u3164" * n + " Service runs."),
+        ("spaced-cond-chain", lambda n: "in\u200b " * n + "Service runs."),
+        ("trigram-chain", lambda n: "as\u200b lo\u200bng " * n + "Service runs."),
+        ("cond-giant-gap", lambda n: "in" + " \u200b" * n + "ok"),
+        ("apos-run-chain", lambda n: "a" + "'" * n + "\u200b" + "b"),
+        ("cond-us-prefix", lambda n: "_" * n + "ok"),
+        ("cond-us-suffix", lambda n: "in case" + "_" * n + "x"),
+        ("cond-us-obf", lambda n: "in ca\u200bse" + "_" * n + "x"),
+        ("cond-emph-gap", lambda n: "in" + "*" * n + " " + "*" * n + "ok"),
+        ("cond-emph-obf", lambda n: "in" + "_" * n + "\u200b" + "_" * n + "ok"),
+        ("cli-lead-ign", lambda n: ("--a" + "\u200b" * 10) * n),
+        ("reconstruct-chain", lambda n: "i\u200bs " * n + "Service runs."),
+        ("reconstruct-dense", lambda n: "i\u200bs\u200b" * n + " Service runs."),
+        ("cond-emph-interleave", lambda n: "in" + "\u200b_" * n + "ok"),
+        ("cond-plain-interleave", lambda n: "in" + " _" * n + "ok"),
+        ("cond-space-emph-obf", lambda n: "in" + " \u200b*_" * n + "ok"),
+        ("provide-ign-chain", lambda n: "Kestrel provided 10 " + "a\u200b" * n + "."),
+        ("hangul-canonical-chain", lambda n: "a\u115f" * n + " Service runs."),
+        ("intra-emph-nested", lambda n: "*_" * n + "a" + "_*" * n),
+        ("intra-emph-chain", lambda n: "a**b**c " * n + "Service runs."),
+        ("intra-emph-unmatched", lambda n: "a* " * n + "Service runs."),
+        ("intra-emph-mixed-4", lambda n: "a*b_c~d`e*b_c~d` " * n + "Service runs."),
+        ("intra-emph-cross-unmatched", lambda n: "**a " * n + "x~y" * n),
+        ("cli-emph-chain", lambda n: ("--ok" + "*" * 5 + " ") * n),
+        ("cm-mod3-alternating", lambda n: "a**b*c" * n + " Service runs."),
+        ("cm-mod3-unclosed", lambda n: "**a " * n + "b*c " * n),
+        ("cm-mod3-triple", lambda n: "a***b*c**d" * n + " Service runs."),
+        ("shy-provide-chain", lambda n: "Kestrel provided 10 " + "a\u00ad" * n + "."),
+        ("mid-emph-chain", lambda n: "Kestrel " + "**ok** " * n + "provided 10 seats."),
+        ("adj-emph-chain", lambda n: "Kestrel " + "**ok** " * n + "**provided 10 seats**."),
+        ("strike-chain", lambda n: "Kestrel " + "~~x~~ " * n + "runs."),
+        ("shy-prov-mix", lambda n: "Kestrel " + "pro\u00ad\u200b " * n + "provided 10 seats."),
+        ("shy-p-run", lambda n: "p" + "\u00ad" * n + " Kestrel runs."),
+        ("combining-emph", lambda n: "Kestrel " + "a\u0301 " * n + "**is** active."),
+        ("cm-under-open", lambda n: "_a " * n + "runs."),
+        ("bt-unmatched", lambda n: "`a " * n + "runs."),
+        ("bt-code-strike", lambda n: "`~~x~~` " * n + "runs."),
+        ("esc-tilde-chain", lambda n: r"\~~x " * n + "runs."),
+        ("period-word-chain", lambda n: "runs. " * n + "ok."),
+        ("cross-star-under", lambda n: "*a _b " * n + "runs."),
+        ("dot-token-chain", lambda n: "a." * n + "ok"),
+        ("abbr-chain", lambda n: "Inc. " * n + "runs."),
+        ("initialism-chain", lambda n: "U.S. " * n + "runs."),
+        ("mixed-star-strike", lambda n: "*now**~~x " * n + "runs."),
+        ("contracted-dot-chain", lambda n: "a's." * n + "ok"),
+        ("multi-abbr-subj", lambda n: "Acme Co. " * n + "is active."),
+        ("wrapped-contraction", lambda n: "**ok't** " * n + "runs."),
+        ("domain-chain", lambda n: "www.who.int " * n + "daily."),
+        ("nested-body-emph", lambda n: "**a " * n + "x" + " b**" * n),
+        ("nested-quote-emph", lambda n: "**" * n + "a" + "**" * n),
+        ("excl-chain", lambda n: "runs! " * n + "ok."),
+        ("url-scheme-chain", lambda n: "https://who.int " * n + "daily."),
+        ("nested-url-emph", lambda n: "**a " * n + "https://who.int " * n + "x" + " b**" * n),
+        ("md-link-repeat", lambda n: "[a](b) " * n + "is active."),
+        ("md-link-unclosed", lambda n: "[a](" * n + "is active."),
+        ("md-link-nested", lambda n: "**[a](b) " * n + "x" + " c**" * n),
+        ("inverted-aux-repeat", lambda n: "Kestrel! " + "is " * n + "active."),
+        ("inverted-aux-bangs", lambda n: "Kestrel! is " + "!" * n + "active."),
+        ("period-not-wt", lambda n: "**a**. " * n + "Kestrel runs."),
+        ("html-comment-unclosed", lambda n: "<!-- " * n + "~~a"),
+        ("html-comment-nested", lambda n: "<!-- " * n + "--> ~~a"),
+        ("html-cdata-unclosed", lambda n: "<![CDATA[ " * n + "~~a"),
+        ("html-tag-unclosed", lambda n: "<a b='x' " * n + "~~a"),
+        ("html-tag-quotes", lambda n: "<a b='x " * n + "> ~~a"),
+        ("html-decl-chain", lambda n: "<!A " * n + "> ~~a"),
+        ("cm-link-unclosed", lambda n: "[a](" * n + "~~a"),
+        ("cm-link-nested-p", lambda n: "[a](" * n + ")" + " ~~a"),
+        ("cm-link-title-uncl", lambda n: '[a](x " ' * n + "~~a"),
+        ("cm-link-valid-chain", lambda n: '[a](docs "rev `") ' * n + "runs."),
+        ("cm-img-valid-chain", lambda n: "![a *](docs) " * n + "runs."),
+        ("cm-nested-link", lambda n: "[" * n + "a" + "](b)" * n + " ~~x"),
+        ("cm-open-siblings", lambda n: "Kestrel keeps " + "[" * n + "[a](b)" * n + " ~~x"),
+        ("cm-image-siblings", lambda n: "Kestrel keeps " + "![" * n + "[a](b)" * n + "](x)" * n + " ~~x"),
+        ("cm-unclosed-img-sib", lambda n: "Kestrel keeps " + "[![" * n + "[a](b)" * n + "]](x)" * n + " ~~x"),
+        ("cm-blank-lines", lambda n: "Kestrel keeps " + "a\n \n" * n + "`b`"),
+        ("cm-dash-list-nest", lambda n: "Kestrel keeps \n" + "- " * n + "a\n`b`"),
+        ("cm-dash-hr-nest", lambda n: "Kestrel keeps \n" + "- " * n + "-\n`b`"),
+        ("cm-bq-deep", lambda n: "Kestrel keeps \n" + "> " * n + "a\n`b`"),
+        ("cm-bq-list-mix", lambda n: "Kestrel keeps \n" + "> - " * n + "a\n`b`"),
+        ("cm-atx-lines", lambda n: "Kestrel keeps " + "\n# a" * n + "\n`b`"),
+        ("cm-fence-lines", lambda n: "Kestrel keeps \n```\n" + "a\n" * n + "```\n`b`"),
+        ("cm-html-block", lambda n: "Kestrel keeps \n<div>\n" + "a\n" * n + "\n`b`"),
+        ("cm-unclosed-paren", lambda n: "Kestrel keeps *x* " + "[a](d(a) " * n),
+        ("cm-list-blank-flood", lambda n: "- " * (n // 2) + "a\n" + "\n" * (n // 2) + "`b`"),
+        ("cm-bq-list-blank-flood", lambda n: "> " + "- " * (n // 2) + "a\n" + ">\n" * (n // 2) + "`b`"),
+        ("cm-list-lazy-flood", lambda n: "- " * (n // 2) + "a\n" + "a\n" * (n // 2) + "`b`"),
+        ("cm-bq-tab-deep", lambda n: ">\t" * n + "`b`"),
+        ("cm-list-tab-deep", lambda n: "-\t" * n + "`b`"),
+        ("cm-list-fence-blank", lambda n: "- " * (n // 2) + "~~~\n" + "\n" * (n // 2) + "`b`"),
+        ("cm-list-deep-cont", lambda n: "Kestrel runs.\n" + "1. " * n + "~~~\n" + " " * (3 * n) + "~~~\n`x`"),
+        ("cm-tab-list-cont", lambda n: "-\t" * n + "item\n" + "\t" * n + "~~~\n`x`"),
+        ("cm-list-bq-cont", lambda n: "- " * n + "> item\n" + " " * (2 * n) + ">\n" + " " * (2 * n) + "> `x`"),
+        ("cm-html-type7-excl", lambda n: "Kestrel runs.\n" + "\n<pre/>\n" * n + "a"),
+        ("cm-html-tag-ws", lambda n: "Kestrel runs.\n\n<custom" + " id=x" * n + ">\na"),
+        ("cm-followup-chain", lambda n: "Kestrel Inc. is this team's vendor. " * n),
+        ("cm-kelvin-tags", lambda n: "Kestrel runs.\n" + "\n<lin\u212a>\n" * n + "a"),
+        ("cm-clause-term-chain", lambda n: "Kestrel Inc. is this team's vendor. IBM does. We agree. " * n),
+        ("blank-line-chain", lambda n: "Kestrel runs\n   \n" * n + "Acme scales."),
+        ("unicode-term-chain", lambda n: "Kestrel runs！ Acme works。 " * n),
+        ("ign-blank-line-chain", lambda n: "Kestrel runs\n \u200b \n" * n + "Acme scales."),
+        ("assign-term-chain", lambda n: "Kestrel --mode=fast！ Acme works. " * n),
+        ("outer-bracket-chain", lambda n: "**[Note]** " * n + "Service runs."),
+        ("outer-bracket-punct-chain", lambda n: "**[.]** " * n + "."),
+        ("sibling-brackets-in-emph", lambda n: "**" + "[Note] " * n + "** Service runs."),
+        ("nested-emph-bracket", lambda n: "**[" * n + "Note" + "]**" * n + " Service runs."),
+        ("dotted-inside-bracket", lambda n: "**[" + "Note. " * n + "Acme runs.]** Service runs."),
+        ("dash-bracket-tail", lambda n: "Service runs — " + "(v2) " * n + "."),
+        ("dash-emph-bracket-tail", lambda n: "Service runs — " + "*(v2)* " * n + "."),
+        ("glued-emph-bracket", lambda n: "**[Note]**-1 " * n + "Service runs."),
+        ("emph-ellipsis-label", lambda n: "[" + "**Kestrel** " * n + "... is active.] Service runs."),
+        ("dash-nested-sibling-tail", lambda n: "Service runs — " + "*[v] _[v] " * n + "[v]" + "_*" * n + "."),
+        ("dash-wrapped-body-tail", lambda n: "**" + "a " * n + "b** — " + "(v2) " * n + "."),
+        ("label-unmatched-quote", lambda n: "[" + 'Kestrel "a ' * n + "... is active.] Service runs."),
+        ("tail-label-unmatched-quote", lambda n: "Service runs. (" + 'Kestrel "a ' * n + "... is active.)"),
+        ("label-quote-backtick-cap", lambda n: '[a](docs "Kestrel `") ' * n + "runs."),
+        ("tail-balanced-quote-emph", lambda n: "Service runs — (" + '"*~" ' * n + ")."),
+        ("label-balanced-quote-emph", lambda n: "[" + '"*~" ' * n + "] Service runs."),
+        ("prefix-backtick-quote-bracket", lambda n: '`" "[' * n + " Service runs."),
+        ("terminal-nested-paren-quote", lambda n: "Service runs — **(" + '([" "' * n + ")**."),
+        ("nested-bracket-question-tail", lambda n: "Service runs — " + "(" * n + "[v] (v2)" + ")" * n + "."),
+        ("vary-width-label", lambda n: vary_widths(n, "[{}] Service runs.")),
+        ("vary-width-tail", lambda n: vary_widths(n, "Service runs — ({}).")),
+        ("vary-width-label-dec", lambda n: vary_widths(n, "[{}] Service runs.", dec=True)),
+        (
+            "vary-width-dec-close",
+            lambda n: vary_widths(n, "[{}] Service runs.", dec=True, tail=lambda k, m: "~ " * (2 * m) + "a" + "*" * (k - 1)),
+        ),
+        (
+            "vary-width-bullets",
+            lambda n: vary_widths(n, "[{}] Service runs.", dec=True, tail=lambda k, m: "~ " * (2 * m) + " " + "*" * (k - 1) + " "),
+        ),
+        ("deep-qtail-emph", lambda n: "*_" * n + "Kestrel rejected the report" + "_*" * n + " — (v2)."),
+        ("crossed-width-label", lambda n: crossed_widths(n, "[{}] Service runs.")),
+        ("crossed-width-tail", lambda n: crossed_widths(n, "Service runs — ({}).")),
+        ("crossed-equal-quad", lambda n: "[" + '"**x" ' * n + "a* " * n + "a**] Service runs."),
+        ("deep-qtail-emph-words", lambda n: "*_" * (n // 2) + "Kestrel " * (n // 2) + "rejected the report" + "_*" * (n // 2) + " — (v2)."),
+        ("qtail-ok-dot", lambda n: "Service runs" + " **ok ok.**" * n + "."),
+        ("qtail-ok-v2", lambda n: "Service runs" + " **ok ok** (v2)" * n),
+        ("asc-under-label", lambda n: asc_under(n, "[{}] Service runs.")),
+        ("asc-under-tail", lambda n: asc_under(n, "Service runs — ({}).")),
+        ("asc-under-wrap-tail", lambda n: asc_under(n, "**Service runs — ({})**.")),
+        ("strip-pref-brackets", lambda n: "[a] " * n + "Kestrel **rejected the report**."),
+        ("strip-pref-colons", lambda n: "note: " * n + "Kestrel **rejected the report**."),
+        ("strip-pref-fw-colons", lambda n: "note： " * n + "Kestrel **rejected the report**."),
+        ("strip-pref-mixed-colons", lambda n: "note: note： " * (n // 2) + "Kestrel **rejected the report**."),
+        ("rep-is-the-X", lambda n: "[Kestrel Inc. **" + "a _is_ the " * n + "X**] Service runs."),
+        ("rep-is-the-comma-tail", lambda n: "[Kestrel Inc. **" + "a _is_ the x " * n + ", X**] Service runs."),
+        ("bal-emph-is-the", lambda n: "[Kestrel Inc. " + "*" * n + "a _is_ the " * n + "x" + "*" * n + ".] Service runs."),
+        ("bal-emph-is-the-comma", lambda n: "[Kestrel Inc. " + "*" * n + "A _is_ the, " * n + "x" + "*" * n + ".] Service runs."),
+        ("rep-is-the-2dot", lambda n: "[Kestrel Inc. **" + "a _is_ the 2.1 " * n + "X**] Service runs."),
+        ("rep-is-acme-2dot", lambda n: "[Kestrel Inc. **" + "a _is_ Acme 2.1 " * n + "X**] Service runs."),
+        ("rep-is-the-v2poss", lambda n: "[Kestrel Inc. **" + "a _is_ the v2.1's " * n + "X**] Service runs."),
+    ]
+    for name, gen in families:
+        w200 = measure(mc._assertion_eligible, gen(200))
+        w400 = measure(mc._assertion_eligible, gen(400))
+        assert w400 <= 2.5 * w200, f"{name}: superlinear work {w200} -> {w400}"
+        l100 = count_lines(mc._assertion_eligible, gen(100))
+        l200 = count_lines(mc._assertion_eligible, gen(200))
+        assert l200 <= 2.3 * l100, f"{name}: superlinear lines {l100} -> {l200}"
+    for label, fmt in (
+        ("asc-under-label-large", "[{}] Service runs."),
+        ("asc-under-tail-large", "Service runs — ({})."),
+        ("asc-under-wrap-tail-large", "**Service runs — ({})**."),
+    ):
+        w224 = measure(mc._assertion_eligible, asc_under(25088, fmt))
+        w316 = measure(mc._assertion_eligible, asc_under(49928, fmt))
+        assert w316 <= 2.5 * w224, f"{label}: superlinear work {w224} -> {w316}"
+
+    w12800 = measure(mc._assertion_eligible, desc_star(12800, "[{}] Service runs."))
+    w25600 = measure(mc._assertion_eligible, desc_star(25600, "[{}] Service runs."))
+    assert w25600 <= 2.5 * w12800, f"desc-star-label-large: superlinear work {w12800} -> {w25600}"
+    b400 = count_lines(
+        mc._assertion_eligible,
+        "[Kestrel Inc. " + "*" * 400 + "a _is_ the " * 400 + "x" + "*" * 400 + ".] Service runs.",
+    )
+    b800 = count_lines(
+        mc._assertion_eligible,
+        "[Kestrel Inc. " + "*" * 800 + "a _is_ the " * 800 + "x" + "*" * 800 + ".] Service runs.",
+    )
+    assert b800 <= 2.3 * b400, f"bal-emph-is-the 400->800: superlinear lines {b400} -> {b800}"
+
+    w200 = measure(mc._unwrap_leading_emphasis, "*_" * 100 + "a" + "_*" * 100)
+    assert wrappers["_DELIMITER"].steps <= 900, (
+        f"deep-emphasis lost cache reuse: {wrappers['_DELIMITER'].steps}"
+    )
+    w400 = measure(mc._unwrap_leading_emphasis, "*_" * 200 + "a" + "_*" * 200)
+    assert w400 <= 2.5 * w200, f"deep-emphasis: superlinear work {w200} -> {w400}"
+    l100 = count_lines(mc._unwrap_leading_emphasis, "*_" * 50 + "a" + "_*" * 50)
+    l200 = count_lines(mc._unwrap_leading_emphasis, "*_" * 100 + "a" + "_*" * 100)
+    assert l200 <= 2.3 * l100, f"deep-emphasis: superlinear lines {l100} -> {l200}"
+
+    for text in ("a=b " * 40, ": Service runs."):
+        measure(mc._assertion_eligible, text)
+        assert wrappers["_ASSIGN_UNQUOTED"].steps == 0
+        assert wrappers["_WORD_TOKEN_SEP"].steps == 0
+
+    measure(mc._qualified_tail, "Service runs, " + "a " * 2000)
+    assert wrappers["_LEX_TOKEN_RE"].steps <= 50, (
+        f"unbounded tail token scan: {wrappers['_LEX_TOKEN_RE'].steps}"
+    )
+
+    def overlapping_span_lines(n):
+        text = "a: " * n + "ok"
+        sf: dict[tuple[int, bool], int] = {}
+
+        def scan(_unused):
+            for s in range(len(text) - 5, -1, -3):
+                mc._span_disqualifies(text, s, len(text), is_frame=True, safe_from=sf)
+
+        return count_lines(scan, "")
+
+    sp100 = overlapping_span_lines(100)
+    sp200 = overlapping_span_lines(200)
+    assert sp200 <= 2.3 * sp100, f"safe_from lost linearity: {sp100} -> {sp200}"
+
+    def median_cpu(text, fn=mc._assertion_eligible):
+        samples = []
+        for _ in range(3):
+            t0 = time.process_time()
+            fn(text)
+            samples.append(time.process_time() - t0)
+        return sorted(samples)[1]
+
+    t6000 = median_cpu(", " + "; ok" * 6000)
+    t24000 = median_cpu(", " + "; ok" * 24000)
+    assert t24000 <= 6.5 * t6000, f",+;ok CPU ratio {t6000:.6f} -> {t24000:.6f}"
+    t6000 = median_cpu("; " + ", ok" * 6000)
+    t24000 = median_cpu("; " + ", ok" * 24000)
+    assert t24000 <= 6.5 * t6000, f";+,ok CPU ratio {t6000:.6f} -> {t24000:.6f}"
+    t500 = median_cpu("(ok), a; " * 500)
+    t2000 = median_cpu("(ok), a; " * 2000)
+    assert t2000 <= 6.5 * t500, f"(ok), a; CPU ratio {t500:.6f} -> {t2000:.6f}"
+    t4000 = median_cpu("*a " * 4000 + "b" + "*" * (64 * 4000))
+    t16000 = median_cpu("*a " * 16000 + "b" + "*" * (64 * 16000))
+    assert t16000 <= 6.0 * t4000, f"oversized-* CPU ratio {t4000:.6f} -> {t16000:.6f}"
+    t8000 = median_cpu("Service runs, ok" + " — x" * 8000, mc._qualified_tail)
+    t32000 = median_cpu("Service runs, ok" + " — x" * 32000, mc._qualified_tail)
+    assert t32000 <= 6.5 * t8000, f"dash-after-comma CPU ratio {t8000:.6f} -> {t32000:.6f}"
+    t800 = median_cpu(vary_widths(800, "Service runs — ({})."))
+    t3200 = median_cpu(vary_widths(3200, "Service runs — ({})."))
+    assert t3200 <= 6.5 * t800, f"vary-width-tail CPU ratio {t800:.6f} -> {t3200:.6f}"
+    for label, fmt in (
+        ("crossed-width-label", "[{}] Service runs."),
+        ("crossed-width-tail", "Service runs — ({})."),
+    ):
+        c800 = median_cpu(crossed_widths(800, fmt))
+        c3200 = median_cpu(crossed_widths(3200, fmt))
+        assert c3200 <= 6.5 * c800, f"{label} CPU ratio {c800:.6f} -> {c3200:.6f}"
+    for label, gen in (
+        ("qtail-ok-dot", lambda n: "Service runs" + " **ok ok.**" * n + "."),
+        ("qtail-ok-v2", lambda n: "Service runs" + " **ok ok** (v2)" * n),
+        ("asc-under-label", lambda n: asc_under(n, "[{}] Service runs.")),
+        ("asc-under-tail", lambda n: asc_under(n, "Service runs — ({}).")),
+        ("asc-under-wrap-tail", lambda n: asc_under(n, "**Service runs — ({})**.")),
+    ):
+        c800 = median_cpu(gen(800))
+        c3200 = median_cpu(gen(3200))
+        assert c3200 <= 6.5 * c800, f"{label} CPU ratio {c800:.6f} -> {c3200:.6f}"
+    for label, gen in (
+        ("strip-pref-fw-colons", lambda n: "note： " * n + "Kestrel **rejected the report**."),
+        ("strip-pref-mixed-colons", lambda n: "note: note： " * (n // 2) + "Kestrel **rejected the report**."),
+        ("strip-pref-brackets", lambda n: "[a] " * n + "Kestrel **rejected the report**."),
+    ):
+        c4000 = median_cpu(gen(4000), mc._qualified_tail)
+        c16000 = median_cpu(gen(16000), mc._qualified_tail)
+        assert c16000 <= 6.5 * c4000, f"{label} CPU ratio {c4000:.6f} -> {c16000:.6f}"
+    for label, gen in (
+        ("blank-line", lambda n: "Kestrel runs\n   \n" * n + "Acme scales."),
+        ("ign-blank-line", lambda n: "Kestrel runs\n \u200b \n" * n + "Acme scales."),
+    ):
+        l200 = count_lines(mc._collapse_ws, gen(200))
+        l400 = count_lines(mc._collapse_ws, gen(400))
+        assert l400 <= 2.3 * l200, f"_collapse_ws {label}: superlinear lines {l200} -> {l400}"
+        t2000 = median_cpu(gen(2000), mc._collapse_ws)
+        t8000 = median_cpu(gen(8000), mc._collapse_ws)
+        assert t8000 <= 6.5 * t2000, f"_collapse_ws {label}: superlinear CPU {t2000:.6f} -> {t8000:.6f}"
+
+
+def test_draft_watermark_round_trip_and_legacy_cursor(graph):
+    proj = graph._get_proj()
+    mc._graph_query(proj.g, "CREATE (:ConsolidationWatermark {id:$id, lastId:'old'})",
+                    {"id": mc.RECONCILIATION_WATERMARK_ID})
+    legacy = mc._read_reconciliation_watermark(proj)
+    assert legacy and legacy.get("draft_ids") == [] and legacy["last_id"] == "old"
+    draft_ids = [f"id-{i:02d}" for i in range(31, -1, -1)]
+    mc._write_reconciliation_watermark(
+        proj, updated_at="2090-01-01", last_id="c", last_run_at="2090-01-02",
+        draft_ids=[*draft_ids, "id-31"],
+    )
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and saved.get("draft_ids") == sorted(draft_ids)
+    assert run_retrospective_reconciliation(graph)["dirty_points"] == 0
+    cleaned = mc._read_reconciliation_watermark(proj)
+    assert cleaned and cleaned.get("draft_ids") == [] and cleaned["last_id"] == "c"
+
+
+def test_empty_incremental_scan_initializes_watermark_once(graph):
+    proj = graph._get_proj()
+    assert run_retrospective_reconciliation(graph)["mode"] == "full"
+    saved = mc._read_reconciliation_watermark(proj)
+    assert saved and saved.get("draft_ids") == []
+    assert run_retrospective_reconciliation(graph)["mode"] == "incremental"
+    assert mc._read_reconciliation_watermark(proj) == saved
+
+
+def test_r23_status_only_change_invalidates_examined_pair(graph):
+    proj = graph._get_proj()
+    ids = sorted(_add_point(graph, LIMIT, source) for source in (SRC_A, SRC_B))
+    mc._graph_query(proj.g, "MATCH (p:Point) WHERE p.id IN $ids SET p.status='draft'", {"ids": ids})
+    # Leave a lower-scoring comparison outstanding so the first scan checkpoints the abstention.
+    _posting_points(graph, ["other"], "Kestrel reports.", SRC_B, "2090-01-01")
+    first = run_retrospective_reconciliation(graph, budget=ConsolidationBudget(max_reconciliation_pairs=1))
+    assert first["pairs_truncated"] and first["duplicates_folded"] == 0
+    assert [row[:2] for row in mc._read_pair_progress(proj).get("examined", [])] == [ids]
+
+    def properties():
+        return proj.g.ro_query("MATCH (p:Point {id:$id}) RETURN properties(p)", params={"id": ids[0]}).result_set[0][0]
+
+    before = properties()
+    assert before["status"] == "draft"
+    mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.status='live'", {"id": ids[0]})
+    assert properties() == {**before, "status": "live"}
+    second = run_retrospective_reconciliation(graph, force_full=True)
+    assert second["duplicates_folded"] == 1
+    assert _review_state(graph, ids[1]) == ("merge", ids[0], True)

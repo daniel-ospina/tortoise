@@ -33,16 +33,19 @@ Implements the Owner-ratified D3 Option A + Autonomous Foundation architecture:
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+import unicodedata
+from collections import deque
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from .ep_visibility import current_ep_visibility_scope, is_id_visible
-from .live import _terminal_excluded
+from .live import DRAFT_STATUS, TERMINAL_EXCLUDED_STATUSES, _live_only, _terminal_excluded
 from .probabilistic_supersession import fetch_node_grounding
 from .projection_eviction import _graph_query
 from .ranking import GROUNDING_STAGE_ESTABLISHED
@@ -1447,11 +1450,11 @@ def _load_graph_snapshot(
 # ── Retrospective Cross-Source Reconciliation Pass (#17490) ────────────────
 
 
-def _read_reconciliation_watermark(proj: Any) -> dict[str, str] | None:
+def _read_reconciliation_watermark(proj: Any) -> dict[str, Any] | None:
     rows = proj.g.ro_query(
         "MATCH (w:ConsolidationWatermark {id: $id}) "
         "RETURN coalesce(w.updatedAt, ''), coalesce(w.lastId, ''), "
-        "coalesce(w.lastRunAt, '') LIMIT 1",
+        "coalesce(w.lastRunAt, ''), coalesce(w.draftIdsJson, '[]') LIMIT 1",
         params={"id": RECONCILIATION_WATERMARK_ID},
     ).result_set
     if not rows:
@@ -1460,31 +1463,39 @@ def _read_reconciliation_watermark(proj: Any) -> dict[str, str] | None:
         "updated_at": str(rows[0][0] or ""),
         "last_id": str(rows[0][1] or ""),
         "last_run_at": str(rows[0][2] or ""),
+        "draft_ids": _parse_json_list(rows[0][3]),
     }
 
 
 def _write_reconciliation_watermark(
-    proj: Any, *, updated_at: str, last_id: str, last_run_at: str
+    proj: Any, *, updated_at: str, last_id: str, last_run_at: str, draft_ids: Sequence[str] = (),
 ) -> None:
     _graph_query(
         proj.g,
         "MERGE (w:ConsolidationWatermark {id: $id}) "
         "SET w.updatedAt = $updated_at, w.lastId = $last_id, "
-        "w.lastRunAt = $last_run_at",
+        "w.lastRunAt = $last_run_at, w.draftIdsJson = $draft_ids_json",
         {
             "id": RECONCILIATION_WATERMARK_ID,
             "updated_at": updated_at,
             "last_id": last_id,
             "last_run_at": last_run_at,
+            "draft_ids_json": json.dumps(sorted(set(draft_ids)), separators=(",", ":")),
         },
     )
 
 
+def _is_live_survivor(point: Mapping[str, Any]) -> bool:
+    """The scan already excludes closed and outdated Points on the other lifecycle axes."""
+    status = point.get("status")
+    return status not in (DRAFT_STATUS, "deleted") and status not in TERMINAL_EXCLUDED_STATUSES
+
+
 def _load_reconciliation_points(
     proj: Any, *, limit: int | None = None, ids: Sequence[str] | None = None,
-    include_merged: bool = False,
+    include_merged: bool = False, live_only: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
-    where = _terminal_excluded("p.status")
+    where = _live_only("p.status") if live_only else _terminal_excluded("p.status")
     if not include_merged:
         where += " AND coalesce(p.dedup_reviewed, '') <> 'merge'"
     params: dict[str, Any] = {}
@@ -1502,7 +1513,7 @@ def _load_reconciliation_points(
         "coalesce(p.confidence, 0.5), coalesce(p.updatedAt, p.createdAt, ''), "
         "coalesce(p.pointKind, 'statement'), p.extractedFrom, p.source, "
         "p.source_id, p.sourceId, p.validFrom, p.validTo, p.asOf, p.scope, "
-        "p.subject, p.predicate, p.dedup_reviewed, p.dedup_target_id, p.reviewed, p.pointKind "
+        "p.subject, p.predicate, p.dedup_reviewed, p.dedup_target_id, p.reviewed, p.pointKind, p.status "
         "ORDER BY coalesce(p.updatedAt, p.createdAt, '') ASC, p.id ASC "
     )
     truncated = False
@@ -1543,6 +1554,7 @@ def _load_reconciliation_points(
             "dedup_target_id": row[17],
             "reviewed_flag": row[18],
             "raw_point_kind": row[19],
+            "status": row[20],
         })
     return out, truncated
 
@@ -1662,11 +1674,11 @@ def _blocking_tokens(text: str) -> set[str]:
     usually differs in its VALUE (``200ms`` vs ``500ms``), so the shared
     attribute words are the blocking key and the value difference is the signal.
     """
-    return {tok for tok in _tokenize(text) if tok.isalpha()}
+    return {tok for tok in _tokenize(unicodedata.normalize("NFC", text)) if tok.isalpha()}
 
 
 def _normalize_reconciliation_text(text: Any) -> str:
-    return " ".join(str(text or "").lower().split())
+    return " ".join(unicodedata.normalize("NFC", str(text or "")).lower().split())
 
 
 def _option_marked(text: str) -> bool:
@@ -1683,13 +1695,17 @@ _NONASSERTION_OPENERS = frozenset({
     "may", "might", "must", "ought", "if", "unless", "suppose", "supposing", "assume", "assuming",
     "imagine", "imagining", "provided", "providing", "consider", "considering", "given",
 })
+_SUBJECT_VERBS = frozenset({
+    "is", "are", "was", "were", "am", "do", "does", "did", "has", "have", "had",
+    "will", "provided", "providing",
+})
 _NONASSERTION_LABELS = frozenset({
     "alternative", "alternatives", "option", "options", "proposal", "proposed", "candidate",
     "draft", "idea", "suggestion", "scenario", "hypothesis", "hypothetical", "question", "q",
     "assumption", "tentative", "consider", "suppose", "example",
 })
 _NONASSERTION_MARKERS = _OPTION_MARKERS | frozenset({
-    "can", "should", "would", "ought", "must", "shall", "if", "unless", "whether", "suppose", "supposing",
+    "can", "cannot", "should", "would", "ought", "must", "shall", "if", "unless", "whether", "suppose", "supposing",
     "assuming", "hypothetically", "hypothetical", "potentially", "potential", "tentatively",
     "tentative", "presumably", "allegedly", "reportedly", "supposedly", "alternative",
     "alternatives", "proposal", "proposed", "candidate", "draft",
@@ -1702,61 +1718,1153 @@ _FRAME_DISQUALIFIERS = frozenset({
     "untrue", "rejected", "denied", "refuted", "disputed", "retracted", "withdrawn",
     "canceled", "cancelled", "obsolete", "deprecated", "outdated",
 })
-_FRAME_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
-_DASH = re.compile(r"[—–]|(?<=\s)-(?=\s)")
+_TAIL_STATUS_PREFIXES = frozenset({
+    "not", "no", "never", "neither", "nor", "none",
+    "false", "wrong", "incorrect", "untrue",
+})
+_FILLER_QUOTES = str.maketrans({
+    "\u115f": "\u200b", "\u1160": "\u200b", "\u3164": "\u200b", "\uffa0": "\u200b",
+})
+_FRAME_QUOTES = str.maketrans({
+    "‘": "'", "’": "'", "\u02bc": "'", "\uff07": "'", "“": '"', "”": '"',
+    "\u115f": "\u200b", "\u1160": "\u200b", "\u3164": "\u200b", "\uffa0": "\u200b",
+})
+_DASH = re.compile(r"[—–]|(?<=\s)-+(?=\s)|(?<=[^\s-])--+(?=[^\s-])")
 _FRAME_SEPARATOR = re.compile(rf"[:：]|{_DASH.pattern}")
-_FRAME_MARKER = re.compile(r"""^(?:[-+•>–—#]+|[*_`~"'(\[]|(?:[0-9]+|[a-z])[.)](?=\s))""", re.I)
-_FRAME_LABEL = re.compile(rf"^[a-z][a-z0-9 _.,'&/|#;%-]*?(?:{_FRAME_SEPARATOR.pattern})", re.I)
-_FRAME_LEAD = re.compile(
-    r"""^[a-z][\w.,'&/|#;-]*(?: +[a-z0-9&/|#][\w.,'&/|#;-]*)*(?: +(?=[*_`~"'(\[])|(?=[(\[]))""", re.I,
+_LIST_MARKER = re.compile(r"(?:[0-9]+(?:\.[0-9]+)*|[a-z])(?:\)|\.(?=\s))", re.I)
+# Match the whole option or none of it, so a trailing dash cannot expose a shorter prefix.
+_CLI_OPTION_PREFIX = frozenset(" ([`'\"*_")
+_CLI_OPTION_BODY_RE = re.compile(r"--(?>[a-z0-9]+(?:-[a-z0-9]+)*)(?!-)", re.I)
+_CLI_OPTION_RE = re.compile(rf"""(?:(?<=^)|(?<=[ (\[`'"*_])){_CLI_OPTION_BODY_RE.pattern}""", re.I)
+# Keep scheme and port colons inside a value, leaving compact and numbered labels for the next pass.
+_UNQUOTED_ASSIGN = r"""(?:(?!--)(?:[^\s:：—–()\[\]]|:(?=/|(?>\d+(?:\.\d+)*)(?!\)|\.\s))))*"""
+_ASSIGN_VALUE = rf"""(?>"[^"]+"|'[^']+'|{_UNQUOTED_ASSIGN})"""
+_ASSIGN_KEY = r"""[a-z](?:[a-z0-9_.]|-(?!-))*"""
+_ASSIGN_TOKEN = re.compile(rf"{_ASSIGN_KEY}={_ASSIGN_VALUE}", re.I)
+_ASSIGN_UNQUOTED = re.compile(rf"{_ASSIGN_KEY}=(?>{_UNQUOTED_ASSIGN})", re.I)
+_HYPHEN_ASSIGN = re.compile(rf"-(?:[a-z0-9_.]|-(?!-))*={_ASSIGN_VALUE}", re.I)
+_HYPHEN_ASSIGN_UNQUOTED = re.compile(rf"-(?:[a-z0-9_.]|-(?!-))*=(?>{_UNQUOTED_ASSIGN})", re.I)
+_WORD_TOKEN = re.compile(r"""(?:[^\W_]|[.']|(?<=[^\W_])(?>_+[^\W_])|-(?!-))+""")
+_WORD_TOKEN_SEP = re.compile(r"""(?:[^\W_]|[.']|(?<=[^\W_])(?>_+[^\W_])|-(?!-))+%?""")
+_LEX_TOKEN_RE = re.compile(r"[^\W_]+")
+_ASSERTION_WORD_RE = re.compile(r"[^\W_]+(?:'t(?![^\W_]))?")
+_WORD_JOINERS = frozenset({"\u200c", "\u200d"})
+_IGNORABLE_MARKS = frozenset(
+    "\u034f\u17b4\u17b5\u180b\u180c\u180d\u180f\u2065"
+    + "".join(chr(cp) for cp in range(0xFE00, 0xFE10))
+    + "".join(chr(cp) for cp in range(0xFFF0, 0xFFF9))
+    + "".join(chr(cp) for cp in range(0xE0000, 0xE1000))
 )
+_HARD_LABEL_SEP = frozenset("/|:：,;=")
+_JOIN_CONNECTORS = frozenset("-.")
+_CONTRACTION_RE = re.compile(r"(?<![^\W_])[a-z]+n['’]t(?![^\W_])")
+_OBFUSCATED_WORDS = _QUALIFIERS | _NONASSERTION_OPENERS | _FRAME_DISQUALIFIERS
+_OBFUSCATED_MAX_CHUNKS = max(
+    len(w) - (1 if any(w[:k] in _OBFUSCATED_WORDS for k in range(1, len(w))) else 0)
+    for w in _OBFUSCATED_WORDS
+)
+
+
+def _is_ignorable(ch: str) -> bool:
+    return ch in _IGNORABLE_MARKS or unicodedata.category(ch) == "Cf"
+
+
+def _strip_ignorable(text: str) -> str:
+    return "".join(ch for ch in text if not _is_ignorable(ch))
+
+
+def _space_ignorable(text: str) -> str:
+    return "".join(" " if _is_ignorable(ch) else ch for ch in text)
+
+
+def _drop_ignorable_before_marks(text: str) -> str:
+    """Drop invisible separators before combining marks and at end of string."""
+    out: list[str] = []
+    pending: list[str] = []
+    for ch in text:
+        if _is_ignorable(ch):
+            pending.append(ch)
+        else:
+            if unicodedata.category(ch) not in {"Mn", "Mc"}:
+                out.extend(pending)
+            pending.clear()
+            out.append(ch)
+    return "".join(out)
+
+
+_INTRA_EMPH_CHARS = frozenset("*_~`")
+_INTRA_EMPH_TOKEN_RE = re.compile(r"\s+|\\|\*+|_+|~+|`+")
+_CM_SCAN_TOKEN_RE = re.compile(r"\\|`+|!\[|\[|\]|<")
+_BACKTICK_RUN_RE = re.compile(r"`+")
+_CM_FENCE_RE = re.compile(r"(`{3,})[^`]*$|(~{3,}).*$")
+_CM_ATX_RE = re.compile(r"#{1,6}(?:[ \t]|$)")
+_CM_SETEXT_RE = re.compile(r"(?:=+|-+)[ \t]*$")
+_CM_HR_RE = re.compile(r"(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_CM_LIST_MARKER_RE = re.compile(r"([-*+]|([0-9]{1,9})[.)])(?=[ \t]|$)")
+_CM_HTML_BLOCK_RE = re.compile(
+    r"(?:(?ai:<(?:pre|script|style|textarea)(?:[ \t>]|$))"
+    r"|<!--|<![A-Za-z]|<!\[CDATA\["
+    r"|(?ai:</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup"
+    r"|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset"
+    r"|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol"
+    r"|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr"
+    r"|track|ul)(?:[ \t>]|/>|$)))"
+)
+_CM_HTML_TYPE1_END_RE = re.compile(r"</(?:pre|script|style|textarea)>", re.I | re.ASCII)
+_CM_HTML_TYPE7_EXCLUDED = frozenset({"<pre/>", "<script/>", "<style/>", "<textarea/>"})
+_CM_HTML_TAG_RE = re.compile(
+    r"""<[A-Za-z][A-Za-z0-9-]*(?>[ \t\n]+[A-Za-z_:][A-Za-z0-9:._-]*"""
+    r"""(?>[ \t\n]*=[ \t\n]*(?>[^"'=<>` \t\n]+|'[^']*'|"[^"]*"))?)*[ \t\n]*/?>"""
+    r"""|</[A-Za-z][A-Za-z0-9-]*[ \t]*>"""
+)
+_CM_AUTOLINK_RE = re.compile(
+    r"""<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*>"""
+    r"""|<[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@"""
+    r"""[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"""
+    r"""(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*>"""
+)
+
+
+def _match_cm_angle(
+    text: str, pos: int, last_gt: int, last_comment: int, last_cdata: int,
+) -> int | None:
+    """Match CommonMark inline raw HTML or autolink starting at ``text[pos] == '<'`` in O(N)."""
+    if pos >= last_gt:
+        return None
+    if text.startswith("<!--", pos):
+        if text.startswith("<!-->", pos):
+            return pos + 5
+        if text.startswith("<!--->", pos):
+            return pos + 6
+        if pos + 4 > last_comment:
+            return None
+        return text.find("-->", pos + 4) + 3
+    if text.startswith("<![CDATA[", pos):
+        if pos + 9 > last_cdata:
+            return None
+        return text.find("]]>", pos + 9) + 3
+    if text[pos + 1] == "!" and text[pos + 2].isascii() and text[pos + 2].isalpha():
+        return text.find(">", pos + 2) + 1
+    m = _CM_HTML_TAG_RE.match(text, pos) or _CM_AUTOLINK_RE.match(text, pos)
+    return m.end() if m else None
+
+
+def _match_cm_link_tail(
+    text: str, pos: int, last_rparen: int, last_dquote: int, last_squote: int,
+) -> int | None:
+    """Match CommonMark inline link ``(dest [title])`` starting at ``text[pos] == '('`` in O(N)."""
+    if pos >= last_rparen:
+        return None
+    j = pos + 1
+    while text[j] in " \t\n":
+        j += 1
+    if text[j] == ")":
+        return j + 1
+    if text[j] == "<":
+        j += 1
+        while j < last_rparen:
+            ch = text[j]
+            if ch in "\n<":
+                return None
+            if ch == ">":
+                j += 1
+                break
+            j += 2 if ch == "\\" else 1
+        else:
+            return None
+    else:
+        level = 0
+        while j < last_rparen:
+            code = ord(text[j])
+            if code <= 0x20 or code == 0x7F:
+                break
+            if text[j] == "\\":
+                if j + 1 >= last_rparen:
+                    return None
+                if text[j + 1] == " ":
+                    break
+                j += 2
+                continue
+            if text[j] == "(":
+                level += 1
+                if level > 32:
+                    return None
+            elif text[j] == ")":
+                if level == 0:
+                    break
+                level -= 1
+            j += 1
+        if level != 0:
+            return None
+    ws_start = j
+    while text[j] in " \t\n":
+        j += 1
+    if text[j] == ")":
+        return j + 1
+    if j > ws_start and text[j] in "\"'(":
+        opener = text[j]
+        closer = ")" if opener == "(" else opener
+        limit = last_rparen if closer == ")" else (last_dquote if closer == '"' else last_squote)
+        j += 1
+        if j > limit:
+            return None
+        while j < last_rparen:
+            ch = text[j]
+            if ch == closer:
+                j += 1
+                break
+            if closer == ")" and ch == "(":
+                return None
+            j += 2 if ch == "\\" else 1
+        else:
+            return None
+        while text[j] in " \t\n":
+            j += 1
+        if text[j] == ")":
+            return j + 1
+    return None
+
+
+def _is_cm_punct(ch: str) -> bool:
+    return unicodedata.category(ch)[0] in {"P", "S"}
+
+
+def _mask_cli_options(text: str) -> str:
+    """Mask intact CLI options across leading ignorables while preserving split options."""
+    def repl(m: re.Match[str]) -> str:
+        i = m.start() - 1
+        while i >= 0 and _is_ignorable(text[i]):
+            i -= 1
+        if i >= 0 and not text[i].isspace() and text[i].translate(_FRAME_QUOTES) not in _CLI_OPTION_PREFIX:
+            return m[0]
+        j = m.end()
+        while j < len(text) and (_is_ignorable(text[j]) or text[j] in _INTRA_EMPH_CHARS):
+            j += 1
+        if j > m.end() and j < len(text) and text[j].isalnum():
+            return m[0]
+        return "cliopt"
+
+    return _CLI_OPTION_BODY_RE.sub(repl, text)
+
+
+def _consume_cm_cols(
+    ln: str, pos: int, col: int, virt: int, max_cols: int,
+) -> tuple[int, int, int, int]:
+    """Consume up to ``max_cols`` ASCII space/tab columns using CommonMark 4-column tab stops."""
+    n_ln = len(ln)
+    consumed = min(virt, max_cols)
+    virt -= consumed
+    col += consumed
+    while consumed < max_cols and pos < n_ln:
+        ch = ln[pos]
+        if ch == " ":
+            pos += 1
+            col += 1
+            consumed += 1
+        elif ch == "\t":
+            w = 4 - (col % 4)
+            take = min(w, max_cols - consumed)
+            pos += 1
+            col += take
+            consumed += take
+            virt = w - take
+        else:
+            break
+    return pos, col, virt, consumed
+
+
+def _peek_cm_spaces(ln: str, pos: int, col: int, virt: int) -> tuple[int, int, int]:
+    """Advance past all leading ASCII spaces/tabs and return ``(pos, col, total_cols)``."""
+    n_ln = len(ln)
+    total = virt
+    col += virt
+    while pos < n_ln:
+        ch = ln[pos]
+        if ch == " ":
+            pos += 1
+            col += 1
+            total += 1
+        elif ch == "\t":
+            w = 4 - (col % 4)
+            pos += 1
+            col += w
+            total += w
+        else:
+            break
+    return pos, col, total
+
+
+def _match_cm_containers(
+    ln: str,
+    non_ws_end: int,
+    containers: list[tuple[int, int]],
+    bq_indices: list[int],
+    empty_list: int,
+    *,
+    allow_blank_list: bool,
+) -> tuple[int, int, int, int]:
+    """Match open CommonMark blockquote/list containers in order, in O(len(ln) + log depth)."""
+    n_ln = len(ln)
+    n_c = len(containers)
+    pos = col = virt = idx = 0
+    while idx < n_c:
+        kind, req = containers[idx]
+        if kind == 0:
+            p_s, c_s, sp = _peek_cm_spaces(ln, pos, col, virt)
+            if sp <= 3 and p_s < n_ln and ln[p_s] == ">":
+                pos, col, virt = p_s + 1, c_s + 1, 0
+                pos, col, virt, _ = _consume_cm_cols(ln, pos, col, virt, 1)
+                idx += 1
+                continue
+            break
+        if pos >= non_ws_end and allow_blank_list:
+            stop = n_c
+            if bq_indices and bq_indices[-1] >= idx:
+                stop = bq_indices[bisect.bisect_left(bq_indices, idx)]
+            if empty_list >= idx:
+                stop = min(stop, empty_list)
+            return stop, pos, col, virt
+        p2, c2, v2, got = _consume_cm_cols(ln, pos, col, virt, req)
+        if got < req:
+            break
+        pos, col, virt = p2, c2, v2
+        idx += 1
+    return idx, pos, col, virt
+
+
+def _strip_cm_blocks(text: str) -> str | None:
+    """Evaluate CommonMark block boundaries before running inline emphasis/strike scans in O(N)."""
+    lines = text.split("\n")
+    out: list[str] = []
+    para_prefixes: list[str] = []
+    para_lines: list[str] = []
+    containers: list[tuple[int, int]] = []
+    bq_indices: list[int] = []
+    empty_list = -1
+    fence_ch = ""
+    fence_len = 0
+    html_mode = 0
+
+    def pop_containers(cut: int) -> None:
+        nonlocal empty_list
+        del containers[cut:]
+        while bq_indices and bq_indices[-1] >= cut:
+            bq_indices.pop()
+        empty_list = -1
+
+    def flush_para() -> bool:
+        if not para_lines:
+            return True
+        joined = "\n".join(para_lines)
+        stripped = _strip_intraword_emphasis(joined, _single_block=True)
+        if stripped is None:
+            return False
+        for pref, ln_out in zip(para_prefixes, stripped.split("\n"), strict=True):
+            out.append(pref + ln_out)
+        para_prefixes.clear()
+        para_lines.clear()
+        return True
+
+    for ln in lines:
+        n_ln = len(ln)
+        non_ws_end = n_ln
+        while non_ws_end > 0 and ln[non_ws_end - 1] in " \t":
+            non_ws_end -= 1
+        if fence_ch:
+            matched, pos, col, virt = _match_cm_containers(
+                ln, non_ws_end, containers, bq_indices, empty_list, allow_blank_list=True,
+            )
+            if matched == len(containers):
+                out.append(ln)
+                p_non, _, sp = _peek_cm_spaces(ln, pos, col, virt)
+                if sp <= 3 and p_non < n_ln and ln[p_non] == fence_ch:
+                    k = p_non
+                    while k < n_ln and ln[k] == fence_ch:
+                        k += 1
+                    if k - p_non >= fence_len and k >= non_ws_end:
+                        fence_ch, fence_len = "", 0
+                continue
+            fence_ch, fence_len = "", 0
+        elif html_mode:
+            matched, pos, col, virt = _match_cm_containers(
+                ln, non_ws_end, containers, bq_indices, empty_list, allow_blank_list=False,
+            )
+            if matched == len(containers):
+                if html_mode == 6 and pos >= non_ws_end:
+                    html_mode = 0
+                    out.append(ln)
+                    continue
+                inner = ln[pos:]
+                out.append(ln)
+                if (
+                    (html_mode == 1 and _CM_HTML_TYPE1_END_RE.search(inner))
+                    or (html_mode == 2 and "-->" in inner)
+                    or (html_mode == 4 and ">" in inner)
+                    or (html_mode == 5 and "]]>" in inner)
+                ):
+                    html_mode = 0
+                continue
+            html_mode = 0
+
+        matched, pos, col, virt = _match_cm_containers(
+            ln, non_ws_end, containers, bq_indices, empty_list, allow_blank_list=True,
+        )
+        if pos >= non_ws_end:
+            if not flush_para():
+                return None
+            pop_containers(matched)
+            out.append(ln)
+            continue
+
+        tail_idx = non_ws_end - 1
+        tail_ch = ln[tail_idx]
+        tail_start = n_ln
+        if tail_ch in "-*_":
+            k = tail_idx
+            while k >= 0 and ln[k] in (tail_ch, " ", "\t"):
+                k -= 1
+            tail_start = k + 1
+
+        all_matched = matched == len(containers)
+        cur_pos, cur_col, cur_virt = pos, col, virt
+        broke_container = False
+        while True:
+            p_s, c_s, sp = _peek_cm_spaces(ln, cur_pos, cur_col, cur_virt)
+            if sp > 3 or p_s >= n_ln:
+                break
+            if ln[p_s] == ">":
+                if not broke_container:
+                    if not flush_para():
+                        return None
+                    pop_containers(matched)
+                    broke_container = True
+                bq_indices.append(len(containers))
+                containers.append((0, 0))
+                cur_pos, cur_col, cur_virt = p_s + 1, c_s + 1, 0
+                cur_pos, cur_col, cur_virt, _ = _consume_cm_cols(ln, cur_pos, cur_col, cur_virt, 1)
+                continue
+            if p_s >= tail_start and _CM_HR_RE.match(ln, p_s):
+                break
+            lm = _CM_LIST_MARKER_RE.match(ln, p_s)
+            if lm:
+                marker_w = lm.end() - p_s
+                m_end_col = c_s + marker_w
+                p_after, c_after, ws_after = _peek_cm_spaces(ln, lm.end(), m_end_col, 0)
+                blank_after = p_after >= n_ln
+                in_p_here = bool(para_lines) and all_matched and not broke_container
+                if in_p_here and (blank_after or (lm[2] is not None and int(lm[2]) != 1)):
+                    break
+                if not broke_container:
+                    if not flush_para():
+                        return None
+                    pop_containers(matched)
+                    broke_container = True
+                if blank_after or ws_after >= 5:
+                    req = sp + marker_w + 1
+                    cur_pos, cur_col, cur_virt, _ = _consume_cm_cols(ln, lm.end(), m_end_col, 0, 1)
+                else:
+                    req = sp + marker_w + ws_after
+                    cur_pos, cur_col, cur_virt = p_after, c_after, 0
+                if blank_after:
+                    empty_list = len(containers)
+                containers.append((1, req))
+                continue
+            break
+
+        if broke_container:
+            matched = len(containers)
+            all_matched = True
+            pos, col, virt = cur_pos, cur_col, cur_virt
+        else:
+            empty_list = -1
+
+        if pos >= non_ws_end:
+            out.append(ln)
+            continue
+        p_s, _, sp = _peek_cm_spaces(ln, pos, col, virt)
+
+        in_p = bool(para_lines)
+        if not in_p and sp >= 4:
+            pop_containers(matched)
+            out.append(ln)
+            continue
+
+        s = ln[p_s:] if sp <= 3 else None
+        if s is not None:
+            fm = _CM_FENCE_RE.match(s)
+            if fm:
+                if not flush_para():
+                    return None
+                pop_containers(matched)
+                tok = fm[1] or fm[2]
+                fence_ch, fence_len = tok[0], len(tok)
+                out.append(ln)
+                continue
+            if in_p and all_matched and _CM_SETEXT_RE.match(s):
+                if not flush_para():
+                    return None
+                out.append(ln)
+                continue
+            if _CM_HR_RE.match(s):
+                if not flush_para():
+                    return None
+                pop_containers(matched)
+                out.append(ln)
+                continue
+            am = _CM_ATX_RE.match(s)
+            if am:
+                if not flush_para():
+                    return None
+                pop_containers(matched)
+                atx_end = p_s + am.end()
+                stripped = _strip_intraword_emphasis(ln[atx_end:], _single_block=True)
+                if stripped is None:
+                    return None
+                out.append(ln[:atx_end] + stripped)
+                continue
+            hm = _CM_HTML_BLOCK_RE.match(s)
+            if hm:
+                if not flush_para():
+                    return None
+                pop_containers(matched)
+                out.append(ln)
+                low_h = hm[0].lower()
+                if low_h.startswith("<!--"):
+                    html_mode = 0 if "-->" in s else 2
+                elif low_h.startswith("<![cdata["):
+                    html_mode = 0 if "]]>" in s else 5
+                elif low_h.startswith("<!"):
+                    html_mode = 0 if ">" in s else 4
+                elif any(low_h.startswith(t) for t in ("<pre", "<script", "<style", "<textarea")):
+                    html_mode = 0 if _CM_HTML_TYPE1_END_RE.search(s) else 1
+                else:
+                    html_mode = 6
+                continue
+            if not in_p:
+                tm = _CM_HTML_TAG_RE.match(s)
+                if (
+                    tm
+                    and tm.end() >= non_ws_end - p_s
+                    and tm[0].lower() not in _CM_HTML_TYPE7_EXCLUDED
+                ):
+                    pop_containers(matched)
+                    out.append(ln)
+                    html_mode = 6
+                    continue
+
+        if not in_p:
+            pop_containers(matched)
+        para_prefixes.append(ln[:pos])
+        para_lines.append(ln[pos:])
+
+    if not flush_para():
+        return None
+    return "\n".join(out)
+
+
+def _strip_intraword_emphasis(text: str, *, _single_block: bool = False) -> str | None:
+    """Strip balanced inline emphasis runs that split words and reject GFM strikethrough in O(N)."""
+    if not any(ch in text for ch in _INTRA_EMPH_CHARS):
+        return text
+    if not _single_block and "\n" in text:
+        return _strip_cm_blocks(text)
+    n = len(text)
+    left_word = [False] * (n + 1)
+    prev_alnum = False
+    for i, ch in enumerate(text):
+        if ch.isalnum():
+            prev_alnum = True
+        elif ch == "'" or _is_ignorable(ch) or ch in _INTRA_EMPH_CHARS:
+            pass
+        else:
+            prev_alnum = False
+        left_word[i + 1] = prev_alnum
+    right_word = [False] * (n + 1)
+    next_alnum = False
+    for i in range(n - 1, -1, -1):
+        ch = text[i]
+        if ch.isalnum():
+            next_alnum = True
+        elif ch == "'" or _is_ignorable(ch) or ch in _INTRA_EMPH_CHARS:
+            pass
+        else:
+            next_alnum = False
+        right_word[i] = next_alnum
+
+    ticks_by_len: dict[int, deque[int]] = {}
+    if "`" in text:
+        for m in _BACKTICK_RUN_RE.finditer(text):
+            ticks_by_len.setdefault(m.end() - m.start(), deque()).append(m.start())
+
+    remove = [False] * n
+    changed = False
+
+    # Phase 1: resolve CommonMark escapes, code spans, raw HTML/autolinks, and link/image barriers in O(N).
+    opaque: list[tuple[int, int]] = []
+    barriers: list[tuple[int, int]] = []
+    if any(ch in text for ch in "\\`<[]"):
+        last_gt = text.rfind(">")
+        last_comment = text.rfind("-->")
+        last_cdata = text.rfind("]]>")
+        last_rparen = text.rfind(")")
+        last_dquote = text.rfind('"')
+        last_squote = text.rfind("'")
+        brackets: list[list[int]] = []
+        p1_skip = 0
+        for m in _CM_SCAN_TOKEN_RE.finditer(text):
+            pos = m.start()
+            end = m.end()
+            if end <= p1_skip:
+                continue
+            if pos < p1_skip:
+                pos = p1_skip
+            ch = text[pos]
+            if ch == "\\":
+                if pos + 1 < n and not text[pos + 1].isspace():
+                    opaque.append((pos, pos + 2))
+                    p1_skip = pos + 2
+                continue
+            if ch == "`":
+                orig_len = end - pos
+                q = ticks_by_len.get(orig_len)
+                if q:
+                    while q and q[0] <= pos:
+                        q.popleft()
+                    if q:
+                        close_pos = q.popleft()
+                        close_end = close_pos + orig_len
+                        if left_word[pos] or right_word[close_end]:
+                            for k in range(pos, end):
+                                remove[k] = True
+                            for k in range(close_pos, close_end):
+                                remove[k] = True
+                            changed = True
+                        opaque.append((pos, close_end))
+                        p1_skip = close_end
+                continue
+            if ch == "<":
+                html_end = _match_cm_angle(text, pos, last_gt, last_comment, last_cdata)
+                if html_end is not None:
+                    opaque.append((pos, html_end))
+                    p1_skip = html_end
+                continue
+            if ch == "!" or ch == "[":
+                brackets.append([end, 1 if ch == "!" else 0, 0])
+                continue
+            if brackets:
+                open_inner, is_img, has_link = brackets.pop()
+                if (is_img or not has_link) and pos + 1 < n and text[pos + 1] == "(":
+                    tail_end = _match_cm_link_tail(
+                        text, pos + 1, last_rparen, last_dquote, last_squote,
+                    )
+                    if tail_end is not None:
+                        if not is_img and brackets:
+                            brackets[-1][2] = 1
+                        if open_inner < pos:
+                            barriers.append((open_inner, pos))
+                        opaque.append((pos + 1, tail_end))
+                        p1_skip = tail_end
+                        continue
+                if has_link and brackets:
+                    brackets[-1][2] = 1
+
+    # Phase 2: evaluate emphasis and GFM strikethrough within each isolated barrier scope in O(N).
+    def new_scope() -> tuple[dict[str, list[list[int]]], dict[str, list[int]], list[int]]:
+        return (
+            {k: [] for k in ("*", "_", "_cm", "~")},
+            {k: [0] * 6 for k in ("*", "_", "_cm", "~")},
+            [],
+        )
+
+    events: list[tuple[int, int]] = []
+    for b_open, b_close in barriers:
+        events.append((b_open, 1))
+        events.append((b_close, 0))
+    events.sort()
+
+    scopes = [new_scope()]
+    openers, bottoms, strike_stack = scopes[-1]
+
+    def match_delim(
+        key: str, pos: int, orig_len: int, can_open: int, can_close: int,
+        *, strip_intra: bool, cross_other: str | None = None,
+    ) -> None:
+        nonlocal changed
+        stack = openers[key]
+        rem = orig_len
+        if can_close:
+            b_idx = can_open * 3 + (orig_len % 3)
+            b_arr = bottoms[key]
+            while rem > 0:
+                floor = b_arr[b_idx]
+                idx = len(stack) - 1
+                while idx >= floor:
+                    _, _, o_orig, o_close = stack[idx]
+                    if (
+                        (can_open or o_close)
+                        and (o_orig + orig_len) % 3 == 0
+                        and not (o_orig % 3 == 0 and orig_len % 3 == 0)
+                    ):
+                        idx -= 1
+                        continue
+                    break
+                if idx < floor:
+                    b_arr[b_idx] = len(stack)
+                    break
+                opener = stack[idx]
+                open_end = opener[0] + opener[1]
+                take = min(opener[1], rem)
+                o_s = open_end - take
+                c_e = pos + take
+                if strip_intra and (left_word[o_s] or right_word[c_e]):
+                    for k in range(o_s, open_end):
+                        remove[k] = True
+                    for k in range(pos, c_e):
+                        remove[k] = True
+                    changed = True
+                if cross_other is not None:
+                    while strike_stack and strike_stack[-1] > opener[0]:
+                        strike_stack.pop()
+                    os_stack = openers[cross_other]
+                    while os_stack and os_stack[-1][0] > opener[0]:
+                        os_stack.pop()
+                    ob = bottoms[cross_other]
+                    od = len(os_stack)
+                    for k in range(6):
+                        if ob[k] > od:
+                            ob[k] = od
+                del stack[idx + 1:]
+                opener[1] -= take
+                if opener[1] == 0:
+                    stack.pop(idx)
+                depth = len(stack)
+                for k in range(6):
+                    if b_arr[k] > depth:
+                        b_arr[k] = depth
+                pos += take
+                rem -= take
+        if rem > 0 and can_open:
+            stack.append([pos, rem, orig_len, can_close])
+
+    op_idx = 0
+    ev_idx = 0
+    for m in _INTRA_EMPH_TOKEN_RE.finditer(text):
+        pos = m.start()
+        end = m.end()
+        while op_idx < len(opaque) and opaque[op_idx][1] <= pos:
+            op_idx += 1
+        if op_idx < len(opaque) and opaque[op_idx][0] < end:
+            if opaque[op_idx][1] >= end:
+                continue
+            pos = opaque[op_idx][1]
+        while ev_idx < len(events) and events[ev_idx][0] <= pos:
+            _, kind = events[ev_idx]
+            if kind == 1:
+                scopes.append(new_scope())
+            else:
+                scopes.pop()
+            openers, bottoms, strike_stack = scopes[-1]
+            ev_idx += 1
+        ch = text[pos]
+        if ch in "\\`":
+            continue
+        if ch.isspace():
+            openers["_"].clear()
+            bottoms["_"] = [0] * 6
+            continue
+        orig_len = end - pos
+        before_ws = pos == 0 or text[pos - 1].isspace()
+        after_ws = end == n or text[end].isspace()
+        before_punct = not before_ws and _is_cm_punct(text[pos - 1])
+        after_punct = not after_ws and _is_cm_punct(text[end])
+        left_flank = not after_ws and (not after_punct or before_ws or before_punct)
+        right_flank = not before_ws and (not before_punct or after_ws or after_punct)
+        if ch == "~" and orig_len >= 2:
+            if right_flank and strike_stack:
+                return None
+            if left_flank:
+                strike_stack.append(pos)
+            continue
+        can_close = 1 if not before_ws else 0
+        can_open = 1 if not after_ws else 0
+        if ch == "*":
+            match_delim(
+                "*", pos, orig_len, int(left_flank), int(right_flank),
+                strip_intra=True, cross_other="_cm",
+            )
+        elif ch == "_":
+            cm_open = 1 if (left_flank and (not right_flank or before_punct)) else 0
+            cm_close = 1 if (right_flank and (not left_flank or after_punct)) else 0
+            match_delim(
+                "_cm", pos, orig_len, cm_open, cm_close,
+                strip_intra=False, cross_other="*",
+            )
+            match_delim(
+                "_", pos, orig_len, can_open, can_close,
+                strip_intra=True,
+            )
+        else:
+            match_delim(
+                "~", pos, orig_len, can_open, can_close,
+                strip_intra=True,
+            )
+    if not changed:
+        return text
+    return "".join(ch for idx, ch in enumerate(text) if not remove[idx])
+
+
+def _reconstruct_obfuscated(masked: str) -> str | None:
+    """Return None on unconditional obfuscated disqualifiers, else rebuild context-sensitive ones."""
+    out: list[str] = []
+    prev_ign = False
+    for ch in masked:
+        if _is_ignorable(ch):
+            if not prev_ign:
+                out.append("\ufdd0")
+                prev_ign = True
+        else:
+            out.append(ch)
+            prev_ign = False
+    if _CONDITIONAL_OBF_RE.search("".join(out).replace("\n", " ").lower()):
+        return None
+    n = len(masked)
+    pos = 0
+    edits: list[tuple[int, int, str]] = []
+    while pos < n:
+        if not masked[pos].isalnum():
+            pos += 1
+            continue
+        chunks: list[tuple[int, int, str]] = []
+        ign_prefix: list[int] = []
+        ign_count = 0
+        while pos < n:
+            if masked[pos] == "'":
+                chunks.append((pos, pos + 1, "'"))
+                ign_prefix.append(ign_count)
+                pos += 1
+            else:
+                start = pos
+                while pos < n and masked[pos].isalnum():
+                    pos += 1
+                if pos > start:
+                    chunks.append((start, pos, masked[start:pos]))
+                    ign_prefix.append(ign_count)
+            sep_start = pos
+            while pos < n and _is_ignorable(masked[pos]):
+                pos += 1
+            if pos > sep_start:
+                ign_count += 1
+            elif pos >= n or not (masked[pos].isalnum() or masked[pos] == "'"):
+                break
+        priority_hits: list[tuple[int, int, str]] = []
+        fallback_hits: list[tuple[int, int, str]] = []
+        for i in range(len(chunks) - 1):
+            merged = chunks[i][2]
+            for j in range(i + 1, min(len(chunks), i + _OBFUSCATED_MAX_CHUNKS)):
+                merged += chunks[j][2]
+                if ign_prefix[j] <= ign_prefix[i]:
+                    continue
+                low = merged.lower()
+                if low in _QUALIFIERS:
+                    return None
+                if _CONTRACTION_RE.fullmatch(low):
+                    if _NEGATIVE_BASE.get(low, low.removesuffix("n't")) in _NONASSERTION_MARKERS:
+                        return None
+                    priority_hits.append((i, j, merged))
+                elif low in _OBFUSCATED_WORDS:
+                    target = fallback_hits if low in _SUBJECT_VERBS else priority_hits
+                    target.append((i, j, merged))
+        used = [False] * len(chunks)
+        chosen: list[tuple[int, int, str]] = []
+        for bucket in (priority_hits, fallback_hits):
+            for ci, cj, word in bucket:
+                if not any(used[ci:cj + 1]):
+                    used[ci:cj + 1] = [True] * (cj + 1 - ci)
+                    chosen.append((chunks[ci][0], chunks[cj][1], word))
+        if chosen:
+            chosen.sort()
+            edits.extend(chosen)
+    if not edits:
+        return ""
+    parts: list[str] = []
+    cursor = 0
+    for s, e, word in edits:
+        parts.append(masked[cursor:s])
+        parts.append(word)
+        cursor = e
+    parts.append(masked[cursor:])
+    return "".join(parts)
+
+
+def _extend_token_end(text: str, end: int, limit: int, pattern: Any) -> int:
+    while end < limit:
+        ch = text[end]
+        if unicodedata.category(ch) in {"Mn", "Mc"} and ch not in _IGNORABLE_MARKS:
+            end += 1
+            nxt = pattern.match(text, end, limit)
+            if nxt:
+                end = nxt.end()
+        elif ch in _WORD_JOINERS and not text[end - 1].isascii():
+            j = end + 1
+            while j < limit and text[j] in _WORD_JOINERS:
+                j += 1
+            if j >= limit or text[j].isascii():
+                break
+            nxt = pattern.match(text, j, limit)
+            if not nxt:
+                break
+            end = nxt.end()
+        else:
+            break
+    return end
+
+
+def _iter_lex_tokens(
+    text: str, start: int = 0, end: int | None = None, *, pattern: Any = None,
+) -> Iterator[str]:
+    """Yield lexical tokens while keeping combining marks and medial joiners attached."""
+    pat = _LEX_TOKEN_RE if pattern is None else pattern
+    limit = len(text) if end is None else end
+    pos = start
+    while pos < limit:
+        m = pat.search(text, pos, limit)
+        if not m:
+            break
+        tok_end = _extend_token_end(text, m.end(), limit, pat)
+        yield text[m.start():tok_end]
+        pos = tok_end
+
+
+def _is_lex_token(text: str, start: int, end: int) -> bool:
+    m = _LEX_TOKEN_RE.match(text, start, end)
+    return m is not None and _extend_token_end(text, m.end(), end, _LEX_TOKEN_RE) == end
 _DELIMITER = re.compile(r"""\*+|_+|`+|~+|[\[\]()"']""")
 _CLOSE = {"[": "]", "(": ")", '"': '"', "'": "'"}
 _EMPHASIS = frozenset("*_`")
 
 
-def _peel_wrapped_head(text: str) -> tuple[str, str] | None:
-    """Split one balanced leading span from its untouched suffix."""
-    first = _DELIMITER.match(text)
+def _peel_wrapped_span(
+    text: str,
+    start: int = 0,
+    *,
+    _allow_quotes: bool = True,
+    _cache: dict[tuple[Any, ...], Any] | None = None,
+) -> tuple[int, int, int] | None:
+    """Return ``(span_start, span_end, rest_start)`` for one balanced leading span."""
+    key = (start, _allow_quotes)
+    if _cache is not None and key in _cache:
+        cached = _cache[key]
+        if cached is not None:
+            return None if (text[start] not in "[(" and text[cached[0]:cached[0] + 1].isspace()) else cached
+        if not _allow_quotes:
+            return None
+        return _peel_wrapped_span(text, start, _allow_quotes=False, _cache=_cache)
+    first = _DELIMITER.match(text, start)
     if not first or first[0] in {"]", ")"}:
         return None
     opening = first[0]
+    if not _allow_quotes and opening in {"'", '"'}:
+        return None
     # A list bullet can't open emphasis. Paired brackets allow inner spaces.
     if opening[0] not in "[(" and (first.end() >= len(text) or text[first.end()].isspace()):
+        if _cache is not None and opening[0] in "*_`~":
+            _cache[("skip", start)] = first.end()
         return None
-    stack = [_CLOSE.get(opening, opening)]
-    for token in _DELIMITER.finditer(text, first.end()):
+    need = _CLOSE.get(opening, opening)
+    stack = [(start, first.end(), need)]
+    max_close = 0
+    seen_top: dict[int, list[tuple[int, int]]] = {}
+    hit_tail = False
+
+    def _commit_reach(
+        ost: int, cl: str, target_pos: int | None, target_w: int,
+    ) -> None:
+        assert _cache is not None
+        entries = seen_top.pop(ost, None)
+        if not entries:
+            return
+        ch = cl[0]
+        if ch in "*_`~":
+            mono: list[tuple[int, int | None]] = [(target_w, target_pos)]
+            for p, cw in reversed(entries):
+                while mono[-1][1] is not None and mono[-1][0] <= cw:
+                    mono.pop()
+                tw, tp = mono[-1]
+                _cache[("reach", p, ch, _allow_quotes)] = (cw, tp, tw)
+                if cw > 0:
+                    mono.append((cw, p))
+        else:
+            end_val = None if target_pos is None else target_pos + len(cl)
+            for p, _ in entries:
+                _cache[("tail", p, cl, _allow_quotes)] = end_val
+
+    scan_pos = first.end()
+    while (token := _DELIMITER.search(text, scan_pos)) is not None:
+        scan_pos = token.end()
+        if _cache is not None:
+            top_ost, top_oend, top_cl = stack[-1]
+            if token.start() > top_oend:
+                if top_cl[0] in "*_`~":
+                    rch = top_cl[0]
+                    need = len(top_cl)
+                    cur_pos = token.start()
+                    rc = _cache.get(("reach", cur_pos, rch, _allow_quotes))
+                    if rc is not None and need > rc[0]:
+                        while True:
+                            rmw, tpos, tw = rc
+                            if tpos is None:
+                                if rmw > 0 and top_ost in seen_top:
+                                    seen_top[top_ost].append((cur_pos, rmw))
+                                _commit_reach(top_ost, top_cl, None, 0)
+                                hit_tail = True
+                                break
+                            if need <= tw:
+                                if rmw > 0 and top_ost in seen_top:
+                                    seen_top[top_ost].append((cur_pos, rmw))
+                                _commit_reach(top_ost, top_cl, tpos, tw)
+                                stack.pop()
+                                end = tpos + need
+                                res = (top_oend, tpos, end)
+                                _cache[(top_ost, _allow_quotes)] = res
+                                if not stack:
+                                    return res
+                                scan_pos = end
+                                break
+                            seen_top.setdefault(top_ost, []).append((cur_pos, rmw))
+                            nxt = _cache.get(("reach", tpos, rch, _allow_quotes))
+                            if nxt is None:
+                                scan_pos = tpos
+                                break
+                            cur_pos = tpos
+                            rc = nxt
+                        if hit_tail:
+                            break
+                        continue
+                else:
+                    tkey = ("tail", token.start(), top_cl, _allow_quotes)
+                    if tkey in _cache:
+                        end = _cache[tkey]
+                        _commit_reach(
+                            top_ost, top_cl,
+                            None if end is None else end - len(top_cl), 0,
+                        )
+                        if end is not None:
+                            stack.pop()
+                            res = (top_oend, end - len(top_cl), end)
+                            _cache[(top_ost, _allow_quotes)] = res
+                            if not stack:
+                                return res
+                            scan_pos = end
+                            continue
+                        hit_tail = True
+                        break
         mark = token[0]
-        if mark == "'" and text[token.start() - 1].isalnum() and text[token.end():token.end() + 1].isalnum():
+        before = text[token.start() - 1]
+        after = text[token.end():token.end() + 1]
+        if (mark == "'" or mark[0] == "_") and before.isalnum() and after.isalnum():
+            if _cache is not None and token.start() > stack[-1][1]:
+                seen_top.setdefault(stack[-1][0], []).append((token.start(), 0))
             continue
-        # After whitespace a symmetric run can only open a nested span.
-        # A closing run can finish several levels and leave a suffix.
-        can_close = mark in {")", "]"} or (
-            token.start() > first.end() and not text[token.start() - 1].isspace()
-        )
-        if can_close:
-            while stack and mark.startswith(stack[-1]):
-                mark = mark[len(stack.pop()):]
-            if not stack:
-                end = token.end() - len(mark)
-                return text[first.end():end - len(opening)], text[end:]
-        if mark in {")", "]"}:
-            return None
-        if mark:
-            if mark[0] not in "[(" and (token.end() >= len(text) or text[token.end()].isspace()):
+        if not _allow_quotes and mark in {"'", '"'}:
+            if _cache is not None and token.start() > stack[-1][1]:
+                seen_top.setdefault(stack[-1][0], []).append((token.start(), 0))
+            continue
+        if stack[-1][2] in {"'", '"'}:
+            if mark != stack[-1][2]:
+                if _cache is not None and token.start() > stack[-1][1]:
+                    seen_top.setdefault(stack[-1][0], []).append((token.start(), 0))
                 continue
-            stack.append(_CLOSE.get(mark, mark))
-    return None
+            # A quoted word after whitespace can itself open a nested quote.
+            can_close = not (before.isspace() and after.isalnum())
+        else:
+            can_close = mark in {")", "]"} or (
+                token.start() > stack[-1][1] and not before.isspace()
+            )
+        m_pos = 0
+        if can_close:
+            span_res: tuple[int, int, int] | None = None
+            while stack and mark.startswith(stack[-1][2], m_pos):
+                ost, oend, cl = stack.pop()
+                tpos = token.start() + m_pos
+                tw = len(mark) - m_pos
+                m_pos += len(cl)
+                end = token.start() + m_pos
+                span_res = (oend, tpos, end)
+                if _cache is not None:
+                    _cache[(ost, _allow_quotes)] = span_res
+                    _commit_reach(ost, cl, tpos, tw)
+            if not stack:
+                return span_res
+            if (len(stack) == 1 and m_pos < len(mark)
+                    and mark[m_pos] == opening[0] and opening[0] in "*_`~"):
+                rem_len = len(mark) - m_pos
+                if rem_len > max_close:
+                    max_close = rem_len
+        if m_pos < len(mark):
+            cur_ost, cur_oend, cur_cl = stack[-1]
+            rem_pos = token.start() + m_pos
+            if _cache is not None and rem_pos > cur_oend:
+                cw = (
+                    len(mark) - m_pos
+                    if (cur_cl[0] in "*_`~" and can_close and mark[m_pos] == cur_cl[0])
+                    else 0
+                )
+                seen_top.setdefault(cur_ost, []).append((rem_pos, cw))
+            rem_ch = mark[m_pos]
+            if rem_ch in {")", "]"}:
+                break
+            # A quoted assignment may start with whitespace.
+            if (rem_ch not in "[(" and after.isspace()
+                    and not (rem_ch in {"'", '"'} and before == "=")):
+                continue
+            if _cache is not None and _cache.get((rem_pos, _allow_quotes), False) is None:
+                break
+            rem = mark if m_pos == 0 else mark[m_pos:]
+            stack.append((rem_pos, token.end(), _CLOSE.get(rem, rem)))
+    if _cache is not None:
+        if opening[0] in "*_`~" and not hit_tail and first.end() - max_close > start:
+            skip_to = first.end() - max_close
+            prev_skip = _cache.get(("skip", start))
+            _cache[("skip", start)] = skip_to if prev_skip is None else min(prev_skip, skip_to)
+        for ost, _, cl in stack:
+            _cache[(ost, _allow_quotes)] = None
+            _commit_reach(ost, cl, None, 0)
+    # Retry with literal quotes if an unmatched inner quote blocked balancing.
+    return _peel_wrapped_span(text, start, _allow_quotes=False, _cache=_cache) if _allow_quotes else None
 
 
-def _unwrap_nested(span: str, *, emphasis_only: bool = False) -> str:
-    """Unwrap complete enclosing layers without a recursion depth limit."""
-    while span and (not emphasis_only or span[0] in _EMPHASIS):
-        wrapped = _peel_wrapped_head(span)
-        if not wrapped or wrapped[1]:
+def _peel_wrapped_head(text: str) -> tuple[str, str] | None:
+    """Split one balanced leading span from its untouched suffix."""
+    span = _peel_wrapped_span(text)
+    return (text[span[0]:span[1]], text[span[2]:]) if span else None
+
+
+def _unwrap_nested_bounds(
+    text: str,
+    s: int,
+    e: int,
+    cache: dict[tuple[Any, ...], Any],
+    *,
+    emphasis_only: bool = False,
+    keep_brackets: bool = False,
+) -> tuple[int, int]:
+    """Unwrap complete enclosing layers in O(N) using the shared span cache."""
+    while s < e:
+        while s < e and text[s].isspace():
+            s += 1
+        while e > s and text[e - 1].isspace():
+            e -= 1
+        if (
+            s >= e
+            or (emphasis_only and text[s] not in _EMPHASIS)
+            or (keep_brackets and text[s] in "[(")
+        ):
             break
-        span = wrapped[0].strip()
-    return span
+        wrapped = _peel_wrapped_span(text, s, _cache=cache)
+        if not wrapped or wrapped[2] != e:
+            break
+        s, e = wrapped[0], wrapped[1]
+    return s, e
 
 
 def _unwrap_leading_emphasis(text: str) -> str:
@@ -1764,117 +2872,1151 @@ def _unwrap_leading_emphasis(text: str) -> str:
     text = text.strip()
     if not text or text[0] not in _EMPHASIS:
         return text
-    wrapped = _peel_wrapped_head(text)
+    cache: dict[tuple[Any, ...], Any] = {}
+    wrapped = _peel_wrapped_span(text, 0, _cache=cache)
     if not wrapped:
         return text
-    span, rest = wrapped
+    s, e, after_pos = wrapped
+    rest = text[after_pos:]
     if rest and (not rest[0].isspace() or _FRAME_SEPARATOR.match(rest, len(rest) - len(rest.lstrip()))):
         return text
-    return _unwrap_nested(span, emphasis_only=True) + rest
+    us, ue = _unwrap_nested_bounds(text, s, e, cache, emphasis_only=True)
+    return text[us:ue] + rest
 
 
 _REVERSE_BRACKETS = str.maketrans("[]()", "][)(")
 
 
+def _is_url_scheme_sep(text: str, pos: int, limit: int) -> bool:
+    return text.startswith("://", pos) and pos + 3 < limit and text[pos + 3].isalnum()
+
+
+def _scan_label(
+    label: str, start: int, end: int, *, is_frame: bool, start_seg: int = 2,
+    contraction_openers: bool = False,
+    cache: dict[tuple[Any, ...], Any] | None = None,
+    span_end: int | None = None,
+) -> tuple[bool, int | None]:
+    """Scan a label once, returning ``(disqualifies, first_hard_sep)``."""
+    seg = start_seg
+    prev_word = False
+    word_cap = False
+    prev_cap = False
+    just_closed = False
+    last_tok = ""
+    emph_stack: list[tuple[str, int]] = []
+    br_subj: list[bool] = []
+    first_sep: int | None = None
+    match_end = end if span_end is None else span_end
+    pos = start
+    pat = _ASSERTION_WORD_RE if contraction_openers else _LEX_TOKEN_RE
+    while pos < end:
+        ch = label[pos]
+        if ch.isspace():
+            if ch == "\n":
+                if first_sep is None:
+                    first_sep = pos
+                seg = 2
+                word_cap = False
+                emph_stack.clear()
+                br_subj.clear()
+            prev_word = False
+            just_closed = False
+            last_tok = ""
+            pos += 1
+            continue
+        m = pat.match(label, pos, end)
+        if m:
+            tok_end = _extend_token_end(label, m.end(), end, pat)
+            raw = label[pos:tok_end]
+            low = raw.lower()
+            tok = (
+                _NEGATIVE_BASE.get(low, low.removesuffix("n't"))
+                if contraction_openers
+                else low
+            )
+            if tok in _QUALIFIERS:
+                return True, None
+            if seg and tok in _NONASSERTION_OPENERS and (
+                seg == 2
+                or raw != low
+                or tok not in _SUBJECT_VERBS
+                or _is_inverted_question_tail(label, tok_end, tok)
+                or (emph_stack and _is_named_question_tail(label, tok_end, end, emph_stack[0][1], tok))
+            ):
+                return True, None
+            if is_frame and tok in _FRAME_DISQUALIFIERS:
+                return True, None
+            if last_tok.endswith("."):
+                last_tok += raw
+            else:
+                prev_cap = word_cap
+                word_cap = raw[0].isupper()
+                last_tok = raw
+            seg = 0
+            prev_word = True
+            just_closed = False
+            pos = tok_end
+            continue
+        if ch == ":" and prev_word and _is_url_scheme_sep(label, pos, end):
+            prev_word = False
+            word_cap = False
+            just_closed = False
+            last_tok = ""
+            pos += 3
+            continue
+        if ch in _HARD_LABEL_SEP or ch in _CLAUSE_TERMINATORS or ch in "[(—–":
+            if first_sep is None:
+                first_sep = pos
+            if ch in "[(":
+                br_subj.append(seg == 0)
+            else:
+                br_subj.clear()
+            seg = 2
+            prev_word = False
+            word_cap = False
+            just_closed = False
+            last_tok = ""
+            emph_stack.clear()
+            pos += 1
+            continue
+        if ch in "])":
+            if br_subj:
+                seg = 1 if br_subj.pop() else 2
+            elif seg == 0:
+                seg = 1
+            prev_word = False
+            word_cap = False
+            just_closed = False
+            last_tok = ""
+            emph_stack.clear()
+            pos += 1
+            continue
+        if ch == "-" and pos + 1 < end and (
+            label[pos + 1] == "-" or (not prev_word and label[pos + 1].isspace())
+        ):
+            if first_sep is None:
+                first_sep = pos
+            seg = 2
+            prev_word = False
+            word_cap = False
+            just_closed = False
+            last_tok = ""
+            emph_stack.clear()
+            br_subj.clear()
+            j = pos + 1
+            while j < end and label[j] == "-":
+                j += 1
+            pos = j
+            continue
+        if ch in _JOIN_CONNECTORS and prev_word and pos + 1 < end and label[pos + 1].isalnum():
+            if ch == ".":
+                last_tok += "."
+            else:
+                word_cap = False
+                last_tok = ""
+            just_closed = False
+            pos += 1
+            continue
+        if ch == ".":
+            j = pos + 1
+            while j < end and label[j] == ".":
+                j += 1
+            if j == pos + 1:
+                abbr_lim = _abbreviation_limit(last_tok + ".") if (prev_word and last_tok) else 0
+                seg = 1 if (abbr_lim == 1 or (abbr_lim == 2 and prev_cap)) else 2
+            else:
+                seg = 2 if (prev_word or not word_cap) else 1
+            prev_word = False
+            word_cap = False
+            just_closed = False
+            last_tok = ""
+            pos = j
+            continue
+        if ch in "*_`\"'":
+            j = pos + 1
+            if ch in _EMPHASIS:
+                while j < end and label[j] == ch:
+                    j += 1
+            if ch == "_" and prev_word and j < end and label[j].isalnum():
+                word_cap = False
+                just_closed = False
+                last_tok = ""
+                pos = j
+                continue
+            run_str = label[pos:j]
+            matched_close = False
+            if (prev_word or just_closed) and emph_stack and run_str.startswith(emph_stack[-1][0]):
+                m_pos = 0
+                while emph_stack and run_str.startswith(emph_stack[-1][0], m_pos):
+                    m_pos += len(emph_stack.pop()[0])
+                matched_close = m_pos == len(run_str)
+                if not matched_close:
+                    word_cap = False
+            elif not prev_word and j < end and not label[j].isspace():
+                if cache is None:
+                    cache = {}
+                w = _peel_wrapped_span(label, pos, _cache=cache)
+                if w is not None and w[2] <= match_end:
+                    emph_stack.append((run_str, w[1]))
+                    if seg >= 1 and ch in "\"'":
+                        seg = 2
+                    if label[j] == ".":
+                        word_cap = False
+                else:
+                    word_cap = False
+            else:
+                word_cap = False
+            if seg == 0:
+                seg = 1
+            prev_word = False
+            just_closed = matched_close
+            last_tok = ""
+            pos = j
+            continue
+        if seg == 0:
+            seg = 1
+        prev_word = False
+        word_cap = False
+        just_closed = False
+        last_tok = ""
+        pos += 1
+    if is_frame and _CONTRACTION_RE.search(label[start:end].lower()):
+        return True, None
+    return False, first_sep
+
+
 def _label_disqualifies(label: str, *, is_frame: bool) -> bool:
     """A discarded frame must not reverse or qualify the remaining claim."""
-    for segment in re.split(r"[/|:：]", label.lower()):
-        tokens = _TOKEN_RE.findall(segment)
-        if not tokens:
-            continue
-        if tokens[0] in _NONASSERTION_OPENERS or not _QUALIFIERS.isdisjoint(tokens):
-            return True
-        if is_frame and (not _FRAME_DISQUALIFIERS.isdisjoint(tokens)
-                         or re.search(r"\b[a-z]+n['’]t\b", segment)):
-            return True
+    return _scan_label(label, 0, len(label), is_frame=is_frame)[0]
+
+
+def _span_disqualifies(
+    text: str, s: int, e: int, *, is_frame: bool, safe_from: dict[tuple[int, bool], int],
+    start_seg: int = 2,
+    cache: dict[tuple[Any, ...], Any] | None = None,
+) -> bool:
+    """Memoize clean suffix boundaries so overlapping wrapped spans stay O(N)."""
+    key = (e, is_frame)
+    cut = safe_from.get(key)
+    end = cut if (cut is not None and s <= cut <= e) else e
+    bad, first_sep = _scan_label(
+        text, s, end, is_frame=is_frame, start_seg=start_seg, contraction_openers=True,
+        cache=cache, span_end=e,
+    )
+    if bad:
+        return True
+    if first_sep is not None:
+        safe_from[key] = first_sep
     return False
+
+
+def _preceded_by_word(text: str, idx: int) -> bool:
+    while idx > 0 and text[idx - 1].isspace():
+        idx -= 1
+    while idx > 0 and text[idx - 1] in _EMPHASIS:
+        idx -= 1
+    while idx > 0 and unicodedata.category(text[idx - 1]) in {"Mn", "Mc"}:
+        idx -= 1
+    return idx > 0 and text[idx - 1].isalnum()
+
+
+_FRAME_COLON_RE = re.compile(r"[:：]")
+
+
+def _strip_prefix_frames(
+    text: str, start: int, end: int, cache: dict[tuple[Any, ...], Any],
+) -> str:
+    """Strip benign leading list, bracket, punctuation, and colon frames in O(N)."""
+    p = start
+    while p < end:
+        while p < end and text[p].isspace():
+            p += 1
+        if p >= end:
+            break
+        lm = _LIST_MARKER.match(text, p, end)
+        if lm:
+            p = lm.end()
+            continue
+        ch_p = text[p]
+        if ch_p in "[(" or ch_p in _EMPHASIS:
+            w = _peel_wrapped_span(text, p, _cache=cache)
+            if w is not None and w[2] <= end:
+                if ch_p in "[(":
+                    p = w[2]
+                    continue
+                us, ue = _unwrap_nested_bounds(text, w[0], w[1], cache, emphasis_only=True)
+                if us < ue and text[us] in "[(":
+                    bw = _peel_wrapped_span(text, us, _cache=cache)
+                    if bw is not None and bw[2] == ue:
+                        p = w[2]
+                        continue
+        if not ch_p.isalnum():
+            j_p = p + 1
+            while j_p < end and not text[j_p].isalnum() and not text[j_p].isspace():
+                j_p += 1
+            if j_p < end and text[j_p].isspace():
+                p = j_p
+                continue
+        cm = _FRAME_COLON_RE.search(text, p, end)
+        if cm:
+            p = cm.end()
+            continue
+        break
+    return text[p:end]
 
 
 def _qualified_tail(text: str) -> bool:
     """Peel successive balanced tags and dash comments from the right."""
-    end = text.rstrip(" .!")
-    while end:
-        reverse = end[::-1].translate(_REVERSE_BRACKETS)
-        wrapped = _peel_wrapped_head(reverse)
-        if wrapped:
-            tag, rest = wrapped
-        elif dash := _DASH.search(reverse):
-            tag, rest = reverse[:dash.start()], reverse[dash.end():]
-        else:
+    punctuation = " .,:：" + _CLAUSE_TERMINATORS + "…"
+    end_idx = len(text.rstrip(punctuation))
+    if not end_idx:
+        return False
+    reverse = text[:end_idx][::-1].translate(_REVERSE_BRACKETS)
+    cache: dict[tuple[Any, ...], Any] = {}
+    seps = [i for i, ch in enumerate(text[:end_idx]) if ch in ",;"]
+    dashes = [(m.start(), m.end()) for m in _DASH.finditer(text, 0, end_idx)]
+    n = len(reverse)
+    prev_dash_start = [-1] * (n + 1)
+    if dashes:
+        cur_ds = -1
+        di = 0
+        for idx in range(n + 1):
+            while di < len(dashes) and dashes[di][1] <= idx:
+                cur_ds = dashes[di][0]
+                di += 1
+            prev_dash_start[idx] = cur_ds
+    sep_ptr = len(seps) - 1
+    dash_ptr = len(dashes) - 1
+    lex_idx: tuple[list[int], list[int], list[int]] | None = None
+
+    def _get_lex_idx() -> tuple[list[int], list[int], list[int]]:
+        nonlocal lex_idx
+        if lex_idx is None:
+            starts: list[int] = []
+            ends: list[int] = []
+            disq_pf = [0]
+            pos_t = 0
+            while pos_t < n:
+                mt = _ASSERTION_WORD_RE.search(text, pos_t, n)
+                if not mt:
+                    break
+                te = _extend_token_end(text, mt.end(), n, _ASSERTION_WORD_RE)
+                starts.append(mt.start())
+                ends.append(te)
+                t_low = text[mt.start():te].lower()
+                disq_pf.append(
+                    disq_pf[-1]
+                    + int(t_low in _FRAME_DISQUALIFIERS or bool(_CONTRACTION_RE.fullmatch(t_low)))
+                )
+                pos_t = te
+            lex_idx = (starts, ends, disq_pf)
+        return lex_idx
+
+    fwd_cache: dict[tuple[Any, ...], Any] = {}
+    rpos = 0
+    r_lim = n
+    emph_cont = False
+    while rpos < r_lim:
+        while rpos < r_lim and reverse[rpos] in punctuation:
+            if not reverse[rpos].isspace():
+                emph_cont = False
+            rpos += 1
+        if rpos >= r_lim:
             break
-        if _label_disqualifies(tag[::-1], is_frame=True):
+        tok_ch = reverse[rpos]
+        wrapped = _peel_wrapped_span(reverse, rpos, _cache=cache)
+        tail_seg = 2
+        if wrapped and wrapped[2] <= r_lim:
+            s, e, after_rpos = wrapped
+            left_bound = n - r_lim
+            pre_idx = n - after_rpos
+            while pre_idx > left_bound and text[pre_idx - 1].isspace():
+                pre_idx -= 1
+            if tok_ch in _EMPHASIS and prev_dash_start[n - after_rpos] < left_bound:
+                starts, ends, disq_pf = _get_lex_idx()
+                lo = bisect.bisect_left(starts, n - e)
+                hi = bisect.bisect_right(ends, n - s)
+                tok_cnt = hi - lo
+                if disq_pf[hi] > disq_pf[lo] and (tok_cnt >= 2 or emph_cont):
+                    if pre_idx == left_bound:
+                        if tok_cnt >= 2:
+                            rpos, r_lim, emph_cont = s, e, False
+                            continue
+                    elif pre_idx < n - after_rpos:
+                        pref = _strip_prefix_frames(text, left_bound, n - after_rpos, fwd_cache).strip()
+                        if not pref:
+                            if tok_cnt >= 2:
+                                rpos, r_lim, emph_cont = s, e, False
+                                continue
+                        else:
+                            pref_toks = list(_iter_lex_tokens(pref))
+                            pref_pe = pref.rstrip("*_`")
+                            al = (
+                                _abbreviation_limit(pref_pe.rsplit(None, 1)[-1].lstrip("*_`"))
+                                if pref_pe.endswith(".")
+                                else 0
+                            )
+                            has_abbr = al == 1 or (
+                                al == 2 and len(pref_toks) >= 2 and pref_toks[-2][0].isupper()
+                            )
+                            if _preceded_by_word(text, n - after_rpos) or has_abbr:
+                                first_raw = text[starts[lo]:ends[lo]]
+                                if (
+                                    first_raw[0].islower()
+                                    and first_raw.lower() not in _TAIL_STATUS_PREFIXES
+                                    and pref_toks
+                                    and (
+                                        (len(pref_toks) == 2 and pref_toks[0].lower() in {"the", "a", "an"})
+                                        or all(w[0].isupper() for w in pref_toks)
+                                    )
+                                ):
+                                    rpos, r_lim, emph_cont = s, e, False
+                                    continue
+            emph_cont = tok_ch in _EMPHASIS
+            rpos = after_rpos
+            tag = reverse[s:e]
+            if _preceded_by_word(text, n - rpos):
+                tail_seg = 1
+        else:
+            emph_cont = False
+            # Collect short comments provisionally. An ordinary comma
+            # correction is part of the claim unless the chain has a frame.
+            b_end = n - rpos
+            while sep_ptr >= 0 and seps[sep_ptr] >= b_end:
+                sep_ptr -= 1
+            while dash_ptr >= 0 and dashes[dash_ptr][1] > b_end:
+                dash_ptr -= 1
+            last_dash_start = dashes[dash_ptr][0] if dash_ptr >= 0 else -1
+            p = sep_ptr
+            comments: list[tuple[int, int]] = []
+            framed = False
+            while p >= 0:
+                sep = seps[p]
+                if last_dash_start > sep:
+                    break
+                tok_count = 0
+                for _ in _iter_lex_tokens(text, sep + 1, b_end):
+                    tok_count += 1
+                    if tok_count > 4:
+                        break
+                if not 1 <= tok_count <= 4:
+                    break
+                comments.append((sep + 1, b_end))
+                b_end = sep
+                p -= 1
+                while b_end > 0 and text[b_end - 1] in punctuation:
+                    b_end -= 1
+                while p >= 0 and seps[p] >= b_end:
+                    p -= 1
+                if b_end > 0 and text[b_end - 1] in ")]*`_~\"'":
+                    framed = True
+                    break
+            if comments and framed:
+                if any(_label_disqualifies(text[cs:ce], is_frame=True) for cs, ce in comments):
+                    return True
+                rpos = n - b_end
+                continue
+            if dash_ptr < 0:
+                break
+            d_start, d_end = dashes[dash_ptr]
+            tag = reverse[rpos:n - d_end]
+            rpos = n - d_start
+        if _scan_label(tag[::-1].translate(_REVERSE_BRACKETS), 0, len(tag), is_frame=True, start_seg=tail_seg)[0]:
             return True
-        end = end[:len(rest)].rstrip(" .!")
     return False
+
+
+_INITIALISM_RE = re.compile(r"(?:[A-Z]\.){2,}")
+_SUBJECT_ABBREVIATIONS = frozenset({"inc", "corp", "ltd", "co", "jr", "sr"})
+
+
+def _abbreviation_limit(tok: str) -> int:
+    if _INITIALISM_RE.fullmatch(tok):
+        return 1
+    if tok[0].isupper() and tok[:-1].lower() in _SUBJECT_ABBREVIATIONS:
+        return 2
+    return 0
+
+
+def _opener_word(word: str) -> str:
+    word = word.strip("'")
+    if word.endswith("n't"):
+        return _NEGATIVE_BASE.get(word, word.removesuffix("n't"))
+    return word.partition("'")[0]
+
+
+_INVERTED_SUBJECTS = frozenset({
+    "i", "you", "he", "she", "it", "we", "they", "there",
+    "this", "that", "these", "those",
+    "anyone", "anybody", "everyone", "everybody", "someone", "somebody", "nobody",
+})
+_DEMONSTRATIVE_DETERMINERS = frozenset({"this", "that", "these", "those"})
+_COPULA_VERBS = frozenset({"is", "are", "was", "were", "am"})
+_TAIL_WORD_RE = re.compile(r"[^\W_]+(?:'[^\W_]*)*")
+
+
+_CLAUSE_TERMINATORS = "!;！。；．"
+_TAIL_CLAUSE_BREAKS = _CLAUSE_TERMINATORS + "\n"
+
+
+def _collapse_ws(text: str) -> str:
+    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs: list[str] = []
+    cur: list[str] = []
+    for line in norm.split("\n"):
+        if all(ch.isspace() or _is_ignorable(ch) for ch in line):
+            if cur:
+                paragraphs.append(" ".join(" ".join(cur).split()))
+                cur.clear()
+        else:
+            cur.append(line)
+    if cur:
+        paragraphs.append(" ".join(" ".join(cur).split()))
+    return "\n".join(paragraphs)
+
+
+def _is_inverted_question_tail(text: str, pos: int, verb: str = "") -> bool:
+    m1 = _TAIL_WORD_RE.search(text, pos)
+    if not m1 or any(ch in _TAIL_CLAUSE_BREAKS for ch in text[pos:m1.start()]):
+        return False
+    low1 = m1[0].lower()
+    if low1 not in _INVERTED_SUBJECTS:
+        return False
+    if verb in _COPULA_VERBS and low1 in _DEMONSTRATIVE_DETERMINERS:
+        m2 = _TAIL_WORD_RE.search(text, m1.end())
+        if m2:
+            low2 = m2[0].lower()
+            base2 = low2.partition("'")[0]
+            if (
+                low2.endswith(("'s", "s'"))
+                and base2 not in _INVERTED_SUBJECTS
+                and base2 not in _NONASSERTION_OPENERS
+            ):
+                m3 = _TAIL_WORD_RE.search(text, m2.end())
+                if m3 and _opener_word(m3[0].lower()) not in _NONASSERTION_OPENERS:
+                    m4 = _TAIL_WORD_RE.search(text, m3.end())
+                    if m4 is None:
+                        return False
+                    gap = text[m3.end():m4.start()]
+                    if "!" in gap and any(ch.isspace() for ch in gap):
+                        return False
+    return True
+
+
+def _only_ws_or_emph(text: str, start: int, end: int) -> bool:
+    return all(ch.isspace() or ch in _EMPHASIS for ch in text[start:end])
+
+
+def _skip_subject_dot(text: str, start: int, end: int, tok: str, limit: int) -> int:
+    if tok[-1].isdigit() and end + 1 < limit and text[end] == "." and text[end + 1].isdigit():
+        return end + 1
+    im = _INITIALISM_RE.match(text, start, limit)
+    if im:
+        return im.end()
+    if end < limit and text[end] == "." and _abbreviation_limit(tok + ".") > 0:
+        return end + 1
+    return end
+
+
+def _is_named_question_tail(
+    text: str, pos: int, limit: int, emph_end: int, verb: str = "",
+) -> bool:
+    """Detect an inverted subject + predicate after an emphasized auxiliary."""
+    if verb in {"provided", "providing"}:
+        return False
+    m1 = _TAIL_WORD_RE.search(text, pos, limit)
+    if not m1 or not _only_ws_or_emph(text, pos, m1.start()):
+        return False
+    w1 = m1[0]
+    has_det = w1.lower() in DETERMINERS
+    if not (w1[0].isupper() or has_det):
+        return False
+    scan_lim = emph_end if has_det else limit
+    if has_det:
+        m2 = _TAIL_WORD_RE.search(text, m1.end(), scan_lim)
+        if not m2 or not _only_ws_or_emph(text, m1.end(), m2.start()):
+            return False
+        cur_start, cur_end, cur_tok = m2.start(), m2.end(), m2[0]
+    else:
+        cur_start, cur_end, cur_tok = m1.start(), m1.end(), w1
+    while True:
+        if cur_tok.lower().endswith(("'s", "s'")):
+            break
+        cur_end = _skip_subject_dot(text, cur_start, cur_end, cur_tok, scan_lim)
+        if (
+            cur_end + 2 < scan_lim
+            and text[cur_end:cur_end + 2].lower() == "'s"
+            and not text[cur_end + 2].isalnum()
+        ):
+            cur_end += 2
+            break
+        nxt = _TAIL_WORD_RE.search(text, cur_end, scan_lim)
+        if not nxt or not _only_ws_or_emph(text, cur_end, nxt.start()):
+            return False
+        nw = nxt[0]
+        if nw[0].isupper() or nw[0].isdigit():
+            cur_start, cur_end, cur_tok = nxt.start(), nxt.end(), nw
+            continue
+        return nw[0].islower()
+    m_sub = _TAIL_WORD_RE.search(text, cur_end, emph_end)
+    if not m_sub or not _only_ws_or_emph(text, cur_end, m_sub.start()):
+        return False
+    cur_end = _skip_subject_dot(text, m_sub.start(), m_sub.end(), m_sub[0], emph_end)
+    while True:
+        nxt = _TAIL_WORD_RE.search(text, cur_end, emph_end)
+        if not nxt or not _only_ws_or_emph(text, cur_end, nxt.start()):
+            return False
+        nw = nxt[0]
+        if nw[0].isupper() or nw[0].isdigit():
+            cur_end = _skip_subject_dot(text, nxt.start(), nxt.end(), nw, emph_end)
+            continue
+        return nw[0].islower()
+
+
+def _has_period_opener(tok: str, *, shouting: bool = False, url_host: bool = False) -> bool:
+    stripped = tok.rstrip(".")
+    if "." not in stripped:
+        return False
+    parts = stripped.split(".")
+    if _opener_word(parts[-1].lower()) in _NONASSERTION_OPENERS:
+        return True
+    if url_host and not tok.endswith(".") and "'" not in stripped:
+        return False
+    if (
+        not shouting
+        and len(parts) < 4
+        and parts[0] == "WWW"
+        and not tok.endswith(".")
+        and all(p.isupper() and "'" not in p for p in parts)
+    ):
+        return False
+    mixed_id = (
+        not stripped.isupper()
+        and all(p[:1].isupper() and "'" not in p for p in parts)
+    )
+    for i, part in enumerate(parts[1:-1], 1):
+        low = part.lower()
+        if part != low:
+            word = _opener_word(low)
+            if word in _NONASSERTION_OPENERS and not (
+                mixed_id
+                and word in _SUBJECT_VERBS
+                and parts[i + 1].lower() not in _INVERTED_SUBJECTS
+            ):
+                return True
+    return False
+
+
+def _advance_hdr(hdr: int, tok: str) -> int:
+    if "." in tok or "%" in tok:
+        return 4
+    toks = list(_iter_lex_tokens(tok.lower()))
+    return 4 if not _NONASSERTION_OPENERS.isdisjoint(toks) else min(4, hdr + len(toks))
+
+
+def _next_kept_state(ks: int, label: str) -> int:
+    return 2 if (ks == 2 or _label_disqualifies(label, is_frame=True)) else 1
+
+
+def _scan_frames(text: str) -> str | None:
+    """Single-pass O(N) token scanner over leading frames."""
+    n = len(text)
+    shouting = text.isupper()
+    sep_spans = [
+        (m.start(), m.end())
+        for m in _FRAME_SEPARATOR.finditer(text)
+        if m.start() > 0 and not (
+            m[0] == ":"
+            and text[m.start() - 1].isalnum()
+            and _is_url_scheme_sep(text, m.start(), n)
+        )
+    ]
+    last_sep = sep_spans[-1][0] if sep_spans else -1
+    sep_idx: list[int] = []
+    if sep_spans:
+        sep_idx = [len(sep_spans)] * (n + 1)
+        prev = 0
+        for i, (a, _) in enumerate(sep_spans):
+            sep_idx[prev:a + 1] = [i] * (a + 1 - prev)
+            prev = a + 1
+    cache: dict[tuple[Any, ...], Any] = {}
+    safe_from: dict[tuple[int, bool], int] = {}
+    seen: set[tuple[int, int, int, int, int]] = set()
+    pending: list[tuple[int, int, int, int, int]] = []
+
+    def has_internal_sep(s: int, e: int) -> bool:
+        if not sep_idx:
+            return False
+        idx = sep_idx[s]
+        while idx < len(sep_spans) and sep_spans[idx][0] < e:
+            a, b = sep_spans[idx]
+            if text[a] != "-" or (a > s and b < e):
+                return True
+            idx += 1
+        return False
+
+    tail_punct = ".,:：" + _CLAUSE_TERMINATORS + "…"
+    next_non_tail = [n] * (n + 1)
+    for k in range(n - 1, -1, -1):
+        next_non_tail[k] = (
+            next_non_tail[k + 1]
+            if (text[k].isspace() or text[k] in tail_punct)
+            else k
+        )
+    tail_cache: dict[tuple[int, int], int] = {}
+
+    def trailing_bracket_tail(p: int, limit: int) -> int:
+        key = (p, limit)
+        cached = tail_cache.get(key)
+        if cached is not None:
+            return cached
+        disq = False
+        work = [(p, limit)]
+        while work:
+            q, lim = work.pop()
+            has_tag = False
+            while q < lim:
+                while q < lim and (text[q].isspace() or text[q] in tail_punct):
+                    q += 1
+                if q >= lim:
+                    break
+                w = _peel_wrapped_span(text, q, _cache=cache)
+                if not w or w[2] > lim:
+                    tail_cache[key] = 0
+                    return 0
+                if text[q] in "[(":
+                    if not disq and _span_disqualifies(
+                        text, w[0], w[1], is_frame=True, safe_from=safe_from, cache=cache,
+                    ):
+                        disq = True
+                else:
+                    work.append(_unwrap_nested_bounds(text, w[0], w[1], cache, keep_brackets=True))
+                has_tag = True
+                q = w[2]
+            if not has_tag:
+                tail_cache[key] = 0
+                return 0
+        res = -1 if disq else 1
+        tail_cache[key] = res
+        return res
+
+    def run(
+        start: int, ks: int, seg: int, hdr: int, subj: int, *, keep_body: bool,
+    ) -> str | None:
+        kept: list[str] = []
+        glue = ""
+        pos = start
+        had_word = False
+        after_abbr = False
+        cur_limit = n
+        bounds: list[tuple[int, int, int, bool, bool, bool, bool]] = []
+        outer_term = True
+        inner_word = False
+        inner_framed = False
+        body_words = 0
+
+        while True:
+            if not glue:
+                ws = pos
+                while pos < cur_limit and text[pos].isspace():
+                    if text[pos] == "\n":
+                        seg, subj, after_abbr = 3, 1, False
+                    pos += 1
+                if pos > ws:
+                    had_word = False
+                if pos >= cur_limit:
+                    if not bounds:
+                        break
+                    pos, cur_limit, outer_seg, prev_word, prev_framed, outer_hdr4, outer_term = bounds.pop()
+                    hdr = 4 if (outer_hdr4 or hdr >= 4) else 0
+                    inner_seg = seg
+                    if inner_seg < 2:
+                        seg = outer_seg if outer_seg >= 3 else 1
+                    if not (inner_framed and not inner_word):
+                        subj = subj if (inner_word and inner_seg in {0, 3}) else 0
+                    inner_word = inner_word if inner_framed else (prev_word or inner_word)
+                    inner_framed = prev_framed or inner_framed
+                    had_word = False
+                    continue
+                if not keep_body and not bounds:
+                    st = (pos, ks, seg, hdr, subj)
+                    if st in seen:
+                        return ""
+                    seen.add(st)
+                sep = _FRAME_SEPARATOR.match(text, pos, cur_limit)
+                if sep:
+                    if (
+                        sep[0] == ":"
+                        and had_word
+                        and ks != 2
+                        and _is_url_scheme_sep(text, pos, cur_limit)
+                    ):
+                        if keep_body:
+                            kept[-1] += "://"
+                        seg, subj, had_word, after_abbr = 0, 0, False, False
+                        pos += 3
+                        continue
+                    is_colon = sep[0] in {":", "："}
+                    tail_kind = 0 if is_colon else trailing_bracket_tail(sep.end(), cur_limit)
+                    if tail_kind < 0 or (tail_kind > 0 and not outer_term):
+                        return None
+                    is_tail = tail_kind > 0
+                    if is_tail and body_words >= 2:
+                        if ks == 2 and hdr <= 3 and body_words <= 3:
+                            return None
+                        break
+                    if is_colon or (1 <= hdr <= 3) or is_tail:
+                        if ks == 2:
+                            return None
+                        kept.clear()
+                        body_words = 0
+                        inner_word = False
+                        inner_framed = True
+                        ks, seg, hdr, subj, had_word, after_abbr = 0, 2, 0, 1, False, False
+                        pos = sep.end()
+                        continue
+                    if hdr > 0:
+                        if keep_body:
+                            kept.append(sep[0])
+                        seg, hdr, subj, had_word, after_abbr = 0, 0, 0, False, False
+                        pos = sep.end()
+                        continue
+                    seg, subj, had_word, after_abbr = 2, 1, False, False
+                    pos = sep.end()
+                    continue
+                if not had_word or text[pos] in "[(":
+                    wrapped = _peel_wrapped_span(text, pos, _cache=cache)
+                    if wrapped and wrapped[2] <= cur_limit:
+                        s, e, after_pos = wrapped
+                        is_bracket = text[pos] in "[("
+                        us, ue = _unwrap_nested_bounds(
+                            text, s, e, cache, keep_brackets=not is_bracket,
+                        )
+                        rest_ws = after_pos
+                        while rest_ws < cur_limit and text[rest_ws].isspace():
+                            rest_ws += 1
+                        separator = _FRAME_SEPARATOR.match(text, rest_ws, cur_limit)
+                        defer_dash = bool(
+                            separator
+                            and separator[0] not in {":", "："}
+                            and not is_bracket
+                            and trailing_bracket_tail(separator.end(), cur_limit) > 0
+                        )
+                        if defer_dash:
+                            separator = None
+                        link_dest = (
+                            _peel_wrapped_span(text, after_pos, _cache=cache)
+                            if (
+                                ks == 0
+                                and seg == 2
+                                and text[pos] == "["
+                                and after_pos < cur_limit
+                                and text[after_pos] == "("
+                            )
+                            else None
+                        )
+                        is_md_link = link_dest is not None and link_dest[2] <= cur_limit
+                        int_sep = has_internal_sep(us, ue)
+                        after_term = next_non_tail[after_pos] >= cur_limit
+                        terminal_wrap = ks == 0 and (defer_dash or after_term)
+                        frame = bool(
+                            separator
+                            or (int_sep and not terminal_wrap)
+                            or (
+                                is_bracket
+                                and (seg == 2 or ks == 0 or (seg == 3 and ks == 2))
+                                and not is_md_link
+                            )
+                        )
+                        check_frame = frame or (is_bracket and seg > 0)
+                        span_seg = 1 if (
+                            not frame
+                            and seg != 3
+                            and text[pos] in _EMPHASIS
+                            and (_preceded_by_word(text, pos) or after_abbr)
+                        ) else 2
+                        is_glued = (
+                            after_pos + 1 < cur_limit
+                            and text[after_pos] == "-"
+                            and text[after_pos + 1].isalnum()
+                            and _is_lex_token(text, us, ue)
+                        )
+                        if frame or is_bracket or is_glued:
+                            if (_span_disqualifies(
+                                text, us, ue, is_frame=check_frame, safe_from=safe_from, start_seg=span_seg,
+                                cache=cache,
+                            )
+                                    or (frame and ks == 2)):
+                                return None
+                            if separator:
+                                kept.clear()
+                                body_words = 0
+                                inner_word = False
+                                inner_framed = True
+                                ks, seg, hdr, subj, had_word, after_abbr = 0, 2, 0, 1, False, False
+                                pos = separator.end()
+                            elif is_glued:
+                                glue = text[us:ue]
+                                after_abbr = False
+                                pos = after_pos
+                            elif frame:
+                                kept.clear()
+                                body_words = 0
+                                inner_word = False
+                                inner_framed = True
+                                ks, seg, hdr, subj, had_word, after_abbr = (
+                                    0, (3 if seg == 3 else 2), 0, 1, False, False,
+                                )
+                                pos = after_pos
+                            else:
+                                if keep_body:
+                                    kept.append(text[us:ue] if is_md_link else text[pos:after_pos])
+                                ks = 2 if (
+                                    ks == 2
+                                    or _span_disqualifies(
+                                        text, us, ue, is_frame=True, safe_from=safe_from, cache=cache,
+                                    )
+                                ) else 1
+                                inner_word = True
+                                if seg < 2 or is_md_link:
+                                    seg = 1
+                                hdr, subj, had_word, after_abbr = (4 if hdr >= 4 else 0), 0, False, False
+                                pos = after_pos
+                            continue
+                        bounds.append((after_pos, cur_limit, seg, inner_word, inner_framed, hdr >= 4, outer_term))
+                        outer_term = outer_term and after_term
+                        pos, cur_limit = us, ue
+                        seg = 3 if seg == 3 else span_seg
+                        inner_word = False
+                        inner_framed = False
+                        hdr, had_word, after_abbr = 0, False, False
+                        continue
+                    skip_to = cache.get(("skip", pos))
+                    if skip_to is not None and pos < skip_to <= cur_limit:
+                        if keep_body and ks != 0:
+                            kept.append(text[pos:skip_to])
+                        if seg == 0:
+                            seg = 1
+                        if ks != 0:
+                            subj = 0
+                        had_word, after_abbr = False, False
+                        pos = skip_to
+                        continue
+                lm = _LIST_MARKER.match(text, pos, cur_limit)
+                if lm:
+                    if keep_body and ks != 0:
+                        kept.append(lm[0])
+                    seg, hdr, subj, had_word, after_abbr = 2, 0, (1 if ks == 0 else 0), False, False
+                    pos = lm.end()
+                    continue
+            assign_re = _HYPHEN_ASSIGN if glue else _ASSIGN_TOKEN
+            unq_re = _HYPHEN_ASSIGN_UNQUOTED if glue else _ASSIGN_UNQUOTED
+            am = assign_re.match(text, pos, cur_limit)
+            if am:
+                tok = glue + am[0]
+                if _label_disqualifies(tok, is_frame=False):
+                    return None
+                if not bounds and pos < last_sep:
+                    um = unq_re.match(text, pos, cur_limit)
+                    if um and um.end() < am.end():
+                        u_tok = glue + um[0]
+                        pending.append((
+                            um.end(), _next_kept_state(ks, u_tok), 1, _advance_hdr(hdr, u_tok), 0,
+                        ))
+                glue = ""
+                if keep_body:
+                    kept.append(tok)
+                ks = _next_kept_state(ks, tok)
+                inner_word = True
+                body_words += 1
+                hdr = _advance_hdr(hdr, tok)
+                if tok[-1] in _CLAUSE_TERMINATORS or tok[-1] == ".":
+                    seg, subj = 3, 1
+                else:
+                    seg, subj = 1, 0
+                had_word, after_abbr = False, False
+                pos = am.end()
+                continue
+            word_re = _WORD_TOKEN_SEP if (not bounds and pos < last_sep) else _WORD_TOKEN
+            wm = word_re.match(text, pos, cur_limit)
+            if wm:
+                end = _extend_token_end(text, wm.end(), cur_limit, word_re)
+                tok = glue + text[pos:end]
+                glue = ""
+                low = tok.lower()
+                if low == "cliopt":
+                    if keep_body:
+                        kept.append(tok)
+                    if ks == 0:
+                        ks = 1
+                    inner_word = True
+                    body_words += 1
+                    hdr = _advance_hdr(hdr, tok)
+                    seg, subj, had_word, after_abbr = 1, 0, True, False
+                    pos = end
+                    continue
+                wt = list(_iter_lex_tokens(low))
+                if not wt:
+                    if keep_body and ks != 0:
+                        kept.append(tok)
+                    if tok.count(".") == 1 or ("." in tok and (seg >= 2 or not subj)):
+                        seg, subj = 3, 1
+                    else:
+                        if seg == 0:
+                            seg = 1
+                        if ks != 0:
+                            subj = 0
+                    hdr = _advance_hdr(hdr, tok)
+                    had_word, after_abbr = False, False
+                    pos = end
+                    continue
+                if not _QUALIFIERS.isdisjoint(wt):
+                    return None
+                url_host = (
+                    seg == 0 and not shouting and text.endswith("://", 0, pos)
+                )
+                if "." in tok and _has_period_opener(tok, shouting=shouting, url_host=url_host):
+                    return None
+                first = next(_iter_lex_tokens(low, pattern=_ASSERTION_WORD_RE), "")
+                head = _NEGATIVE_BASE.get(first, first.removesuffix("n't"))
+                if (
+                    seg or not tok[0].isalnum() or (tok != low and not url_host)
+                ) and head in _NONASSERTION_OPENERS:
+                    if (
+                        seg >= 2
+                        or tok != low
+                        or head not in _SUBJECT_VERBS
+                        or _is_inverted_question_tail(text, end, head)
+                    ):
+                        return None
+                    ks = 2
+                elif ks != 2 and (not _FRAME_DISQUALIFIERS.isdisjoint(wt)
+                                  or bool(_CONTRACTION_RE.search(low))):
+                    ks = 2
+                elif ks == 0:
+                    ks = 1
+                inner_word = True
+                body_words += 1
+                if keep_body:
+                    kept.append(tok)
+                hdr = _advance_hdr(hdr, tok)
+                after_abbr = False
+                if tok.endswith("."):
+                    abbr_lim = _abbreviation_limit(tok)
+                    if abbr_lim:
+                        after_abbr = abbr_lim <= subj <= abbr_lim + 1
+                        seg = 1 if after_abbr else 3
+                    else:
+                        seg = 3
+                        if not tok[0].isupper():
+                            subj = 1
+                    had_word = False
+                elif tok[-1] in "%'-":
+                    seg, subj, had_word = 1, 0, False
+                else:
+                    if subj and tok[0].isupper():
+                        if len(tok) > 1 and tok.isupper():
+                            subj = min(4, subj + 1)
+                        elif subj == 1:
+                            subj = 2
+                    else:
+                        subj = 0
+                    seg = 0
+                    had_word = True
+                pos = end
+                continue
+            if had_word:
+                if text[pos] == "%":
+                    if keep_body:
+                        kept[-1] += "%"
+                    seg, subj, had_word, after_abbr = 1, 0, False, False
+                    pos += 1
+                    continue
+                if text[pos] in '*`~"':
+                    wrapped = _peel_wrapped_span(text, pos, _cache=cache)
+                    if (
+                        wrapped is not None
+                        and wrapped[2] <= cur_limit
+                        and (wrapped[2] >= cur_limit or text[wrapped[2]] != text[pos])
+                        and _is_lex_token(text, wrapped[0], wrapped[1])
+                    ):
+                        if keep_body:
+                            kept[-1] += text[pos:wrapped[2]]
+                        seg, subj, had_word, after_abbr = 1, 0, False, False
+                        pos = wrapped[2]
+                        continue
+            ch = text[pos]
+            end_pos = pos + 1
+            if ch in "#-*_`~":
+                while end_pos < cur_limit and text[end_pos] == ch:
+                    end_pos += 1
+            if keep_body and (
+                ks != 0
+                or (end_pos < cur_limit and not text[end_pos].isspace())
+                or (
+                    end_pos == cur_limit
+                    and bounds
+                    and bounds[-1][0] < bounds[-1][1]
+                    and text[bounds[-1][0]].isalnum()
+                )
+            ):
+                kept.append(text[pos:end_pos])
+            if ch in _CLAUSE_TERMINATORS:
+                seg, subj = 3, 1
+            elif ch in "/|" or (ch == "#" and not had_word):
+                seg = 2
+                if ks != 0:
+                    subj = 0
+            else:
+                if seg == 0:
+                    seg = 1
+                if ks != 0 and ch != ",":
+                    subj = 0
+            had_word, after_abbr = False, False
+            pos = end_pos
+        if not keep_body:
+            return ""
+        return " ".join(kept).strip()
+
+    body = run(0, 0, 2, 0, 1, keep_body=True)
+    if body is None:
+        return None
+    while pending:
+        sp, ks, seg, hdr, subj = pending.pop()
+        if run(sp, ks, seg, hdr, subj, keep_body=False) is None:
+            return None
+    return body
 
 
 def _declarative_body(text: str) -> str:
     """Inspect consecutive labels before committing to a subject."""
+    text = unicodedata.normalize("NFC", text)
     if _qualified_tail(text):
         return ""
-    kept: list[str] = []
-
-    def disqualified(label: str, frame: bool) -> bool:
-        # A separator can turn a previously tentative subject into part
-        # of a discarded frame. Check that prefix before dropping it.
-        return _label_disqualifies(label, is_frame=frame) or (
-            frame and any(_label_disqualifies(part, is_frame=True) for part in kept)
-        )
-
-    while text:
-        wrapped = _peel_wrapped_head(text)
-        if wrapped:
-            span, rest = wrapped
-            label = _unwrap_nested(span.strip())
-            separator = _FRAME_SEPARATOR.match(rest, len(rest) - len(rest.lstrip()))
-            frame = bool(separator or _FRAME_SEPARATOR.search(label) or (text[0] in "[(" and not kept))
-            if disqualified(label, frame):
-                return ""
-            if separator:
-                kept.clear()
-                rest = rest[separator.end():]
-            elif rest.startswith("-") and rest[1:2].isalnum():
-                # Emphasis can end inside a hyphenated name. Rejoin it
-                # before the marker scanner can mistake the suffix for a list.
-                text = label + rest
-                continue
-            elif frame:
-                kept.clear()
-            else:
-                # A benign wrapper might be part of the subject. Keep it
-                # provisionally, even when another wrapper follows.
-                kept.append(label)
-            text = rest.lstrip()
-            continue
-        bare = _FRAME_LABEL.match(text)
-        words = bare or _FRAME_LEAD.match(text)
-        if words:
-            tokens = _TOKEN_RE.findall(words[0].lower())
-            # A dash can introduce a comment on a complete claim. Only
-            # discard short, unambiguous headers after checking all labels.
-            header = (len(tokens) <= 3 and _NONASSERTION_OPENERS.isdisjoint(tokens)
-                      and "." not in words[0] and "%" not in words[0])
-            frame = bool(bare and (bare[0][-1] in ":：" or header))
-            if disqualified(words[0], frame):
-                return ""
-            if frame:
-                kept.clear()
-            else:
-                kept.append(words[0].rstrip())
-            text = text[words.end():].lstrip()
-            continue
-        marker = _FRAME_MARKER.match(text)
-        if not marker:
-            break
-        text = text[marker.end():].lstrip()
-    return " ".join([*kept, text]).strip()
+    body = _scan_frames(text)
+    return "" if body is None else body
 
 
 _NEGATIVE_BASE = {"won't": "will", "can't": "can", "shan't": "shall", "ain't": "is"}
+_CONDITIONAL_PHRASES = (
+    ("in", "case"), ("provided", "that"), ("providing", "that"), ("given", "that"),
+    ("as", "long", "as"), ("so", "long", "as"), ("on", "condition"),
+    ("subject", "to"), ("depending", "on"), ("in", "the", "event"),
+)
+_COND_EMPH = r"(?>[*_~`]*)"
 _CONDITIONAL_PHRASE_RE = re.compile(
-    r"\b(?:what if|in case|even if|as if|only if|provided that|providing that|assuming that|"
-    r"given that|supposing that|as long as|so long as|on condition|subject to|depending on|"
-    r"in the event)\b|,\s*provided\b"
+    r"(?<!\w)(?>_*)(?:"
+    + "|".join(f"{_COND_EMPH} (?>[ *_~`]*)".join(p) for p in _CONDITIONAL_PHRASES)
+    + r")(?>_*)(?!\w)"
+)
+_CONDITIONAL_OBF_RE = re.compile(
+    r"(?<!\w)(?>_*)(?:"
+    + "|".join(
+        f"{_COND_EMPH}[ \ufdd0](?>[ \ufdd0*_~`]*)".join(r"\ufdd0?".join(w) for w in p)
+        for p in _CONDITIONAL_PHRASES
+    )
+    + r")(?>_*)(?!\w)"
 )
 _PROVIDE_VERB = re.compile(r"\b(?:provided|providing)\b", re.I)
 _PROVIDE_AUXILIARIES = frozenset({"has", "have", "had", "is", "are", "was", "were", "been"})
@@ -1882,7 +4024,7 @@ _PROVIDE_AUXILIARIES = frozenset({"has", "have", "had", "is", "are", "was", "wer
 
 def _provides_object(subject: str, complement: str) -> bool:
     """Accept a main verb with a simple subject and object, never a second clause."""
-    words = subject.split()
+    words = _space_ignorable(subject).split()
     while words and words[-1].lower() in _PROVIDE_AUXILIARIES:
         words.pop()
     if not words or not all(word.isalpha() for word in words):
@@ -1894,7 +4036,7 @@ def _provides_object(subject: str, complement: str) -> bool:
         return False
     # A quantity or determiner identifies an object. A bare name followed
     # by a predicate ("Fund B agrees") could instead introduce a condition.
-    obj = complement.strip().removesuffix(".").lower().split()
+    obj = _space_ignorable(complement).strip().removesuffix(".").lower().split()
     if not obj or obj[0] in PRONOUNS or not _NONASSERTION_OPENERS.isdisjoint(obj):
         return False
     if obj[0].isdecimal() or obj[0] in DETERMINERS:
@@ -1902,27 +4044,122 @@ def _provides_object(subject: str, complement: str) -> bool:
     return len(obj) == 1 and obj[0].isalpha() and obj[0] not in {"be", "been"}
 
 
-def _assertion_eligible(text: str) -> bool:
-    """Require a declarative claim before any confirmation or fold."""
-    text = " ".join(text.split()).translate(_FRAME_QUOTES)
-    if "?" in text or "？" in text or _CONDITIONAL_PHRASE_RE.search(text.lower()):
+def _assertion_eligible_once(text: str) -> bool:
+    if "?" in text or "？" in text or _CONDITIONAL_PHRASE_RE.search(text.replace("\n", " ").lower()):
         return False
     # Check modality before removing a frame, including contracted modals.
     if not _NONASSERTION_MARKERS.isdisjoint(_assertion_words(text)):
         return False
-    text = _declarative_body(text)
-    if not text:
+    body = _declarative_body(text)
+    if not body:
         return False
-    verb = _PROVIDE_VERB.search(text)
-    if verb and not _provides_object(text[:verb.start()], text[verb.end():]):
+    verb = _PROVIDE_VERB.search(body)
+    if verb and not _provides_object(body[:verb.start()], body[verb.end():]):
         return False
-    words = _assertion_words(text)
+    words = _assertion_words(body)
     return bool(words) and words[0] not in _NONASSERTION_OPENERS
+
+
+def _assertion_eligible_views(text: str, *, mask_cli: bool = True) -> bool:
+    norm = _collapse_ws(text)
+    masked = _mask_cli_options(norm) if mask_cli else norm
+    if not _assertion_eligible_once(masked):
+        return False
+    stripped = _strip_ignorable(norm)
+    if stripped == norm:
+        return True
+    rebuilt = _reconstruct_obfuscated(masked)
+    return (
+        rebuilt is not None
+        and (
+            not rebuilt
+            or (
+                _assertion_eligible_once(rebuilt)
+                and _assertion_eligible_once(_space_ignorable(rebuilt))
+            )
+        )
+        and _assertion_eligible_once(_mask_cli_options(stripped) if mask_cli else stripped)
+        and _assertion_eligible_once(
+            _mask_cli_options(_space_ignorable(norm)) if mask_cli else _space_ignorable(norm)
+        )
+    )
+
+
+_SHY_PROVIDE_RE = re.compile(
+    r"(?>\u200b*)".join("provid")
+    + r"(?>\u200b*)(?:"
+    + r"(?>\u200b*)".join("ed")
+    + "|"
+    + r"(?>\u200b*)".join("ing")
+    + ")",
+    re.I,
+)
+
+
+def _shy_space_non_provide(text: str) -> str:
+    norm = "".join("\u200b" if _is_ignorable(ch) else ch for ch in text)
+    parts: list[str] = []
+    cursor = 0
+    for m in _SHY_PROVIDE_RE.finditer(norm):
+        s, e = m.span()
+        parts.append(text[cursor:s].replace("\u00ad", " "))
+        parts.append(text[s:e].replace("\u00ad", ""))
+        cursor = e
+    parts.append(text[cursor:].replace("\u00ad", " "))
+    return "".join(parts)
+
+
+def _provide_body_ok(text: str) -> bool:
+    body = _declarative_body(text)
+    if not body:
+        return True
+    verb = _PROVIDE_VERB.search(body)
+    return not verb or _provides_object(body[:verb.start()], body[verb.end():])
+
+
+def _assertion_eligible(text: str) -> bool:
+    """Require a declarative claim before any confirmation or fold."""
+    clean = unicodedata.normalize(
+        "NFC", _drop_ignorable_before_marks(text.translate(_FRAME_QUOTES).replace("\u00ad", "")),
+    )
+    if not _assertion_eligible_views(clean):
+        return False
+    cm_raw = text.replace("\x00", "\ufffd").replace("\r\n", "\n").replace("\r", "\n")
+    raw_unemph = _strip_intraword_emphasis(cm_raw)
+    if raw_unemph is None:
+        return False
+    cm_src = cm_raw.translate(_FILLER_QUOTES)
+    raw_cm = unicodedata.normalize("NFC", _drop_ignorable_before_marks(cm_src.replace("\u00ad", "")))
+    masked = _mask_cli_options(raw_cm)
+    stripped_masked = _strip_ignorable(masked)
+    for view in (masked,) if stripped_masked == masked else (masked, stripped_masked):
+        unemph = raw_unemph if view == cm_raw else _strip_intraword_emphasis(view)
+        if unemph is None:
+            return False
+        if unemph != view and not _assertion_eligible_views(
+            unemph.translate(_FRAME_QUOTES), mask_cli=False
+        ):
+            return False
+    if "\u00ad" in text:
+        shy = unicodedata.normalize("NFC", _drop_ignorable_before_marks(cm_src))
+        shy_unemph = _strip_intraword_emphasis(shy)
+        if shy_unemph is None:
+            return False
+        for raw_view in (shy,) if shy_unemph == shy else (shy, shy_unemph):
+            norm_view = " ".join(raw_view.translate(_FRAME_QUOTES).split())
+            candidate = _mask_cli_options(_shy_space_non_provide(norm_view))
+            if not _provide_body_ok(_space_ignorable(candidate)):
+                return False
+            if _strip_ignorable(candidate) != candidate:
+                rebuilt = _reconstruct_obfuscated(candidate)
+                if rebuilt and not _provide_body_ok(rebuilt):
+                    return False
+    return True
 
 
 def _assertion_words(text: str) -> list[str]:
     return [_NEGATIVE_BASE.get(word, word.removesuffix("n't"))
-            for word in re.findall(r"[a-z0-9]+(?:'t)?", text.lower())]
+            for word in _iter_lex_tokens(text.lower(), pattern=_ASSERTION_WORD_RE)]
 
 
 def _antonym_pair(attr_a: set[str], attr_b: set[str]) -> tuple[str, str] | None:
@@ -1983,8 +4220,8 @@ def _classify_reconciliation_pair(
     check so different attributes on the same entity are NOT mistaken for a
     contradiction.
     """
-    ca = str(a.get("content") or "").strip()
-    cb = str(b.get("content") or "").strip()
+    ca = unicodedata.normalize("NFC", str(a.get("content") or "").strip())
+    cb = unicodedata.normalize("NFC", str(b.get("content") or "").strip())
     if not ca or not cb:
         return None
     if _normalize_reconciliation_text(ca) == _normalize_reconciliation_text(cb):
@@ -2372,6 +4609,8 @@ def _confirm_reconciliation_verdict(
     if verdict["verdict"] == "duplicate":
         from .dedup_service import canonical_fold, hard_never_across_difference
 
+        if not any(map(_is_live_survivor, (a, b))):
+            return abstain
         if hard_never_across_difference(ca, cb) or not canonical_fold(ca, cb)[0]:
             return abstain
     elif verdict["verdict"] == "contradiction":
@@ -2742,6 +4981,8 @@ def _fold_endpoints_intact(
     proj: Any, survivor: Mapping[str, Any], folded: Mapping[str, Any],
     anchors: Mapping[str, Sequence[str]],
 ) -> bool:
+    if not _is_live_survivor(survivor):
+        return False
     marked = {**folded, "reviewed": "merge", "dedup_target_id": survivor["id"], "reviewed_flag": True}
     return _endpoints_match(proj, survivor, marked, anchors, include_merged=True)
 
@@ -2761,7 +5002,7 @@ def _endpoints_match(
         if current_anchors[pid] != list(anchors[pid]):
             return False
         if any(row[k] != expected[pid][k] for k in (
-            "content", "raw_point_kind", "context", "reviewed", "dedup_target_id", "reviewed_flag",
+            "content", "raw_point_kind", "context", "status", "reviewed", "dedup_target_id", "reviewed_flag",
         )):
             return False
     return True
@@ -2824,8 +5065,16 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
     proj = sdk._get_proj()
     kept, reads, kept_ok = _fold_provenance(proj, sid)
     incoming, versions, incoming_ok = _fold_provenance(proj, fid)
-    live_sid, _ = _load_reconciliation_points(proj, ids=[sid])
-    if (live_sid and kept_ok and incoming_ok and incoming.items() <= kept.items()
+    live_sid, _ = _load_reconciliation_points(proj, ids=[sid], live_only=True)
+    merged_fid, _ = _load_reconciliation_points(proj, ids=[fid], include_merged=True)
+    anchors, _ = _load_reconciliation_anchors(proj, [sid, fid])
+    if (live_sid and merged_fid
+            and pending.get("metadata") == _fold_metadata(
+                (sid, fid), {sid: live_sid[0], fid: merged_fid[0]}, anchors)
+            and live_sid[0]["reviewed"] != "reject"
+            and _assertion_eligible(live_sid[0]["content"])
+            and _assertion_eligible(merged_fid[0]["content"])
+            and kept_ok and incoming_ok and incoming.items() <= kept.items()
             and versions.items() <= reads.items()):
         return False
     return _reopen_fold(sdk, fid, sid, pending.get("reviewed"), pending.get("target_id"),
@@ -2877,7 +5126,8 @@ def _apply_reconciliation_fold(
 def _fold_metadata(
     pair: tuple[str, str], points: Mapping[str, Mapping[str, Any]], anchors: Mapping[str, Sequence[str]],
 ) -> str:
-    snapshot = [(points[i]["content"], points[i]["point_kind"], points[i]["context"], sorted(anchors[i]))
+    snapshot = [(points[i]["content"], points[i]["point_kind"], points[i]["context"],
+                 points[i].get("status"), sorted(anchors[i]))
                 for i in pair]
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -2896,7 +5146,8 @@ def _pending_fold_eligible(
     survivor, folded = points[sid], points[fid]
     prior, incoming = set(pending.get("to", ())), set(pending.get("from", ()))
     if not (
-        survivor["point_kind"] == folded["point_kind"]
+        _is_live_survivor(survivor)
+        and survivor["point_kind"] == folded["point_kind"]
         and survivor["context"] == folded["context"]
         and anchors[sid] == anchors[fid]
         and all(p["reviewed"] != "reject" and _assertion_eligible(p["content"]) for p in (survivor, folded))
@@ -2993,6 +5244,10 @@ def run_retrospective_reconciliation(
     links, source_meta = _load_reconciliation_sources(proj, point_ids)
     anchors_by_point, anchor_meta = _load_reconciliation_anchors(proj, point_ids)
     point_by_id = {str(p["id"]): p for p in points}
+    # Promotion can change status without moving the Point or Source timestamp.
+    current_drafts = {pid for pid, p in point_by_id.items() if not _is_live_survivor(p)}
+    previous_drafts = set(watermark["draft_ids"]) if watermark is not None else set()
+    promoted_ids = (previous_drafts & point_by_id.keys()) - current_drafts
     changes = sorted(_reconciliation_change_key(p, links, source_meta) for p in points)
     since_dt = _parse_iso(since) if isinstance(since, str) else since
     if since_dt is not None and not force_full:
@@ -3002,7 +5257,7 @@ def run_retrospective_reconciliation(
     elif watermark is not None and not force_full:
         mode = "incremental"
         cursor = (watermark["updated_at"], watermark["last_id"])
-        changes = [key for key in changes if key > cursor]
+        changes = [key for key in changes if key > cursor or key[1] in promoted_ids]
     else:
         mode = "full"
     dirty_ids = [pid for _, pid in changes]
@@ -3170,7 +5425,7 @@ def run_retrospective_reconciliation(
             from .dedup_service import resolve_claim
 
             survivor, folded = sorted((a, b), key=lambda p: (
-                -len(sources[p["id"]]), -p["confidence"], p["updated_at"], p["id"],
+                not _is_live_survivor(p), -len(sources[p["id"]]), -p["confidence"], p["updated_at"], p["id"],
             ))
             sid, fid = survivor["id"], folded["id"]
             prior_sources = sources[sid]
@@ -3181,8 +5436,16 @@ def run_retrospective_reconciliation(
                 # other comparison must see the live, partially joined set.
                 prior_sources = set(pending["to"])
             decision = resolve_claim(
-                dict(folded, about_entities=anchors_by_point[fid]),
-                [dict(survivor, about_entities=anchors_by_point[sid])],
+                dict(
+                    folded,
+                    content=unicodedata.normalize("NFC", str(folded.get("content") or "")),
+                    about_entities=anchors_by_point[fid],
+                ),
+                [dict(
+                    survivor,
+                    content=unicodedata.normalize("NFC", str(survivor.get("content") or "")),
+                    about_entities=anchors_by_point[sid],
+                )],
                 prior_sources={sid: sorted(prior_sources)},
                 source=min(sources[fid] - prior_sources),
             )
@@ -3358,10 +5621,17 @@ def run_retrospective_reconciliation(
                 _save_pair_progress(proj, {})
             if mode == "since":
                 return stats
-            if dirty_ids or watermark is None:
+            # A fold can retire a draft or a promoted peer outside the dirty page.
+            folded_ids = {str(f["folded_id"]) for f in stats["folds"] if f.get("written")}
+            remaining_drafts = (current_drafts | (promoted_ids - set(dirty_ids))) - folded_ids
+            if dirty_ids or remaining_drafts != previous_drafts or mode == "full":
                 last_ts, last_id = changes[len(dirty_ids) - 1] if dirty_ids else ("", "")
+                # A full scan starts its own cursor, even if this page is empty.
+                if watermark is not None and mode == "incremental":
+                    last_ts, last_id = max((last_ts, last_id), (watermark["updated_at"], watermark["last_id"]))
                 _write_reconciliation_watermark(
                     proj, updated_at=last_ts, last_id=last_id, last_run_at=now_iso,
+                    draft_ids=list(remaining_drafts),
                 )
     return stats
 
