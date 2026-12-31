@@ -625,6 +625,11 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
      / "20261228020000_record_lexical_space_prefilter.sql", None),
     (REPO_ROOT / "supabase" / "migrations"
      / "20261229070000_record_extraction_checkpoints.sql", "public.extraction_checkpoints"),
+    # #17224 — add nullable `surfaced_scores jsonb` column to `memory_injection_events`
+    # for Phase-3 score-band calibration. Re-apply safe (`ADD COLUMN IF NOT EXISTS`
+    # + guarded constraint), creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261230183000_record_memory_feedback_scores.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -5590,6 +5595,50 @@ def test_over_cap_decision_from_hosted_mcp(tenant, capture_sdk, monkeypatch, all
             failed = mcp.tortoise_link_entities("selectedIn", option_ids[0], linked_id)
             assert failed.get("code") == -32006 and "node" not in failed, failed
             assert not mcp.tortoise_get_entity(id=linked_id).get("endedAt")
+
+
+@pytest.mark.parametrize(
+    ("relation", "refused_type"),
+    [
+        ("consideredIn", "DirectEdgeCreated"),
+        ("selectedIn", "DirectEdgeCreated"),
+        ("selectedIn", "EntityMutated"),
+    ],
+)
+def test_cold_decision_refusal(tenant, capture_sdk, monkeypatch, relation, refused_type):
+    """A journal append cannot confirm a cold decision write below the cache cap."""
+    from tests.test_17480_partial_resident_overlay_and_edges import _evict_from_falkor
+    from tortoise.allowance_gate import clear_cache_fold_denial
+    from tortoise.exceptions import WriteNotLandedError
+    from tortoise.record_writer import RecordWrite, RecordWriteOutcome
+
+    clear_cache_fold_denial()
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ[RECORD_DB_ENV]))
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "prefer")
+    monkeypatch.delenv("TORTOISE_RECORD_ALLOCATE", raising=False)
+    sdk, journal = capture_sdk()
+    with use_record_tenant(*tenant), contextlib.closing(sdk):
+        eid = sdk._create_event("Cold decision", "decision")["id"]
+        oid = sdk.create_entity("object", "Option", objectKind="core:concept")["node"]["id"]
+        _evict_from_falkor(sdk, [eid, oid])
+        assert sdk.get_entity(eid)["servedFrom"] == "record"
+        project = sdk._write_record_projection
+
+        def refuse(record, *args, **kwargs):
+            if record["type"] == refused_type:
+                return RecordWrite(RecordWriteOutcome.REFUSED, refusal="write_failed")
+            return project(record, *args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_write_record_projection", refuse)
+        with pytest.raises(WriteNotLandedError) as exc:
+            sdk.link_entities(relation, oid, eid)
+        assert exc.value.record_committed and exc.value.record == refused_type
+        assert json.loads(journal.read_text().splitlines()[-1])["type"] == refused_type
+        assert not sdk.get_entity(eid).get("endedAt")
+        assert sdk._has_edge_in_record(oid, eid, relation) is (refused_type == "EntityMutated")
 
 
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):

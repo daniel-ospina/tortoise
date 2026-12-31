@@ -1246,16 +1246,17 @@ def _start_deferred_capture(proj, sdk, session_id, lane):
 
 def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
                                 diag, sdk, attempt,
-                                work=None, journal_baseline=None) -> None:
+                                work=None, journal_baseline=None, narrative=None) -> None:
     """Write the terminal capture outcome, then finalize and journal it (#14280).
 
     Runs on the capture pool as a tracked concurrent future. If the request
     awaiter is cancelled while this is in flight, the worker still records the
-    successful outcome and emits the diagnostic journal event exactly once; the
+    successful outcome and journals it with any collected diagnostic. The
     attempt's completion callback observes that before deciding cleanup.
     """
+    result = None
     try:
-        proj.g.query(
+        result = proj.g.query(
             "MATCH (s:Session {id:$sid}) "
             "SET s.capture_ok=$ok, "
             "    s.capture_extractor=$extractor, "
@@ -1275,7 +1276,7 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
             # attempt collected none; a session that never had one
             # stays absent, because FalkorDB deletes on ``SET null``.
             "    s.capture_diagnostics=coalesce($diag, "
-            "s.capture_diagnostics)",
+            "s.capture_diagnostics) RETURN s.id",
             params={"sid": session_id, "ok": ok,
                     "extractor": extractor, "diag": diag})
         if attempt is not None:
@@ -1283,7 +1284,22 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
     finally:
         # A cache failure must still reach the caller for phase cleanup and
         # disclosure, but cannot erase a completed extraction from the record.
-        _record_capture_outcome(sdk, session_id, ok, extractor, diag)
+        if result is None or result.result_set:
+            _record_capture_outcome(sdk, session_id, ok, extractor, diag)
+    if not result.result_set:
+        return
+    if narrative is not None:
+        records, writes = [], []
+        try:
+            journalled = sdk._emit_event(
+                NARRATIVE_RECORD_TYPE, record_sink=records, write_sink=writes,
+                **narrative)
+            _report_narrative_home(
+                session_id=session_id, outcome=records[0] if records else None,
+                journalled=journalled,
+                journal_skipped=bool(writes and not writes[0].appended))
+        except Exception:
+            _logger.exception("capture narrative write failed (session %s)", session_id)
     # The checkpoint completion rides the same worker as the terminal write so
     # an awaiter cancellation can no longer skip it and leave a pending window
     # behind a landed success.
@@ -1540,8 +1556,8 @@ def _capture_tail_failed(task, proj, session_id, state) -> None:
         # runs on the loop thread.
         try:
             _submit_off_loop(
-                _CAPTURE_MARKER_EXECUTOR, _capture_abandoned_marker,
-                proj, session_id, state.get("lane") or _capture_lane())
+                _CAPTURE_MARKER_EXECUTOR, _record_capture_abandonment,
+                proj, session_id, state.get("lane") or _capture_lane(), state.get("sdk"))
         except Exception:  # pragma: no cover — pool shut down
             _logger.exception(
                 "abandoned-capture marker submit failed (session %s)",
@@ -1909,7 +1925,8 @@ class _CaptureAttempt:
             if finalized or not attempted:
                 return None
             if kind == "abandon":
-                if not _capture_abandoned_marker(self.proj, self.session_id, lane):
+                if not _record_capture_abandonment(
+                        self.proj, self.session_id, lane, self.state.get("sdk")):
                     self._record_unpersisted_abandon(kind, lane)
             else:
                 _clear_capture_phase(self.proj, self.session_id)
@@ -2530,7 +2547,7 @@ def _org_default_namespace(org_id: str) -> str | None:
     return _moved_default_namespace(org_id, graph_name)
 
 
-def _org_default_graph(org_id: str) -> tuple[str | None, str | None]:
+def _org_default_graph(org_id: str, *, provision: bool = False) -> tuple[str | None, str | None]:
     """BOTH answers about the org's default graph — from ONE instant.
 
     ``(moved_namespace, default_graph_id)``: the namespace an org-wide open must
@@ -2557,10 +2574,14 @@ def _org_default_graph(org_id: str) -> tuple[str | None, str | None]:
 
     FAIL-SOFT, for `_org_default_namespace`'s reason: an unreadable control plane
     yields ``(None, None)`` — the historical open and NO tenant, which is the
-    fail-closed ``no_tenant`` direction (#9192), never a guess.
+    fail-closed ``no_tenant`` direction (#9192), never a guess. Onboarding
+    (``provision=True``) must instead resolve the row or refuse before seeding,
+    since a repeated seed reuses existing anchors without writing them again.
     """
     from tortoise.supabase_control import (
+        _default_graph_row_with_status,
         default_graph_row_for,
+        ensure_default_graph_row,
         get_control_plane,
         is_supabase_enabled,
     )
@@ -2570,9 +2591,26 @@ def _org_default_graph(org_id: str) -> tuple[str | None, str | None]:
         # its record could name — do not pay a control-plane call to learn that.
         return None, None
     hint = _resolved_default_namespace.get()
-    if hint is not None and hint[0] == org_id:
+    if hint is not None and hint[0] == org_id and (not provision or hint[2]):
         return _moved_default_namespace(org_id, hint[1]), hint[2]
-    row = default_graph_row_for(get_control_plane(), org_id)
+    if provision:
+        # Signup can reach onboarding before any credential has resolved the
+        # default. Never interpret a failed lookup as permission to provision.
+        try:
+            cp = get_control_plane()
+            row, unreadable = _default_graph_row_with_status(cp, org_id)
+            if row is None and not unreadable:
+                ensure_default_graph_row(cp, org_id)
+                # A concurrent promotion can change both answers during mint.
+                row = default_graph_row_for(cp, org_id)
+        except Exception:
+            _logger.exception("onboarding default graph resolution failed")
+            row = None
+        if not row or not row.get("id"):
+            raise HTTPException(status_code=503,
+                                detail="Onboarding graph unavailable — retry later")
+    else:
+        row = default_graph_row_for(get_control_plane(), org_id)
     if row is None:
         return None, None
     return (_moved_default_namespace(org_id, row.get("namespace")),
@@ -32355,9 +32393,9 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                 # while this write is pending.
                 try:
                     slot.hold_until(_submit_off_loop(
-                        _CAPTURE_MARKER_EXECUTOR, _capture_abandoned_marker,
+                        _CAPTURE_MARKER_EXECUTOR, _record_capture_abandonment,
                         _state.get("proj"), _resolved_session_id,
-                        _state.get("lane") or _capture_lane()))
+                        _state.get("lane") or _capture_lane(), _state.get("sdk")))
                 except Exception:  # pragma: no cover - pool shut down
                     _logger.exception("abandoned-capture marker submit failed")
             raise
@@ -32486,6 +32524,13 @@ def _capture_lane() -> str:
     return "m2" if os.environ.get("TORTOISE_SESSION_EXTRACTOR") == "m2" else "v2"
 
 
+def _record_capture_abandonment(proj, session_id: str, lane: str, sdk) -> bool:
+    matched = _capture_abandoned_marker(proj, session_id, lane)
+    if matched and sdk is not None:
+        _record_capture_outcome(sdk, session_id, False, lane, None)
+    return matched
+
+
 def _capture_abandoned_marker(proj, session_id: str, lane: str) -> bool:
     """#3129 (reviewer P1): mark a capture attempt that was ABANDONED as failed.
 
@@ -32548,14 +32593,14 @@ def _capture_abandoned_marker(proj, session_id: str, lane: str) -> bool:
         # `[[False, 'v2', 'queued']]` after the marker landed). FalkorDB deletes
         # on `SET n.prop = null`, which is the same mechanism `_report_capture`'s
         # terminal write relies on.
-        proj.g.query(
+        result = proj.g.query(
             "MATCH (s:Session {id:$sid}) "
             "SET s.capture_ok=false, s.capture_extractor=$extractor, "
             "    s.capture_extraction_phase=null, "
-            "    s.capture_extraction_phase_at=null",
+            "    s.capture_extraction_phase_at=null RETURN s.id",
             params={"sid": session_id, "extractor": lane},
             timeout=_CAPTURE_ABANDON_MARKER_TIMEOUT_MS)
-        return True
+        return bool(result.result_set)
     except Exception:
         _logger.exception("abandoned-capture marker write failed (session %s)", session_id)
         return False
@@ -33811,6 +33856,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             attempt=attempt,
             attempted=True,
             proj=proj,
+            sdk=sdk,
             lane=_capture_lane(),
             deferred_start=first_extraction,
         )
@@ -34260,6 +34306,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # two extra graph round trips they cannot observe would be pure cost.
     _capture_phase_view = {"phase": "queued", "armed": False}
     _log_slow_record()
+    stories: list[str] = []
 
     async def _extract_capture(*, detach_stages: bool = False) -> dict:  # the extraction lane
         """The post-record half of a capture: extract, then report what happened.
@@ -34549,6 +34596,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     now,
                     master=tenant_master,
                     attempt=attempt,
+                    narrative_sink=stories,
                 )
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
@@ -35785,22 +35833,23 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     diagnostic = {**diagnostic,
                                   "_capture_revision": max(graph_revision, record_revision) + 1}
                 _diag_text = _capture_diagnostics_stored(diagnostic)
+                narrative = _narrative_carrier(
+                    stories[0] if stories else None, None,
+                    session_id=session_id, event_id=_session_capture_event_id(session_id),
+                    captured_at=now)
                 if attempt is not None:
                     cfut = attempt.submit_status(
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
                         _capture_extractor_record, _diag_text, sdk, attempt,
-                        work, _journal_failures_before)
+                        work, _journal_failures_before, narrative)
                     await asyncio.wrap_future(cfut)
                 else:
-                    # Direct/MCP callers without an attempt keep the legacy
-                    # inline path unchanged, sharing the one terminal-write
-                    # statement (and its Cypher census site).
                     await _run_off_loop(
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
                         _capture_extractor_record, _diag_text, sdk, None,
-                        work, _journal_failures_before)
+                        work, _journal_failures_before, narrative)
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
@@ -36090,6 +36139,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         attempt = _CaptureAttempt(
             _attempt_loop, slot, proj, session_id, state)
         state["attempt"] = attempt
+        state["sdk"] = sdk
 
     _handed_off_attempt = False
     try:
@@ -37393,7 +37443,7 @@ def _execute_commit_writes(
         # The journal stamps the authenticated actor on the envelope.
         proj._fold_session_recorded({"id": session_id, "created_at": now, "actor_user_id": actor})
 
-    proj.g.query(
+    totals = proj.g.query(
         "OPTIONAL MATCH (r:CommitRecord {client_commit_id:$cid}) "
         "WITH collect(r) AS recs "
         "WITH recs, all(x IN recs WHERE x.value_nodes_declared IS NULL) "
@@ -37409,11 +37459,17 @@ def _execute_commit_writes(
         "    s.updated_at=$now "
         "FOREACH (x IN [y IN recs WHERE y IS NOT NULL AND "
         "               y.value_nodes_declared IS NULL] | "
-        "         SET x.value_nodes_declared = $created)",
+        "         SET x.value_nodes_declared = $created) "
+        "RETURN s.commit_count, s.draft_count, s.value_nodes_created",
         params={"cid": payload.client_commit_id, "sid": session_id,
                 "now": now, "created": reconcile.net_new,
                 "drafts": drafts},
-    )
+    ).result_set
+    # Carry the post-guard totals, never deltas that a replay would add again.
+    commits, drafts, created = totals[0]
+    if sdk._emit_event("SessionRecorded", id=session_id, commit_count=commits,
+                       draft_count=drafts, value_nodes_created=created) is False:
+        raise RuntimeError("commit session totals were not recorded")
 
     # ── 2. Document transcript (D10, ONTOLOGY v3.15 §4.4: a document is a
     # :Source) — deterministic id, replay-safe MERGE. NO content on the
@@ -56607,6 +56663,7 @@ def _emit_context_injection_telemetry(
     org: dict, *, surface: str, result: object, latency_ms: int,
     session_id: str | None = None, turn_index: int | None = None,
     strategy: str | None = None,
+    surfaced_scores: dict | None = None,
 ) -> None:
     """Schedule best-effort injection telemetry off the request path (#17224).
 
@@ -56625,6 +56682,7 @@ def _emit_context_injection_telemetry(
             _mf.resolve_tenant(org),
             surface=surface,
             surfaced_ids=ids,
+            surfaced_scores=surfaced_scores,
             session_id=session_id,
             turn_index=turn_index,
             strategy=strategy,
@@ -56909,12 +56967,20 @@ async def volunteer_context(
             detail={"error_code": e.code, "message": e.message},
         ) from e
 
-    def _finish_context(result: dict, *, strategy: str | None = None) -> dict:
+    scores_sink: dict[str, dict] = {}
+
+    def _finish_context(
+        result: dict,
+        *,
+        strategy: str | None = None,
+        surfaced_scores: dict[str, dict] | None = None,
+    ) -> dict:
         _emit_context_injection_telemetry(
             org, surface="turn_recall", result=result,
             latency_ms=int((_time.monotonic() - t0) * 1000),
             session_id=body.session_id, turn_index=body.turn_index,
             strategy=strategy if strategy is not None else body.turn_policy,
+            surfaced_scores=surfaced_scores,
         )
         return result
 
@@ -56971,7 +57037,10 @@ async def volunteer_context(
         _vol_ceiling_s = SLO_MS * 8 / 1000.0
 
         def _run_volunteer():
-            from tortoise.volunteer import pipeline_deadline_scope
+            from tortoise.volunteer import (
+                pipeline_deadline_scope,
+                telemetry_scores_scope,
+            )
 
             # Leave a small margin under the route ceiling so the synchronous
             # pipeline stops between stages and releases this bounded worker,
@@ -56979,7 +57048,7 @@ async def volunteer_context(
             # cancel a thread) and saturating the 8-worker pool.
             _remaining_s = max(
                 0.0, _vol_ceiling_s - 0.2 - (_time.monotonic() - t0))
-            with pipeline_deadline_scope(_remaining_s):
+            with pipeline_deadline_scope(_remaining_s), telemetry_scores_scope(scores_sink):
                 return sdk._volunteer_context(
                     window,
                     body.session_id, body.prior_context,
@@ -57039,7 +57108,10 @@ async def volunteer_context(
             "volunteer_context SLO breach: %.0f ms > %d ms → degraded timeout",
             elapsed_ms, SLO_MS)
         return _finish_context(degraded_response(DEGRADED_TIMEOUT))
-    return _finish_context(result)
+    return _finish_context(
+        result,
+        surfaced_scores=dict(scores_sink) if scores_sink else None,
+    )
 
 
 @app.get("/v1/issue-insight", dependencies=[Depends(_bounded_read_admission)])
@@ -60538,7 +60610,7 @@ def _run_onboarding_seed(org_id: str, *, org_name: str | None = None,
     # the seed OPENS and the tenant it FILES UNDER from a single `public.graphs`
     # read, so a promotion committing between two reads cannot leave the seed
     # writing the demoted graph while naming the promoted one (#10180 review).
-    moved, tenant = _org_default_graph(org_id)
+    moved, tenant = _org_default_graph(org_id, provision=True)
     sdk = _org_sdk_from_name(org_id, moved)
     _bind_default_graph_record_tenant(sdk, org_id, default_graph_id=tenant)
     try:
@@ -60718,7 +60790,7 @@ def _run_starter_seed(org_id: str, *, org_name: str | None = None,
     # bind that graph's record tenant (see _bind_default_graph_record_tenant).
     # ⛔ Both answers from ONE `public.graphs` read (`_org_default_graph`), for
     # `_run_onboarding_seed`'s reason: two reads straddle a promotion.
-    moved, tenant = _org_default_graph(org_id)
+    moved, tenant = _org_default_graph(org_id, provision=True)
     sdk = _org_sdk_from_name(org_id, moved)
     _bind_default_graph_record_tenant(sdk, org_id, default_graph_id=tenant)
     try:

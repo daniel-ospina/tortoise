@@ -40,6 +40,8 @@ PRICING MAP (USD per 1M tokens; verified 2026-09, newest rows 2026-12-29):
   openai / gpt-4o-2024-08-06                    in 2.50  out 10.00
   openrouter / gpt-4o-2024-08-06                in 2.625 out 10.50 (ESTIMATED: OpenAI list + ~5% platform fee)
   venice / deepseek-v4-flash                    in 0.138 out 0.275 (ESTIMATED)
+  venice / qwen-4-35b-a3b                       in 0.04  out 0.30
+  perplexity / pplx-decider-flash-v1.3          in 0.01  out 0.00
   fireworks / deepseek-v4p1-flash               in 0.30  out 1.20  cache 0.006
   fireworks / deepseek-v4p1-flash-1017          in 0.30  out 1.20  cache 0.006
   fireworks / deepseek-v4p1-flash-1214          in 0.15  out 0.60  cache 0.003
@@ -92,9 +94,11 @@ RATE_TABLE = "tortoise.token_rates.PRICING_MAP"
 #: 2026-10-25 (``deepseek-flash`` alias, #8486 F1 — the id a measured pilot
 #: served had no row, so the meter priced that lane at $0.0); 2026-12-28
 #: (``fireworks`` + ``together`` Western zero-retention lanes, #14348 — no
-#: row existed so 100% of those calls were unpriced); unchanged when the map
-#: moved here (#5058) — the VALUES did not move, so the version did not
-#: move, and a row priced before the move stays comparable.
+#: row existed so 100% of those calls were unpriced); 2026-12-29
+#: (``perplexity/pplx-decider-flash-v1.3`` and ``venice/qwen-4-35b-a3b``,
+#: #16175); unchanged when the map moved here (#5058) — the VALUES did not
+#: move, so the version did not move, and a row priced before the move
+#: stays comparable.
 RATE_TABLE_VERSION = "2026-12-29"
 
 
@@ -236,6 +240,12 @@ PRICING_MAP: dict[str, dict[str, dict]] = {
                        "venice.ai DIRECT API not separately verified"),
             "verified_on": "2026-09-03", "estimated": True,
             "note": "VeniceModel calls venice.ai native — verify"},
+        "qwen-4-35b-a3b": {
+            "prompt_per_1m": 0.04, "completion_per_1m": 0.30,
+            "cache_read_per_1m": None,
+            "source": "venice.ai/pricing (qwen-4-35b-a3b)",
+            "verified_on": "2026-12-29", "estimated": False,
+            "note": "Sparse MoE 35B/3.8B active; non-thinking extraction route"},
     },
     "fireworks": {
         "deepseek-v4p1-flash": {

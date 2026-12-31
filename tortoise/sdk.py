@@ -32051,6 +32051,7 @@ class TortoiseSDK:
         model_override: object = None,
         token_budget: int | None = None,
         on_usage=None,
+        narrative_sink: list[str] | None = None,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -32420,6 +32421,11 @@ class TortoiseSDK:
                 "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
+        # The commit payload truncates S1 at 4,000 characters. Check the full
+        # text before releasing it to hosted capture, including the omitted tail.
+        story = None
+        if narrative_sink is not None and extract_mode == "session":
+            story = out.get("story_arc", payload.get("story_arc"))
         # Check the complete extraction before writing any of its entities
         # or points. A model can produce sensitive text absent from the input.
         proposed_points = payload.get("points") or []
@@ -32431,6 +32437,8 @@ class TortoiseSDK:
                 k: v for k, v in payload.items()
                 if k != "points" and v is not None and v != "" and v != [] and v != {}
             }
+            if isinstance(story, str) and story.strip() and story != payload.get("story_arc"):
+                _non_point["session_narrative"] = story
             if _non_point:
                 _ep.check_ep_write(
                     _json.dumps(_non_point, ensure_ascii=False, sort_keys=True, default=str)
@@ -34065,6 +34073,8 @@ class TortoiseSDK:
                 warnings.append(
                     f"{type(_fp_exc).__name__}: document fingerprint not "
                     "recorded — the next identical ingest will re-extract")
+        if narrative_sink is not None and isinstance(story, str) and story.strip():
+            narrative_sink.append(story)
         return extracted, meta
 
     @_declares_apply_first_write_lane("_materialize_session_source")
@@ -35505,9 +35515,7 @@ class TortoiseSDK:
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
                 if _cache_denial is not None or not _ev_resident:
-                    _sel_sink: list | None = (
-                        [] if _cache_denial is not None and self._pg_record_scope() is not None
-                        else None)
+                    _sel_sink: list | None = [] if self._pg_record_scope() is not None else None
                     _sel_committed = self._journal_entity_mutation(
                         "Event", to_id, "revise", _record_sink=_sel_sink,
                         state={"endedAt": _stamp, "status": "live"})
@@ -35519,6 +35527,16 @@ class TortoiseSDK:
                     if _sel_committed is not True or not _record_sink_confirmed(_sel_sink):
                         if _cache_denial is not None:
                             _raise_cache_fold_quota_exceeded(_cache_denial)
+                        if _sel_committed is True:
+                            from .exceptions import WriteNotLandedError
+
+                            raise WriteNotLandedError(
+                                to_id,
+                                getattr(_proj_sel, "graph_name", None),
+                                operation="link_entities(selectedIn)",
+                                record="EntityMutated",
+                                record_committed=True,
+                            )
                         from .live_write import raise_write_not_landed
                         raise_write_not_landed(
                             to_id, getattr(_proj_sel, "graph_name", None), [],
@@ -80841,6 +80859,8 @@ class TortoiseSDK:
                     raise_write_not_landed(
                         id_val, getattr(proj, "graph_name", None), _ce_ws,
                         operation=f"create_{label.lower()}")
+                # On the append path a refused fold leaves a replayable EventRecorded
+                # line even though the caller receives QuotaExceededError (#17771).
                 if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 if _notify_ep_committed:
@@ -97835,8 +97855,11 @@ class TortoiseSDK:
                 return False
         for s, t in pairs:
             _edge_sink: list | None = (
-                [] if _cache_denial is not None and relation in ("consideredIn", "selectedIn")
-                and self._pg_record_scope() is not None else None)
+                []
+                if relation in ("consideredIn", "selectedIn")
+                and self._pg_record_scope() is not None
+                else None
+            )
             _rc = self._emit_event(
                 "DirectEdgeCreated",
                 record_sink=_edge_sink,
@@ -97857,6 +97880,16 @@ class TortoiseSDK:
             if _rc is not True or not _record_sink_confirmed(_edge_sink):
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
+                if _rc is True:
+                    from .exceptions import WriteNotLandedError
+
+                    raise WriteNotLandedError(
+                        f"{s['value']}->{t['value']}:{relation}",
+                        getattr(proj, "graph_name", None),
+                        operation="create_edge",
+                        record="DirectEdgeCreated",
+                        record_committed=True,
+                    )
                 return False
         self._mark_cache_skipped_write()
         if _cache_denial is not None:
