@@ -37442,10 +37442,18 @@ async def _record_capture_error_outcome(org, session_id, harness, detail, *,
     gen_key = f"_capture_error_generation_{harness}"
 
     def update(state):
+        # #17882 review P2: this path writes the SAME per-harness dashboard key
+        # as the refusal wrappers, so every APPLIED write or clear must take a
+        # generation in the shared intent map too. Without it the map kept the
+        # abandoned refusal's `(gen, "boom")` after a success cleared the key,
+        # and the fenced worker converged on — repainted — that stale failure.
+        # A guarded no-op below returns BEFORE registering: the newest decision
+        # for this key is still whatever the passed guard says it is.
         if detail is not None:
             state[key] = detail
             state[owner_key] = owner
             state[gen_key] = secrets.token_hex(8)
+            _capture_last_error_generation(org["org_id"], harness, detail)
             return
         current = state.get(key)
         if recovery:
@@ -37466,6 +37474,7 @@ async def _record_capture_error_outcome(org, session_id, harness, detail, *,
         state[key] = None
         state.pop(owner_key, None)
         state.pop(gen_key, None)
+        _capture_last_error_generation(org["org_id"], harness, None)
 
     await _mutate_jsonb_state_cas_off_loop(org["org_id"], update, describe="capture outcome")
 

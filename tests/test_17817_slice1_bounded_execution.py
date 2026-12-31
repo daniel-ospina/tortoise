@@ -303,11 +303,28 @@ def test_abandoned_error_write_cannot_revive_a_cleared_failure(
 
     monkeypatch.setattr(ha, "_record_capture_last_error", _write)
 
+    # The clear is driven through the PRODUCTION clear path
+    # (`_record_capture_error_outcome`, #17742) — not a refusal wrapper with
+    # `detail=None`, a shape no production caller produces. The old test
+    # exercised the fence against itself and missed that the production clear
+    # never took a generation in the shared intent map (#17882 review P2).
+    key = ha._capture_last_error_key("pi")
+    assert key
+    persisted: dict = {key: "boom (ref: ref1)"}
+
+    async def _fake_cas(org_id, mutate, *, describe):
+        return mutate(persisted)
+
+    monkeypatch.setattr(ha, "_mutate_jsonb_state_cas_off_loop", _fake_cas)
+
     async def _run() -> None:
         # The refusal's write is abandoned at its bound ...
         await ha._record_capture_last_error_off_loop("org-1", "pi", "boom")
         # ... a newer success CLEARS the same key ...
-        await ha._record_capture_last_error_off_loop("org-1", "pi", None)
+        await ha._record_capture_error_outcome(
+            {"org_id": "org-1"}, "sess-1", "pi", None, recovery=True,
+            legacy_error_ref="ref1")
+        assert persisted[key] is None, "the success clear did not apply"
         # ... and only then does the abandoned worker finish.
         gate.set()
         deadline = time.monotonic() + 3.0
