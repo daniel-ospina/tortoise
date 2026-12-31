@@ -1058,6 +1058,42 @@ def test_sqlite_mixed_case_ledger_replay_returns_duplicate_without_writing(
         with pytest.raises(osink.OutcomeSinkConflictError):
             sink.ingest(_payload("rcpt-mixed-case", likes=999))
         assert writer_calls == []
+
+        # Same-name SQLite VIEW must fail closed before invoking writer or touching the graph.
+        view_ledger = tmp_path / "view-ledger.sqlite"
+        with sqlite3.connect(view_ledger) as conn:
+            conn.execute(
+                "CREATE TABLE backing_receipts ("
+                "graph_id TEXT NOT NULL, "
+                "receipt_id TEXT NOT NULL, "
+                "window TEXT NOT NULL, "
+                "schema_version TEXT NOT NULL, "
+                "payload_json TEXT NOT NULL, "
+                "ingested_at TEXT NOT NULL)",
+            )
+            conn.execute(
+                "INSERT INTO backing_receipts VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    canon_gid,
+                    normalized["receipt_id"],
+                    normalized["metrics_snapshot"]["window"],
+                    osink.OUTCOME_SINK_SCHEMA_VERSION,
+                    json.dumps(normalized, sort_keys=True),
+                    "2026-12-31T00:00:00+00:00",
+                ),
+            )
+            conn.execute(
+                "CREATE VIEW OUTCOME_SINK_RECEIPTS AS SELECT * FROM backing_receipts",
+            )
+            conn.commit()
+        view_sink = osink.OutcomeSink(sdk=sdk, store_path=view_ledger, graph_id=canon_gid)
+        with pytest.raises(osink.OutcomeSinkCorruptionError):
+            view_sink.ingest(payload)
+        assert writer_calls == []
+        _, expected_eid = osink.derive_outcome_identity(canon_gid, "rcpt-mixed-case", "24h")
+        assert sdk._get_proj().g.query(
+            "MATCH (e:Event {id: $eid}) RETURN e", params={"eid": expected_eid},
+        ).result_set == []
     finally:
         sdk.close()
 

@@ -1253,8 +1253,9 @@ class OutcomeSink:
 
         try:
             table_row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' "
-                "AND name='outcome_sink_receipts' COLLATE NOCASE"
+                "SELECT type FROM sqlite_master "
+                "WHERE name='outcome_sink_receipts' COLLATE NOCASE "
+                "AND type IN ('table', 'view', 'index')"
             ).fetchone()
         except (sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
             raise OutcomeSinkUnavailableError(
@@ -1262,6 +1263,10 @@ class OutcomeSink:
             ) from exc
         if table_row is None:
             return None
+        if table_row[0] != "table":
+            raise OutcomeSinkCorruptionError(
+                "SQLite outcome ledger name is occupied by a non-table object",
+            )
         try:
             row = conn.execute(
                 "SELECT schema_version, payload_json FROM outcome_sink_receipts "
