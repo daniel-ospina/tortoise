@@ -26011,7 +26011,7 @@ def _orphan_step_fixtures(tmp: Path) -> None:
     (tmp / "redislite-hygiene-end.json").write_text(json.dumps({
         "own_roots": ["/tmp/tt_fixture"],
         "sweep": {"reaped": 0, "exited": 0, "cleared": True, "left": 0,
-                  "before": 0, "own_left": 0},
+                  "before": 0, "own_left": 0, "declined_left_pids": []},
     }))
 
 

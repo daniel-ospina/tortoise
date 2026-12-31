@@ -20,7 +20,8 @@
 #     and `left` is produced by the very same probe as the workflow's `COUNT`,
 #     one step later — so neither alone can detect a sweep whose own
 #     measurement is broken. A `{reaped, exited, cleared, left, before,
-#     own_left}` report is therefore accepted when the count/probe agreement
+#     own_left, declined_left_pids}` report is therefore accepted when the
+#     count/probe agreement
 #     and the accounting identity hold, with `cleared` a diagnostic flag that
 #     does not decide the verdict at any measured `COUNT` (#4989):
 #       * the ATTRIBUTED count/probe agreement: `own_now <= own_left`.
@@ -169,7 +170,8 @@
 #                               decide the verdict; the same rule applies at any
 #                               `cleared`.
 #   {reaped, exited, cleared,
-#     left, before, own_left}  → the ATTRIBUTED bound `own_left` plus the
+#     left, before, own_left,
+#     declined_left_pids}     → the ATTRIBUTED bound `own_left` plus the
 #                               positive controls above (the attributed
 #                               count/probe agreement and the
 #                               `reaped + exited + left >= before` accounting
