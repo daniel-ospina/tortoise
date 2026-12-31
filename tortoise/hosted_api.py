@@ -73602,10 +73602,22 @@ async def webhooks_stripe(request: Request):
                     raw_uid = meta.get("user_id")
                     distinct_id = str(raw_uid) if _is_uuid_shape(raw_uid) else org_id
                     import uuid as _uuid
-                    event_uuid = str(_uuid.uuid5(
-                        _uuid.NAMESPACE_URL,
-                        f"tortoise:{event_id}:{conversion}",
-                    ))
+                    # Prefer the Stripe subscription id so the two events of
+                    # one paid activation (an out-of-order
+                    # checkout.session.completed + customer.subscription.updated
+                    # pair) share a PostHog dedup uuid; fall back to the
+                    # upstream event id when no subscription id is present.
+                    sub_ref = data.get("subscription")
+                    if not isinstance(sub_ref, str) or not sub_ref:
+                        sub_ref = (data.get("id")
+                                   if etype == "customer.subscription.updated"
+                                   else None)
+                    dedup_key = (
+                        f"tortoise:{sub_ref}:{conversion}:{tier}"
+                        if isinstance(sub_ref, str) and sub_ref
+                        else f"tortoise:{event_id}:{conversion}"
+                    )
+                    event_uuid = str(_uuid.uuid5(_uuid.NAMESPACE_URL, dedup_key))
                     emit = (subscription_started
                             if conversion == "subscription_started"
                             else plan_upgraded)

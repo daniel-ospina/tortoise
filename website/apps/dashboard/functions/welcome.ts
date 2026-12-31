@@ -103,10 +103,28 @@ function oauthConversionPage(target: string): string {
 (function () {
   var target = ${jsString(target)};
   var redirected = false;
+  var conversionPushed = false;
   function finish() {
     if (redirected) return;
     redirected = true;
     window.location.replace(target);
+  }
+  function pixelReady() {
+    // The consent-gated GTM container (consent.js) loads gtm.js async, which
+    // loads the X pixel (uwt.js); uwt.js installs twq.exe. Navigating before
+    // that aborts the pending beacon, so wait for it — bounded, so a blocked
+    // or absent tag can never strand the sign-in.
+    try {
+      return !!(window.twq && typeof window.twq.exe === "function");
+    } catch (e) { return false; }
+  }
+  function navigateAfterBeacon() {
+    var deadline = Date.now() + 2500;
+    function poll() {
+      if (pixelReady() || Date.now() >= deadline) { finish(); return; }
+      setTimeout(poll, 100);
+    }
+    poll();
   }
   function boot() {
     // Never strand the sign-in on a stalled telemetry request.
@@ -131,6 +149,7 @@ function oauthConversionPage(target: string): string {
               email: r.data.email || "",
               conversion_id: r.data.conversion_id,
             });
+            conversionPushed = true;
           } catch (e) { /* dataLayer push is best-effort */ }
         }
       })
@@ -141,7 +160,7 @@ function oauthConversionPage(target: string): string {
           granted = (typeof window.consentState === "function") &&
             window.consentState() === "granted";
         } catch (e) { granted = false; }
-        if (granted) setTimeout(finish, 600);
+        if (granted && conversionPushed) navigateAfterBeacon();
         else finish();
       });
   }

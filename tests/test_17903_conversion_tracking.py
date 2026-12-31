@@ -219,7 +219,7 @@ def test_checkout_completed_emits_one_deduped_subscription_started(
     started = [e for e in events if e["event"] == "subscription_started"]
     assert len(started) == 1, events
     expected_uuid = str(uuid.uuid5(
-        uuid.NAMESPACE_URL, "tortoise:evt_17903_checkout:subscription_started"))
+        uuid.NAMESPACE_URL, "tortoise:sub_1:subscription_started:pro"))
     assert started[0] == {
         "event": "subscription_started",
         "distinct_id": UID,
@@ -256,7 +256,7 @@ def test_subscription_upgrade_emits_plan_upgraded_and_same_tier_does_not(
         "currency": "usd", "utm_source": "x",
     }
     assert upgraded[0]["uuid"] == str(uuid.uuid5(
-        uuid.NAMESPACE_URL, "tortoise:evt_17903_upgrade:plan_upgraded"))
+        uuid.NAMESPACE_URL, "tortoise:sub_up:plan_upgraded:pro"))
 
     same_tier = {
         "type": "customer.subscription.updated", "id": "evt_17903_same",
@@ -349,6 +349,37 @@ def test_previous_tier_read_failure_returns_500_without_claiming(
     assert seen == [], "a failed pre-read must leave the webhook marker unclaimed"
     assert not [e for e in events if e["event"] in (
         "plan_upgraded", "subscription_started")]
+
+
+def test_same_activation_events_share_the_dedup_uuid(registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.stripe_customer_id='cus_1', t.tier='free'",
+        params={"id": org_id})
+    sub_updated = {
+        "type": "customer.subscription.updated", "id": "evt_17903_first",
+        "data": {"object": {
+            "id": "sub_1", "customer": "cus_1", "status": "active",
+            "currency": "usd", "current_period_end": 9999999999,
+            "metadata": {"user_id": UID},
+            "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+        }},
+    }
+    checkout = {
+        "type": "checkout.session.completed", "id": "evt_17903_second",
+        "data": {"object": {
+            "client_reference_id": org_id, "customer": "cus_1",
+            "customer_details": {"email": "owner@example.com"},
+            "subscription": "sub_1", "currency": "usd",
+            "metadata": {"org_id": org_id, "user_id": UID,
+                         "price_id": "price_200proMM"},
+        }},
+    }
+    assert _webhook(tc, monkeypatch, sub_updated).status_code == 200
+    assert _webhook(tc, monkeypatch, checkout).status_code == 200
+    started = [e for e in events if e["event"] == "subscription_started"]
+    assert len(started) == 2, events
+    assert started[0]["uuid"] == started[1]["uuid"]
 
 
 def test_cancel_and_telemetry_outage_do_not_emit_or_fail(registry, events, monkeypatch):
