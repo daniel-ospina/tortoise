@@ -6540,6 +6540,15 @@ class TestLeanRebuildInvariants17248:
         ("We never included that in the Pro tier.", False),
         ("I was wrong about that.", False),
         ("That summary about Globex was wrong.", False),
+        ("We no longer offer that anywhere.", False),
+        ("We retracted that claim.", False),
+        ("We removed that, and we were wrong.", False),
+        ("We do not include that at all.", False),
+        ("We removed that by mistake.", False),
+        ("We no longer include that into the bundle.", False),
+        ("That report was accurate but the claim was wrong.", False),
+        ("Those claims were wrong.", False),
+        ("Those invoices were withdrawn.", True),
     ])
     def test_containment_followup_scope(self, followup: str, keep: bool) -> None:
         intro = "Basic includes SSO."
