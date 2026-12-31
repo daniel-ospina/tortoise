@@ -785,7 +785,8 @@ def test_commit_supersede_notifies_successor_before_supersede_failure():
 
     sdk = Mock()
     sdk._create_point.return_value = {"id": "pt_succ"}
-    sdk._get_proj.return_value.g.query.return_value.result_set = []
+    # The session upsert returns commits, drafts and newly created nodes.
+    sdk._get_proj.return_value.g.query.return_value.result_set = [[1, 0, 1]]
     sdk.supersede_knowledge.side_effect = RuntimeError("supersede boom")
     pr = SimpleNamespace(
         action="supersede", existing_id="pt_prior", supersede_id="pt_succ",
