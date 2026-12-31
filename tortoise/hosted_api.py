@@ -73690,6 +73690,15 @@ async def webhooks_stripe(request: Request):
                     price_tier = _tier_for_price_id(_price_id_from_payload(data))
                     if price_tier:
                         conversion_tier = price_tier
+                elif etype == "checkout.session.completed":
+                    # A transient subscription-fetch failure leaves the stored
+                    # tier stale (an existing free org stays free); the session
+                    # metadata carries the server-resolved price id.
+                    meta_obj = data.get("metadata")
+                    meta_obj = meta_obj if isinstance(meta_obj, dict) else {}
+                    price_tier = _tier_for_price_id(meta_obj.get("price_id"))
+                    if price_tier:
+                        conversion_tier = price_tier
                 previous_tier = prev_tier
                 activation_retry = False
                 if (etype == "customer.subscription.updated"

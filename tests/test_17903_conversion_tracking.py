@@ -441,6 +441,34 @@ def test_unpaid_or_incomplete_subscription_emits_no_conversion(
         "plan_upgraded", "subscription_started")], events
 
 
+def test_checkout_uses_metadata_tier_when_subscription_fetch_fails(
+        registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='free', t.stripe_customer_id='cus_mt'",
+        params={"id": org_id})
+
+    def _boom(self, sid):
+        raise RuntimeError("stripe temporarily unavailable")
+
+    monkeypatch.setattr(StripeClient, "get_subscription", _boom)
+    checkout = {
+        "type": "checkout.session.completed", "id": "evt_17903_meta_tier",
+        "data": {"object": {
+            "client_reference_id": org_id, "customer": "cus_mt",
+            "customer_details": {"email": "owner@example.com"},
+            "subscription": "sub_mt", "currency": "usd",
+            "payment_status": "paid",
+            "metadata": {"org_id": org_id, "user_id": UID,
+                         "price_id": "price_200proMM"},
+        }},
+    }
+    assert _webhook(tc, monkeypatch, checkout).status_code == 200
+    started = [e for e in events if e["event"] == "subscription_started"]
+    assert len(started) == 1, events
+    assert started[0]["properties"]["tier"] == "pro"
+
+
 def test_unpaid_checkout_session_emits_no_conversion(
         registry, events, monkeypatch):
     tc, sdk, org_id = registry
