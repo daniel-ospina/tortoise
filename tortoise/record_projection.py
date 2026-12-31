@@ -5608,7 +5608,7 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
             CROSS JOIN LATERAL (SELECT COALESCE(src->'sources', src->'scope_ids') AS ids) s
             WHERE json_typeof(src->'alias') = 'string'
         ), normalized AS (
-            SELECT *, btrim(regexp_replace(normalize(spelling, NFKC),
+            SELECT *, btrim(regexp_replace(normalize(translate(spelling, '‘’ʼ', repeat(chr(39), 3)), NFKC),
                 '{ws}+', ' ', 'g')) AS nfkc FROM spellings
         ), folded AS (
             SELECT *, regexp_replace(btrim(CASE WHEN octet_length(nfkc) = length(nfkc)
@@ -5617,14 +5617,15 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
                       FROM unnest(string_to_array(nfkc, NULL)) WITH ORDINALITY letters(ch, pos))
                 END) COLLATE "default", '^(?:(?:the|an|a)(?=[[:space:]_])[[:space:]]*)+', '') AS raw
             FROM normalized
+        ), unhashed AS (
+            SELECT *, regexp_replace(raw, '^#+(?=\w)', '') AS token FROM folded
         ), separated AS (
-            SELECT *, btrim(regexp_replace(regexp_replace(regexp_replace(
-                raw, '^#+(?=\w)', ''),
+            SELECT *, btrim(regexp_replace(regexp_replace(token,
                 '(?<=\w)\.|(?<=.)[-–—−](?=.)|^[-–—−](?![[:alnum:]])|(?<![[:alnum:]])[-–—−]$', ' ', 'g'),
-                $sep$[[:space:]_\\/,;:|&'"()\[\]{{}}<>@!?‘’ʼ]+$sep$, ' ', 'g')) AS clean
-            FROM folded
+                $sep$[[:space:]_\\/,;:|&'"()\[\]{{}}<>@!?]+$sep$, ' ', 'g')) AS clean
+            FROM unhashed
         ), keyed AS (
-            SELECT *, CASE WHEN clean ~ '\w' THEN clean ELSE raw END AS key
+            SELECT *, CASE WHEN clean ~ '\w' THEN clean WHEN clean = '' THEN token ELSE raw END AS key
             FROM separated
         ), winners AS (
             SELECT DISTINCT ON (key) * FROM keyed

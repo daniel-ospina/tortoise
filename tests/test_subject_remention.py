@@ -342,16 +342,16 @@ def _unicode_events():
              aliasSources=encode_alias_sources([{"alias": a, "sources": [source]} for a in aliases]),
              ts="2026-12-01T00:00:00Z")
         for name, aliases, source in [
-            ("\tThe River", ["İstanbul", "A - B", "Acme —", "-X", "Y-"], "public"),
-            ("Ocean", ["istanbul", "B", "Acme", "X", "Y", "River"], "private"),
+            ("\tThe River", ["İstanbul", "A - B", "Acme —", "-X", "Y-", "'", "#_"], "public"),
+            ("Ocean", ["istanbul", "B", "Acme", "X", "Y", "River", "’", "_"], "private"),
         ]
     ]
 
 
 def _check_unicode(props):
-    assert props["aliases"] == ["İstanbul", "A - B", "Acme —", "-X", "Y-", "istanbul", "X", "Y"]
+    assert props["aliases"] == ["İstanbul", "A - B", "Acme —", "-X", "Y-", "'", "#_", "istanbul", "X", "Y"]
     assert alias_source_map(props["aliasSources"]) == {
-        **{key: ["public"] for key in ["i\u0307stanbul", "b", "acme", "-x", "y-"]},
+        **{key: ["public"] for key in ["i\u0307stanbul", "b", "acme", "-x", "y-", "'", "_"]},
         **{key: ["private"] for key in ["istanbul", "x", "y"]},
     }
 
