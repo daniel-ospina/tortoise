@@ -1,6 +1,6 @@
 """Server-side PostHog analytics events (#528) — account/usage telemetry.
 
-Consent framing: the events emitted here (tenant_provisioned,
+Consent framing: the events emitted here (user_signed_up, tenant_provisioned,
 api_key_created, first_api_call, onboarding_seed_complete,
 onboarding_decide_complete) are account/usage telemetry for the
 tenant lifecycle — covered by the privacy policy, with PostHog as a
@@ -24,8 +24,9 @@ Identity: distinct_id is the Supabase user UUID wherever it is resolvable
 the org id — this joins the web funnel (user_signed_up with
 distinct_id = user UUID) to server events.
 
-Once-only events have TWO shapes here, and which one applies is a property
-of the DOMAIN fact, not of this module:
+Deduplication depends on the lifecycle event:
+  * OAuth ``user_signed_up`` — only the caller that deleted the new user's
+    first-session receipt attempts capture. Delivery is best effort.
   * ``first_api_call`` — no durable once-only fact exists in the graph, so
     it keeps an in-process set (see the single-worker caveat documented on
     ``_first_api_call_seen`` below).
@@ -111,10 +112,15 @@ def capture(event: str, distinct_id: str, properties: dict | None = None) -> Non
         pass  # drop-on-failure — analytics must never break the API
 
 
+def user_signed_up(distinct_id: str, provider: str) -> None:
+    """The caller consumed the first OAuth session receipt (#17703)."""
+    capture("user_signed_up", distinct_id, {"provider": provider})
+
+
 def tenant_provisioned(
     distinct_id: str, org_id: str, org_name: str, tier: str, graph_name: str
 ) -> None:
-    """Org provisioned (server, on /internal/provision success)."""
+    """Org provisioned (server, fresh creation only)."""
     capture(
         "tenant_provisioned",
         distinct_id,

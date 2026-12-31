@@ -90,6 +90,7 @@ from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op with
     onboarding_decide_complete,
     onboarding_seed_complete,
     tenant_provisioned,
+    user_signed_up,
 )  # E1–E8 session endpoints (D1)
 from tortoise.audit_events import AuditLogger
 from tortoise.auth import (
@@ -10188,7 +10189,14 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
             _DREAM_DRAIN_GRAPHS.pop(key, None)
 
 
-# ── Rate Limiter ──────────────────────────────────────────────────
+async def _track_provision(org_id: str, name: str, graph_name: str, user_id: str | None = None) -> None:
+    """Only after fresh provision. Anonymous owners use the org id, never email."""
+    with contextlib.suppress(Exception):
+        await _telemetry_hook_off_loop(
+            functools.partial(tenant_provisioned, user_id or org_id, org_id, name, "free", graph_name),
+            op="tenant_provisioned",
+        )
+
 
 # ── Analytics middleware (D10 #577) — fire-and-forget first_api_call ──
 # Fires the activation event on data-plane writes (points/sessions/keys) using
@@ -10200,8 +10208,11 @@ class AnalyticsMiddleware(BaseHTTPMiddleware):
             if request.method == "POST" and request.url.path.startswith("/v1/"):
                 org_id = getattr(request.state, "org_id", None)
                 user_id = getattr(request.state, "user_id", None)
-                if org_id and response.status_code < 400:
-                    first_api_call(user_id or org_id, org_id, request.url.path)
+                if org_id and response.status_code < 400 and first_api_call_pending(org_id):
+                    await _telemetry_hook_off_loop(
+                        functools.partial(first_api_call, user_id or org_id, org_id,
+                                          request.url.path, request.method),
+                        op="first_api_call")
         except Exception:
             pass  # never let telemetry break the response
         return response
@@ -16453,6 +16464,7 @@ async def _session_user_org(request: Request, user: dict) -> dict:
     # (UNMETERED_INCREMENT on a perfectly resolvable org). Setting it here —
     # before the handler runs — makes the org resolvable at the boundary.
     request.state.org_id = org["org_id"]
+    request.state.user_id = user["user_id"]
     _publish_default_namespace(org)
     return org
 
@@ -28229,6 +28241,9 @@ async def register_user(request: Request, response: Response):
                     detail={"message": "already_registered", "email": email},
                 ) from None
             raise HTTPException(status_code=500, detail="Registration failed") from None
+        # The org is committed even if the login flag below fails. The name
+        # is derived from the private email local part, so omit its value.
+        await _track_provision(org_id, "", graph_name)
         # #2668: agent-created orgs need API-key dashboard login enabled by
         # default — the agent has no session to log in with.
         # ⛔ NOT part of the provisioning transaction, so a failure here must
@@ -28416,6 +28431,8 @@ async def register_user(request: Request, response: Response):
         finally:
             if _owner_lock is not None:
                 _owner_lock.release()
+
+        await _track_provision(org_id, "", graph_name, session_user_id)
 
     if is_supabase_enabled():
         # Supabase path audit — BEST-EFFORT (review P2, PR #874): no
@@ -43060,6 +43077,7 @@ async def _create_org_supabase_lane(cp, name: str, user: dict) -> dict:
         # #16821: display names are non-unique, so a rejected provision is not
         # attributable to a duplicate name — surface the generic failure.
         raise HTTPException(status_code=500, detail="Organization creation failed")  # noqa: B904
+    await _track_provision(org_id, name, graph_name, user["user_id"])
     return {"org_id": org_id, "graph_name": graph_name,
             "tier": "free", "name": name}
 
@@ -43144,6 +43162,7 @@ async def _create_org_registry_lane(sdk, name: str, user: dict) -> dict:
     # free-org entitlement count nor the 429 owner-membership rate limit
     # ever saw it → unlimited free orgs + orphans.
 
+    await _track_provision(result["id"], name, result["graph_name"], user["user_id"])
     return {"org_id": result["id"], "graph_name": result["graph_name"],
             "tier": "free", "name": name}
 
@@ -54566,6 +54585,7 @@ async def agent_signup(request: Request):
                     "p_signup_token_hash": signup_token_hash,
                 }),
                 op="provision_org_with_token")
+            await _track_provision(org_id, org_name, graph_name)
             # #2668: agent-created orgs need API-key dashboard login enabled
             # by default — the agent has no session to log in with.
             from tortoise.supabase_control import set_dashboard_key_login
@@ -54649,6 +54669,7 @@ async def agent_signup(request: Request):
             pass
         raise HTTPException(status_code=500, detail="Agent signup failed")  # noqa: B904
 
+    await _track_provision(org_id, org_name, graph_name)
     return {"key": api_key, "org_id": org_id, "org_name": org_name, "graph_name": graph_name,
             "identity": identity, "tier": "free",
             "signup_token": signup_token}
@@ -59845,6 +59866,33 @@ async def _dispatch_attribution_posthog(posthog_call) -> None:
     independently beside this call so one sink's outage never blocks the other."""
     with contextlib.suppress(Exception):
         await asyncio.to_thread(posthog_call)
+
+
+@app.post("/v1/onboarding/oauth-signup", status_code=204, include_in_schema=False)
+async def track_oauth_signup(user: dict = Depends(get_current_user)):  # noqa: B008
+    """Only the first session of a newly created OAuth account can win.
+
+    Both filters come from the verified JWT. A returning login cannot consume
+    a missed callback, and DELETE RETURNING has one winner across Fly workers.
+    """
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+
+    sid = user.get("session_id")
+    if not sid or not is_supabase_enabled():
+        return
+    uid = user["user_id"]
+    try:
+        rows = await _cp_offload(
+            lambda: get_control_plane().query(
+                "oauth_signup_receipts", method="DELETE", select=["provider"],
+                filters=[("user_id", "eq", uid), ("session_id", "eq", sid)]),
+            op="claim_oauth_signup")
+        if rows:
+            await _telemetry_hook_off_loop(
+                functools.partial(user_signed_up, uid, rows[0]["provider"]),
+                op="user_signed_up")
+    except Exception:
+        _logger.warning("OAuth signup telemetry unavailable")
 
 
 @app.get("/v1/onboarding/attribution", response_model=dict)

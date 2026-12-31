@@ -5309,6 +5309,7 @@ jobs:
             tests/test_17511_cold_endpoint_doors.py \
             tests/test_17645_scheduler_postgres.py \
             tests/test_17666_connected_agent_pg_concurrency.py \
+            tests/test_17703_oauth_signup_pg.py \
             tests/test_memory_injection_feedback_17224.py \
             tests/test_17664_cold_exact_relevance.py::test_point_space_sql_projection \
             tests/test_9567_record_capstone.py \

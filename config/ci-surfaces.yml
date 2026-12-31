@@ -4387,6 +4387,7 @@ surfaces:
   - test_17654_record_lexical_cold_search.py
   - test_17664_cold_exact_relevance.py
   - test_17671_scoped_cold_alias_filter.py
+  - test_17703_oauth_signup_pg.py
   - test_17844_mcp_get.py
   # #9879: atomic point write — embedded/SDK concurrency, the overlapping
   # abandoned-retry reproducer, and the record-lane advisory-lock double
@@ -4570,6 +4571,7 @@ surfaces:
   - test_codex_plugin_bundle.py
   - test_column_crypto.py
   - test_credential_store.py
+  - test_credit_ledger.py
   - test_cursor_post_tool_use_8109.py
   - test_embeddings_point_promoted_omission_17426.py
   - test_envelope_crypto.py
@@ -4591,6 +4593,7 @@ surfaces:
   - test_memory_injection_feedback_17224.py
   - test_memory_injection_v2.py
   - test_onboarding_attribution.py
+  - test_onboarding_funnel.py
   - test_org_display_name_16812.py
   - test_pack_cross_pack_hygiene.py
   - test_postgres_search_latency.py
