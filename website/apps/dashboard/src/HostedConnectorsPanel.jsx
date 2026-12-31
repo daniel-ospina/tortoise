@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   applyBackgroundInert,
   containTabFocus,
+  hasActiveInertModal,
+  subscribeActiveInertModals,
   rememberRestoreTarget,
   deferRestoreFocus,
   cancelDeferredRestore,
@@ -111,6 +113,7 @@ function ConnectorModal({
   initialOAuthPayload,
   onClose,
   onChanged,
+  dialogRef: externalDialogRef = null,
 }) {
   const methods = useMemo(
     () => (Array.isArray(connector?.connection_methods) ? connector.connection_methods : []),
@@ -168,7 +171,8 @@ function ConnectorModal({
   }))
   const [preview, setPreview] = useState(null)
   const [previewSig, setPreviewSig] = useState('')
-  const dialogRef = useRef(null)
+  const internalDialogRef = useRef(null)
+  const dialogRef = externalDialogRef || internalDialogRef
   const closeRef = useRef(null)
   const inertReleaseRef = useRef(null)
   const mountedRef = useRef(true)
@@ -1061,6 +1065,7 @@ export function HostedConnectorsPanel({
   initialOAuthPayload = null,
   onClearReturn = null,
   onCatalogChange = null,
+  deferModal = false,
 }) {
   const [connectors, setConnectors] = useState(null)
   const [failure, setFailure] = useState(null)
@@ -1068,6 +1073,8 @@ export function HostedConnectorsPanel({
   const [returnInfo, setReturnInfo] = useState(
     initialOpenSource ? { status: initialReturnStatus, reason: initialReturnReason, oauthPayload: initialOAuthPayload } : null,
   )
+  const modalDialogRef = useRef(null)
+  const [otherInertModalActive, setOtherInertModalActive] = useState(() => hasActiveInertModal(null))
   const lastTriggerRef = useRef(null)
   const panelRef = useRef(null)
   const mountedRef = useRef(true)
@@ -1075,6 +1082,14 @@ export function HostedConnectorsPanel({
   const onCatalogChangeRef = useRef(onCatalogChange)
   onCatalogChangeRef.current = onCatalogChange
   const catalogReqIdRef = useRef(0)
+
+  useEffect(() => {
+    const sync = () => {
+      setOtherInertModalActive(hasActiveInertModal(modalDialogRef.current))
+    }
+    sync()
+    return subscribeActiveInertModals(sync)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -1200,7 +1215,7 @@ export function HostedConnectorsPanel({
         })}
       </ul>
 
-      {activeConnector && (
+      {activeConnector && !deferModal && !otherInertModalActive && (
         <ConnectorModal
           key={activeConnector.source_type}
           connector={activeConnector}
@@ -1214,6 +1229,7 @@ export function HostedConnectorsPanel({
           initialOAuthPayload={returnInfo?.oauthPayload || null}
           onClose={handleCloseModal}
           onChanged={handleModalChanged}
+          dialogRef={modalDialogRef}
         />
       )}
     </div>

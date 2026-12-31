@@ -1107,6 +1107,7 @@ function SettingsTab(props) {
                     key={hostedConnectors.orgId || 'org'}
                     graphs={graphs}
                     {...hostedConnectors}
+                    deferModal={connectModalOpen}
                     onCatalogChange={setHostedCatalogRows}
                     initialOpenSource={openHostedSource || hostedConnectors.initialOpenSource}
                     initialTriggerRef={hostedTriggerElRef}

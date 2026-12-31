@@ -2959,7 +2959,23 @@ test('Round 62 P2-1: failed account deletion and GitHub disconnect (HTTP 503) pr
     return el
   }, { timeout: 10000 })
   expect(within(errDlgA).getByRole('button', { name: 'Delete my account' }).disabled).toBe(false)
-  fireEvent.click(within(errDlgA).getByRole('button', { name: 'Cancel' }))
+
+  // Also verify pressing Back AFTER the 503 error is visible (busy === false) preserves the error dialog
+  window.history.back()
+  await waitFor(() => {
+    expect(document.getElementById('settings-memory-heading')).toBeTruthy()
+    expect(document.querySelector('[role="dialog"][aria-label="Delete account"]')).toBeNull()
+  }, { timeout: 10000 })
+  window.history.forward()
+  const errDlgA2 = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="Delete account"]')
+    expect(el).toBeTruthy()
+    expect(el.textContent).toContain('Account service temporarily unavailable')
+    return el
+  }, { timeout: 10000 })
+  expect(within(errDlgA2).getByRole('button', { name: 'Delete my account' }).disabled).toBe(false)
+
+  fireEvent.click(within(errDlgA2).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => {
     expect(document.querySelector('[role="dialog"][aria-label="Delete account"]')).toBeNull()
     expect(document.activeElement).not.toBe(document.body)
@@ -3024,6 +3040,20 @@ test('Round 62 P2-1: failed account deletion and GitHub disconnect (HTTP 503) pr
     return el
   }, { timeout: 10000 })
   expect(within(errDlgB).getByRole('button', { name: 'Disconnect' }).disabled).toBe(false)
+
+  // Also verify pressing Back AFTER the 503 error is visible (busy === false) preserves the error dialog
+  window.history.back()
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-label="Disconnect GitHub"]')).toBeNull()
+  }, { timeout: 10000 })
+  window.history.forward()
+  const errDlgB2 = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="Disconnect GitHub"]')
+    expect(el).toBeTruthy()
+    expect(el.textContent).toContain('GitHub revoke temporarily unavailable')
+    return el
+  }, { timeout: 10000 })
+  expect(within(errDlgB2).getByRole('button', { name: 'Disconnect' }).disabled).toBe(false)
 }, 60000)
 
 test('Round 62 P2-2: closing a restored GitHub disconnect warning after Back and Forward lands focus on a connected Integrations control instead of document.body', async () => {
@@ -3116,4 +3146,103 @@ test('Round 62 P2-2: closing a restored GitHub disconnect warning after Back and
   const ghRowBtn = document.querySelector('[data-integration-row="github"] button')
   const integrationsHeading = document.getElementById('settings-memory-heading')
   expect([ghRowBtn, integrationsHeading]).toContain(document.activeElement)
+}, 60000)
+
+test('Round 63 P1: delayed hosted connector return defers ConnectorModal behind open Connect a data source picker until picker closes', async () => {
+  let resolveCatalog = null
+  const alphaConnector = {
+    source_type: 'alpha_feed',
+    name: 'Alpha Feed',
+    description: 'Connect weekly aggregate metrics.',
+    connected: true,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Alpha Feed hosted?',
+    connection_methods: [
+      {
+        id: 'cloud',
+        label: 'Alpha Cloud',
+        description: 'Hosted cloud OAuth flow.',
+        recommended: true,
+        kind: 'oauth',
+        available: true,
+        start_url: '/v1/connectors/alpha_feed/oauth/start',
+        complete_url: '/v1/connectors/alpha_feed/oauth/complete',
+        fields: [],
+      },
+    ],
+    setup: {
+      discover_url: '/v1/connectors/alpha_feed/projects',
+      preview_url: '/v1/connectors/alpha_feed/preview',
+      confirm_url: '/v1/connectors/alpha_feed/confirm',
+      sync_url: '/v1/connectors/alpha_feed/sync',
+      disconnect_url: '/v1/connectors/alpha_feed/disconnect',
+      fields: [],
+    },
+  }
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/connectors/alpha_feed/projects')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ projects: [{ id: 'p_1', name: 'Main' }] }),
+        text: async () => JSON.stringify({ projects: [{ id: 'p_1', name: 'Main' }] }),
+      }
+    }
+    if (u.includes('/v1/connectors') && !u.includes('/v1/connectors/alpha_feed/')) {
+      await new Promise((resolve) => { resolveCatalog = resolve })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ connectors: [alphaConnector] }),
+        text: async () => JSON.stringify({ connectors: [alphaConnector] }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/?hosted_connector=alpha_feed&status=connected')
+
+  render(<App />)
+  const connectBtn = await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 15000 })
+  await waitFor(() => expect(typeof resolveCatalog).toBe('function'), { timeout: 10000 })
+
+  // Open + Connect data source before the delayed hosted-connector catalog resolves
+  fireEvent.click(connectBtn)
+  const pickerDlg = await waitFor(() => {
+    const el = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  // Resolve the catalog while the picker is open
+  resolveCatalog()
+  await new Promise((r) => setTimeout(r, 80))
+
+  // Picker MUST stay interactive with zero inert ancestors; ConnectorModal MUST defer until picker closes
+  expect(pickerDlg.closest('[inert]')).toBeNull()
+  expect(document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')).toBeNull()
+  const closePickerBtn = within(pickerDlg).getByRole('button', { name: /Close/i })
+  expect(closePickerBtn.closest('[inert]')).toBeNull()
+  fireEvent.click(closePickerBtn)
+
+  // Once picker closes, ConnectorModal surfaces cleanly with zero inert ancestors and usable Close button
+  const connDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(connDlg.closest('[inert]')).toBeNull()
+  expect(connDlg.textContent).toContain('Connected. Review your settings and preview data before saving.')
+  const closeConnBtn = within(connDlg).getByRole('button', { name: /Close/i })
+  expect(closeConnBtn.closest('[inert]')).toBeNull()
+  fireEvent.click(closeConnBtn)
+
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
 }, 60000)
