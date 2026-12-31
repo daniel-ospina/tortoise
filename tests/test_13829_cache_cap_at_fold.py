@@ -2947,6 +2947,7 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("create_object", "_check_org_limit_off_loop", "'points'"): "True",
         ("create_subject", "_check_org_limit_off_loop", "'points'"): "True",
         ("create_point", "_check_org_limit_off_loop", "'points'"): "_point_truth_carried",
+        ("post_talking_point_outcome", "_check_org_limit_off_loop", "'points'"): "True",
         # #10133: the capture door rides the capture-shaped gate (checks
         # `max_points` presence + ruled allowances, no vacuous `sessions` cap)
         ("_capture_session_impl", "_check_capture_limits_off_loop", ""): "_capture_truth_carried",
@@ -2966,7 +2967,9 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
 
     # Each Slice 2 REST handler must thread the returned denial into its worker
     # via `cache_fold_denial_scope` and convert `QuotaExceededError` to 402.
-    for fn_name in ("create_object", "create_subject", "create_point"):
+    for fn_name in (
+        "create_object", "create_subject", "create_point", "post_talking_point_outcome",
+    ):
         src = inspect.getsource(getattr(hosted_api, fn_name))
         assert "cache_fold_denial_scope(" in src, f"{fn_name} missing cache_fold_denial_scope"
         assert "QuotaExceededError" in src and "status_code=402" in src, (

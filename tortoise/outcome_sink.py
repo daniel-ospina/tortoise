@@ -22,13 +22,18 @@ import copy
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import threading
+import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
+from .numeric_domain import _INT64_MAX
 from .talking_points import (
     InvalidISO8601Error,
     KnowledgeProvider,
@@ -47,13 +52,19 @@ __all__ = [
     "KnowledgeProvider",
     "OutcomeSink",
     "OutcomeSinkConflictError",
+    "OutcomeSinkCorruptionError",
     "OutcomeSinkError",
     "OutcomeSinkProtocol",
     "OutcomeSinkRefusal",
     "OutcomeSinkScopeError",
+    "OutcomeSinkUnavailableError",
     "OutcomeSinkValidationError",
     "TortoiseKnowledgeProvider",
     "TortoiseOutcomeSink",
+    "ValidatedPgReceipt",
+    "build_outcome_event_spec",
+    "derive_outcome_identity",
+    "parse_outcome_sink_json",
     "validate_outcome_sink_payload",
 ]
 
@@ -155,7 +166,38 @@ FORBIDDEN_RAW_CORPUS_KEYS = frozenset({
     "documents",
     "html",
     "article",
+    "email",
+    "email_address",
+    "phone",
+    "phone_number",
+    "contact",
 })
+
+_MISSING = object()
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+_SAFE_ACCOUNT_RE = re.compile(r"^@?[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_CANONICAL_POST_HOSTS = frozenset({
+    "x.com", "www.x.com", "twitter.com", "www.twitter.com",
+    "linkedin.com", "www.linkedin.com",
+})
+_PRIVATE_URL_PARAM_TOKENS = (
+    "token=", "auth=", "secret=", "key=", "sig=", "signature=",
+    "email=", "phone=", "utm_", "session=",
+)
+_DISCLOSURE_KEYS = frozenset({
+    "cache_fold_denied", "residency", "used_mb", "limit_mb", "cache_fold",
+})
+_CACHE_FOLD_KEYS = frozenset({
+    "outcome", "dimension", "used", "limit", "allowance", "estimated", "detail",
+})
+_WRAPPER_LINK_ATTRS = ("_inner", "_sdk", "sdk", "_wrapped")
+_PG_RECEIPT_COLUMNS = (
+    "org_id", "graph_id", "receipt_id", "metrics_window", "event_id",
+    "schema_version", "payload_json", "cache_fold_disclosure",
+    "commit_attempt_id", "created_at",
+)
 
 
 class OutcomeSinkError(ValueError):
@@ -199,6 +241,145 @@ class OutcomeSinkConflictError(OutcomeSinkRefusal):
     """A re-sent idempotency key carries a different payload than the stored one."""
 
     code: ClassVar[str] = "outcome_sink_conflict"
+
+
+class OutcomeSinkCorruptionError(OutcomeSinkError):
+    """A stored receipt row or graph/SQLite mirror is corrupt or inconsistent."""
+
+    code: ClassVar[str] = "outcome_sink_corrupt"
+
+
+class OutcomeSinkUnavailableError(OutcomeSinkError):
+    """Storage, record binding, or durable verification is unavailable."""
+
+    code: ClassVar[str] = "outcome_sink_unavailable"
+
+
+@dataclass(frozen=True)
+class ValidatedPgReceipt:
+    """Strictly validated 10-column row from ``public.outcome_sink_receipts``."""
+
+    org_id: str
+    graph_id: str
+    receipt_id: str
+    metrics_window: str
+    event_id: str
+    schema_version: str
+    payload: dict[str, Any]
+    cache_fold_disclosure: dict[str, Any] | None
+    commit_attempt_id: uuid.UUID
+    created_at: datetime
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise OutcomeSinkValidationError(
+                "duplicate JSON key is refused",
+            )
+        out[key] = value
+    return out
+
+
+def _reject_nonfinite_json(token: str) -> Any:
+    raise OutcomeSinkValidationError(
+        f"non-finite JSON numeric constant is refused ({token!r})",
+    )
+
+
+def parse_outcome_sink_json(raw_bytes: bytes) -> dict[str, Any]:
+    """Strictly decode one JSON object without duplicate keys or non-finite numbers."""
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise OutcomeSinkValidationError("request body must be valid UTF-8 JSON") from None
+    try:
+        parsed = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_nonfinite_json,
+        )
+    except OutcomeSinkError:
+        raise
+    except (TypeError, ValueError):
+        raise OutcomeSinkValidationError("request body must be valid JSON") from None
+    if not isinstance(parsed, dict):
+        raise OutcomeSinkValidationError("dmeer.outcome_sink.v1 payload must be a JSON object")
+    return parsed
+
+
+def _check_d4_string_value(value: str, field: str, *, allow_canonical_post_url: bool = False) -> None:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise OutcomeSinkValidationError(
+            f"{field} must not contain control characters", field=field,
+        )
+    if _EMAIL_RE.search(value):
+        raise D4RawCorpusRefusal(
+            f"D4 boundary refused email-like value in {field}", field=field,
+        )
+    lower = value.lower()
+    if any(tok in lower for tok in _PRIVATE_URL_PARAM_TOKENS):
+        raise D4RawCorpusRefusal(
+            f"D4 boundary refused private URL parameter in {field}", field=field,
+        )
+    if _URL_SCHEME_RE.match(value):
+        if not allow_canonical_post_url:
+            raise D4RawCorpusRefusal(
+                f"D4 boundary refused URL value in {field}", field=field,
+            )
+        if len(value) > 512:
+            raise OutcomeSinkValidationError(
+                f"{field} exceeds maximum URL length", field=field,
+            )
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or parsed.username is not None
+            or parsed.password is not None
+            or (parsed.hostname or "").lower() not in _CANONICAL_POST_HOSTS
+            or parsed.query
+            or parsed.fragment
+            or not parsed.path
+            or parsed.path == "/"
+            or any(ch.isspace() for ch in value)
+        ):
+            raise D4RawCorpusRefusal(
+                f"D4 boundary refused non-canonical or parameterized URL in {field}",
+                field=field,
+            )
+        return
+    if any(ch.isspace() for ch in value):
+        raise D4RawCorpusRefusal(
+            f"D4 boundary refused whitespace/free-text value in {field}", field=field,
+        )
+
+
+def _validate_identifier(
+    payload: Mapping[str, Any],
+    field: str,
+    *,
+    allow_canonical_post_url: bool = False,
+) -> str:
+    value = _nonempty_string(payload, field)
+    _check_d4_string_value(value, field, allow_canonical_post_url=allow_canonical_post_url)
+    if allow_canonical_post_url and _URL_SCHEME_RE.match(value):
+        return value
+    if not _SAFE_ID_RE.match(value):
+        raise OutcomeSinkValidationError(
+            f"{field} must match bounded identifier syntax", field=field,
+        )
+    return value
+
+
+def _validate_account(payload: Mapping[str, Any]) -> str:
+    value = _nonempty_string(payload, "account")
+    _check_d4_string_value(value, "account", allow_canonical_post_url=False)
+    if not _SAFE_ACCOUNT_RE.match(value):
+        raise OutcomeSinkValidationError(
+            "account must be a bounded public handle", field="account",
+        )
+    return value
 
 
 def _refuse_for_key(key: object, *, container: str) -> None:
@@ -254,6 +435,12 @@ def _tp_list(payload: Mapping[str, Any], field: str) -> list[str]:
                 f"{field} contains duplicate talking-point id {item!r}",
                 field=f"{field}[{idx}]",
             )
+        _check_d4_string_value(item, f"{field}[{idx}]", allow_canonical_post_url=False)
+        if not _SAFE_ID_RE.match(item):
+            raise OutcomeSinkValidationError(
+                f"{field}[{idx}] must match bounded identifier syntax",
+                field=f"{field}[{idx}]",
+            )
         seen.add(item)
         out.append(item)
     return out
@@ -283,10 +470,14 @@ def _validate_metrics_snapshot(raw: object) -> dict[str, Any]:
     metrics: dict[str, Any] = {"window": window}
     for field in METRIC_FIELDS[1:]:
         value = raw[field]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < 0
+            or value > _INT64_MAX
+        ):
             raise OutcomeSinkValidationError(
-                f"metrics_snapshot.{field} must be a finite non-negative integer, "
-                f"got {value!r}",
+                f"metrics_snapshot.{field} must be a non-negative INT64 integer",
                 field=f"metrics_snapshot.{field}",
             )
         metrics[field] = value
@@ -321,10 +512,10 @@ def validate_outcome_sink_payload(payload: object) -> dict[str, Any]:
         )
     out: dict[str, Any] = {
         "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
-        "receipt_id": _nonempty_string(payload, "receipt_id"),
-        "post_id": _nonempty_string(payload, "post_id"),
-        "workspace_id": _nonempty_string(payload, "workspace_id"),
-        "account": _nonempty_string(payload, "account"),
+        "receipt_id": _validate_identifier(payload, "receipt_id"),
+        "post_id": _validate_identifier(payload, "post_id", allow_canonical_post_url=True),
+        "workspace_id": _validate_identifier(payload, "workspace_id"),
+        "account": _validate_account(payload),
         "platform": _strict_choice(payload, "platform", PLATFORMS),
         "artifact_kind": _strict_choice(payload, "artifact_kind", ARTIFACT_KINDS),
         "format": _strict_choice(payload, "format", FORMATS),
@@ -349,17 +540,26 @@ def validate_outcome_sink_payload(payload: object) -> dict[str, Any]:
         payload, "edit_classification", EDIT_CLASSIFICATIONS,
     )
     distance = payload["edit_distance"]
-    if (
-        isinstance(distance, bool)
-        or not isinstance(distance, (int, float))
-        or not (0.0 <= float(distance) <= 1.0)
-        or float(distance) != float(distance)
-    ):
+    if isinstance(distance, bool) or not isinstance(distance, (int, float)):
         raise OutcomeSinkValidationError(
-            f"edit_distance must be a finite number in [0, 1], got {distance!r}",
+            "edit_distance must be a finite number in [0, 1]",
             field="edit_distance",
         )
-    out["edit_distance"] = float(distance)
+    if isinstance(distance, int):
+        if not (0 <= distance <= 1):
+            raise OutcomeSinkValidationError(
+                "edit_distance must be a finite number in [0, 1]",
+                field="edit_distance",
+            )
+        normalized_distance = float(distance)
+    else:
+        if not math.isfinite(distance) or not (0.0 <= distance <= 1.0):
+            raise OutcomeSinkValidationError(
+                "edit_distance must be a finite number in [0, 1]",
+                field="edit_distance",
+            )
+        normalized_distance = distance
+    out["edit_distance"] = normalized_distance
     tier = payload["tier"]
     if tier is not None and (not isinstance(tier, str) or tier not in TIERS):
         raise OutcomeSinkValidationError(
@@ -401,6 +601,312 @@ def outcome_sink_key(
 ) -> tuple[str, str, str]:
     """The idempotency key: ``(graph_id, receipt_id, metrics_snapshot.window)``."""
     return (graph_id, receipt_id, window)
+
+
+def derive_outcome_identity(
+    canonical_graph_id: str, receipt_id: str, window: str,
+) -> tuple[str, str]:
+    """Return ``(canonical_key, expected_event_id)`` from canonical graph scope."""
+    canonical_key = f"{canonical_graph_id}:{receipt_id}:{window}"
+    digest = hashlib.sha256(canonical_key.encode("utf-8")).hexdigest()[
+        :OUTCOME_EVENT_ID_HEX_LEN
+    ]
+    return canonical_key, f"{OUTCOME_EVENT_ID_PREFIX}{digest}"
+
+
+def build_outcome_event_spec(
+    canonical_key: str, payload: Mapping[str, Any],
+) -> tuple[str, str, dict[str, Any]]:
+    """Build ``(event_id, event_name, event_props)`` shared by local and hosted paths.
+
+    Strictly excludes ``name``, ``eventKind``, and ``_server_id`` (and never
+    writes server receipt metadata like ``cache_fold_disclosure`` or
+    ``commit_attempt_id``) from ``event_props``.
+    """
+    digest = hashlib.sha256(canonical_key.encode("utf-8")).hexdigest()[
+        :OUTCOME_EVENT_ID_HEX_LEN
+    ]
+    event_id = f"{OUTCOME_EVENT_ID_PREFIX}{digest}"
+    metrics = payload["metrics_snapshot"]
+    event_name = f"Outcome receipt {payload['receipt_id']} ({metrics['window']})"
+    event_props: dict[str, Any] = {
+        "outcomeSinkSchemaVersion": payload["schema_version"],
+        "outcomeSinkKey": canonical_key,
+        "receiptId": payload["receipt_id"],
+        "postId": payload["post_id"],
+        "workspaceId": payload["workspace_id"],
+        "account": payload["account"],
+        "platform": payload["platform"],
+        "artifactKind": payload["artifact_kind"],
+        "format": payload["format"],
+        "draftTps": json.dumps(payload["draft_tps"]),
+        "finalTps": json.dumps(payload["final_tps"]),
+        "addedTps": json.dumps(payload["added_tps"]),
+        "removedTps": json.dumps(payload["removed_tps"]),
+        "retainedTps": json.dumps(payload["retained_tps"]),
+        "editClassification": payload["edit_classification"],
+        "editDistance": payload["edit_distance"],
+        "publishedAt": payload["published_at"],
+        "metricsWindow": metrics["window"],
+    }
+    if payload["tier"] is not None:
+        event_props["tier"] = payload["tier"]
+    for field in METRIC_FIELDS[1:]:
+        event_props[field] = metrics[field]
+    return event_id, event_name, event_props
+
+
+def _is_finite_number(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and (math.isfinite(value) if isinstance(value, float) else True)
+    )
+
+
+def _validate_stored_outcome_disclosure(raw: object) -> dict[str, Any] | None:
+    """Strictly validate a persisted #17485 ``cache_fold_disclosure`` object."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_nonfinite_json)
+        except Exception as exc:
+            raise OutcomeSinkCorruptionError("stored cache_fold_disclosure is not valid JSON") from exc
+    if not isinstance(raw, dict) or set(raw.keys()) != _DISCLOSURE_KEYS:
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure has invalid keys")
+    if raw["cache_fold_denied"] is not True or raw["residency"] != "record-only":
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure has invalid marker fields")
+    used_mb = raw["used_mb"]
+    limit_mb = raw["limit_mb"]
+    if not _is_finite_number(used_mb) or not _is_finite_number(limit_mb):
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure has invalid numeric bounds")
+    cf = raw["cache_fold"]
+    if not isinstance(cf, dict) or set(cf.keys()) != _CACHE_FOLD_KEYS:
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure.cache_fold has invalid keys")
+    if cf["outcome"] != "not_applied":
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure.cache_fold.outcome must be 'not_applied'")
+    if not isinstance(cf["dimension"], str) or not cf["dimension"].strip():
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure.cache_fold.dimension is invalid")
+    if not isinstance(cf["detail"], str) or not cf["detail"].strip():
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure.cache_fold.detail is invalid")
+    if not isinstance(cf["estimated"], bool):
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure.cache_fold.estimated must be boolean")
+    for key in ("used", "limit", "allowance"):
+        if not _is_finite_number(cf[key]):
+            raise OutcomeSinkCorruptionError(f"stored cache_fold_disclosure.cache_fold.{key} is invalid")
+    if used_mb != cf["used"] or limit_mb != cf["limit"]:
+        raise OutcomeSinkCorruptionError("stored cache_fold_disclosure numeric fields disagree with cache_fold")
+    # Also reject int-vs-float mismatch? No, numeric equality is exact for integers and floats; ensure non-bool already checked.
+    return copy.deepcopy(raw)
+
+
+def _validate_pg_receipt_row(
+    row: Any,
+    *,
+    pg_org_id: str,
+    pg_graph_id: str,
+    canonical_graph_id: str,
+    expected_receipt_id: str,
+    expected_window: str,
+) -> ValidatedPgReceipt:
+    """Strictly validate ALL 10 columns of ``public.outcome_sink_receipts`` before branching."""
+    if isinstance(row, Mapping):
+        if not all(col in row for col in _PG_RECEIPT_COLUMNS):
+            raise OutcomeSinkCorruptionError("stored receipt row is missing required columns")
+        vals = {col: row[col] for col in _PG_RECEIPT_COLUMNS}
+    elif isinstance(row, (tuple, list)) and len(row) == len(_PG_RECEIPT_COLUMNS):
+        vals = dict(zip(_PG_RECEIPT_COLUMNS, row, strict=True))
+    else:
+        raise OutcomeSinkCorruptionError("stored receipt row has unexpected shape")
+
+    if vals["org_id"] != pg_org_id or vals["graph_id"] != pg_graph_id:
+        raise OutcomeSinkCorruptionError("stored receipt tenant coordinates disagree with scope")
+    if vals["schema_version"] != OUTCOME_SINK_SCHEMA_VERSION:
+        raise OutcomeSinkCorruptionError("stored receipt schema_version is invalid")
+    if vals["receipt_id"] != expected_receipt_id or vals["metrics_window"] != expected_window:
+        raise OutcomeSinkCorruptionError("stored receipt key disagrees with lookup")
+
+    raw_payload = vals["payload_json"]
+    if isinstance(raw_payload, str):
+        try:
+            raw_payload = json.loads(
+                raw_payload,
+                object_pairs_hook=_reject_duplicate_keys,
+                parse_constant=_reject_nonfinite_json,
+            )
+        except Exception as exc:
+            raise OutcomeSinkCorruptionError("stored receipt payload_json is not valid JSON") from exc
+    if not isinstance(raw_payload, Mapping):
+        raise OutcomeSinkCorruptionError("stored receipt payload_json must be a JSON object")
+    try:
+        validated_payload = validate_outcome_sink_payload(raw_payload)
+    except OutcomeSinkError as exc:
+        raise OutcomeSinkCorruptionError("stored receipt payload_json failed schema validation") from exc
+    if (
+        validated_payload["receipt_id"] != vals["receipt_id"]
+        or validated_payload["metrics_snapshot"]["window"] != vals["metrics_window"]
+    ):
+        raise OutcomeSinkCorruptionError("stored receipt payload_json disagrees with key columns")
+
+    _expected_key, expected_event_id = derive_outcome_identity(
+        canonical_graph_id, vals["receipt_id"], vals["metrics_window"],
+    )
+    if vals["event_id"] != expected_event_id:
+        raise OutcomeSinkCorruptionError("stored receipt event_id disagrees with canonical hash")
+
+    validated_disclosure = _validate_stored_outcome_disclosure(vals["cache_fold_disclosure"])
+
+    raw_attempt = vals["commit_attempt_id"]
+    try:
+        if isinstance(raw_attempt, uuid.UUID):
+            attempt_uuid = raw_attempt
+        elif isinstance(raw_attempt, str):
+            attempt_uuid = uuid.UUID(raw_attempt)
+            if str(attempt_uuid) != raw_attempt.lower():
+                raise ValueError("non-canonical UUID string")
+        else:
+            raise TypeError("invalid UUID type")
+        if attempt_uuid.version != 4:
+            raise ValueError("commit_attempt_id must be UUIDv4")
+    except Exception as exc:
+        raise OutcomeSinkCorruptionError("stored receipt commit_attempt_id is invalid") from exc
+
+    raw_created_at = vals["created_at"]
+    if isinstance(raw_created_at, datetime):
+        if raw_created_at.tzinfo is None or raw_created_at.utcoffset() is None:
+            raise OutcomeSinkCorruptionError("stored receipt created_at must be timezone-aware")
+        created_at = raw_created_at
+    elif isinstance(raw_created_at, str):
+        try:
+            created_at = parse_strict_iso8601(raw_created_at, field="created_at")
+        except InvalidISO8601Error as exc:
+            raise OutcomeSinkCorruptionError("stored receipt created_at is not strict ISO-8601") from exc
+    else:
+        raise OutcomeSinkCorruptionError("stored receipt created_at has invalid type")
+
+    return ValidatedPgReceipt(
+        org_id=vals["org_id"],
+        graph_id=vals["graph_id"],
+        receipt_id=vals["receipt_id"],
+        metrics_window=vals["metrics_window"],
+        event_id=vals["event_id"],
+        schema_version=vals["schema_version"],
+        payload=validated_payload,
+        cache_fold_disclosure=validated_disclosure,
+        commit_attempt_id=attempt_uuid,
+        created_at=created_at,
+    )
+
+
+def _check_pg_scope_attr(obj: object) -> tuple[str, str] | None:
+    attr = getattr(obj, "_pg_record_scope", _MISSING)
+    if attr is _MISSING:
+        return None
+    if not callable(attr):
+        raise OutcomeSinkUnavailableError(
+            "SDK _pg_record_scope attribute is not callable",
+        )
+    try:
+        scope = attr()
+    except Exception as exc:
+        raise OutcomeSinkUnavailableError(
+            "SDK _pg_record_scope() raised while checking record binding",
+        ) from exc
+    if scope is None:
+        return None
+    if (
+        isinstance(scope, tuple)
+        and len(scope) == 2
+        and all(isinstance(part, str) and bool(part.strip()) for part in scope)
+    ):
+        return scope
+    raise OutcomeSinkUnavailableError(
+        "SDK _pg_record_scope() returned a malformed scope",
+    )
+
+
+def _resolve_local_terminal(sdk: object | None, effective_graph: str) -> object | None:
+    """Verify local-only record-unbound status and resolve the unique TortoiseSDK terminal.
+
+    Returns ``None`` when ``sdk`` is ``None`` (SQLite/memory-only sink).
+    """
+    if sdk is None:
+        return None
+    from . import record_writer as _rw
+    from .sdk import TortoiseSDK
+
+    def _assert_unbound_sdk(target: TortoiseSDK) -> None:
+        scope = _check_pg_scope_attr(target)
+        tenant = getattr(target, "_record_tenant", _MISSING)
+        if tenant is _MISSING:
+            raise OutcomeSinkUnavailableError("TortoiseSDK is missing _record_tenant")
+        if scope is not None or tenant is not None or _rw.record_tenant_effective(None) is not None:
+            raise OutcomeSinkUnavailableError(
+                "record-bound OutcomeSink cannot execute through the local sink path",
+            )
+
+    if isinstance(sdk, TortoiseSDK):
+        _assert_unbound_sdk(sdk)
+        return sdk
+
+    # Non-TortoiseSDK object: read-only / non-write objects still must not expose
+    # malformed _pg_record_scope, and write-capable wrappers must pass full chain verification.
+    write_capable = callable(getattr(sdk, "create_entity", None)) or hasattr(sdk, "_get_proj") or hasattr(sdk, "g")
+    if not write_capable:
+        _check_pg_scope_attr(sdk)
+        return None
+
+    visited: set[int] = set()
+    stack: list[object] = [sdk]
+    terminals: dict[int, TortoiseSDK] = {}
+    while stack:
+        current = stack.pop()
+        cid = id(current)
+        if cid in visited:
+            continue
+        visited.add(cid)
+        if isinstance(current, TortoiseSDK):
+            terminals[cid] = current
+            continue
+        # Every non-TortoiseSDK link must explicitly disclose BOTH callable
+        # _pg_record_scope() -> None AND _record_tenant = None.
+        raw_scope = getattr(current, "_pg_record_scope", _MISSING)
+        if raw_scope is _MISSING or not callable(raw_scope):
+            raise OutcomeSinkUnavailableError(
+                "non-Tortoise write wrapper must expose callable _pg_record_scope()",
+            )
+        scope = _check_pg_scope_attr(current)
+        if scope is not None:
+            raise OutcomeSinkUnavailableError(
+                "record-bound wrapper cannot execute through the local sink path",
+            )
+        raw_tenant = getattr(current, "_record_tenant", _MISSING)
+        if raw_tenant is _MISSING:
+            raise OutcomeSinkUnavailableError(
+                "non-Tortoise write wrapper must expose _record_tenant",
+            )
+        if raw_tenant is not None:
+            raise OutcomeSinkUnavailableError(
+                "record-bound wrapper cannot execute through the local sink path",
+            )
+        for attr_name in _WRAPPER_LINK_ATTRS:
+            nxt = getattr(current, attr_name, None)
+            if nxt is not None and id(nxt) not in visited:
+                stack.append(nxt)
+
+    if len(terminals) != 1:
+        raise OutcomeSinkUnavailableError(
+            "non-Tortoise write wrapper must resolve to exactly one verified TortoiseSDK terminal",
+        )
+    terminal = next(iter(terminals.values()))
+    _assert_unbound_sdk(terminal)
+    terminal_scope = _scope_id_from_sdk(terminal)
+    if terminal_scope is None or terminal_scope != effective_graph:
+        raise OutcomeSinkScopeError(
+            "wrapper terminal graph scope does not match sink graph scope",
+        )
+    return terminal
 
 
 class OutcomeSink:
@@ -516,19 +1022,7 @@ class OutcomeSink:
         conn.commit()
         return conn
 
-    def _existing_graph_receipt(
-        self, key_text: str,
-    ) -> tuple[str | None, dict[str, Any] | None, bool]:
-        """Return ``(event_id, comparable_payload, found)`` from the graph.
-
-        A failed lookup is not absence: a graph-handle or query error
-        propagates before any ``writer`` call or write, so an unverifiable
-        receipt can never overwrite an accepted outcome. Only a successful
-        query returning zero rows means the receipt is absent.
-        """
-        sdk = self._sdk
-        if sdk is None:
-            return None, None, False
+    def _graph_handle_for_sdk(self, sdk: object) -> Any:
         if hasattr(sdk, "_get_proj"):
             proj = sdk._get_proj()
             graph = getattr(proj, "g", proj)
@@ -541,71 +1035,193 @@ class OutcomeSink:
                 "cannot read the SDK graph to verify whether the receipt "
                 "already exists; refusing to treat an unverifiable lookup as absent"
             )
+        return graph
+
+    def _existing_graph_receipt_on_graph(
+        self,
+        graph: Any,
+        key_text: str,
+        expected_event_id: str,
+        expected_receipt_id: str,
+        expected_window: str,
+    ) -> tuple[str | None, dict[str, Any] | None, bool]:
+        """Return ``(event_id, comparable_payload, found)`` from *graph* using key-or-ID ``LIMIT 2``."""
+        query = (
+            "MATCH (e:Event) WHERE e.outcomeSinkKey = $k "
+            "OR e.id = $eid OR e.eventId = $eid "
+            "RETURN e.id, e.eventId, properties(e) LIMIT 2"
+        )
+        params = {"k": key_text, "eid": expected_event_id}
         ro_query = getattr(graph, "ro_query", None)
         if callable(ro_query):
-            rows = ro_query(
-                "MATCH (e:Event {outcomeSinkKey: $k}) "
-                "RETURN e.eventId, properties(e) LIMIT 1",
-                params={"k": key_text},
-            ).result_set
+            rows = ro_query(query, params=params).result_set
         else:
-            rows = graph.query(
-                "MATCH (e:Event {outcomeSinkKey: $k}) "
-                "RETURN e.eventId, properties(e) LIMIT 1",
-                params={"k": key_text},
-            ).result_set
-        if not rows or not rows[0]:
+            rows = graph.query(query, params=params).result_set
+        if not rows:
             return None, None, False
+        if len(rows) > 1:
+            raise OutcomeSinkCorruptionError(
+                "multiple conflicting Event nodes matched the outcome receipt identity",
+                field="receipt_id",
+            )
         row = rows[0]
-        props = row[1] if len(row) > 1 and isinstance(row[1], Mapping) else {}
-        event_id = row[0] or props.get("eventId") or props.get("id")
-        return (
-            str(event_id) if event_id is not None else None,
-            _payload_from_graph_props(props),
-            True,
+        if not row or len(row) < 3 or not isinstance(row[2], Mapping):
+            raise OutcomeSinkCorruptionError(
+                "stored Event node returned malformed receipt properties",
+                field="receipt_id",
+            )
+        event_id, payload = _validate_graph_receipt_row(
+            row[0],
+            row[1],
+            row[2],
+            expected_key=key_text,
+            expected_event_id=expected_event_id,
+            expected_receipt_id=expected_receipt_id,
+            expected_window=expected_window,
+        )
+        return event_id, payload, True
+
+    def _existing_graph_receipt(
+        self,
+        key_text: str,
+        expected_event_id: str | None = None,
+        expected_receipt_id: str | None = None,
+        expected_window: str | None = None,
+    ) -> tuple[str | None, dict[str, Any] | None, bool]:
+        """Return ``(event_id, comparable_payload, found)`` from the graph.
+
+        A failed lookup is not absence: a graph-handle or query error
+        propagates before any ``writer`` call or write, so an unverifiable
+        receipt can never overwrite an accepted outcome. Only a successful
+        query returning zero rows means the receipt is absent.
+        """
+        sdk = self._sdk
+        if sdk is None:
+            return None, None, False
+        if expected_event_id is None:
+            parts = key_text.split(":")
+            if len(parts) == 3:
+                _k, expected_event_id = derive_outcome_identity(parts[0], parts[1], parts[2])
+                expected_receipt_id = expected_receipt_id or parts[1]
+                expected_window = expected_window or parts[2]
+            else:
+                digest = hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:OUTCOME_EVENT_ID_HEX_LEN]
+                expected_event_id = f"{OUTCOME_EVENT_ID_PREFIX}{digest}"
+        graph = self._graph_handle_for_sdk(sdk)
+        return self._existing_graph_receipt_on_graph(
+            graph,
+            key_text,
+            expected_event_id,
+            expected_receipt_id or "",
+            expected_window or "",
         )
 
-    def _write_graph_event(
-        self, key: tuple[str, str, str], key_text: str, payload: dict[str, Any],
-    ) -> str | None:
-        sdk = self._sdk
-        if sdk is None or not hasattr(sdk, "create_entity"):
+    def _read_sqlite_receipt(
+        self,
+        key: tuple[str, str, str],
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> dict[str, Any] | None:
+        """Read and strictly validate a SQLite ledger row.
+
+        Empty ledger is allowed ONLY when the file is absent, the
+        ``outcome_sink_receipts`` table does not exist in ``sqlite_master``, or
+        the query succeeds with zero rows. Malformed existing schema raises
+        ``OutcomeSinkCorruptionError``; locked/IO errors raise
+        ``OutcomeSinkUnavailableError``.
+        """
+        if conn is None:
+            if self._store_path is None or not self._store_path.exists():
+                return None
+            try:
+                owned_conn = sqlite3.connect(self._store_path)
+            except (sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
+                raise OutcomeSinkUnavailableError(
+                    "SQLite outcome ledger could not be opened",
+                ) from exc
+            try:
+                return self._read_sqlite_receipt(key, conn=owned_conn)
+            finally:
+                owned_conn.close()
+
+        try:
+            table_row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='outcome_sink_receipts'"
+            ).fetchone()
+        except (sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
+            raise OutcomeSinkUnavailableError(
+                "SQLite outcome ledger could not be inspected",
+            ) from exc
+        if table_row is None:
             return None
-        digest = hashlib.sha256(key_text.encode("utf-8")).hexdigest()[
-            :OUTCOME_EVENT_ID_HEX_LEN
-        ]
-        event_id = f"{OUTCOME_EVENT_ID_PREFIX}{digest}"
-        metrics = payload["metrics_snapshot"]
-        props: dict[str, Any] = {
-            "outcomeSinkSchemaVersion": payload["schema_version"],
-            "outcomeSinkKey": key_text,
-            "receiptId": payload["receipt_id"],
-            "postId": payload["post_id"],
-            "workspaceId": payload["workspace_id"],
-            "account": payload["account"],
-            "platform": payload["platform"],
-            "artifactKind": payload["artifact_kind"],
-            "format": payload["format"],
-            "draftTps": json.dumps(payload["draft_tps"]),
-            "finalTps": json.dumps(payload["final_tps"]),
-            "addedTps": json.dumps(payload["added_tps"]),
-            "removedTps": json.dumps(payload["removed_tps"]),
-            "retainedTps": json.dumps(payload["retained_tps"]),
-            "editClassification": payload["edit_classification"],
-            "editDistance": payload["edit_distance"],
-            "publishedAt": payload["published_at"],
-            "metricsWindow": metrics["window"],
-        }
-        if payload["tier"] is not None:
-            props["tier"] = payload["tier"]
-        for field in METRIC_FIELDS[1:]:
-            props[field] = metrics[field]
-        result = sdk.create_entity(
+        try:
+            row = conn.execute(
+                "SELECT schema_version, payload_json FROM outcome_sink_receipts "
+                "WHERE graph_id=? AND receipt_id=? AND window=?",
+                key,
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "no such column" in msg or "malformed" in msg:
+                raise OutcomeSinkCorruptionError(
+                    "SQLite outcome ledger has malformed schema",
+                ) from exc
+            raise OutcomeSinkUnavailableError(
+                "SQLite outcome ledger read failed",
+            ) from exc
+        except sqlite3.DatabaseError as exc:
+            raise OutcomeSinkUnavailableError(
+                "SQLite outcome ledger read failed",
+            ) from exc
+        if row is None:
+            return None
+        if len(row) != 2 or row[0] != OUTCOME_SINK_SCHEMA_VERSION:
+            raise OutcomeSinkCorruptionError(
+                "SQLite outcome receipt has invalid schema_version",
+            )
+        try:
+            decoded = json.loads(
+                row[1],
+                object_pairs_hook=_reject_duplicate_keys,
+                parse_constant=_reject_nonfinite_json,
+            )
+        except Exception as exc:
+            raise OutcomeSinkCorruptionError(
+                "SQLite outcome receipt payload_json is invalid JSON",
+            ) from exc
+        try:
+            validated = validate_outcome_sink_payload(decoded)
+        except OutcomeSinkError as exc:
+            raise OutcomeSinkCorruptionError(
+                "SQLite outcome receipt payload_json failed schema validation",
+            ) from exc
+        if (
+            validated["receipt_id"] != key[1]
+            or validated["metrics_snapshot"]["window"] != key[2]
+        ):
+            raise OutcomeSinkCorruptionError(
+                "SQLite outcome receipt payload disagrees with key columns",
+            )
+        return validated
+
+    def _write_graph_event(
+        self,
+        key: tuple[str, str, str],
+        key_text: str,
+        payload: dict[str, Any],
+        *,
+        terminal: object | None = None,
+    ) -> str | None:
+        target = terminal if terminal is not None else self._sdk
+        if target is None or not hasattr(target, "create_entity"):
+            return None
+        event_id, event_name, event_props = build_outcome_event_spec(key_text, payload)
+        result = target.create_entity(
             "event",
-            f"Outcome receipt {payload['receipt_id']} ({metrics['window']})",
+            event_name,
             eventKind="occurrence",
             _server_id=event_id,
-            **props,
+            **event_props,
         )
         node = result.get("node") if isinstance(result, dict) else None
         if isinstance(node, dict):
@@ -638,10 +1254,61 @@ class OutcomeSink:
         key: tuple[str, str, str],
         key_text: str,
         normalized: dict[str, Any],
+        *,
+        expected_event_id: str | None = None,
+        terminal: object | None = None,
     ) -> tuple[bool, str | None, dict[str, Any] | None]:
-        """Return ``(found, event_id, stored_payload)``; raise on payload conflict."""
-        event_id, graph_payload, graph_found = self._existing_graph_receipt(key_text)
+        """Return ``(found, event_id, stored_payload)``; raise on payload conflict or corruption."""
+        if expected_event_id is None:
+            _k, expected_event_id = derive_outcome_identity(key[0], key[1], key[2])
+        graph_found = False
+        event_id: str | None = None
+        graph_payload: dict[str, Any] | None = None
+
+        if self._sdk is not None:
+            wrapper_graph = self._graph_handle_for_sdk(self._sdk)
+            w_eid, w_payload, w_found = self._existing_graph_receipt_on_graph(
+                wrapper_graph, key_text, expected_event_id, key[1], key[2],
+            )
+            if terminal is not None:
+                terminal_graph = self._graph_handle_for_sdk(terminal)
+                if wrapper_graph is not terminal_graph:
+                    t_eid, t_payload, t_found = self._existing_graph_receipt_on_graph(
+                        terminal_graph, key_text, expected_event_id, key[1], key[2],
+                    )
+                    if w_found and not t_found:
+                        raise OutcomeSinkCorruptionError(
+                            "wrapper reported an outcome receipt absent from the verified terminal graph",
+                            field="receipt_id",
+                        )
+                    if w_found and t_found:
+                        if w_eid != t_eid or not _payloads_equal(w_payload, t_payload):
+                            raise OutcomeSinkCorruptionError(
+                                "wrapper and verified terminal graphs disagree on the stored outcome receipt",
+                                field="receipt_id",
+                            )
+                        graph_found, event_id, graph_payload = True, t_eid, t_payload
+                    elif not w_found and t_found:
+                        graph_found, event_id, graph_payload = True, t_eid, t_payload
+                    else:
+                        graph_found, event_id, graph_payload = False, None, None
+                else:
+                    graph_found, event_id, graph_payload = w_found, w_eid, w_payload
+            else:
+                graph_found, event_id, graph_payload = w_found, w_eid, w_payload
+
         if graph_found:
+            # Always validate any configured SQLite ledger BEFORE returning duplicate
+            # OR raising OutcomeSinkConflictError (preserving empty-ledger support).
+            if self._store_path is not None:
+                sqlite_payload = self._read_sqlite_receipt(key)
+                if sqlite_payload is not None and not _payloads_equal(
+                    sqlite_payload, graph_payload,
+                ):
+                    raise OutcomeSinkCorruptionError(
+                        "SQLite outcome ledger disagrees with the stored graph receipt",
+                        field="receipt_id",
+                    )
             if graph_payload is None or not _payloads_equal(
                 graph_payload, normalized,
             ):
@@ -651,22 +1318,13 @@ class OutcomeSink:
                     field="receipt_id",
                 )
             return True, event_id, graph_payload
+
         stored: dict[str, Any] | None = None
         if key in self._memory:
             stored = self._memory[key]["payload"]
             event_id = self._memory[key].get("event_id")
-        elif self._store_path is not None and self._store_path.exists():
-            with sqlite3.connect(self._store_path) as conn:
-                try:
-                    row = conn.execute(
-                        "SELECT payload_json FROM outcome_sink_receipts "
-                        "WHERE graph_id=? AND receipt_id=? AND window=?",
-                        key,
-                    ).fetchone()
-                except sqlite3.OperationalError:
-                    row = None
-            if row is not None:
-                stored = json.loads(row[0])
+        elif self._store_path is not None:
+            stored = self._read_sqlite_receipt(key)
         if stored is not None:
             if not _payloads_equal(stored, normalized):
                 raise OutcomeSinkConflictError(
@@ -688,15 +1346,20 @@ class OutcomeSink:
         """
         normalized = validate_outcome_sink_payload(payload)
         effective_graph = self._resolve_graph(graph_id)
+        terminal = _resolve_local_terminal(self._sdk, effective_graph)
         metrics = normalized["metrics_snapshot"]
         key = outcome_sink_key(
             effective_graph, normalized["receipt_id"], metrics["window"],
         )
-        key_text = ":".join(key)
+        key_text, expected_event_id = derive_outcome_identity(
+            effective_graph, normalized["receipt_id"], metrics["window"],
+        )
 
         with _ingest_lock(key), self._lock:
             found, existing_event, _stored = self._check_existing(
                 key, key_text, normalized,
+                expected_event_id=expected_event_id,
+                terminal=terminal,
             )
             if found:
                 return self._duplicate_result(
@@ -708,13 +1371,9 @@ class OutcomeSink:
                 conn = self._ensure_ledger()
                 try:
                     conn.execute("BEGIN IMMEDIATE")
-                    row = conn.execute(
-                        "SELECT payload_json FROM outcome_sink_receipts "
-                        "WHERE graph_id=? AND receipt_id=? AND window=?",
-                        key,
-                    ).fetchone()
-                    if row is not None:
-                        if not _payloads_equal(json.loads(row[0]), normalized):
+                    stored = self._read_sqlite_receipt(key, conn=conn)
+                    if stored is not None:
+                        if not _payloads_equal(stored, normalized):
                             raise OutcomeSinkConflictError(
                                 f"receipt {key_text!r} was already ingested with a "
                                 "different payload — refusing to overwrite the "
@@ -727,7 +1386,9 @@ class OutcomeSink:
                         )
                     if self._writer is not None:
                         self._writer(copy.deepcopy(normalized))
-                    event_id = self._write_graph_event(key, key_text, normalized)
+                    event_id = self._write_graph_event(
+                        key, key_text, normalized, terminal=terminal,
+                    )
                     conn.execute(
                         "INSERT INTO outcome_sink_receipts "
                         "(graph_id, receipt_id, window, schema_version, payload_json, "
@@ -746,7 +1407,9 @@ class OutcomeSink:
             else:
                 if self._writer is not None:
                     self._writer(copy.deepcopy(normalized))
-                event_id = self._write_graph_event(key, key_text, normalized)
+                event_id = self._write_graph_event(
+                    key, key_text, normalized, terminal=terminal,
+                )
                 self._memory[key] = {
                     "schema_version": OUTCOME_SINK_SCHEMA_VERSION,
                     "payload": normalized,
@@ -782,6 +1445,8 @@ def _payloads_equal(left: object, right: object) -> bool:
         return len(left) == len(right) and all(
             _payloads_equal(a, b) for a, b in zip(left, right, strict=True)
         )
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
     if (
         isinstance(left, bool)
         or isinstance(right, bool)
@@ -807,13 +1472,24 @@ def _json_list(value: object) -> list[str] | None:
 
 
 def _payload_from_graph_props(props: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Reconstruct a normalized payload from a stored receipt Event's props."""
+    """Reconstruct and strictly validate a normalized payload from a stored receipt Event's props."""
     try:
+        raw_distance = props["editDistance"]
+        if isinstance(raw_distance, bool) or not isinstance(raw_distance, (int, float)):
+            return None
+        if isinstance(raw_distance, int):
+            if not (0 <= raw_distance <= 1):
+                return None
+            distance: float = float(raw_distance)
+        else:
+            if not math.isfinite(raw_distance) or not (0.0 <= raw_distance <= 1.0):
+                return None
+            distance = raw_distance
         metrics = {
             "window": props["metricsWindow"],
             **{field: props[field] for field in METRIC_FIELDS[1:]},
         }
-        out = {
+        raw_payload = {
             "schema_version": props["outcomeSinkSchemaVersion"],
             "receipt_id": props["receiptId"],
             "post_id": props["postId"],
@@ -828,18 +1504,74 @@ def _payload_from_graph_props(props: Mapping[str, Any]) -> dict[str, Any] | None
             "removed_tps": _json_list(props["removedTps"]),
             "retained_tps": _json_list(props["retainedTps"]),
             "edit_classification": props["editClassification"],
-            "edit_distance": float(props["editDistance"]),
+            "edit_distance": distance,
             "tier": props.get("tier"),
             "published_at": props["publishedAt"],
             "metrics_snapshot": metrics,
         }
     except (KeyError, TypeError, ValueError):
         return None
-    if any(out[f] is None for f in (
+    if any(raw_payload[f] is None for f in (
         "draft_tps", "final_tps", "added_tps", "removed_tps", "retained_tps",
     )):
         return None
-    return out
+    try:
+        return validate_outcome_sink_payload(raw_payload)
+    except OutcomeSinkError:
+        return None
+
+
+def _validate_graph_receipt_row(
+    row_id: object,
+    row_event_id: object,
+    props: Mapping[str, Any],
+    *,
+    expected_key: str,
+    expected_event_id: str,
+    expected_receipt_id: str,
+    expected_window: str,
+) -> tuple[str, dict[str, Any]]:
+    """Validate a single matched graph ``:Event`` receipt row strictly."""
+    if props.get("outcomeSinkKey") != expected_key:
+        raise OutcomeSinkCorruptionError(
+            "stored Event outcomeSinkKey disagrees with receipt identity",
+            field="receipt_id",
+        )
+    if props.get("outcomeSinkSchemaVersion") != OUTCOME_SINK_SCHEMA_VERSION:
+        raise OutcomeSinkCorruptionError(
+            "stored Event outcomeSinkSchemaVersion is invalid",
+            field="schema_version",
+        )
+    if props.get("receiptId") != expected_receipt_id or props.get("metricsWindow") != expected_window:
+        raise OutcomeSinkCorruptionError(
+            "stored Event receipt keys disagree with lookup",
+            field="receipt_id",
+        )
+    ids = [
+        str(v)
+        for v in (row_id, row_event_id, props.get("id"), props.get("eventId"))
+        if v is not None
+    ]
+    if not ids or any(val != expected_event_id for val in ids):
+        raise OutcomeSinkCorruptionError(
+            "stored Event id disagrees with deterministic outcome receipt id",
+            field="receipt_id",
+        )
+    payload = _payload_from_graph_props(props)
+    if payload is None:
+        raise OutcomeSinkCorruptionError(
+            "stored Event receipt properties failed strict schema validation",
+            field="receipt_id",
+        )
+    if (
+        payload["receipt_id"] != expected_receipt_id
+        or payload["metrics_snapshot"]["window"] != expected_window
+    ):
+        raise OutcomeSinkCorruptionError(
+            "stored Event payload disagrees with lookup key",
+            field="receipt_id",
+        )
+    return expected_event_id, payload
 
 
 TortoiseOutcomeSink = OutcomeSink

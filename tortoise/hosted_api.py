@@ -18325,8 +18325,8 @@ def _data_sdk_with_projection(org: dict) -> TortoiseSDK:
     return sdk
 
 
-async def _data_sdk_offloaded(org: dict, *,
-                              attach_projection: bool = False) -> TortoiseSDK:
+async def _data_sdk_offloaded(org: dict, *, attach_projection: bool = False,
+                              wrap_worker=None) -> TortoiseSDK:
     """#3773: ``_data_sdk`` off the event loop (context-isolated).
 
     The write handlers built their per-request SDK inline, so in embedded mode
@@ -18355,11 +18355,11 @@ async def _data_sdk_offloaded(org: dict, *,
     # and it is one of the three mechanisms a six-second `pre_handler` can be.
     from tortoise.read_stages import note as _note_stage
     try:
-        if attach_projection:
-            sdk = await _graph_offload(
-                lambda: _data_sdk_with_projection(org), op="data_sdk.attach")
-        else:
-            sdk = await _graph_offload(lambda: _data_sdk(org), op="data_sdk")
+        _fn_open = functools.partial(
+            _data_sdk_with_projection if attach_projection else _data_sdk, org)
+        if wrap_worker is not None:
+            _fn_open = wrap_worker(_fn_open)
+        sdk = await _graph_offload(_fn_open, op="data_sdk.attach" if attach_projection else "data_sdk")
     finally:
         _note_stage("sdk_open")
     return sdk
@@ -19777,7 +19777,7 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
                                     op: str = "check_org_limit.points",
                                     slot_credit: int = 0, sdk=None,
                                     unavailable=None,
-                                    truth_carried: bool = False):
+                                    truth_carried: bool = False, wrap_worker=None):
     """``_check_org_limit`` for an ``async def`` door — each read on ITS lane.
 
     ``unavailable`` (#10967) reaches every CONTROL-PLANE submission this seam
@@ -19865,17 +19865,17 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     if resource == "sessions":
         await _check_extraction_off_loop(carried, op=op, unavailable=unavailable)
         carried.pop("max_extraction_tokens", None)
+    _chk = functools.partial(
+        _check_org_limit, carried, resource, slot_credit=slot_credit,
+        sdk=sdk, truth_carried=truth_carried,
+    )
+    if wrap_worker is not None:
+        _chk = wrap_worker(_chk)
     if resource in REGISTRY_SCOPED_RESOURCES and is_supabase_enabled():
         # A registry-scoped count is a PostgREST control-plane read in Supabase
         # mode (`quota._count_resource`) — not a graph-pool read (#4451).
-        return await _cp_offload(
-            lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
-                                     sdk=sdk, truth_carried=truth_carried),
-            op=op, unavailable=unavailable)
-    return await _graph_offload(
-        lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
-                                 sdk=sdk, truth_carried=truth_carried),
-        op=op)
+        return await _cp_offload(_chk, op=op, unavailable=unavailable)
+    return await _graph_offload(_chk, op=op)
 
 
 def _check_capture_limits(carried: dict, *, sdk=None,
@@ -76822,3 +76822,588 @@ async def list_talking_points(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
         sdk.close()
+
+
+# ── #17571 Stage 2: transactional dmeer.outcome_sink.v1 ingestion ─────────────
+# End-of-module route so the module's existing line-number census above this
+# point is unchanged (see the end-of-module note in this file).
+_OUTCOME_BODY_FIELDS = frozenset({
+    "schema_version",
+    "receipt_id",
+    "post_id",
+    "workspace_id",
+    "account",
+    "platform",
+    "artifact_kind",
+    "format",
+    "draft_tps",
+    "final_tps",
+    "added_tps",
+    "removed_tps",
+    "retained_tps",
+    "edit_classification",
+    "edit_distance",
+    "tier",
+    "published_at",
+    "metrics_snapshot",
+    "metrics_snapshot.window",
+    "metrics_snapshot.impressions",
+    "metrics_snapshot.likes",
+    "metrics_snapshot.replies",
+    "metrics_snapshot.reposts",
+    "metrics_snapshot.saves",
+    "metrics_snapshot.profile_visits",
+    "metrics_snapshot.follow_backs",
+})
+
+
+class _OutcomeRequestDetachedError(Exception):
+    """Raised when a queued worker starts after the HTTP caller already detached."""
+
+
+def _sanitize_outcome_field(field: str | None) -> str | None:
+    if not isinstance(field, str) or not field:
+        return None
+    if field == "graph_id":
+        return "graph_id"
+    if field in _OUTCOME_BODY_FIELDS:
+        return field
+    if field.startswith("payload."):
+        tail = field[len("payload."):]
+        return tail if tail in _OUTCOME_BODY_FIELDS else None
+    for prefix in ("draft_tps[", "final_tps[", "added_tps[", "removed_tps[", "retained_tps["):
+        if field.startswith(prefix) and field.endswith("]"):
+            idx = field[len(prefix):-1]
+            if idx.isdigit():
+                return field
+    return None
+
+
+def _outcome_http_error(
+    status_code: int, code: str, field: str | None, message: str,
+) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={
+            "code": code,
+            "field": _sanitize_outcome_field(field),
+            "error": message,
+        },
+    )
+
+
+@app.post("/v1/talking-points/outcomes")
+async def post_talking_point_outcome(
+    request: Request,
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
+    """Idempotently ingest one ``dmeer.outcome_sink.v1`` receipt (Option B-tx)."""
+    from fastapi.responses import JSONResponse
+
+    from tortoise import record_writer as _rw
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.outcome_sink import (
+        D4RawCorpusRefusal,
+        OutcomeSinkValidationError,
+        derive_outcome_identity,
+        parse_outcome_sink_json,
+        validate_outcome_sink_payload,
+    )
+    from tortoise.outcome_sink_pg import (
+        OutcomeSinkTxError,
+        execute_option_b_tx,
+        finalize_outcome_winning_commit,
+        locked_quota_recheck_pg,
+        preliminary_lookup_pg,
+    )
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+    from tortoise.talking_points import TalkingPointScopeError, _checked_graph_scope
+
+    _require_scope(org, "graphs:write", "post_talking_point_outcome")
+
+    graph_params = request.query_params.getlist("graph_id")
+    if len(graph_params) > 1:
+        raise _outcome_http_error(
+            400, "outcome_sink_invalid", "graph_id", "Repeated graph_id query parameter is refused.",
+        )
+    query_graph_id: str | None = None
+    if len(graph_params) == 1:
+        if not graph_params[0].strip():
+            raise _outcome_http_error(
+                400, "outcome_sink_invalid", "graph_id", "graph_id must be a non-empty string.",
+            )
+        query_graph_id = graph_params[0].strip()
+
+    raw_body = await request.body()
+    try:
+        parsed_body = parse_outcome_sink_json(raw_body)
+    except OutcomeSinkValidationError as exc:
+        raise _outcome_http_error(
+            400, "outcome_sink_invalid", exc.field, "Malformed or ambiguous JSON payload.",
+        ) from None
+
+    try:
+        normalized_payload = validate_outcome_sink_payload(parsed_body)
+    except D4RawCorpusRefusal as exc:
+        raise _outcome_http_error(
+            400,
+            "d4_raw_corpus_refused",
+            exc.field,
+            "D4 boundary refused raw content, free text, or contact data.",
+        ) from None
+    except OutcomeSinkValidationError as exc:
+        raise _outcome_http_error(
+            422,
+            "outcome_sink_invalid",
+            exc.field,
+            "Payload does not conform to dmeer.outcome_sink.v1.",
+        ) from None
+
+    # 4-phase _sdk_lock lifetime controller + once-only bookkeeping.
+    _missing = object()
+    _sdk_lock = threading.Lock()
+    _state: dict[str, Any] = {
+        "sdk": None,
+        "active_leases": 0,
+        "close_requested": False,
+        "sdk_closed": False,
+        "worker": "idle",
+        "caller_detached": False,
+    }
+    _book_lock = threading.Lock()
+    _book: dict[str, Any] = {
+        "meter_submitted": False,
+        "audit_submitted": False,
+        "meter_future": None,
+        "audit_future": None,
+        "meter_alerted": False,
+        "audit_warned": False,
+    }
+    _outcome_logger = logging.getLogger("tortoise.hosted_api.outcome_sink")
+    _org_id = org.get("org_id", "")
+
+    def _alert_meter_once(err: BaseException) -> None:
+        with _book_lock:
+            if _book["meter_alerted"]:
+                return
+            _book["meter_alerted"] = True
+        _alert_unmetered("outcome_write_op", _org_id, err)
+
+    def _warn_audit_once(event_id: str, err: BaseException) -> None:
+        with _book_lock:
+            if _book["audit_warned"]:
+                return
+            _book["audit_warned"] = True
+        _outcome_logger.warning(
+            "outcome sink audit write failed (event_id=%s, error=%s)",
+            event_id,
+            type(err).__name__,
+        )
+
+    def _on_outcome_meter_future_done(fut) -> None:
+        if fut.cancelled():
+            return
+        try:
+            exc = fut.exception()
+        except Exception as err:  # noqa: BLE001, RUF100
+            _alert_meter_once(err)
+            return
+        if exc is not None:
+            _alert_meter_once(exc)
+
+    def _log_outcome_audit_future_failure(fut, event_id: str) -> None:
+        if fut.cancelled():
+            return
+        try:
+            exc = fut.exception()
+        except Exception as err:  # noqa: BLE001, RUF100
+            _warn_audit_once(event_id, err)
+            return
+        if exc is not None:
+            _warn_audit_once(event_id, exc)
+
+    def _submit_first_commit_bookkeeping_once(
+        event_id: str,
+        canon_gid: str,
+        window: str,
+        schema_version: str,
+    ) -> None:
+        do_meter = False
+        do_audit = False
+        with _book_lock:
+            if not _book["meter_submitted"]:
+                do_meter = True
+            if not _book["audit_submitted"]:
+                do_audit = True
+
+        if do_meter:
+            try:
+                m_fut = _submit_off_loop(
+                    _METERING_EXECUTOR, _record_write_op, org, nodes_written=1,
+                )
+            except Exception as err:  # noqa: BLE001, RUF100
+                _alert_meter_once(err)
+            else:
+                with _book_lock:
+                    if not _book["meter_submitted"]:
+                        _book["meter_submitted"] = True
+                        _book["meter_future"] = m_fut
+                m_fut.add_done_callback(_on_outcome_meter_future_done)
+
+        if do_audit:
+            try:
+                a_fut = _submit_off_loop(
+                    _AUDIT_EXECUTOR,
+                    _audit_logger.append,
+                    org_id=_org_id,
+                    actor_user_id=None,
+                    operation="talking_point_outcome_create",
+                    resource_type="event",
+                    resource_id=event_id,
+                    ip_address=None,
+                    user_agent=None,
+                    detail={
+                        "graph_id": canon_gid,
+                        "window": window,
+                        "schema_version": schema_version,
+                    },
+                )
+            except Exception as err:  # noqa: BLE001, RUF100
+                _warn_audit_once(event_id, err)
+            else:
+                with _book_lock:
+                    if not _book["audit_submitted"]:
+                        _book["audit_submitted"] = True
+                        _book["audit_future"] = a_fut
+                a_fut.add_done_callback(
+                    lambda fut, _eid=event_id: _log_outcome_audit_future_failure(fut, _eid),
+                )
+
+    async def _await_bookkeeping_shielded(event_id: str) -> None:
+        with _book_lock:
+            m_fut = _book["meter_future"]
+            a_fut = _book["audit_future"]
+        if m_fut is not None:
+            wrapped_meter = asyncio.wrap_future(m_fut)
+            try:
+                await asyncio.shield(wrapped_meter)
+            except Exception as err:  # noqa: BLE001, RUF100
+                _alert_meter_once(err)
+        if a_fut is not None:
+            wrapped_audit = asyncio.wrap_future(a_fut)
+            try:
+                await asyncio.shield(wrapped_audit)
+            except Exception as err:  # noqa: BLE001, RUF100
+                _warn_audit_once(event_id, err)
+
+    def _safe_close_sdk(target_sdk: Any) -> None:
+        with contextlib.suppress(Exception):
+            target_sdk.close()
+
+    def _acquire_sdk_worker(fn):
+        def _wrapped():
+            with _sdk_lock:
+                if _state["close_requested"]:
+                    raise _OutcomeRequestDetachedError()
+            opened = fn()
+            with _sdk_lock:
+                if _state["close_requested"] or _state["sdk_closed"]:
+                    _state["sdk_closed"] = True
+                    should_close = True
+                else:
+                    _state["sdk"] = opened
+                    should_close = False
+            if should_close:
+                _safe_close_sdk(opened)
+                raise _OutcomeRequestDetachedError()
+            return opened
+        return _wrapped
+
+    def _with_sdk_lease(fn):
+        def _wrapped():
+            with _sdk_lock:
+                if _state["close_requested"] or _state["sdk_closed"]:
+                    raise _OutcomeRequestDetachedError()
+                _state["active_leases"] += 1
+            try:
+                return fn()
+            finally:
+                to_close = None
+                with _sdk_lock:
+                    _state["active_leases"] -= 1
+                    if (
+                        _state["close_requested"]
+                        and _state["active_leases"] == 0
+                        and not _state["sdk_closed"]
+                        and _state["sdk"] is not None
+                    ):
+                        _state["sdk_closed"] = True
+                        to_close = _state["sdk"]
+                if to_close is not None:
+                    _safe_close_sdk(to_close)
+        return _wrapped
+
+    def _request_sdk_close() -> None:
+        to_close = None
+        with _sdk_lock:
+            _state["close_requested"] = True
+            _state["caller_detached"] = True
+            if (
+                _state["sdk"] is not None
+                and _state["active_leases"] == 0
+                and not _state["sdk_closed"]
+            ):
+                _state["sdk_closed"] = True
+                to_close = _state["sdk"]
+        if to_close is not None:
+            _safe_close_sdk(to_close)
+
+    def _raise_tx_error(exc: OutcomeSinkTxError) -> None:
+        raise _outcome_http_error(
+            exc.status_code, exc.code, exc.field, exc.public_message,
+        ) from None
+
+    write_task: asyncio.Task[Any] | None = None
+    try:
+        try:
+            sdk = await _data_sdk_offloaded(
+                org, attach_projection=True, wrap_worker=_acquire_sdk_worker,
+            )
+        except HTTPException:
+            raise
+        except _ProjectionOpenError as exc:
+            raise _graph_unavailable(exc) from exc
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+
+        try:
+            canonical_graph_id = _checked_graph_scope(sdk, graph_id=query_graph_id)
+        except TalkingPointScopeError:
+            raise _outcome_http_error(
+                403,
+                "outcome_sink_scope_refused",
+                "graph_id",
+                "Graph scope does not match the authorized graph.",
+            ) from None
+
+        expected_tenant = _resolve_record_tenant(org)
+        if not _rw.is_usable_tenant(expected_tenant):
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt storage binding is unavailable.",
+            )
+        carried_tenant = getattr(sdk, "_record_tenant", _missing)
+        pg_scope_fn = getattr(sdk, "_pg_record_scope", _missing)
+        if carried_tenant is _missing or carried_tenant is None or not callable(pg_scope_fn):
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt storage binding is unavailable.",
+            )
+        pg_scope = pg_scope_fn()
+        if pg_scope is None:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt storage binding is unavailable.",
+            )
+        if carried_tenant != expected_tenant or pg_scope != expected_tenant:
+            raise _outcome_http_error(
+                403,
+                "outcome_sink_scope_refused",
+                "graph_id",
+                "Credential tenant does not match the opened graph record binding.",
+            )
+        pg_org_id, pg_graph_id = expected_tenant
+        receipt_id = normalized_payload["receipt_id"]
+        window = normalized_payload["metrics_snapshot"]["window"]
+        canonical_key, expected_event_id = derive_outcome_identity(
+            canonical_graph_id, receipt_id, window,
+        )
+
+        # Phase 2: preliminary unlocked receipt lookup before quota.
+        try:
+            prelim = await _read_offload(
+                _with_sdk_lease(
+                    lambda: preliminary_lookup_pg(
+                        sdk,
+                        pg_org_id=pg_org_id,
+                        pg_graph_id=pg_graph_id,
+                        canonical_graph_id=canonical_graph_id,
+                        canonical_key=canonical_key,
+                        normalized_payload=normalized_payload,
+                    ),
+                ),
+                op="outcome_sink.lookup",
+            )
+        except OutcomeSinkTxError as exc:
+            _raise_tx_error(exc)
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+        if prelim is not None:
+            return JSONResponse(status_code=prelim.http_status, content=prelim.body)
+
+        # Phase 3: quota gate (never finalize 402 from an unlocked miss).
+        denial = None
+        quota_http_exc: HTTPException | None = None
+        quota_raw_exc: QuotaExceededError | None = None
+        try:
+            denial = await _check_org_limit_off_loop(
+                org, "points", op="check_org_limit.points", sdk=sdk,
+                truth_carried=True, wrap_worker=_with_sdk_lease,
+            )
+        except HTTPException as exc:
+            if exc.status_code != 402:
+                raise
+            quota_http_exc = exc
+        except QuotaExceededError as exc:
+            quota_raw_exc = exc
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+
+        if quota_http_exc is not None or quota_raw_exc is not None:
+            try:
+                recheck = await _read_offload(
+                    _with_sdk_lease(
+                        lambda: locked_quota_recheck_pg(
+                            sdk,
+                            pg_org_id=pg_org_id,
+                            pg_graph_id=pg_graph_id,
+                            canonical_graph_id=canonical_graph_id,
+                            canonical_key=canonical_key,
+                            expected_event_id=expected_event_id,
+                            normalized_payload=normalized_payload,
+                        ),
+                    ),
+                    op="outcome_sink.quota_recheck",
+                )
+            except OutcomeSinkTxError as exc:
+                _raise_tx_error(exc)
+            except _OutcomeRequestDetachedError:
+                raise _outcome_http_error(
+                    503,
+                    "outcome_sink_unavailable",
+                    None,
+                    "Outcome receipt request cancelled before completion.",
+                ) from None
+            if recheck is not None:
+                return JSONResponse(status_code=recheck.http_status, content=recheck.body)
+            if quota_http_exc is not None:
+                raise quota_http_exc
+            raise HTTPException(
+                status_code=402,
+                detail=quota_refusal_payload(quota_raw_exc),
+            ) from None
+
+        # Phase 4: Option B-tx atomic write with worker-side detach safety.
+        def _run_write_unit():
+            with _sdk_lock:
+                if _state["worker"] == "cancelled" or _state["close_requested"]:
+                    raise _OutcomeRequestDetachedError()
+                _state["worker"] = "running"
+            try:
+                with cache_fold_denial_scope(denial):
+                    res = execute_option_b_tx(
+                        sdk,
+                        pg_org_id=pg_org_id,
+                        pg_graph_id=pg_graph_id,
+                        canonical_graph_id=canonical_graph_id,
+                        canonical_key=canonical_key,
+                        expected_event_id=expected_event_id,
+                        normalized_payload=normalized_payload,
+                        denial=denial,
+                    )
+                if res.winning_commit:
+                    finalize_outcome_winning_commit(
+                        sdk,
+                        res,
+                        pg_org_id=pg_org_id,
+                        pg_graph_id=pg_graph_id,
+                    )
+                    with _sdk_lock:
+                        detached = _state["caller_detached"]
+                    if detached:
+                        _submit_first_commit_bookkeeping_once(
+                            res.event_id,
+                            res.canonical_graph_id,
+                            res.window,
+                            normalized_payload["schema_version"],
+                        )
+                return res
+            finally:
+                with _sdk_lock:
+                    if _state["worker"] == "running":
+                        _state["worker"] = "finished"
+
+        with _sdk_lock:
+            _state["worker"] = "scheduled"
+
+        write_task = asyncio.create_task(
+            _write_offload(_with_sdk_lease(_run_write_unit), op="outcome_sink.write"),
+        )
+        try:
+            result = await asyncio.shield(write_task)
+        except asyncio.CancelledError:
+            with _sdk_lock:
+                _state["caller_detached"] = True
+                if _state["worker"] == "scheduled":
+                    _state["worker"] = "cancelled"
+            raise
+        except OutcomeSinkTxError as exc:
+            _raise_tx_error(exc)
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+        except HTTPException:
+            with _sdk_lock:
+                _state["caller_detached"] = True
+                if _state["worker"] == "scheduled":
+                    _state["worker"] = "cancelled"
+            raise
+
+        if result.winning_commit:
+            finalize_outcome_winning_commit(
+                sdk,
+                result,
+                pg_org_id=pg_org_id,
+                pg_graph_id=pg_graph_id,
+            )
+            _submit_first_commit_bookkeeping_once(
+                result.event_id,
+                result.canonical_graph_id,
+                result.window,
+                normalized_payload["schema_version"],
+            )
+            await _await_bookkeeping_shielded(result.event_id)
+
+        return JSONResponse(status_code=result.http_status, content=result.body)
+    finally:
+        if write_task is not None and not write_task.done():
+            with _sdk_lock:
+                _state["caller_detached"] = True
+                if _state["worker"] == "scheduled":
+                    _state["worker"] = "cancelled"
+        _request_sdk_close()
