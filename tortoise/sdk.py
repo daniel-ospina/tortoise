@@ -81897,6 +81897,12 @@ class TortoiseSDK:
                         _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                     # Request the inline fold even with a projection worker.
                     _decision_sink = []
+                # A same-name retry cannot consult the skipped cache. Make the
+                # registration visible before an edge can fail and trigger it.
+                _ce_record_sink: list | None = (
+                    [] if event_type in ("SubjectAdded", "ObjectRegistered")
+                    and self._pg_record_scope() is not None else None
+                )
                 _ce_ws: list = []
                 _ce_will_emit = (
                     label == "Event"
@@ -81951,7 +81957,7 @@ class TortoiseSDK:
                         self._emit_event(
                             event["type"],
                             id=event["id"], _skos_inferred=inferred,
-                            write_sink=_ce_ws,
+                            record_sink=_ce_record_sink, write_sink=_ce_ws,
                             **_journal_record_payload(event),
                         )
                         if (event.get("name")
@@ -81967,7 +81973,7 @@ class TortoiseSDK:
                         self._emit_event(
                             event["type"],
                             id=event["id"], _skos_inferred=inferred,
-                            write_sink=_ce_ws,
+                            record_sink=_ce_record_sink, write_sink=_ce_ws,
                             **_journal_record_payload(event),
                         )
                         if (event.get("name")
@@ -81982,7 +81988,9 @@ class TortoiseSDK:
                         operation=f"create_{label.lower()}")
                 # On the append path a refused fold leaves a replayable EventRecorded
                 # line even though the caller receives QuotaExceededError (#17771).
-                if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
+                if (_ce_committed is not True
+                        or not _record_sink_confirmed(_decision_sink)
+                        or not _record_sink_confirmed(_ce_record_sink)):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 self._mark_cache_skipped_write()
                 self._write_entity_relationships(id_val, props)
@@ -99032,7 +99040,10 @@ class TortoiseSDK:
                         return False
                 return len(writes) > start and all(
                     getattr(write.record, "applied", False)
-                    or (write.appended and self._pg_record_scope() is None)
+                    or (
+                        write.appended
+                        and (write.deferred or self._pg_record_scope() is None)
+                    )
                     for write in writes[start:]
                 )
             if verify_record and proj.create_edge(from_id, to_id, relation):

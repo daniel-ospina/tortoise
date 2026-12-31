@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
-from contextlib import nullcontext
+import os
+from contextlib import closing, nullcontext
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -162,3 +164,142 @@ def test_invalid_owner_leaves_idless_holder_unchanged(sdk, label, bad):
         sdk.create_entity(label.lower(), "Legacy", ownedBy=bad)
     assert graph.ro_query(f"MATCH (n:{label}) RETURN properties(n)").result_set == [[{"name": "Legacy"}]]
     assert (journal.read_bytes() if journal.exists() else b"") == before
+
+
+@pytest.fixture
+def worker_store(sdk, monkeypatch):
+    from tests.test_9078_record_written_by_production_path import (
+        RECORD_DB_ENV,
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _seed_tenant,
+    )
+    from tortoise import projection_worker, record_writer
+
+    dsn = os.environ.get(RECORD_DB_ENV)
+    if not dsn:
+        pytest.skip(f"{RECORD_DB_ENV} required for PostgreSQL projection")
+    import psycopg2
+
+    tenant = _new_tenant()
+    with closing(psycopg2.connect(dsn)) as admin:
+        admin.autocommit = True
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+        sdk._bind_record_tenant(*tenant)
+        monkeypatch.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(dsn))
+        monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record")
+        monkeypatch.setenv("TORTOISE_PROJECTION_WORKER", "1")
+        worker = projection_worker.ProjectionWorker()
+        monkeypatch.setattr(projection_worker, "worker", lambda: worker)
+        resume = Event()
+        run = worker._run
+
+        def paused():
+            resume.wait()
+            run()
+
+        monkeypatch.setattr(worker, "_run", paused)
+
+        def drain():
+            resume.set()
+            assert worker.wait_for_drain(timeout=10)
+            assert worker.stats().failures == 0
+
+        with record_writer.use_record_tenant(*tenant), admin.cursor() as cur:
+            try:
+                yield worker, drain, cur, tenant
+            finally:
+                resume.set()
+                assert worker.stop(timeout=10)
+
+
+@by_relation
+def test_worker_resident_edge(sdk, worker_store, relation):
+    worker, drain, cur, tenant = worker_store
+    target = sdk.create_entity("subject", "Alice")["node"]["id"]
+    entity = sdk.create_entity("object", "Report", **{relation: target})["node"]["id"]
+    assert worker.stats().submitted >= 3
+    drain()
+    cur.execute(
+        "SELECT src_key, tgt_key FROM public.relation WHERE org_id=%s AND graph_id=%s AND rel_type=%s",
+        (*tenant, relation),
+    )
+    assert cur.fetchall() == [(entity, target)]
+
+
+@pytest.mark.parametrize("failure", ["refused", "raised", "record_only"])
+def test_worker_inline_edge_failure(sdk, worker_store, monkeypatch, failure):
+    from tortoise import live_write, projection_worker, record_writer
+
+    _, drain, _, _ = worker_store
+    target = sdk.create_entity("subject", "Alice")["node"]["id"]
+    drain()
+    monkeypatch.setattr(projection_worker, "submit", lambda **kwargs: False)
+    write = record_writer.write_live_record
+    attempts = []
+
+    def refuse_edge(record, **kwargs):
+        if record["type"] != "DirectEdgeCreated":
+            return write(record, **kwargs)
+        attempts.append(kwargs["journal_skipped"])
+        if failure == "raised":
+            raise RuntimeError("projection failed")
+        return record_writer.RecordWrite(record_writer.RecordWriteOutcome.REFUSED, refusal="write_failed")
+
+    monkeypatch.setattr(record_writer, "write_live_record", refuse_edge)
+    if failure == "record_only":
+        monkeypatch.setattr(live_write, "_record_owns_position", lambda **kwargs: True)
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("object", "Report", managedBy=target)
+    assert error.value.record == "DirectEdgeCreated"
+    assert attempts == [failure == "record_only"]
+
+
+@pytest.mark.parametrize("kind", ["object", "subject"])
+def test_worker_denied_retry(sdk, worker_store, kind):
+    _, drain, cur, tenant = worker_store
+    with denied(), pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity(kind, "Retry", managedBy="missing")
+    committed = error.value.edge[1]
+    assert sdk.create_entity(kind, "Retry")["node"]["id"] == committed
+    drain()
+    cur.execute(
+        f"SELECT id FROM public.{kind} WHERE org_id=%s AND graph_id=%s "
+        "AND name='Retry' AND superseded_by IS NULL", tenant,
+    )
+    assert cur.fetchall() == [(committed,)]
+
+
+@pytest.mark.parametrize("kind", ["object", "subject"])
+def test_worker_denied_edge(sdk, worker_store, kind):
+    _, drain, cur, tenant = worker_store
+    with denied():
+        target = sdk.create_entity("subject", "Alice")["node"]["id"]
+        entity = sdk.create_entity(kind, "Report", managedBy=target)["node"]["id"]
+    drain()
+    cur.execute(
+        f"SELECT e.id, r.tgt_key FROM public.{kind} e JOIN public.relation r "
+        "USING (org_id, graph_id) WHERE org_id=%s AND graph_id=%s AND e.name='Report' "
+        "AND e.node_key=r.src_key AND r.rel_type='managedBy'", tenant,
+    )
+    assert cur.fetchall() == [(entity, target)]
+
+
+def test_worker_edge_append_failure(sdk, worker_store, monkeypatch):
+    from tortoise.log import EventLog
+
+    append = EventLog.append
+
+    def fail_edge(log, event):
+        if event["type"] == "DirectEdgeCreated":
+            raise OSError("journal unavailable")
+        return append(log, event)
+
+    monkeypatch.setattr(EventLog, "append", fail_edge)
+    target = sdk.create_entity("subject", "Alice")["node"]["id"]
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("object", "Report", managedBy=target)
+    assert error.value.record == "DirectEdgeCreated"
+    assert not edges(sdk)
