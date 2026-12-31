@@ -204,6 +204,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum
 from threading import Lock
 from typing import Any
 
@@ -410,7 +411,13 @@ class ReadLeases:
 
 
 Selector = Callable[[Any, int, str], Sequence[Candidate]]
-RecordProbe = Callable[[Candidate], bool]
+
+
+class RecordHold(Enum):
+    WRITE_GRACE = "write-admission window"
+
+
+RecordProbe = Callable[[Candidate], bool | RecordHold]
 
 
 @dataclass
@@ -490,6 +497,7 @@ class EvictionReport:
     dry_run: bool = True
     passes: int = 0
     deferred: int = 0  # unexamined suffix of a time-limited selection
+    skipped_write_grace: tuple[Candidate, ...] = ()
 
     def metric(self) -> dict[str, Any]:
         """Flat, stable keys — the surface a monitor or dashboard reads."""
@@ -518,6 +526,7 @@ class EvictionReport:
             # alone cannot satisfy the byte ceiling, which is a different finding.
             "byte_ceiling_still_exceeded": over_byte_ceiling,
             "held_record_cannot_serve": len(self.skipped_record_cannot_serve),
+            "held_write_grace": len(self.skipped_write_grace),
             "held_leased": len(self.skipped_leased),
             "held_pinned": len(self.skipped_pinned),
             "held_pin_unanswerable": len(self.skipped_pin_unanswerable),
@@ -538,6 +547,7 @@ class EvictionReport:
             "licensed_populations": list(self.licensed_populations),
             "planned": [c.as_dict() for c in self.planned],
             "deleted": [c.as_dict() for c in self.deleted],
+            "skipped_write_grace": [c.as_dict() for c in self.skipped_write_grace],
             "skipped_record_cannot_serve": [
                 c.as_dict() for c in self.skipped_record_cannot_serve
             ],
@@ -1740,7 +1750,7 @@ SelectedResolver = Callable[[Candidate], int | None]
 
 
 def _held_reason(held_record, held_leased, held_pinned, held_unanswerable,
-                 unresolvable) -> str:
+                 unresolvable, held_grace) -> str:
     """Compose the all-held reason from the causes that are PRESENT.
 
     ⛔ A FIXED SENTENCE WOULD NAME A CAUSE THAT MAY NOT EXIST. Every all-held exit
@@ -1750,6 +1760,8 @@ def _held_reason(held_record, held_leased, held_pinned, held_unanswerable,
     record or to ``unpin``.
     """
     parts = []
+    if held_grace:
+        parts.append(f"{len(held_grace)} held (write-admission window)")
     if held_record:
         parts.append(f"{len(held_record)} held (the record cannot serve them)")
     if held_leased:
@@ -1843,6 +1855,7 @@ def evict_selected(
 
     planned: list[Candidate] = []
     held_record: list[Candidate] = []
+    held_grace: list[Candidate] = []
     held_leased_out: list[Candidate] = []
     held_pinned: list[Candidate] = []
     held_pin_unanswerable: list[Candidate] = []
@@ -1899,7 +1912,11 @@ def evict_selected(
         # Gate 3 — asked immediately before deletion; only an explicit True passes.
         check_time()
         try:
-            servable = record_probe(target) is True
+            answer = record_probe(target)
+            if answer is RecordHold.WRITE_GRACE:
+                held_grace.append(target)
+                continue
+            servable = answer is True
         except Exception:
             # A SQL error can release the transaction lock. Never commit
             # earlier positive probes from a failed transaction.
@@ -1916,12 +1933,14 @@ def evict_selected(
             verdict="DRY_RUN",
             reason=(
                 f"{len(planned)} node(s) would be deleted; "
+                f"{len(held_grace)} held (write-admission window), "
                 f"{len(held_record)} held (record cannot serve), "
                 f"{len(held_pinned)} pinned, "
                 f"{len(held_pin_unanswerable)} pin unanswerable, "
                 f"{len(unresolvable)} unresolvable"
             ),
             planned=tuple(planned),
+            skipped_write_grace=tuple(held_grace),
             skipped_record_cannot_serve=tuple(held_record),
             skipped_leased=tuple(held_leased_out),
             skipped_pinned=tuple(held_pinned),
@@ -1967,8 +1986,9 @@ def evict_selected(
             # and a fixed sentence naming only the lease race sends the operator to
             # wait for a read that will never arrive (review P2, measured).
             reason=_held_reason(held_record, held_leased_out, held_pinned,
-                                held_pin_unanswerable, unresolvable),
+                                held_pin_unanswerable, unresolvable, held_grace),
             planned=tuple(),
+            skipped_write_grace=tuple(held_grace),
             skipped_record_cannot_serve=tuple(held_record),
             skipped_leased=tuple(held_leased_out),
             skipped_pinned=tuple(held_pinned),
@@ -2002,6 +2022,7 @@ def evict_selected(
                 "may have removed rows and its effect is UNVERIFIED; "
                 f"{len(planned)} node(s) were planned"),
             planned=tuple(planned),
+            skipped_write_grace=tuple(held_grace),
             skipped_record_cannot_serve=tuple(held_record),
             skipped_leased=tuple(held_leased_out),
             skipped_pinned=tuple(held_pinned),
@@ -2019,6 +2040,8 @@ def evict_selected(
     deleted = [c for c in planned if c.node_id not in survivors][:removed]
     unverified = removed != len(planned) or bool(survivors)
     reason = f"{removed} node(s) removed"
+    if held_grace:
+        reason += f"; {len(held_grace)} held (write-admission window)"
     if held_record:
         reason += f"; {len(held_record)} held (record cannot serve)"
     if held_pinned or held_pin_unanswerable:
@@ -2044,6 +2067,7 @@ def evict_selected(
         reason=reason,
         planned=tuple(planned),
         deleted=tuple(deleted),
+        skipped_write_grace=tuple(held_grace),
         skipped_record_cannot_serve=tuple(held_record),
         skipped_leased=tuple(held_leased_out),
         skipped_pinned=tuple(held_pinned),

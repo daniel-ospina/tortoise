@@ -5285,6 +5285,7 @@ jobs:
             tests/test_17218_record_document_version_22p02.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
+            tests/test_17523_identity_admission.py \
             tests/test_17795_decision_connections.py \
             tests/test_16614_lexical_rls_rpc.py \
             tests/test_14000_postgres_bm25.py \

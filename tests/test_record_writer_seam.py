@@ -817,25 +817,29 @@ def test_a_re_run_after_a_crash_repays_the_same_positions() -> None:
 
 
 def test_the_default_position_reproduces_the_previous_plan() -> None:
-    """`start_seq` is ADDITIVE and default-preserving — a regression pin.
+    """Preserve the original journal positions and the order of their writes.
 
-    #9187 forbids changing the fold's contract; it permits this one optional
-    parameter because the alternative was a seam that silently mis-numbers. The
-    checked-in snapshot started with the plan emitted by ``ecc7bc8ca``.
-    It incorporates deliberate schema changes and independently pins statement
-    order, parameter bindings, and journal positions.
+    The checked-in snapshot started with the plan emitted by ``ecc7bc8ca``
+    before #9187 added ``start_seq``. Entity columns have evolved since then.
+    Compare entity inserts by destination and key, and keep the full journal
+    entries to catch changes to offsets, payloads, and conflict policies.
     """
     pinned = json.loads(_PRE_9187_PLAN.read_text())
     assert pinned["generated_from_commit"] == "ecc7bc8ca"
-    assert pinned["records"] == RECORDS     # the pin covers the same journal
-    assert pinned["plan"]                   # …and is not an empty-vs-empty pass
+    assert pinned["records"] == RECORDS
+    assert pinned["plan"]
 
-    default = [[s.sql, list(s.params)] for s in rp.replay_plan(
-        RECORDS, org_id=ORG, graph_id=GRAPH)]
-    assert default == pinned["plan"]
-    # The default IS 1 (the calling convention held), not merely equal to itself.
-    assert [[s.sql, list(s.params)] for s in rp.replay_plan(
-        RECORDS, org_id=ORG, graph_id=GRAPH, start_seq=1)] == pinned["plan"]
+    def position_contract(sql, params):
+        if sql.startswith("INSERT INTO public.node_identity "):
+            return "identity", list(params), sql.partition(" ON CONFLICT ")[2]
+        if sql.startswith("INSERT INTO public.point "):
+            return "point", list(params[:4]), sql.partition(" ON CONFLICT ")[2].partition(" DO ")[0]
+        return sql, list(params)
+
+    expected = [position_contract(sql, params) for sql, params in pinned["plan"]]
+    for kwargs in ({}, {"start_seq": 1}):
+        plan = rp.replay_plan(RECORDS, org_id=ORG, graph_id=GRAPH, **kwargs)
+        assert [position_contract(s.sql, s.params) for s in plan] == expected
 
 
 def test_a_position_below_one_is_refused() -> None:

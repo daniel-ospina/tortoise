@@ -2877,6 +2877,7 @@ class RecordWriter:
         position: bool = True,
         allocate: bool = False,
         carried_positions: bool = False,
+        live_write: bool = False,
         defer_seed_mark: bool = True,
         statement_timeout_ms: int | None = None,
         lock_timeout_ms: int | None = None,
@@ -3214,6 +3215,8 @@ class RecordWriter:
                 if (statement_timeout_ms is not None
                         and _seed_savepoint_supported(target)):
                     replay_kwargs["adaptive_turn_batches"] = True
+                if live_write:
+                    replay_kwargs["live_write"] = True
                 _pre_replay_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
                 if _pre_replay_guard is not None:
                     _pre_replay_guard(target, org_id, graph_id, records)
@@ -3471,6 +3474,7 @@ def write_records(
     allocate: bool = False,
     writer: RecordWriter | None = None,
     carried_positions: bool = False,
+    live_write: bool = False,
     defer_seed_mark: bool = True,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
@@ -3491,7 +3495,7 @@ def write_records(
     return (writer or RecordWriter()).write(
         records, org_id=org_id, graph_id=graph_id, first_seq=first_seq,
         conn=conn, position=position, allocate=allocate,
-        carried_positions=carried_positions,
+        carried_positions=carried_positions, live_write=live_write,
         defer_seed_mark=defer_seed_mark,
         statement_timeout_ms=statement_timeout_ms,
         lock_timeout_ms=lock_timeout_ms,
@@ -5530,7 +5534,7 @@ def _write_records_with_retry(
             try:
                 write = write_records(
                     [record], org_id=org_id, graph_id=graph_id,
-                    defer_seed_mark=defer_seed_mark,
+                    defer_seed_mark=defer_seed_mark, live_write=True,
                     statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
                     lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
                     position=position, first_seq=first_seq, allocate=allocate)
