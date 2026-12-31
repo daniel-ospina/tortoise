@@ -1666,7 +1666,7 @@ def test_entity_indexed_review_is_scoped_and_rederived(schema, monkeypatch):
     updates = []
     sdk = SimpleNamespace(_get_proj=lambda: SimpleNamespace(g=SimpleNamespace(query=query)),
                           _record_tenant=(ORG, GRAPH),
-                          _update_entity_any=lambda cid, **kw: updates.append(kw))
+                          _update_entity=lambda cid, **kw: updates.append(kw))
     assert not entity_resolver.entity_candidates(sdk._get_proj().g)
     isolated = TortoiseSDK._list_dedup_candidates(sdk, "entity")
     assert [(r["id"], r["existing_id"], r["method"], r["auto_mergeable"])
@@ -1677,6 +1677,7 @@ def test_entity_indexed_review_is_scoped_and_rederived(schema, monkeypatch):
         for action in ("merge", "reject"):
             review = TortoiseSDK._approve_entity_merge(sdk, "b", action, (["Subject"], {}))
             assert review["target_id"] == "a"
+        assert updates[0]["_target_label"] == "Subject"
         assert updates[0]["dedup_rejected_targets"] == ["a"]
         subjects[1][5:8] = ["reject", "a", ["a"]]
         assert not TortoiseSDK._list_dedup_candidates(sdk, "entity")

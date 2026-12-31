@@ -613,7 +613,11 @@ class TestApproveMergeOnEntities:
     def test_reject_keeps_the_candidate_separate_and_out_of_the_queue(self, sdk_factory):
         sdk = sdk_factory()
         row = self._pair(sdk)
+        _create_raw(sdk, "Point", row["candidate_id"], "Separate claim", "pointKind", "statement")
         result = sdk._approve_merge(row["candidate_id"], action="reject")
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.dedup_reviewed, p.reviewed, p.dedup_rejected_targets",
+            params={"id": row["candidate_id"]}).result_set == [[None, None, None]]
         assert result["action"] == "reject" and result["wired"] is False
         g = sdk._get_proj().g
         props = g.query(
@@ -1766,23 +1770,9 @@ class TestThirdReviewRound:
             f"the merge took the candidate's key from the WRONG node: {candidate}")
         assert candidate[0][1] == "obj-x"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="#12095: update_entity writes on EVERY label carrying the id, so the "
-               "merge's own write stamps the shared-id :Point too")
     def test_the_merge_does_not_write_onto_a_point_that_shares_the_id(
             self, sdk_factory):
-        """⛔ FILED, not fixed here — #12095, category A (silent corruption).
-
-        The READ half above is label-scoped, but the merge's WRITE goes through
-        `sdk.update_entity`, whose outer `for label, _prop in
-        _CANONICAL_ENTITY_ID_PROPS:` loop (`sdk.py:45199`) writes on EVERY
-        canonical label carrying the id — the `break` at `sdk.py:45377` exits only
-        the INNER id-key loop. So a `:Point` sharing the entity's id gains
-        `canonical_name`/`resolved_from` and then claims an entity identity it
-        never had. Fixing it needs a label-restricted update seam = an SDK
-        surface change (owner approval), so it is recorded, not invented.
-        """
+        """#12095 — only the selected identity may acquire merge properties."""
         sdk = sdk_factory()
         g = sdk._get_proj().g
         g.query("CREATE (:Point {id:'obj-y', name:'not the entity'})")

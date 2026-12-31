@@ -99,7 +99,12 @@ def test_keep_separate_reversal_preserves_prior_guards_and_reopens(sdk, hold):
     created, receipt = _separate(sdk, item_id)
     assert created in _entity_row(sdk, candidate)["never_merge_with"]
     allowed = []
+    graph = sdk._get_proj().g
+    graph.query("CREATE (:Point {id:$id, never_merge_with:['unrelated']})", params={"id": candidate})
     _undo(sdk, item_id, "keep_separate", receipt, allowed.append)
+    assert graph.ro_query(
+        "MATCH (p:Point {id:$id}) RETURN p.never_merge_with", params={"id": candidate}
+    ).result_set == [[["unrelated"]]]
     assert set(allowed) == {candidate, created}
     assert _entity_row(sdk, created) is None
     restored = _entity_row(sdk, candidate)
@@ -216,7 +221,12 @@ def test_redo_reapplies_only_this_merge_and_retains_other_pairs(sdk, merged_pair
     receipt = _unmerge(sdk, a, merge_id)
     assert "Green" not in json.dumps(receipt)
     authorized = []
+    graph = sdk._get_proj().g
+    graph.query("CREATE (:Point {id:$id, never_merge_with:['unrelated']})", params={"id": a})
     result = redo_merge(sdk, receipt, visibility=None, authorize=authorized.append)
+    assert graph.ro_query(
+        "MATCH (p:Point {id:$id}) RETURN p.never_merge_with", params={"id": a}
+    ).result_set == [[["unrelated"]]]
     assert set(authorized) >= {a, b, c, point}
     assert result["merge_id"] != merge_id
     assert _entity_row(sdk, a)["resolved_from"] == b
