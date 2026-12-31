@@ -3905,6 +3905,10 @@ function claimIntentInFlight() {
   // or per-graph mint response; cleared on dismiss / team switch; no route
   // ever re-shows it (the API never re-serves plaintext).
   const [revealKey, setRevealKey] = React.useState(null)
+  const revealKeyDeferred = Boolean(
+    exportDialog.open || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen
+    || githubDisconnectArmed || deleteAccountArmed || Boolean(confirmDeleteId && graphBusy),
+  )
   const lateModalBlockingDeepLink = Boolean(packsGraphId || createTeamOpen || revealKey)
   lateModalBlockingDeepLinkRef.current = lateModalBlockingDeepLink
   React.useEffect(() => {
@@ -3954,12 +3958,14 @@ function claimIntentInFlight() {
   const revealKeyInertRef = React.useRef(null)
   React.useEffect(() => {
     if (!revealKey || typeof document === 'undefined') return undefined
+    if (revealKeyDeferred) return undefined
     const el = revealKeyDialogRef.current
     if (!el) return undefined
     const release = applyBackgroundInert(el, document)
     revealKeyInertRef.current = release
+    if (el.focus && !el.contains?.(document.activeElement)) el.focus()
     return () => { revealKeyInertRef.current = null; release() }
-  }, [revealKey])
+  }, [revealKey, revealKeyDeferred])
   // #2392 (a11y): the single create-team/reveal-key close path — every close
   // (backdrop, Escape, Cancel/Upgrade, success, Copy & done, I saved it)
   // restores focus to the opening trigger instead of dropping it on <body>.
@@ -3977,7 +3983,23 @@ function claimIntentInFlight() {
   function closeRevealKey() {
     setRevealKey(null)
     if (revealKeyInertRef.current) revealKeyInertRef.current()
-    restoreFocus(revealRestoreRef)
+    const restored = restoreFocus(revealRestoreRef)
+    if (!restored && !deepLinkRef.current && typeof document !== 'undefined') {
+      const selectors = [
+        'main [role="tab"][aria-selected="true"]',
+        'main h2[tabindex="-1"]',
+        'main h3[tabindex="-1"]',
+        'main button:not([disabled])',
+        'header nav button.active',
+      ]
+      for (const sel of selectors) {
+        const candidate = document.querySelector(sel)
+        if (candidate && candidate.isConnected && !candidate.disabled && typeof candidate.focus === 'function') {
+          candidate.focus()
+          break
+        }
+      }
+    }
   }
   const orgIdRef = React.useRef(null)
   const teamRefreshSeqRef = React.useRef(0) // #1906 (code-review P2): monotonic seq for the welcome-path team refreshes — a post-seed refire must win over a concurrent exit refresh (a pre-seed point_count must never clobber the post-seed count)
@@ -15318,57 +15340,6 @@ function claimIntentInFlight() {
                 )}
               </div>
             )}
-            {revealKeyReveal && (
-              /* C7 indicator 2: the ONE-TIME reveal modal. Mounted only from
-                 a mint response (create-graph envelope or per-graph mint);
-                 the plaintext exists nowhere else (hash-only storage) — no
-                 show-key route ever re-renders it. Clipboard failure keeps
-                 the key visible in the modal text; dismissing clears state.
-                 #4370: gated on the DERIVED non-empty string, not the truthy
-                 object — `{revealKey && …}` mounts for `'   '`/`42`/`{}` and
-                 renders a blank `.key-value`. */
-              <div className="modal-backdrop"
-                   onPointerDown={(e) => {
-                     // Track where the press began: only a pointerdown on the
-                     // backdrop itself may later dismiss via click. A press that
-                     // started inside the card (text-selection drag, coarse
-                     // pointer) must never destroy the one-time secret (#2392
-                     // review P1) — even if the drag releases over the backdrop,
-                     // the click's common-ancestor target is the backdrop and a
-                     // plain onClick there would fire mid-copy.
-                     revealBackdropPressRef.current = !(e.target && e.target.closest && e.target.closest('.modal'))
-                   }}
-                   onClick={() => {
-                     if (revealBackdropPressRef.current) {
-                       revealBackdropPressRef.current = false
-                       closeRevealKey()
-                     }
-                   }}>
-                <div className="modal" role="dialog" aria-modal="true" aria-label="New key — shown once"
-                     ref={revealKeyDialogRef}
-                     tabIndex={-1}
-                     onClick={(e) => e.stopPropagation()}
-                     onKeyDown={(e) => {
-                       // #2577: APG modal containment (see create-team).
-                       if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
-                       else if (e.key === 'Escape') closeRevealKey()
-                     }}>
-                  <h2>{revealKey.title}</h2>
-                  <p className="dim small">Your new key — <strong>shown once</strong>. Copy it now; you won't see it again.</p>
-                  <code className="key-value">{revealKeyReveal}</code>
-                  <div className="claim-actions">
-                    {/* #2392 (a11y): autoFocus the primary control on open —
-                        before this the trigger behind the backdrop kept focus.
-                        closeRevealKey (backdrop/Escape/Copy & done/I saved it)
-                        restores focus to that trigger.
-                        #4370: the copy is a guarded handler reading the derived
-                        gate, not an inline `writeText(revealKey.plaintext)`. */}
-                    <button className="ghost" autoFocus onClick={copyRevealKey}>Copy &amp; done</button>
-                    <button className="ghost" onClick={closeRevealKey}>I saved it</button>
-                  </div>
-                </div>
-              </div>
-            )}
             {advancedPermissions && isOwnerAdmin && (
               <SpacesAccessPanel
                 config={permData.config}
@@ -15654,6 +15625,46 @@ function claimIntentInFlight() {
             setPacksAddNs('')
           }}
         />
+
+        {!revealKeyDeferred && (
+          <>
+            {revealKeyReveal && (
+              /* C7 indicator 2: the ONE-TIME reveal modal. Mounted at the App
+                 root (not inside the Graphs tab) so browser Back/Forward never
+                 unmounts the dialog or orphans its inert containment, and
+                 serialized behind any already-open blocking modal via
+                 `revealKeyDeferred` so concurrent creation cannot mutually lock
+                 two dialogs. #4370: gated on the DERIVED non-empty string. */
+              <div className="modal-backdrop"
+                   onPointerDown={(e) => {
+                     revealBackdropPressRef.current = !(e.target && e.target.closest && e.target.closest('.modal'))
+                   }}
+                   onClick={() => {
+                     if (revealBackdropPressRef.current) {
+                       revealBackdropPressRef.current = false
+                       closeRevealKey()
+                     }
+                   }}>
+                <div className="modal" role="dialog" aria-modal="true" aria-label="New key — shown once"
+                     ref={revealKeyDialogRef}
+                     tabIndex={-1}
+                     onClick={(e) => e.stopPropagation()}
+                     onKeyDown={(e) => {
+                       if (e.key === 'Tab') { if (containTabFocus(e.currentTarget, { shiftKey: e.shiftKey })) e.preventDefault() }
+                       else if (e.key === 'Escape') closeRevealKey()
+                     }}>
+                  <h2>{revealKey.title}</h2>
+                  <p className="dim small">Your new key — <strong>shown once</strong>. Copy it now; you won't see it again.</p>
+                  <code className="key-value">{revealKeyReveal}</code>
+                  <div className="claim-actions">
+                    <button className="ghost" autoFocus onClick={copyRevealKey}>Copy &amp; done</button>
+                    <button className="ghost" onClick={closeRevealKey}>I saved it</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
+        )}
 
               </main>
     </div>

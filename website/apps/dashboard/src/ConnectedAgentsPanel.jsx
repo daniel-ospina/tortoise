@@ -22,6 +22,7 @@ import {
   normalizeServerEquivalentAllMode,
   prepareConnectedAgentMatrix,
   summarizeMatrix,
+  summarizeScopeDeltaAdded,
   userCeilingForRole,
   validateConnectedAgentMatrix,
 } from './permissionMatrixModel.js'
@@ -1300,8 +1301,9 @@ export function ConnectedAgentsPanel({
         agentId: agent.agent_id,
         addedCount: delta.added.length,
         convertsToAll,
+        addedSummary: summarizeScopeDeltaAdded(delta.added, orgGraphs, orgSpaces),
         summary: summarizeMatrix(afterServerEffective, orgGraphs, {
-          advanced: isOrgAdvanced(agent.org_id),
+          advanced: isOrgAdvanced(agent.org_id) || includeSpaces,
           spacesByGraph: orgSpaces,
           userCeiling: ceiling,
         }),
@@ -1715,7 +1717,7 @@ export function ConnectedAgentsPanel({
                                   <strong>Widen access for {agent.label || agent.agent_id}?</strong>{' '}
                                   {confirmWiden.convertsToAll
                                     ? `Granting identical permissions across every active graph converts this agent to All graphs (${confirmWiden.summary.replace(/\.$/, '')}), which also covers future graphs.`
-                                    : `This expands permissions within your current access ceiling (${confirmWiden.summary}) immediately — no OAuth re-connect required.`}
+                                    : `${confirmWiden.addedSummary ? `Adds ${confirmWiden.addedSummary}. ` : ''}This expands permissions within your current access ceiling (${confirmWiden.summary}) immediately — no OAuth re-connect required.`}
                                 </p>
                                 <div className="ca-editor-actions">
                                   <button

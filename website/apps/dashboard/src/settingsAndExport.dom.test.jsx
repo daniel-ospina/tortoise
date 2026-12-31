@@ -11756,3 +11756,235 @@ test('Round 56 P2-2: failed export recovers keyboard containment after busy-disa
     expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
   }, { timeout: 10000 })
 }, 60000)
+
+test('Round 57 P1-1: graph creation completing while ExportDialog is open serializes the one-time key reveal until Export closes without locking either dialog', async () => {
+  let resolveCreateGraph = null
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/graphs') && method === 'POST') {
+      await new Promise((resolve) => { resolveCreateGraph = resolve })
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          graph: { graph_id: 'g_newgraph1111111', name: 'NewGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-777',
+        }),
+        text: async () => JSON.stringify({
+          graph: { graph_id: 'g_newgraph1111111', name: 'NewGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-777',
+        }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  const newGraphInput = await screen.findByLabelText('New graph name', {}, { timeout: 15000 })
+  fireEvent.change(newGraphInput, { target: { value: 'NewGraph' } })
+  const createBtn = screen.getByRole('button', { name: '+ Create' })
+  fireEvent.click(createBtn)
+  await waitFor(() => expect(typeof resolveCreateGraph).toBe('function'), { timeout: 10000 })
+
+  // Open Export organization before graph creation finishes
+  const exportBtn = screen.getByRole('button', { name: 'Export organization' })
+  fireEvent.click(exportBtn)
+  const exportDlg = await waitFor(() => {
+    const el = document.querySelector('.export-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  // Complete graph creation with one-time key while Export is open
+  resolveCreateGraph()
+  await new Promise((r) => setTimeout(r, 80))
+
+  // Export MUST stay interactive (zero inert ancestors, usable Cancel button) and reveal MUST wait
+  expect(exportDlg.closest('[inert]')).toBeNull()
+  expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBeNull()
+  const cancelBtn = within(exportDlg).getByRole('button', { name: 'Cancel' })
+  expect(cancelBtn.disabled).toBe(false)
+  fireEvent.click(cancelBtn)
+
+  // Once Export closes, the preserved one-time key reveal MUST mount cleanly and stay interactive
+  const revealDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="New key — shown once"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
+  expect(revealDlg.closest('[inert]')).toBeNull()
+  expect(revealDlg.textContent).toContain('demo-key-777')
+  const savedBtn = within(revealDlg).getByRole('button', { name: 'I saved it' })
+  expect(savedBtn.closest('[inert]')).toBeNull()
+  fireEvent.click(savedBtn)
+
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 57 P1-2: browser Back and Forward while one-time key reveal is open keeps reveal interactive and never leaves Sources or Graphs inert', async () => {
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/graphs') && method === 'POST') {
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          graph: { graph_id: 'g_newgraph2222222', name: 'RevealNavGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-888',
+        }),
+        text: async () => JSON.stringify({
+          graph: { graph_id: 'g_newgraph2222222', name: 'RevealNavGraph', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-888',
+        }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/map/sources')
+
+  render(<App />)
+  await waitFor(() => {
+    expect(document.getElementById('knowledge-sources-heading')).toBeTruthy()
+  }, { timeout: 15000 })
+
+  // Navigate to Graphs & Access and create a graph -> opens one-time key reveal
+  fireEvent.click(screen.getByRole('button', { name: 'Graphs & Access' }))
+  const newGraphInput = await screen.findByLabelText('New graph name', {}, { timeout: 10000 })
+  fireEvent.change(newGraphInput, { target: { value: 'RevealNavGraph' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Create' }))
+
+  const revealDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="New key — shown once"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(revealDlg.textContent).toContain('demo-key-888')
+
+  // Press Back to #/map/sources -> reveal MUST stay mounted and interactive (zero inert ancestors),
+  // while newly mounted Sources sits inert behind it
+  window.history.back()
+  await waitFor(() => {
+    const heading = document.getElementById('knowledge-sources-heading')
+    expect(heading).toBeTruthy()
+    expect(heading.closest('[inert]')).toBeTruthy()
+  }, { timeout: 10000 })
+  const revealOnBack = document.querySelector('[role="dialog"][aria-label="New key — shown once"]')
+  expect(revealOnBack).toBeTruthy()
+  expect(revealOnBack.closest('[inert]')).toBeNull()
+  expect(within(revealOnBack).getByRole('button', { name: 'I saved it' }).closest('[inert]')).toBeNull()
+
+  // Press Forward back to Graphs & Access -> reveal STILL interactive with zero inert ancestors!
+  window.history.forward()
+  await waitFor(() => {
+    expect(document.querySelector('button[aria-label="Delete graph Research"]')).toBeTruthy()
+  }, { timeout: 10000 })
+  const revealOnForward = document.querySelector('[role="dialog"][aria-label="New key — shown once"]')
+  expect(revealOnForward).toBeTruthy()
+  expect(revealOnForward.closest('[inert]')).toBeNull()
+
+  // Dismiss reveal -> entire dashboard MUST have zero inert elements and usable buttons
+  fireEvent.click(within(revealOnForward).getByRole('button', { name: 'I saved it' }))
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+  expect(screen.getByRole('button', { name: 'Export organization' }).closest('[inert]')).toBeNull()
+}, 60000)
+
+test('Round 57 P2: permission widening confirmation and live summary explicitly name newly granted Read-only Space Beta alongside elevated Space Alpha', async () => {
+  const storedAgent = {
+    agent_id: 'ag_space_widen',
+    label: 'Research Assistant',
+    org_id: 'org-1',
+    org_name: 'Acme',
+    status: 'active',
+    capabilities: ['read', 'write'],
+    graph_scope: {
+      mode: 'selected',
+      graphs: { g_research: ['read', 'write'] },
+      spaces: {
+        g_research: {
+          s_alpha: { actions: ['read', 'write'], allow_raw_sources: false },
+        },
+      },
+    },
+  }
+  const patchBodies = []
+  const api = vi.fn(async (path, opts = {}) => {
+    if (path === '/v1/me/agents' && (!opts.method || opts.method === 'GET')) {
+      return { agents: [storedAgent] }
+    }
+    if (path === '/v1/me/agents/ag_space_widen' && opts.method === 'PATCH') {
+      const body = JSON.parse(opts.body)
+      patchBodies.push(body)
+      return {
+        agent: {
+          ...storedAgent,
+          capabilities: body.capabilities,
+          graph_scope: body.graph_scope,
+        },
+      }
+    }
+    return {}
+  })
+
+  render(
+    <ConnectedAgentsPanel
+      api={api}
+      currentOrgId="org-1"
+      teams={[{ id: 'org-1', org_id: 'org-1', name: 'Acme', tier: 'team', role: 'owner' }]}
+      graphsByOrg={{ 'org-1': [{ graph_id: 'g_research', name: 'Research' }] }}
+      spacesByOrg={{
+        'org-1': {
+          g_research: [
+            { scope_id: 's_alpha', name: 'Alpha', preset: 'team_scoped' },
+            { scope_id: 's_beta', name: 'Beta', preset: 'team_scoped' },
+          ],
+        },
+      }}
+      advancedByOrg={{ 'org-1': true }}
+    />,
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: /Edit permissions/i }))
+  fireEvent.click(await screen.findByRole('button', { name: /Expand spaces for Research/i }))
+
+  const initialSummary = document.querySelector('.pm-summary[role="status"]')?.textContent || ''
+  expect(initialSummary).toContain('Research / Alpha (Read, Write)')
+  expect(initialSummary).not.toContain('Beta')
+
+  // Enable Read on Research / Beta
+  const betaRead = await screen.findByLabelText('Research / Beta — Read')
+  expect(betaRead.checked).toBe(false)
+  fireEvent.click(betaRead)
+  expect(betaRead.checked).toBe(true)
+
+  // Updated live summary MUST explicitly name Research / Beta alongside Research / Alpha
+  const updatedSummary = document.querySelector('.pm-summary[role="status"]')?.textContent || ''
+  expect(updatedSummary).toContain('Research / Beta')
+  expect(updatedSummary).toContain('Research / Alpha (Read, Write)')
+
+  // Click Save permissions -> widening confirmation MUST explicitly identify Beta and Read!
+  fireEvent.click(screen.getByRole('button', { name: /Save permissions/i }))
+  const confirmBox = await waitFor(() => {
+    const el = document.querySelector('.ca-widen-confirm')
+    expect(el).toBeTruthy()
+    return el
+  })
+  expect(confirmBox.textContent).toContain('Research / Beta (Read)')
+  expect(confirmBox.textContent).toContain('Read on Research / Beta')
+
+  // Confirm & widen -> PATCH adds s_beta Read
+  fireEvent.click(within(confirmBox).getByRole('button', { name: 'Confirm & widen' }))
+  await waitFor(() => expect(patchBodies).toHaveLength(1))
+  expect(patchBodies[0].graph_scope.spaces.g_research.s_beta.actions).toEqual(['read'])
+}, 60000)

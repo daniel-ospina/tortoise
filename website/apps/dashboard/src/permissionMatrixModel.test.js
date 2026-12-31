@@ -18,6 +18,7 @@ import {
   setMatrixAllGraphsMode,
   shareTriState,
   summarizeMatrix,
+  summarizeScopeDeltaAdded,
   toggleGraphCell,
   toggleSpaceCell,
   userCeilingForRole,
@@ -793,4 +794,39 @@ test('#17585 Round 25 P1-1 & P2-2: disjoint Space ceiling blocks All->Selected w
     computeCeilingConstraints(rwAll, rwSpaceCeiling, ['read', 'write'], workGraphs, workSpaces).capped,
     false,
   )
+})
+
+test('Round 57 P2: summarizeMatrix retains read-only Spaces alongside elevated Spaces and summarizeScopeDeltaAdded formats newly granted Spaces explicitly', () => {
+  const graphs = [{ graph_id: 'g_research', name: 'Research' }]
+  const spaces = {
+    g_research: [
+      { scope_id: 's_alpha', name: 'Alpha' },
+      { scope_id: 's_beta', name: 'Beta' },
+    ],
+  }
+  const before = {
+    mode: 'selected',
+    allCaps: emptyCaps(),
+    graphs: { g_research: { ...emptyCaps(), read: true, write: true } },
+    spaces: {
+      g_research: {
+        s_alpha: { ...emptyCaps(), read: true, write: true },
+        s_beta: emptyCaps(),
+      },
+    },
+  }
+  const after = toggleSpaceCell(before, 'g_research', 's_beta', 'read', true, {
+    graphs,
+    spacesByGraph: spaces,
+  })
+  const beforeSummary = summarizeMatrix(before, graphs, { advanced: true, spacesByGraph: spaces })
+  const afterSummary = summarizeMatrix(after, graphs, { advanced: true, spacesByGraph: spaces })
+  assert.match(beforeSummary, /Research \/ Alpha \(Read, Write\)/)
+  assert.doesNotMatch(beforeSummary, /Beta/)
+  assert.match(afterSummary, /Read on Research \/ Beta/)
+  assert.match(afterSummary, /Research \/ Alpha \(Read, Write\)/)
+
+  const delta = classifyScopeDelta(before, after, graphs, spaces)
+  assert.equal(delta.kind, 'widening')
+  assert.equal(summarizeScopeDeltaAdded(delta.added, graphs, spaces), 'Research / Beta (Read)')
 })

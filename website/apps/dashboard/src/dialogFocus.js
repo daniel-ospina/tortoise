@@ -275,9 +275,20 @@ export function applyBackgroundInert(modalNode, doc) {
     if (typeof MutationObserver === 'function' && typeof parent.nodeType === 'number') {
       try {
         const obs = new MutationObserver((records) => {
+          if (typeof modalNode.isConnected === 'boolean' && !modalNode.isConnected) {
+            restore()
+            return
+          }
           for (const rec of records) {
             for (const added of rec.addedNodes || []) {
-              if (added && added.nodeType === 1 && added !== excludedNode) mark(added)
+              if (
+                added
+                && added.nodeType === 1
+                && added !== excludedNode
+                && !(typeof added.contains === 'function' && added.contains(modalNode))
+              ) {
+                mark(added)
+              }
             }
           }
         })

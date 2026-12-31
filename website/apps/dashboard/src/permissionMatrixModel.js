@@ -1460,19 +1460,25 @@ export function summarizeMatrix(matrix, graphs = [], {
     if (advanced && sList.length > 0 && sMap) {
       rawSourcesConsidered = true
       const elevatedSpaces = []
-      let graphHasRead = false
+      const readOnlySpaces = []
       for (const s of sList) {
         const sc = sMap[s.scope_id] || emptyCaps()
         if (sc.allow_raw_sources) rawSourcesAny = true
-        if (sc.read) graphHasRead = true
         if (sc.write || sc.delete || sc.share_internal || sc.share_external) {
           elevatedSpaces.push(`${gName} / ${s.name || s.scope_id} (${formatActionWords(sc)})`)
+        } else if (sc.read) {
+          readOnlySpaces.push(`${gName} / ${s.name || s.scope_id}`)
         }
       }
       if (elevatedSpaces.length > 0) {
         elevated.push(...elevatedSpaces)
-      } else if (graphHasRead) {
+        if (readOnlySpaces.length > 0) {
+          readOnlyGraphs.push(...readOnlySpaces)
+        }
+      } else if (readOnlySpaces.length === sList.length && sList.length > 0) {
         readOnlyGraphs.push(gName)
+      } else if (readOnlySpaces.length > 0) {
+        readOnlyGraphs.push(...readOnlySpaces)
       }
     } else if (gc.write || gc.delete || gc.share_internal || gc.share_external) {
       elevated.push(`${gName} (${formatActionWords(gc)})`)
@@ -1484,8 +1490,10 @@ export function summarizeMatrix(matrix, graphs = [], {
   if (readOnlyGraphs.length > 0) {
     if (readOnlyGraphs.length <= 2) {
       parts.push(`Read on ${readOnlyGraphs.join(' & ')}`)
-    } else {
+    } else if (readOnlyGraphs.every((label) => !label.includes(' / '))) {
       parts.push(`Read across ${readOnlyGraphs.length} graphs`)
+    } else {
+      parts.push(`Read on ${readOnlyGraphs.slice(0, 2).join(' & ')} + ${readOnlyGraphs.length - 2} more`)
     }
   }
   if (elevated.length > 0) {
@@ -1502,6 +1510,72 @@ export function summarizeMatrix(matrix, graphs = [], {
     parts.push('Share off')
   }
   return `${parts.join('; ')}${capSuffix}.`
+}
+
+/**
+ * Format newly granted `classifyScopeDelta(...).added` entries into explicit
+ * human-readable targets + capabilities for widening confirmations.
+ */
+export function summarizeScopeDeltaAdded(added = [], graphs = [], spacesByGraph = {}) {
+  if (!Array.isArray(added) || added.length === 0) return ''
+  const graphNameById = new Map()
+  for (const g of graphs || []) {
+    const gid = canonicalGraphId(g)
+    if (gid) graphNameById.set(gid, canonicalGraphName(g))
+  }
+  const spaceNameByKey = new Map()
+  for (const [gid, sList] of Object.entries(spacesByGraph || {})) {
+    for (const s of sList || []) {
+      if (s?.scope_id) spaceNameByKey.set(`${gid}/${s.scope_id}`, s.name || s.scope_id)
+    }
+  }
+  const actionOrder = ['read', 'write', 'delete', 'share_internal', 'share_external', 'allow_raw_sources']
+  const grouped = new Map()
+  let hasAllGraphsSwitch = false
+  for (const entry of added) {
+    if (typeof entry !== 'string' || !entry) continue
+    if (entry === 'all_graphs') {
+      hasAllGraphsSwitch = true
+      continue
+    }
+    const colon = entry.lastIndexOf(':')
+    let targetKey = 'all'
+    let action = entry
+    if (colon !== -1) {
+      targetKey = entry.slice(0, colon)
+      action = entry.slice(colon + 1)
+    }
+    let label = 'All graphs'
+    if (targetKey !== 'all') {
+      const slash = targetKey.indexOf('/')
+      if (slash !== -1) {
+        const gid = targetKey.slice(0, slash)
+        const sid = targetKey.slice(slash + 1)
+        const gName = graphNameById.get(gid) || gid
+        const sName = spaceNameByKey.get(`${gid}/${sid}`) || sid
+        label = `${gName} / ${sName}`
+      } else {
+        label = graphNameById.get(targetKey) || targetKey
+      }
+    }
+    if (!grouped.has(label)) grouped.set(label, new Set())
+    grouped.get(label).add(action)
+  }
+  const items = []
+  if (hasAllGraphsSwitch) items.push('All graphs')
+  for (const [label, acts] of grouped.entries()) {
+    const caps = emptyCaps()
+    for (const a of actionOrder) {
+      if (acts.has(a)) caps[a] = true
+    }
+    const words = []
+    const baseWords = formatActionWords(caps)
+    if (baseWords) words.push(baseWords)
+    if (caps.allow_raw_sources) words.push('Raw sources')
+    items.push(words.length > 0 ? `${label} (${words.join(', ')})` : label)
+  }
+  if (items.length <= 3) return items.join('; ')
+  return `${items.slice(0, 3).join('; ')} + ${items.length - 3} more`
 }
 
 /**
