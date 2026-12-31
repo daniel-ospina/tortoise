@@ -45,7 +45,13 @@ def _seed(sdk, kind):
         goal = sdk.create_entity("object", "Acme Billing Delays", objectKind="core:goal")["node"]["id"]
         return product, goal
     if kind == "serves":
-        market = sdk.create_entity("object", "Acme Billing Teams", objectKind="segment")["node"]["id"]
+        market = sdk.create_entity("object", "Acme Billing Teams")["node"]["id"]
+        # Mirror #17699 (test_15903_memory_consolidation.py): seed historical
+        # stored kind directly because the create door now rejects 'segment'.
+        sdk._get_proj().g.query(
+            "MATCH (m:Object {id:$market}) SET m.objectKind = 'segment'",
+            params={"market": market},
+        )
         return product, market
     claim = sdk.create_entity(
         "point", "Acme Billing Cloud automates billing.", pointKind="statement",

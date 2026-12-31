@@ -40,7 +40,7 @@ import re
 import unicodedata
 from collections import deque
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -5793,6 +5793,10 @@ def _fold_provenance(
     )
 
 
+class _FoldBoundaryError(RuntimeError):
+    """Internal marker for an unverified or failed fold boundary check."""
+
+
 def _reopen_fold(
     sdk: Any, fid: str, sid: str, prior_reviewed: str | None, prior_target_id: str | None,
     prior_reviewed_flag: bool | None,
@@ -5809,7 +5813,7 @@ def _reopen_fold(
             return True
         if state[:2] != ("merge", sid):
             return False
-    raise RuntimeError("fold marker not cleared")
+    raise _FoldBoundaryError("fold marker not cleared")
 
 
 def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
@@ -5939,12 +5943,16 @@ def _apply_reconciliation_fold(
     stored = sdk._get_point(fid)
     if stored.get("dedup_reviewed") != "merge" or stored.get("dedup_target_id") != sid:
         raise RuntimeError("fold marker not persisted")
-    if (_fold_provenance(proj, sid) != (required, reads, True)
-            or _fold_provenance(proj, fid) != (incoming_edges, incoming_versions, True)
-            or not _fold_endpoints_intact(proj, survivor, folded, anchors)):
+    try:
+        verified = (_fold_provenance(proj, sid) == (required, reads, True)
+                    and _fold_provenance(proj, fid) == (incoming_edges, incoming_versions, True)
+                    and _fold_endpoints_intact(proj, survivor, folded, anchors))
+    except Exception as exc:
+        raise _FoldBoundaryError("evidence verification failed at merge boundary") from exc
+    if not verified:
         if not recovered:
             _reopen_fold(sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"])
-        raise RuntimeError("evidence changed at merge boundary")
+        raise _FoldBoundaryError("evidence changed at merge boundary")
     return missing
 
 
@@ -6312,6 +6320,7 @@ def run_retrospective_reconciliation(
                 continue
             pinned = None
             kept_edges: dict[str, str] = {}
+            verifying = False
             fold_locks = ExitStack()
             try:
                 key = "fold:" + hashlib.sha256(json.dumps(sorted([sid, fid])).encode()).hexdigest()
@@ -6358,6 +6367,7 @@ def run_retrospective_reconciliation(
                 pending_snapshot = pending
                 pending = {}
                 pending_carried.discard((ida, idb))
+                verifying = True
                 try:
                     save_progress(finish=position + 1 == len(confirmed_pairs)
                                   and not (truncated or retrieval.point_deferred or retrieval.failed_legs))
@@ -6368,6 +6378,7 @@ def run_retrospective_reconciliation(
                     pending = pending_snapshot
                     raise
                 if not intact:
+                    reopened = False
                     if not fold.get("recovered"):
                         pending = pending_snapshot
                         save_progress()
@@ -6378,35 +6389,51 @@ def run_retrospective_reconciliation(
                             retrieval.deferred.add((ida, idb))
                     retrieval.point_deferred.update((ida, idb))
                     assessment["action"] = "fold_failed"
+                    fold["committed"] = bool(fold["sources_attached"] or not reopened)
                     fold["write_error"] = fold["source_fold_error"] = "RuntimeError"
                     receipts.append(fold)
                     save_progress()
                     continue
             except Exception as exc:
+                boundary_failed = verifying or isinstance(exc, _FoldBoundaryError)
+                marker_present = False
                 if kept_edges:
                     # Both SDK writes commit to the record before projection.
                     # A lost response can leave the graph one step behind.
                     from .projection.entities import _point_source_refs
                     from .source_identity import resolve_source_key
 
-                    record = _record_point_props(sdk, [sid, fid])
+                    try:
+                        record = _record_point_props(sdk, [sid, fid])
+                    except Exception:
+                        record = {}
                     survivor_record = record.get(sid, {})
-                    current = set(_fold_provenance(proj, sid)[0].values())
-                    current.update(
-                        resolve_source_key(proj.g, url)
-                        for url in _point_source_refs(survivor_record.get("extractedFromAll"))
-                    )
-                    fold["sources_attached"] = sorted(
-                        current.intersection(required.values()) - set(kept_edges.values())
-                    )
-                    stored = record[fid] if fid in record else sdk._get_point(fid) or {}
-                    fold["written"] = (stored.get("dedup_reviewed") == "merge"
-                                       and stored.get("dedup_target_id") == sid)
+                    try:
+                        current = set(_fold_provenance(proj, sid)[0].values())
+                    except Exception:
+                        current = set()
+                    with suppress(Exception):
+                        current.update(
+                            resolve_source_key(proj.g, url)
+                            for url in _point_source_refs(survivor_record.get("extractedFromAll"))
+                        )
+                    if current:
+                        fold["sources_attached"] = sorted(
+                            current.intersection(required.values()) - set(kept_edges.values())
+                        )
+                    try:
+                        stored = record[fid] if fid in record else sdk._get_point(fid) or {}
+                    except Exception:
+                        stored = {}
+                    marker_present = (stored.get("dedup_reviewed") == "merge"
+                                      and stored.get("dedup_target_id") == sid)
+                    fold["written"] = marker_present and not boundary_failed
                     if fold.get("evidence_recovered") and not fold["written"]:
                         fold["recovered"] = True
                     stats["duplicates_folded"] += int(fold["written"] and not fold.get("recovered"))
-                fold["committed"] = bool(fold["sources_attached"] or fold["written"])
-                fold["write_error"] = fold["source_fold_error"] = type(exc).__name__
+                fold["committed"] = bool(fold["sources_attached"] or marker_present)
+                err_name = "RuntimeError" if isinstance(exc, _FoldBoundaryError) else type(exc).__name__
+                fold["write_error"] = fold["source_fold_error"] = err_name
                 receipts.append(fold)
                 assessment["action"] = "fold_failed"
                 if pinned is not None and not fold["written"]:
