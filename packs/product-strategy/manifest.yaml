@@ -14,10 +14,12 @@ ontology:
     schemeRole: kind
     prefLabel: Product
     definition: A marketable offering the company sells
-    scopeNote: A whole offering the company sells. A pricing tier or plan, add-on bundle,
-      deployment variant, release version, marketing tagline, or a legal defined-term alias
-      ("the Service") is not a separate product; record commercial terms as statement points
-      about the product instead.
+    scopeNote: A whole offering the company sells (wired product -[:ownedBy]-> core:organization,
+      never organization -[:produces]-> product). A pricing tier or plan (finance:pricingTier),
+      add-on bundle, deployment variant, release version, marketing tagline, or a legal
+      defined-term alias ("the Service") is not a separate product; record commercial terms as
+      statement points about the product instead. Standing abilities belong in
+      product-strategy:capability and delivered increments in product-strategy:feature.
     broader:
     - core:Object
     behavior:
@@ -27,6 +29,8 @@ ontology:
       - El Dato
       nearMisses:
       - feature
+      - capability
+      - component
   - slug: product-strategy:feature
     scheme: core:objectTypes
     schemeRole: kind
@@ -252,6 +256,8 @@ ontology:
     scopeNote: The stated benefit or outcome explaining why a segment chooses the product,
       not a feature name or a slogan fragment. Emit it as an Object with a supporting
       statement point carrying the verbatim quote, linked from the product via realises.
+      Fractal via hasPart from hero positioning promises down to supporting sub-promises,
+      and linked to customer jobs via addresses.
     broader:
     - core:Object
     behavior:
@@ -260,6 +266,10 @@ ontology:
       - Self-driving project management for small teams
       - Faster incident response with zero data loss
       - Get paid faster without chasing invoices
+      nearMisses:
+      - feature
+      - jobToBeDone
+      - customerProblem
   - slug: product-strategy:competitiveAnalysis
     scheme: core:documentGenres
     schemeRole: kind

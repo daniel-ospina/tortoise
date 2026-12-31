@@ -4475,10 +4475,11 @@ def _hand_built_master() -> dict:
                    "tool workarounds, sprint mechanics.",
             # #16871 — the finance and gtm composable packs' granularity,
             # verbatim from their manifests.
-            "finance": "Durable: how revenue is generated and which goals, "
-                       "indicators, and targets measure each revenue stream. "
-                       "Ephemeral: individual invoices, payment dates, and "
-                       "accounting line items.",
+            "finance": "Durable: how revenue is generated, commercial pricing "
+                       "tiers and packaging, company funding rounds, and which "
+                       "goals, indicators, and targets measure each. Ephemeral: "
+                       "individual invoices, payment dates, and accounting "
+                       "line items.",
             "gtm": "Durable: commercial deal terms, the customer and offer a "
                    "deal binds, the profile of customers the offers target, "
                    "and the external System-of-Record mapping boundary — "

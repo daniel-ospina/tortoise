@@ -105,10 +105,10 @@ _CONFIGURABLE_STATUSES = frozenset({PACK_STATUS_ACTIVE, PACK_STATUS_DISABLED})
 # renamed pack) are skipped with a logged warning — never a failure.
 # #1933 (epic #1891): agent-ops joins the starter set (defaults become 5 —
 # dev, marketing, product-strategy, pm, agent-ops); #17650 follow-up (owner
-# ruling 2026-12-30): company-function finance pack joins the starter set
-# (defaults become 6); the CI smoke bound derives from len(DEFAULT_STARTER_PACKS)
-# so it self-adjusts. Existing tenants converge additively via
-# ensure_tenant_packs (idempotent MERGE — R8).
+# ruling 2026-12-30/31): company-function finance and gtm packs join the
+# starter set (defaults become 7); the CI smoke bound derives from
+# len(DEFAULT_STARTER_PACKS) so it self-adjusts. Existing tenants converge
+# additively via ensure_tenant_packs (idempotent MERGE — R8).
 DEFAULT_STARTER_PACKS: tuple[str, ...] = (
     "dev",
     "marketing",
@@ -116,6 +116,7 @@ DEFAULT_STARTER_PACKS: tuple[str, ...] = (
     "pm",
     "agent-ops",
     "finance",
+    "gtm",
 )
 
 # Test-only escape hatch (#318 coherence P1): disable the read-path

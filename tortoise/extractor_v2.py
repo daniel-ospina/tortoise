@@ -458,16 +458,7 @@ DOCUMENT_EXTRACTION_POLICY = (
     "and matching pack kinds in PACK KINDS (for commercial client/customer "
     "accounts including any owned or managed account, buyer segments, "
     "programmes, tranches, investments, mandates, allocation targets, or "
-    "technical incidents). For product/company pages, emit ONE canonical "
-    "`product-strategy:product` for the company's marketable offering (never "
-    "pricing tiers/plans, add-on bundles, deployment variants, release versions, "
-    "or legal defined-term aliases), emit stated positioning promises as "
-    "`product-strategy:valueProposition` (Hero VP plus supporting Sub-VPs via "
-    "`hasPart`) and customer jobs as `product-strategy:jobToBeDone` when those "
-    "kinds appear in PACK KINDS rather than burying them solely as `statement` "
-    "points, and wire product ownership as `product-strategy:product "
-    "-[:ownedBy]-> core:organization` (never `core:organization -[:produces]-> "
-    "product-strategy:product`). NEVER emit `Object`, `Subject`, `Event`, or "
+    "technical incidents). NEVER emit `Object`, `Subject`, `Event`, or "
     "`other` when a declared kind fits (demoted untyped accounts lose their "
     "relations). NEVER mint entity nodes for pronouns, standalone dates or "
     "time expressions, evaluative stances, or bare unlabelled percentages/"
@@ -552,18 +543,6 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
             "programmes, tranches, investments, mandates, allocation targets, or "
             "technical incidents)",
             "and emit `\"unclassified\"` for domain-specific kinds outside core",
-        ).replace(
-            " For product/company pages, emit ONE canonical "
-            "`product-strategy:product` for the company's marketable offering (never "
-            "pricing tiers/plans, add-on bundles, deployment variants, release versions, "
-            "or legal defined-term aliases), emit stated positioning promises as "
-            "`product-strategy:valueProposition` (Hero VP plus supporting Sub-VPs via "
-            "`hasPart`) and customer jobs as `product-strategy:jobToBeDone` when those "
-            "kinds appear in PACK KINDS rather than burying them solely as `statement` "
-            "points, and wire product ownership as `product-strategy:product "
-            "-[:ownedBy]-> core:organization` (never `core:organization -[:produces]-> "
-            "product-strategy:product`).",
-            "",
         )
     )
     ownership_suffix = (
@@ -1380,7 +1359,9 @@ _PACK_TRIGGERS = {
     "finance:": ("finance", "financial", "revenue", "revenue stream", "invoice",
                  "gross margin", "profit margin", "operating margin",
                  "cash flow", "revenue forecast", "financial forecast",
-                 "cash flow forecast", "pricing strategy", "pricing model"),
+                 "cash flow forecast", "pricing strategy", "pricing model",
+                 "pricing tier", "pricing plan", "subscription plan",
+                 "funding round", "capital raise"),
     # #16895: keep `gtm:` trigger phrases specific — never a bare `sales`;
     # adds "sales cycle" / "sales motion" (mirroring #16871).
     "gtm:": ("go-to-market", "go to market", "gtm", "sales deal",
