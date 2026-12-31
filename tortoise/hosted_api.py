@@ -30842,8 +30842,7 @@ def _declared_graph_namespace(org_id: str, graph_id: str) -> str | None:
             return None
         return _graph_namespace_for(get_control_plane(), org_id, graph_id, None)
     except Exception:
-        _logger.debug("declared graph namespace unreadable for %s/%s",
-                      org_id, graph_id, exc_info=True)
+        _logger.debug("declared graph namespace unreadable — using the derived namespace")
         return None
 
 

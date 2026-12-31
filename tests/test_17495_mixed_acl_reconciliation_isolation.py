@@ -3190,6 +3190,7 @@ def test_17495_round23_never_merge_guard_and_receipt_scope_isolation(
         assert scoped_receipt.get("prior_survivor_never_merge") == []
         assert scoped_receipt.get("guard_partner_prior") == [{
             "id": vis_partner_id,
+            "label": "Object",
             "prior_never_merge_with": [cand_id],
         }]
 

@@ -7671,6 +7671,7 @@ surfaces:
   # break the create-side resolution runs NONE of these tests (measured:
   # `❌ manifest drift: ['test_12047_entity_resolution.py']`).
   - test_12047_entity_resolution.py
+  - test_17487_entity_semantic.py
   # #12295: the comparison-side key set and the multi-key blocking union, and the
   # pair-completeness/duplicate-rate measurement `#11901`'s corpus is read for.
   # `core` for the same reason as the two rows above: the subjects are

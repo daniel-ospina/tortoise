@@ -8,6 +8,7 @@
 //        npm run validate
 // Exit:  0 = all migrations applied + all assertions passed; 1 = any failure.
 import { PGlite } from '@electric-sql/pglite';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -106,7 +107,7 @@ function splitTopLevelStatements(sql) {
     chunk.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
 }
 
-const db = new PGlite();
+const db = new PGlite({ extensions: { pg_trgm } });
 
 // ── Supabase-local bootstrap (roles, default privileges, auth schema) ──
 // Shared with `.github/workflows/record-backup.yml`'s restore drill so the

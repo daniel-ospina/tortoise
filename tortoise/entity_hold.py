@@ -265,9 +265,13 @@ def persist_entity_holds(
     }
 
 
-def _entity_row(sdk: Any, entity_id: str) -> dict[str, Any] | None:
+def _entity_row(
+    sdk: Any, entity_id: str, *, target_label: str | None = None,
+) -> dict[str, Any] | None:
     g = sdk._get_proj().g
     for label in ("Object", "Subject"):
+        if target_label is not None and label != target_label:
+            continue
         rows = g.query(
             f"MATCH (n:{label} {{id: $id}}) RETURN properties(n), labels(n)",
             params={"id": str(entity_id)},
@@ -346,6 +350,15 @@ def write_never_merge_guard(
         raise ValueError(f"No entity {a_id!r}")
     if b_row is None:
         raise ValueError(f"No entity {b_id!r}")
+    return _write_guard_rows(sdk, a_row, b_row, reason=reason, actor_id=actor_id)
+
+
+def _write_guard_rows(
+    sdk: Any, a_row: dict[str, Any], b_row: dict[str, Any], *,
+    reason: str, actor_id: str | None = None,
+) -> dict[str, Any]:
+    """Use the rows already selected by the hold or the merge receipt."""
+    a_id, b_id = str(a_row["id"]), str(b_row["id"])
     now_iso = _now_iso()
     stored_guards: dict[str, list[str]] = {}
     for this_id, other_id, row in ((a_id, b_id, a_row), (b_id, a_id, b_row)):
@@ -379,7 +392,7 @@ def write_never_merge_guard(
                 rejected.append(other_id)
             props["dedup_rejected_targets"] = rejected
             props["dedup_target_id"] = other_id
-        sdk.update_knowledge(this_id, **props)
+        sdk._update_merge_entity(this_id, row["_label"], **props)
     return {
         "guarded": True,
         "pair": [a_id, b_id],
@@ -635,7 +648,7 @@ def resolve_entity_hold_merge(
     except Exception:
         if entity_id:
             with contextlib.suppress(Exception):
-                _write_merge_provenance(sdk, chosen, **prior)
+                _write_merge_provenance(sdk, chosen, row["_label"], **prior)
             with contextlib.suppress(Exception):
                 sdk.delete_knowledge(entity_id)
         with contextlib.suppress(Exception):
@@ -686,7 +699,7 @@ def resolve_entity_hold_keep_separate(
         _NEVER_MERGE_PROP, "dedup_rejected_targets", "dedup_target_id",
         "dedup_reviewed", "reviewed",
     )
-    guard_snapshots: dict[str, dict[str, Any]] = {}
+    guard_snapshots: dict[str, tuple[str, dict[str, Any]]] = {}
     live_candidate_ids: list[str] = []
     for cid in candidate_ids:
         live_id, row = _live_entity_target(
@@ -701,7 +714,7 @@ def resolve_entity_hold_keep_separate(
         for field in _guard_fields:
             val = row.get(field)
             snap[field] = list(val) if isinstance(val, (list, tuple)) else val
-        guard_snapshots[live_id] = snap
+        guard_snapshots[live_id] = (row["_label"], snap)
     _claim_hold(proj, item_id)
     entity_id = ""
     guards: list[dict[str, Any]] = []
@@ -727,9 +740,9 @@ def resolve_entity_hold_keep_separate(
     except Exception:
         # Roll back every mutation this call made: candidate guard writes, the
         # created entity (through the journaled delete path), and the claim.
-        for cid, snap in guard_snapshots.items():
+        for cid, (label, snap) in guard_snapshots.items():
             with contextlib.suppress(Exception):
-                sdk.update_knowledge(cid, **snap)
+                sdk._update_merge_entity(cid, label, **snap)
         if entity_id:
             with contextlib.suppress(Exception):
                 sdk.delete_knowledge(entity_id)
