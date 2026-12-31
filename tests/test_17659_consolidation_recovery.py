@@ -1851,6 +1851,29 @@ def test_unmeasured_cut_over_blocks_duplicate_fresh_link(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="unmeasured"):
             sdk._mechanism_population_in_record({c, d}, force=True)
 
+        class _PositiveCursor:
+            def execute(self, sql, params=None):
+                self.sql = sql
+
+            def fetchone(self):
+                return (1,)
+
+            def fetchall(self):
+                return []
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "_scoped_pg_record", lambda org: nullcontext((None, _PositiveCursor())))
+            assert sdk._has_edge_in_record(a, b, "aboutObject") is True
+            with pytest.raises(RuntimeError, match="unmeasured"):
+                sdk._has_edge_in_record(a, b, "aboutObject", force=True)
+
+        with open(sdk._event_log_path, "a", encoding="utf-8") as log:
+            log.write(json.dumps({
+                "type": "DirectEdgeCreated", "src": c, "tgt": d,
+                "edge_type": "aboutObject", "src_label": "Point", "tgt_label": "Point",
+            }) + "\n")
+        assert sdk._has_edge_in_record(c, d, "aboutObject") is False
+
         allocated = []
         link_entities = sdk.link_entities
 
@@ -1918,3 +1941,69 @@ def test_persistent_citation_failure_rotates_to_second_pending_citation(tmp_path
         assert pass3["status"] == "incomplete"
         assert pass3["proposal_attempts"] == 1
         assert attempted == [first_src, second_src, first_src]
+
+
+def test_expired_citation_owner_rotates_on_pre_lease_reservation_failure(tmp_path, monkeypatch):
+    with _open(tmp_path) as sdk:
+        a1, b1 = _seed(sdk, "aboutObject")
+        b2 = sdk.create_entity("object", "Kestrel Rotation Engine", objectKind="product")["node"]["id"]
+        a2 = sdk.create_entity(
+            "point", "Kestrel Rotation Engine rotates retries.", pointKind="statement",
+            status="live", confidence=0.82, props={"dedup": False},
+        )["node"]["id"]
+        source_id = worker.ensure_consolidation_source(sdk)
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "_cite_agent_source", lambda *args, **kwargs: None)
+            r1 = worker._write_link(sdk, "aboutObject", a1, b1, "Point", source_id)
+            r2 = worker._write_link(sdk, "aboutObject", a2, b2, "Point", source_id)
+        assert r1["committed"] and not r1["cited"]
+        assert r2["committed"] and not r2["cited"]
+
+        proj = sdk._get_proj()
+        rows = proj.g.ro_query(
+            "MATCH (w:ConsolidationWatermark) WHERE w.id STARTS WITH 'citation:' "
+            "AND w.progressJson IS NOT NULL RETURN w.id, w.progressJson ORDER BY w.id ASC"
+        ).result_set
+        assert len(rows) == 2
+        key_a, raw_a = str(rows[0][0]), json.loads(rows[0][1])
+        key_b, raw_b = str(rows[1][0]), json.loads(rows[1][1])
+        worker._graph_query(
+            proj.g,
+            "MATCH (w:ConsolidationWatermark {id:$key}) "
+            "SET w.owner='stale-owner', w.expiresAt=1, w.recoveryAttempts=0, w.lastAttemptAt=0",
+            {"key": key_a},
+        )
+        worker._graph_query(
+            proj.g,
+            "MATCH (w:ConsolidationWatermark {id:$key}) "
+            "REMOVE w.owner, w.expiresAt SET w.recoveryAttempts=1, w.lastAttemptAt=1",
+            {"key": key_b},
+        )
+
+        claim = worker._claim_transfer
+        claims = []
+
+        def flaky_claim(client, lease, locks):
+            claims.append(lease["key"])
+            if lease["key"] == key_a:
+                raise RuntimeError("pre-lease lock failed")
+            return claim(client, lease, locks)
+
+        budget = worker.ConsolidationBudget(max_proposals=1)
+        monkeypatch.setattr(worker, "_claim_transfer", flaky_claim)
+        pass1 = worker.run_retrospective_reconciliation(sdk, budget=budget)
+        assert pass1["status"] == "incomplete"
+        assert pass1["proposal_attempts"] == 1
+        assert claims == [key_a]
+        attempts_a = proj.g.ro_query(
+            "MATCH (w:ConsolidationWatermark {id:$key}) RETURN w.recoveryAttempts",
+            params={"key": key_a},
+        ).result_set[0][0]
+        assert attempts_a == 1
+
+        pass2 = worker.run_retrospective_reconciliation(sdk, budget=budget)
+        assert pass2["status"] == "complete"
+        assert pass2["proposal_attempts"] == 1
+        assert pass2["proposals_cited"] == 1
+        assert claims == [key_a, key_b]
+        assert raw_a["from_id"] != raw_b["from_id"]

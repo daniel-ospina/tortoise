@@ -41,6 +41,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -1255,6 +1256,7 @@ def _intent_absent(sdk: Any, data: dict[str, Any]) -> bool:
 def _write_link(
     sdk: Any, relation: str, src: str, dst: str, label: str, source_id: str | None,
     *, item_id: str = "", recover: bool = False,
+    contended_out: list[bool] | None = None,
 ) -> dict[str, Any]:
     """Keep an effect-specific receipt until citation (and any approval) completes."""
     from .projection.edges import _link_checkpoint, _LinkCheckpoint
@@ -1346,6 +1348,14 @@ def _write_link(
                     receipt["result"] = {"id": receipt["operator_id"], "is_operator": True}
     except Exception as exc:
         receipt.setdefault("write_error", str(exc) or type(exc).__name__)
+        if not acquired and contended_out is not None and (
+            isinstance(exc, BlockingIOError)
+            or (
+                isinstance(exc, RuntimeError)
+                and str(exc) in {"transfer in progress", "link write in progress"}
+            )
+        ):
+            contended_out.append(True)
     finally:
         with locks:
             if acquired:
@@ -1356,7 +1366,8 @@ def _write_link(
                     _graph_query(
                         proj.g,
                         "MATCH (w:ConsolidationWatermark {id:$key}) "
-                        "WHERE w.owner IS NULL AND w.progressJson IS NOT NULL "
+                        "WHERE (w.owner IS NULL OR w.expiresAt < timestamp()) "
+                        "AND w.progressJson IS NOT NULL "
                         "SET w.recoveryAttempts=coalesce(w.recoveryAttempts, 0) + 1, "
                         "w.lastAttemptAt=timestamp()",
                         {"key": key},
@@ -1373,7 +1384,9 @@ def _clarify_item_open(proj: Any, item_id: str) -> bool:
     return bool(rows) and rows[0][0] == "open"
 
 
-def _recover_links(sdk: Any, limit: int) -> list[dict[str, Any]]:
+def _recover_links(
+    sdk: Any, limit: int, *, contended_out: list[bool] | None = None,
+) -> list[dict[str, Any]]:
     proj = sdk._get_proj()
     rows = proj.g.ro_query(
         "MATCH (w:ConsolidationWatermark) WHERE w.id STARTS WITH 'citation:' "
@@ -1394,7 +1407,8 @@ def _recover_links(sdk: Any, limit: int) -> list[dict[str, Any]]:
             continue
         pending.append(entry)
     return [_write_link(sdk, d["relation"], d["from_id"], d["to_id"], d["label"],
-                        d["source_id"], recover=True) for d in pending[:limit]]
+                        d["source_id"], recover=True, contended_out=contended_out)
+            for d in pending[:limit]]
 
 
 # ── Connectedness Metric (Eval Track 5) ──────────────────────────────────────
@@ -5502,20 +5516,65 @@ def _reconciliation_change_key(
     return latest, pid
 
 
-def _read_pair_progress(proj: Any) -> dict[str, Any]:
+class _ProgressConflictError(RuntimeError):
+    """Raised when another worker updated reconciliation-pairs concurrently."""
+
+
+_PROGRESS_CAS_STATE: ContextVar[list[int] | None] = ContextVar(
+    "_reconciliation_progress_cas_state", default=None,
+)
+
+
+def _read_pair_progress_versioned(proj: Any) -> tuple[dict[str, Any], int]:
     rows = proj.g.ro_query(
-        "MATCH (w:ConsolidationWatermark {id: $id}) RETURN w.progressJson",
+        "MATCH (w:ConsolidationWatermark {id: $id}) "
+        "RETURN w.progressJson, coalesce(w.progressVersion, 0)",
         params={"id": "reconciliation-pairs"},
     ).result_set
-    return _parse_json_dict(rows[0][0]) if rows else {}
+    if not rows:
+        return {}, 0
+    return _parse_json_dict(rows[0][0]), int(rows[0][1] or 0)
+
+
+def _read_pair_progress(proj: Any) -> dict[str, Any]:
+    progress, _ = _read_pair_progress_versioned(proj)
+    return progress
 
 
 def _save_pair_progress(proj: Any, progress: dict[str, Any]) -> None:
-    _graph_query(
-        proj.g,
-        "MERGE (w:ConsolidationWatermark {id: $id}) SET w.progressJson = $data",
-        {"id": "reconciliation-pairs", "data": json.dumps(progress, separators=(",", ":"))},
-    )
+    data = json.dumps(progress, separators=(",", ":"))
+    cas_box = _PROGRESS_CAS_STATE.get()
+    if cas_box is None:
+        _graph_query(
+            proj.g,
+            "MERGE (w:ConsolidationWatermark {id: $id}) "
+            "SET w.progressJson = $data, "
+            "w.progressVersion = coalesce(w.progressVersion, 0) + 1",
+            {"id": "reconciliation-pairs", "data": data},
+        )
+        return
+    expected = cas_box[0]
+    if expected == 0:
+        res = _graph_query(
+            proj.g,
+            "MERGE (w:ConsolidationWatermark {id: $id}) "
+            "WITH w WHERE coalesce(w.progressVersion, 0) = 0 "
+            "SET w.progressJson = $data, w.progressVersion = 1 "
+            "RETURN w.progressVersion",
+            {"id": "reconciliation-pairs", "data": data},
+        )
+    else:
+        res = _graph_query(
+            proj.g,
+            "MATCH (w:ConsolidationWatermark {id: $id}) "
+            "WHERE coalesce(w.progressVersion, 0) = $expected "
+            "SET w.progressJson = $data, w.progressVersion = $next "
+            "RETURN w.progressVersion",
+            {"id": "reconciliation-pairs", "data": data, "expected": expected, "next": expected + 1},
+        )
+    if not res.result_set:
+        raise _ProgressConflictError("reconciliation progress changed concurrently")
+    cas_box[0] = int(res.result_set[0][0])
 
 
 @dataclass
@@ -5832,6 +5891,10 @@ class _FoldBoundaryError(RuntimeError):
     """Internal marker for an unverified or failed fold boundary check."""
 
 
+class _CompetingFoldDecisionError(_FoldBoundaryError):
+    """Durable review state superseded an in-flight or pending fold."""
+
+
 def _reopen_fold(
     sdk: Any, fid: str, sid: str, prior_reviewed: str | None, prior_target_id: str | None,
     prior_reviewed_flag: bool | None,
@@ -5865,6 +5928,21 @@ def _has_durable_record(sdk: Any) -> bool:
     return False
 
 
+def _durable_review_diverged(
+    record_state: tuple[Any, Any, Any], prior_state: tuple[Any, Any, Any],
+) -> bool:
+    if record_state == prior_state:
+        return False
+    # _dedup_content_candidates writes an advisory dedup_target_id only on
+    # the graph; an unreviewed record carrying no review fields is not a
+    # competing durable decision.
+    return not (
+        record_state == (None, None, None)
+        and prior_state[0] is None
+        and prior_state[2] is None
+    )
+
+
 def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
     """Inspect only the merge owned by this journal, after an interrupted commit."""
     sid, fid = pending.get("survivor"), pending.get("folded")
@@ -5889,6 +5967,20 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
     else:
         record_present, record_state, record_merged = graph_present, graph_state, graph_merged
     if not graph_merged and not record_merged:
+        if graph_present and record_present and _durable_review_diverged(record_state, prior_state) and graph_state == prior_state:
+            from .projection import _replay_write_scope
+            from .sdk import _build_fold_cas_update
+
+            proj = sdk._get_proj()
+            stmt, cas_params = _build_fold_cas_update(
+                fid,
+                {"dedup_reviewed": record_state[0], "dedup_target_id": record_state[1],
+                 "reviewed": record_state[2]},
+                {"exact": {"dedup_reviewed": prior_reviewed, "dedup_target_id": prior_target_id,
+                           "reviewed": prior_reviewed_flag}},
+            )
+            with _replay_write_scope():
+                _graph_query(proj.g, stmt + " RETURN count(n)", cas_params)
         return False
     if graph_merged and not record_merged:
         # Graph marker landed before the durable PointRevised append failed, or
@@ -5896,7 +5988,8 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
         # the lagging graph without overwriting durable ownership.
         if not record_present:
             raise _FoldBoundaryError("fold marker record state unresolved")
-        target_state = prior_state if record_state == prior_state else record_state
+        diverged = _durable_review_diverged(record_state, prior_state)
+        target_state = record_state if diverged else prior_state
         from .projection import _replay_write_scope
         from .sdk import _build_fold_cas_update
 
@@ -5914,7 +6007,7 @@ def _recover_fold_marker(sdk: Any, pending: Mapping[str, Any]) -> bool:
             state = (restored.get("dedup_reviewed"), restored.get("dedup_target_id"),
                      restored.get("reviewed"))
             if state == target_state:
-                return record_state == prior_state
+                return not diverged
             if state[:2] != ("merge", sid):
                 return False
         raise _FoldBoundaryError("fold marker not cleared")
@@ -5978,6 +6071,9 @@ def _record_point_props(sdk: Any, ids: list[str]) -> dict[str, dict[str, Any]]:
 
 def _recover_fold_stage(
     sdk: Any, sid: str, fid: str, reads: dict[str, str | None], fold: dict[str, Any],
+    *,
+    prior_review: tuple[Any, Any, Any] | None = None,
+    survivor_review: tuple[Any, Any, Any] | None = None,
 ) -> None:
     """Catch the cache up to a committed stage before issuing the next write."""
     from .allowance_gate import has_cache_fold_denial
@@ -5988,7 +6084,47 @@ def _recover_fold_stage(
     record = _record_point_props(sdk, [sid, fid])
     survivor = record.get(sid, {})
     marker = record.get(fid, {})
-    if marker.get("dedup_reviewed") == "merge" and marker.get("dedup_target_id") == sid:
+    if _has_durable_record(sdk):
+        if fid in record:
+            marker_state = (marker.get("dedup_reviewed"), marker.get("dedup_target_id"),
+                            marker.get("reviewed"))
+            if marker_state[:2] == ("merge", sid):
+                fold["recovered"] = True
+            elif prior_review is not None and _durable_review_diverged(marker_state, prior_review):
+                from .sdk import _build_fold_cas_update
+
+                proj = sdk._get_proj()
+                stmt, cas_params = _build_fold_cas_update(
+                    fid,
+                    {"dedup_reviewed": marker_state[0], "dedup_target_id": marker_state[1],
+                     "reviewed": marker_state[2]},
+                    {"exact": {"dedup_reviewed": prior_review[0], "dedup_target_id": prior_review[1],
+                               "reviewed": prior_review[2]}},
+                )
+                with _replay_write_scope():
+                    _graph_query(proj.g, stmt + " RETURN count(n)", cas_params)
+                raise _CompetingFoldDecisionError("durable review state superseded fold")
+        if sid in record:
+            survivor_state = (survivor.get("dedup_reviewed"), survivor.get("dedup_target_id"),
+                              survivor.get("reviewed"))
+            if survivor.get("dedup_reviewed") in {"reject", "merge"} and (
+                survivor_review is None or survivor_state != survivor_review
+            ):
+                if survivor_review is not None:
+                    from .sdk import _build_fold_cas_update
+
+                    proj = sdk._get_proj()
+                    stmt, cas_params = _build_fold_cas_update(
+                        sid,
+                        {"dedup_reviewed": survivor_state[0], "dedup_target_id": survivor_state[1],
+                         "reviewed": survivor_state[2]},
+                        {"exact": {"dedup_reviewed": survivor_review[0], "dedup_target_id": survivor_review[1],
+                                   "reviewed": survivor_review[2]}},
+                    )
+                    with _replay_write_scope():
+                        _graph_query(proj.g, stmt + " RETURN count(n)", cas_params)
+                raise _CompetingFoldDecisionError("durable survivor review state superseded fold")
+    elif marker.get("dedup_reviewed") == "merge" and marker.get("dedup_target_id") == sid:
         fold["recovered"] = True
     proj = sdk._get_proj()
     refs = survivor.get("extractedFromAll")
@@ -6098,6 +6234,21 @@ def _fold_metadata(
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _valid_pending_fold(candidate: Any) -> bool:
+    if not isinstance(candidate, Mapping):
+        return False
+    raw_from = candidate.get("from", ())
+    raw_to = candidate.get("to", ())
+    return (
+        isinstance(candidate.get("survivor"), str) and bool(candidate.get("survivor"))
+        and isinstance(candidate.get("folded"), str) and bool(candidate.get("folded"))
+        and isinstance(raw_from, (list, tuple)) and all(isinstance(x, str) for x in raw_from)
+        and isinstance(raw_to, (list, tuple)) and all(isinstance(x, str) for x in raw_to)
+        and (candidate.get("reads") is None or isinstance(candidate.get("reads"), Mapping))
+        and (candidate.get("urls") is None or isinstance(candidate.get("urls"), Mapping))
+    )
+
+
 def _pending_fold_eligible(
     proj: Any, pending: Mapping[str, Any], points: Mapping[str, Mapping[str, Any]],
     anchors: Mapping[str, Sequence[str]], sources: Mapping[str, set[str]],
@@ -6110,7 +6261,10 @@ def _pending_fold_eligible(
     if not sid or not fid or sid not in points or fid not in points:
         return False
     survivor, folded = points[sid], points[fid]
-    prior, incoming = set(pending.get("to", ())), set(pending.get("from", ()))
+    raw_to, raw_from = pending.get("to", ()), pending.get("from", ())
+    if not isinstance(raw_to, (list, tuple, set)) or not isinstance(raw_from, (list, tuple, set)):
+        return False
+    prior, incoming = set(raw_to), set(raw_from)
     if not (
         _is_live_survivor(survivor)
         and survivor["point_kind"] == folded["point_kind"]
@@ -6186,8 +6340,9 @@ def run_retrospective_reconciliation(
         "budget_capped": False,
     }
     # Structural links can be written even when pair discovery is disabled.
+    recover_contended: list[bool] = []
     if not dry_run and cfg.max_nodes > 0 and cfg.max_proposals > 0:
-        receipts.extend(_recover_links(sdk, cfg.max_proposals))
+        receipts.extend(_recover_links(sdk, cfg.max_proposals, contended_out=recover_contended))
         stats.update(_outcome(receipts))
         stats["proposal_attempts"] = len(receipts)
         if len(receipts) >= cfg.max_proposals:
@@ -6207,43 +6362,33 @@ def run_retrospective_reconciliation(
     # still blocks new claims against every older claim; max_reconciliation_points
     # bounds how many dirty points are processed per cycle (cursor-safe).
     points, points_truncated = _load_reconciliation_points(proj, limit=None)
-    previous = _read_pair_progress(proj)
-    pending = previous.get("fold") or {}
-    fid_live = any(p["id"] == pending.get("folded") for p in points)
-    if pending and not dry_run:
-        sid_p, fid_p = pending.get("survivor"), pending.get("folded")
-        recovery_locks = ExitStack()
-        try:
-            record_merged = False
-            if fid_live and _has_durable_record(sdk):
-                record_fid = _record_point_props(sdk, [pending["folded"]]).get(pending["folded"], {})
-                record_merged = (
-                    record_fid.get("dedup_reviewed") == "merge"
-                    and record_fid.get("dedup_target_id") == pending.get("survivor")
-                )
-            if not fid_live or record_merged:
-                if sid_p and fid_p:
-                    key = "fold:" + hashlib.sha256(json.dumps(sorted([sid_p, fid_p])).encode()).hexdigest()
-                    lease = {"key": key, "owner": uuid4().hex}
-                    _claim_transfer(sdk, lease, recovery_locks)
-                    recovery_locks.callback(_release_transfer, proj, lease, {"committed": False}, True)
-                if _recover_fold_marker(sdk, pending):
-                    # A merge marker hides the incoming Point from the live scan. Put
-                    # it back before loading Sources or advancing any cursor.
-                    if not fid_live:
-                        reopened, _ = _load_reconciliation_points(proj, ids=[pending["folded"]])
-                        points.extend(reopened)
-                    previous.setdefault("deferred", []).append(sorted((pending["survivor"], pending["folded"])))
-        except Exception as exc:
-            err_name = (
-                type(exc.__cause__).__name__
-                if isinstance(exc, _FoldBoundaryError) and exc.__cause__ is not None
-                else type(exc).__name__
-            )
+    previous, progress_version = _read_pair_progress_versioned(proj)
+    cas_box = [progress_version]
+    cas_token = _PROGRESS_CAS_STATE.set(cas_box)
+    try:
+        raw_fold = previous.get("fold")
+        orphan_fold_key: str | None = None
+        orphan_fold_raw: Any = None
+        if raw_fold in (None, {}):
+            orphan_rows = proj.g.ro_query(
+                "MATCH (w:ConsolidationWatermark) "
+                "WHERE w.id STARTS WITH 'fold:' AND w.progressJson IS NOT NULL "
+                "RETURN w.id, w.progressJson, "
+                "(w.owner IS NULL OR coalesce(w.expiresAt, 0) < timestamp()) "
+                "ORDER BY w.id ASC"
+            ).result_set
+            if orphan_rows:
+                orphan_rows = sorted(orphan_rows, key=lambda r: (not bool(r[2]), str(r[0])))
+                orphan_fold_key = str(orphan_rows[0][0])
+                orphan_fold_raw = orphan_rows[0][1]
+
+        def _recovery_failure(err_name: str, fold_obj: Any = None) -> dict[str, Any]:
+            surv = fold_obj.get("survivor") if isinstance(fold_obj, Mapping) else None
+            fld = fold_obj.get("folded") if isinstance(fold_obj, Mapping) else None
             fold_err: dict[str, Any] = {
                 "kind": "cross_source_dedup_fold",
-                "survivor_id": pending.get("survivor"),
-                "folded_id": pending.get("folded"),
+                "survivor_id": surv,
+                "folded_id": fld,
                 "cross_source": True,
                 "sources_attached": [],
                 "written": False,
@@ -6257,532 +6402,694 @@ def run_retrospective_reconciliation(
             stats.update(_outcome(receipts))
             stats["proposal_attempts"] = len(receipts)
             return stats
-        finally:
-            recovery_locks.close()
-    stats["points_truncated"] = bool(points_truncated)
-    stats["scanned_points"] = len(points)
-    point_ids = [str(p["id"]) for p in points]
-    links, source_meta = _load_reconciliation_sources(proj, point_ids)
-    anchors_by_point, anchor_meta = _load_reconciliation_anchors(proj, point_ids)
-    point_by_id = {str(p["id"]): p for p in points}
-    # Promotion can change status without moving the Point or Source timestamp.
-    current_drafts = {pid for pid, p in point_by_id.items() if not _is_live_survivor(p)}
-    previous_drafts = set(watermark["draft_ids"]) if watermark is not None else set()
-    promoted_ids = (previous_drafts & point_by_id.keys()) - current_drafts
-    changes = sorted(_reconciliation_change_key(p, links, source_meta) for p in points)
-    since_dt = _parse_iso(since) if isinstance(since, str) else since
-    if since_dt is not None and not force_full:
-        mode = "since"
-        threshold = _now_utc(since_dt).isoformat()
-        changes = [key for key in changes if key[0] >= threshold]
-    elif watermark is not None and not force_full:
-        mode = "incremental"
-        cursor = (watermark["updated_at"], watermark["last_id"])
-        changes = [key for key in changes if key > cursor or key[1] in promoted_ids]
-    else:
-        mode = "full"
-    dirty_ids = [pid for _, pid in changes]
-    dirty_cap = int(cfg.max_reconciliation_points)
-    dirty_truncated = len(dirty_ids) > dirty_cap
-    if dirty_truncated:
-        dirty_ids = dirty_ids[:dirty_cap]
-        stats["budget_capped"] = True
-    stats["mode"] = mode
-    stats["dirty_points"] = len(dirty_ids)
-    stats["dirty_points_truncated"] = bool(dirty_truncated)
 
-    existing_nand = _load_existing_nand_pairs(proj, point_ids)
-    existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
-    resolved_pairs = existing_nand | existing_clarify_pairs
-    # Recovery already spent an attempt on each committed NAND, even when
-    # quota prevents its slots from appearing in the graph this pass.
-    for receipt in receipts:
-        if receipt["relation"] == "refutes" and receipt["committed"]:
-            left, right = sorted((receipt["from_id"], receipt["to_id"]))
-            resolved_pairs.add((left, right))
-    # Pages depend on active postings, abstentions only on both endpoints.
-    # Mutation retries are separate: attaching evidence can itself change the snapshot.
-    sources = {pid: _point_source_identity_set(p, links, source_meta)
-               for pid, p in point_by_id.items()}
-    def digest(value: Any) -> str:
-        return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+        pending: dict[str, Any] = {}
+        recovered_reopen_pair: tuple[str, str] | None = None
+        has_raw_fold = raw_fold not in (None, {}) or orphan_fold_key is not None
+        if has_raw_fold:
+            if dry_run:
+                candidate = raw_fold
+                if orphan_fold_key is not None:
+                    try:
+                        candidate = json.loads(orphan_fold_raw)
+                    except Exception as exc:
+                        return _recovery_failure(type(exc).__name__)
+                if not _valid_pending_fold(candidate):
+                    return _recovery_failure("RuntimeError", candidate)
+                pending = dict(candidate)
+            else:
+                recovery_locks = ExitStack()
+                recovery_completed = False
+                try:
+                    candidate = raw_fold
+                    if orphan_fold_key is not None:
+                        try:
+                            candidate = json.loads(orphan_fold_raw)
+                        except Exception as exc:
+                            raise _FoldBoundaryError("malformed pending fold journal") from exc
+                    if not _valid_pending_fold(candidate):
+                        raise _FoldBoundaryError("malformed pending fold journal")
+                    pending = dict(candidate)
+                    sid_p = str(pending["survivor"])
+                    fid_p = str(pending["folded"])
+                    fid_live = any(p["id"] == fid_p for p in points)
+                    record_merged = False
+                    record_diverged = False
+                    if fid_live and _has_durable_record(sdk):
+                        record_map = _record_point_props(sdk, [fid_p])
+                        if fid_p in record_map:
+                            record_fid = record_map[fid_p]
+                            record_state = (
+                                record_fid.get("dedup_reviewed"),
+                                record_fid.get("dedup_target_id"),
+                                record_fid.get("reviewed"),
+                            )
+                            prior_state = (
+                                pending.get("reviewed"),
+                                pending.get("target_id"),
+                                pending.get("reviewed_flag"),
+                            )
+                            record_merged = record_state[:2] == ("merge", sid_p)
+                            record_diverged = _durable_review_diverged(record_state, prior_state)
+                    if not fid_live or record_merged or record_diverged:
+                        key = orphan_fold_key or (
+                            "fold:" + hashlib.sha256(json.dumps(sorted([sid_p, fid_p])).encode()).hexdigest()
+                        )
+                        lease = {"key": key, "owner": uuid4().hex}
+                        _claim_transfer(sdk, lease, recovery_locks)
 
-    versions = {
-        pid: digest([6, p, [anchor_meta[aid] for aid in anchors_by_point[pid]],
-                     [(sid, source_meta[sid]) for sid in sorted(sources[pid])]])
-        for pid, p in point_by_id.items()
-    }
-    examined = {
-        (a, b) for a, b, va, vb in previous.get("examined", [])
-        if versions.get(a) == va and versions.get(b) == vb
-    }
-    resolved_pairs |= examined
-    recheck_pair: tuple[str, str] | None = None
-    if pending and not _pending_fold_eligible(proj, pending, point_by_id, anchors_by_point, sources, source_meta):
-        if pending.get("recheck"):
-            from .dedup_service import independent_sources
+                        def _release_recovery(
+                            lease_arg: dict[str, str] = lease,
+                        ) -> None:
+                            _release_transfer(
+                                proj, lease_arg, {"committed": False}, recovery_completed,
+                            )
 
-            sid_p, fid_p = pending.get("survivor"), pending.get("folded")
-            if sid_p in point_by_id and fid_p in point_by_id:
-                pair_key = sorted((str(sid_p), str(fid_p)))
-                a_p, b_p = pair_key[0], pair_key[1]
-                if (
-                    point_by_id[a_p]["reviewed"] != "reject"
-                    and point_by_id[b_p]["reviewed"] != "reject"
-                    and point_by_id[a_p]["point_kind"] == point_by_id[b_p]["point_kind"]
-                    and anchors_by_point[a_p] == anchors_by_point[b_p]
-                    and independent_sources(sources[a_p], sources[b_p])
-                    and (a_p, b_p) not in resolved_pairs
-                ):
-                    recheck_pair = (a_p, b_p)
-        pending = {}
+                        recovery_locks.callback(_release_recovery)
+                        reopened_marker = _recover_fold_marker(sdk, pending)
+                        recovery_completed = True
+                        if reopened_marker:
+                            # A merge marker hides the incoming Point from the live scan. Put
+                            # it back before loading Sources or advancing any cursor.
+                            if not fid_live:
+                                reopened, _ = _load_reconciliation_points(proj, ids=[fid_p])
+                                points.extend(reopened)
+                            left_r, right_r = sorted((sid_p, fid_p))
+                            recovered_reopen_pair = (left_r, right_r)
+                        else:
+                            if record_diverged:
+                                refreshed, _ = _load_reconciliation_points(proj, ids=[fid_p])
+                                points = [p for p in points if p["id"] != fid_p] + refreshed
+                            if orphan_fold_key is not None:
+                                pending = {}
+                    elif orphan_fold_key is not None:
+                        key = orphan_fold_key
+                        lease = {"key": key, "owner": uuid4().hex}
+                        _claim_transfer(sdk, lease, recovery_locks)
 
-    pairs, truncated, retrieval = _generate_reconciliation_pairs(
-        sdk, points, dirty_ids, anchors_by_point,
-        max_pairs=cfg.max_reconciliation_pairs,
-        exclude_pairs=resolved_pairs, sources=sources, progress=previous, versions=versions,
-    )
-    if recheck_pair is not None and recheck_pair not in pairs and recheck_pair not in resolved_pairs:
-        if len(pairs) < cfg.max_reconciliation_pairs:
-            pairs.append(recheck_pair)
-            retrieval.deferred.discard(recheck_pair)
+                        def _release_orphan(
+                            lease_arg: dict[str, str] = lease,
+                        ) -> None:
+                            _release_transfer(
+                                proj, lease_arg, {"committed": False}, recovery_completed,
+                            )
+
+                        recovery_locks.callback(_release_orphan)
+                        recovery_completed = True
+                        pending = {}
+                except Exception as exc:
+                    err_name = (
+                        (type(exc.__cause__).__name__ if exc.__cause__ is not None else "RuntimeError")
+                        if isinstance(exc, _FoldBoundaryError)
+                        else type(exc).__name__
+                    )
+                    return _recovery_failure(err_name, pending if pending else raw_fold)
+                finally:
+                    recovery_locks.close()
+        stats["points_truncated"] = bool(points_truncated)
+        stats["scanned_points"] = len(points)
+        point_ids = [str(p["id"]) for p in points]
+        links, source_meta = _load_reconciliation_sources(proj, point_ids)
+        anchors_by_point, anchor_meta = _load_reconciliation_anchors(proj, point_ids)
+        point_by_id = {str(p["id"]): p for p in points}
+        # Promotion can change status without moving the Point or Source timestamp.
+        current_drafts = {pid for pid, p in point_by_id.items() if not _is_live_survivor(p)}
+        previous_drafts = set(watermark["draft_ids"]) if watermark is not None else set()
+        promoted_ids = (previous_drafts & point_by_id.keys()) - current_drafts
+        changes = sorted(_reconciliation_change_key(p, links, source_meta) for p in points)
+        since_dt = _parse_iso(since) if isinstance(since, str) else since
+        if since_dt is not None and not force_full:
+            mode = "since"
+            threshold = _now_utc(since_dt).isoformat()
+            changes = [key for key in changes if key[0] >= threshold]
+        elif watermark is not None and not force_full:
+            mode = "incremental"
+            cursor = (watermark["updated_at"], watermark["last_id"])
+            changes = [key for key in changes if key > cursor or key[1] in promoted_ids]
         else:
-            retrieval.deferred.add(recheck_pair)
-            truncated = True
-    if pending:
-        left, right = sorted((pending["survivor"], pending["folded"]))
-        retry = (left, right)
-        if retry not in resolved_pairs:
-            if retry not in pairs and len(pairs) >= cfg.max_reconciliation_pairs:
-                displaced = pairs.pop()
-                retrieval.deferred.add(displaced)
-                for pid in displaced:
-                    retrieval.point_more_pairs[pid] = True
-                truncated = True
-            pairs = [retry] + [pair for pair in pairs if pair != retry]
-        else:
+            mode = "full"
+        dirty_ids = [pid for _, pid in changes]
+        dirty_cap = int(cfg.max_reconciliation_points)
+        dirty_truncated = len(dirty_ids) > dirty_cap
+        if dirty_truncated:
+            dirty_ids = dirty_ids[:dirty_cap]
+            stats["budget_capped"] = True
+        stats["mode"] = mode
+        stats["dirty_points"] = len(dirty_ids)
+        stats["dirty_points_truncated"] = bool(dirty_truncated)
+
+        existing_nand = _load_existing_nand_pairs(proj, point_ids)
+        existing_clarify_pairs = _load_existing_clarify_conflict_pairs(proj, point_ids)
+        resolved_pairs = existing_nand | existing_clarify_pairs
+        # Recovery already spent an attempt on each committed NAND, even when
+        # quota prevents its slots from appearing in the graph this pass.
+        for receipt in receipts:
+            if receipt["relation"] == "refutes" and receipt["committed"]:
+                left, right = sorted((receipt["from_id"], receipt["to_id"]))
+                resolved_pairs.add((left, right))
+        # Pages depend on active postings, abstentions only on both endpoints.
+        # Mutation retries are separate: attaching evidence can itself change the snapshot.
+        sources = {pid: _point_source_identity_set(p, links, source_meta)
+                   for pid, p in point_by_id.items()}
+        def digest(value: Any) -> str:
+            return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+        versions = {
+            pid: digest([6, p, [anchor_meta[aid] for aid in anchors_by_point[pid]],
+                         [(sid, source_meta[sid]) for sid in sorted(sources[pid])]])
+            for pid, p in point_by_id.items()
+        }
+        examined = {
+            (a, b) for a, b, va, vb in previous.get("examined", [])
+            if versions.get(a) == va and versions.get(b) == vb
+        }
+        resolved_pairs |= examined
+        recheck_pair: tuple[str, str] | None = None
+        if pending and not _pending_fold_eligible(proj, pending, point_by_id, anchors_by_point, sources, source_meta):
+            if pending.get("recheck") or recovered_reopen_pair is not None:
+                from .dedup_service import independent_sources
+
+                sid_p, fid_p = pending.get("survivor"), pending.get("folded")
+                if sid_p in point_by_id and fid_p in point_by_id:
+                    pair_key = sorted((str(sid_p), str(fid_p)))
+                    a_p, b_p = pair_key[0], pair_key[1]
+                    if (
+                        point_by_id[a_p]["reviewed"] != "reject"
+                        and point_by_id[b_p]["reviewed"] != "reject"
+                        and point_by_id[a_p]["point_kind"] == point_by_id[b_p]["point_kind"]
+                        and anchors_by_point[a_p] == anchors_by_point[b_p]
+                        and independent_sources(sources[a_p], sources[b_p])
+                        and (a_p, b_p) not in resolved_pairs
+                    ):
+                        recheck_pair = (a_p, b_p)
             pending = {}
-    stats["retrieval_state"] = retrieval.state
-    stats["failed_legs"] = list(retrieval.failed_legs)
-    if retrieval.state != "unconfigured":
-        stats["backend"] = "record+blocking"
-    stats["pairs_truncated"] = truncated
-    if truncated:
-        stats["budget_capped"] = True
-    stats["candidate_pairs"] = len(pairs)
 
-    # Selecting a carried pair takes it off the queue, but its original
-    # posting may be gone. Keep it recoverable through every intervening
-    # checkpoint until its own assessment or write is durable.
-    pending_carried = {(a, b) for a, b in previous.get("deferred", ())}.intersection(pairs)
-    if recheck_pair is not None and recheck_pair in pairs:
-        pending_carried.add(recheck_pair)
-
-    progress_cleared = False
-
-    def save_progress(*, finish: bool = False) -> None:
-        nonlocal progress_cleared
-        progress_cleared = finish
-        if finish:
-            _save_pair_progress(proj, {})
-            return
-        checkpoint_deferred = retrieval.deferred | pending_carried
+        pairs, truncated, retrieval = _generate_reconciliation_pairs(
+            sdk, points, dirty_ids, anchors_by_point,
+            max_pairs=cfg.max_reconciliation_pairs,
+            exclude_pairs=resolved_pairs, sources=sources, progress=previous, versions=versions,
+        )
+        if recheck_pair is not None and recheck_pair not in pairs and recheck_pair not in resolved_pairs:
+            if len(pairs) < cfg.max_reconciliation_pairs:
+                pairs.append(recheck_pair)
+                retrieval.deferred.discard(recheck_pair)
+            else:
+                retrieval.deferred.add(recheck_pair)
+                truncated = True
         if pending:
             left, right = sorted((pending["survivor"], pending["folded"]))
-            checkpoint_deferred.discard((left, right))
-        _save_pair_progress(proj, {
-            "points": retrieval.points,
-            "deferred": sorted(checkpoint_deferred),
-            "next_pid": retrieval.next_pid,
-            "attempts": [[a, b, count] for (a, b), count in sorted(retrieval.attempts.items())],
-            "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
-            "fold": pending,
-        })
-
-    confirmed_pairs: list[dict[str, Any]] = []
-    # Loading the pack catalog for every pair makes dense pages prohibitively
-    # expensive. All pairs in a pass must see the same declarations.
-    constraints = _declared_reconciliation_constraints() if pairs else ()
-    for ida, idb in pairs:
-        a, b = point_by_id[ida], point_by_id[idb]
-        anchors = anchors_by_point[ida]
-        names = _shared_anchor_name_tokens(anchors, anchor_meta)
-        phrases = {tuple(_TOKEN_RE.findall(anchor_meta[aid]["name"].lower())) for aid in anchors}
-        proposal = _classify_reconciliation_pair(
-            a, b, shared_anchor_names=names, constraints=constraints,
-        )
-        result = _confirm_reconciliation_verdict(
-            proposal, a, b, shared_anchor_names=names, shared_anchor_phrases=phrases, constraints=constraints,
-        )
-        assessment = {
-            **result, "claim_a_id": ida, "claim_b_id": idb,
-            "shared_anchors": anchors, "source_independent": True,
-            "action": "abstain",
-        }
-        stats["assessments"].append(assessment)
-        retrieval.attempts[ida, idb] = retrieval.attempts.get((ida, idb), 0) + 1
-        if not result["confirmed"]:
-            examined.add((ida, idb))
-            pending_carried.discard((ida, idb))
-            continue
-        impact = 0.0
-        if result["verdict"] == "contradiction":
-            stats["contradictions_found"] += 1
-            impact = max(
-                _claim_impact(proj, p, anchors_by_point=anchors_by_point,
-                              anchor_meta=anchor_meta, links=links, source_meta=source_meta)
-                for p in (a, b)
-            )
-        else:
-            stats["duplicates_found"] += 1
-        assessment["impact"] = impact
-        assessment["voi_score"] = compute_voi(impact, result["confidence"])
-        confirmed_pairs.append(assessment)
-
-    # D7 admits by value of information across all confirmed conflicts.
-    confirmed_pairs.sort(key=lambda item: (
-        -item["voi_score"], item["claim_a_id"], item["claim_b_id"],
-    ))
-    if pending:
-        confirmed_pairs.sort(key=lambda item: {item["claim_a_id"], item["claim_b_id"]}
-                             != {pending["survivor"], pending["folded"]})
-    writes = len(receipts)
-    agent_source_id: str | None = None
-    for position, assessment in enumerate(confirmed_pairs):
-        ida, idb = assessment["claim_a_id"], assessment["claim_b_id"]
-        a, b = point_by_id[ida], point_by_id[idb]
-        kind = assessment["verdict"]
-        confidence = assessment["confidence"]
-        band = assessment["band"]
-        evidence = assessment["evidence"]
-        impact = assessment["impact"]
-        if writes >= cfg.max_proposals:
-            retrieval.point_deferred.update((ida, idb))
+            retry = (left, right)
+            if retry not in resolved_pairs:
+                if retry not in pairs and len(pairs) >= cfg.max_reconciliation_pairs:
+                    displaced = pairs.pop()
+                    retrieval.deferred.add(displaced)
+                    for pid in displaced:
+                        retrieval.point_more_pairs[pid] = True
+                    truncated = True
+                pairs = [retry] + [pair for pair in pairs if pair != retry]
+            else:
+                pending = {}
+        stats["retrieval_state"] = retrieval.state
+        stats["failed_legs"] = list(retrieval.failed_legs)
+        if retrieval.state != "unconfigured":
+            stats["backend"] = "record+blocking"
+        stats["pairs_truncated"] = truncated
+        if truncated:
             stats["budget_capped"] = True
-            assessment["action"] = "write_capped"
-            continue
-        if not _pair_current(proj, a, b, anchors_by_point):
-            assessment["action"] = "stale"
-            retrieval.point_deferred.update((ida, idb))
-            continue
-        current_links, meta = _load_reconciliation_sources(proj, [ida, idb])
-        if any(
-            _point_source_identity_set(point_by_id[i], current_links, meta)
-            != _point_source_identity_set(point_by_id[i], links, source_meta)
-            for i in (ida, idb)
-        ):
-            assessment["action"] = "sources_changed"
-            retrieval.point_deferred.update((ida, idb))
-            continue
-        if kind == "duplicate":
-            from .dedup_service import resolve_claim
+        stats["candidate_pairs"] = len(pairs)
 
-            survivor, folded = sorted((a, b), key=lambda p: (
-                not _is_live_survivor(p), -len(sources[p["id"]]), -p["confidence"], p["updated_at"], p["id"],
-            ))
-            sid, fid = survivor["id"], folded["id"]
-            prior_sources = sources[sid]
-            if pending and {pending["survivor"], pending["folded"]} == {ida, idb}:
-                sid, fid = pending["survivor"], pending["folded"]
-                survivor, folded = point_by_id[sid], point_by_id[fid]
-                # Only this transfer can use its original witnesses. Every
-                # other comparison must see the live, partially joined set.
-                prior_sources = set(pending["to"])
-            decision = resolve_claim(
-                dict(
-                    folded,
-                    content=unicodedata.normalize("NFC", str(folded.get("content") or "")),
-                    about_entities=anchors_by_point[fid],
-                ),
-                [dict(
-                    survivor,
-                    content=unicodedata.normalize("NFC", str(survivor.get("content") or "")),
-                    about_entities=anchors_by_point[sid],
-                )],
-                prior_sources={sid: sorted(prior_sources)},
-                source=min(sources[fid] - prior_sources),
+        # Selecting a carried pair takes it off the queue, but its original
+        # posting may be gone. Keep it recoverable through every intervening
+        # checkpoint until its own assessment or write is durable.
+        pending_carried = {(a, b) for a, b in previous.get("deferred", ())}.intersection(pairs)
+        if recheck_pair is not None and recheck_pair in pairs:
+            pending_carried.add(recheck_pair)
+
+        progress_cleared = False
+        progress_conflict = False
+        transfer_contended = bool(recover_contended)
+
+        def save_progress(*, finish: bool = False) -> None:
+            nonlocal progress_cleared
+            progress_cleared = finish
+            if finish:
+                _save_pair_progress(proj, {})
+                return
+            checkpoint_deferred = retrieval.deferred | pending_carried
+            if pending:
+                left, right = sorted((pending["survivor"], pending["folded"]))
+                checkpoint_deferred.discard((left, right))
+            _save_pair_progress(proj, {
+                "points": retrieval.points,
+                "deferred": sorted(checkpoint_deferred),
+                "next_pid": retrieval.next_pid,
+                "attempts": [[a, b, count] for (a, b), count in sorted(retrieval.attempts.items())],
+                "examined": [[a, b, versions[a], versions[b]] for a, b in sorted(examined)],
+                "fold": pending,
+            })
+
+        confirmed_pairs: list[dict[str, Any]] = []
+        # Loading the pack catalog for every pair makes dense pages prohibitively
+        # expensive. All pairs in a pass must see the same declarations.
+        constraints = _declared_reconciliation_constraints() if pairs else ()
+        for ida, idb in pairs:
+            a, b = point_by_id[ida], point_by_id[idb]
+            anchors = anchors_by_point[ida]
+            names = _shared_anchor_name_tokens(anchors, anchor_meta)
+            phrases = {tuple(_TOKEN_RE.findall(anchor_meta[aid]["name"].lower())) for aid in anchors}
+            proposal = _classify_reconciliation_pair(
+                a, b, shared_anchor_names=names, constraints=constraints,
             )
-            if not decision.is_fold or decision.prior_id != sid or decision.union_entities or (
-                a["reviewed"] == "reject" or b["reviewed"] == "reject"
-            ):
+            result = _confirm_reconciliation_verdict(
+                proposal, a, b, shared_anchor_names=names, shared_anchor_phrases=phrases, constraints=constraints,
+            )
+            assessment = {
+                **result, "claim_a_id": ida, "claim_b_id": idb,
+                "shared_anchors": anchors, "source_independent": True,
+                "action": "abstain",
+            }
+            stats["assessments"].append(assessment)
+            retrieval.attempts[ida, idb] = retrieval.attempts.get((ida, idb), 0) + 1
+            if not result["confirmed"]:
                 examined.add((ida, idb))
                 pending_carried.discard((ida, idb))
                 continue
-            required = {i: meta[i]["url"] for i in sources[sid] | sources[fid]}
-            fold: dict[str, Any] = {
-                "kind": "cross_source_dedup_fold", "survivor_id": sid, "folded_id": fid,
-                "cross_source": True, "band": band, "confidence": confidence,
-                "sources_attached": [], "written": False,
-            }
-            stats["folds"].append(fold)
-            assessment |= {"action": "fold", "survivor_id": sid, "folded_id": fid}
-            writes += 1
-            if dry_run:
-                fold["planned"] = True
+            impact = 0.0
+            if result["verdict"] == "contradiction":
+                stats["contradictions_found"] += 1
+                impact = max(
+                    _claim_impact(proj, p, anchors_by_point=anchors_by_point,
+                                  anchor_meta=anchor_meta, links=links, source_meta=source_meta)
+                    for p in (a, b)
+                )
+            else:
+                stats["duplicates_found"] += 1
+            assessment["impact"] = impact
+            assessment["voi_score"] = compute_voi(impact, result["confidence"])
+            confirmed_pairs.append(assessment)
+
+        # D7 admits by value of information across all confirmed conflicts.
+        confirmed_pairs.sort(key=lambda item: (
+            -item["voi_score"], item["claim_a_id"], item["claim_b_id"],
+        ))
+        if pending:
+            confirmed_pairs.sort(key=lambda item: {item["claim_a_id"], item["claim_b_id"]}
+                                 != {pending["survivor"], pending["folded"]})
+        writes = len(receipts)
+        agent_source_id: str | None = None
+        for position, assessment in enumerate(confirmed_pairs):
+            ida, idb = assessment["claim_a_id"], assessment["claim_b_id"]
+            a, b = point_by_id[ida], point_by_id[idb]
+            kind = assessment["verdict"]
+            confidence = assessment["confidence"]
+            band = assessment["band"]
+            evidence = assessment["evidence"]
+            impact = assessment["impact"]
+            if writes >= cfg.max_proposals:
+                retrieval.point_deferred.update((ida, idb))
+                stats["budget_capped"] = True
+                assessment["action"] = "write_capped"
                 continue
-            pinned = None
-            kept_edges: dict[str, str] = {}
-            verifying = False
-            fold_locks = ExitStack()
-            try:
-                key = "fold:" + hashlib.sha256(json.dumps(sorted([sid, fid])).encode()).hexdigest()
-                lease = {"key": key, "owner": uuid4().hex}
-                _claim_transfer(sdk, lease, fold_locks)
-                fold_locks.callback(_release_transfer, proj, lease, fold, True)
-                if not all(required.values()):
-                    raise ValueError("source URL unavailable")
-                # Pin both sets of reads before the first journal append. A
-                # single edge cannot losslessly represent two different reads
-                # of the same Source, even when both claims have identical text.
-                kept_edges, kept, _ = _fold_provenance(proj, sid)
-                incoming_edges, incoming, _ = _fold_provenance(proj, fid)
-                retrying = pending and (sid, fid) == (pending["survivor"], pending["folded"])
-                reads = pending.get("reads", kept | incoming) if retrying else kept | incoming
-                if ((retrying and pending.get("urls") != required)
-                        or not kept.items() <= reads.items() or not incoming.items() <= reads.items()
-                        or set(kept_edges) != sources[sid] or set(incoming_edges) != sources[fid]
-                        or set(reads) != set(required.values())):
-                    # A permanent incompatibility cannot be fixed by retrying
-                    # the same transfer. Leave both Points intact and move on.
-                    assessment["action"] = "incompatible_source_reads"
+            if not _pair_current(proj, a, b, anchors_by_point):
+                assessment["action"] = "stale"
+                retrieval.point_deferred.update((ida, idb))
+                continue
+            current_links, meta = _load_reconciliation_sources(proj, [ida, idb])
+            if any(
+                _point_source_identity_set(point_by_id[i], current_links, meta)
+                != _point_source_identity_set(point_by_id[i], links, source_meta)
+                for i in (ida, idb)
+            ):
+                assessment["action"] = "sources_changed"
+                retrieval.point_deferred.update((ida, idb))
+                continue
+            if kind == "duplicate":
+                from .dedup_service import resolve_claim
+
+                survivor, folded = sorted((a, b), key=lambda p: (
+                    not _is_live_survivor(p), -len(sources[p["id"]]), -p["confidence"], p["updated_at"], p["id"],
+                ))
+                sid, fid = survivor["id"], folded["id"]
+                prior_sources = sources[sid]
+                if pending and {pending["survivor"], pending["folded"]} == {ida, idb}:
+                    sid, fid = pending["survivor"], pending["folded"]
+                    survivor, folded = point_by_id[sid], point_by_id[fid]
+                    # Only this transfer can use its original witnesses. Every
+                    # other comparison must see the live, partially joined set.
+                    prior_sources = set(pending["to"])
+                decision = resolve_claim(
+                    dict(
+                        folded,
+                        content=unicodedata.normalize("NFC", str(folded.get("content") or "")),
+                        about_entities=anchors_by_point[fid],
+                    ),
+                    [dict(
+                        survivor,
+                        content=unicodedata.normalize("NFC", str(survivor.get("content") or "")),
+                        about_entities=anchors_by_point[sid],
+                    )],
+                    prior_sources={sid: sorted(prior_sources)},
+                    source=min(sources[fid] - prior_sources),
+                )
+                if not decision.is_fold or decision.prior_id != sid or decision.union_entities or (
+                    a["reviewed"] == "reject" or b["reviewed"] == "reject"
+                ):
                     examined.add((ida, idb))
                     pending_carried.discard((ida, idb))
-                    if retrying:
-                        pending = {}
                     continue
-                pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
-                           "to": sorted(prior_sources), "reads": reads, "urls": dict(required),
-                           "reviewed": folded["reviewed"], "target_id": folded["dedup_target_id"],
-                           "reviewed_flag": folded["reviewed_flag"],
-                           "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
-                pinned = (incoming_edges, incoming, True)
-                save_progress()
-                # A competing run may have committed after discovery but
-                # before reservation, including on a previously fresh pair.
-                _recover_fold_stage(sdk, sid, fid, reads, fold)
-                fold["sources_attached"] = _apply_reconciliation_fold(
-                    sdk, survivor, folded, anchors_by_point, required, reads,
-                    incoming_edges, incoming, recovered=bool(fold.get("recovered")),
-                )
-                # Validate across the checkpoint write too. Keep the original
-                # journal available if either the read or compensation fails.
-                pending_snapshot = pending
-                pending = {}
-                pending_carried.discard((ida, idb))
-                verifying = True
+                required = {i: meta[i]["url"] for i in sources[sid] | sources[fid]}
+                fold: dict[str, Any] = {
+                    "kind": "cross_source_dedup_fold", "survivor_id": sid, "folded_id": fid,
+                    "cross_source": True, "band": band, "confidence": confidence,
+                    "sources_attached": [], "written": False,
+                }
+                stats["folds"].append(fold)
+                assessment |= {"action": "fold", "survivor_id": sid, "folded_id": fid}
+                writes += 1
+                if dry_run:
+                    fold["planned"] = True
+                    continue
+                pinned = None
+                kept_edges: dict[str, str] = {}
+                verifying = False
+                fold_claimed = False
+                fold_state = [False]
+                fold_locks = ExitStack()
                 try:
-                    save_progress(finish=position + 1 == len(confirmed_pairs)
-                                  and not (truncated or retrieval.point_deferred or retrieval.failed_legs))
-                    intact = (_fold_provenance(proj, sid) == (required, reads, True)
-                              and _fold_provenance(proj, fid) == pinned
-                              and _fold_endpoints_intact(proj, survivor, folded, anchors_by_point))
-                except Exception:
-                    pending = pending_snapshot
-                    raise
-                if not intact:
-                    pending = {**pending_snapshot, "recheck": True}
+                    key = "fold:" + hashlib.sha256(json.dumps(sorted([sid, fid])).encode()).hexdigest()
+                    lease = {"key": key, "owner": uuid4().hex}
+                    _claim_transfer(sdk, lease, fold_locks)
+                    fold_claimed = True
+
+                    def _release_fold(
+                        lease_arg: dict[str, str] = lease,
+                        fold_arg: dict[str, Any] = fold,
+                        state_arg: list[bool] = fold_state,
+                    ) -> None:
+                        _release_transfer(proj, lease_arg, fold_arg, state_arg[0])
+
+                    fold_locks.callback(_release_fold)
+                    if not all(required.values()):
+                        raise ValueError("source URL unavailable")
+                    # Pin both sets of reads before the first journal append. A
+                    # single edge cannot losslessly represent two different reads
+                    # of the same Source, even when both claims have identical text.
+                    kept_edges, kept, _ = _fold_provenance(proj, sid)
+                    incoming_edges, incoming, _ = _fold_provenance(proj, fid)
+                    retrying = pending and (sid, fid) == (pending["survivor"], pending["folded"])
+                    reads = pending.get("reads", kept | incoming) if retrying else kept | incoming
+                    if ((retrying and pending.get("urls") != required)
+                            or not kept.items() <= reads.items() or not incoming.items() <= reads.items()
+                            or set(kept_edges) != sources[sid] or set(incoming_edges) != sources[fid]
+                            or set(reads) != set(required.values())):
+                        # A permanent incompatibility cannot be fixed by retrying
+                        # the same transfer. Leave both Points intact and move on.
+                        assessment["action"] = "incompatible_source_reads"
+                        examined.add((ida, idb))
+                        pending_carried.discard((ida, idb))
+                        if retrying:
+                            pending = {}
+                        fold_state[0] = True
+                        continue
+                    pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
+                               "to": sorted(prior_sources), "reads": reads, "urls": dict(required),
+                               "reviewed": folded["reviewed"], "target_id": folded["dedup_target_id"],
+                               "reviewed_flag": folded["reviewed_flag"],
+                               "metadata": _fold_metadata((sid, fid), point_by_id, anchors_by_point)}
+                    pinned = (incoming_edges, incoming, True)
                     save_progress()
-                    reopened = _reopen_fold(
-                        sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"],
-                        folded["reviewed_flag"],
+                    # A competing run may have committed after discovery but
+                    # before reservation, including on a previously fresh pair.
+                    _recover_fold_stage(
+                        sdk, sid, fid, reads, fold,
+                        prior_review=(folded["reviewed"], folded["dedup_target_id"], folded["reviewed_flag"]),
+                        survivor_review=(survivor["reviewed"], survivor["dedup_target_id"], survivor["reviewed_flag"]),
+                    )
+                    fold["sources_attached"] = _apply_reconciliation_fold(
+                        sdk, survivor, folded, anchors_by_point, required, reads,
+                        incoming_edges, incoming, recovered=bool(fold.get("recovered")),
+                    )
+                    # Persist verification-pending state on fold:<hash> before
+                    # clearing reconciliation-pairs so an abrupt termination
+                    # between checkpoint clear and verification still recovers.
+                    pending_snapshot = pending
+                    _graph_query(
+                        proj.g,
+                        "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+                        "SET w.progressJson = $data",
+                        {**lease, "data": json.dumps(pending_snapshot, separators=(",", ":"))},
                     )
                     pending = {}
-                    if reopened:
-                        retrieval.deferred.add((ida, idb))
-                    retrieval.point_deferred.update((ida, idb))
-                    assessment["action"] = "fold_failed"
-                    fold["committed"] = bool(fold["sources_attached"] or not reopened)
-                    fold["write_error"] = fold["source_fold_error"] = "RuntimeError"
-                    receipts.append(fold)
-                    save_progress()
-                    continue
-            except Exception as exc:
-                from .exceptions import WriteNotLandedError
-
-                durable_refused = isinstance(exc, WriteNotLandedError) or isinstance(
-                    exc.__cause__, WriteNotLandedError
-                )
-                boundary_failed = verifying or isinstance(exc, _FoldBoundaryError) or durable_refused
-                record_configured = _has_durable_record(sdk)
-                record_readable = True
-                marker_present = False
-                if kept_edges:
-                    # Both SDK writes commit to the record before projection.
-                    # A lost response can leave the graph one step behind.
-                    from .projection.entities import _point_source_refs
-                    from .source_identity import resolve_source_key
-
-                    if record_configured:
-                        try:
-                            record = _record_point_props(sdk, [sid, fid])
-                        except Exception:
-                            record = {}
-                            record_readable = False
-                    else:
-                        record = {}
-                    survivor_record = record.get(sid, {})
+                    pending_carried.discard((ida, idb))
+                    verifying = True
                     try:
-                        current = set(_fold_provenance(proj, sid)[0].values())
+                        save_progress(finish=position + 1 == len(confirmed_pairs)
+                                      and not (truncated or retrieval.point_deferred or retrieval.failed_legs))
+                        intact = (_fold_provenance(proj, sid) == (required, reads, True)
+                                  and _fold_provenance(proj, fid) == pinned
+                                  and _fold_endpoints_intact(proj, survivor, folded, anchors_by_point))
                     except Exception:
-                        current = set()
-                    with suppress(Exception):
-                        current.update(
-                            resolve_source_key(proj.g, url)
-                            for url in _point_source_refs(survivor_record.get("extractedFromAll"))
+                        pending = pending_snapshot
+                        raise
+                    if not intact:
+                        pending = {**pending_snapshot, "recheck": True}
+                        save_progress()
+                        reopened = _reopen_fold(
+                            sdk, fid, sid, folded["reviewed"], folded["dedup_target_id"],
+                            folded["reviewed_flag"],
                         )
-                    if current:
-                        fold["sources_attached"] = sorted(
-                            current.intersection(required.values()) - set(kept_edges.values())
-                        )
-                    if record_configured:
-                        stored = record.get(fid, {}) if record_readable else {}
-                    else:
-                        try:
-                            stored = sdk._get_point(fid) or {}
-                        except Exception:
-                            stored = {}
-                    marker_present = (stored.get("dedup_reviewed") == "merge"
-                                      and stored.get("dedup_target_id") == sid)
-                    boundary_verified = False
-                    if marker_present and not boundary_failed and pinned is not None:
-                        try:
-                            endpoints_ok = (
-                                _fold_endpoints_intact(proj, survivor, folded, anchors_by_point)
-                                or (record_configured and _pair_current(proj, survivor, folded, anchors_by_point))
-                            )
-                            boundary_verified = (
-                                _fold_provenance(proj, sid) == (required, reads, True)
-                                and _fold_provenance(proj, fid) == pinned
-                                and endpoints_ok
-                            )
-                        except Exception:
-                            boundary_verified = False
-                    fold["written"] = marker_present and not boundary_failed and boundary_verified
-                    if fold.get("evidence_recovered") and not fold["written"]:
-                        fold["recovered"] = True
-                    stats["duplicates_folded"] += int(fold["written"] and not fold.get("recovered"))
-                fold["committed"] = bool(fold["sources_attached"] or marker_present)
-                if isinstance(exc, _FoldBoundaryError):
-                    err_name = type(exc.__cause__).__name__ if exc.__cause__ is not None else "RuntimeError"
-                else:
-                    err_name = type(exc).__name__
-                fold["write_error"] = fold["source_fold_error"] = err_name
-                receipts.append(fold)
-                assessment["action"] = "fold_failed"
-                if pinned is not None and not fold["written"]:
-                    # Replan a changed transfer from live evidence. A transient
-                    # failure (including a failed reread) needs the original journal.
-                    try:
-                        changed = (
-                            not durable_refused
-                            and record_readable
-                            and not marker_present
-                            and _fold_provenance(proj, fid) != pinned
-                            and sdk._get_point(fid).get("dedup_reviewed") != "merge"
-                        )
-                    except Exception:
-                        changed = False
-                    if changed:
                         pending = {}
-                        retrieval.deferred.add((ida, idb))
-                    elif pending and boundary_failed:
-                        pending["recheck"] = True
-                # The fold journal holds a single transfer. Retry the
-                # untouched tail as well as the interrupted pair.
-                for unhandled in confirmed_pairs[position:]:
-                    retrieval.point_deferred.update((unhandled["claim_a_id"], unhandled["claim_b_id"]))
-                break
-            finally:
-                fold_locks.close()
-            pending = {}
-            fold["committed"] = fold["written"] = True
-            receipts.append(fold)
-            pending_carried.discard((ida, idb))
-            stats["duplicates_folded"] += int(not fold.get("recovered"))
-            continue
+                        if reopened:
+                            retrieval.deferred.add((ida, idb))
+                        retrieval.point_deferred.update((ida, idb))
+                        assessment["action"] = "fold_failed"
+                        fold["committed"] = bool(fold["sources_attached"] or not reopened)
+                        fold["write_error"] = fold["source_fold_error"] = "RuntimeError"
+                        receipts.append(fold)
+                        save_progress()
+                        fold_state[0] = True
+                        continue
+                    fold_state[0] = True
+                except Exception as exc:
+                    from .exceptions import WriteNotLandedError
 
-        if impact >= HIGH_IMPACT_NAND_THRESHOLD:
-            if len(stats["clarify_items"]) >= min(cfg.max_clarify_items, HIGH_IMPACT_CLARIFY_CYCLE_CAP):
-                stats["budget_capped"] = True
-                retrieval.point_deferred.update((ida, idb))
-                assessment["action"] = "high_impact_clarify_capped"
-                continue
-            source_ids = sorted(sources[ida] | sources[idb])
-            item_id = _stable_clarify_id(RECONCILIATION_CLARIFY_KIND, f"{ida}|{idb}")
-            fields: dict[str, Any] = {
-                "kind": RECONCILIATION_CLARIFY_KIND,
-                "summary": f"Cross-source contradiction: '{a['content'][:70]}' vs '{b['content'][:70]}'?",
-                "confidence": confidence, "impact": impact, "voi_score": assessment["voi_score"],
-                "entity_ids": [ida, idb], "source_ids": source_ids,
-                "payload": {
-                    "claim_a_id": ida, "claim_b_id": idb, "relation": "NAND",
-                    "verdict": kind, "band": band, "evidence": evidence, "source_ids": source_ids,
-                },
-            }
-            if dry_run:
-                item_dict, active = dict(fields, id=item_id, status="open"), True
-            else:
-                item_dict, active = _upsert_clarify_item(
-                    proj, item_id=item_id, **fields,
-                    pattern_key=f"{RECONCILIATION_CLARIFY_KIND}:{band}", now_iso=now_iso,
-                )
+                    if isinstance(exc, _ProgressConflictError):
+                        progress_conflict = True
+                        if not verifying:
+                            fold_state[0] = True
+                    elif isinstance(exc, _CompetingFoldDecisionError):
+                        pending = {}
+                        fold_state[0] = True
+                    elif not fold_claimed:
+                        transfer_contended = True
+                    durable_refused = isinstance(exc, WriteNotLandedError) or isinstance(
+                        exc.__cause__, WriteNotLandedError
+                    )
+                    boundary_failed = verifying or isinstance(exc, _FoldBoundaryError) or durable_refused
+                    record_configured = _has_durable_record(sdk)
+                    record_readable = True
+                    marker_present = False
+                    if kept_edges:
+                        # Both SDK writes commit to the record before projection.
+                        # A lost response can leave the graph one step behind.
+                        from .projection.entities import _point_source_refs
+                        from .source_identity import resolve_source_key
+
+                        if record_configured:
+                            try:
+                                record = _record_point_props(sdk, [sid, fid])
+                            except Exception:
+                                record = {}
+                                record_readable = False
+                        else:
+                            record = {}
+                        survivor_record = record.get(sid, {})
+                        try:
+                            current = set(_fold_provenance(proj, sid)[0].values())
+                        except Exception:
+                            current = set()
+                        with suppress(Exception):
+                            current.update(
+                                resolve_source_key(proj.g, url)
+                                for url in _point_source_refs(survivor_record.get("extractedFromAll"))
+                            )
+                        if current:
+                            fold["sources_attached"] = sorted(
+                                current.intersection(required.values()) - set(kept_edges.values())
+                            )
+                        if record_configured:
+                            stored = record.get(fid, {}) if record_readable else {}
+                        else:
+                            try:
+                                stored = sdk._get_point(fid) or {}
+                            except Exception:
+                                stored = {}
+                        marker_present = (stored.get("dedup_reviewed") == "merge"
+                                          and stored.get("dedup_target_id") == sid)
+                        boundary_verified = False
+                        if marker_present and not boundary_failed and pinned is not None:
+                            try:
+                                endpoints_ok = (
+                                    _fold_endpoints_intact(proj, survivor, folded, anchors_by_point)
+                                    or (record_configured and _pair_current(proj, survivor, folded, anchors_by_point))
+                                )
+                                boundary_verified = (
+                                    _fold_provenance(proj, sid) == (required, reads, True)
+                                    and _fold_provenance(proj, fid) == pinned
+                                    and endpoints_ok
+                                )
+                            except Exception:
+                                boundary_verified = False
+                        fold["written"] = marker_present and not boundary_failed and boundary_verified
+                        if fold.get("evidence_recovered") and not fold["written"]:
+                            fold["recovered"] = True
+                        stats["duplicates_folded"] += int(fold["written"] and not fold.get("recovered"))
+                    fold["committed"] = bool(fold["sources_attached"] or marker_present)
+                    if isinstance(exc, _FoldBoundaryError):
+                        err_name = type(exc.__cause__).__name__ if exc.__cause__ is not None else "RuntimeError"
+                    else:
+                        err_name = type(exc).__name__
+                    fold["write_error"] = fold["source_fold_error"] = err_name
+                    receipts.append(fold)
+                    assessment["action"] = "fold_failed"
+                    if not isinstance(exc, (_CompetingFoldDecisionError, _ProgressConflictError)) and pinned is not None and not fold["written"]:
+                        # Replan a changed transfer from live evidence. A transient
+                        # failure (including a failed reread) needs the original journal.
+                        try:
+                            changed = (
+                                not durable_refused
+                                and record_readable
+                                and not marker_present
+                                and _fold_provenance(proj, fid) != pinned
+                                and sdk._get_point(fid).get("dedup_reviewed") != "merge"
+                            )
+                        except Exception:
+                            changed = False
+                        if changed:
+                            pending = {}
+                            fold_state[0] = True
+                            retrieval.deferred.add((ida, idb))
+                        elif pending and boundary_failed:
+                            pending["recheck"] = True
+                    # The fold journal holds a single transfer. Retry the
+                    # untouched tail as well as the interrupted pair.
+                    for unhandled in confirmed_pairs[position:]:
+                        retrieval.point_deferred.update((unhandled["claim_a_id"], unhandled["claim_b_id"]))
+                    break
+                finally:
+                    fold_locks.close()
+                pending = {}
+                fold["committed"] = fold["written"] = True
+                receipts.append(fold)
                 pending_carried.discard((ida, idb))
-            if active:
-                stats["clarify_items"].append(item_dict)
-                stats["nands_clarified"] += 1
-                assessment["action"] = "clarify_planned" if dry_run else "clarify"
-            else:
-                assessment["action"] = "clarify_existing"
-            continue
-
-        writes += 1
-        op_id = None
-        assessment["action"] = "nand_written"
-        if not dry_run:
-            receipt = _write_link(sdk, "refutes", ida, idb, "Point", agent_source_id)
-            receipts.append(receipt)
-            agent_source_id = receipt["source_id"]
-            op_id = receipt.get("operator_id")
-            if receipt.get("write_error"):
-                assessment["write_error"] = receipt["write_error"]
-                assessment["action"] = "nand_write_failed"
-                retrieval.point_deferred.update((ida, idb))
-            if not receipt["committed"]:
+                stats["duplicates_folded"] += int(not fold.get("recovered"))
                 continue
-            pending_carried.discard((ida, idb))
-        stats["nands_written"] += 1
-        stats["proposals"].append({
-            "kind": "cross_source_nand", "claim_a": ida, "claim_b": idb,
-            "confidence": confidence, "band": band, "evidence": evidence,
-            "source_id": agent_source_id, "provenance_edge": "references",
-            "operator_id": op_id,
-        })
 
-    stats.update(_outcome(receipts, planned=writes if dry_run else 0))
-    stats["proposal_attempts"] = writes
-    stats["agent_source_id"] = agent_source_id
-    if not dry_run:
-        if truncated or retrieval.point_deferred or retrieval.failed_legs:
-            retrieval.advance_completed()
-            save_progress()
-        else:
-            if not progress_cleared and (previous or stats["duplicates_folded"]):
-                _save_pair_progress(proj, {})
-            if mode == "since":
-                return stats
-            # A fold can retire a draft or a promoted peer outside the dirty page.
-            folded_ids = {str(f["folded_id"]) for f in stats["folds"] if f.get("written")}
-            remaining_drafts = (current_drafts | (promoted_ids - set(dirty_ids))) - folded_ids
-            if dirty_ids or remaining_drafts != previous_drafts or mode == "full":
-                last_ts, last_id = changes[len(dirty_ids) - 1] if dirty_ids else ("", "")
-                # A full scan starts its own cursor, even if this page is empty.
-                if watermark is not None and mode == "incremental":
-                    last_ts, last_id = max((last_ts, last_id), (watermark["updated_at"], watermark["last_id"]))
-                _write_reconciliation_watermark(
-                    proj, updated_at=last_ts, last_id=last_id, last_run_at=now_iso,
-                    draft_ids=list(remaining_drafts),
+            if impact >= HIGH_IMPACT_NAND_THRESHOLD:
+                if len(stats["clarify_items"]) >= min(cfg.max_clarify_items, HIGH_IMPACT_CLARIFY_CYCLE_CAP):
+                    stats["budget_capped"] = True
+                    retrieval.point_deferred.update((ida, idb))
+                    assessment["action"] = "high_impact_clarify_capped"
+                    continue
+                source_ids = sorted(sources[ida] | sources[idb])
+                item_id = _stable_clarify_id(RECONCILIATION_CLARIFY_KIND, f"{ida}|{idb}")
+                fields: dict[str, Any] = {
+                    "kind": RECONCILIATION_CLARIFY_KIND,
+                    "summary": f"Cross-source contradiction: '{a['content'][:70]}' vs '{b['content'][:70]}'?",
+                    "confidence": confidence, "impact": impact, "voi_score": assessment["voi_score"],
+                    "entity_ids": [ida, idb], "source_ids": source_ids,
+                    "payload": {
+                        "claim_a_id": ida, "claim_b_id": idb, "relation": "NAND",
+                        "verdict": kind, "band": band, "evidence": evidence, "source_ids": source_ids,
+                    },
+                }
+                if dry_run:
+                    item_dict, active = dict(fields, id=item_id, status="open"), True
+                else:
+                    item_dict, active = _upsert_clarify_item(
+                        proj, item_id=item_id, **fields,
+                        pattern_key=f"{RECONCILIATION_CLARIFY_KIND}:{band}", now_iso=now_iso,
+                    )
+                    pending_carried.discard((ida, idb))
+                if active:
+                    stats["clarify_items"].append(item_dict)
+                    stats["nands_clarified"] += 1
+                    assessment["action"] = "clarify_planned" if dry_run else "clarify"
+                else:
+                    assessment["action"] = "clarify_existing"
+                continue
+
+            writes += 1
+            op_id = None
+            assessment["action"] = "nand_written"
+            if not dry_run:
+                link_contended: list[bool] = []
+                receipt = _write_link(
+                    sdk, "refutes", ida, idb, "Point", agent_source_id,
+                    contended_out=link_contended,
                 )
-    return stats
+                if link_contended:
+                    transfer_contended = True
+                receipts.append(receipt)
+                agent_source_id = receipt["source_id"]
+                op_id = receipt.get("operator_id")
+                if receipt.get("write_error"):
+                    assessment["write_error"] = receipt["write_error"]
+                    assessment["action"] = "nand_write_failed"
+                    retrieval.point_deferred.update((ida, idb))
+                if not receipt["committed"]:
+                    continue
+                pending_carried.discard((ida, idb))
+            stats["nands_written"] += 1
+            stats["proposals"].append({
+                "kind": "cross_source_nand", "claim_a": ida, "claim_b": idb,
+                "confidence": confidence, "band": band, "evidence": evidence,
+                "source_id": agent_source_id, "provenance_edge": "references",
+                "operator_id": op_id,
+            })
+
+        stats.update(_outcome(receipts, planned=writes if dry_run else 0))
+        stats["proposal_attempts"] = writes
+        stats["agent_source_id"] = agent_source_id
+        if not dry_run:
+            if progress_conflict or transfer_contended:
+                stats["status"] = "incomplete"
+                return stats
+            if truncated or retrieval.point_deferred or retrieval.failed_legs:
+                retrieval.advance_completed()
+                try:
+                    save_progress()
+                except _ProgressConflictError:
+                    stats["status"] = "incomplete"
+                    return stats
+            else:
+                if not progress_cleared and (previous or stats["duplicates_folded"]):
+                    try:
+                        _save_pair_progress(proj, {})
+                    except _ProgressConflictError:
+                        stats["status"] = "incomplete"
+                        return stats
+                _, current_version = _read_pair_progress_versioned(proj)
+                if current_version != cas_box[0]:
+                    stats["status"] = "incomplete"
+                    return stats
+                if mode == "since":
+                    return stats
+                # A fold can retire a draft or a promoted peer outside the dirty page.
+                folded_ids = {str(f["folded_id"]) for f in stats["folds"] if f.get("written")}
+                remaining_drafts = (current_drafts | (promoted_ids - set(dirty_ids))) - folded_ids
+                if dirty_ids or remaining_drafts != previous_drafts or mode == "full":
+                    last_ts, last_id = changes[len(dirty_ids) - 1] if dirty_ids else ("", "")
+                    # A full scan starts its own cursor, even if this page is empty.
+                    if watermark is not None and mode == "incremental":
+                        last_ts, last_id = max((last_ts, last_id), (watermark["updated_at"], watermark["last_id"]))
+                    _write_reconciliation_watermark(
+                        proj, updated_at=last_ts, last_id=last_id, last_run_at=now_iso,
+                        draft_ids=list(remaining_drafts),
+                    )
+        return stats
+    finally:
+        _PROGRESS_CAS_STATE.reset(cas_token)
 
 
 # Aliased for callers that name the pass by its issue title.

@@ -23837,6 +23837,11 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
+            live_state: bool | None = False
+            if force:
+                live_state = self._journal_live_state()
+                if live_state is None:
+                    raise RuntimeError("record cut-over state unmeasured")
             with self._scoped_pg_record(org_id) as (_conn, cur):
                 sql = (
                     "SELECT 1 FROM public.relation "
@@ -23853,12 +23858,9 @@ class TortoiseSDK:
                 cur.execute(sql + " LIMIT 1", params)
                 if cur.fetchone():
                     return True
-            # The projection can lag a live journal; a miss there is not proof
-            # the edge is absent from the record.
-            live_state = self._journal_live_state()
-            if force and live_state is None:
-                raise RuntimeError("record cut-over state unmeasured")
-            if live_state is not True:
+            # Non-forced callers (e.g. #17920 approval confirmation) query PG only.
+            # Forced callers check the live journal when PG lags behind it.
+            if not force or live_state is not True:
                 return False
         if not getattr(self, "_event_log_path", None):
             return False
@@ -25371,11 +25373,13 @@ class TortoiseSDK:
             return {}, []
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
+            live_state: bool | None = False
+            if force:
+                live_state = self._journal_live_state()
+                if live_state is None:
+                    raise RuntimeError("record cut-over state unmeasured")
             operators, direct = self._mechanism_population_pg(pg_scope, sorted_ids)
-            live_state = self._journal_live_state()
-            if force and live_state is None:
-                raise RuntimeError("record cut-over state unmeasured")
-            if live_state is True:
+            if force and live_state is True:
                 # A lagging projection must not hide a committed journal write.
                 j_ops, j_direct = self._mechanism_population_jsonl(
                     set(sorted_ids), force=True)
