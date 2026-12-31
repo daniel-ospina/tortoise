@@ -320,15 +320,13 @@ def test_outcome_event_id_constants_and_migration_check_vocabulary():
 
 
 def _effective_privs(cur, role: str, table: str) -> set[str]:
-    privs = set()
-    for priv in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"):
-        cur.execute(
-            "SELECT has_table_privilege(%s, %s, %s)",
-            (role, f"public.{table}", priv),
-        )
-        if cur.fetchone()[0]:
-            privs.add(priv)
-    return privs
+    # The owner's default ACL lists all table privileges, including MAINTAIN on PG17+.
+    cur.execute(
+        "SELECT privilege_type FROM aclexplode(acldefault('r', current_user::regrole::oid)) "
+        "WHERE has_table_privilege(%s, %s, privilege_type)",
+        (role, f"public.{table}"),
+    )
+    return {priv for (priv,) in cur.fetchall()}
 
 
 def _trigger_matches_unified(cur, table: str, trigger_name: str) -> bool:

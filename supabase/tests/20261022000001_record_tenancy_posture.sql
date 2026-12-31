@@ -316,16 +316,19 @@ SELECT tests.assert(
                  OR has_table_privilege('authenticated', 'public.' || t, 'INSERT')),
   'R6: nothing beyond the tenant policy is granted — no TRUNCATE for the app role, nothing for anon, no write for authenticated');
 
+-- Use the server's full table privilege list, including MAINTAIN on PostgreSQL 17+.
+WITH table_privileges AS (
+  SELECT privilege_type FROM aclexplode(acldefault('r', current_user::regrole::oid))
+)
 SELECT tests.assert(
   has_table_privilege('authenticated', 'public.outcome_sink_receipts', 'SELECT')
-  AND NOT has_table_privilege('authenticated', 'public.outcome_sink_receipts',
-                              'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'),
-  'R6: authenticated can only read outcome receipts');
-
-SELECT tests.assert(
-  NOT has_table_privilege('anon', 'public.outcome_sink_receipts',
-                          'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'),
-  'R6: anon has no privileges on outcome receipts');
+  AND NOT EXISTS (SELECT 1 FROM table_privileges WHERE privilege_type <> 'SELECT'
+                  AND has_table_privilege('authenticated', 'public.outcome_sink_receipts', privilege_type)),
+  'R6: authenticated can only read outcome receipts'),
+  tests.assert(
+    NOT EXISTS (SELECT 1 FROM table_privileges
+                WHERE has_table_privilege('anon', 'public.outcome_sink_receipts', privilege_type)),
+    'R6: anon has no privileges on outcome receipts');
 
 SELECT tests.assert(
   NOT has_table_privilege('tortoise_record_app', 'public.organizations', 'UPDATE'),
