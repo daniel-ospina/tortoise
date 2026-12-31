@@ -307,10 +307,8 @@ def namespace_for(org_id: str, graph_id: str | None, declared: Any = None, *,
         # caller that passed a legitimate-but-unaccepted value can see it instead
         # of inheriting a wrong graph (#15138 review F6).
         _logger.warning(
-            "graph_identity: declared namespace %r for %s/%s is not a legal "
-            "locator for this tenant — falling back to the derivation %r",
-            declared, org_id, graph_id,
-            per_graph_namespace(org_id, graph_id) if graph_id else org_namespace(org_id))
+            "graph_identity: invalid declared namespace for this tenant — "
+            "falling back to the derived namespace")
     if graph_id:
         return per_graph_namespace(org_id, graph_id)
     return org_namespace(org_id)
