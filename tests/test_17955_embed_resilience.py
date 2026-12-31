@@ -171,6 +171,9 @@ def test_external_fast_decline_before_http_and_circuit_breaker(monkeypatch):
         assert calls == []
         status = embed_seam.seam_status()
         assert status["latency"]["priority"]["query_budget_declines"] >= 1
+        with pytest.raises(embed_seam.QueryEmbedBudgetExceeded):
+            embed_seam.encode_read_texts(["batch"], max_wait_s=0.05)
+        assert calls == []
 
         # A cached answer still wins over the fast-decline gate.
         cached = embed_seam.encode_query("cached query", max_wait_s=1.0)
@@ -191,6 +194,8 @@ def test_external_fast_decline_before_http_and_circuit_breaker(monkeypatch):
         transport_calls.append("call")
         if fail["mode"] == "timeout":
             raise httpx.ReadTimeout("timed out")
+        if fail["mode"] == "400":
+            return httpx.Response(400, text="bad request")
         return httpx.Response(200, json={"vectors": [[0.25, 0.5]]})
 
     breaker_backing = _external_backing_with(_breaker_handler)
@@ -218,6 +223,22 @@ def test_external_fast_decline_before_http_and_circuit_breaker(monkeypatch):
         circuit = breaker_backing.describe()["circuit"]
         assert circuit["open"] is False
         assert circuit["consecutive_failures"] == 0
+
+        # A half-open probe answered with a non-429 4xx is reachability, not an
+        # outage: the circuit must close rather than wedge as "probe in flight".
+        fail["mode"] = "timeout"
+        with pytest.raises(TimeoutError):
+            embed_seam.encode_query("q5", max_wait_s=1.0)
+        with pytest.raises(TimeoutError):
+            embed_seam.encode_query("q6", max_wait_s=1.0)
+        time.sleep(0.1)
+        fail["mode"] = "400"
+        with pytest.raises(RuntimeError) as bad_request:
+            embed_seam.encode_query("q7", max_wait_s=1.0)
+        assert "HTTP 400" in str(bad_request.value)
+        assert breaker_backing.describe()["circuit"]["open"] is False
+        fail["mode"] = "ok"
+        assert embed_seam.encode_query("q8", max_wait_s=1.0) == [0.25, 0.5]
     finally:
         embed_seam.install_backing(None)
         embed_seam.reset_seam()

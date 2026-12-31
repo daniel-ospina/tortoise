@@ -834,6 +834,12 @@ def resolve_query_embed_budget_s(*, reserve_s: float | None = None) -> float:
     after ~8 s while still leaving time for the remaining leg inside the bound.
     Unbound callers (CLI/tests/direct SDK) receive the plain
     :data:`QUERY_EMBED_BUDGET_S`.
+
+    #17955: this stays a BUDGET (floored at 0.05 s for the local backings);
+    :func:`encode_query` / :func:`encode_read_texts` fast-decline an external
+    call whose remaining budget is below ``TORTOISE_EMBED_EXTERNAL_FAST_DECLINE_S``
+    (default 0.15 s) without opening a doomed HTTP request, after the query
+    cache has been checked.
     """
     budget = float(QUERY_EMBED_BUDGET_S)
     reserve = (QUERY_EMBED_READ_RESERVE_S if reserve_s is None
@@ -2071,9 +2077,20 @@ class ExternalBacking:
                 items, url=url, headers=headers, model=model,
                 chunk_size=chunk_size, budget=float(budget))
         except BaseException as exc:
+            if not isinstance(exc, Exception):
+                # Cancellation/system exit is not an endpoint verdict; release
+                # a half-open probe so a later call may probe again.
+                with self._circuit_lock:
+                    self._circuit_half_open = False
+                raise
             if (not isinstance(exc, ValueError)
                     and getattr(exc, "_tortoise_circuit_eligible", True)):
                 self._circuit_record_failure()
+            else:
+                # A malformed answer or a non-429 4xx means the endpoint
+                # ANSWERED — it is reachable, so close any half-open probe
+                # instead of wedging the circuit as "probe in flight".
+                self._circuit_record_success()
             raise
         self._circuit_record_success()
         return rows
@@ -4612,6 +4629,19 @@ def encode_read_texts(
             _note_decline(exc)
             raise
         if isinstance(backing, ExternalBacking):
+            # #17955 — the same external fast-decline as encode_query: do not
+            # open a doomed HTTP batch when remaining budget is below the
+            # calibrated external RTT floor.
+            fast_decline_s = resolve_external_fast_decline_s()
+            if (effective_max_wait is not None and fast_decline_s > 0.0
+                    and float(effective_max_wait) < fast_decline_s):
+                exc = QueryEmbedBudgetExceeded(
+                    f"embed seam: read batch exceeded "
+                    f"{float(effective_max_wait):.2f}s budget — fast-decline: "
+                    f"below external floor {fast_decline_s:.2f}s, no network "
+                    f"call issued")
+                _note_decline(exc)
+                raise exc
             # ExternalBacking enforces the shared deadline itself via chunked
             # socket timeouts, so it runs on the calling thread with no daemon.
             try:
