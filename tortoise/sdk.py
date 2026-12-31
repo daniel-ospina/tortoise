@@ -70114,14 +70114,17 @@ class TortoiseSDK:
         try/except, and a failed or incomplete read can never be reported as an
         empty one.
         """
-        # ⛔ The key is normalised by the CALLER (`_issue_insight`'s `repo_key`),
-        # which is the one owner of it; this helper re-checks only emptiness, so
-        # a second normalisation cannot drift from the first (#16155 review A).
+        from .github_identity import repo_key
+
         key = repo or ""
-        id_prefix = f"github-issue-{key}-"
+        folded = repo_key(key)
+        id_prefix = f"github-issue-{folded}-"
+        visible = _ep.resolve_visible_ids()
+        visibility = {} if visible is None else {"visible": list(visible)}
         object_params: dict[str, Any] = {
             "kind": self._ISSUE_INSIGHT_REPO_OBJECT_KIND,
             "id_prefix": id_prefix,
+            **visibility,
         }
         if not key:
             return {"repo": key, "prior_issues": 0, "open": 0}
@@ -70152,7 +70155,8 @@ class TortoiseSDK:
         # licenses setup advice.
         retained = proj._ro_query(
             "MATCH (p:Point) WHERE p.pointKind = $point_kind "
-            "AND p.source = $source AND p.github_repo = $repo AND "
+            "AND p.source = $source AND toLower(toStringOrNull(p.github_repo)) = $repo AND "
+            + ("p.id IN $visible AND " if visibility else "")
             # The canonical Point predicate (live.py's DEFAULT family: the status
             # vocabulary PLUS the legacy `outdated` flag, and the position arm) —
             # a RETIRED revision is not evidence about the issue's live state.
@@ -70162,7 +70166,7 @@ class TortoiseSDK:
             "p.createdAt",
             params={"point_kind": self._ISSUE_INSIGHT_REPO_LEGACY_KIND,
                     "source": self._ISSUE_INSIGHT_REPO_LEGACY_SOURCE,
-                    "repo": key},
+                    "repo": folded, **visibility},
         ).result_set
 
         # `github_indexer` imports `tortoise.sdk` at module scope, so this import
@@ -70183,13 +70187,16 @@ class TortoiseSDK:
             """
             return proj._ro_query(
                 "MATCH (o:Object) WHERE o.objectKind = $kind "
-                "AND toStringOrNull(o.id) STARTS WITH $id_prefix "
+                + ("AND o.id IN $visible " if visibility else "")
+                + "AND toLower(toStringOrNull(o.id)) STARTS WITH $id_prefix "
                 "WITH o, substring(toStringOrNull(o.id), "
                 "size($id_prefix)) AS issue_suffix "
                 "WHERE size(issue_suffix) > 0 "
                 "AND substring(issue_suffix, 0, 1) <> '0' "
                 "AND all(c IN split(issue_suffix, '') WHERE c IN "
                 "['0','1','2','3','4','5','6','7','8','9'])"
+                + " WITH issue_suffix, count(o) AS holders, "
+                "sum(CASE WHEN " + open_clause + " THEN 1 ELSE 0 END) AS opened"
                 + return_clause,
                 params=params,
             ).result_set
@@ -70254,40 +70261,27 @@ class TortoiseSDK:
             # de-duplication it does not need; the measured comparison of the three
             # shapes is on the PR (#16206 comment 7689167156).
             rows = _read_objects(
-                " RETURN count(o) AS prior, "
-                "sum(CASE WHEN " + open_clause + " THEN 1 ELSE 0 END) AS open_cnt",
+                " RETURN count(*) AS prior, sum(opened) AS open_cnt, max(holders)",
                 object_query_params)
+            if rows and (rows[0][2] or 0) > 1:
+                raise RuntimeError("issue_insight: ambiguous GitHub issue identity")
             prior = int(rows[0][0] or 0) if rows else 0
             open_issues = int(rows[0][1] or 0) if rows else 0
             return {"repo": key, "prior_issues": prior, "open": open_issues}
 
-        # Retained history exists: identities are needed on BOTH sides, because the
-        # union is de-duplicated on `(repository, number)` BEFORE anything is
-        # counted (#16172). The read is still complete — every matching row is
-        # returned, no `limit`, no window. One row is one issue in this population
-        # by construction: the producer derives the id from the identity
-        # (`github_map.issue_to_object` → `github-issue-{repo}-{n}`), so the
-        # projection holds one node per issue and this count and the `open`
-        # aggregate can never disagree.
+        # A current issue settles retained observations only when exactly one
+        # authorized holder exists. Never pick a side of an old spelling split.
         object_rows = _read_objects(
-            " RETURN o.id, (" + open_clause + ") AS is_open",
-            object_query_params)
+            " RETURN issue_suffix, opened, holders", object_query_params)
         current_numbers: set[str] = set()
         open_issues = 0
         prior = 0
-        for row in object_rows:
-            if not row or not isinstance(row[0], str):
-                continue
-            obj_id = row[0]
-            if not obj_id.startswith(id_prefix):
-                continue
-            issue_number = _canonical_issue_number(obj_id[len(id_prefix):])
-            if issue_number is None or issue_number in current_numbers:
-                continue
+        for issue_number, opened, holders in object_rows:
+            if holders > 1:
+                raise RuntimeError("issue_insight: ambiguous GitHub issue identity")
             current_numbers.add(issue_number)
             prior += 1
-            if len(row) > 1 and bool(row[1]):
-                open_issues += 1
+            open_issues += opened
         #: The issue numbers a CURRENT record already answers for. A current
         #: record is authoritative on overlap, so a retained row for one of these
         #: adds neither a second issue nor a status (`#16172` decision) — and, for

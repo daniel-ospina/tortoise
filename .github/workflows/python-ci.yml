@@ -5275,6 +5275,7 @@ jobs:
           # rather than passing by absence in the fast matrix.
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
             tests/test_16154_empty_issue_lookup.py \
+            tests/test_16238_github_issue_identity.py \
             tests/test_15103_update_knowledge_record_parity.py \
             tests/test_16222_session_membership.py \
             tests/test_16303_corrects_table_restore.py \

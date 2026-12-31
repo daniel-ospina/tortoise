@@ -1415,7 +1415,7 @@ class GitHubIndexer:
             proj, f"github-issue-{repo}-{_prev_issue['number']}", label="Object"
         ) if _prev_issue.get("number") else {}
         obj = github_map.issue_to_object(
-            issue, repo, synced_at=_now_iso(), previous_props=_prev_props
+            issue, repo, synced_at=_now_iso(), previous_props=_prev_props, bound_repo=repo
         )
         if obj is None:
             return stats
@@ -1474,7 +1474,8 @@ class GitHubIndexer:
             "propertyAuthority", "canonicalFieldSchema", "driftHealthCards",
         )
         _canonical_changed = _obj_registered and any(
-            str(_prev_props.get(k)) != str(obj.get(k)) for k in _canonical_keys
+            str(_prev_props.get(k)) != str(obj.get(k))
+            for k in (*_canonical_keys, "githubIssueId", "githubNodeId") if k in obj
         )
         _journal_obj = (
             (not _obj_registered) or _title_changed or _canonical_changed
@@ -1506,7 +1507,7 @@ class GitHubIndexer:
         # open) and mutate endedAt on every re-run, violating
         # Events-as-truth; a closed-kind `-created` must only ever come from
         # a first ingest of an already-closed issue.
-        created = github_map.issue_to_event(issue, repo, previous_state=None)
+        created = github_map.issue_to_event(issue, repo, bound_repo=repo)
         if created is not None:
             # #7951 R2: `_event_exists` is the GRAPH probe and still decides
             # whether this is a GENUINE mint (`events_minted`, P2) and feeds
@@ -1558,7 +1559,7 @@ class GitHubIndexer:
         # never loses a close/reopen.
         if prev_state is not None:
             trans = github_map.issue_to_event(issue, repo,
-                                              previous_state=prev_state)
+                                              previous_state=prev_state, bound_repo=repo)
             if trans is not None:
                 trans["eventId"] = self._next_transition_id(
                     proj, trans["eventId"])
@@ -2301,6 +2302,12 @@ class GitHubIndexer:
         # same pair is never probed twice.
         projected_issue_oids: list[str] = []
         linked_pairs: set[tuple[str, str]] = set()
+        from tortoise.github_identity import issue_bindings, resolve_issue
+
+        bindings = issue_bindings(proj, (
+            f"github-issue-{repo}-{item.get('number')}" for item in items
+            if "pull_request" not in item
+        ))
         processed_items: list[dict] = []
         for item in items:
             if quota_check is not None:
@@ -2340,8 +2347,12 @@ class GitHubIndexer:
                 )
                 try:
                     with collect_non_folded() as non_folded:
+                        anchor = github_map.issue_to_object(item, repo, include_canonical=False)
+                        bound_repo, url = (resolve_issue(bindings, anchor) if anchor
+                                           else (repo, n["url"]))
                         s_stats = self._project_issue(
-                            sdk, proj, repo, item, journal_ids=journal_ids)
+                            sdk, proj, bound_repo, dict(item, html_url=url),
+                            journal_ids=journal_ids)
                 except UnapprovedKindNamespace:
                     # #5475: a refused KIND is not a per-issue failure. The pack
                     # this connector writes (``github_map.issue_to_object`` mints

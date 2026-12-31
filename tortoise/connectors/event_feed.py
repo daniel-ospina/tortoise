@@ -49,7 +49,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 __all__ = [
@@ -725,12 +725,22 @@ def admit_connector_events(
     created_by_event: list[tuple[str, tuple[str, ...]]] = []
     touched_by_event: list[tuple[str, tuple[str, ...]]] = []
 
+    from tortoise.github_identity import bind_records, issue_bindings
+
+    bindings = issue_bindings(
+        proj, (r["targetObjectId"] for e in events if e.provider == "github"
+               for r in e.records if r.get("sourceKind") == "github_issue"
+               and r.get("targetObjectId")), admission_scope)
     for event in events:
         event_key = event.event_id or event.subject
         if coordinate_gate is not None and not coordinate_gate(event):
             withheld += 1
             withheld_event_ids.append(event_key)
             continue
+        if event.provider == "github" and event.event_kind.startswith("github.issue."):
+            records = tuple(dict(r) for r in event.records)
+            bind_records(bindings, records)
+            event = replace(event, records=records)
         submitted += 1
         stale_replay = (
             _event_is_stale_lifecycle(proj, event)

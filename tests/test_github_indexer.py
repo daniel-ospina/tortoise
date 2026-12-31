@@ -3969,8 +3969,8 @@ def test_an_unresolved_import_refusal_is_reported_in_stats_errors(sdk, monkeypat
     """
     original = github_map.issue_to_event
 
-    def _legacy_issue_to_event(issue, repo, previous_state=None):
-        event = original(issue, repo, previous_state=previous_state)
+    def _legacy_issue_to_event(issue, repo, previous_state=None, **kwargs):
+        event = original(issue, repo, previous_state=previous_state, **kwargs)
         if event is not None:
             event.pop("targetObjectId", None)
         return event
