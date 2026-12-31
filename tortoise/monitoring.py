@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 import traceback
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from typing import Any
@@ -4482,6 +4482,80 @@ class _WorkerBacklogFull(concurrent.futures.TimeoutError):
     """
 
 
+class _WorkerQueue:
+    """One lock orders admission, cancellation, dispatch and completion."""
+
+    def __init__(self, capacity: int, workers: int) -> None:
+        self.capacity = capacity
+        self.workers = workers
+        self.changed = threading.Condition()
+        self.pending: OrderedDict[concurrent.futures.Future, Callable] = OrderedDict()
+        self.running: dict[concurrent.futures.Future, float] = {}
+        self.cancelled_total = 0
+
+    def full(self) -> bool:
+        with self.changed:
+            return 0 < self.capacity <= len(self.pending)
+
+    def put_nowait(self, item) -> None:
+        fn, future = item
+        with self.changed:
+            if self.full():
+                raise queue.Full
+            self.pending[future] = fn
+            future.add_done_callback(self._discard_cancelled)
+            self.changed.notify_all()
+
+    def _discard_cancelled(self, future) -> None:
+        if not future.cancelled():
+            return
+        with self.changed:
+            if future in self.pending:
+                del self.pending[future]
+                # We own the executor's notification to wait()/as_completed()
+                # when a cancelled entry never reaches a consumer.
+                future.set_running_or_notify_cancel()
+                self.cancelled_total += 1
+                self.changed.notify_all()
+
+    def get(self, reserve_after: float | None = None):
+        with self.changed:
+            while True:
+                if not self.pending:
+                    self.changed.wait()
+                    continue
+                if reserve_after is not None:
+                    if len(self.running) < self.workers:
+                        self.changed.wait()
+                        continue
+                    remaining = min(self.running.values()) + reserve_after - time.monotonic()
+                    if remaining > 0:
+                        self.changed.wait(remaining)
+                        continue
+                future, fn = self.pending.popitem(last=False)
+                if future.set_running_or_notify_cancel():
+                    self.running[future] = time.monotonic()
+                    self.changed.notify_all()
+                    return fn, future
+                # cancel() won but its callback has not acquired the lock yet.
+                self.cancelled_total += 1
+                self.changed.notify_all()
+                del fn, future
+
+    def snapshot(self) -> dict:
+        with self.changed:
+            cancelled = sum(f.cancelled() for f in self.pending)
+            now = time.monotonic()
+            return {
+                "workers": self.workers,
+                "busy": len(self.running),
+                "queue_depth": len(self.pending) - cancelled,
+                "cancelled_queued": cancelled,
+                "cancelled_queued_total": self.cancelled_total,
+                "oldest_in_flight_s": now - min(self.running.values(), default=now),
+            }
+
+
 class _SingleSlotWorker:
     """ONE (or more) process-lifetime daemon threads running submitted callables.
 
@@ -4492,15 +4566,10 @@ class _SingleSlotWorker:
     calls → +10 live ``ThreadPoolExecutor-N_0`` threads) plus the DB
     connection that abandoned call was holding.
 
-    What bounds the thread count is the SHAPE, not the number 1 (#3683): ONE
-    process-lifetime pool per name, all ``workers`` threads created EAGERLY and
-    ONCE in ``__init__``, a BOUNDED backlog (``MAX_BACKLOG``), a never-dying
-    loop, and the daemon flag — so the count is exactly ``workers`` no matter
-    how many times a probe hangs. The ``workers=1`` default is therefore an
-    implementation choice, not the leak guard: production already runs this
-    same class at width 8 twice (``CONTROL_PLANE_WORKERS`` and the selfhost
-    readiness probe). Callers keep their own hard timeout through the returned
-    ``Future`` (``future.result(timeout=…)``).
+    Threads are allocated once, never replaced on timeout. The interactive
+    write pool has one additional reserve consumer. It draws from the same
+    FIFO only when all normal slots are busy and a call is past its deadline.
+    No running call is killed, copied or resubmitted.
 
     Daemon, NOT ``ThreadPoolExecutor`` (whose workers are non-daemon): a
     wedged probe must never block interpreter/uvicorn shutdown — Fly SIGTERMs
@@ -4524,18 +4593,12 @@ class _SingleSlotWorker:
     MAX_BACKLOG = 32
 
     def __init__(self, name: str, workers: int = 1,
-                 max_backlog: int | None = None) -> None:
+                 max_backlog: int | None = None, *, reserve_after: float | None = None) -> None:
         if workers < 1:
             raise ValueError(f"workers must be >= 1 (got {workers!r})")
         self._name = name
         self._max_backlog = self.MAX_BACKLOG if max_backlog is None else max_backlog
-        self._queue: queue.Queue[tuple | None] = queue.Queue(maxsize=self._max_backlog)
-        # In-flight register backing ``drain()``: every ACCEPTED submission is
-        # recorded here and removed once its callable has completed (queued OR
-        # running counts as in flight). Guarded by ``_drain_cond``, which is also
-        # how a drainer learns the pool went idle.
-        self._inflight: set[concurrent.futures.Future] = set()
-        self._drain_cond = threading.Condition()
+        self._queue = _WorkerQueue(self._max_backlog, workers)
         # ``workers == 1`` keeps the historical thread name EXACTLY (ops
         # recipes and tests match on it); a pool suffixes each thread with its
         # index so a trace can tell the pool members apart.
@@ -4547,6 +4610,9 @@ class _SingleSlotWorker:
             )
             for i in range(workers)
         ]
+        if reserve_after is not None:
+            self._threads.append(threading.Thread(
+                target=self._loop, args=(reserve_after,), name=f"{name}-reserve", daemon=True))
         for thread in self._threads:
             thread.start()
 
@@ -4559,30 +4625,24 @@ class _SingleSlotWorker:
 
     @property
     def workers(self) -> int:
-        return len(self._threads)
+        return self._queue.workers
 
-    def _loop(self) -> None:
+    def _loop(self, reserve_after: float | None = None) -> None:
         while True:
-            item = self._queue.get()
-            if item is None:
-                return
-            fn, future = item
+            fn, future = self._queue.get(reserve_after)
             try:
-                if future.set_running_or_notify_cancel():
-                    try:
-                        future.set_result(fn())
-                    except BaseException as exc:
-                        future.set_exception(exc)
+                future.set_result(fn())
+            except BaseException as exc:
+                future.set_exception(exc)
             finally:
                 self._settle(future)
                 # An idle worker must release the last callable and its result.
-                del item, fn, future
+                del fn, future
 
     def _settle(self, future: concurrent.futures.Future) -> None:
-        """Mark ``future`` complete and wake a ``drain()`` waiter."""
-        with self._drain_cond:
-            self._inflight.discard(future)
-            self._drain_cond.notify_all()
+        with self._queue.changed:
+            self._queue.running.pop(future, None)
+            self._queue.changed.notify_all()
 
     def drain(self, timeout: float | None = None) -> bool:
         """Wait until every callable submitted BEFORE this call has COMPLETED.
@@ -4610,17 +4670,9 @@ class _SingleSlotWorker:
         pools are process-lifetime on purpose (#10618/#3060) — unlike
         ``Executor.shutdown(wait=True)``, which would terminate them.
         """
-        deadline = None if timeout is None else time.monotonic() + timeout
-        with self._drain_cond:
-            while self._inflight:
-                if deadline is None:
-                    self._drain_cond.wait()
-                    continue
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-                self._drain_cond.wait(remaining)
-        return True
+        with self._queue.changed:
+            return self._queue.changed.wait_for(
+                lambda: not self._queue.pending and not self._queue.running, timeout)
 
     def submit(self, fn):
         """Queue ``fn``; return a Future the CALLER bounds with a timeout.
@@ -4631,24 +4683,12 @@ class _SingleSlotWorker:
         without bound.
         """
         future: concurrent.futures.Future = concurrent.futures.Future()
-        # ⛔ REGISTER BEFORE ENQUEUE. The reverse order loses a race it cannot
-        # survive: a free worker can dequeue, run and settle the callable before
-        # this line runs, so `_settle` discards nothing and the future is added
-        # AFTERWARDS — a settled entry sitting in the in-flight register forever,
-        # which makes every later ``drain()`` wait for work that already
-        # finished. Nothing can settle a future before it is enqueued, so
-        # registering first closes the window entirely.
-        with self._drain_cond:
-            self._inflight.add(future)
         try:
             self._queue.put_nowait((fn, future))
         except queue.Full:
             future.set_exception(
                 _WorkerBacklogFull(
                     f"{self._name} backlog full ({self._max_backlog}) — worker wedged"))
-            # A refused submission never reaches a worker, so it can never run
-            # late: unregister it rather than hold a drainer open.
-            self._settle(future)
         return future
 
 
@@ -4688,7 +4728,7 @@ _DAEMON_WORKERS_LOCK = threading.Lock()
 
 
 def daemon_worker(name: str, *, workers: int = 1,
-                  max_backlog: int | None = None) -> _SingleSlotWorker:
+                  max_backlog: int | None = None, reserve_after: float | None = None) -> _SingleSlotWorker:
     """Process-wide named DAEMON worker pool (lazily started).
 
     ``workers=1`` (the default) is the historical single-slot worker; a larger
@@ -4709,7 +4749,7 @@ def daemon_worker(name: str, *, workers: int = 1,
         worker = _DAEMON_WORKERS.get(name)
         if worker is None or not worker.alive:
             worker = _SingleSlotWorker(name, workers=workers,
-                                       max_backlog=max_backlog)
+                                       max_backlog=max_backlog, reserve_after=reserve_after)
             _DAEMON_WORKERS[name] = worker
         return worker
 
@@ -5299,6 +5339,15 @@ CONTROL_PLANE_WRITE_BACKLOG = 128
 CONTROL_PLANE_WRITE_TIMEOUT_S = 8.0
 
 
+def write_pool_snapshot() -> dict:
+    """Observe the existing pool without starting any threads on /health."""
+    with _DAEMON_WORKERS_LOCK:
+        worker = _DAEMON_WORKERS.get(CONTROL_PLANE_WRITE_WORKER_NAME)
+    queue_state = (worker._queue if worker is not None else
+                   _WorkerQueue(CONTROL_PLANE_WRITE_BACKLOG, CONTROL_PLANE_WRITE_WORKERS))
+    return {"name": CONTROL_PLANE_WRITE_WORKER_NAME, **queue_state.snapshot()}
+
+
 def write_offload_timeout_s() -> float:
     """#16804: the interactive write lane's wait bound, resolved at call time."""
     return CONTROL_PLANE_WRITE_TIMEOUT_S
@@ -5847,7 +5896,16 @@ def control_plane_worker(pool: str = "auth") -> _SingleSlotWorker:
     if pool == "write":
         return daemon_worker(CONTROL_PLANE_WRITE_WORKER_NAME,
                              workers=CONTROL_PLANE_WRITE_WORKERS,
-                             max_backlog=CONTROL_PLANE_WRITE_BACKLOG)
+                             max_backlog=CONTROL_PLANE_WRITE_BACKLOG,
+                             reserve_after=CONTROL_PLANE_WRITE_TIMEOUT_S)
+    # The synchronous MCP wrapper awaits the turn checks. Sharing a pool
+    # would let a burst of wrappers occupy every thread needed to finish.
+    if pool == "mcp-capture":
+        return daemon_worker("tortoise-mcp-capture", workers=4, max_backlog=16)
+    if pool == "capture-check":
+        return daemon_worker("tortoise-capture-check", workers=4, max_backlog=16)
+    if pool == "write-cleanup":
+        return daemon_worker("tortoise-cleanup", workers=2)
     if pool == "oauth":
         return daemon_worker(CONTROL_PLANE_OAUTH_WORKER_NAME,
                              workers=CONTROL_PLANE_OAUTH_WORKERS,
