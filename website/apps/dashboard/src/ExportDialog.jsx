@@ -139,13 +139,15 @@ export function ExportDialog({
   busy = false,
   error = '',
   notice = '',
+  dialogRef: externalDialogRef = null,
   onClose,
   onStartExport,
 }) {
   const [format, setFormat] = useState(initialFormat || 'tortoise')
   const [liveOnly, setLiveOnly] = useState(Boolean(initialLiveOnly))
   const [excludeEpisodic, setExcludeEpisodic] = useState(Boolean(initialExcludeEpisodic))
-  const dialogRef = useRef(null)
+  const internalDialogRef = useRef(null)
+  const dialogRef = externalDialogRef || internalDialogRef
   const prevOpenRef = useRef(false)
   const prevBusyRef = useRef(false)
 

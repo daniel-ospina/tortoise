@@ -12298,3 +12298,224 @@ test('Round 59 P2: re-enabling All graphs clears per-Space Raw sources instead o
   expect(patchBodies[0].graph_scope?.mode).toBe('selected')
   expect(patchBodies[0].graph_scope?.spaces?.g_research?.s_alpha?.allow_raw_sources).toBe(true)
 }, 60000)
+
+test('Round 60 P1: resumed Export after password reauth defers behind an active Configured packs dialog until it closes', async () => {
+  let exportCalls = 0
+  let identityCalls = 0
+  let resolveDelayedIdentity = null
+  const { fetchMock: baseFetch } = makeFullAppFetch({
+    identityHandler: async () => {
+      identityCalls += 1
+      if (identityCalls >= 2) {
+        await new Promise((resolve) => { resolveDelayedIdentity = resolve })
+      }
+      return {
+        status: 200,
+        data: {
+          email: 'owner@acme.co',
+          methods: [{ provider: 'email' }],
+        },
+      }
+    },
+  })
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/auth/password') && method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ ok: true }),
+        text: async () => JSON.stringify({ ok: true }),
+      }
+    }
+    if (u.includes('/packs')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ revision: 1, configured: [], available: [] }),
+        text: async () => JSON.stringify({ revision: 1, configured: [], available: [] }),
+      }
+    }
+    if (u.includes('/export')) {
+      exportCalls += 1
+      if (exportCalls === 1) {
+        return {
+          ok: false,
+          status: 403,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ detail: { code: 'REAUTH_REQUIRED', message: 'Fresh sign-in required.' } }),
+          text: async () => JSON.stringify({ detail: { code: 'REAUTH_REQUIRED', message: 'Fresh sign-in required.' } }),
+        }
+      }
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ detail: 'Export upstream unavailable (503).' }),
+        text: async () => JSON.stringify({ detail: 'Export upstream unavailable (503).' }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Export organization' }, { timeout: 15000 }))
+  const exportDlg = await waitFor(() => {
+    const el = document.querySelector('.export-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  fireEvent.click(within(exportDlg).getByRole('button', { name: 'Verify & export' }))
+
+  // ReauthDialog opens -> submit password (triggers delayed identity refresh)
+  const reauthDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="Confirm it\'s you"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  const pwdInput = await within(reauthDlg).findByLabelText(/Password/i, {}, { timeout: 10000 })
+  fireEvent.change(pwdInput, { target: { value: 'correct-pass' } })
+  fireEvent.click(within(reauthDlg).getByRole('button', { name: /^Confirm$/i }))
+  await waitFor(() => expect(typeof resolveDelayedIdentity).toBe('function'), { timeout: 10000 })
+
+  // While identity refresh is pending, open Configured packs for Research
+  fireEvent.click(await screen.findByRole('button', { name: 'Configured packs for graph Research' }, { timeout: 10000 }))
+  const packsDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-labelledby="packs-modal-title"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  // Resolve identity refresh -> resumed export runs and returns HTTP 503 while Configured packs is open
+  resolveDelayedIdentity()
+  await waitFor(() => expect(exportCalls).toBe(2), { timeout: 10000 })
+  await new Promise((r) => setTimeout(r, 80))
+
+  // Configured packs MUST stay interactive with zero inert ancestors; Export MUST wait until packs closes
+  expect(packsDlg.closest('[inert]')).toBeNull()
+  expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
+  const closePacksBtn = within(packsDlg).getByRole('button', { name: /Close/i })
+  expect(closePacksBtn.closest('[inert]')).toBeNull()
+  fireEvent.click(closePacksBtn)
+
+  // Once Configured packs closes, Export surfaces with the preserved 503 error and Escape dismisses it cleanly
+  const resumedExportDlg = await waitFor(() => {
+    const el = document.querySelector('.export-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(resumedExportDlg.closest('[inert]')).toBeNull()
+  expect(resumedExportDlg.textContent).toContain('Export upstream unavailable (503)')
+  expect(resumedExportDlg.contains(document.activeElement)).toBe(true)
+
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 60 P2-1: pending graph deletion does not reopen over Export across Back/Forward and preserves Export focus on 503 failure', async () => {
+  let resolveDelete = null
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/graphs/g_bbbbbbbbbbbbbbbb') && method === 'DELETE') {
+      await new Promise((resolve) => { resolveDelete = resolve })
+      return {
+        ok: false,
+        status: 503,
+        json: async () => ({ detail: 'Delete graph unavailable (503).' }),
+        text: async () => JSON.stringify({ detail: 'Delete graph unavailable (503).' }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/settings/security')
+
+  render(<App />)
+  await screen.findByRole('button', { name: /Export Organization data/i }, { timeout: 15000 })
+
+  // Navigate to Graphs & Access, confirm Delete graph Research (delayed DELETE)
+  fireEvent.click(screen.getByRole('button', { name: 'Graphs & Access' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete graph Research' }, { timeout: 10000 }))
+  const delDlg = await waitFor(() => {
+    const el = document.querySelector('.graph-delete-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  fireEvent.change(within(delDlg).getByLabelText('Type delete to confirm'), { target: { value: 'delete' } })
+  fireEvent.click(within(delDlg).getByRole('button', { name: 'Delete graph' }))
+  await waitFor(() => expect(typeof resolveDelete).toBe('function'), { timeout: 10000 })
+
+  // Press Back to Security & Audit, open Export Organization data, then press Forward to Graphs & Access
+  window.history.back()
+  const exportBtn = await screen.findByRole('button', { name: /Export Organization data/i }, { timeout: 10000 })
+  fireEvent.click(exportBtn)
+  const exportDlg = await waitFor(() => {
+    const el = document.querySelector('.export-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  window.history.forward()
+  await waitFor(() => {
+    expect(document.querySelector('button[aria-label="Delete graph Research"]')).toBeTruthy()
+  }, { timeout: 10000 })
+
+  // Delete graph MUST NOT remount over Export while DELETE is pending
+  expect(document.querySelector('.graph-delete-modal[role="dialog"]')).toBeNull()
+  expect(exportDlg.closest('[inert]')).toBeNull()
+  expect(exportDlg.contains(document.activeElement)).toBe(true)
+
+  // Resolve pending DELETE with HTTP 503 -> Export MUST remain focused and dismissible via Escape
+  resolveDelete()
+  await new Promise((r) => setTimeout(r, 80))
+  expect(exportDlg.closest('[inert]')).toBeNull()
+  expect(exportDlg.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement).not.toBe(document.body)
+
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('.export-modal[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 60 P2-2: Clear filters in Connect a data source picker restores focus to search input so Escape closes the modal', async () => {
+  window.history.replaceState({}, '', '/#/settings/integrations')
+  const { fetchMock } = makeFullAppFetch()
+  vi.stubGlobal('fetch', fetchMock)
+
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 15000 }))
+  const pickerDlg = await waitFor(() => {
+    const el = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  const searchInput = within(pickerDlg).getByLabelText('Search data sources')
+  fireEvent.change(searchInput, { target: { value: 'zzzz-unmatched-source' } })
+  const clearBtn = await within(pickerDlg).findByRole('button', { name: 'Clear filters' }, { timeout: 10000 })
+  clearBtn.focus()
+  expect(document.activeElement).toBe(clearBtn)
+  fireEvent.click(clearBtn)
+
+  // Clear filters unmounts itself -> focus MUST land on search input (never document.body) so Escape closes picker!
+  await waitFor(() => {
+    expect(document.activeElement).toBe(searchInput)
+    expect(pickerDlg.contains(document.activeElement)).toBe(true)
+  }, { timeout: 10000 })
+
+  fireEvent.keyDown(document.activeElement, { key: 'Escape' })
+  await waitFor(() => {
+    expect(document.querySelector('.connect-source-modal[role="dialog"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)

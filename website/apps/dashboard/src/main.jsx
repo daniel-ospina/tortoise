@@ -1928,6 +1928,7 @@ function claimIntentInFlight() {
   })
   const exportReqRef = React.useRef(0)
   const exportDialogRestoreRef = React.useRef(null)
+  const exportDialogRef = React.useRef(null)
   const [reauthReason, setReauthReason] = React.useState('')
   const [permGraphId, setPermGraphId] = React.useState('')
   // #2426: the show-once card's authoritative server echo of the minted
@@ -3423,12 +3424,12 @@ function claimIntentInFlight() {
   }, [githubDisconnectArmed])
   React.useEffect(() => {
     if (tab === 'settings' && settingsSection === 'integrations') return
-    if (githubDisconnect.open && !githubDisconnect.busy) {
+    if (githubDisconnect.open) {
       if (githubDisconnectInertRef.current) githubDisconnectInertRef.current()
       githubDisconnectRestoreRef.current = null
-      setGithubDisconnect({ open: false, busy: false, error: '', result: null })
+      setGithubDisconnect((prev) => ({ ...prev, open: false }))
     }
-  }, [tab, settingsSection, githubDisconnect.open, githubDisconnect.busy])
+  }, [tab, settingsSection, githubDisconnect.open])
   React.useEffect(() => {
     if (!deleteAccountArmed || typeof document === 'undefined') return undefined
     const el = deleteAccountDialogRef.current
@@ -3441,12 +3442,12 @@ function claimIntentInFlight() {
   }, [deleteAccountArmed])
   React.useEffect(() => {
     if (tab === 'profile') return
-    if (deleteAccountOpen && !deleteAccountBusy) {
+    if (deleteAccountOpen && !deleteAccountResult) {
       if (deleteAccountInertRef.current) deleteAccountInertRef.current()
       deleteAccountRestoreRef.current = null
       setDeleteAccountOpen(false)
     }
-  }, [tab, deleteAccountOpen, deleteAccountBusy])
+  }, [tab, deleteAccountOpen, deleteAccountResult])
   const [checking, setChecking] = React.useState(true)
   // #3890: move focus to the deep-linked section heading once its tab has
   // rendered (WCAG 2.4.3 Focus Order / 2.4.11 Focus Not Obscured). The tab
@@ -3913,13 +3914,22 @@ function claimIntentInFlight() {
   const [revealKey, setRevealKey] = React.useState(null)
   const revealKeyDialogRef = React.useRef(null)
   const [otherInertModalActive, setOtherInertModalActive] = React.useState(false)
+  const [otherInertForExport, setOtherInertForExport] = React.useState(false)
   React.useEffect(() => {
-    const sync = () => setOtherInertModalActive(hasActiveInertModal(revealKeyDialogRef.current))
+    const sync = () => {
+      setOtherInertModalActive(hasActiveInertModal(revealKeyDialogRef.current))
+      setOtherInertForExport(hasActiveInertModal(exportDialogRef.current))
+    }
     sync()
     return subscribeActiveInertModals(sync)
   }, [])
+  const exportDialogDeferred = Boolean(
+    reauthOpen || keyModalOpen || packsGraphId || createTeamOpen
+    || githubDisconnectArmed || deleteAccountArmed || otherInertForExport,
+  )
+  const exportDialogVisible = Boolean(exportDialog.open && !exportDialogDeferred)
   const revealKeyDeferred = Boolean(
-    exportDialog.open || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen
+    exportDialogVisible || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen
     || githubDisconnectArmed || deleteAccountArmed || Boolean(confirmDeleteId && graphBusy)
     || otherInertModalActive,
   )
@@ -10642,7 +10652,7 @@ function claimIntentInFlight() {
     exportDialog.open || reauthOpen || keyModalOpen || packsGraphId || createTeamOpen || revealKey,
   )
   React.useEffect(() => {
-    if (!confirmDeleteId || graphBusy) return
+    if (!confirmDeleteId) return
     const onGraphsView = tab === 'access' && effectiveAccessSubTab === 'graphs' && roleIsOwnerAdmin()
     if (!onGraphsView || otherBlockingModalOpen) {
       if (graphDeleteInertRef.current) graphDeleteInertRef.current()
@@ -10650,7 +10660,7 @@ function claimIntentInFlight() {
       setConfirmDeleteId(null)
       setDeleteConfirmTyped('')
     }
-  }, [confirmDeleteId, graphBusy, tab, effectiveAccessSubTab, teams, currentOrgId, otherBlockingModalOpen])
+  }, [confirmDeleteId, tab, effectiveAccessSubTab, teams, currentOrgId, otherBlockingModalOpen])
 
   if (checking) {
     return (
@@ -15568,7 +15578,8 @@ function claimIntentInFlight() {
             : (exportDialog.orgId && teams.length === 0 ? true : isOwner)
           return (
         <ExportDialog
-          open={exportDialog.open}
+          open={exportDialogVisible}
+          dialogRef={exportDialogRef}
           orgId={exportTargetOrgId}
           orgName={exportTargetOrgName}
           graphId={exportDialog.graphId}

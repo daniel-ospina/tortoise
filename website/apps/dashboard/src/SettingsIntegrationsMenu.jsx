@@ -333,7 +333,17 @@ export function ConnectDataSourceModal({
         {filtered.length === 0 ? (
           <p className="dim small" role="status" style={{ padding: '12px 0' }}>
             No matching data sources.{' '}
-            <button type="button" className="ghost small" onClick={() => { setQuery(''); setCategory(CATALOG_ALL) }}>
+            <button
+              type="button"
+              className="ghost small"
+              onClick={() => {
+                setQuery('')
+                setCategory(CATALOG_ALL)
+                if (searchRef.current && typeof searchRef.current.focus === 'function') {
+                  searchRef.current.focus()
+                }
+              }}
+            >
               Clear filters
             </button>
           </p>
