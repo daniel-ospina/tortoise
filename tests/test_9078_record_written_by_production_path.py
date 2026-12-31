@@ -630,6 +630,12 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # + guarded constraint), creates no table (`creates=None`).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261230183000_record_memory_feedback_scores.sql", None),
+    # #17571 Stage 1 — dedicated append-only `public.outcome_sink_receipts`
+    # table + unified `public.record_table_is_append_only()` trigger function.
+    # Re-apply safe (`IF NOT EXISTS` / `CREATE OR REPLACE` / `DROP POLICY IF
+    # EXISTS` / `REVOKE ALL` before `GRANT`), so `creates=None`.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261231000000_record_outcome_sink_receipts.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

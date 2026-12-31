@@ -39,6 +39,9 @@ from .talking_points import (
 
 __all__ = [
     "FORBIDDEN_RAW_CORPUS_KEYS",
+    "OUTCOME_EVENT_ID_HEX_LEN",
+    "OUTCOME_EVENT_ID_PATTERN",
+    "OUTCOME_EVENT_ID_PREFIX",
     "OUTCOME_SINK_SCHEMA_VERSION",
     "D4RawCorpusRefusal",
     "KnowledgeProvider",
@@ -55,6 +58,11 @@ __all__ = [
 ]
 
 OUTCOME_SINK_SCHEMA_VERSION = "dmeer.outcome_sink.v1"
+OUTCOME_EVENT_ID_PREFIX = "outcome_receipt_"
+OUTCOME_EVENT_ID_HEX_LEN = 24
+OUTCOME_EVENT_ID_PATTERN = (
+    rf"^{OUTCOME_EVENT_ID_PREFIX}[0-9a-f]{{{OUTCOME_EVENT_ID_HEX_LEN}}}$"
+)
 
 OUTCOME_SINK_FIELDS: tuple[str, ...] = (
     "schema_version",
@@ -563,8 +571,10 @@ class OutcomeSink:
         sdk = self._sdk
         if sdk is None or not hasattr(sdk, "create_entity"):
             return None
-        digest = hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:24]
-        event_id = f"outcome_receipt_{digest}"
+        digest = hashlib.sha256(key_text.encode("utf-8")).hexdigest()[
+            :OUTCOME_EVENT_ID_HEX_LEN
+        ]
+        event_id = f"{OUTCOME_EVENT_ID_PREFIX}{digest}"
         metrics = payload["metrics_snapshot"]
         props: dict[str, Any] = {
             "outcomeSinkSchemaVersion": payload["schema_version"],

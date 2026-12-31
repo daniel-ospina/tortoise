@@ -316,6 +316,8 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     ("org_permission_spaces", "created_at"),
     ("record_vector_coverage", "updated_at"),
     ("record_vector_coverage", "verified_at"),
+    # #17571 Stage 1: append-only talking-point outcome receipt timestamp.
+    ("outcome_sink_receipts", "created_at"),
     # #17582 permission_v2 tables (migration 20261228000000).
     ("org_agent_grants", "created_at"),
     ("org_agent_grants", "expires_at"),

@@ -980,6 +980,21 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "memory_feedback_judgements.entity_id",
     "memory_feedback_judgements.confidence",
     "memory_feedback_judgements.created_at",
+    # ── outcome_sink_receipts (#17571 Stage 1) ──────────────────────
+    # Dedicated append-only table for talking-point outcome receipts (Option
+    # B-tx), written by direct SQL in the hosted outcome-sink driver (Stage 2)
+    # rather than by the journal->record fold, so the replay corpus never binds
+    # values to these columns (same class as capture_intake and memory_feedback).
+    "outcome_sink_receipts.org_id",
+    "outcome_sink_receipts.graph_id",
+    "outcome_sink_receipts.receipt_id",
+    "outcome_sink_receipts.metrics_window",
+    "outcome_sink_receipts.event_id",
+    "outcome_sink_receipts.schema_version",
+    "outcome_sink_receipts.payload_json",
+    "outcome_sink_receipts.cache_fold_disclosure",
+    "outcome_sink_receipts.commit_attempt_id",
+    "outcome_sink_receipts.created_at",
 })
 
 

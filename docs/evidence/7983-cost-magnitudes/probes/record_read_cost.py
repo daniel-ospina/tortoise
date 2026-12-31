@@ -266,6 +266,7 @@ MIGRATIONS = [
     "20261228020000_record_lexical_space_prefilter.sql",
     "20261229070000_record_extraction_checkpoints.sql",
     "20261230183000_record_memory_feedback_scores.sql",
+    "20261231000000_record_outcome_sink_receipts.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and
