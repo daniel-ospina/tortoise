@@ -209,10 +209,10 @@ _MCP_INSTRUCTIONS = (
     "get a write through: the write would land on the default graph instead of the one "
     "asked for. If the refusal repeats with the graph you were asked for, stop and tell "
     "the user which graph was refused — never retry with `graph` dropped. "
-    "Accepts, in order of preference: the graph's id, the namespace string "
-    "`tortoise_read_tool(name=\"graph_overview\", arguments={\"section\":\"graphs\"})` returns for it (e.g. "
-    "`org_<workspace>_<graph_id>` — listings report namespaces, not ids), "
-    "or its name when unique in this workspace. An unknown, "
+    "Accepts, in order of preference: the graph's id, its namespace (e.g. "
+    "`org_<workspace>_<graph_id>`), or its name when unique in this workspace. On hosted connections, use "
+    '`tortoise_read_tool(name="graph_overview", arguments={"section": "graph_metadata"})` for display names, '
+    'IDs, and namespaces. Pass `{"section": "graphs"}` for namespaces alone. An unknown, '
     "ambiguous, deleted or other-workspace graph is refused. Any graph OTHER "
     "than `default` needs a HOSTED workspace connection: a stdio or self-host "
     "server has no workspace graph set to resolve a name or id against, so it "
@@ -2316,12 +2316,13 @@ def _is_graphs_discovery_call(name: str, arguments: Any) -> bool:
         return True
     if not isinstance(arguments, dict):
         return False
-    if name in ("tortoise_graph_overview", "graph_overview"):
-        return arguments.get("section") == "graphs"
     if name == "tortoise_read_tool" and arguments.get("name") == "graph_overview":
-        inner = arguments.get("arguments")
-        return isinstance(inner, dict) and inner.get("section") == "graphs"
-    return False
+        arguments = arguments.get("arguments")
+    elif name not in ("tortoise_graph_overview", "graph_overview"):
+        return False
+    return isinstance(arguments, dict) and arguments.get("section") in (
+        "graphs", "graph_metadata",
+    )
 
 
 #: MCP tools whose effect deletes graph content — the `delete` capability.
@@ -7983,79 +7984,62 @@ def tortoise_diary_read(agent_name: str, last_n: int = 10,
 
 
 def tortoise_list_graphs() -> list[str]:
-    """List graph names. HTTP: only the calling org's own graphs (exact
-    `org_{org_id}` / legacy `team_{org_id}` equality, plus each of the org's
-    OTHER graphs' namespaces — no cross-tenant enumeration). Stdio: full list
-    (operator context).
+    """List graph namespaces. HTTP: only namespaces reachable by the calling
+    credential. Stdio: full namespace list in operator context.
     Alias → graph_overview(section='graphs') (epic #888 W3).
+    """
+    return _graph_discovery()
 
-    #9340: this is the DISCOVERY surface for the `graph` tool argument, so a
-    workspace that holds more than one graph must be able to see them here. It
-    used to return ONLY the tenant namespace, so a connector could not even
-    learn that a second graph existed — one half of the defect the argument
-    fixes. The extra names are taken from the org's OWN `list_memory_graphs` rows, not
-    from a namespace-prefix test: `org_<id>_` is also the prefix of a DIFFERENT
-    org whose id begins with `<id>_`, and a prefix test would leak that
-    tenant's graph name."""
+
+def _graph_discovery(*, include_metadata: bool = False) -> Any:
+    """Apply the same hosted graph discovery policy to namespaces and metadata."""
+    from tortoise.transport import _selfhost_transport
+
+    http = _transport_mode.get() == "http"
+    org_id = _mcp_auth._current_org_id.get()
+    if include_metadata and (not http or not org_id or _selfhost_transport.get()):
+        return {"graphs": []}
+
     graphs = _safe(_get_org_sdk()._list_graphs)
-    if not isinstance(graphs, list):
+    if not isinstance(graphs, list) or not http:
         return graphs
-    if _transport_mode.get() == "http":
-        from tortoise.mcp_auth import _current_org_id, reachable_graph_rows
-        org_id = _current_org_id.get()
-        # #3543: the tenant graph is `org_{org_id}` post-rename and
-        # `team_{org_id}` before it; no data migration rewrites the stored
-        # namespace, so both spellings are the calling org's own graph.
-        # Same dual probe as hosted_api._graph_has_org_namespace — the sites
-        # must agree or a legacy org's graphs become invisible here alone.
-        policy = _mcp_auth.current_effective_policy()
-        restricted = bool(getattr(policy, "is_restricted", False))
-        if restricted:
-            # #17317: restricted credentials discover ONLY graphs their
-            # effective policy can read or write; a control-plane failure
-            # drops the default-graph namespace fallback (fail closed instead
-            # of disclosing/implying a graph the grant may not include).
-            if not org_id:
-                return []
-            try:
-                rows = reachable_graph_rows(org_id)
-            except Exception:
-                return []
-            _rmode = getattr(policy, "read_mode", "none")
-            _wmode = getattr(policy, "write_mode", "none")
-            if _rmode == "none":
-                # A write-only grant (e.g. X-Tortoise-Read-Graphs: __none__ on
-                # a write-capable key) still discovers the graphs it can write.
-                accessible_rows = _mcp_auth._accessible_rows(
-                    rows, policy, writes=True)
-            elif _wmode == "single":
-                # An explicit single write target is discoverable alongside the
-                # readable set (project write_graph B + read_graphs A).
-                accessible_rows = (
-                    _mcp_auth._accessible_rows(rows, policy, writes=False)
-                    + _mcp_auth._accessible_rows(rows, policy, writes=True)
-                )
-            else:
-                # A broad write grant must not widen read-driven discovery
-                # beyond the request's narrowed read grant.
-                accessible_rows = _mcp_auth._accessible_rows(
-                    rows, policy, writes=False)
-            accessible = {
-                r.get("namespace")
-                for r in accessible_rows
-                if r.get("namespace")
+
+    policy = _mcp_auth.current_effective_policy()
+    restricted = bool(getattr(policy, "is_restricted", False))
+    rows: list[dict] = []
+    if org_id:
+        # A control-plane failure cannot widen discovery for a restricted key.
+        with contextlib.suppress(Exception):
+            rows = _mcp_auth.reachable_graph_rows(org_id)
+
+    if restricted and rows:
+        read_mode = getattr(policy, "read_mode", "none")
+        if read_mode == "none":
+            rows = _mcp_auth._accessible_rows(rows, policy, writes=True)
+        else:
+            readable = _mcp_auth._accessible_rows(rows, policy, writes=False)
+            # An explicit write target is discoverable alongside readable
+            # graphs. A broad write grant cannot widen a narrowed read grant.
+            if getattr(policy, "write_mode", "none") == "single":
+                readable += _mcp_auth._accessible_rows(rows, policy, writes=True)
+            rows = readable
+
+    by_namespace = {row["namespace"]: row for row in rows if row.get("namespace")}
+    if include_metadata:
+        return {"graphs": [
+            {
+                "name": by_namespace[namespace].get("name"),
+                "id": _mcp_auth._row_real_id(by_namespace[namespace]),
+                "namespace": namespace,
             }
-            return [g for g in graphs if g in accessible]
-        own = {f"org_{org_id}", f"team_{org_id}"} if org_id else set()
-        if org_id:
-            # #9340: a control-plane failure here must not widen the answer.
-            # The tenant filter above already holds on its own, so a degraded
-            # read returns exactly the pre-#9340 list rather than everything.
-            with contextlib.suppress(Exception):
-                own |= {r["namespace"] for r in reachable_graph_rows(org_id)
-                        if r.get("namespace")}
-        return [g for g in graphs if g in own]
-    return graphs
+            for namespace in graphs if namespace in by_namespace
+        ]}
+
+    own = set(by_namespace)
+    if not restricted and org_id:
+        # Preserve the exact legacy fallback, including pre-rename namespaces.
+        own.update((f"org_{org_id}", f"team_{org_id}"))
+    return [namespace for namespace in graphs if namespace in own]
 
 
 def tortoise_status() -> dict:
@@ -10087,11 +10071,11 @@ _OVERVIEW_SECTIONS = (
     # #15195 — the choice-set landscape. A READ section only: the write door is
     # `tortoise_choices`, because a write and an orientation read answer
     # different questions (#4282's one-door-per-question rule).
-    "choices",
+    "choices", "graph_metadata",
 )
 # ⛔ This tuple is the approved container's set (`TortoiseSDK.GRAPH_OVERVIEW_SECTIONS`)
 # PLUS `_OVERVIEW_TRANSPORT_ONLY_SECTIONS` below, and NOTHING else. It was an
-# independent literal that happened to agree with the SDK tuple … except for those two,
+# independent literal that happened to agree with the SDK tuple … except for the transport-only sections,
 # which nothing declared or pinned (#12951 fresh-context review, ISSUE 4). The
 # relationship is asserted by `tests/test_11609_read_containers.py`, in both directions:
 # a section added to the container with no arm here reds, and a section served here
@@ -10127,11 +10111,9 @@ _OVERVIEW_SECTIONS = (
 #:       delegate to: `tortoise_health` is a monitoring probe bounded by a TRANSPORT
 #:       deadline clamp (#10749 / `_health_setup_allowance`).
 #:
-#: ⛔ Neither can be closed by a lane adding a section to the SDK tuple: `health` has
-#: no SDK read and `graphs` is another container's source. Both are therefore DECLARED
-#: here and pinned, so a third difference cannot appear silently and neither of these
-#: two can be dropped without reddening.
-_OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health")
+#:   graph_metadata — hosted credential discovery uses the same HTTP policy
+#:       as graphs and adds the control-plane display name and stable id (#17678).
+_OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health", "graph_metadata")
 
 #: Sections that REQUIRE an argument, so the no-`section` combined summary cannot
 #: call them. `topics` was the only one; #4282 added `validate_domain` (needs
@@ -10154,7 +10136,7 @@ _OVERVIEW_TRANSPORT_ONLY_SECTIONS = ("graphs", "health")
 #: the pinned tuple — a derivation from these two constants would agree with any
 #: edit to them and could never fail.
 _OVERVIEW_SUMMARY_SKIP = frozenset({"topics", "validate_domain", "audit", "dream_health",
-                                  "choices"})
+                                  "choices", "graph_metadata"})
 
 #: The exact keys (in dispatch order) the no-`section` summary returns. 11 before
 #: #4282 and 11 after it — that equality is the claim this constant makes testable.
@@ -10311,6 +10293,8 @@ def _overview_section(section: str, entity_id: str | None,
         return tortoise_list_namespaces()
     if section == "graphs":
         return tortoise_list_graphs()
+    if section == "graph_metadata":
+        return _graph_discovery(include_metadata=True)
     if section == "topics":
         if not entity_id:
             return _SafeError(
@@ -10612,10 +10596,13 @@ def tortoise_graph_overview(section: str | None = None,
     doors and this one cannot disagree:
 
       taxonomy | structure | structure_check | pointkinds | tags | sources |
-      namespaces | graphs | topics | health | status | stale        (`overview`)
+      namespaces | topics | health | status | stale        (`overview`)
       validate_domain   requires `domain`   — was `tortoise_validate_domain`
       audit             takes  `point_kinds` — was `tortoise_audit`
       dream_health                           — was `tortoise_dream_health`
+      graphs             lists reachable graph namespaces
+      graph_metadata     lists hosted graphs with display names, IDs, and namespaces
+                         (ID is null when the graph has no stable ID)
 
     `structure_check` is the one section whose own door this batch ALSO retired
     (`tortoise_check_structure`, #11609 lane P11): that read is the member with a
@@ -10651,10 +10638,8 @@ def tortoise_graph_overview(section: str | None = None,
 #
 # ⛔ ONE member of the six is NOT shaped that way, and saying so is the point of this
 # paragraph: `tortoise_graph_overview` dispatches through `_overview_section`, whose
-# arms were the epic-#888 `tortoise_overview` aliases and predate this batch. Its value
-# set is `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` PLUS the two transport-only sections
-# declared at `_OVERVIEW_TRANSPORT_ONLY_SECTIONS` (`graphs`, `health` — see the reason
-# there), and `tests/test_11609_read_containers.py` pins that relationship in both
+# arms include the epic-#888 `tortoise_overview` aliases. Its value set is
+# `TortoiseSDK.GRAPH_OVERVIEW_SECTIONS` plus `_OVERVIEW_TRANSPORT_ONLY_SECTIONS`, and `tests/test_11609_read_containers.py` pins that relationship in both
 # directions. The claim "there cannot be a second copy" was FALSE for this container
 # (#12951 fresh-context review, ISSUE 4); the pin is what makes it true now.
 
@@ -13616,18 +13601,21 @@ def tortoise_session_capture(conversation: list[dict],
         model = sanitize_attribution_field(model, max_length=128)
 
     from tortoise.hosted_api import (
+        _CAPTURE_HARNESS_UNAVAILABLE,
         _CAPTURE_MARKER_EXECUTOR,
         SessionRequest,
         _capture_abandoned_marker,
         _capture_lane,
+        _capture_refusal_elapsed_ms,
         _capture_session_impl,
         _capture_session_key,
         _count_capacity_refusal,
         _is_capture_capacity_refusal,
         _is_capture_in_flight_refusal,
         _observed_capture_harness,
-        _record_capture_last_error,
+        _record_capture_last_error_sync_bounded,
         _reserve_capture_slot,
+        _stamp_capture_refusal_clock,
         _stored_session_harness,
         _submit_off_loop,
     )
@@ -13684,6 +13672,10 @@ def tortoise_session_capture(conversation: list[dict],
     except Exception as e:
         # Pydantic 422-equivalent (invalid harness / conversation shape).
         return _SafeError({"error": f"invalid capture payload: {e}", "status": 422})
+    # #17817 (AT3): hoisted before the admission reservation so the refusal
+    # clock stamped inside `_capture_session_impl` is readable on EVERY refusal
+    # arm, including a capacity/session refusal raised by the reservation itself.
+    _state: dict = {}
     try:
         import asyncio
         # #3060: the SAME admission reservation as the REST endpoint. This
@@ -13698,7 +13690,6 @@ def tortoise_session_capture(conversation: list[dict],
         # attempt starting and its outcome being recorded would leave the
         # Session at `capture_ok=NULL`, which the replay rule reads as
         # "presumed captured" (see hosted_api._capture_abandoned_marker).
-        _state: dict = {}
         try:
             return asyncio.run(_capture_session_impl(body, None, org,
                                                      slot=slot,
@@ -13767,9 +13758,12 @@ def tortoise_session_capture(conversation: list[dict],
             # differs writes the error under the CALLER's declaration and the
             # dashboard paints the failure on another harness's row — the
             # relabel class #3681 closed for the receipt key, one key down.
-            # ``_stored_session_harness`` fails open to None, which restores
-            # the fresh-session rule (the claim only ever introduces a harness
-            # the server has not stamped).
+            # ``_stored_session_harness`` returns None for a session with no
+            # stored harness (the fresh-session rule: the claim only ever
+            # introduces a harness the server has not stamped) and
+            # `_CAPTURE_HARNESS_UNAVAILABLE` when the bounded lookup could not
+            # answer — on that sentinel the write is SKIPPED, never attributed
+            # to the caller's claim (#17882 review P1).
             #
             # ⛔ THE RAW `detail`, NEVER `str(detail)` (#12992 review P1). The
             # helper stringifies a TYPED detail to its message
@@ -13788,13 +13782,39 @@ def tortoise_session_capture(conversation: list[dict],
             # returns `message` (#4614; `tortoise/quota.py:420-436` is the class
             # and its `__str__`) — so `str(detail)` already painted that one. The repr this
             # line fixes is the plain-dict arms above.
+            # #17817 (AT3): the stored-harness lookup is BOUNDED and off the
+            # loop's default executor (see hosted_api._stored_session_harness),
+            # so this `asyncio.run` teardown cannot block on it — and the
+            # last-error write is the SYNC bounded twin, so one slow onboarding
+            # CAS cannot hold the refusal past its bookkeeping budget.
+            # #17882 review P1: the refusal clock starts HERE, before the
+            # bookkeeping below, so the shared 0.5 s deadline covers it and the
+            # logged elapsed_ms includes the tail (the REST arm stamps at the
+            # same point).
+            _stamp_capture_refusal_clock(_state, e)
             with contextlib.suppress(Exception):
-                _record_capture_last_error(
-                    org_id,
-                    _observed_capture_harness(
-                        org, harness,
-                        asyncio.run(_stored_session_harness(org, session_id))),
-                    detail)
+                _stored_harness = asyncio.run(
+                    _stored_session_harness(
+                        org, session_id, refusal_state=_state))
+                if _stored_harness is not _CAPTURE_HARNESS_UNAVAILABLE:
+                    # #17882 review P1: an unavailable lookup fails CLOSED —
+                    # never attribute the failure to the caller's claim.
+                    _record_capture_last_error_sync_bounded(
+                        org_id,
+                        _observed_capture_harness(
+                            org, harness, _stored_harness),
+                        detail, refusal_state=_state)
+        # #17882 review P2: the refusal's own clock, on EVERY refusal arm — the
+        # capacity 429 and in-flight 409 included (they carry the Outcome B
+        # clock too), and stamped HERE when nothing inside
+        # `_capture_session_impl` did: a refusal raised by the admission
+        # reservation itself never enters that function.
+        _stamp_capture_refusal_clock(_state, e)
+        _refusal_ms = _capture_refusal_elapsed_ms(_state)
+        if _refusal_ms is not None:
+            _log.info(
+                "capture_refusal_bookkeeping status=%s elapsed_ms=%.1f",
+                status, _refusal_ms)
         # #3665: a 402 from the shared capture impl is ALWAYS a quota refusal
         # — the points-estimate gate, the cohort cost cap, or the
         # ``_check_org_limit(org, "sessions")`` limit — so carry the shared
@@ -13839,14 +13859,25 @@ def tortoise_session_capture(conversation: list[dict],
         ref = record_hosted_fault(
             surface="mcp_session_capture", raw=e, org_id=org_id,
             session_id=session_id, exc_info=True)
+        # #17882 review P1: stamp before the bookkeeping, as in the refusal arm.
+        _stamp_capture_refusal_clock(_state, e)
         with contextlib.suppress(Exception):
-            _record_capture_last_error(
-                org_id,
-                _observed_capture_harness(
-                    org, harness,
-                    asyncio.run(_stored_session_harness(org, session_id))),
-                f"internal capture error ({ref}) — quote this reference if "
-                f"you report this")
+            _stored_harness = asyncio.run(
+                _stored_session_harness(
+                    org, session_id, refusal_state=_state))
+            if _stored_harness is not _CAPTURE_HARNESS_UNAVAILABLE:
+                _record_capture_last_error_sync_bounded(
+                    org_id,
+                    _observed_capture_harness(
+                        org, harness, _stored_harness),
+                    f"internal capture error ({ref}) — quote this reference if "
+                    f"you report this", refusal_state=_state)
+        _stamp_capture_refusal_clock(_state, e)
+        _refusal_ms = _capture_refusal_elapsed_ms(_state)
+        if _refusal_ms is not None:
+            _log.info(
+                "capture_refusal_bookkeeping status=500 elapsed_ms=%.1f",
+                _refusal_ms)
         return _SafeError({
             "error": ("The capture could not be completed on the server "
                       f"({ref}). Retry it — if this continues, quote the "
@@ -16350,6 +16381,7 @@ _UI_ENRICHED_TOOLS = frozenset({
     "tortoise_record_decision",
     "tortoise_search_knowledge",
     "tortoise_graph_overview",
+    "graph_overview",
     "tortoise_supersede_knowledge",
     "tortoise_get",
     "tortoise_search",
@@ -16961,6 +16993,90 @@ def _build_ui_enrichment_sync(
     return None, None
 
 
+def _no_live_points(sdk) -> bool:
+    """Probe the selected graph, independently of search filters or pagination."""
+    from tortoise import record_writer
+    from tortoise.live import DRAFT_STATUS, _live_only
+
+    if record_writer.record_dsn() is not None:
+        # Eviction can leave the projection empty. Never turn an unresolved
+        # record tenant or an unavailable record into evidence of absence.
+        from tortoise.record_projection import _terminal_point_sql
+
+        scope = sdk._pg_record_scope()
+        if scope is None:
+            return False
+        org_id, graph_id = scope
+        with sdk._scoped_pg_record(org_id) as (_, cur):
+            cur.execute(
+                "SELECT NOT EXISTS (SELECT 1 FROM public.point p "
+                "WHERE p.org_id = %s AND p.graph_id = %s "
+                "AND p.is_operator IS NOT TRUE AND p.op_type IS NULL "
+                "AND p.status IS DISTINCT FROM %s "
+                f"AND ({_terminal_point_sql('p')}) IS NOT TRUE)",
+                (org_id, graph_id, DRAFT_STATUS),
+            )
+            return cur.fetchone()[0] is True
+
+    if sdk._has_unprojected_jsonl_writes():
+        return False
+    rows = sdk._get_proj()._ro_query(
+        "MATCH (p:Point) WHERE coalesce(p.is_operator, false) = false "
+        f"AND p.op_type IS NULL AND {_live_only('p.status')} RETURN 1 LIMIT 1"
+    ).result_set
+    return rows == []
+
+
+def _has_capture_receipt(state: dict) -> bool:
+    """Match captureStatusForHarness: an install alone is still waiting."""
+    from datetime import datetime
+
+    from tortoise.hosted_api import _capture_receipt_buckets
+
+    for harness, key in _capture_receipt_buckets():
+        receipt = state.get(key)
+        if not receipt:
+            continue
+        if harness is None:
+            return True
+        stopped = state.get(f"record_off_{harness}")
+        if not stopped:
+            return True
+        # A stop is current only if it follows both observed signals.
+        probe = state.get(f"install_probe_{harness}")
+        if any(datetime.fromisoformat(stamp) > datetime.fromisoformat(stopped)
+               for stamp in (receipt, probe) if stamp):
+            return True
+    return False
+
+
+def _offer_first_ingest() -> bool:
+    """Only disclose workspace state to a caller with unrestricted visibility."""
+    if not _is_hosted_mcp() or _ep.resolve_visible_ids() is not None:
+        return False
+    if not _ep.action_allowed("can_read") or not _ep.action_allowed("can_write"):
+        return False
+    policy = _mcp_auth.current_effective_policy()
+    caps = _mcp_auth._current_agent_capabilities.get()
+    if (policy.read_mode != "all" or policy.write_mode != "all"
+            or (caps is not None and "write" not in caps)):
+        return False
+    org_id = _current_org_id.get()
+    graph_id = _current_graph_id.get()
+    if _resolve_ui_visibility(org_id, graph_id) is not None or not _no_live_points(_get_org_sdk()):
+        return False
+
+    from tortoise.hosted_api import _read_onboarding_state_and_version, _session_recording_allowed
+
+    state, version = _read_onboarding_state_and_version(org_id)
+    if version is None or not isinstance(state.get("session_recording"), bool):
+        return False
+    if not state["session_recording"] or not _has_capture_receipt(state):
+        return True
+    allowed, _ = _session_recording_allowed({"org_id": org_id, "graph_id": graph_id}, state)
+    return not allowed
+
+
 async def _dispatch_with_ui_enrichment(
     name: str,
     arguments: dict[str, Any] | None,
@@ -17030,7 +17146,8 @@ async def _dispatch_with_ui_enrichment(
         _current_graph_id.get() or _mcp_auth._current_default_graph_id.get(), action,
         _mcp_auth._current_agent_space_items.get(),
         capabilities=_mcp_auth._current_agent_capabilities.get())
-    with _vis_cm, _org_row_memo(), (ep_visibility_scope(ceiling) if ceiling else contextlib.nullcontext()):
+    with (_vis_cm, _org_row_memo(), _mcp_auth.org_sdk_memo(),
+          ep_visibility_scope(ceiling) if ceiling else contextlib.nullcontext()):
         admitted = _AGENT_ADMITTED.get()
         if admitted is not None:
             admitted.set()
@@ -17045,8 +17162,6 @@ async def _dispatch_with_ui_enrichment_inner(
     *,
     version=None,
 ):
-    from tortoise.mcp_auth import org_sdk_memo
-
     _direction_arg = None
     if name == "tortoise_link_entities" and isinstance(arguments, dict):
         _direction_arg = arguments.get("direction")
@@ -17060,9 +17175,8 @@ async def _dispatch_with_ui_enrichment_inner(
         else None
     )
     try:
-        with org_sdk_memo():
-            res = await _original_call_tool(
-                name, arguments, version=version, run_middleware=True)
+        res = await _original_call_tool(
+            name, arguments, version=version, run_middleware=True)
     finally:
         if _dir_tok is not None:
             _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
@@ -17100,6 +17214,7 @@ async def _dispatch_with_ui_enrichment_inner(
             return res
         _enrich_timeout = min(2.0, max(0.2, _enrich_rem - 0.3))
 
+    finish_by = _time.monotonic() + _enrich_timeout
     try:
         from tortoise import monitoring as _mon
 
@@ -17115,7 +17230,25 @@ async def _dispatch_with_ui_enrichment_inner(
         _log.debug("MCP UI enrichment failed for %s", name, exc_info=True)
         return res
 
-    if ui_meta is None and ws_url is None:
+    # Spend only the remaining enrichment budget. A slow optional probe must
+    # never discard the workspace link or UI metadata already computed.
+    offer = False
+    remaining = finish_by - _time.monotonic()
+    # A stringified dispatcher argument can switch graphs inside the handler
+    # and restore the outer graph before enrichment. Skip that ambiguous read.
+    if (_ui_name in ("tortoise_search_knowledge", "tortoise_graph_overview", "graph_overview")
+            and not (name == "tortoise_read_tool" and isinstance(arguments.get("arguments"), str))
+            and _is_hosted_mcp() and isinstance(raw_sc, dict)
+            and "error" not in payload and payload.get("ok") is not False and remaining > 0):
+        try:
+            offer = await _mon.run_control_plane_call(
+                _mon.confine_context(_offer_first_ingest),
+                op="mcp.first_ingest", pool="read", timeout=min(remaining, 0.5),
+            )
+        except Exception:
+            _log.debug("First-ingest check unavailable for %s", name)
+
+    if ui_meta is None and ws_url is None and not offer:
         return res
 
     updates: dict[str, Any] = {}
@@ -17151,6 +17284,13 @@ async def _dispatch_with_ui_enrichment_inner(
                 except Exception:
                     pass
 
+    if offer:
+        # HTTP clients concatenate text blocks and parse one JSON value.
+        # Keep the hint on the structured envelope, including for bare lists.
+        hint = {"nextStep": {"reason": "no_live_points", "action": "offer_ingest",
+                             "tool": "tortoise_ingest",
+                             "input": "user_approved_doc_or_decision"}}
+        updates["structured_content"] = {**updates.get("structured_content", raw_sc), **hint}
     if not updates:
         return res
     return res.model_copy(update=updates)

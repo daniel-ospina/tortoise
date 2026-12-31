@@ -3136,7 +3136,7 @@ def _blank_unextractable_marked_turns(
 
 def _capture_turn_window(
     conversation: list[dict], cap: int = _CAPTURE_TURN_CAP,
-    *, clip_content: bool = True,
+    *, clip_content: bool = True, clip_role: bool = True,
 ) -> list[dict]:
     """Clip each turn's content to the stored-window cap, MARKED (#1532 D1).
 
@@ -3179,13 +3179,19 @@ def _capture_turn_window(
         # is the SAME normalization every consumer already applies to this value
         # (None -> "unknown", any non-str -> ``str()``), so coercing before the cap
         # changes no downstream output and makes the bound total.
-        t["role"] = _normalize_turn_role(t.get("role"))[:cap]
+        role = _normalize_turn_role(t.get("role"))
+        # Recovery (``clip_role=False``) re-extracts already-stored turns whose
+        # role grew past the cap only because redaction markup replaced a
+        # credential; clipping there would cut a stored role the writer kept.
+        # The coercion still runs, so a non-string role cannot unbounded-scan.
+        t["role"] = role[:cap] if clip_role else role
         out.append(t)
     return out
 
 
 def _capture_extraction_window(
-    conversation: list[dict], cap: int = _CAPTURE_TURN_CAP) -> list[dict]:
+    conversation: list[dict], cap: int = _CAPTURE_TURN_CAP, *,
+    clip_content: bool = True, clip_role: bool = True) -> list[dict]:
     """The SHARED extraction view of a capture conversation (#6246).
 
     ``_capture_turn_window`` is the STORED view: it clips (marking the cut,
@@ -3210,12 +3216,18 @@ def _capture_extraction_window(
     anchors quotes to those indices, so shortening the list would renumber
     every later turn.
     """
-    windowed = _capture_turn_window(conversation, cap)
+    windowed = _capture_turn_window(
+        conversation, cap, clip_content=clip_content, clip_role=clip_role)
     out: list[dict] = []
     for turn, win in zip(conversation, windowed, strict=True):
         raw = turn.get("content")
         content = raw if isinstance(raw, str) else ("" if raw is None else str(raw))
-        if len(content) > cap and not _extractable_sentences(win["content"]):
+        # Recovery feeds stored (already windowed) turns: a stored body can
+        # exceed cap only because redaction markup grew it, so detect a clipped
+        # turn by its marker instead of re-clipping / blanking on length.
+        clipped = ((len(content) > cap) if clip_content
+                   else bool(_split_truncation_marker(win["content"])[1]))
+        if clipped and not _extractable_sentences(win["content"]):
             win = {**win, "content": ""}
         out.append(win)
     return out
@@ -6149,7 +6161,9 @@ def _source_search_text(*, title: str | None = None,
 
 
 def _session_extraction_estimate(conversation: list[dict], *,
-                                 extractor: str | None = None) -> int:
+                                 extractor: str | None = None,
+                                 clip_content: bool = True,
+                                 clip_role: bool = True) -> int:
     """Pre-write fail-closed estimate of NEW non-episodic nodes a capture
     will produce. v2 (default, mirrors commit_session's TORTOISE_EXTRACTOR
     selection): 3 x sentence-cap — points + operators (<= points via Layer-1
@@ -6165,7 +6179,8 @@ def _session_extraction_estimate(conversation: list[dict], *,
     # otherwise a raw caller would count sentences the extractor never receives.
     # A no-op on the already-windowed input production passes.
     _transcript, est = _session_llm_transcript(  # est = sents*2
-        _capture_turn_window(conversation))
+        _capture_turn_window(conversation, clip_content=clip_content,
+                             clip_role=clip_role))
     return est // 2 * factor
 
 
@@ -32052,6 +32067,8 @@ class TortoiseSDK:
         token_budget: int | None = None,
         on_usage=None,
         narrative_sink: list[str] | None = None,
+        clip_content: bool = True,
+        clip_role: bool = True,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -32363,7 +32380,9 @@ class TortoiseSDK:
         # budget default; explicit `piece_chars` keeps the legacy char bound)
         # receives documents >5,000 chars intact.
         conversation = _capture_turn_window(
-            conversation, clip_content=(extract_mode != "document"))
+            conversation,
+            clip_content=(extract_mode != "document" and clip_content),
+            clip_role=clip_role)
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
         # content is the marker — the transcript lane already skips those.
         conversation = _blank_unextractable_marked_turns(conversation)
@@ -34084,6 +34103,9 @@ class TortoiseSDK:
         event_id: str | None,
         now: str,
         conversation: list[dict[str, str]] | None = None,
+        *,
+        clip_content: bool = True,
+        clip_role: bool = True,
     ) -> None:
         """Materialize the typed session Source (#1352).
 
@@ -34194,7 +34216,8 @@ class TortoiseSDK:
         # ``_CAPTURE_EXECUTOR``; #4911 cycle 1). A redacted body is never fed
         # back through the window.
         redacted, _ = _redact_turn_contents(
-            _capture_turn_window(conversation or []))
+            _capture_turn_window(conversation or [], clip_content=clip_content,
+                                 clip_role=clip_role))
         transcript, _ = _session_llm_transcript(redacted)
         summary, topics = _session_source_metadata(transcript)
         content_hash = (

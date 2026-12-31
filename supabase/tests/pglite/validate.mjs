@@ -852,6 +852,7 @@ const suites = [
   // against concurrently narrowed agent_grants (and burning on zero overlap).
   // NOTE: this list is EXPLICIT, not a glob.
   '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
+  '20261229071703_oauth_signup_receipts.sql',  // #17703
   '20261229080000_org_credit_ledger.sql',  // #14245
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
@@ -884,6 +885,21 @@ if (missingSuites.length > 0) {
   console.error(`✗ the explicit \`suites\` list names files that do not exist under ${TESTS_DIR}:`);
   for (const s of missingSuites) console.error(`    ${s}`);
   console.error('  (the list is EXPLICIT, not a glob — one stale name disables this suite AND every later one)');
+  process.exit(1);
+}
+
+const listedSuites = new Set(suites);
+const unregisteredSuites = readdirSync(TESTS_DIR)
+  .filter((f) => f.endsWith('.sql') && !listedSuites.has(f))
+  .sort();
+if (unregisteredSuites.length > 0) {
+  console.error(`✗ SQL files under ${TESTS_DIR} missing from the explicit suites list:`);
+  for (const s of unregisteredSuites) console.error(`    ${s}`);
+  process.exit(1);
+}
+if (listedSuites.size !== suites.length) {
+  const duplicate = suites.find((s, i) => suites.indexOf(s) !== i);
+  console.error(`✗ Duplicate SQL suite: ${duplicate}`);
   process.exit(1);
 }
 

@@ -28,6 +28,68 @@ _hosted_probe = contextvars.ContextVar("hosted_probe", default=None)
 # or when the shared capture-write pool is busy.
 _CLOSE_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="capture-checkpoint-close")
+# #17817 (AT3): checkpoint ACQUISITION runs on its own process-lifetime lane,
+# never `asyncio.to_thread`'s shared default executor. On the MCP surface the
+# capture runs inside `asyncio.run(...)`, whose teardown calls
+# `shutdown_default_executor()` — it BLOCKS until every default-executor thread
+# finishes, so a checkpoint open parked on a slow pooled connection delayed the
+# refusal/response by that stall (the same seam `_CLOSE_EXECUTOR` closed for
+# releases). Long-lived, bounded, and not joined by any loop teardown.
+_OPEN_EXECUTOR = ThreadPoolExecutor(
+    # 4 workers: a checkpoint open is an unbounded await (connect + statements),
+    # so the width is the capture path's concurrency headroom — 2 would
+    # serialize concurrent captures behind a slow open (review P1).
+    max_workers=4, thread_name_prefix="capture-checkpoint-open")
+
+
+def dispose_checkpoint_executors() -> None:
+    """Cancel queued checkpoint OPENS at shutdown (review P1).
+
+    An open is an acquisition, so cancelling one queued is safe — it will be
+    re-done on the next process. The CLOSE pool is deliberately NOT cancelled:
+    it releases an extraction lease, which is durable work worth draining.
+    """
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        _OPEN_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+
+
+if hasattr(threading, "_register_atexit"):
+    threading._register_atexit(dispose_checkpoint_executors)
+else:  # pragma: no cover — Python < 3.9
+    import atexit
+
+    atexit.register(dispose_checkpoint_executors)
+
+# #17817 (Task 6): the checkpoint's Record bounds are SEPARATE from the live
+# Record writer's, deliberately.
+#
+#   * `open_record` applies a transaction-local `statement_timeout` on the
+#     connection it hands back (`RECORD_STATEMENT_TIMEOUT_MS`, 15 s) and the
+#     checkpoint uses that ceiling: an extraction lease statement waits behind a
+#     renewal or a concurrent turn append and is not a 2.5 s live write.
+#   * the LIVE writer (`record_writer`) runs with `LIVE_WRITE_LOCK_TIMEOUT_MS`
+#     (2.5 s) and `LIVE_WRITE_STATEMENT_TIMEOUT_MS` (5 s) — it must fail fast
+#     because a refused live write has a retry path and a caller waiting.
+#
+# `statement_timeout` and `lock_timeout` are transaction-local
+# (`set_config(..., true)`), so neither can leak into the live writer through a
+# pooled connection: `open_record` re-arms its own statement value per
+# transaction, `record_writer` arms its own before each write, and this module
+# arms its own lock value below. A future change to the live writer's constants
+# can therefore never silently tighten (or loosen) a checkpoint lease statement.
+#
+# ⚠️ `open_record` arms ONLY `statement_timeout`, so the checkpoint's
+# `lock_timeout` is armed HERE, on the same transaction as its statement
+# (#17882 review P2). "No lock bound" has to be ENFORCED rather than assumed:
+# a role/pooler DEFAULT `lock_timeout` on the connection `_default_connect`
+# hands back would abort a checkpoint lease statement on a lock, and a
+# checkpoint that aborted on a lock drops the receipt for work that did land.
+CHECKPOINT_STATEMENT_TIMEOUT_MS = 15_000
+#: `lock_timeout = 0` (PostgreSQL's "wait forever"): armed transaction-locally
+#: before every checkpoint statement — see `Store.execute`.
+CHECKPOINT_LOCK_TIMEOUT_MS = 0
 
 
 def submit_close(store):
@@ -98,8 +160,19 @@ class Store:
             from .record_projection import scope_connection
             from .record_serve import open_record
 
-            with closing(open_record(self.dsn)) as conn:
+            with closing(open_record(
+                    self.dsn,
+                    statement_timeout_ms=CHECKPOINT_STATEMENT_TIMEOUT_MS,
+            )) as conn:
                 with closing(scope_connection(conn, self.key[0])) as cur:
+                    # #17882 review P2: arm the checkpoint's own lock bound on
+                    # THIS transaction (never inheriting a session/pooler
+                    # default) — `open_record` arms only `statement_timeout`.
+                    cur.execute(
+                        "SELECT set_config('lock_timeout', %s, true)",
+                        (str(int(CHECKPOINT_LOCK_TIMEOUT_MS)),),
+                    )
+                    cur.fetchall()
                     cur.execute(
                         sql.replace("?", "%s").replace(
                             "clock_now", "EXTRACT(EPOCH FROM clock_timestamp())"
@@ -609,8 +682,16 @@ async def open_hosted(sdk, sid):
         return
     if _record_scope_missing(sdk):
         return
-    task = asyncio.create_task(
-        asyncio.to_thread(_open_work, sdk, sid, None if preflight else 1))
+    # #17817 (AT3): acquisition on the dedicated checkpoint-open lane — never
+    # the `asyncio.run()` default executor (never joined by loop teardown).
+    try:
+        from .monitoring import confine_context
+
+        future = _OPEN_EXECUTOR.submit(
+            confine_context(_open_work), sdk, sid, None if preflight else 1)
+    except RuntimeError:  # pragma: no cover - executor shut down at exit
+        return
+    task = asyncio.ensure_future(asyncio.wrap_future(future))
     try:
         work = await asyncio.shield(task)
     except asyncio.CancelledError:

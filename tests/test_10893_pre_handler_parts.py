@@ -1551,7 +1551,9 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_explore_stays_live(
         es.install_backing(None)
     warmup_backing = None
     warmup_response = None
-    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", inner_wait_s)
+    # Keep the read lane and embed fallback budgets above the inner refusal.
+    # _ordered_wait starts the short wait once this query is actually queued.
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", outer_guard_s)
 
     cases = [
         ("tortoise_search",
@@ -1728,6 +1730,7 @@ def test_mcp_refused_search_modes_omit_only_themselves_and_explore_stays_live(
                 body = response["body"]
                 assert body.get("id") == 1, body
                 assert body["result"]["isError"] is True, body
+                assert "nextStep" not in body["result"]["structuredContent"]
                 error = body["result"]["structuredContent"]["error"]
                 assert error["code"] == -32009 == ha._mcp_auth.ERR_TIMEOUT, error
                 data = error["data"]
@@ -1843,7 +1846,16 @@ def test_mcp_explicit_graph_queued_refusal_omits_and_late_completes(
     import tortoise.embed_seam as es
 
     tc, _org, key, ha, ms = authenticated_mcp
-    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    # Shorten only the inner wait. Shrinking the shared bound also shortens
+    # the embed budget (#16684), letting keyword fallback win the race.
+    real_await = ha._mcp_auth.await_under_wait_bound
+
+    async def _short_inner_wait(task, timeout, **kwargs):
+        if kwargs.get("on_starved") is None and kwargs.get("budget_state") is None:
+            timeout = 1.5
+        return await real_await(task, timeout, **kwargs)
+
+    monkeypatch.setattr(ha._mcp_auth, "await_under_wait_bound", _short_inner_wait)
     backing = _MCPGateBacking()
     es.install_backing(backing)
     blocker = threading.Thread(
@@ -1892,6 +1904,7 @@ def test_mcp_explicit_graph_queued_refusal_omits_and_late_completes(
         assert not request_thread.is_alive()
         assert "error" not in response, response
         assert response["body"]["result"]["isError"] is True, response
+        assert "nextStep" not in response["body"]["result"]["structuredContent"]
         backing.release_first.set()
         blocker.join(timeout=10.0)
         assert late["done"].wait(15.0), (

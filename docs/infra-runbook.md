@@ -1001,7 +1001,8 @@ one session were refused on an idle-looking box, and the investigation into them
 The body carries
 
 ```json
-"capture": {"in_flight": 0, "max_in_flight": 16, "workers": 4, "capacity_refused_total": 0,
+"capture": {"in_flight": 0, "physical_workers_active": 0, "max_in_flight": 16, "workers": 4,
+            "capacity_refused_total": 0,
             "last_refused_at": null, "refusing": false, "refusal_window_s": 300.0,
             "code": "capture_capacity_saturated", "retry_after": 30,
             "intake": {"enabled": true, "accepted": 0, "completed": 0, "failed": 0,
@@ -1068,6 +1069,13 @@ Four properties, because each is a different misread:
   at a 16K budget). So a steady `in_flight` with a low arrival rate is the signature of long
   extractions, not of a flood.
 - **`error` is `null` on a good read.** `null` on the counters means the read failed, not zero.
+- **`physical_workers_active` is the PHYSICAL half of the same gate** (#17817). `in_flight` is a
+  logical admission slot and is RECLAIMED by the watchdog when a capture overruns its bound — that
+  says nothing about whether the pool thread it sits on is free (CPython cannot cancel a started
+  thread). `physical_workers_active` counts pool threads actually RUNNING a capture callable and is
+  released only when that callable returns, so `in_flight` low with `physical_workers_active` at
+  `workers` is the signature of a reclaimed slot whose worker is still parked. Both keys are `null`
+  on the degraded arm.
 
 ```bash
 curl -sS https://api.premiselabs.co/health | jq '.capture'

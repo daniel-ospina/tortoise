@@ -191,11 +191,11 @@ class TestOverviewSectionSets:
             "container sections nor declared transport-only: a third dispatch table "
             "grew back")
 
-    def test_the_transport_only_set_is_the_two_named_sections(self):
+    def test_the_transport_only_set_is_pinned(self):
         """Pinned LITERALLY: a third transport-only section is a DECISION, not a diff."""
         from tortoise import mcp_server as ms
 
-        assert set(ms._OVERVIEW_TRANSPORT_ONLY_SECTIONS) == {"graphs", "health"}
+        assert set(ms._OVERVIEW_TRANSPORT_ONLY_SECTIONS) == {"graphs", "health", "graph_metadata"}
 
     def test_the_sdk_refuses_the_transport_only_sections_and_names_its_own_set(self):
         """The SDK's `Valid sections:` list must be the set it can actually dispatch.
@@ -224,7 +224,7 @@ class TestOverviewSectionSets:
 
         The SDK's combined read leaves out only its argument-requiring sections; the
         transport's default summary is the OLDER epic-#888 envelope, so it keeps
-        `audit`/`dream_health` out and its two transport-only sections in. That is a
+        `audit`/`dream_health` out and includes only the transport-only sections absent from its skip set. That is a
         presentation decision on each side — the defect was that each side said they
         were the same, so a caller could not know which envelope to expect.
 
@@ -243,7 +243,8 @@ class TestOverviewSectionSets:
         assert sdk_fold - transport_fold == declared_out, (
             "the transport folds out a section it did not DECLARE folded out (or the "
             f"reverse): {sorted((sdk_fold - transport_fold) ^ declared_out)}")
-        assert transport_fold - sdk_fold == set(ms._OVERVIEW_TRANSPORT_ONLY_SECTIONS)
+        assert transport_fold - sdk_fold == (
+            set(ms._OVERVIEW_TRANSPORT_ONLY_SECTIONS) - ms._OVERVIEW_SUMMARY_SKIP)
 
 
 # ── row 3 — search_knowledge, mode= ───────────────────────────────────

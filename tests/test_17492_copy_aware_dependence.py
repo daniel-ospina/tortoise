@@ -574,7 +574,7 @@ class TestOperationalSourceReliability:
         _source(sdk, url, tier="T3")
         a = sdk._create_point(
             "statement", "claim A", status="live", extractedFrom=url)["id"]
-        obj = sdk._create_object("Thing", {"name": "thing-17492"})["id"]
+        obj = sdk._create_object("thing-17492")["id"]
         sdk.link_entities("NAND", a, obj)
         _inherit(sdk)
         sdk.update_knowledge(obj, isClosed=True)

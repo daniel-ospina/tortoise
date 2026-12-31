@@ -1089,9 +1089,17 @@ def test_a_genuine_plateau_still_stops_and_never_empties_the_graph():
     assert graph.node_count == 1000, graph.node_count
 
 
-def test_a_large_batch_still_waits_for_the_four_pass_floor():
+def test_a_large_batch_still_waits_for_the_four_pass_floor(monkeypatch):
     """One large batch crosses the volume threshold but four deleting passes are required."""
-    from tortoise.projection_eviction import make_room
+    from types import SimpleNamespace
+
+    from tortoise import cache_evictor
+    from tortoise import projection_eviction as pe
+
+    # Exercise the pass floor independently of how fast the fake graph runs.
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(pe, "time", clock)
+    monkeypatch.setattr(cache_evictor, "time", clock)
 
     nodes = [f"k{i}" for i in range(13000)]
     graph = _FakeGraph({"Point": nodes})
@@ -1102,7 +1110,7 @@ def test_a_large_batch_still_waits_for_the_four_pass_floor():
             repeats=1, readings_mb=(100.0,), min_mb=100.0, max_mb=100.0,
             spread_mb=0.0, measured_at=_fresh_stamp(), ok=True, error=None)
 
-    report = make_room(
+    report = pe.make_room(
         graph, target_mb=0.0, measure=_flat, record_probe=lambda c: True,
         folded=_fold_of(*nodes), batch=3000, max_passes=5, time_budget_s=60, dry_run=False)
 
@@ -2549,7 +2557,10 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
             for i, gid in enumerate(gids)]
     with ExitStack() as stack:
         admin = stack.enter_context(closing(_record_admin()))
+        # Schema setup rolls back any open transaction during cleanup.
+        admin.autocommit = True
         _ensure_record_schema(admin)
+        admin.autocommit = False
         projections = []
         for i, row in enumerate(rows):
             gid = row["id"]
@@ -2571,8 +2582,8 @@ def test_four_active_graphs_drain_using_only_their_own_postgres_rows(monkeypatch
                 columns = {"Source": "url", "Event": "event_id",
                            "Subject": "name", "Object": "name"}
                 cur.executemany(
-                    "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
-                    "VALUES (%s,%s,%s,%s)",
+                    "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key, created_at) "
+                    "VALUES (%s,%s,%s,%s,now()-interval '1 day')",
                     [(org, gid, "Point", k) for k in point_keys]
                     + [(org, gid, label, label) for label in columns])
                 cur.executemany(
@@ -3081,7 +3092,7 @@ def test_open_record_probe_prefetch_batches_per_label_and_honors_holds(monkeypat
             pass
 
         def fetchone(self):
-            return (True, "2026-12-19T00:00:00+00:00")
+            return (True, datetime(2026, 12, 19, tzinfo=UTC))
 
         def __enter__(self):
             return self
@@ -3106,7 +3117,8 @@ def test_open_record_probe_prefetch_batches_per_label_and_honors_holds(monkeypat
     batch_calls: list[dict] = []
 
     def _fake_read_nodes_batch(conn, *, org_id, graph_id, label, keys,
-                               cur=None, fold_lifecycle=True):
+                               cur=None, fold_lifecycle=True, identity_births=None):
+        identity_births.update(dict.fromkeys(keys, datetime(2026, 12, 1, tzinfo=UTC)))
         batch_calls.append({
             "label": label,
             "keys": list(keys),
@@ -3166,7 +3178,8 @@ def test_open_record_probe_prefetch_batches_per_label_and_honors_holds(monkeypat
         # Mid-batch SQL error across a 2-label batch (Point succeeds & populates
         # cache, Source raises) MUST clear the partial cache and re-raise.
         def _mid_batch_error(conn, *, org_id, graph_id, label, keys,
-                             cur=None, fold_lifecycle=True):
+                             cur=None, fold_lifecycle=True, identity_births=None):
+            identity_births.update(dict.fromkeys(keys, datetime(2026, 12, 1, tzinfo=UTC)))
             if label == "Point":
                 return {"p_ok": {"id": "p_ok"}}
             raise RuntimeError("sql boom")
@@ -3174,10 +3187,10 @@ def test_open_record_probe_prefetch_batches_per_label_and_honors_holds(monkeypat
         monkeypatch.setattr(record_serve, "read_nodes_batch", _mid_batch_error)
         with pytest.raises(RuntimeError, match="sql boom"):
             probe.read.prefetch([cands[0], cands[2]])
-        # Partial Point entry from label 1 was cleared, so reading now falls
-        # through to read_node (which raises).
-        with pytest.raises(AssertionError, match="single-row read_node"):
-            probe.read(cands[0])
+        # A single-key retry must query again with the same identity check.
+        monkeypatch.setattr(record_serve, "read_nodes_batch", _fake_read_nodes_batch)
+        assert probe.read(cands[0]) is True
+        assert len(batch_calls) == 4
     finally:
         close_probe()
 
