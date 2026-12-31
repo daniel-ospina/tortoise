@@ -3457,6 +3457,7 @@ _LIFECYCLE_EVENTS_SQL = (
     # test_the_birth_column_guards_a_non_string_status`).
     f"       , CASE WHEN jsonb_typeof({_PAYLOAD_EVENT} -> 'status') = 'string' "
     f"              THEN {_PAYLOAD_EVENT} ->> 'status' END AS birth_status "
+    f"       , CASE WHEN event_type = 'SubjectAdded' THEN {_PAYLOAD_EVENT} -> 'name' END AS birth_name "
     "FROM public.journal_event "
     "WHERE org_id = %s AND graph_id = %s "
     "  AND (event_type = 'EventRecorded' "
@@ -3610,12 +3611,18 @@ _LIFECYCLE_EVENTS_FOR_BATCH_SQL = (
 #: jsonb RLS barrier. Tenant scope comes strictly from `app.current_org_id`
 #: (fail-closed 42501, zero `org_id` parameter).
 _LIFECYCLE_EVENTS_RPC_NAME = "record_lifecycle_events_for_batch"
+# The RPC omits the name. Join only the bounded Subject births to their
+# journal rows so rejected registrations still count toward the page limit.
 _LIFECYCLE_EVENTS_RPC_SQL = (
-    "SELECT seq, event_type, event_kind, object_name, target_object_id, "
-    "about_entities, about_entities_camel, label, node_id, "
-    "restatus_status, birth_status "
-    "FROM public.record_lifecycle_events_for_batch("
-    "%s::text, %s::text[], %s::text[], %s::integer)"
+    "SELECT e.seq, e.event_type, e.event_kind, e.object_name, e.target_object_id, "
+    "e.about_entities, e.about_entities_camel, e.label, e.node_id, "
+    "e.restatus_status, e.birth_status, j.birth_name "
+    "FROM (SELECT %s::text AS graph_id) scope CROSS JOIN LATERAL "
+    "(SELECT * FROM public.record_lifecycle_events_for_batch("
+    "scope.graph_id, %s::text[], %s::text[], %s::integer)) e "
+    f"LEFT JOIN LATERAL (SELECT {_PAYLOAD_EVENT} -> 'name' AS birth_name FROM public.journal_event j "
+    "WHERE e.event_type = 'SubjectAdded' AND j.org_id = current_setting('app.current_org_id', true) "
+    "AND j.graph_id = scope.graph_id AND j.seq = e.seq LIMIT 1) j ON true ORDER BY e.seq"
 )
 _LIFECYCLE_EVENTS_RPC_SAVEPOINT = "tortoise_lifecycle_events_rpc"
 
@@ -3859,6 +3866,11 @@ def _lifecycle_events(cur: Any, *, org_id: str, graph_id: str,
             # NON-STRING (an absent or null payload `status`) is `None`, and
             # `None` here still MEANS something — it is the creation record that
             # decides the ON CREATE arm, so it must be carried either way.
+            if birth_label == "Subject":
+                from .journal_fold import valid_subject_name
+
+                if not valid_subject_name(row.get("birth_name")):
+                    continue
             birth_id = row.get("node_id")
             if not isinstance(birth_id, str) or not birth_id:
                 continue

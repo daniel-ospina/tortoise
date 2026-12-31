@@ -75,6 +75,20 @@ def normalize_event(ev: Any) -> dict:
     return ev
 
 
+def valid_subject_name(name: object) -> bool:
+    if not isinstance(name, str):
+        return False
+    # Validate the string content that JSON persists, even for str subclasses.
+    name = str.__str__(name)
+    return bool(name.strip()) and _writable_id_value(name)
+
+
+def require_subject_name(name: object) -> None:
+    """Live registrations must fail before emitting a record replay would ignore."""
+    if not valid_subject_name(name):
+        raise ValueError("name must be a non-empty string")
+
+
 def subject_registration_props(existing: dict | None, incoming: dict) -> dict:
     """Return the SubjectAdded patch. Only EntityMutated can rename or restatus."""
     from .entity_visibility import subject_alias_props
@@ -969,6 +983,9 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
         return state
     ev = normalize_event(raw_event)
     etype = raw_event.get("type") or ev.get("type")
+
+    if etype == "SubjectAdded" and not valid_subject_name(ev.get("name")):
+        return state
 
     # 1. Historical live-token model + alias-owner recording at journal seq.
     _update_live_for_event(state, raw_event, ev, etype)

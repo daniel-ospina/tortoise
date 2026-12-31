@@ -6476,7 +6476,9 @@ class _EntityHandlers:
         if not _writable_id(sid):
             _log_identity_skip("Subject", sid, "id (MERGE key)")
             return
-        if not _writable_id(name):
+        from tortoise.journal_fold import valid_subject_name
+
+        if not valid_subject_name(name):
             _log_identity_skip("Subject", name, "name")
             return
         # Compute embedding for Subject name (#7845)
@@ -6612,6 +6614,16 @@ class _EntityHandlers:
             _embed_key_guard.acquire()
         try:
             if _writes_embedding:
+                # A rejected name must not clear the vector or invalidate a
+                # deferred encode for the surviving name. Check under key_guard.
+                rows = self.g.query(
+                    "MATCH (s:Subject {id:$key}) WHERE s.name <> $name RETURN s.id",
+                    params={"key": sid, "name": name},
+                ).result_set
+                if rows:
+                    embedding = None
+                    _deferred_text = None
+            if embedding is not None or _deferred_text is not None:
                 # Claim the write token BEFORE the clear/MERGE: any older
                 # deferred landing then sees a newer token and skips, and the
                 # claim and landing's check+write share the per-key lock.

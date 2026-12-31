@@ -1932,7 +1932,22 @@ try {
     target_label: 'Subject',
   });
   const segment = join(tmpdir(), `9553c4-${process.pid}.jsonl`);
-  writeFileSync(segment, `${pointRecord}\n${subjectRecord}\n${descriptor}\n`);
+  const subject = JSON.parse(subjectRecord);
+  const mention = (name, aliases, sources, event_id) => JSON.stringify({
+    ...subject, name, aliases, event_id, aliasSources: JSON.stringify(sources),
+  });
+  const brook = { alias: 'Brook', sources: ['first'] };
+  const sea = { alias: 'Sea', sources: ['second'] };
+  writeFileSync(segment, [
+    pointRecord,
+    mention(null, ['Ghost'], [], 'missing-name'),
+    mention('  ', ['Ghost'], [], 'blank-name'),
+    mention(subject.name, ['Brook', 'Legacy'], [brook], subject.event_id),
+    mention('Ocean', ['TEAM-X', 'BROOK', 'Legacy', 'Sea'], [
+      { alias: 'BROOK', sources: ['second'] }, { alias: 'Legacy', sources: ['second'] }, sea,
+    ], 'second-mention'),
+    descriptor,
+  ].join('\n') + '\n');
   const emitted = JSON.parse(execFileSync(
     'python3',
     ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
@@ -1997,12 +2012,18 @@ try {
   }
   unlinkSync(segment);
   const named = await db.query(
-    `SELECT name FROM public.subject
+    `SELECT name, props FROM public.subject
       WHERE org_id = $1 AND graph_id = $2 AND node_key = 'sub1'`, tenant);
   if (named.rows[0]?.name !== 'team-x') {
     throw new Error(
       'the Subject row keyed by sub1 does not carry name=team-x — the name '
       + `column is what keeps the name addressable after the key move (#9881): ${JSON.stringify(named.rows)}`);
+  }
+  const props = named.rows[0].props;
+  if (JSON.stringify(props.aliases) !== JSON.stringify(['Brook', 'Legacy', 'Sea'])
+      || props._aliasText !== 'Brook Legacy Sea'
+      || props.aliasSources !== JSON.stringify([brook, sea])) {
+    throw new Error(`Subject alias replay changed spelling or provenance: ${JSON.stringify(props)}`);
   }
   console.log('✓ #9553: a structural `ownedBy` edge lands one `relation` row '
     + '(Point/p1 -> Subject/sub1, the Subject filed by its ID with the name kept '

@@ -9917,6 +9917,11 @@ def _creation_entity_id_from_record(t: str, ev: dict):
     ``consistency`` so the two cannot read different keys for one record.
     """
     label = _ENTITY_CREATION_EVENT_LABEL[t]
+    if t == "SubjectAdded":
+        from tortoise.journal_fold import valid_subject_name
+
+        if not valid_subject_name(ev.get("name")):
+            return None
     if t == "EventRecorded":
         inner = ev.get("event")
         inner = inner if isinstance(inner, dict) else ev

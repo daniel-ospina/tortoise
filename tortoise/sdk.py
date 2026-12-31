@@ -22811,8 +22811,10 @@ class TortoiseSDK:
                     _key = ("Subject", sid)
                     _props = {k: v for k, v in ev.items()
                               if k not in _envelope and v is not None}
-                    from .journal_fold import subject_registration_props
+                    from .journal_fold import subject_registration_props, valid_subject_name
 
+                    if not valid_subject_name(ev.get("name")):
+                        continue
                     patch = subject_registration_props(replayed.get(_key), _props)
                     replayed.setdefault(_key, {}).update(patch)
             elif etype == "EventRecorded":
@@ -25765,8 +25767,10 @@ class TortoiseSDK:
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
                     if label == "Subject":
-                        from .journal_fold import subject_registration_props
+                        from .journal_fold import subject_registration_props, valid_subject_name
 
+                        if not valid_subject_name(ev.get("name")):
+                            continue
                         fields = {k: ev[k] for k in ("name", "canonical_name", "status") if k in ev}
                         patch = subject_registration_props(nodes.get(nid), fields)
                         nodes.setdefault(nid, {}).update(patch)
@@ -88548,6 +88552,13 @@ class TortoiseSDK:
             t, props, _guard, _layer_note, _source_spec, _source_gap, _source_envelope_applied
         )
         if t == "subject":
+            from .journal_fold import require_subject_name
+
+            require_subject_name(name)
+            # JSON can render several distinct keys as the same name.
+            for key, value in _raw_items(props):
+                if _matching_name(key, ("name",)):
+                    require_subject_name(value)
             # #12047: a role Subject may DECLARE who holds it. The prop is a write
             # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
             # deliberately distinct from ``memberOf``, ``:206``), following the

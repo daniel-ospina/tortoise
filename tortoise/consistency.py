@@ -3705,7 +3705,7 @@ def _fold_journal_skos(
             _apply_kind_assignment("Object", oid, kcid, explicit_kcid=explicit_kcid)
 
         elif t == "SubjectAdded":
-            sid = ev.get("id")
+            sid = _creation_entity_id(t, ev)
             if not isinstance(sid, str) or not _writable_id(sid) or _is_suppressed("Subject", sid, seq):
                 continue
             modeled_entities.add(("Subject", sid))

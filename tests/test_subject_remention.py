@@ -1,6 +1,7 @@
 """A second SubjectAdded is neither a rename nor a lifecycle transition."""
 from __future__ import annotations
 
+import json
 from contextlib import closing
 
 import pytest
@@ -18,7 +19,7 @@ from tortoise.entity_visibility import (
     encode_alias_sources,
     filter_scoped_entity_payload,
 )
-from tortoise.journal_fold import fold_events
+from tortoise.journal_fold import fold_events, subject_registration_props
 from tortoise.lifecycle_vocabulary import read_caller_status
 from tortoise.sdk import TortoiseSDK
 
@@ -38,28 +39,48 @@ def _events(birth, mutate):
                            state={"status": "deprecated"}, ts=first["ts"]))
     last = mention("Ocean", "Sea", "private")
     last["status"] = "live" if mutate else read_caller_status("archived")
+    # Ocean is a valid alias of River, even though it is the later name.
+    last["aliases"] = ["RIVER", "BROOK", "Legacy", "Sea", "Ocean", "the manager"]
+    first["aliases"].append("Legacy")
+    last["aliasSources"] = encode_alias_sources([
+        {"alias": alias, "sources": ["private"]} for alias in last["aliases"]
+    ])
     return [*events, last]
 
 
 def _check(props, status):
     assert props.get("status") == status
     assert (props["name"], props["canonical_name"]) == ("River", "river")
-    assert props["aliases"] == ["Brook", "Sea"]
-    assert props["_aliasText"] == "Brook Sea"
-    assert alias_source_map(props["aliasSources"]) == {"brook": ["public"], "sea": ["private"]}
+    assert props["aliases"] == ["Brook", "Legacy", "Sea", "Ocean", "the manager"]
+    assert props["_aliasText"] == "Brook Legacy Sea Ocean the manager"
+    assert alias_source_map(props["aliasSources"]) == {
+        "brook": ["public"], "sea": ["private"], "ocean": ["private"], "manager": ["private"],
+    }
     scoped = filter_scoped_entity_payload(props, visible_ids={"public"})
     assert scoped["aliases"] == ["Brook"]
     assert "aliasSources" not in scoped
     assert scoped["_aliasText"] == "Brook"
 
 
-_cases = pytest.mark.parametrize("birth,mutate", [(None, False), ("live", False), ("live", True)])
+_cases = pytest.mark.parametrize("birth,mutate,invalid", [
+    (None, False, ()), ("live", False, ()), ("live", True, ()),
+    *[pytest.param("live", False, (name,), id=label)
+      for name, label in [("", "empty"), ("  \t", "whitespace"), (None, "null")]],
+])
+
+
+def _registrations(birth, mutate, invalid):
+    events = _events(birth, mutate)
+    for name in invalid:
+        events.insert(0, dict(events[0], name=name, canonical_name="bogus", status="deprecated",
+                              aliases=["Ghost"]))
+    return events
 
 
 @_cases
 @pytest.mark.parametrize("reader", ["typed", "graph", "jsonl", "name"])
-def test_subject_remention(tmp_path, birth, mutate, reader):
-    events = _events(birth, mutate)
+def test_subject_remention(tmp_path, birth, mutate, invalid, reader):
+    events = _registrations(birth, mutate, invalid)
     status = "deprecated" if mutate else birth
     key = ("Subject", "sub-parity")
     if reader == "typed":
@@ -85,7 +106,8 @@ def test_subject_remention(tmp_path, birth, mutate, reader):
 
 
 @_cases
-def test_postgres_subject_remention(birth, mutate):
+@pytest.mark.parametrize("executor", ["replay", "plan"])
+def test_postgres_subject_remention(birth, mutate, invalid, executor):
     from tortoise import record_projection, record_serve
 
     tenant = _new_tenant()
@@ -94,10 +116,116 @@ def test_postgres_subject_remention(birth, mutate):
         _seed_tenant(admin, tenant)
     scope = dict(org_id=tenant[0], graph_id=tenant[1])
     with closing(_record_replay_db()) as conn:
-        record_projection.replay(_events(birth, mutate), conn, **scope)
+        def apply(records, start, vectors):
+            kwargs = dict(**scope, start_seq=start, derived=vectors)
+            if executor == "replay":
+                record_projection.replay(records, conn, **kwargs)
+            else:
+                with conn.cursor() as cur:
+                    record_projection._apply_tenant_scope(cur, tenant[0], conn=conn)
+                    for statement in record_projection.replay_plan(records, **kwargs):
+                        cur.execute(statement.sql, statement.params)
+
+        events = _registrations(birth, mutate, invalid)
+        first = events[len(invalid)]
+        first["aliases"] += ["River", "BROOK", "  "]
+        first["aliasSources"] = encode_alias_sources([
+            {"alias": "Brook", "sources": ["public"]}, {"alias": "Ghost", "sources": ["hidden"]},
+        ])
+        apply(events[:-1], 1, {len(invalid): {"embedding": [1.0, 0.0] + [0.0] * 382}})
+        initial = record_serve.read_node(conn, **scope, label="Subject", key="sub-parity")
+        assert initial["aliases"] == ["Brook", "Legacy"]
+        assert initial["_aliasText"] == "Brook Legacy"
+        assert alias_source_map(initial["aliasSources"]) == {"brook": ["public"]}
+        # Legacy source records can spell an alias differently from its stored surface.
+        with conn.cursor() as cur:
+            legacy = {
+                "aliases": ["  Brook ", "", "  ", None, 7, "X" * 121, "word " * 9, "Legacy"],
+                "aliasSources": '[{"alias":"The Brook","sources":"public"}]',
+            }
+            cur.execute("UPDATE public.subject SET props = props || %s::jsonb "
+                        "WHERE org_id = %s AND graph_id = %s AND node_key = 'sub-parity'",
+                        (json.dumps(legacy), *tenant))
+        apply(events[-1:], len(events), {0: {"embedding": [0.0, 1.0] + [0.0] * 382}})
+        with conn.cursor() as cur:
+            cur.execute("SELECT name, embedding->0, embedding->1 FROM public.subject "
+                        "WHERE org_id = %s AND graph_id = %s AND node_key = 'sub-parity'", tenant)
+            assert cur.fetchone() == ("River", 1.0, 0.0)
         conn.commit()
         props = record_serve.read_node(conn, **scope, label="Subject", key="sub-parity")
         _check(props, "deprecated" if mutate else birth)
+        assert props["aliasSources"] == encode_alias_sources([
+            {"alias": a, "sources": ["public" if a == "Brook" else "private"]}
+            for a in ["Brook", "Sea", "Ocean", "the manager"]
+        ])
+        if birth is None:
+            events = _cap_events()
+            apply(events, 3, {})
+            capped = record_serve.read_node(conn, **scope, label="Subject", key="cap")
+            assert capped["aliases"] == [f"Brook {i}" for i in range(16)]
+            first, last = _unicode_events()
+            apply([first, last], 5, {1: {"embedding": [0.0, 1.0] + [0.0] * 382}})
+            node = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
+            _check_unicode(node)
+            with conn.cursor() as cur:
+                cur.execute("SELECT embedding FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = 'unicode'", tenant)
+                assert cur.fetchone() == (None,)
+            apply([first], 7, {0: {"embedding": [1.0] + [0.0] * 383}})
+            with conn.cursor() as cur:
+                cur.execute("SELECT embedding->0 FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = 'unicode'", tenant)
+                assert cur.fetchone() == (1.0,)
+            apply([first], 8, {0: {"embedding": [0.0, 1.0] + [0.0] * 382}})
+            with conn.cursor() as cur:
+                cur.execute("SELECT embedding->0 FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = 'unicode'", tenant)
+                assert cur.fetchone() == (0.0,)
+
+                # A rejected legacy spelling can still own the admitted key's provenance.
+                long_alias = "a" * 117
+                legacy = {
+                    "aliases": ["The " + long_alias, "Acme\u00a0Corp", 7, None],
+                    "aliasSources": encode_alias_sources([
+                        dict(alias=a, sources=["\tprivate\u00a0"]) for a in [long_alias, "Acme Corp", "7"]
+                    ]),
+                }
+                cur.execute("UPDATE public.subject SET props = props || %s::jsonb "
+                            "WHERE org_id = %s AND graph_id = %s AND node_key = 'unicode'",
+                            (json.dumps(legacy), *tenant))
+            incoming = dict(last, aliases=[long_alias, "Acme Corp", "7"], aliasSources=encode_alias_sources([
+                dict(alias=a, sources=["public"]) for a in [long_alias, "Acme Corp", "7"]
+            ]))
+            apply([incoming], 9, {})
+            repaired = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
+            assert filter_scoped_entity_payload(repaired, visible_ids={"public"})["aliases"] == []
+            expected = subject_registration_props(dict(legacy, name=first["name"]), incoming)
+            for field in ("aliases", "_aliasText", "aliasSources"):
+                assert repaired[field] == expected[field]
+
+            # A rename can leave an old alias equal to the surviving name.
+            with conn.cursor() as cur:
+                stale = {"aliases": ["River"], "_aliasText": "River"}
+                cur.execute("UPDATE public.subject SET props = props || %s::jsonb "
+                            "WHERE org_id = %s AND graph_id = %s AND node_key = 'unicode'",
+                            (json.dumps(stale), *tenant))
+            apply([dict(last, aliases=["River"])], 10, {})
+            unchanged = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
+            assert unchanged.get("aliases") == ["River"]
+            assert unchanged["_aliasText"] == "River"
+            assert unchanged["aliasSources"] == repaired["aliasSources"]
+            apply([dict(last, aliases=["Unsourced"])], 11, {})
+            updated = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
+            assert updated["aliases"] == ["Unsourced"]
+            assert updated["aliasSources"] == repaired["aliasSources"]
+
+            # Older rows could store an empty name. Use the incoming canonical key.
+            with conn.cursor() as cur:
+                cur.execute("UPDATE public.subject SET name = '' WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = 'unicode'", tenant)
+            apply([dict(last, aliases=["Ocean", "New"])], 12, {})
+            adopted = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
+            assert adopted["aliases"] == ["Unsourced", "New"]
 
 
 @pytest.mark.parametrize("denied", [False, True])
@@ -127,7 +255,6 @@ def test_scoped_subject_aliases_survive_rebuild(tmp_path, denied):
 
 def test_repeated_alias_cannot_gain_visibility_from_a_new_source():
     first, last = _events(None, False)
-    first["aliases"].append("Legacy")
     last["aliases"] = ["BROOK", "Legacy", "Sea"]
     last["aliasSources"] = encode_alias_sources([
         {"alias": alias, "sources": ["private"]} for alias in last["aliases"]
@@ -136,3 +263,126 @@ def test_repeated_alias_cannot_gain_visibility_from_a_new_source():
     assert props["aliases"] == ["Brook", "Legacy", "Sea"]
     assert filter_scoped_entity_payload(props, visible_ids={"private"})["aliases"] == ["Sea"]
     assert filter_scoped_entity_payload(props, visible_ids={"public"})["aliases"] == ["Brook"]
+
+
+def test_subject_stub_adoption_and_unattached_sources():
+    incoming = {"name": "River", "canonical_name": "river", "aliasSources": "[]",
+                "_aliasText": "Ghost", "status": "live"}
+    patch = subject_registration_props({"id": "stub"}, incoming)
+    assert patch == {"name": "River", "canonical_name": "river"}
+
+
+
+def _cap_events():
+    first = dict(type="SubjectAdded", id="cap", name="Sea", ts="2026-12-01T00:00:00Z")
+    return [first, dict(first, name="Ocean", aliases=["sea", *[f"Brook {i}" for i in range(19)]])]
+
+
+def test_canonical_spelling_does_not_consume_an_alias_slot(tmp_path):
+    events = _cap_events()
+    expected = [f"Brook {i}" for i in range(16)]
+    assert fold_events(events).typed_nodes["Subject", "cap"]["aliases"] == expected
+    with closing(TortoiseSDK(str(tmp_path / "cap.db"),
+                             event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
+        for event in events:
+            sdk._get_event_log().append(event)
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert proj.g.ro_query("MATCH (s:Subject {id:'cap'}) RETURN s.aliases").result_set == [[expected]]
+
+
+def test_invalid_subject_has_no_incarnation_or_taxonomy():
+    from tortoise.consistency import _fold_journal_entities, _fold_journal_skos
+    from tortoise.projection import journal_epistemic_existence, journal_first_materialization
+
+    key = ("Subject", "sub-parity")
+    invalid = [dict(type="SubjectAdded", id=key[1], name=name) for name in ("", None, "  \t")]
+    assert key not in _fold_journal_entities(invalid)[0]
+    assert key not in _fold_journal_skos(invalid)[1]
+    events = [*invalid, _events("live", False)[0]]
+    assert journal_first_materialization(events)[key] == len(invalid)
+    assert journal_epistemic_existence(events)[key] == ([len(invalid)], [])
+
+
+
+@pytest.mark.parametrize("writer", ["sdk", "event_api"])
+def test_invalid_subject_refused_before_registration(tmp_path, writer):
+    from tortoise.api import EventAPI
+
+    with closing(TortoiseSDK(str(tmp_path / "live.db"),
+                             event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
+        log = sdk._get_event_log()
+        api = EventAPI(log, initiated_by="extractor", agent_id="test", projection=sdk._get_proj())
+        class Blank(str):
+            def strip(self):
+                return "River"
+
+        for name in ("  \t", "", None, Blank("   ")):
+            with pytest.raises(ValueError):
+                if writer == "sdk":
+                    sdk.create_entity("subject", name)
+                else:
+                    api.add_subject(name)
+        if writer == "sdk":
+            class RenderedName(str):
+                def __hash__(self):
+                    return 424242
+
+            for props in ({"name": "  "}, {"name": "River", RenderedName("name"): "  "}):
+                with pytest.raises(ValueError):
+                    sdk.create_entity("subject", "River", props=props)
+        assert not [e for e in log.read_all() if e.get("type") == "SubjectAdded"]
+        assert not sdk._get_proj().g.ro_query("MATCH (s:Subject) RETURN s").result_set
+
+
+
+def _unicode_events():
+    return [
+        dict(type="SubjectAdded", id="unicode", name=name, aliases=aliases,
+             aliasSources=encode_alias_sources([{"alias": a, "sources": [source]} for a in aliases]),
+             ts="2026-12-01T00:00:00Z")
+        for name, aliases, source in [
+            ("\tThe River", ["İstanbul", "A - B", "Acme —", "-X", "Y-"], "public"),
+            ("Ocean", ["istanbul", "B", "Acme", "X", "Y", "River"], "private"),
+        ]
+    ]
+
+
+def _check_unicode(props):
+    assert props["aliases"] == ["İstanbul", "A - B", "Acme —", "-X", "Y-", "istanbul", "X", "Y"]
+    assert alias_source_map(props["aliasSources"]) == {
+        **{key: ["public"] for key in ["i\u0307stanbul", "b", "acme", "-x", "y-"]},
+        **{key: ["private"] for key in ["istanbul", "x", "y"]},
+    }
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_graph_embedding_follows_stored_subject_name(tmp_path, monkeypatch, defer):
+    from tortoise.projection import entities
+
+    monkeypatch.setattr(entities, "_derived_mirror_required", lambda *a, **kw: True)
+    monkeypatch.setattr(entities, "_defer_derived_embedding_allowed", lambda name: defer and name == "Ocean")
+    submitted = []
+
+    def decline(proj, **kwargs):
+        submitted.append(kwargs["text"])
+        return False
+
+    monkeypatch.setattr(entities, "_submit_deferred_entity_embedding", decline)
+    monkeypatch.setattr("tortoise.derived_embedding.encode", lambda text, *a, **kw:
+                        ([1.0, 0.0] if text == events[0]["name"] else [0.0, 1.0]) + [0.0] * 382)
+    events = _unicode_events()
+    _check_unicode(fold_events(events).typed_nodes["Subject", "unicode"])
+    with closing(TortoiseSDK(str(tmp_path / "vector.db"),
+                             event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
+        proj = sdk._get_proj()
+        for event in events:
+            sdk._apply_and_journal(proj, event)
+        for rebuild in (False, True):
+            if rebuild:
+                proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+            props, vector = proj.g.ro_query(
+                "MATCH (s:Subject {id:'unicode'}) RETURN properties(s), s.embedding").result_set[0]
+            _check_unicode(props)
+            assert (props["name"], *list(vector)[:2]) == (events[0]["name"], 1.0, 0.0)
+            assert not submitted

@@ -3954,6 +3954,9 @@ class EventAPI:
         read (#3590 review, finding 1).
         """
         from .entity_identity import entity_create_lock
+        from .journal_fold import require_subject_name
+
+        require_subject_name(name)
         with entity_create_lock("Subject", name):
             sid = self._registration_id("Subject", name)
             # #12047 review F6b: this door wrote no matching key at all, so a

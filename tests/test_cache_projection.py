@@ -2158,6 +2158,7 @@ def _project_journal_rows(sql: str, rows, params):
             # the same guard or it would report a fold production never makes
             # (review round 2, P2 — `create_object(name, status=5)`).
             birth = src.get("status")
+            row["birth_name"] = src.get("name")
             row["birth_status"] = birth if isinstance(birth, str) else None
         if narrow:
             about = row.get("about_entities") or row.get("about_entities_camel")
@@ -2252,9 +2253,7 @@ class _FakeCursor:
             # This join returns Source deliveries and their original owners.
             # Lifecycle fixtures may already be projected Object/Subject rows.
             self._current = self._rows.get("source_history", [])
-        elif table == "journal_event":
-            self._current = _project_journal_rows(sql, self._current, params)
-        elif table == "record_lifecycle_events_for_batch":
+        elif sql == cp._LIFECYCLE_EVENTS_RPC_SQL:
             # #16656: narrowed lifecycle reads route through the hardened
             # SECURITY DEFINER RPC `(graph_id, names, ids, limit)`. Project
             # `journal_event` fixtures with the exact batch semantics.
@@ -2265,6 +2264,8 @@ class _FakeCursor:
                 (self._tenant, graph_id, names, names, names, ids, ids),
             )
             self._current = rpc_rows[:lim] if lim is not None else rpc_rows
+        elif table == "journal_event":
+            self._current = _project_journal_rows(sql, self._current, params)
 
     def fetchall(self):
         return list(self._current)
