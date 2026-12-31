@@ -13,14 +13,29 @@ import pytest
 from fastapi.testclient import TestClient
 
 import tortoise.hosted_api as ha
+from tests._org_teardown import drop_namespace_graphs
+from tortoise.config import is_db_uri
 from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
+
+
+@pytest.fixture
+def schedule_ns():
+    # Docker honors test_ names across tmp_path values. Replays share only the prefix.
+    namespace = f"test_team_17153_{os.urandom(8).hex()}"
+    yield namespace
+
+    # Some tests reopen the graph after the HTTP client is torn down.
+    if is_db_uri(os.environ.get("TORTOISE_DB_URI")):
+        with TortoiseSDK(namespace=namespace) as sdk:
+            survivors = drop_namespace_graphs(sdk, namespace)
+            assert not survivors
 
 
 def _write_cypher(sdk: TortoiseSDK, cypher: str, params: dict | None = None):
     return methodcaller("query", cypher, params=params)(sdk._get_proj().g)
 
 
-def _setup_client(tmp_path, monkeypatch, *, role: str = "owner"):
+def _setup_client(tmp_path, monkeypatch, schedule_ns, *, role: str = "owner"):
     db_file = str(tmp_path / "schedule_patch.db")
     monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
     monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.com")
@@ -43,11 +58,11 @@ def _setup_client(tmp_path, monkeypatch, *, role: str = "owner"):
 
     role_box = {"role": role}
     org = {
-        "org_id": "test_team_17153_patch",
+        "org_id": schedule_ns,
         "key_id": "k-17153-patch",
         "tier": "pro",
         "graph_id": None,
-        "graph_namespace": "test_team_17153_patch",
+        "graph_namespace": schedule_ns,
         "scopes": ["graphs:read", "graphs:write"],
         "legacy_full_access": False,
         "delegation_depth": None,
@@ -76,9 +91,9 @@ def _teardown_client():
                 anchor.close()
 
 
-def test_patch_entity_temporal_schedule_lifecycle_and_validation(tmp_path, monkeypatch):
-    client, db_file, role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+def test_patch_entity_temporal_schedule_lifecycle_and_validation(tmp_path, monkeypatch, schedule_ns):
+    client, db_file, role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         item_id = seed.create_entity("object", "Rollout checklist", objectKind="core:WorkItem")["node"]["id"]
         evt_id = seed.create_entity("event", "Release cutover", eventKind="milestone")["node"]["id"]
@@ -154,7 +169,7 @@ def test_patch_entity_temporal_schedule_lifecycle_and_validation(tmp_path, monke
             json={"validFrom": "2027-02-05", "validTo": "2027-02-12"},
         )
         assert r_evt.status_code == 200, r_evt.text
-        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
         try:
             rows = verify._get_proj().g.ro_query(
                 "MATCH (e:Event {eventId: $eid}) RETURN e.startedAt, e.endedAt, e.validFrom, e.validTo",
@@ -171,7 +186,7 @@ def test_patch_entity_temporal_schedule_lifecycle_and_validation(tmp_path, monke
             json={"validFrom": None, "validTo": None},
         )
         assert r_evt_clr.status_code == 200, r_evt_clr.text
-        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
         try:
             rows = verify._get_proj().g.ro_query(
                 "MATCH (e:Event {eventId: $eid}) RETURN e.startedAt, e.endedAt, e.validFrom, e.validTo",
@@ -195,11 +210,11 @@ def test_patch_entity_temporal_schedule_lifecycle_and_validation(tmp_path, monke
         _teardown_client()
 
 
-def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monkeypatch):
+def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monkeypatch, schedule_ns):
     import tortoise.sense_making_routes as smr
 
-    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         # Seed a colliding Subject and Object sharing id='collision'
         _write_cypher(
@@ -218,7 +233,7 @@ def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monk
         )
         assert r_ambig.status_code == 409, r_ambig.text
 
-        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
         try:
             rows = verify._get_proj().g.ro_query(
                 "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
@@ -235,7 +250,7 @@ def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monk
         assert r_obj.status_code == 200, r_obj.text
         assert r_obj.json()["entity"]["layer"] == "Object"
 
-        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
         try:
             rows = verify._get_proj().g.ro_query(
                 "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
@@ -252,7 +267,7 @@ def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monk
         assert r_subj.status_code == 200, r_subj.text
         assert r_subj.json()["entity"]["layer"] == "Subject"
 
-        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
         try:
             rows = verify._get_proj().g.ro_query(
                 "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
@@ -272,7 +287,7 @@ def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monk
         )
         assert r_fail.status_code >= 500
 
-        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
         try:
             rows = verify._get_proj().g.ro_query(
                 "MATCH (n) WHERE n.id = 'collision' RETURN labels(n), n.validTo ORDER BY head(labels(n))"
@@ -284,9 +299,9 @@ def test_patch_entity_layer_disambiguation_and_rollback_isolation(tmp_path, monk
         _teardown_client()
 
 
-def test_patch_entity_point_validity_precision_and_strict_iso(tmp_path, monkeypatch):
-    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+def test_patch_entity_point_validity_precision_and_strict_iso(tmp_path, monkeypatch, schedule_ns):
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         pt_unknown = seed._create_point(
             "statement",
@@ -326,7 +341,7 @@ def test_patch_entity_point_validity_precision_and_strict_iso(tmp_path, monkeypa
         assert r_day_clr.status_code == 422, r_day_clr.text
 
         # Verify both Points remained intact
-        verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+        verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
         try:
             u_row = verify._get_proj().g.ro_query(
                 "MATCH (p:Point {id: $id}) RETURN p.validTo, p.validToPrecision",
@@ -360,11 +375,11 @@ def test_patch_entity_point_validity_precision_and_strict_iso(tmp_path, monkeypa
         _teardown_client()
 
 
-def test_timeline_cross_page_dependencies_and_goal_measurement_statuses(tmp_path, monkeypatch):
+def test_timeline_cross_page_dependencies_and_goal_measurement_statuses(tmp_path, monkeypatch, schedule_ns):
     from tortoise.sense_making import work_cascade_projection
 
-    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         # Cross-page scheduled + unscheduled dependencies
         card_a = seed.create_entity("object", "Alpha step", objectKind="pm:card", validFrom="2027-01-05", validTo="2027-01-20")["node"]["id"]
@@ -448,11 +463,11 @@ def test_timeline_cross_page_dependencies_and_goal_measurement_statuses(tmp_path
         _teardown_client()
 
 
-def test_r2_excluded_node_fanout_hybrid_point_promote_retract_and_aliases(tmp_path, monkeypatch):
+def test_r2_excluded_node_fanout_hybrid_point_promote_retract_and_aliases(tmp_path, monkeypatch, schedule_ns):
     from tortoise.exceptions import NameAlreadyHeld
 
-    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         g = seed._get_proj().g
         # R2 P1-2: :Object + :Object:Tag sharing id='tagdup'
@@ -534,7 +549,7 @@ def test_r2_excluded_node_fanout_hybrid_point_promote_retract_and_aliases(tmp_pa
     finally:
         _teardown_client()
 
-    verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         vg = verify._get_proj().g
         tag_rows = vg.query("MATCH (n:Object {id: 'tagdup'}) RETURN labels(n), n.validTo").result_set
@@ -556,7 +571,7 @@ def test_r2_excluded_node_fanout_hybrid_point_promote_retract_and_aliases(tmp_pa
         verify.close()
 
 
-def test_r2_iso_parity_and_goal_measurement_failure_omission(tmp_path, monkeypatch):
+def test_r2_iso_parity_and_goal_measurement_failure_omission(tmp_path, monkeypatch, schedule_ns):
     from tortoise import sense_making
     from tortoise.sense_making import _parse_temporal_bound, work_cascade_projection
 
@@ -570,8 +585,8 @@ def test_r2_iso_parity_and_goal_measurement_failure_omission(tmp_path, monkeypat
     for bad in bad_iso_cases:
         assert _parse_temporal_bound(bad, is_end=False) is None, f"Should reject {bad!r}"
 
-    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         item_id = seed.create_entity("object", "ISO parity item", objectKind="pm:card")["node"]["id"]
         goal_id = seed.create_entity("object", "Timeline Goal", objectKind="core:goal")["node"]["id"]
@@ -623,7 +638,7 @@ def test_r2_iso_parity_and_goal_measurement_failure_omission(tmp_path, monkeypat
         _teardown_client()
 
 
-def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, monkeypatch):
+def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, monkeypatch, schedule_ns):
     import json
 
     from tortoise.projection import fold
@@ -653,11 +668,11 @@ def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, mon
     monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
 
     org = {
-        "org_id": "test_team_17153_r3",
+        "org_id": schedule_ns,
         "key_id": "k-17153-r3",
         "tier": "pro",
         "graph_id": None,
-        "graph_namespace": "test_team_17153_r3",
+        "graph_namespace": schedule_ns,
         "scopes": ["graphs:read", "graphs:write"],
         "legacy_full_access": False,
         "delegation_depth": None,
@@ -677,7 +692,7 @@ def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, mon
     app.dependency_overrides[get_current_org_session_ungated] = _override_org
     client = TestClient(app)
 
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_r3", event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         p1 = seed._create_point("statement", "Dated claim", validFrom="2026-01-01", validFromPrecision="day")["id"]
         p2 = seed._create_point("statement", "Cleared start claim", validFrom="2026-02-01")["id"]
@@ -691,7 +706,7 @@ def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, mon
         _teardown_client()
 
     # Rebuild isolated projection after setting validTo
-    reb1 = TortoiseSDK(db_path=str(tmp_path / "reb1.db"), namespace="test_17153_reb1")
+    reb1 = TortoiseSDK(db_path=str(tmp_path / "reb1.db"), namespace=f"{schedule_ns}_replay1")
     try:
         reb1._get_proj().rebuild_all(str(events), confirm_destructive=True)
         row1 = reb1._get_proj().g.query(
@@ -720,7 +735,7 @@ def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, mon
     finally:
         _teardown_client()
 
-    reb2 = TortoiseSDK(db_path=str(tmp_path / "reb2.db"), namespace="test_17153_reb2")
+    reb2 = TortoiseSDK(db_path=str(tmp_path / "reb2.db"), namespace=f"{schedule_ns}_replay2")
     try:
         reb2._get_proj().rebuild_all(str(events), confirm_destructive=True)
         r1 = reb2._get_proj().g.query(
@@ -744,11 +759,11 @@ def test_r3_point_schedule_edits_and_clears_survive_journal_replay(tmp_path, mon
     assert folded2[p2].get("validFrom") is None
 
 
-def test_r3_real_why_block_query_failures_omit_measurement_status(tmp_path, monkeypatch):
+def test_r3_real_why_block_query_failures_omit_measurement_status(tmp_path, monkeypatch, schedule_ns):
     from tortoise.sense_making import work_cascade_projection
 
-    _client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_r3_why")
+    _client, db_file, _role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         g_with = seed.create_entity("object", "Goal With Target", objectKind="core:goal")["node"]["id"]
         g_without = seed.create_entity("object", "Goal Without Target", objectKind="core:goal")["node"]["id"]
@@ -807,9 +822,9 @@ def test_r3_real_why_block_query_failures_omit_measurement_status(tmp_path, monk
         _teardown_client()
 
 
-def test_r4_patch_rejects_inverted_point_validity_windows(tmp_path, monkeypatch):
-    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch)
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+def test_r4_patch_rejects_inverted_point_validity_windows(tmp_path, monkeypatch, schedule_ns):
+    client, db_file, _role_box = _setup_client(tmp_path, monkeypatch, schedule_ns)
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         g = seed._get_proj().g
         p_from0 = seed._create_point("statement", "From epoch zero")["id"]
@@ -852,7 +867,7 @@ def test_r4_patch_rejects_inverted_point_validity_windows(tmp_path, monkeypatch)
     finally:
         _teardown_client()
 
-    verify = TortoiseSDK(db_path=db_file, namespace="test_team_17153_patch")
+    verify = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         vg = verify._get_proj().g
         assert vg.query(
@@ -874,7 +889,7 @@ def test_r4_patch_rejects_inverted_point_validity_windows(tmp_path, monkeypatch)
         verify.close()
 
 
-def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_path):
+def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_path, schedule_ns):
     import json
 
     from tortoise.consistency import check_consistency
@@ -884,7 +899,7 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
     events.mkdir()
     log_path = events / "events.jsonl"
     db_file = str(tmp_path / "sparse_r4.db")
-    sdk = TortoiseSDK(db_path=db_file, namespace="test_r4_sparse", event_log_path=str(log_path))
+    sdk = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         pid = sdk._create_point("statement", "Initial undated")["id"]
         sdk._update_point(
@@ -917,7 +932,7 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
         ) == ("2027-02-01", "2027-03-01", "day", "day"), f1
         c1 = check_consistency(str(log_path), proj)
         assert c1["ok"], c1.get("divergent_points")
-        reb1 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_1.db"), namespace="test_17153_reb_r4_1")
+        reb1 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_1.db"), namespace=f"{schedule_ns}_replay1")
         try:
             reb1._get_proj().rebuild_all(str(events), confirm_destructive=True)
             row1 = reb1._get_proj().g.query(
@@ -944,7 +959,7 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
         ) == ("2027-02-01", "2027-04-01", "day", "day"), f2
         c2 = check_consistency(str(log_path), proj)
         assert c2["ok"], c2.get("divergent_points")
-        reb2 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_2.db"), namespace="test_17153_reb_r4_2")
+        reb2 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_2.db"), namespace=f"{schedule_ns}_replay2")
         try:
             reb2._get_proj().rebuild_all(str(events), confirm_destructive=True)
             row2 = reb2._get_proj().g.query(
@@ -972,7 +987,7 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
         ) == (None, None, None, None), f3
         c3 = check_consistency(str(log_path), proj)
         assert c3["ok"], c3.get("divergent_points")
-        reb3 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_3.db"), namespace="test_17153_reb_r4_3")
+        reb3 = TortoiseSDK(db_path=str(tmp_path / "reb_r4_3.db"), namespace=f"{schedule_ns}_replay3")
         try:
             reb3._get_proj().rebuild_all(str(events), confirm_destructive=True)
             row3 = reb3._get_proj().g.query(
@@ -987,9 +1002,9 @@ def test_r4_sparse_point_added_snapshot_preserves_validity_replay_parity(tmp_pat
         sdk.close()
 
 
-def test_r5_unrelated_point_provenance_does_not_block_event_or_source_update(tmp_path):
+def test_r5_unrelated_point_provenance_does_not_block_event_or_source_update(tmp_path, schedule_ns):
     db_file = str(tmp_path / "r5_event_prov.db")
-    sdk = TortoiseSDK(db_path=db_file, namespace="test_r5_prov")
+    sdk = TortoiseSDK(db_path=db_file, namespace=schedule_ns)
     try:
         g = sdk._get_proj().g
         ev = sdk.create_entity("event", "Release milestone", eventKind="milestone")
@@ -1072,7 +1087,7 @@ def test_r5_unrelated_point_provenance_does_not_block_event_or_source_update(tmp
         sdk.close()
 
 
-def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tmp_path):
+def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tmp_path, schedule_ns):
     import json
 
     from tortoise.consistency import check_consistency
@@ -1082,7 +1097,7 @@ def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tm
     events.mkdir()
     log_path = events / "events.jsonl"
     db_file = str(tmp_path / "r5_numeric.db")
-    sdk = TortoiseSDK(db_path=db_file, namespace="test_r5_numeric", event_log_path=str(log_path))
+    sdk = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         proj = sdk._get_proj()
 
@@ -1167,7 +1182,7 @@ def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tm
         assert c3["ok"], c3.get("divergent_points")
 
         # Full rebuild agrees on all three points and passes check_consistency
-        reb = TortoiseSDK(db_path=str(tmp_path / "reb_r5.db"), namespace="test_17153_reb_r5")
+        reb = TortoiseSDK(db_path=str(tmp_path / "reb_r5.db"), namespace=f"{schedule_ns}_replay")
         try:
             reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
             assert _read_all(reb._get_proj().g, pid1) == ["2027-01-01", None, "day", None]
@@ -1182,7 +1197,7 @@ def test_r5_out_of_range_numeric_bounds_and_precisions_preserve_replay_parity(tm
 
 
 def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, schedule_ns
 ):
     from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
     from tortoise.consistency import check_consistency
@@ -1212,11 +1227,11 @@ def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards
     monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
 
     org = {
-        "org_id": "test_team_17153_r6",
+        "org_id": schedule_ns,
         "key_id": "k-17153-r6",
         "tier": "pro",
         "graph_id": None,
-        "graph_namespace": "test_team_17153_r6",
+        "graph_namespace": schedule_ns,
         "scopes": ["graphs:read", "graphs:write"],
         "legacy_full_access": False,
         "delegation_depth": None,
@@ -1240,7 +1255,7 @@ def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards
     def _journal_line_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
-    seed = TortoiseSDK(db_path=db_file, namespace="test_team_17153_r6", event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
         # (1) Codex R6 exact repro: unprojected Point start bound blocks inverted PATCH & SDK write
@@ -1308,7 +1323,7 @@ def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r6.db"), namespace="test_17153_reb_r6")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r6.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1330,7 +1345,7 @@ def test_r6_unprojected_journal_writes_enforced_by_patch_and_sdk_validity_guards
         reb.close()
 
 
-def _setup_journaled_patch_client(tmp_path, monkeypatch, name: str):
+def _setup_journaled_patch_client(tmp_path, monkeypatch, schedule_ns, name: str):
     events = tmp_path / f"events_{name}"
     events.mkdir()
     log_path = events / "events.jsonl"
@@ -1356,11 +1371,11 @@ def _setup_journaled_patch_client(tmp_path, monkeypatch, name: str):
     monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
 
     org = {
-        "org_id": f"test_team_{name}",
+        "org_id": schedule_ns,
         "key_id": f"k-{name}",
         "tier": "pro",
         "graph_id": None,
-        "graph_namespace": f"test_team_{name}",
+        "graph_namespace": schedule_ns,
         "scopes": ["graphs:read", "graphs:write"],
         "legacy_full_access": False,
         "delegation_depth": None,
@@ -1378,25 +1393,25 @@ def _setup_journaled_patch_client(tmp_path, monkeypatch, name: str):
         return dict(org)
 
     app.dependency_overrides[get_current_org_session_ungated] = _override_org
-    return TestClient(app), db_file, events, log_path, f"test_team_{name}"
+    return TestClient(app), db_file, events, log_path
 
 
 def test_r7_failed_patch_rollback_preserves_unprojected_schedule_on_point_object_and_event(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, schedule_ns
 ):
     from tortoise import sense_making_routes as smr
     from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
     from tortoise.consistency import check_consistency
 
-    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
-        tmp_path, monkeypatch, "r7_rollback"
+    client, db_file, events, log_path = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, schedule_ns, "r7_rollback"
     )
     denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
 
     def _journal_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
-    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         pt_id = seed._create_point("statement", "R7 rollback point")["id"]
         obj_id = seed.create_entity("object", "R7 rollback card", objectKind="pm:card")["node"]["id"]
@@ -1456,7 +1471,7 @@ def test_r7_failed_patch_rollback_preserves_unprojected_schedule_on_point_object
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_rb.db"), namespace="test_17153_reb_r7_rb")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_rb.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1479,20 +1494,20 @@ def test_r7_failed_patch_rollback_preserves_unprojected_schedule_on_point_object
 
 
 def test_r7_untargeted_hybrid_updates_enforce_pending_bounds_and_isolate_same_id_nodes(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, schedule_ns
 ):
     from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
     from tortoise.consistency import check_consistency
 
-    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
-        tmp_path, monkeypatch, "r7_hybrid_untargeted"
+    client, db_file, events, log_path = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, schedule_ns, "r7_hybrid_untargeted"
     )
     denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
 
     def _journal_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
-    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
         hy = seed.create_entity("object", "R7 Obj-backed Hybrid", objectKind="pm:card")["node"]["id"]
@@ -1553,7 +1568,7 @@ def test_r7_untargeted_hybrid_updates_enforce_pending_bounds_and_isolate_same_id
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_hu.db"), namespace="test_17153_reb_r7_hu")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_hu.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1573,20 +1588,20 @@ def test_r7_untargeted_hybrid_updates_enforce_pending_bounds_and_isolate_same_id
 
 
 def test_r7_point_backed_hybrid_object_layer_patch_replays_without_state_op_miss(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, schedule_ns
 ):
     from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
     from tortoise.consistency import check_consistency
 
-    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
-        tmp_path, monkeypatch, "r7_hybrid_pt_backed"
+    client, db_file, events, log_path = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, schedule_ns, "r7_hybrid_pt_backed"
     )
     denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
 
     def _journal_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
-    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
         hy = seed._create_point("statement", "R7 Pt-backed Hybrid")["id"]
@@ -1622,7 +1637,7 @@ def test_r7_point_backed_hybrid_object_layer_patch_replays_without_state_op_miss
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_pb.db"), namespace="test_17153_reb_r7_pb")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r7_pb.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1636,18 +1651,18 @@ def test_r7_point_backed_hybrid_object_layer_patch_replays_without_state_op_miss
 
 
 def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, schedule_ns
 ):
     from tortoise.consistency import check_consistency
 
-    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
-        tmp_path, monkeypatch, "r8_hybrid_replay"
+    client, db_file, events, log_path = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, schedule_ns, "r8_hybrid_replay"
     )
 
     def _journal_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
-    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
         # (1) Point-backed :Point:Event hybrid
@@ -1710,7 +1725,7 @@ def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r8.db"), namespace="test_17153_reb_r8")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r8.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1730,19 +1745,19 @@ def test_r8_hybrid_durable_mapping_replayability_and_symmetric_point_guard(
 
 
 def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, schedule_ns
 ):
     from tortoise.consistency import check_consistency
     from tortoise.sense_making import work_cascade_projection
 
-    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
-        tmp_path, monkeypatch, "r9_exact_pairs"
+    client, db_file, events, log_path = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, schedule_ns, "r9_exact_pairs"
     )
 
     def _journal_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
-    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
         # (1) R9 P2-1: durable Point P referencing separate durable Event E
@@ -1834,7 +1849,7 @@ def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r9.db"), namespace="test_17153_reb_r9")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r9.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
@@ -1860,20 +1875,20 @@ def test_r9_exact_durable_pairs_object_event_timeline_and_eventid_only_hybrid(
 
 
 def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, schedule_ns
 ):
     from tortoise.consistency import check_consistency
     from tortoise.sense_making import work_cascade_projection
 
     # --- (A) Journaled store: R10 P2-1, P2-2 (both directions + Event-backed), P2-3 ---
-    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
-        tmp_path, monkeypatch, "r10_sota_journaled"
+    client, db_file, events, log_path = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, schedule_ns, "r10_sota_journaled"
     )
 
     def _journal_count() -> int:
         return len([ln for ln in log_path.read_text().splitlines() if ln.strip()])
 
-    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
         # P2-1: Object-backed :Object:Event with endedAt="2028-01-01"
@@ -1970,7 +1985,7 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
         _teardown_client()
 
     # P2-3: direct SDK _update_entity refuses empty durable pairs with ValueError, zero writes
-    sdk_chk = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    sdk_chk = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         lines_before_sdk = _journal_count()
         with pytest.raises(ValueError, match="cannot replay under Event"):
@@ -1980,7 +1995,7 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
         sdk_chk.close()
 
     # Rebuild succeeds cleanly with zero NonFoldedEventsError and zero divergence
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r10.db"), namespace="test_17153_reb_r10")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r10.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         tl_reb = work_cascade_projection(reb, view="timeline")
@@ -1995,9 +2010,9 @@ def test_r10_sota_fail_closed_hybrid_schedule_and_empty_durable_pairs(
         reb.close()
 
 
-def test_r10_unjournaled_hybrid_enforces_live_event_precedence(tmp_path, monkeypatch):
-    unj_client, unj_db, _role_box = _setup_client(tmp_path / "unj", monkeypatch)
-    unj_seed = TortoiseSDK(db_path=unj_db, namespace="test_team_17153_patch")
+def test_r10_unjournaled_hybrid_enforces_live_event_precedence(tmp_path, monkeypatch, schedule_ns):
+    unj_client, unj_db, _role_box = _setup_client(tmp_path / "unj", monkeypatch, schedule_ns)
+    unj_seed = TortoiseSDK(db_path=unj_db, namespace=schedule_ns)
     try:
         assert not unj_seed._hybrid_has_durable_store()
         ug = unj_seed._get_proj().g
@@ -2026,7 +2041,7 @@ def test_r10_unjournaled_hybrid_enforces_live_event_precedence(tmp_path, monkeyp
     finally:
         _teardown_client()
 
-    unj_chk = TortoiseSDK(db_path=unj_db, namespace="test_team_17153_patch")
+    unj_chk = TortoiseSDK(db_path=unj_db, namespace=schedule_ns)
     try:
         assert not unj_chk._hybrid_has_durable_store()
         ug = unj_chk._get_proj().g
@@ -2040,12 +2055,12 @@ def test_r10_unjournaled_hybrid_enforces_live_event_precedence(tmp_path, monkeyp
         unj_chk.close()
 
 
-def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
+def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch, schedule_ns):
     from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
     from tortoise.consistency import check_consistency
 
-    client, db_file, events, log_path, ns = _setup_journaled_patch_client(
-        tmp_path, monkeypatch, "r11_durable_live"
+    client, db_file, events, log_path = _setup_journaled_patch_client(
+        tmp_path, monkeypatch, schedule_ns, "r11_durable_live"
     )
     denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
 
@@ -2054,7 +2069,7 @@ def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
 
     # Phase 1 — Clean journal (ZERO pending unprojected writes):
     # durable Event bounds and durable Point precision must win over live graph overrides.
-    seed = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+    seed = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
     try:
         g = seed._get_proj().g
         e_dur_s = seed.create_entity(
@@ -2097,7 +2112,7 @@ def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
 
         # Phase 2 — Pending unprojected description writes (R11 P2-2):
         # graph-only Event bounds preserved on the live node must still reject inverted PATCH.
-        seed2 = TortoiseSDK(db_path=db_file, namespace=ns, event_log_path=str(log_path))
+        seed2 = TortoiseSDK(db_path=db_file, namespace=schedule_ns, event_log_path=str(log_path))
         try:
             g2 = seed2._get_proj().g
             e_unp_s = seed2.create_entity(
@@ -2134,7 +2149,7 @@ def test_r11_durable_vs_live_hybrid_temporal_validation(tmp_path, monkeypatch):
     finally:
         _teardown_client()
 
-    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r11.db"), namespace="test_17153_reb_r11")
+    reb = TortoiseSDK(db_path=str(tmp_path / "reb_r11.db"), namespace=f"{schedule_ns}_replay")
     try:
         reb._get_proj().rebuild_all(str(events), confirm_destructive=True)
         rg = reb._get_proj().g
