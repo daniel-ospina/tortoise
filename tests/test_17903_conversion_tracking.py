@@ -469,7 +469,7 @@ def test_superseded_subscription_event_emits_no_conversion(
         registry, events, monkeypatch):
     tc, sdk, org_id = registry
     sdk._get_registry().query(
-        "MATCH (t:Team {id:$id}) SET t.tier='team', t.stripe_customer_id='cus_s', "
+        "MATCH (t:Team {id:$id}) SET t.tier='solo', t.stripe_customer_id='cus_s', "
         "t.subscription_id='sub_new'", params={"id": org_id})
     stale = {
         "type": "customer.subscription.updated", "id": "evt_17903_stale",

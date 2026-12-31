@@ -160,7 +160,10 @@ test('consented oauth landing waits for the X pixel before navigating', async ()
   try {
     await new Promise(resolve => setTimeout(resolve, 60))
     assert.equal(dataLayer.filter(e => e.event === 'x_signup').length, 1)
-    // The X pixel script (uwt.js) has not loaded yet: the page must stay put.
+    // The X pixel script (uwt.js) has not loaded yet: the page must stay put,
+    // including past the 2s conversion-fetch guard (the pixel wait owns its
+    // own 2.5s window).
+    await new Promise(resolve => setTimeout(resolve, 2040))
     assert.equal(navigations.length, 0)
     dom.window.twq = { exe() {} }
     await new Promise(resolve => setTimeout(resolve, 250))
