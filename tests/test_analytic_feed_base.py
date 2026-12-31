@@ -8092,6 +8092,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             )
             _rej_ent_id = _r_rej_ent.snapshot_key.event_id(7)
             with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                _rej_ent_author = sdk._create_subject("R9 Author", "person")["id"]
                 sdk._fenced_create_event(
                     "rej ent base", "measurement", _server_id=_rej_ent_id,
                     fencing_coordinate=_r_rej_ent.snapshot_key.coordinate(), fencing_revision=7,
@@ -8134,7 +8135,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             ):
                 sdk._fenced_create_event(
                     "rej ent stale", "measurement", _server_id=_rej_ent_id,
-                    aboutEntities=[ret_ind], authoredBy="subj_r9_author",
+                    aboutEntities=[ret_ind], authoredBy=_rej_ent_author,
                     fencing_coordinate=_r_rej_ent.snapshot_key.coordinate(), fencing_revision=9,
                     allow_same_id_repair=True,
                     snapshotCoordinate=_r_rej_ent.snapshot_key.coordinate(), sourceRevision=9, snapshotRunId="re|sr=9",
