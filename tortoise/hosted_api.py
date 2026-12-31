@@ -56663,6 +56663,7 @@ def _emit_context_injection_telemetry(
     org: dict, *, surface: str, result: object, latency_ms: int,
     session_id: str | None = None, turn_index: int | None = None,
     strategy: str | None = None,
+    surfaced_scores: dict | None = None,
 ) -> None:
     """Schedule best-effort injection telemetry off the request path (#17224).
 
@@ -56681,6 +56682,7 @@ def _emit_context_injection_telemetry(
             _mf.resolve_tenant(org),
             surface=surface,
             surfaced_ids=ids,
+            surfaced_scores=surfaced_scores,
             session_id=session_id,
             turn_index=turn_index,
             strategy=strategy,
@@ -56965,12 +56967,20 @@ async def volunteer_context(
             detail={"error_code": e.code, "message": e.message},
         ) from e
 
-    def _finish_context(result: dict, *, strategy: str | None = None) -> dict:
+    scores_sink: dict[str, dict] = {}
+
+    def _finish_context(
+        result: dict,
+        *,
+        strategy: str | None = None,
+        surfaced_scores: dict[str, dict] | None = None,
+    ) -> dict:
         _emit_context_injection_telemetry(
             org, surface="turn_recall", result=result,
             latency_ms=int((_time.monotonic() - t0) * 1000),
             session_id=body.session_id, turn_index=body.turn_index,
             strategy=strategy if strategy is not None else body.turn_policy,
+            surfaced_scores=surfaced_scores,
         )
         return result
 
@@ -57027,7 +57037,10 @@ async def volunteer_context(
         _vol_ceiling_s = SLO_MS * 8 / 1000.0
 
         def _run_volunteer():
-            from tortoise.volunteer import pipeline_deadline_scope
+            from tortoise.volunteer import (
+                pipeline_deadline_scope,
+                telemetry_scores_scope,
+            )
 
             # Leave a small margin under the route ceiling so the synchronous
             # pipeline stops between stages and releases this bounded worker,
@@ -57035,7 +57048,7 @@ async def volunteer_context(
             # cancel a thread) and saturating the 8-worker pool.
             _remaining_s = max(
                 0.0, _vol_ceiling_s - 0.2 - (_time.monotonic() - t0))
-            with pipeline_deadline_scope(_remaining_s):
+            with pipeline_deadline_scope(_remaining_s), telemetry_scores_scope(scores_sink):
                 return sdk._volunteer_context(
                     window,
                     body.session_id, body.prior_context,
@@ -57095,7 +57108,10 @@ async def volunteer_context(
             "volunteer_context SLO breach: %.0f ms > %d ms → degraded timeout",
             elapsed_ms, SLO_MS)
         return _finish_context(degraded_response(DEGRADED_TIMEOUT))
-    return _finish_context(result)
+    return _finish_context(
+        result,
+        surfaced_scores=dict(scores_sink) if scores_sink else None,
+    )
 
 
 @app.get("/v1/issue-insight", dependencies=[Depends(_bounded_read_admission)])

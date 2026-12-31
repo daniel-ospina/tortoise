@@ -625,6 +625,11 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
      / "20261228020000_record_lexical_space_prefilter.sql", None),
     (REPO_ROOT / "supabase" / "migrations"
      / "20261229070000_record_extraction_checkpoints.sql", "public.extraction_checkpoints"),
+    # #17224 — add nullable `surfaced_scores jsonb` column to `memory_injection_events`
+    # for Phase-3 score-band calibration. Re-apply safe (`ADD COLUMN IF NOT EXISTS`
+    # + guarded constraint), creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261230183000_record_memory_feedback_scores.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
