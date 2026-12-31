@@ -206,6 +206,27 @@ def test_empty_point_body_can_match_a_visible_alias(monkeypatch, cold_sdk):
     assert not trunc["truncated"] and not any(e["leg"] == "point_eligibility" for e in trace)
 
 
+@pytest.mark.parametrize(("query", "other"), [
+    ("+1.25e-3", "1.25e-3"),
+    ("1.2.3", "1.2.3.org"),
+    ("err4032", "dir/err4032"),
+    ("-42", "42"),
+])
+def test_scoped_search_requires_exact_numeric_spelling(query, other):
+    # A long unrelated identifier must not hide a later visible match.
+    prefix = "part" + "7" * 4096
+    records = {
+        "exact": {"content": f"{prefix} {query}", **_aliases(query, "secret")},
+        "other": {"content": f"{prefix} {other}", **_aliases(query, "secret")},
+        "shared": {"content": prefix, **_aliases(query, "public")},
+    }
+    hits = sdk._filter_scoped_entity_search_ids(
+        SimpleNamespace(ro_query=lambda *a, **kw: SimpleNamespace(result_set=[[[]]])),
+        "Point", list(records), query, {*records, "public"}, load_cold_props=lambda keys: records,
+    )
+    assert hits == ["exact", "shared"]
+
+
 @pytest.mark.parametrize("label", ["Point", "Object", "Subject"])
 def test_sparse_merge_provenance_only_withholds_unattributed_alias(label):
     # A merge stamps the candidate wording but may inherit an older alias

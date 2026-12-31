@@ -17357,14 +17357,29 @@ def _filter_scoped_entity_search_ids(
                 record_quote_permissions[eid] = props["_record_quote_allowed"] is True
             by_id[eid] = props
 
+    literal_start = _re.compile(r"[+-](?=\d)|(?<![^\W_])(?<![./+-])(?=[^\W_])")
+    literal_body = _re.compile(
+        r"(?:\d++(?:\.\d++)++(?:e[+-]?\d++)?|\d++e[+-]?\d+|[^\W_]++)(?![./]\w)"
+    )
+
     def _numeric_literals(text: str) -> set[str]:
         # Keep PostgreSQL simple's numeric spellings separate from sparse
         # alternatives. Neither "Box 1 item 23" nor a path or host proves
         # "1.23". A split or inferred identifier cannot prove a literal.
-        words = _re.findall(
-            r"(?:[+-](?=\d)|(?<![^\W_])(?<![./+-]))"
-            r"(?:\d+(?:\.\d+)+(?:e[+-]?\d+)?(?!\d)|\d+e[+-]?\d+|[^\W_]+(?![^\W_]))(?![./]\w)", text)
-        return {word for word in words if any(c.isdigit() for c in word)}
+        # Match only at token starts, never retrying every suffix of a run.
+        # A sign inside a consumed exponent is not another literal.
+        literals = set()
+        end = 0
+        for start in literal_start.finditer(text):
+            if start.start() < end:
+                continue
+            match = literal_body.match(text, start.end())
+            if match is not None:
+                end = match.end()
+                word = text[start.start():end]
+                if any(c.isdigit() for c in word):
+                    literals.add(word)
+        return literals
 
     def _search_terms(text: str, *, expansion=None) -> set[str] | None:
         terms = {
