@@ -19,7 +19,7 @@ import {
   applyBackgroundInert,
   containTabFocus,
   deferRestoreFocus,
-  rememberFocusedTrigger,
+  rememberRestoreTarget,
 } from './dialogFocus.js'
 import { connectorStatusLabel, connectorTileStatus } from './hostedConnectors.js'
 
@@ -444,8 +444,8 @@ export function CompactIntegrationsDirectory({
           type="button"
           className="btn-primary small"
           data-connect-data-source="true"
-          onClick={() => {
-            rememberFocusedTrigger(connectRestoreRef)
+          onClick={(e) => {
+            rememberRestoreTarget(connectRestoreRef, e.currentTarget)
             onConnectClick?.(() => deferRestoreFocus(connectRestoreRef))
           }}
         >

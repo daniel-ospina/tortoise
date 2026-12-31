@@ -240,7 +240,9 @@ export function hasActiveInertModal(excludeNode = null) {
       activeInertModals.delete(entry)
       continue
     }
-    if (excludeNode && node === excludeNode) continue
+    // Insertion order breaks simultaneous-mount ties: the earliest connected
+    // inert modal owns the foreground and never yields to a later arrival.
+    if (excludeNode && node === excludeNode) return false
     return true
   }
   return false

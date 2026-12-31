@@ -1137,6 +1137,38 @@ export function HostedConnectorsPanel({
     }
   }, [initialOpenSource, initialTriggerRef, initialReturnStatus, initialReturnReason, initialOAuthPayload])
 
+  useEffect(() => {
+    if (!openSource) return
+    if (connectors !== null) {
+      const found = Array.isArray(connectors) && connectors.some((c) => c.source_type === openSource)
+      if (found) return
+      setOpenSource(null)
+      setReturnInfo(null)
+      onClearReturn?.()
+      deferRestoreFocus(lastTriggerRef, {
+        fallback: () => {
+          const target = panelRef.current?.querySelector('button')
+            || (typeof document !== 'undefined'
+              ? (document.querySelector('[data-connect-data-source="true"]')
+                || document.getElementById('settings-memory-heading'))
+              : null)
+          if (target && typeof target.focus === 'function') target.focus()
+        },
+      })
+      return
+    }
+    if (failure && typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body)) {
+      deferRestoreFocus(lastTriggerRef, {
+        fallback: () => {
+          const target = panelRef.current?.querySelector('button')
+            || document.querySelector('[data-connect-data-source="true"]')
+            || document.getElementById('settings-memory-heading')
+          if (target && typeof target.focus === 'function') target.focus()
+        },
+      })
+    }
+  }, [connectors, failure, openSource, onClearReturn])
+
   const handleCloseModal = useCallback(() => {
     const closingSource = openSource
     setOpenSource(null)

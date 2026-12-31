@@ -855,6 +855,7 @@ function SettingsTab(props) {
       connectRestoreFnRef.current = null
       setOpenHostedSource(null)
       hostedTriggerElRef.current = null
+      setHostedCatalogRows([])
     }
   }, [settingsTabSection])
 
@@ -1102,22 +1103,31 @@ function SettingsTab(props) {
                     setSessionsConfigureSeq((cur) => (cur === seq ? 0 : cur))
                   }}
                 />
-                {hostedConnectors && (
-                  <HostedConnectorsPanel
-                    key={hostedConnectors.orgId || 'org'}
-                    graphs={graphs}
-                    {...hostedConnectors}
-                    deferModal={connectModalOpen}
-                    onCatalogChange={setHostedCatalogRows}
-                    initialOpenSource={openHostedSource || hostedConnectors.initialOpenSource}
-                    initialTriggerRef={hostedTriggerElRef}
-                    onClearReturn={() => {
-                      hostedTriggerElRef.current = null
-                      setOpenHostedSource(null)
-                      hostedConnectors.onClearReturn?.()
-                    }}
-                  />
-                )}
+                {hostedConnectors && (() => {
+                  const effectiveHostedSource = openHostedSource || hostedConnectors.initialOpenSource
+                  const matchingHostedReturn = Boolean(
+                    effectiveHostedSource && effectiveHostedSource === hostedConnectors.initialOpenSource,
+                  )
+                  return (
+                    <HostedConnectorsPanel
+                      key={hostedConnectors.orgId || 'org'}
+                      graphs={graphs}
+                      {...hostedConnectors}
+                      deferModal={connectModalOpen || Boolean(hostedConnectors.deferModal)}
+                      onCatalogChange={setHostedCatalogRows}
+                      initialOpenSource={effectiveHostedSource}
+                      initialReturnStatus={matchingHostedReturn ? hostedConnectors.initialReturnStatus : null}
+                      initialReturnReason={matchingHostedReturn ? hostedConnectors.initialReturnReason : null}
+                      initialOAuthPayload={matchingHostedReturn ? hostedConnectors.initialOAuthPayload : null}
+                      initialTriggerRef={hostedTriggerElRef}
+                      onClearReturn={() => {
+                        hostedTriggerElRef.current = null
+                        setOpenHostedSource(null)
+                        hostedConnectors.onClearReturn?.()
+                      }}
+                    />
+                  )
+                })()}
               </div>
             </section>
 
@@ -14516,6 +14526,11 @@ function claimIntentInFlight() {
               api,
               orgId: permissionsOrgId,
               surface: 'settings',
+              deferModal: Boolean(
+                reauthDialogVisible || exportDialogVisible || revealKeyVisible
+                || keyModalOpen || packsGraphId || createTeamOpen
+                || githubDisconnectArmed || deleteAccountArmed,
+              ),
               initialOpenSource: hostedConnectorReturn?.sourceType || null,
               initialReturnStatus: hostedConnectorReturn?.status || null,
               initialReturnReason: hostedConnectorReturn?.reason || null,

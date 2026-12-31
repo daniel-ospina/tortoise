@@ -17,6 +17,7 @@ import {
   usePermissionsData,
 } from './AdvancedPermissionsHub.jsx'
 import { ConnectedAgentsPanel } from './ConnectedAgentsPanel.jsx'
+import { HostedConnectorsPanel } from './HostedConnectorsPanel.jsx'
 import { PermissionMatrix } from './PermissionMatrix.jsx'
 import { ProfileTab } from './profile.jsx'
 import { App } from './main.jsx'
@@ -3244,5 +3245,297 @@ test('Round 63 P1: delayed hosted connector return defers ConnectorModal behind 
   await waitFor(() => {
     expect(document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')).toBeNull()
     expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 64 P1: selecting a hosted connector from the picker while a one-time key reveal is queued settles without a mutual deferral loop', async () => {
+  let resolveCreateGraph = null
+  const alphaConnector = {
+    source_type: 'alpha_feed',
+    name: 'Alpha Feed',
+    description: 'Connect weekly aggregate metrics.',
+    connected: false,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Alpha Feed hosted?',
+    connection_methods: [
+      {
+        id: 'cloud',
+        label: 'Alpha Cloud',
+        description: 'Hosted cloud OAuth flow.',
+        recommended: true,
+        kind: 'oauth',
+        available: true,
+        start_url: '/v1/connectors/alpha_feed/oauth/start',
+        complete_url: '/v1/connectors/alpha_feed/oauth/complete',
+        fields: [],
+      },
+    ],
+    setup: {
+      discover_url: '/v1/connectors/alpha_feed/projects',
+      preview_url: '/v1/connectors/alpha_feed/preview',
+      confirm_url: '/v1/connectors/alpha_feed/confirm',
+      sync_url: '/v1/connectors/alpha_feed/sync',
+      disconnect_url: '/v1/connectors/alpha_feed/disconnect',
+      fields: [],
+    },
+  }
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    if (u.includes('/v1/graphs') && method === 'POST') {
+      await new Promise((resolve) => { resolveCreateGraph = resolve })
+      return {
+        ok: true,
+        status: 201,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          graph: { graph_id: 'g_newgraph6400001', name: 'Q3 Plan', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-640',
+        }),
+        text: async () => JSON.stringify({
+          graph: { graph_id: 'g_newgraph6400001', name: 'Q3 Plan', kind: 'custom', status: 'active' },
+          key_plaintext: 'demo-key-640',
+        }),
+      }
+    }
+    if (u.includes('/v1/connectors') && !u.includes('/v1/connectors/alpha_feed/')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ connectors: [alphaConnector] }),
+        text: async () => JSON.stringify({ connectors: [alphaConnector] }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/access/graphs')
+
+  render(<App />)
+  const nameInput = await screen.findByLabelText('New graph name', {}, { timeout: 15000 })
+  fireEvent.change(nameInput, { target: { value: 'Q3 Plan' } })
+  fireEvent.click(screen.getByRole('button', { name: '+ Create' }))
+  await waitFor(() => expect(typeof resolveCreateGraph).toBe('function'), { timeout: 10000 })
+
+  // Navigate to Settings -> Integrations and open + Connect data source while graph creation is pending
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  const connectBtn = await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 10000 })
+  await waitFor(() => {
+    expect(document.querySelector('[data-hosted-connector-key="alpha_feed"]')).toBeTruthy()
+  }, { timeout: 10000 })
+  fireEvent.click(connectBtn)
+  const pickerDlg = await waitFor(() => {
+    const el = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  // Complete graph creation while picker is open -> revealKey queues behind picker
+  resolveCreateGraph()
+  await new Promise((r) => setTimeout(r, 80))
+  expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBeNull()
+  expect(pickerDlg.closest('[inert]')).toBeNull()
+
+  // Select Alpha Feed inside the picker -> revealKey MUST settle cleanly without oscillating against ConnectorModal
+  fireEvent.click(within(pickerDlg).getByRole('button', { name: /Alpha Feed/i }))
+  const revealDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-label="New key — shown once"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  // Confirm stable state across ticks (zero oscillation / double mount)
+  await new Promise((r) => setTimeout(r, 120))
+  expect(document.querySelector('[role="dialog"][aria-label="New key — shown once"]')).toBe(revealDlg)
+  expect(revealDlg.closest('[inert]')).toBeNull()
+  expect(document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')).toBeNull()
+
+  // Closing revealKey surfaces Alpha Feed ConnectorModal cleanly with zero inert ancestors
+  fireEvent.click(within(revealDlg).getByRole('button', { name: /I saved it/i }))
+  const connDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(connDlg.closest('[inert]')).toBeNull()
+  fireEvent.click(within(connDlg).getByRole('button', { name: /Close/i }))
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')).toBeNull()
+    expect(document.querySelector('[inert]')).toBeNull()
+  }, { timeout: 10000 })
+}, 60000)
+
+test('Round 64 P2-1: selecting a different connector in the picker does not inherit another connector return status', async () => {
+  let resolveCatalog = null
+  const alphaConnector = {
+    source_type: 'alpha_feed',
+    name: 'Alpha Feed',
+    description: 'Connected feed.',
+    connected: true,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Alpha Feed hosted?',
+    connection_methods: [
+      { id: 'cloud', label: 'Alpha Cloud', description: 'Cloud', recommended: true, kind: 'oauth', available: true, start_url: '/v1/connectors/alpha_feed/oauth/start', fields: [] },
+    ],
+    setup: { discover_url: '/v1/connectors/alpha_feed/projects', fields: [] },
+  }
+  const betaConnector = {
+    source_type: 'beta_feed',
+    name: 'Beta Feed',
+    description: 'Disconnected feed.',
+    connected: false,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Beta Feed hosted?',
+    connection_methods: [
+      { id: 'cloud', label: 'Beta Cloud', description: 'Cloud', recommended: true, kind: 'oauth', available: true, start_url: '/v1/connectors/beta_feed/oauth/start', fields: [] },
+    ],
+    setup: { discover_url: '/v1/connectors/beta_feed/projects', fields: [] },
+  }
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/connectors') && !u.includes('/v1/connectors/alpha_feed/') && !u.includes('/v1/connectors/beta_feed/')) {
+      await new Promise((resolve) => { resolveCatalog = resolve })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ connectors: [alphaConnector, betaConnector] }),
+        text: async () => JSON.stringify({ connectors: [alphaConnector, betaConnector] }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/?hosted_connector=alpha_feed&status=connected')
+
+  render(<App />)
+  const connectBtn = await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 15000 })
+  await waitFor(() => expect(typeof resolveCatalog).toBe('function'), { timeout: 10000 })
+
+  fireEvent.click(connectBtn)
+  const pickerDlg = await waitFor(() => {
+    const el = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  resolveCatalog()
+  const betaBtn = await within(pickerDlg).findByRole('button', { name: /Beta Feed/i }, { timeout: 10000 })
+  fireEvent.click(betaBtn)
+
+  const betaDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-beta_feed"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(betaDlg.textContent).toContain('Where is your Beta Feed hosted?')
+  expect(betaDlg.textContent).not.toContain('Connected. Review your settings and preview data before saving.')
+}, 60000)
+
+test('Round 64 P2-2: leaving Integrations clears stale picker catalog and vanished connector selection restores focus off document.body', async () => {
+  // Part A: leaving Integrations -> General -> Integrations with delayed catalog clears stale Alpha Feed from picker
+  let catalogCall = 0
+  let resolveSecondCatalog = null
+  const alphaConnector = {
+    source_type: 'alpha_feed',
+    name: 'Alpha Feed',
+    description: 'Metrics feed.',
+    connected: false,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Alpha Feed hosted?',
+    connection_methods: [],
+    setup: { fields: [] },
+  }
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/connectors') && !u.includes('/v1/connectors/alpha_feed/')) {
+      catalogCall += 1
+      if (catalogCall === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ connectors: [alphaConnector] }),
+          text: async () => JSON.stringify({ connectors: [alphaConnector] }),
+        }
+      }
+      await new Promise((resolve) => { resolveSecondCatalog = resolve })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ connectors: [] }),
+        text: async () => JSON.stringify({ connectors: [] }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/#/settings/integrations')
+
+  const viewA = render(<App />)
+  await waitFor(() => {
+    expect(document.querySelector('[data-hosted-connector-key="alpha_feed"]')).toBeTruthy()
+  }, { timeout: 15000 })
+
+  // Switch to General & Policies, then return to Integrations while second catalog load is pending
+  fireEvent.click(screen.getByRole('tab', { name: /General & Policies/i }))
+  await waitFor(() => {
+    expect(document.getElementById('settings-memory-heading')).toBeNull()
+  }, { timeout: 10000 })
+  fireEvent.click(screen.getByRole('tab', { name: /^Integrations$/i }))
+  const connectBtn = await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 10000 })
+  await waitFor(() => expect(typeof resolveSecondCatalog).toBe('function'), { timeout: 10000 })
+
+  // Picker MUST NOT display stale Alpha Feed while refreshed catalog is still pending
+  fireEvent.click(connectBtn)
+  const pickerDlg = await waitFor(() => {
+    const el = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  expect(within(pickerDlg).queryByRole('button', { name: /Alpha Feed/i })).toBeNull()
+  resolveSecondCatalog()
+  fireEvent.click(within(pickerDlg).getByRole('button', { name: /Close/i }))
+  await waitFor(() => {
+    expect(document.querySelector('.connect-source-modal[role="dialog"]')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+  }, { timeout: 10000 })
+  viewA.unmount()
+
+  // Part B: HostedConnectorsPanel receiving initialOpenSource that vanishes in loaded catalog restores focus to trigger
+  let resolveMissingCatalog = null
+  const onClearReturn = vi.fn()
+  const triggerRef = { current: null }
+  const api = vi.fn(async () => {
+    await new Promise((resolve) => { resolveMissingCatalog = resolve })
+    return { connectors: [] }
+  })
+  render(
+    <div>
+      <button type="button" data-connect-data-source="true" ref={(el) => { triggerRef.current = el }}>
+        + Connect data source
+      </button>
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        initialOpenSource="alpha_feed"
+        initialTriggerRef={triggerRef}
+        onClearReturn={onClearReturn}
+      />
+    </div>,
+  )
+  await waitFor(() => expect(typeof resolveMissingCatalog).toBe('function'), { timeout: 10000 })
+  document.body.focus()
+  resolveMissingCatalog()
+  await waitFor(() => {
+    expect(onClearReturn).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(triggerRef.current)
+    expect(document.activeElement).not.toBe(document.body)
   }, { timeout: 10000 })
 }, 60000)
