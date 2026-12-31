@@ -119,12 +119,12 @@ def test_focus_bar_includes_marketing_audience_and_omits_phantom_seeds(
         seg = sdk.create_entity(
             "object", "Enterprise", objectKind="product-strategy:customerSegment"
         )["node"]["id"]
-        svc = sdk.create_entity(
-            "object", "Billing service", objectKind="dev:service"
-        )["node"]["id"]
-        prog = sdk.create_entity(
-            "object", "Growth program", objectKind="core:Program"
-        )["node"]["id"]
+        svc = sdk.create_entity("object", "Billing service")["node"]["id"]
+        prog = sdk.create_entity("object", "Growth program")["node"]["id"]
+        graph = sdk._get_proj().g
+        for node_id, kind in ((svc, "dev:service"), (prog, "core:Program")):
+            graph.query("MATCH (n:Object {id:$id}) SET n.objectKind=$kind",
+                        params={"id": node_id, "kind": kind})
 
         opts = focus_bar_options(sdk)
         assert {o["id"] for o in opts["segments"]} >= {aud, seg}

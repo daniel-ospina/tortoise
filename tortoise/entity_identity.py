@@ -893,6 +893,7 @@ def kind_conflict_holds(g, refs) -> dict[int, dict]:
     conflicts for every member that has no matching live holder, so the outcome
     does not depend on payload order (no "choose the type by order"). A holder
     stored as `other`/unclassified is not a competing classification (#9572).
+    With no graph, only sibling classifications are considered.
     """
     from .kind_fallbacks import bare_kind, is_specific_kind, kinds_conflict
 
@@ -917,7 +918,7 @@ def kind_conflict_holds(g, refs) -> dict[int, dict]:
         # first would make the verdict depend on payload order.
         holders: list[dict] = []
         _seen_holders: set[tuple] = set()
-        for _spelling in dict.fromkeys(_m for _, _m, _ in members):
+        for _spelling in dict.fromkeys(_m for _, _m, _ in members) if g is not None else ():
             for _h in live_holder_kinds(g, label, _spelling):
                 _hk = (_h.get("id"), _h.get("name"), _h.get("kind"))
                 if _hk in _seen_holders:

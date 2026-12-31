@@ -81,7 +81,7 @@ def test_object_external_ids_round_trip_refusal_and_rebuild_parity(sdk):
     created = sdk.create_entity(
         "object",
         "Enterprise Renewal Q4",
-        props={"objectKind": "document", "externalIds": records},
+        props={"externalIds": records},
     )
     oid = created["node"]["id"]
     expected = [

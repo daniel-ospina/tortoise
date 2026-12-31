@@ -105,6 +105,7 @@ from tortoise.projection import (
 )
 from tortoise.projection.nonfolded import NonFoldedEventsError
 from tortoise.sdk import TortoiseSDK
+from tortoise.skos_kind_resolver import OBJECT_KIND_TO_CONCEPT_ID
 
 _REC = "EntityMutated"
 _REPO = Path(__file__).resolve().parent.parent
@@ -278,25 +279,28 @@ class TestPropertyMutationRoundTrip:
     @pytest.mark.parametrize("op,prop,new,stored", [
         ("restatus", "status", "deprecated", "deprecated"),
         ("restatus", "status", "archived", "deprecated"),
-        ("revise", "objectKind", "risks", "risks"),
+        ("revise", "objectKind", "core:risk", "core:risk"),
     ])
     def test_object_mutation_survives_rebuild(self, env, caplog, op, prop, new,
                                               stored):
         sdk, events = env
         oid = sdk.create_entity("object", name="Original",
-                                objectKind="opportunities")["node"]["id"]
+                                objectKind="core:Project")["node"]["id"]
         sdk.update_knowledge(oid, **{prop: new})
         assert _props(sdk, "Object", oid, prop)[prop] == stored
 
         recs = [r for r in _mutations(events) if r.get("id") == oid]
         assert [r["op"] for r in recs] == [op]
         assert recs[0]["label"] == "Object"
-        assert recs[0]["state"] == {prop: stored}, (
+        expected = {prop: stored}
+        if prop == "objectKind":
+            expected["kindConceptId"] = OBJECT_KIND_TO_CONCEPT_ID[stored]
+        assert recs[0]["state"] == expected, (
             "the journal must carry the STORED word, not the caller's synonym — "
             "a replay of the synonym re-enters the door only by accident")
 
         _assert_round_trip(sdk, events, caplog)
-        assert _props(sdk, "Object", oid, prop)[prop] == stored
+        assert _props(sdk, "Object", oid, *expected) == expected
 
     def test_removal_survives_rebuild(self, env, caplog):
         """The row a ``properties(n)`` SNAPSHOT provably cannot replay.
@@ -310,7 +314,7 @@ class TestPropertyMutationRoundTrip:
         """
         sdk, events = env
         oid = sdk.create_entity("object", name="HasNote",
-                                objectKind="opportunities", note="doomed"
+                                objectKind="core:Project", note="doomed"
                                 )["node"]["id"]
         assert _has_prop(sdk, "Object", oid, "note")
 
@@ -337,7 +341,7 @@ class TestPropertyMutationRoundTrip:
         transitively, without needing an embedding model in CI.
         """
         sdk, events = env
-        oid = sdk.create_entity("object", name="A", objectKind="k",
+        oid = sdk.create_entity("object", name="A", objectKind="core:Object",
                                 confidence=0.5)["node"]["id"]
         sdk.update_knowledge(oid, confidence=0.9)
         rec = [r for r in _mutations(events) if r.get("id") == oid][-1]
@@ -355,19 +359,19 @@ class TestPropertyMutationRoundTrip:
         """
         sdk, events = env
         oid = sdk.create_entity("object", name="A",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         sdk.update_knowledge(oid, status="deprecated", confidence=0.9,
-                          objectKind="k2")
+                          objectKind="core:Project")
 
         rec = [r for r in _mutations(events) if r.get("id") == oid][-1]
         assert rec["op"] == "restatus", "status outranks the generic revise"
-        assert rec["state"] == {"status": "deprecated", "confidence": 0.9,
-                               "objectKind": "k2"}
+        expected = {"status": "deprecated", "confidence": 0.9,
+                    "objectKind": "core:Project",
+                    "kindConceptId": OBJECT_KIND_TO_CONCEPT_ID["core:Project"]}
+        assert rec["state"] == expected
 
         _assert_round_trip(sdk, events, caplog)
-        got = _props(sdk, "Object", oid, "status", "confidence", "objectKind")
-        assert got == {"status": "deprecated", "confidence": 0.9,
-                       "objectKind": "k2"}
+        assert _props(sdk, "Object", oid, *expected) == expected
 
     def test_non_json_native_value_is_journalled_as_stored(self, env, caplog):
         """The silent-loss half of mechanism 1.
@@ -380,7 +384,7 @@ class TestPropertyMutationRoundTrip:
         """
         sdk, events = env
         oid = sdk.create_entity("object", name="A",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         sdk.update_knowledge(oid, confidence=Decimal("0.25"))
 
         recs = [r for r in _mutations(events) if r.get("id") == oid]
@@ -408,9 +412,9 @@ class TestPropertyMutationRoundTrip:
         sub = sdk._create_subject("Topic")
         sid = (sub.get("node") or sub)["id"]
         oid = sdk.create_entity("object", name="O",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         sdk.update_knowledge(sid, subjectKind="topic")
-        sdk.update_knowledge(oid, objectKind="k2")
+        sdk.update_knowledge(oid, objectKind="core:Project")
         labels = {r["label"] for r in _mutations(events)}
         assert labels == {"Object", "Subject"}
         _assert_round_trip(sdk, events, caplog)
@@ -429,7 +433,7 @@ class TestPropertyMutationRoundTrip:
         engines stop agreeing with each other, breaking the #330 parity claim).
         """
         sdk, events = env
-        oid = sdk.create_entity("object", name="O", objectKind="k")["node"]["id"]
+        oid = sdk.create_entity("object", name="O", objectKind="core:Object")["node"]["id"]
         sdk._emit_event("ObjectSuperseded", id=oid, name="O",
                         supersedes_by="other", session_id="s", evidence="e")
         sdk.update_knowledge(oid, status="deprecated")
@@ -462,7 +466,7 @@ class TestPropertyMutationRoundTrip:
         journal, and therefore the replay, is faithful.
         """
         sdk, events = env
-        oid = sdk.create_entity("object", name="O", objectKind="k")["node"]["id"]
+        oid = sdk.create_entity("object", name="O", objectKind="core:Object")["node"]["id"]
         sdk.update_knowledge(oid, status="deprecated")
         sdk._emit_event("ObjectSuperseded", id=oid, name="O",
                         supersedes_by="other", session_id="s", evidence="e")
@@ -480,16 +484,16 @@ class TestPropertyMutationRoundTrip:
         `apply()` read `deprecated`.
         """
         sdk, events = env
-        oid = sdk.create_entity("object", name="O", objectKind="k")["node"]["id"]
+        oid = sdk.create_entity("object", name="O", objectKind="core:Object")["node"]["id"]
         sdk._emit_event("ObjectSuperseded", id=oid, name="O",
                         supersedes_by="other", session_id="s", evidence="e")
         sdk.update_knowledge(oid, status="deprecated")
-        sdk.update_knowledge(oid, objectKind="k2")
+        sdk.update_knowledge(oid, objectKind="core:Project")
         assert _props(sdk, "Object", oid, "status")["status"] == "deprecated"
 
         sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
         got = _props(sdk, "Object", oid, "objectKind", "status")
-        assert got == {"objectKind": "k2", "status": "deprecated"}, (
+        assert got == {"objectKind": "core:Project", "status": "deprecated"}, (
             "a post-supersede state op was lost — only the last one was "
             f"replayed: {got}")
 
@@ -511,7 +515,7 @@ class TestPropertyMutationRoundTrip:
         destroys the evidence's meaning.
         """
         sdk, events = env
-        oid = sdk.create_entity("object", name="O", objectKind="k")["node"]["id"]
+        oid = sdk.create_entity("object", name="O", objectKind="core:Object")["node"]["id"]
         sdk._emit_event("ObjectSuperseded", id=oid, name="O",
                         supersedes_by="other", session_id="s", evidence="e")
         sdk.update_knowledge(oid, status="deprecated")
@@ -529,7 +533,7 @@ class TestPropertyMutationRoundTrip:
         # re-fold never runs at all.
         sdk2, events2 = env
         oid2 = sdk2.create_entity("object", name="O",
-                                  objectKind="k")["node"]["id"]
+                                  objectKind="core:Object")["node"]["id"]
         sdk2._emit_event("ObjectSuperseded", id=oid2, name="O",
                          supersedes_by="other", session_id="s", evidence="e")
         sdk2.update_knowledge(oid2, status="deprecated")
@@ -562,7 +566,7 @@ class TestPropertyMutationRoundTrip:
         """
         sdk, events = env
         oid = sdk.create_entity("object", name="A",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         before = len(_mutations(events))
         caplog.clear()
         with caplog.at_level("WARNING"):
@@ -603,7 +607,7 @@ class TestPropertyMutationRoundTrip:
         """
         sdk, events = env
         oid = sdk.create_entity("object", name="A",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         caplog.clear()
         with caplog.at_level("WARNING"):
             sdk.update_knowledge(oid, name="B", status="deprecated",
@@ -923,9 +927,9 @@ class TestNonFoldedSet:
         """
         sdk, _events = env
         canary = sdk.create_entity("object", name="canary",
-                                   objectKind="k")["node"]["id"]
+                                   objectKind="core:Object")["node"]["id"]
         other = sdk.create_entity("object", name="sibling",
-                                  objectKind="k")["node"]["id"]
+                                  objectKind="core:Object")["node"]["id"]
         caplog.clear()
         with caplog.at_level("WARNING"), _replay_write_scope():
             sdk._get_proj().apply({
@@ -963,7 +967,7 @@ class TestJournalWriteFailure:
             self, env, caplog, monkeypatch):
         sdk, events = env
         oid = sdk.create_entity("object", name="A",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         before = len(_mutations(events))
 
         from tortoise.log import EventLog
@@ -1025,7 +1029,7 @@ class TestLegacyJournalShapes:
         """
         sdk, events = env
         oid = sdk.create_entity("object", name="Legacy",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         sdk.update_knowledge(oid, status="deprecated")
         _append_raw(events, type="ObjectSuperseded", id=oid, name="Legacy",
                     supersedes_by="other", session_id="s", evidence="e")
@@ -1039,7 +1043,7 @@ class TestLegacyJournalShapes:
         must re-fold it rather than being disabled entirely."""
         sdk, events = env
         oid = sdk.create_entity("object", name="Legacy",
-                                objectKind="k")["node"]["id"]
+                                objectKind="core:Object")["node"]["id"]
         _append_raw(events, type="ObjectSuperseded", id=oid, name="Legacy",
                     supersedes_by="other", session_id="s", evidence="e")
         sdk.update_knowledge(oid, status="deprecated")

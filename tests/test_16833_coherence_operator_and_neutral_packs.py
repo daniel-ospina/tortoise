@@ -495,9 +495,9 @@ def test_memory_consolidation_operator_star_clique_and_outdated(sdk_factory):
     # 1. One-way coherence star A -> [B, C] => 2 edges, never (B, C)
     s_star = sdk_factory()
     try:
-        a = s_star.create_entity("object", "Star A", objectKind="product")["node"]["id"]
-        b = s_star.create_entity("object", "Star B", objectKind="segment")["node"]["id"]
-        c = s_star.create_entity("object", "Star C", objectKind="segment")["node"]["id"]
+        a = s_star.create_entity("object", "Star A", objectKind="product-strategy:capability")["node"]["id"]
+        b = s_star.create_entity("object", "Star B", objectKind="product-strategy:customerSegment")["node"]["id"]
+        c = s_star.create_entity("object", "Star C", objectKind="product-strategy:customerSegment")["node"]["id"]
         s_star._create_operator("coherence", a, [b, c], label="serves", direction="->")
         assert measure_spine_connectedness(s_star)["spine_edge_count"] == 2
         _objs, _claims, existing_pairs, neighbors = _load_graph_snapshot(s_star, max_nodes=50)
@@ -523,8 +523,8 @@ def test_memory_consolidation_operator_star_clique_and_outdated(sdk_factory):
     s_impl = sdk_factory()
     try:
         a = s_impl.create_entity("object", "Impl A", objectKind="product")["node"]["id"]
-        b = s_impl.create_entity("object", "Impl B", objectKind="segment")["node"]["id"]
-        c = s_impl.create_entity("object", "Impl C", objectKind="segment")["node"]["id"]
+        b = s_impl.create_entity("object", "Impl B", objectKind="product-strategy:customerSegment")["node"]["id"]
+        c = s_impl.create_entity("object", "Impl C", objectKind="product-strategy:customerSegment")["node"]["id"]
         s_impl._create_operator("IMPL", a, [b, c], direction="<->")
         assert measure_spine_connectedness(s_impl)["spine_edge_count"] == 2
         _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_impl, max_nodes=50)
@@ -535,8 +535,8 @@ def test_memory_consolidation_operator_star_clique_and_outdated(sdk_factory):
     # 4. Legacy outdated=true with status='live' excludes the operator bridge
     s_out = sdk_factory()
     try:
-        a = s_out.create_entity("object", "Out A", objectKind="product")["node"]["id"]
-        b = s_out.create_entity("object", "Out B", objectKind="segment")["node"]["id"]
+        a = s_out.create_entity("object", "Out A", objectKind="product-strategy:capability")["node"]["id"]
+        b = s_out.create_entity("object", "Out B", objectKind="product-strategy:customerSegment")["node"]["id"]
         op_id = s_out._create_operator("coherence", a, [b], label="serves", direction="->")["id"]
         assert measure_spine_connectedness(s_out)["spine_edge_count"] == 1
         s_out._get_proj().g.query(
@@ -1127,7 +1127,7 @@ def test_mixed_kind_star_neutral_related_and_mechanism_coexistence(sdk_factory):
     try:
         pt = s_mix._create_point("statement", "Upstream gate claim", dedup=False)["id"]
         b = s_mix.create_entity("object", "Mix B", objectKind="product")["node"]["id"]
-        c = s_mix.create_entity("object", "Mix C", objectKind="segment")["node"]["id"]
+        c = s_mix.create_entity("object", "Mix C", objectKind="product-strategy:customerSegment")["node"]["id"]
         s_mix._create_operator("coherence", pt, [b, c], direction="->")
         assert measure_spine_connectedness(s_mix)["spine_edge_count"] == 0
         _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_mix, max_nodes=50)
@@ -7226,6 +7226,12 @@ def test_bundle_inline_source_kind_refused_before_prefix(sdk_factory, monkeypatc
 def test_bundle_property_kind_refused_before_prefix(sdk_factory, monkeypatch, layer, prop):
     entity = {"type": layer, "name": "Blocked", prop: "blocked:kind"}
     _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop)
+
+
+def test_bundle_undeclared_object_kind_refused_before_prefix(sdk_factory, monkeypatch):
+    # An installed namespace alone does not make the kind valid.
+    entity = dict(type="object", name="Unknown", objectKind="dev:undeclared")
+    _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, "dev:undeclared")
 
 
 def _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop):

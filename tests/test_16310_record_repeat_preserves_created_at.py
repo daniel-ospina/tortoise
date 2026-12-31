@@ -228,11 +228,11 @@ def _drive_all_scenarios(admin, dsn: str, tmp_path) -> None:
         try:
             with use_record_tenant(*tenant):
                 cedar = sdk.create_entity(
-                    "object", "Cedar Shed", objectKind="core:place")
+                    "object", "Cedar Shed")
                 elm = sdk.create_entity(
                     "subject", "Team Elm", subjectKind="core:team")
                 ash = sdk.create_entity(
-                    "object", "Ash Shed", objectKind="core:place")
+                    "object", "Ash Shed")
                 maple = sdk.create_entity(
                     "subject", "Team Maple", subjectKind="core:team")
             ids = {
@@ -258,7 +258,7 @@ def _drive_all_scenarios(admin, dsn: str, tmp_path) -> None:
                 time.sleep(0.01)
                 with use_record_tenant(*tenant):
                     cedar_repeat = sdk.create_entity(
-                        "object", "Cedar Shed", objectKind="core:place")
+                        "object", "Cedar Shed")
                     elm_repeat = sdk.create_entity(
                         "subject", "Team Elm", subjectKind="core:team")
                 assert cedar_repeat["node"]["id"] == entities["cedar"][2]
@@ -284,7 +284,7 @@ def _drive_all_scenarios(admin, dsn: str, tmp_path) -> None:
             time.sleep(0.01)
             with use_record_tenant(*tenant):
                 sdk.create_entity(
-                    "object", "Cedar Shed", objectKind="core:place",
+                    "object", "Cedar Shed",
                     title="Cedar Shed Annex")
                 sdk.create_entity(
                     "subject", "Team Elm", subjectKind="core:team",
@@ -317,7 +317,7 @@ def _drive_all_scenarios(admin, dsn: str, tmp_path) -> None:
             try:
                 with use_record_tenant(*tenant2):
                     other_obj = sdk2.create_entity(
-                        "object", "Cedar Shed", objectKind="core:place")
+                        "object", "Cedar Shed")
                     other_sub = sdk2.create_entity(
                         "subject", "Team Elm", subjectKind="core:team")
                 other_entities = {
@@ -335,7 +335,7 @@ def _drive_all_scenarios(admin, dsn: str, tmp_path) -> None:
                 time.sleep(0.01)
                 with use_record_tenant(*tenant2):
                     sdk2.create_entity(
-                        "object", "Cedar Shed", objectKind="core:place")
+                        "object", "Cedar Shed")
                     sdk2.create_entity(
                         "subject", "Team Elm", subjectKind="core:team")
                 rows2 = _journal_rows(admin, tenant2)
@@ -396,7 +396,7 @@ def _drive_all_scenarios(admin, dsn: str, tmp_path) -> None:
                     params={"id": legacy_sub_id, "name": "Legacy Team"})
                 with use_record_tenant(*tenant3):
                     legacy_obj = sdk3.create_entity(
-                        "object", "Legacy Shed", objectKind="core:place")
+                        "object", "Legacy Shed")
                     legacy_sub = sdk3.create_entity(
                         "subject", "Legacy Team", subjectKind="core:team")
                 assert legacy_obj["node"]["id"] == legacy_obj_id

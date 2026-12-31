@@ -185,8 +185,8 @@ def test_hosted_api_link_and_candidates_d1a(hosted_client):
         svc_d = sdk.create_entity("object", "Service D", objectKind="product-strategy:component")["node"]["id"]
         g_a = sdk.create_entity("object", "Goal A", objectKind="core:goal")["node"]["id"]
         g_b = sdk.create_entity("object", "Goal B", objectKind="core:goal")["node"]["id"]
-        p_src = sdk.create_entity("object", "Platform", objectKind="dev:service")["node"]["id"]
-        p_dst = sdk.create_entity("object", "Consumer", objectKind="dev:service")["node"]["id"]
+        p_src = sdk.create_entity("object", "Platform", objectKind="product-strategy:component")["node"]["id"]
+        p_dst = sdk.create_entity("object", "Consumer", objectKind="product-strategy:component")["node"]["id"]
         sdk.link_entities("serves", p_src, p_dst)
     finally:
         sdk.close()

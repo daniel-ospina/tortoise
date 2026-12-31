@@ -257,7 +257,7 @@ def seeded(tmp_path, monkeypatch):
     # (§1 — a `live` row with an `endedAt` is CONCLUDED).
     s["topic"] = "capstone-topic"
     s["topic_object"] = sdk._create_object(
-        "capstone-topic", objectKind="core:thing")["id"]
+        "capstone-topic")["id"]
     s["topic_decision"] = sdk.create_entity(
         "event", "The capstone retrieval window ships in Q3.",
         eventKind="decision", status="live",
@@ -286,7 +286,7 @@ def seeded(tmp_path, monkeypatch):
         ["Capstone option A", "Capstone option B"], [], 0)
     s["rank_decision"] = _ranked["decision_id"]
     s["rank_options"] = _ranked["option_ids"]
-    s["object"] = sdk._create_object("Widget", objectKind="core:thing")["id"]
+    s["object"] = sdk._create_object("Widget")["id"]
     s["subject"] = sdk._create_subject("Alice")["id"]
     # ⛔ #15735 — TWO values, because they are two different things now: `id` is
     # the node's immutable canonical identity, `url` is the mutable LOOKUP

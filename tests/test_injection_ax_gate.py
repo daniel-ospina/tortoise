@@ -276,7 +276,7 @@ def _synthetic_noisy_world() -> dict:
     for i in range(1, 6):
         objects.append({
             "key": f"noun_{i}", "name": f"Atlas API gateway artifact item {i}",
-            "objectKind": "artifact", "status": "live"})
+            "objectKind": "core:workflow", "status": "live"})
     return {
         "objects": objects,
         "events": [

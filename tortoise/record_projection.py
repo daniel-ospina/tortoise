@@ -2295,7 +2295,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     "SessionRecorded": Mutation(
         NodeSnapshot(Node("session", "Session", "id"), path=None, key_from="id"),
-        note="four records per capture, merged onto one row — see the "
+        note="partial capture and commit records merge onto one row — see the "
              "first-writer-wins / last-writer-wins split below. #9599: a BLANK "
              "session id is NOT refused here, deliberately — the RECORD keeps "
              "what the client sent (it is the faithful carrier, and a Postgres "
@@ -2311,8 +2311,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     # ── §9.1's narrative carrier (#9555, R7) ─────────────────────────────────
     NARRATIVE_RECORD_TYPE: Mutation(
         NoRecordEffect(
-            "#9555/R7 — the §9.1 narrative's own carrier, emitted by the layer-1 "
-            "commit path (`hosted_api._execute_commit_writes`) so the narrative "
+            "#9555/R7 — the §9.1 narrative's own carrier, emitted by hosted "
+            "capture and commit so the narrative "
             "and the raw turn text have a home in the record instead of only a "
             "field on whichever row happened to hold them. It materialises NO "
             "node on purpose: §9.1 places the narrative 'not in the graph, not a "
@@ -5619,6 +5619,10 @@ def _upsert_statement(
                     "THEN event.event_status ELSE EXCLUDED.event_status END"
                 )
             return f"{column} = CASE WHEN {_ev_stale_sql} THEN event.{column} ELSE EXCLUDED.{column} END"
+        if node.table == "session" and column in (
+                "commit_count", "draft_count", "value_nodes_created"):
+            # A delayed snapshot of cumulative commit totals cannot undo a later commit.
+            return f"{column} = GREATEST(session.{column}, EXCLUDED.{column})"
         if node.table == "session" and column == "actor_user_id":
             # A later commit can update a session without changing who created it.
             return "actor_user_id = COALESCE(session.actor_user_id, EXCLUDED.actor_user_id)"

@@ -148,7 +148,7 @@ WHAT IS MODELLED, so a reader (and a reviewer) can bound what is left
 The writer's decision is DELEGATED wherever it is a pure function, and re-derived
 only where it is not:
 
-* the emitted-entity key `(name, bare kind)`, the slot cleaning (`_clean_slots`,
+* the binder's kind comparison (`_normalize_kind`), the slot cleaning (`_clean_slots`,
   including the #5060/confidence coercion), the dedupe key (`_norm`), the relation
   arrival rule (`_relation_candidates`), the relation keep predicate
   (`_assemble_relations`) and the #10360 value-fidelity refusal
@@ -159,9 +159,8 @@ only where it is not:
   disclosure paths alike — and it models the four drops that discard a carrier whole
   (empty content after the clamp; point duplicate; event duplicate; the #10360
   refusal; a nameless entity);
-* the CHANNELS are the writer's: `about_entities` is points-only (an Event's entries
-  materialize no `about*` edge, #8653), a §5 Subject-kind name is skipped by the
-  topic channel for the binder (#1370/#4934), the binder is point-only, and its target
+* Points and Events both carry Object topics via `about_entities` (#8653).
+  Subject topics require explicit slots (#1370/#4934). The binder's target
   lookup is LABEL-scoped — an `object` slot naming a Subject-kind entity cannot bind,
   and a `subject` slot naming an entity a guard REDIRECTED away from the subject
   label (an `owner/name` declared `core:naturalPerson` lands `core:Project`) cannot
@@ -412,19 +411,13 @@ def _bound_slot_keys(item: dict, bucket: str,
                      master: dict | None = None,
                      slot_targets: dict[tuple[str, str], str | None] | None = None
                      ) -> tuple[set[tuple[str, str]], list[str]]:
-    """The slot references that become an EDGE — `bind_point_subjects`' own gates.
+    """Score the shared Point and Event binder's emission-time gates.
 
-    The writer's gates on a fresh graph:
-
-    * **POINTS ONLY.** `subject_binding._ROLE_TARGET` is subject/object and its only
-      call site is `bind_point_subjects` (`sdk.py`), so an EVENT's slot refs are
-      validated and then never bound — no edge (#15960 review).
     * **subject/object ONLY.** The `event` role is event-as-CONTENT (#1417 B2):
       `_resolve_slot_refs` passes it through untouched and NOTHING resolves it
       (#11021).
-    * **`(name, bare kind)`**, the Layer 1 key (`commit_schema.entity_keys`) — its
-      `SlotRef.kind` is a REQUIRED non-empty field, and `_resolve_slot_refs` DROPS a
-      ref that does not match.
+    * **Name and kind.** Layer 1 checks a bare kind, but the binder also
+      requires the stored kind to agree, including any non-core namespace.
     * **THE BINDER'S OWN REFUSALS.** A `subject` whose kind the §5 vocabulary does
       not declare is refused (`is_subject_kind`, D2), and any role whose
       `confidence` is not ``bound`` (``decide_binding``: fail-closed below
@@ -449,23 +442,13 @@ def _bound_slot_keys(item: dict, bucket: str,
 
     keys: set[tuple[str, str]] = set()
     unbound: list[str] = []
+    if bucket not in ("point", "event"):
+        return keys, unbound
     emitted = entity_keys.emitted if entity_keys else {}
     slot_targets = slot_targets or {}
     slots = _cleaned_slots(item, master, entity_keys)
     for role in ("subject", "object"):
         refs = slots.get(role) or []
-        if bucket != "point":
-            # ⛔ An EVENT's slots are cleaned and `_resolve_slot_refs`-filtered like
-            # a Point's, and then NOTHING binds them (`bind_point_subjects` is the
-            # only binder and it is point-only) — so each one buys no edge. Only the
-            # ones naming no emitted entity are reported, because those are the ones
-            # the write path takes something away from; a resolvable event slot is a
-            # reference the model got right and the graph simply does not carry.
-            unbound.extend(f"{r['name']} [{r['kind']}] (event slots bind nothing)"
-                           for r in refs
-                           if not any(_bare_kind(k) == _bare_kind(r["kind"])
-                                      for k in emitted.get(r["name"], ())))
-            continue
         for ref in refs:
             name, kind = ref["name"], ref["kind"]
             tag = f"{name} [{kind}]"
@@ -492,7 +475,7 @@ def _bound_slot_keys(item: dict, bucket: str,
                 unbound.append(f"{tag} (confidence does not bind)")
                 continue
             if slot_targets.get(target) != normalized:
-                unbound.append(f"{tag} (slot does not resolve against emitted entities)")
+                unbound.append(f"{tag} (kind_mismatch: stored as {slot_targets.get(target)})")
                 continue
             keys.add((identity, normalized))
     return keys, unbound
@@ -740,7 +723,7 @@ def _entity_ref_keys(embed_list: dict,
 
     An Object is connected when a Point/Event is ABOUT it — the product's most
     common Object linkage — and an entity carries neither field itself (#15960
-    review). Returned as (``about_entities`` names, BOUND point-slot keys) so each
+    review). Returned as (``about_entities`` names, bound slot keys) so each
     is compared in the key the writer actually uses for it, and so a slot the binder
     refuses credits nothing.
 
@@ -753,9 +736,7 @@ def _entity_ref_keys(embed_list: dict,
     for label, key, *_rest in BUCKETS:
         for item in _payload_items(embed_list, label, key):
             about, _ignored = _about_entity_names(item)
-            # ⛔ the topic channel is points-only (#8653): an Event's `about_entities`
-            # names nothing the graph connects.
-            if label == "point":
+            if label in ("point", "event"):
                 names |= about - (subject_names or set())
             slot_keys, _unbound = _bound_slot_keys(item, label, entity_keys, master,
                                                    slot_targets)
@@ -799,27 +780,19 @@ def _unbound_slot_refs(embed_list: dict, entity_keys: _SlotEntityIndex,
                        master: dict | None = None,
                        subject_names: set[str] | None = None,
                        slot_targets: dict[tuple[str, str], str | None] | None = None,
-                       entity_names: set[str] | None = None) -> list[str]:
+                       held_topic_names: set[str] | None = None) -> list[str]:
     """References that buy no edge but refuse nothing — the session still commits.
 
-    Four arms, none of which refuses Layer 1 — each costs an edge and nothing else,
+    These references do not refuse Layer 1 — each costs an edge and nothing else,
     which is why none of them may be reported as a session failure:
 
-    * a slot whose ``(name, bare kind)`` no emitted entity carries — DROPPED by
-      `_resolve_slot_refs` before Layer 1 runs;
+    * a slot whose name or kind fails resolution or the binder's kind check;
     * a slot past that gate that the BINDER refuses (a `subject` whose kind is not a
       §5 Subject kind, or a confidence that does not bind) — journaled, not silent;
-    * an EVENT's slot naming no emitted entity — the same filter applies to event
-      slots, and nothing would bind them anyway;
     * a non-string ``about_entities`` entry — FILTERED by the extractor; and
     * an ``about_entities`` entry naming a §5 SUBJECT-kind entity — the writer skips
       the topic channel for those (the binder owns that edge and reads `slots`), so
-      no `aboutObject` edge is created (#1370/#4934); and
-    * any RESOLVING ``about_entities`` entry on an EVENT — the topic channel is
-      points-only, so an event's entries materialize no `about*` edge at all (#8653).
-      ⛔ only the RESOLVING ones: an entry that names no emitted entity is a Layer-1
-      refusal and belongs to `_unresolved_about_refs` alone, and reporting it in BOTH
-      lists put one reference in two mutually exclusive modes (round-8 review).
+      no `aboutObject` edge is created (#1370/#4934).
     """
     out: set[str] = set()
     for label, key, *_rest in BUCKETS:
@@ -831,16 +804,11 @@ def _unbound_slot_refs(embed_list: dict, entity_keys: _SlotEntityIndex,
             about, ignored = _about_entity_names(item)
             out |= {f"{repr(x)[:40]} (not a string — filtered before the payload)"
                     for x in ignored}
-            if label != "point":
-                # the topic channel is points-only (#8653) — disclosed, not silently
-                # ignored, so a reader does not read the entry as connectivity.
-                out |= {f"{n} (an EVENT's about_entities materializes no edge — the "
-                        f"topic channel is points-only, #8653)"
-                        for n in about if n in (entity_names or set())}
-            else:
-                out |= {f"{n} (subject-kind: the binder owns that edge and reads slots, "
-                        f"not about_entities)"
-                        for n in about if n in (subject_names or set())}
+            out |= {f"{n} (subject-kind: the binder owns that edge and reads slots, "
+                    f"not about_entities)"
+                    for n in about if n in (subject_names or set())}
+            out |= {f"{n} (kind_conflict: classification held)"
+                    for n in about & (held_topic_names or set())}
             _, unbound = _bound_slot_keys(item, label, entity_keys, master, slot_targets)
             out.update(unbound)
     return sorted(out)
@@ -1502,7 +1470,8 @@ def _is_linked(p: dict, bucket: str = "",
                entity_keys: _SlotEntityIndex | None = None,
                master: dict | None = None,
                subject_names: set[str] | None = None,
-               slot_targets: dict[tuple[str, str], str | None] | None = None) -> bool:
+               slot_targets: dict[tuple[str, str], str | None] | None = None,
+               held_topic_names: set[str] | None = None) -> bool:
     """Is this item connected to the rest of the emitted operating model?
 
     Five ways, any of which is connectivity — and each is the reference the WRITE
@@ -1515,11 +1484,9 @@ def _is_linked(p: dict, bucket: str = "",
       ⛔ and a reference naming a §5 SUBJECT-kind entity is NOT an edge either: the
       writer skips the topic channel there (`sdk.py`: `if _n in
       subject_entity_names: continue`) because the BINDER owns that edge, and the
-      binder reads the point's `slots`, not its `about_entities` (#1370/#4934);
-    * ``subject``/``object`` slots on a POINT that `bind_point_subjects` actually
-      BINDS — resolved by name and normalized kind AND past its subject-kind and
-      confidence gates. ⛔ NOT an Event's slots (nothing binds them) and NOT the
-      ``event`` role (event-as-CONTENT, nothing resolves it — #11021/#1417). A
+      binder reads explicit slots (#1370/#4934);
+    * ``subject``/``object`` slots on Points and Events that pass the shared kind,
+      target and confidence gates. The event-as-content role is excluded. A
       refused slot costs connectivity only, so it does not block the other routes;
     * ``referenced`` — the item IS one of those: an Object named by a claim is
       connected to it, though an entity carries neither field itself;
@@ -1545,20 +1512,8 @@ def _is_linked(p: dict, bucket: str = "",
         # this module exists to remove. (A non-string entry is a different thing: the
         # extractor filters it, so it refuses nothing and credits nothing.)
         return False
-    # ⛔ The `about_entities` TOPIC CHANNEL is POINTS-ONLY: it is written inside
-    # `for pt in payload.get("points", …)` (`sdk.py`, `if dedup == DEDUP_NEW:` →
-    # `for name in (pt.get("about_entities") or [])`), and the EVENTS loop says so
-    # outright — "it is NOT materialized as an `about*` edge on this path (a
-    # separate, pre-existing gap — #8653)". So an Event's `about_entities` buys no
-    # edge at all, and applying the route to every bucket inflated the headline for
-    # the WHOLE event bucket (round-7 review).
-    # ⛔ A §5 SUBJECT-kind name buys NO edge on this route either: `sdk.py` skips the
-    # topic channel for it (`if _n in subject_entity_names: continue`, #1370/#4934)
-    # because the binder owns that edge — and the binder reads the point's `slots`,
-    # which the slot arm below already covers. Crediting it here inflates the
-    # headline on the COMMONEST Object kinds (team/organization/role/person), which
-    # is the over-count this module exists to remove.
-    if bucket == "point" and about & (names - (subject_names or set())):
+    # Both writers skip loose Subject names. Only a gated slot can link one.
+    if about & (names - (subject_names or set()) - (held_topic_names or set())):
         return True
     slot_keys, _unbound = _bound_slot_keys(p, bucket, entity_keys, master, slot_targets)
     if slot_keys:
@@ -1747,10 +1702,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # `(name, kind)`, so `entity_names` here is the set the writer's Layer 1 sees.
     entity_items = _payload_items(embed_list, "entity", "entities")
     entity_names = [_name_of(e, "entity") for e in entity_items]
-    # The writer's two entity keys: Layer 1 resolves an `about_entities` entry by
-    # NAME equality, and a slot reference by `(name, bare kind)`. Kept exact (only
-    # stripped) — a case- or whitespace-folding comparison here would credit a
-    # reference the write path refuses.
+    # Loose references use exact names. Slots also need the binder's kind match.
     emitted_names = {n.strip() for n in entity_names if n.strip()}
     # Actor recovery also needs the namespace that Layer 1 strips.
     from tortoise.entity_resolver import normalize_entity_name
@@ -1768,7 +1720,8 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
     # edge and must not credit connectivity (round-5 review). The predicate is fed the
     # PAYLOAD spelling, because `is_subject_kind` is a RAW comparison: the bare/lowered
     # form answered True for `Core:Team`, where both write doors answer False.
-    from tortoise.kind_fallbacks import bare_kind, is_specific_kind
+    from tortoise.entity_identity import kind_conflict_holds
+    from tortoise.kind_fallbacks import is_specific_kind
     from tortoise.kind_guards import resolve as _guard_resolve
     from tortoise.subject_binding import _normalize_kind
     from tortoise.subject_binding import is_subject_kind as _is_subject_kind
@@ -1793,40 +1746,41 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
         kind = guard.kind if guard.changed and guard.kind else payload_kind
         return guard.layer, _normalize_kind(kind)
 
-    # Capture checks siblings on the declared label before a guard can move
-    # a Subject onto the same Object as an independent declaration.
-    declarations = []
-    sibling_kinds: dict[tuple[str, str], set[str]] = {}
-    for entity in slot_entities:
-        name, kind = _item_name(entity), _entity_payload_kind(entity)
-        label = "subject" if _is_subject_kind(kind) else "object"
-        declared = (normalize_entity_name(name) or name, label)
-        declarations.append((name, kind, declared))
-        if is_specific_kind(kind):
-            sibling_kinds.setdefault(declared, set()).add(bare_kind(kind))
-
-    # Surviving writes share the landed node in capture order. A fallback
-    # carries no classification and cannot overwrite a stored kind.
+    kind_refs = [
+        {"name": _item_name(e), "kind": _entity_payload_kind(e),
+         "label": "Subject" if _is_subject_kind(_entity_payload_kind(e)) else "Object"}
+        for e in slot_entities
+    ]
+    held = kind_conflict_holds(None, kind_refs)
     slot_targets: dict[tuple[str, str], str | None] = {}
-    for name, payload_kind, declared in declarations:
-        if len(sibling_kinds.get(declared, ())) > 1:
-            slot_targets.setdefault(declared, None)
+    subject_names: set[str] = set()
+    kept_object_names: set[str] = set()
+    for i, ref in enumerate(kind_refs):
+        name, payload_kind = ref["name"], ref["kind"]
+        identity = normalize_entity_name(name) or name
+        if i in held:
+            declared = ref["label"].lower()
+            slot_targets.setdefault((identity, declared), None)
+            if declared == "subject":
+                subject_names.add(name)
             continue
         role, kind = _landed_slot_target(name, payload_kind)
-        target = (declared[0], role)
+        target = (identity, role)
         if target not in slot_targets or is_specific_kind(kind):
             slot_targets[target] = kind
-    subject_names = {
-        _item_name(e) for e in entity_items
-        if _landed_slot_target(_item_name(e), _entity_payload_kind(e))[0] == "subject"}
-    referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master, subject_names,
-                                  slot_targets)
+        if role == "subject":
+            subject_names.add(name)
+        else:
+            kept_object_names.add(name)
+    held_topic_names = {kind_refs[i]["name"] for i in held} - kept_object_names
+    referenced = _entity_ref_keys(embed_list, emitted_slot_keys, master,
+                                  subject_names | held_topic_names, slot_targets)
     dangling_refs = _unresolved_about_refs(embed_list, emitted_names)
     unbound_refs = _unbound_slot_refs(embed_list, emitted_slot_keys, master,
-                                      subject_names, slot_targets, emitted_names)
-    kept_relations = _kept_relations(embed_list, entity_names)
+                                      subject_names, slot_targets, held_topic_names)
     # EXACT spellings — the writer resolved these against emitted entity names, and
     # folding them would credit a case-distinct Object the edge does not touch.
+    kept_relations = _kept_relations(embed_list, entity_names)
     relations = {str(rel.get(side) or "").strip()
                  for rel in kept_relations for side in ("src", "dst")} - {""}
     # ⛔ ONE identity reader for the operator count, its materialised-target ledger
@@ -1862,7 +1816,7 @@ def score(rows: list[dict], embed_list: dict, threshold: float, *,
                            if emitted_kind else None)
             linked = _is_linked(item, bucket, relations, operators, referenced,
                                 emitted_names, emitted_slot_keys, master, subject_names,
-                                slot_targets)
+                                slot_targets, held_topic_names)
 
         results.append(
             {

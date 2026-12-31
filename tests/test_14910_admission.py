@@ -17,6 +17,8 @@ became nodes — and the ``non_entities`` list this file's fixtures quote).
 """
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 
 from tortoise.admission import (
@@ -827,3 +829,99 @@ def test_invented_wrapper_heads_demoted_unless_stated_in_source(
     assert {sing_name, plur_name} <= {e["name"] for e in singular_in_source["entities"]}, (
         singular_in_source
     )
+
+
+def test_admission_demotes_session_placeholders_and_indicator_readings():
+    """(1) Fail if grounded noise mints entities or its evidence is lost.
+    (2) All names occur verbatim. Swarm names a product, not a generic agent.
+    """
+    noise = {
+        "the user": "core:naturalPerson", "the main session": "core:team",
+        "The User": "core:naturalPerson", "the  main session": "core:team",
+        "parent agent": "core:role", "background worker": "core:role",
+        "swarm": "core:agent", "conversion rate = 12.5%": "core:indicator",
+        "latency fell to 42 ms": "core:indicator",
+        "queue depth = 42": "core:indicator",
+        "Requests under 250 ms": "core:indicator",
+        "Latency wobbled above 250 ms": "core:indicator",
+        "76%": "core:indicator", "38/50": "core:indicator",
+        "p95 latency 4.2 s": "core:indicator",
+        "delivery time = 2 days": "core:indicator",
+        "conversion at 12.5%": "core:indicator",
+        "Response time 2 days": "core:indicator",
+        "Last 30 days": "core:indicator", "Next 2 weeks": "core:indicator",
+        "Last 7 days": "core:indicator", "Past 24 hours": "core:indicator",
+        "30 days": "core:indicator", "MTTR 2 hours": "core:indicator",
+        "Median wait 45 seconds": "core:indicator",
+        "Churn hit 4.2%": "core:indicator",
+    }
+    real = {
+        "User Research": "core:team", "Atlas background worker": "core:role",
+        "conversion rate": "core:indicator", "p95 latency": "core:indicator",
+        "Q4 conversion rate": "core:indicator",
+        "p95 latency target 250 ms": "core:indicator",
+        "99.9% uptime": "core:indicator",
+        "24/7 support uptime": "core:indicator",
+        "Error rate under 1%": "core:indicator",
+        "Customers with account age >= 30 days": "core:indicator",
+        "Trials <= 7 days": "core:indicator",
+        "Retention at 30 days": "core:indicator",
+        "Orders with delivery time 2 days": "core:indicator",
+        "Retention by cohort age 30 days": "core:indicator",
+        "Tickets older than 24 hours": "core:indicator",
+        "Orders shipped within 2 days": "core:indicator",
+        "Revenue per 30 days": "core:indicator",
+        "Customers inactive for 30 days": "core:indicator",
+        "Discount 25%": "core:target", "Background Worker": "core:Project",
+        "Swarm": "core:product", "the team": "core:team", "the owner": "core:role",
+    }
+    batch = {"entities": [{"name": n, "kind": k} for n, k in (noise | real).items()]}
+    reading = {"content": "conversion rate = 12.5%", "value": 12.5, "unit": "%",
+               "about_entities": ["conversion rate = 12.5%"]}
+    batch["events"] = [deepcopy(reading)]
+    edus = [{"role": "user", "text": "We tracked " + ", ".join(noise | real)}]
+    result = admit_entities(batch, edus=edus, source="session:topics")
+    assert {e["name"] for e in result["entities"]} == set(real)
+    assert result["stats"]["session_placeholder"] == 7
+    assert {e["name"] for e in result["demoted"] if e["source"] == "session:topics"} == set(noise)
+    assert result["admitted_events"] == [reading]
+    mention = next(e for e in result["demoted"] if e["name"] == reading["content"])
+    assert mention["quote"] == reading["content"]
+    assert mention["supports"][0]["section"] == "events"
+    document = admit_entities(batch, edus=edus, source="guide.md")
+    assert "the user" in {e["name"] for e in document["entities"]}
+
+
+def test_indicator_window_qualifier_must_belong_to_the_grounded_mention():
+    """A shortened name can omit a window preposition present in its source."""
+    batch = {"entities": [{"name": name, "kind": "core:indicator"} for name in
+                          ("Retention 30 days", "MTTR 2 hours", "Last 7 days")]}
+    text = ("We track Retention at 30 days. We observed MTTR 2 hours. "
+            "We adopted Last 7 days as our primary metric.")
+    result = admit_entities(batch, edus=[{"role": "user", "text": text}], source="session:topics")
+    assert [e["name"] for e in result["entities"]] == ["Retention 30 days"]
+    assert {e["name"] for e in result["demoted"]} == {"MTTR 2 hours", "Last 7 days"}
+
+
+def test_slot_only_mentions_retain_evidence_for_the_matching_entity():
+    """Collect evidence before the writer prunes references to demoted entities."""
+    name = "conversion rate = 12.5%"
+    quote = f"We measured {name} yesterday"
+    ref = {"name": name, "kind": "indicator", "confidence": 0.9}
+    subject = {"name": "the user", "kind": "core:naturalPerson"}
+    event = {"id": "ev_reading", "content": "Conversion was measured", "quote": quote,
+             "slots": {"object": [ref], "subject": [{**subject, "confidence": 0.9}]}}
+    batch = {
+        "entities": [{"name": name, "kind": "core:indicator"}, subject],
+        "points": [{"content": "Unrelated", "slots": {
+            "object": [{**ref, "kind": "dev:indicator"}, {**ref, "name": "other"}],
+            "event": [ref]}}],
+        "events": [deepcopy(event)],
+    }
+    result = admit_entities(batch, edus=_raw(quote, "the user"), source="session:topics")
+    assert result["admitted_events"] == [event]
+    assert {m["name"] for m in result["demoted"]} == {name, "the user"}
+    for mention in result["demoted"]:
+        assert mention["quote"] == quote
+        assert mention["supports"] == [
+            {"section": "events", "content": event["content"], "point_id": event["id"]}]

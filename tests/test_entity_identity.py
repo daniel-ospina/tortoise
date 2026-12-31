@@ -439,7 +439,7 @@ class TestFileHumanApproval:
     def test_single_live_name_resolves(self, sdk_factory):
         sdk = sdk_factory()
         sdk._create_subject("approver-x", "analyst")
-        obj = sdk._create_object("artifact-x", "thing")
+        obj = sdk._create_object("artifact-x")
         result = sdk._record_decision(
             approver_id="approver-x", artifact_id="artifact-x",
             point_ids=[self._claim(sdk)["id"]])
@@ -483,7 +483,7 @@ class TestFileHumanApproval:
                      "subjectKind:'person', status:'live'})")
         proj.g.query("CREATE (n:Source {id:'src-1', url:'alice', "
                      "status:'live'})")
-        obj = sdk._create_object("artifact-w", "thing")
+        obj = sdk._create_object("artifact-w")
         with pytest.raises(AmbiguousEntityName):
             sdk._record_decision(
                 approver_id="alice", artifact_id=obj["id"],
@@ -497,7 +497,7 @@ class TestFileHumanApproval:
         proj = sdk._get_proj()
         proj.g.query("CREATE (s:Subject {id:'X', name:'n1', status:'live'})")
         proj.g.query("CREATE (s:Subject {id:'X', name:'n2', status:'live'})")
-        obj = sdk._create_object("artifact-q", "thing")
+        obj = sdk._create_object("artifact-q")
         with pytest.raises(AmbiguousEntityName):
             sdk._record_decision(
                 approver_id="n1", artifact_id=obj["id"],
@@ -1519,7 +1519,7 @@ class TestThe12120BlankNameBlindSpot:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            made = sdk._create_object("   ", "document")
+            made = sdk._create_object("   ")
             assert made and made.get("name") == "   ", made
             # read back BY ID: the point of the test is that equality cannot.
             row = g.query("MATCH (o:Object {id:$id}) RETURN o.name, size(o.name)",

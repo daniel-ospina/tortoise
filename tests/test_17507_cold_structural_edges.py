@@ -71,13 +71,13 @@ def _cold_world(sdk: TortoiseSDK) -> dict:
     """Create endpoints for every structural family this issue names."""
     dec_id = sdk._create_event("Cold structural decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Cold option A", objectKind="core:concept", status="draft"
+        "object", "Cold option A", objectKind="core:WorkItem", status="draft"
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Cold option B", objectKind="core:concept", status="draft"
+        "object", "Cold option B", objectKind="core:WorkItem", status="draft"
     )["node"]["id"]
     opt_c = sdk.create_entity(
-        "object", "Cold option C", objectKind="core:concept", status="draft"
+        "object", "Cold option C", objectKind="core:WorkItem", status="draft"
     )["node"]["id"]
     goal = sdk.create_entity(
         "object", "Cold top goal", objectKind="core:goal", status="live"
@@ -177,8 +177,9 @@ def test_cold_endpoint_validation_guards_still_refuse(journal_sdk):
 
     sdk = journal_sdk
     world = _cold_world(sdk)
-    owner_a = sdk.create_entity("object", "Cold comp A", objectKind="core:concept")["node"]["id"]
-    owner_b = sdk.create_entity("object", "Cold comp B", objectKind="core:concept")["node"]["id"]
+    # Untyped Objects let the pre-existing ownership reach the cycle guard.
+    owner_a = sdk.create_entity("object", "Cold comp A")["node"]["id"]
+    owner_b = sdk.create_entity("object", "Cold comp B")["node"]["id"]
     assert sdk.link_entities("ownedBy", owner_a, owner_b)["created"] is True
     non_doc_src = sdk.register_source("session:17507-non-doc", "agentSession")["url"]
     _evict_from_falkor(sdk, [
@@ -245,10 +246,8 @@ def test_postgres_record_parity_for_cold_structural_edges(tmp_path, monkeypatch)
             src_id = sdk._get_proj().g.query(
                 "MATCH (s:Source {url:$url}) RETURN s.id LIMIT 1", params={"url": src_url},
             ).result_set[0][0]
-            owner_a = sdk.create_entity(
-                "object", "PG comp A", objectKind="core:concept")["node"]["id"]
-            owner_b = sdk.create_entity(
-                "object", "PG comp B", objectKind="core:concept")["node"]["id"]
+            owner_a = sdk.create_entity("object", "PG comp A")["node"]["id"]
+            owner_b = sdk.create_entity("object", "PG comp B")["node"]["id"]
             assert sdk.link_entities("ownedBy", owner_a, owner_b)["created"] is True
 
             _evict_from_falkor(sdk, [

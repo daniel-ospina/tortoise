@@ -48,6 +48,18 @@ def _load_decide_script():
 def _seed_graph(sdk, seed: dict) -> dict[str, str]:
     ids: dict[str, str] = {}
     for ent in seed.get("entities") or []:
+        if ent.get("historical"):
+            # Historical stored kind: the public create door refuses undeclared
+            # kinds, but discovery must still read rows written before it.
+            entry_id = f"obj-historical-{ent['key']}"
+            sdk._get_proj()._upsert_object({
+                "id": entry_id,
+                "name": ent["name"],
+                "objectKind": ent["kind"],
+                "object_kind": ent["kind"],
+            })
+            ids[ent["key"]] = entry_id
+            continue
         created = sdk.create_entity(
             "object", ent["name"], objectKind=ent["kind"]
         )

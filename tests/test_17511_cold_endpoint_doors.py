@@ -448,13 +448,13 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
     sdk = journal_sdk
     decision = sdk._create_event("cold choice decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Option A cold", objectKind="core:concept", status="draft"
+        "object", "Option A cold", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Option B cold", objectKind="core:concept", status="draft"
+        "object", "Option B cold", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_c = sdk.create_entity(
-        "object", "Option C hot", objectKind="core:concept", status="draft"
+        "object", "Option C hot", objectKind="core:Object", status="draft"
     )["node"]["id"]
 
     created = sdk._choice_set_write(
@@ -470,11 +470,11 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
         "name": "cold choice decision",
     }
     store.nodes[("Object", opt_a)] = {
-        "id": opt_a, "name": "Option A cold", "objectKind": "core:concept",
+        "id": opt_a, "name": "Option A cold", "objectKind": "core:Object",
         "status": "draft",
     }
     store.nodes[("Object", opt_b)] = {
-        "id": opt_b, "name": "Option B cold", "objectKind": "core:concept",
+        "id": opt_b, "name": "Option B cold", "objectKind": "core:Object",
         "status": "draft",
     }
     store.has_member[decision] = {opt_a, opt_b}
@@ -536,7 +536,8 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
 @pytest.mark.parametrize("evict", ["member", "source", "after"])
 def test_cold_choice_batch_retry(journal_sdk, word, evict):
     sdk = journal_sdk
-    source, member = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+    kind = "core:WorkItem" if word == "hasPart" else "core:Object"
+    source, member = [sdk.create_entity("object", name, objectKind=kind)["node"]["id"]
                       for name in ("Oak", "Gamma")]
     bundle = {"choice_sets": [{"source": source, "word": word, "members": [member]}]}
     if evict == "after":
@@ -581,7 +582,7 @@ def test_unrelated_denial_cannot_revive_replaced_member(journal_sdk, rebuild, un
     from tortoise.exceptions import BundleValidationError
 
     sdk = journal_sdk
-    a, b, c, d = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+    a, b, c, d = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
                   for name in ("Oak", "Pine", "Maple", "Birch")]
     original = {"entities": [{"type": "event", "ref": "u", "name": "Fresh",
                               "eventKind": "occurrence"}],
@@ -606,7 +607,7 @@ def test_choice_projection_is_per_binding(journal_sdk, case):
     from tortoise.exceptions import BundleValidationError
 
     sdk = journal_sdk
-    a, b, c = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+    a, b, c = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
                for name in ("Oak", "Pine", "Maple")]
     one = {"choice_sets": [{"source": a, "word": "hasMember", "members": [b]}]}
     both = {"choice_sets": [{"source": a, "word": "hasMember", "members": [b, c]}]}
@@ -621,7 +622,7 @@ def test_choice_projection_is_per_binding(journal_sdk, case):
                                params={"id": b}).result_set[0][0]
         assert sdk.delete_knowledge(b)
         new = sdk.create_entity("object", "Replacement", _server_id=b, createdAt=birth,
-                                objectKind="core:concept")
+                                objectKind="core:Object")
         assert new["node"]["createdAt"] == birth
     if case == "plain":
         assert sdk.manage_choices(operation="add", source=a, word="hasMember", members=[b, c])["ok"]
@@ -658,7 +659,7 @@ def test_choice_projection_is_per_binding(journal_sdk, case):
 
 def test_denied_fresh_member_keeps_original_carrier(journal_sdk):
     sdk = journal_sdk
-    source = sdk.create_entity("object", "Oak", objectKind="core:concept")["node"]["id"]
+    source = sdk.create_entity("object", "Oak", objectKind="core:Object")["node"]["id"]
     bundle = {"entities": [{"type": "event", "ref": "u", "name": "Fresh",
                             "eventKind": "occurrence"}],
               "choice_sets": [{"source": source, "word": "hasMember", "members": ["u"]}]}
@@ -676,7 +677,7 @@ def test_resident_choice_carrier_requires_cache_or_skipped_write(journal_sdk, de
     from tortoise.exceptions import BundleValidationError
 
     sdk = journal_sdk
-    source, member = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+    source, member = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
                       for name in ("Oak", "Gamma")]
     bundle = {"choice_sets": [{"source": source, "word": "hasMember", "members": [member]}]}
     with cache_fold_denial_scope(_DENIAL if denied else None):
@@ -704,7 +705,7 @@ def test_legacy_event_choice_carrier(journal_sdk, as_source):
     sdk = journal_sdk
     graph = sdk._get_proj().g
     event = sdk._create_event("Meeting", "meeting")["id"]
-    obj = sdk.create_entity("object", "Oak", objectKind="core:concept")["node"]["id"]
+    obj = sdk.create_entity("object", "Oak", objectKind="core:Object")["node"]["id"]
     with _live_write_scope("test_legacy_event"):
         graph.query("MATCH (e:Event) SET e.eventId=$key REMOVE e.id", params={"key": event})
     source, member = (event, obj) if as_source else (obj, event)
@@ -725,7 +726,7 @@ def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk, deleted):
     from tortoise.exceptions import BundleValidationError
 
     sdk = journal_sdk
-    source, member, extra = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+    source, member, extra = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
                              for name in ("Oak", "Gamma", "Pine")]
     item = {"source": source, "word": "hasMember", "members": [member]}
     # Keep another carrier alive across an edge-only deletion so the set
@@ -743,7 +744,7 @@ def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk, deleted):
         sdk._mark_cache_skipped_write()
         assert sdk.delete_knowledge(key)
         replacement = sdk.create_entity("object", "Replacement", _server_id=key,
-                                        objectKind="core:concept",
+                                        objectKind="core:Object",
                                         **({"createdAt": birth} if deleted == "same_birth" else {}))
         if deleted == "same_birth":
             assert birth and replacement["node"]["createdAt"] == birth
@@ -766,15 +767,15 @@ def test_cold_choice_set_jsonl_fallback(journal_sdk):
     sdk = journal_sdk
     decision = sdk._create_event("jsonl cold decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "JSONL Option A", objectKind="core:concept",
+        "object", "JSONL Option A", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "JSONL Option B", objectKind="core:concept",
+        "object", "JSONL Option B", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     opt_c = sdk.create_entity(
-        "object", "JSONL Option C", objectKind="core:concept",
+        "object", "JSONL Option C", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     created = sdk._choice_set_write(
@@ -830,7 +831,7 @@ def test_cold_membership_edge_failure_emits_no_journal(
     sdk = journal_sdk
     decision = sdk._create_event("cold failure decision", "decision")["id"]
     opt = sdk.create_entity(
-        "object", "Cold failure option", objectKind="core:concept",
+        "object", "Cold failure option", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     pg_nodes = {
@@ -840,7 +841,7 @@ def test_cold_membership_edge_failure_emits_no_journal(
         },
         ("Object", opt): {
             "id": opt, "name": "Cold failure option",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
     }
 
@@ -883,10 +884,10 @@ def test_preexisting_member_edge_not_deleted_by_rollback(
     sdk = journal_sdk
     decision = sdk._create_event("cold preexisting decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Preexisting A", objectKind="core:concept", status="draft",
+        "object", "Preexisting A", objectKind="core:Object", status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Preexisting B", objectKind="core:concept", status="draft",
+        "object", "Preexisting B", objectKind="core:Object", status="draft",
     )["node"]["id"]
     pg_nodes = {
         ("Event", decision): {
@@ -895,11 +896,11 @@ def test_preexisting_member_edge_not_deleted_by_rollback(
         },
         ("Object", opt_a): {
             "id": opt_a, "name": "Preexisting A",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
         ("Object", opt_b): {
             "id": opt_b, "name": "Preexisting B",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
     }
 
@@ -972,10 +973,10 @@ def test_partial_member_edges_roll_back_before_journal(
     sdk = journal_sdk
     decision = sdk._create_event("cold partial decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Partial A", objectKind="core:concept", status="draft",
+        "object", "Partial A", objectKind="core:Object", status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Partial B", objectKind="core:concept", status="draft",
+        "object", "Partial B", objectKind="core:Object", status="draft",
     )["node"]["id"]
     pg_nodes = {
         ("Event", decision): {
@@ -984,11 +985,11 @@ def test_partial_member_edges_roll_back_before_journal(
         },
         ("Object", opt_a): {
             "id": opt_a, "name": "Partial A",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
         ("Object", opt_b): {
             "id": opt_b, "name": "Partial B",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
     }
 
@@ -1053,10 +1054,10 @@ def test_member_journal_failure_keeps_committed_carrier_and_retry_succeeds(
     sdk = journal_sdk
     decision = sdk._create_event("journal failure decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Journal A", objectKind="core:concept", status="draft",
+        "object", "Journal A", objectKind="core:Object", status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Journal B", objectKind="core:concept", status="draft",
+        "object", "Journal B", objectKind="core:Object", status="draft",
     )["node"]["id"]
 
     real_emit = choice_sets._emit_journal
@@ -1175,15 +1176,15 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
                 params={"url": src_url},
             ).result_set[0][0]
             opt_a = sdk.create_entity(
-                "object", "PG Option A", objectKind="core:concept",
+                "object", "PG Option A", objectKind="core:Object",
                 status="draft",
             )["node"]["id"]
             opt_b = sdk.create_entity(
-                "object", "PG Option B", objectKind="core:concept",
+                "object", "PG Option B", objectKind="core:Object",
                 status="draft",
             )["node"]["id"]
             opt_c = sdk.create_entity(
-                "object", "PG Option C", objectKind="core:concept",
+                "object", "PG Option C", objectKind="core:Object",
                 status="draft",
             )["node"]["id"]
             created = sdk._choice_set_write(
@@ -1250,7 +1251,7 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             from tortoise.residency import declare_residency, read_declaration
 
             monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
-            src, dst = [sdk.create_entity("object", name, objectKind="core:concept")["node"]["id"]
+            src, dst = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
                         for name in ("Record Oak", "Record Pine")]
             denied = {"choice_sets": [{"source": src, "word": "hasMember", "members": [dst]}]}
             with cache_fold_denial_scope(_DENIAL):

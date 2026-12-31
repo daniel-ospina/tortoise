@@ -4596,6 +4596,28 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
 
 class Test5475CommitDoorKindRefusal:
 
+    @pytest.mark.parametrize("kind", ["product-strategy:architecture", "core:decision"])
+    def test_object_kind_refusal_explains_and_leaves_no_commit(self, client, kind):
+        sdk = _team_sdk()
+        response = _commit(client, _raw_payload(
+            n_points=1,
+            points=[_point(0, about_entities=[])],
+            entities=[{"name": "Unspecified design", "kind": kind,
+                       "passes_frequency_gate": True}],
+        ))
+
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        message = detail["entities[0].kind"][0] if isinstance(detail, dict) else detail
+        assert "Choose objectKind by its definition" in message
+        if kind == "product-strategy:architecture":
+            assert "product-strategy:component" in message
+            assert "product-strategy:interface" in message
+        for label in ("Point", "Object", "Source", "Session", "CommitRecord"):
+            assert sdk._get_proj().g.query(
+                f"MATCH (n:{label}) RETURN count(n)"
+            ).result_set[0][0] == 0
+
     def test_unapproved_entity_kind_is_an_actionable_422(self, client):
         """A commit naming an unapproved pack on an entity is a 422, not a 500.
 

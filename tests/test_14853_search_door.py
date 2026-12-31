@@ -920,7 +920,7 @@ OBJECT_NEUTRAL = "The temperature log is retained for twelve months"
 
 
 def _object(sdk: TortoiseSDK, name: str) -> str:
-    return sdk._create_object(name, objectKind="commitment")["id"]
+    return sdk._create_object(name)["id"]
 
 
 def _build_object_pair(sdk: TortoiseSDK) -> tuple[str, str]:
