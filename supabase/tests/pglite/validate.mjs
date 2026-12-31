@@ -1755,6 +1755,15 @@ first = dict(type="SubjectAdded", id="scalar", name="River", ts="2026-12-01T00:0
 records.extend([first,
     dict(type="EntityMutated", id="scalar", label="Subject", op="revise", ts=first["ts"], state={"aliases": 7}),
     dict(first, aliases=["Brook"], aliasSources=encode_alias_sources([dict(alias="Brook", sources=["first"])]))])
+for key, aliases, encoded in [
+    ("orphan", 7, '{"Brook":["first"]}'),
+    ("duplicate", ["Brook"], '{"Brook":["x"],"The Brook":["second"],"Brook":["first"]}'),
+    ("escaped", ["Ｂrook", "Sea"], r'{"Brook":["first","\\u0000"],"\\ud800":["x"],"Sea":["first"]}'),
+]:
+    records.extend([dict(first, id=key),
+        dict(type="EntityMutated", id=key, label="Subject", op="revise", ts=first["ts"],
+             state={"aliases": aliases, "aliasSources": encoded}),
+        dict(first, id=key, aliases=["Brook"], aliasSources="[]")])
 plan = replay_plan(records, org_id="alias-org", graph_id="alias-graph", derived=derived)
 print(json.dumps([to_dollar_placeholders(s) for s in plan], ensure_ascii=False))
 `], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
@@ -1767,10 +1776,21 @@ import json, sys
 from tortoise.entity_visibility import filter_scoped_entity_payload
 
 rows = json.load(sys.stdin)
-assert {r["node_key"] for r in rows} == {"keep", "fill", "reject", "retain", "scalar"}
+assert {r["node_key"] for r in rows} == {
+    "keep", "fill", "reject", "retain", "scalar", "orphan", "duplicate", "escaped",
+}
 for row in rows:
     assert row["name"] == "River"
     props = row["props"]
+    if row["node_key"] in {"orphan", "duplicate", "escaped"}:
+        escaped = row["node_key"] == "escaped"
+        assert props["aliases"] == (["Ｂrook", "Sea"] if escaped else ["Brook"]), props
+        assert filter_scoped_entity_payload(props, visible_ids={"first"})["aliases"] == (["Sea"] if escaped else [])
+        if row["node_key"] == "orphan":
+            assert props["aliasSources"] == "[]"
+        if row["node_key"] == "duplicate":
+            assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == ["Brook"]
+        continue
     if row["node_key"] == "scalar":
         assert props["aliases"] == ["Brook"] and props["_aliasText"] == "Brook", props
         original, added = ["Brook"], []

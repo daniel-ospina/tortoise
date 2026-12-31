@@ -250,11 +250,17 @@ def parse_external_id_sources(raw: object) -> list[dict[str, Any]]:
 
 
 def alias_source_map(raw: object) -> dict[str, list[str]]:
+    from .journal_fold import _writable_id_value
+
     out: dict[str, list[str]] = {}
     for rec in parse_alias_sources(raw):
+        if not _writable_id_value(rec["alias"]):
+            continue
         key = _alias_key(rec["alias"])
         if key:
-            out[key] = list(rec.get("sources") or [])
+            # Dropping just one unreadable ID could make a mixed source public.
+            ids = rec["sources"]
+            out[key] = ids if all(map(_writable_id_value, ids)) else []
     return out
 
 
@@ -425,10 +431,11 @@ def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
         sources = old if key in known else new
         if key in sources:
             records.append({"alias": alias, "sources": sources[key]})
-    props = {"aliases": aliases, "_aliasText": derive_alias_text(aliases)}
-    if records:
-        props[ALIAS_SOURCE_PROP] = encode_alias_sources(records)
-    return props
+    return {
+        "aliases": aliases,
+        "_aliasText": derive_alias_text(aliases),
+        ALIAS_SOURCE_PROP: encode_alias_sources(records),
+    }
 
 
 def encode_external_id_sources(records: Sequence[Mapping[str, Any]]) -> str:

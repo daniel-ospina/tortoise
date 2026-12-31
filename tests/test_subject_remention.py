@@ -16,6 +16,7 @@ from tests.test_9078_record_written_by_production_path import (
 )
 from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
 from tortoise.entity_visibility import (
+    alias_key,
     alias_source_map,
     encode_alias_sources,
     filter_scoped_entity_payload,
@@ -133,11 +134,8 @@ def unicode16_compatibility(monkeypatch, birth):
 def test_postgres_subject_remention(birth, mutate, invalid, executor):
     from tortoise import record_projection, record_serve
 
-    tenant = _new_tenant()
-    with closing(_record_db()) as admin:
-        _ensure_record_schema(admin)
-        _seed_tenant(admin, tenant)
-    scope = dict(org_id=tenant[0], graph_id=tenant[1])
+    scope = _postgres_scope()
+    tenant = (scope["org_id"], scope["graph_id"])
     with closing(_record_replay_db()) as conn:
         def apply(records, start, vectors):
             kwargs = dict(**scope, start_seq=start, derived=vectors)
@@ -241,7 +239,7 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
             apply([dict(last, aliases=["Unsourced"])], 11, {})
             updated = record_serve.read_node(conn, **scope, label="Subject", key="unicode")
             assert updated["aliases"] == ["Unsourced"]
-            assert updated["aliasSources"] == repaired["aliasSources"]
+            assert updated["aliasSources"] == "[]"
 
             # Older rows could store an empty name. Use the incoming canonical key.
             with conn.cursor() as cur:
@@ -479,7 +477,84 @@ def _check_scalar_alias(props):
     (_scoped_unicode_events, _check_unicode_scope), (_scalar_alias_events, _check_scalar_alias),
 ])
 def test_unicode_alias_scope(tmp_path, records, check):
-    events = list(records())
+    _check_python_readers(tmp_path, list(records()), check)
+
+
+@pytest.mark.parametrize("aliases,encoded,expected", [
+    pytest.param(7, '{"Brook":["public"]}', {}, id="orphan"),
+    pytest.param(["Brook"], '{"Brook":["x"],"The Brook":["private"],"Brook":["public"]}',
+                 {"brook": ["private"]}, id="duplicate"),
+    pytest.param(["Brook"], r'{"Brook":["public"],"\u0042rook":["private"]}',
+                 {"brook": ["private"]}, id="duplicate-value"),
+    pytest.param(["Brook", "Sea"], r'{"Brook":["public","\u0000"],"Sea":["public"],"\ud800":["x"]}',
+                 {"brook": [], "sea": ["public"]}, id="nul"),
+    pytest.param(["Brook", "Sea"], r'[{"alias":"Brook","sources":["\udfff"]},'
+                 r'{"alias":"Sea","sources":["public"]},{"alias":"\u0000","sources":["x"]}]',
+                 {"brook": [], "sea": ["public"]}, id="surrogate"),
+    pytest.param(["Brook", "Sea"], r'{"Brook":["\ud83c\udf0a","\\u0000"],"Sea":["public"]}',
+                 {"brook": ["🌊", r"\u0000"], "sea": ["public"]}, id="escaped"),
+    pytest.param(["Brook", "Sea"], r'{"Other":["\ud800"],"Brook":["private"],"Sea":["","public"]}',
+                 {"brook": ["private"], "sea": ["public"]}, id="unrelated"),
+    pytest.param(["Ｂrook"], '{"Brook":["private"]}', {"brook": ["private"]}, id="stored-unicode"),
+])
+@pytest.mark.parametrize("backend", ["python", "postgres"])
+def test_legacy_alias_provenance(tmp_path, aliases, encoded, expected, backend):
+    first, revise, last = _scalar_alias_events()
+    revise["state"] = {"aliases": aliases, "aliasSources": encoded}
+    last["aliasSources"] = "[]"
+    events = [first, revise, last]
+
+    def check(props):
+        spellings = aliases if isinstance(aliases, list) else ["Brook"]
+        assert props["aliases"] == spellings
+        assert props["aliasSources"] == encode_alias_sources([
+            dict(alias=alias, sources=expected[alias_key(alias)])
+            for alias in spellings if alias_key(alias) in expected
+        ])
+        visible = filter_scoped_entity_payload(props, visible_ids={"public"})
+        assert visible["aliases"] == (["Sea"] if "sea" in expected else [])
+
+    if backend == "python":
+        _check_python_readers(tmp_path, events, check)
+        return
+
+    from tortoise import record_projection, record_serve
+
+    scope = _postgres_scope()
+    with closing(_record_replay_db()) as conn:
+        record_projection.replay(events, conn, **scope)
+        check(record_serve.read_node(conn, **scope, label="Subject", key=first["id"]))
+
+
+def _postgres_scope():
+    tenant = _new_tenant()
+    with closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    return dict(org_id=tenant[0], graph_id=tenant[1])
+
+
+def test_ascii_registration_replay_budget():
+    from time import perf_counter
+
+    from tortoise import record_projection, record_serve
+
+    scope = _postgres_scope()
+    events = [_scalar_alias_events()[-1]] * 100
+    with closing(_record_replay_db()) as conn, conn.cursor() as cur:
+        start = perf_counter()
+        record_projection.replay(events, conn, **scope)
+        elapsed = perf_counter() - start
+        plan = record_projection.replay_plan(events, **scope)
+        size = sum(len(cur.mogrify(s.sql, s.params)) for s in plan)
+        _check_scalar_alias(record_serve.read_node(conn, **scope, label="Subject", key="scalar"))
+        print(f"100 registrations: {size:,} bytes in {elapsed:.3f}s")
+        # Allow for slower CI hosts while catching per-row Unicode table parsing.
+        assert size < 4_000_000
+        assert elapsed < 4.0
+
+
+def _check_python_readers(tmp_path, events, check):
     key = ("Subject", events[0]["id"])
     check(fold_events(events).typed_nodes[key])
     with closing(TortoiseSDK(str(tmp_path / "scope.db"),
