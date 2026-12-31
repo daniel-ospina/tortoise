@@ -477,6 +477,9 @@ routes:
     path: /v1/onboarding/github/status
     class: tenant
   - method: POST
+    path: /v1/onboarding/oauth-signup
+    class: tenant
+  - method: POST
     path: /v1/onboarding/seed
     class: tenant
   - method: POST

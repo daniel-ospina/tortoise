@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import math
 import os
 import re
 import threading
@@ -68,6 +69,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
+from typing import Any
 
 from .commitments import COMMITMENT_OBJECT_KINDS
 from .ep_visibility import is_id_visible, resolve_visible_ids
@@ -170,6 +172,14 @@ VOLUNTEER_SIDE_LEG_GRACE_S = 0.25
 _PIPELINE_DEADLINE_S: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "tortoise_volunteer_deadline_s", default=None)
 
+#: Optional telemetry sink populated during Stage 7 with compact per-pointer
+#: retrieval score metadata (keyed by typed ref, e.g. ``event/ev_123``) so
+#: hosted `/v1/context` telemetry can log score bands for Phase-3 calibration
+#: (#17224) without altering the public response dict contract.
+_TELEMETRY_SCORES_SINK: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = (
+    contextvars.ContextVar("tortoise_volunteer_telemetry_scores_sink", default=None)
+)
+
 #: Minimum remaining budget (ms) worth starting the mandatory why-block stage;
 #: below it the turn degrades explicitly instead of starting heavy graph reads.
 _WHY_MIN_BUDGET_MS = 200.0
@@ -177,6 +187,43 @@ _WHY_MIN_BUDGET_MS = 200.0
 #: Minimum remaining budget (ms) worth starting the optional ontology hop; below
 #: it the why-block assembly is the more valuable last query on the path.
 _ONTOLOGY_MIN_BUDGET_MS = 250.0
+
+
+def dense_score_band(vec: float | None) -> str:
+    """Bucket a dense cosine similarity into Phase-3 calibration bands (#17224).
+
+    Boundaries mirror the live relevance/corroboration floors in this module
+    (``_DENSE_CORROBORATION_FLOOR=0.42``, ``_DENSE_WEAK_CORROBORATION_CEILING=0.52``,
+    ``_DENSE_RELEVANCE_FLOOR=0.58``, plus ``0.70`` high-confidence split).
+    """
+    if vec is None or isinstance(vec, bool):
+        return "unembedded"
+    try:
+        v = float(vec)
+    except (TypeError, ValueError):
+        return "unembedded"
+    if not math.isfinite(v):
+        return "unembedded"
+    if v < _DENSE_CORROBORATION_FLOOR:
+        return "<0.42"
+    if v < _DENSE_WEAK_CORROBORATION_CEILING:
+        return "0.42-0.52"
+    if v < _DENSE_RELEVANCE_FLOOR:
+        return "0.52-0.58"
+    if v < 0.70:
+        return "0.58-0.70"
+    return ">=0.70"
+
+
+@contextmanager
+def telemetry_scores_scope(sink: dict[str, dict[str, Any]] | None = None):
+    """Collect per-pointer retrieval scores into ``sink`` during ``run()``."""
+    target: dict[str, dict[str, Any]] = {} if sink is None else sink
+    token = _TELEMETRY_SCORES_SINK.set(target)
+    try:
+        yield target
+    finally:
+        _TELEMETRY_SCORES_SINK.reset(token)
 
 @contextmanager
 def pipeline_deadline_scope(seconds: float | None):
@@ -2938,7 +2985,8 @@ def run_volunteer_pipeline(
         surfaced: list[dict] = []
         flags: list[str] = []
         why_entries: list[dict] = []
-        for cand in selected:
+        scores_sink = _TELEMETRY_SCORES_SINK.get()
+        for idx, cand in enumerate(selected):
             label = _label_from_content(cand["content"]) or one_line(cand["id"], max_chars=48)
             pointers.append({
                 "id": cand["id"],
@@ -2950,6 +2998,37 @@ def run_volunteer_pipeline(
             flags.append(_pointer_flag(cand))
             if why:
                 why_entries.append(why_entry(cand["block"]))
+            if scores_sink is not None:
+                hit = by_id.get(cand["id"]) or {}
+                vec_sim = _explicit_dense_cosine(hit)
+                raw_sim = hit.get("similarity")
+                sim_val = (
+                    round(float(raw_sim), 4)
+                    if isinstance(raw_sim, (int, float))
+                    and not isinstance(raw_sim, bool)
+                    and math.isfinite(float(raw_sim))
+                    else None
+                )
+                vec_val = (
+                    round(float(vec_sim), 4)
+                    if vec_sim is not None and math.isfinite(float(vec_sim))
+                    else None
+                )
+                ep_val = (
+                    round(float(cand["mean"]), 4)
+                    if isinstance(cand.get("mean"), (int, float))
+                    and not isinstance(cand.get("mean"), bool)
+                    and math.isfinite(float(cand["mean"]))
+                    else None
+                )
+                ref_key = f"{cand['entity_type']}/{cand['id']}"
+                scores_sink[ref_key] = {
+                    "vec": vec_val,
+                    "score": sim_val,
+                    "ep": ep_val,
+                    "band": dense_score_band(vec_val),
+                    "rank": idx,
+                }
 
         # ── Stage 7b: the NEIGHBOURHOOD (#14607) + bounded 1-hop ontology
         # expansion (goal cascade, linked decisions, built/in-flight work).

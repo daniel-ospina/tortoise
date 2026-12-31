@@ -163,7 +163,9 @@ function linkOutcomeTarget(
   return target.pathname + target.search + target.hash;
 }
 
-export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
+type CallbackEnv = Env & { API_ORIGIN?: string };
+
+export const onRequestGet: PagesFunction<CallbackEnv> = async ({ request, env, waitUntil }) => {
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const flowCookie = readCookie(request, FLOW_COOKIE);
@@ -312,6 +314,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   await env.SESSIONS.prepare("DELETE FROM auth_flows WHERE flow_id = ?1").bind(flow.flow_id)
     .run()
     .catch(() => undefined);
+
+  // Only Fly can claim the first OAuth session and enqueue the event. Never
+  // forward credentials through redirects or hold up login for telemetry.
+  const access = result.data.access_token;
+  if (flow.kind !== "link" && env.API_ORIGIN && typeof access === "string" && access) {
+    waitUntil(fetch(`${env.API_ORIGIN}/v1/onboarding/oauth-signup`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${access}` },
+      redirect: "error",
+    }).catch(() => undefined));
+  }
 
   // Honour `next` when it is a safe same-origin path; otherwise land on the
   // server-gated /welcome, which routes on to the app or back to /auth.

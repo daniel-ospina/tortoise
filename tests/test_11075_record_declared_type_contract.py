@@ -783,7 +783,7 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "journal_event.node_key",
     "journal_event.node_label",
     # ── node_identity ───────────────────────────────────────────────
-    "node_identity.created_at",
+    # created_at is covered by the writer's live and replay SQL expressions.
     "node_identity.key_property",
     # ── object ──────────────────────────────────────────────────────
     "object.canonical_name",
@@ -965,6 +965,7 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "memory_injection_events.turn_index",
     "memory_injection_events.surface",
     "memory_injection_events.surfaced_ids",
+    "memory_injection_events.surfaced_scores",
     "memory_injection_events.strategy",
     "memory_injection_events.latency_ms",
     "memory_injection_events.degraded_reason",

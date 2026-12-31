@@ -3409,6 +3409,7 @@ surfaces:
   # no named pattern and falls to the `core` fallback. One-surface registration
   # would skip the suite on the other half of the diff.
   - test_mcp_result_count_telemetry.py
+  - test_17702_empty_graph_guidance.py
   # #8482: a wrap-envelope tool (`-> list[dict]`) must not ship a structured
   # payload its own advertised schema forbids — `_safe`'s error dict and the
   # wait-bound refusal both landed under `result` and the client refused the
@@ -4387,6 +4388,7 @@ surfaces:
   - test_17654_record_lexical_cold_search.py
   - test_17664_cold_exact_relevance.py
   - test_17671_scoped_cold_alias_filter.py
+  - test_17703_oauth_signup_pg.py
   - test_17844_mcp_get.py
   # #9879: atomic point write — embedded/SDK concurrency, the overlapping
   # abandoned-retry reproducer, and the record-lane advisory-lock double
@@ -4570,6 +4572,7 @@ surfaces:
   - test_codex_plugin_bundle.py
   - test_column_crypto.py
   - test_credential_store.py
+  - test_credit_ledger.py
   - test_cursor_post_tool_use_8109.py
   - test_embeddings_point_promoted_omission_17426.py
   - test_envelope_crypto.py
@@ -4591,6 +4594,7 @@ surfaces:
   - test_memory_injection_feedback_17224.py
   - test_memory_injection_v2.py
   - test_onboarding_attribution.py
+  - test_onboarding_funnel.py
   - test_org_display_name_16812.py
   - test_pack_cross_pack_hygiene.py
   - test_postgres_search_latency.py
@@ -5881,6 +5885,7 @@ surfaces:
   # replacement for it — the DB-free legs run here.
   - test_9078_record_written_by_production_path.py
   - test_17795_decision_connections.py
+  - test_17523_identity_admission.py
   # #11642 / #4051 V1: the Postgres dense leg and the two-store erasure
   # attestation. `core` because BOTH subjects are `core`-selected and neither
   # matches a `SOURCE_PATTERN`: `tortoise/record_vector.py` and
@@ -7768,6 +7773,8 @@ surfaces:
   # #3675: the result-bearing `mcp_tool_call` prop (with the `api` half — see
   # there). `core` owns the consumer, `tortoise/activation_scorecard.py`.
   - test_mcp_result_count_telemetry.py
+  # Point lifecycle and record helpers can change eligibility without an API edit.
+  - test_17702_empty_graph_guidance.py
   # #8135: the payload-carried `_safe` failure (with the `api` half — see
   # there). `core` owns the consumer it corrects: the activation scorecard's
   # LIMITATIONS text, which claimed a failed call cannot be told apart in the
@@ -18160,6 +18167,7 @@ durations:
   test_identity_contract.py: 0.1
   test_inbound_relay_guard.py: 0.5  # ci-timing junit-census+top-15 2026-11-23 (run 45071394329); was 0.4
   test_indexed_graph_key_restore_7846.py: 1.5  # ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.8
+  test_17702_empty_graph_guidance.py: 2.0  # Initial weight pending JUnit measurements.
   test_mcp_result_count_telemetry.py: 0.2  # ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 0.1
   test_mcp_wrap_envelope_error_8482.py: 2.4  # ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.2
   test_oauth_clients_count_2853.py: 0.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2

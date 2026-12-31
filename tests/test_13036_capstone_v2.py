@@ -496,6 +496,37 @@ def test_v2_deferred_dispatch_read_write_admin_and_clean_break(seeded):
     assert "tortoise_search" in str(removed2)
 
 
+def test_v2_graph_overview_discovers_reachable_graph_metadata(seeded, monkeypatch):
+    from tortoise import mcp_auth
+
+    door, seed, _sdk = seeded
+    status, discovery = door.call("tortoise_discover_tools", {"query": "graph_overview"})
+    assert status == 200
+    overview = next(tool for tool in discovery["tools"] if tool["name"] == "graph_overview")
+    assert "graph_metadata" in overview["parameters"]["properties"]["section"]["enum"]
+    assert "display names, IDs, and namespaces" in overview["description"]
+
+    reachable = mcp_auth.reachable_graph_rows
+    with TortoiseSDK(db_path=os.environ["TORTOISE_DB_PATH"], namespace="registry") as registry:
+        default = next(row for row in registry.list_memory_graphs(seed["org"])
+                       if row["kind"] == "default")
+        monkeypatch.setattr(mcp_auth, "reachable_graph_rows",
+                            lambda org_id: reachable(org_id, sdk=registry))
+        _, legacy = door.call("tortoise_read_tool", {
+            "name": "graph_overview", "arguments": {"section": "graphs"},
+        })
+        status, current = door.call("tortoise_read_tool", {
+            "name": "graph_overview", "arguments": {"section": "graph_metadata"},
+        })
+
+    namespace = f"org_{seed['org']}"
+    assert legacy == {"result": [namespace]}, legacy
+    assert status == 200
+    assert current == {"graphs": [{
+        "name": "default", "id": default["graph_id"], "namespace": namespace,
+    }]}, current
+
+
 def test_v2_approval_docs_read_the_eight_core_tools():
     from tools.mcp_surface_approval import load_approved_tools, mcp_target_count
     names = load_approved_tools()

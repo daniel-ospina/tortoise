@@ -131,7 +131,9 @@ def _dispatched_sections(monkeypatch, candidates) -> set[str]:
     for door in OVERVIEW_DOORS:
         monkeypatch.setattr(ms, f"tortoise_{door}", record(door))
 
-    # …and the ONE arm that does not go through a module door: #15195's `choices`
+    monkeypatch.setattr(ms, "_graph_discovery", record("graph_metadata"))
+
+    # The choices arm is also dispatched outside those module doors. #15195's `choices`
     # calls `_safe(_get_org_sdk().graph_overview, …)` from the chain ITSELF. Its route
     # is `_safe` -> the org SDK, so no `tortoise_*` substitution can see it, and
     # leaving it unsubstituted read the auth gate inside `_safe` (which refuses before

@@ -1419,15 +1419,19 @@ def belief_timeline(topic: str, limit: int = 50,
 
 # ── workspace toolset ────────────────────────────────────────────────────────
 
+_GRAPH_OVERVIEW_SECTIONS = (
+    "summary", "graphs", "graph_metadata", "taxonomy", "choices", "structure_check",
+)
+
+
 def graph_overview(section: str = "summary", entity_id: str | None = None,
                    read: str | None = None, source: str | None = None,
                    set: str | None = None, decision: str | None = None,
                    graph: str | None = None) -> Any:
-    """Orient in the workspace: summary, graphs, taxonomy, choices, or structure_check."""
+    """Orient in the workspace or discover reachable graphs."""
     sec = (section or "summary").strip().lower()
-    allowed = ("summary", "graphs", "taxonomy", "choices", "structure_check")
-    if sec not in allowed:
-        return _err(f"graph_overview: section must be one of {', '.join(allowed)}")
+    if sec not in _GRAPH_OVERVIEW_SECTIONS:
+        return _err(f"graph_overview: section must be one of {', '.join(_GRAPH_OVERVIEW_SECTIONS)}")
     m = _server()
     try:
         if sec == "summary":
@@ -1994,8 +1998,9 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "graph": GRAPH_PROP}, ["topic"]), belief_timeline),
     # workspace
     DeferredTool("graph_overview", "workspace", "read",
-                 "Workspace orientation: summary, graphs, taxonomy, choices, or structure_check.",
-                 _schema({"section": _enum("View to return.", ("summary", "graphs", "taxonomy", "choices", "structure_check"), default="summary"),
+                 "Workspace orientation. graphs returns namespaces. graph_metadata returns hosted graphs with "
+                 "display names, IDs, and namespaces (null ID for legacy graphs without a stable ID).",
+                 _schema({"section": _enum("View to return.", _GRAPH_OVERVIEW_SECTIONS, default="summary"),
                           "entity_id": _s("Optional entity id (choices/topics)."),
                           "read": _s("Choices read: browse|competitors|participants|decision."),
                           "source": _s("Choices source selector."),

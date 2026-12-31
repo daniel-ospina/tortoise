@@ -240,33 +240,16 @@ class TestTheListingDoorTeachesTheSameWay:
                        headers={"Authorization": f"Bearer {token}"})
             detail = _detail(r)
             assert detail["error_code"] == "GRAPH_LISTING_VIA_SESSION", detail
-            # The remedy must name what EXISTS. A first draft said no key-driven
-            # route returns a graph id, and a second named a control-plane SDK
-            # call a hosted builder cannot use — `GET /v1/team/keys` and the MCP
-            # tool `tortoise_graph_overview(section="graphs")` are the routes that
-            # actually answer, so this pins the truthful remedy rather than the
-            # convenient one. ⛔ The listing door's OLD spelling
-            # (`tortoise_list_graphs`) is retired forward into that section
-            # (#11609 lane P7): a tool-grant MCP client is handed `tools/list`, and
-            # the old name is absent from it — the handler still answers a caller
-            # that sends the name (FastMCP keeps the #3883 shim registered), so the
-            # defect is DISCOVERY, not a broken call: a remedy naming it hands the
-            # builder a door they cannot see. Same overstatement this comment's own
-            # history is about, one rename later.
-            assert ORG_ENDPOINT in detail["message"], detail
-            assert "/v1/team/keys" in detail["message"], detail
-            assert "tortoise_graph_overview(section='graphs')" in detail["message"], detail
-            assert "tortoise_list_graphs" not in detail["message"], detail
-            # `list_memory_graphs` is a CONTROL-PLANE SDK call (no hosted
-            # credential, no HTTP transport) — citing it here would send a
-            # hosted builder to a call that answers `[]`.
-            assert "list_memory_graphs" not in detail["message"], detail
-            assert "no key-driven listing route" not in detail["message"], detail
-            # …and it must NOT name a scope: no scope makes this door work. The
-            # weight row in `config/ci-surfaces.yml` states that distinction, so
-            # it is pinned here — an edit that appends "re-issue with
-            # graphs:create" would otherwise pass silently and make the row false.
-            assert PROVISION_SCOPE not in detail["message"], detail
+            assert detail["message"] == (
+                "GET /v1/graphs requires a signed-in session. With an API key, "
+                'use the MCP tool tortoise_read_tool(name="graph_overview", '
+                'arguments={"section": "graph_metadata"}) '
+                "to list the display names, IDs, and namespaces of graphs your "
+                'credential can access. Pass {"section": "graphs"} for namespaces alone. '
+                "GET /v1/team/keys returns graph IDs for keys you can manage. "
+                "The graph provisioning response includes the new graph ID and "
+                "reveals its API key once."
+            )
         finally:
             gen.close()
 

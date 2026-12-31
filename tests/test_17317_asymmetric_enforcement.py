@@ -458,6 +458,32 @@ def test_mcp_asymmetric_discovery_hides_unreadable_and_hint_does_not_leak(
         assert "g_secret" not in text and gs["secret"]["namespace"] not in text, text
 
 
+@pytest.mark.parametrize("write_only", [False, True])
+def test_mcp_graph_bound_metadata_uses_discovery_grant(tmp_path, monkeypatch, write_only):
+    tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "metadata-mcp")
+    graph = gs["a"]
+    key = reg._apikey_create(
+        team["id"], "bound", graph_id=graph["graph_id"],
+        scopes=["graphs:read", "graphs:write"],
+    )["api_key"]
+    headers = {HEADER_READ_GRAPHS: "__none__"} if write_only else {}
+    args = {"name": "graph_overview", "arguments": {"section": "graph_metadata"}}
+    with tc:
+        r, body = _mcp_call(tc, key, "tortoise_read_tool", args, headers)
+        assert r.status_code == 200, r.text
+        assert body["result"]["structuredContent"] == {"graphs": [
+            {"name": "Alpha", "id": graph["graph_id"], "namespace": graph["namespace"]},
+        ]}
+
+        def unavailable(_org_id):
+            raise RuntimeError("control plane unavailable")
+
+        monkeypatch.setattr(mcp_auth, "reachable_graph_rows", unavailable)
+        r, body = _mcp_call(tc, key, "tortoise_read_tool", args, headers)
+        assert r.status_code == 200, r.text
+        assert body["result"]["structuredContent"] == {"graphs": []}
+
+
 def test_mcp_restricted_key_rejected_on_org_surface(tmp_path, monkeypatch):
     tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "asym-org")
     key = reg._apikey_create(

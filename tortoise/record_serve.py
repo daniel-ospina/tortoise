@@ -197,6 +197,7 @@ import threading
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 __all__ = [
@@ -1419,6 +1420,7 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
                      keys: Any, cur: Any = None,
                      lifecycle_events: Any = None,
                      fold_lifecycle: bool = True,
+                     identity_births: dict[str, datetime] | None = None,
                      ) -> dict[str, dict[str, Any]]:
     """BATCHED form of :func:`read_node` — one query for a whole key set (#16461).
 
@@ -1458,12 +1460,26 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
         from .record_projection import scope_connection
 
         cur = scope_connection(conn, org_id)
-    rows = _rows(
-        cur,
-        f"SELECT * FROM public.{table} "
-        f"WHERE org_id = %s AND graph_id = %s AND {NODE_KEY_COLUMN} = ANY(%s)",
-        (org_id, graph_id, uniq),
-    )
+    if identity_births is None:
+        rows = _rows(
+            cur,
+            f"SELECT * FROM public.{table} "
+            f"WHERE org_id = %s AND graph_id = %s AND {NODE_KEY_COLUMN} = ANY(%s)",
+            (org_id, graph_id, uniq),
+        )
+    else:
+        # Eviction needs the identity and the recoverable row in one snapshot.
+        # Keep server metadata separate from caller-writable entity properties.
+        rows = _rows(
+            cur,
+            f"SELECT n.*, i.created_at AS identity_birth FROM public.{table} n "
+            "JOIN public.node_identity i USING (org_id, graph_id, node_label, node_key) "
+            "WHERE n.org_id = %s AND n.graph_id = %s AND n.node_label = %s "
+            "AND n.node_key = ANY(%s)",
+            (org_id, graph_id, label, uniq),
+        )
+        for row in rows:
+            identity_births[row[NODE_KEY_COLUMN]] = row.pop("identity_birth")
     if not rows:
         return {}
     keyed: list[tuple[str, Any]] = []

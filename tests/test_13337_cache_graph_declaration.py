@@ -1674,6 +1674,47 @@ def test_17738_capture_and_replay_preserve_private_story(hosted_record, monkeypa
         sdk.close()
 
 
+@pytest.mark.parametrize("deleted", [False, True])
+def test_recovery_narrative_requires_a_live_record_session(hosted_record, monkeypatch, deleted):
+    from tortoise import hosted_api as api
+
+    team, cur = hosted_record
+    org, gid = team["org_id"], team["default_graph_id"]
+    _seed_default_graph(org, gid, f"org_{org}")
+    sdk = api._data_sdk(team)
+    session_id = "recovery-story"
+    story = "The recovered session produced a narrative."
+    try:
+        proj = sdk._get_proj()
+        opening = {"id": session_id, "capture_ok": False, "capture_extractor": "v2"}
+        assert sdk._emit_event("SessionRecorded", **opening)
+        proj._fold_session_recorded(opening)
+        emit = sdk._emit_event
+
+        def emit_after_delete(event_type, *args, **kwargs):
+            if deleted and event_type == api.NARRATIVE_RECORD_TYPE:
+                assert emit("SessionDeleted", id=session_id)
+            return emit(event_type, *args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_emit_event", emit_after_delete)
+        narrative = api._narrative_carrier(
+            story, None, session_id=session_id,
+            event_id=api._session_capture_event_id(session_id), captured_at=None,
+        )
+        assert api._run_capture_terminal_write(
+            proj, session_id, True, "v2", None, sdk, None,
+            narrative=narrative, recovery=True,
+        ) == (True, True)
+        cur.execute(
+            "SELECT narrative FROM public.session_narrative "
+            "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+            (org, gid, session_id),
+        )
+        assert cur.fetchall() == ([] if deleted else [(story,)])
+    finally:
+        sdk.close()
+
+
 def test_17738_full_story_passes_write_policy_without_entering_metadata(tmp_path, monkeypatch):
     from tortoise import ep_visibility as ep
     from tortoise import extractor_v2

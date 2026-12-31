@@ -140,7 +140,7 @@ def test_every_live_acceptance_still_recognises_the_legacy_team_prefix():
         string it reads survives elsewhere in the file. So the pins are
         - the purge's artifact guard as `ns_trusted = bool(namespace) and
           namespace in gid_namespaces` (a set can be built and never consulted),
-        - the MCP filter as its `return [g for g in graphs if g in own]` line,
+        - the MCP filter as its `return [namespace for namespace in graphs if namespace in own]` line,
         - the hosted legacy open as the `if`/`return` pair,
         - the hosted probe as its `any(... for name in (…))` expression.
         The pin still cannot see an ADDITION of a further acceptance — only a
@@ -175,7 +175,7 @@ def test_every_live_acceptance_still_recognises_the_legacy_team_prefix():
         "`team_{org_id}` org namespace")
     assert 'f"org_{org_id}"' in mcp, (
         "and the current org namespace alongside it")
-    assert "return [g for g in graphs if g in own]" in mcp, (
+    assert "return [namespace for namespace in graphs if namespace in own]" in mcp, (
         "the MCP listing must keep FILTERING by the resolved set — an "
         "unfiltered return would list every org's graphs, which is the "
         "cross-tenant exposure the surrounding comment warns about")

@@ -18,9 +18,10 @@ reads it through :class:`Bands`, whose defaults are written down below and
 which the caller may override. The model cannot invent a kind, because
 :func:`_choice` only accepts a member of the set the caller offered.
 
-**Providers (#16913).** One adapter speaks five decision-model providers:
+**Providers (#16913).** One adapter speaks six decision-model providers:
 ``typesafe`` (the hosted default, ``jev-latest``, owner ruling 2026-10-27
-``agent-infra#2915``), self-hosted ``hindsight`` (``hs-decide-1-flash``, which
+``agent-infra#2915``), ``perplexity`` (``pplx-decider-flash-v1.3``),
+self-hosted ``hindsight`` (``hs-decide-1-flash``, which
 must answer with the serving plugin's ``x-hindsight-decision-model`` response
 header — plain ``vllm serve`` is refused, never parsed), ``gemini``
 (``gemini-decision-1``), ``openai`` (``gpt-6-luna``) and ``cloudflare``
@@ -226,6 +227,8 @@ PROVIDER_ALIASES: dict[str, str] = {
     "pplx-decider-flash-v1.3": "perplexity",
     "jev": "typesafe",
     "jev-latest": "typesafe",
+    "perplexity": "perplexity",
+    "pplx": "perplexity",
     "hindsight": "hindsight",
     "hs-decide": "hindsight",
     "hs-decide-1-flash": "hindsight",

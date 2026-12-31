@@ -24545,6 +24545,16 @@ def _ground_model_containment_proposals(
     return complete_list, receipt
 
 
+def _o11_enabled() -> bool:
+    """Opt-in switch for the bounded O11 executive delta extractor (#16175)."""
+    # Cheap gate first: importing extractor_o11 pulls in the decision seam
+    # (~120 ms), so the default (unset) path must stay free of it.
+    if not is_truthy(os.environ.get("TORTOISE_EXTRACTOR_O11")):
+        return False
+    from .extractor_o11 import o11_enabled
+    return o11_enabled()
+
+
 def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                        session_id: str | None = None,
                        chunk_size: int | None = None,
@@ -24781,6 +24791,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "chain_enforcer": {"notes": [], "stats": {
                     "items_checked": 0, "violations": 0,
                     "rewired": 0, "warned": 0}}}
+
+    if _o11_enabled():
+        # The O11 module's output has no committable Layer-1 payload assembly
+        # yet; returning a "successful" result here would spend model calls and
+        # persist nothing (the SDK commits from ``payload``). Refuse before any
+        # paid call instead of reporting a clean zero-write capture.
+        raise RuntimeError(
+            "TORTOISE_EXTRACTOR_O11 is enabled, but the O11 path does not yet "
+            "produce a committable Layer-1 payload; refusing a paid zero-write "
+            "capture. Call extractor_o11.run_o11_extract directly, or unset "
+            "the flag."
+        )
 
     t0 = time.time()
     # ── S1 + S2 + S2.2 (mentions, VET) — ONE arm ───────────────────────────
