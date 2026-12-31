@@ -64,6 +64,7 @@ import json
 import logging
 import math
 import os
+from contextlib import nullcontext
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -439,7 +440,8 @@ def _bind_slots(proj, sdk, source_label: str, source_id: str, slots: Any, *,
                 from_record: bool = False) -> list[dict]:
     from tortoise.allowance_gate import has_cache_fold_denial
     from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
-    from tortoise.session_link import emit_entity_linked, link_entity
+    from tortoise.projection import _live_write_scope
+    from tortoise.session_link import emit_entity_linked
 
     hi, lo = resolve_thresholds(tau_hi, tau_lo)
     outcomes: list[dict] = []
@@ -496,32 +498,41 @@ def _bind_slots(proj, sdk, source_label: str, source_id: str, slots: Any, *,
                 continue
 
             c = _as_float(confidence)
-            params = {"sid": source_id, "tid": target_id}
-            if not denied and link_entity(proj, source_label, source_id, target_id,
-                                          edge_type, label, sdk=sdk, confidence=c):
-                rec.update(outcome=BOUND, reason="linked", created=1, target_id=target_id)
-                continue
-
-            # A zero return can mean either an existing loose topic or a missing
-            # endpoint. Only an authoritative record can prove an uncached pair.
-            match = (f"MATCH (s:{source_label} {{id:$sid}})-[r:{edge_type}]->"
-                     f"(t:{label} {{id:$tid}}) ")
-            present = [] if denied else proj.g.query(
-                match + "RETURN r.confidence", params=params).result_set
-            if not present and not from_record:
+            # A missing edge is writable only if both endpoints exist. A
+            # record-resolved pair may legitimately be absent from the cache.
+            rows = [] if denied else proj.g.query(
+                f"MATCH (s:{source_label} {{id:$sid}}), (t:{label} {{id:$tid}}) "
+                f"OPTIONAL MATCH (s)-[r:{edge_type}]->(t) "
+                "RETURN r IS NOT NULL, r.confidence",
+                params={"sid": source_id, "tid": target_id}).result_set
+            if not rows and not from_record:
                 refuse(rec, "unresolved", target_id=target_id)
                 continue
-            if present:
+            present = bool(rows and rows[0][0])
+            if is_event and present and rows[0][1] == c:
                 rec.update(outcome=BOUND, reason="already_present", created=0,
                            target_id=target_id)
-                if is_event and present[0][0] == c:
+                continue
+
+            link = dict(source_label=source_label, source_id=source_id,
+                        target_id=target_id, target_label=label,
+                        edge_type=edge_type, confidence=c)
+            committed = emit_entity_linked(sdk, **link)
+            if committed is False or (committed is None and (not rows or proj._journal_backed)):
+                rec.update(outcome=UNBOUND, reason="journal_failed", target_id=target_id)
+                continue
+
+            # §17.1: only a committed record authorizes a live write. An
+            # unjournaled graph needs no exemption from the handle guard.
+            folded = False
+            if rows:
+                with _live_write_scope("create_entity") if committed else nullcontext():
+                    folded = proj._fold_entity_linked(link)
+                if not folded and committed is not True:
+                    refuse(rec, "unresolved", target_id=target_id)
                     continue
-                proj.g.query(match + "SET r.confidence=$conf", params={**params, "conf": c})
-            else:
-                rec.update(outcome=BOUND, reason="record_only", created=1, target_id=target_id)
-            emit_entity_linked(sdk, source_label=source_label, source_id=source_id,
-                               target_id=target_id, target_label=label,
-                               edge_type=edge_type, confidence=c)
+            reason = "already_present" if present else "linked" if folded else "record_only"
+            rec.update(outcome=BOUND, reason=reason, created=int(not present), target_id=target_id)
     return outcomes
 
 

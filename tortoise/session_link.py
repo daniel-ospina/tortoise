@@ -472,10 +472,10 @@ def unlink_entity(proj, source_label: str, source_id: str, target_id: str,
 
 def emit_entity_linked(sdk, *, source_label: str, source_id: str,
                        target_id: str, target_label: str, edge_type: str,
-                       confidence: Any = None, op: str | None = None) -> None:
+                       confidence: Any = None, op: str | None = None) -> bool | None:
     """Emit the JSONL-only ``EntityLinked`` record (the durable carrier the
-    rebuild fold consumes). Best-effort: ``_emit_event`` never raises and a
-    journal-less SDK no-ops.
+    rebuild fold consumes). Return the SDK's commit signal so journal-first
+    callers can distinguish a failed write (False) from no journal (None).
 
     Shared by ``link_entity`` (a CREATED edge) and the binder's
     already-present path (#1370 F7: a legacy ``about_entities`` edge written
@@ -488,7 +488,7 @@ def emit_entity_linked(sdk, *, source_label: str, source_id: str,
         edge_type, source_label, target_label, "emit_entity_linked")
     conf = coerce_confidence(confidence)
     try:
-        sdk._emit_event(
+        return sdk._emit_event(
             "EntityLinked", id=source_id, source_id=source_id,
             source_label=source_label, target_label=target_label,
             target_id=target_id, edge_type=edge_type,
@@ -505,6 +505,7 @@ def emit_entity_linked(sdk, *, source_label: str, source_id: str,
             "session_link: EntityLinked journal emit failed for "
             "%s:%s -[:%s]-> %s:%s", source_label, source_id, edge_type,
             target_label, target_id, exc_info=True)
+        return False
 
 
 def _link(proj, source_label: str, source_id: str, target_id: str,
