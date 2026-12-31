@@ -114,6 +114,7 @@ Check `uv run ruff check` on changed Python, `uv run python tools/ci_selection.p
 and `uv run python tools/sdk_privatise.py --check`.
 
 ### Review Scope Contract
+
 **Class:** code
 
 - R1 Missing recall or quadratic semantic storage → scale test, bounded encoder calls and 48 MiB allocation assertion.
