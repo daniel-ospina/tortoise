@@ -1,9 +1,11 @@
-"""#17427 — the hosted capacity scaling tripwire (capacity_census + workflow).
+"""#17427/#17956 — the hosted capacity scaling tripwire (capacity_census + workflow).
 
-Coarse-grained on purpose: one test per BEHAVIOUR — baseline GREEN, Yellow
-thresholds, Red thresholds, calibrated DEU (not 1,000 writes/7d), mocked alert
-dispatch, fail-loud collection errors, the workflow YAML contract and the RPC's
-no-seq-scan contract.
+Coarse-grained on purpose: one test per BEHAVIOUR — baseline GREEN, material
+activity floor (raw touched orgs never false-RED), Yellow/Red thresholds split
+across growth vs live channels, calibrated DEU, independent channel alert
+dispatch (live saturation unburied), fail-loud collection/evaluation errors,
+zero tenant-id leakage, the workflow YAML contract and the RPC's no-seq-scan
+contracts.
 """
 from __future__ import annotations
 
@@ -18,7 +20,13 @@ from tortoise import capacity_watch as cw
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = REPO_ROOT / "supabase" / "migrations" / "20261226000000_capacity_census_rpc.sql"
+CALIBRATION_MIGRATION = (
+    REPO_ROOT / "supabase" / "migrations" /
+    "20261231235900_capacity_census_material_active.sql")
 SQL_SUITE = REPO_ROOT / "supabase" / "tests" / "20261226000000_capacity_census.sql"
+CALIBRATION_SUITE = (
+    REPO_ROOT / "supabase" / "tests" /
+    "20261231235900_capacity_census_material_active.sql")
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "capacity-watch.yml"
 
 MB = 1000 * 1000
@@ -39,23 +47,40 @@ def _clean_env(monkeypatch):
     return monkeypatch
 
 
-# ── Fixtures (readings shaped exactly like the live sources) ────────────────
+# ── Fixtures (readings shaped like the live SQL payload) ────────────────────
 
-def _census(orgs: list[dict], *, hit_ratio=0.99, active_override=None) -> dict:
-    active = len(orgs) if active_override is None else active_override
-    return {
+def _org(events: int, stored: int = 0, *, org_id: str | None = None) -> dict:
+    row = {"journal_events_7d": events, "stored_bytes": stored}
+    if org_id is not None:
+        row["org_id"] = org_id
+    return row
+
+
+def _census(orgs: list[dict], *, hit_ratio=0.99, legacy=False,
+            decl_material=None) -> dict:
+    rows = []
+    material = 0
+    for row in orgs:
+        r = dict(row)
+        events = int(r.get("journal_events_7d", 0))
+        r.setdefault("material", events >= cw.MATERIAL_MIN_EVENTS_7D)
+        if r["material"]:
+            material += 1
+        rows.append(r)
+    payload = {
         "captured_at": "2026-12-26T09:17:00+00:00",
-        "active_orgs_7d": active,
-        "orgs": orgs,
+        "active_orgs_7d": len(rows),
+        "orgs": rows,
         "database_bytes": 11 * GIB,
         "journal_event_total_bytes": 55 * 1000 ** 3,
         "journal_event_live_rows": 500_000,
         "postgres_cache_hit_ratio": hit_ratio,
     }
-
-
-def _org(events: int, stored: int = 0) -> dict:
-    return {"journal_events_7d": events, "stored_bytes": stored}
+    if not legacy:
+        payload["touched_orgs_7d"] = len(rows)
+        payload["material_active_orgs_7d"] = (
+            material if decl_material is None else decl_material)
+    return payload
 
 
 def _health(per_cpu=0.08, share=0.0, psi=1.0) -> dict:
@@ -87,6 +112,20 @@ def _baseline() -> tuple[dict, dict, dict]:
     )
 
 
+def _tmp_dir():
+    import tempfile
+
+    return Path(tempfile.mkdtemp(prefix="capacity-watch-test-"))
+
+
+class _P:
+    returncode = 0
+
+
+class _FailP:
+    returncode = 1
+
+
 # ── 1. Baseline GREEN ───────────────────────────────────────────────────────
 
 def test_baseline_one_heavy_org_evaluates_green():
@@ -95,16 +134,18 @@ def test_baseline_one_heavy_org_evaluates_green():
     assert verdict["level"] == "GREEN"
     assert verdict["reasons"] == []
     assert verdict["active_orgs_7d"] == 1
+    assert verdict["touched_orgs_7d"] == 1
+    assert verdict["material_active_orgs_7d"] == 1
     assert verdict["deu_total"] == pytest.approx(1.1, abs=1e-6)
     assert verdict["falkordb_rss_mb"] == 590.0
-    # Calibrated baseline is far below every Yellow threshold.
+    assert verdict["channels"] == {
+        "growth": {"level": "GREEN", "reasons": []},
+        "live": {"level": "GREEN", "reasons": []},
+    }
     assert verdict["resource_pct"] < cw.YELLOW_RESOURCE_PCT
-    # A GREEN verdict sends no Telegram page.
+    # A GREEN verdict resolves each channel's tracking issue and sends no page.
     sent: list[str] = []
     calls: list[tuple] = []
-
-    class _P:
-        returncode = 0
 
     out = cw.dispatch_alerts(
         verdict, out_dir=_tmp_dir(),
@@ -112,23 +153,76 @@ def test_baseline_one_heavy_org_evaluates_green():
         run_issue_substrate=lambda *a, **k: (calls.append((a, k)), _P())[1])
     assert sent == []
     assert out["telegram"] == "skipped"
-    assert calls and calls[0][0][0] == "resolve"
+    assert out["channels"]["growth"]["issue"] == "resolved"
+    assert out["channels"]["live"]["issue"] == "resolved"
+    assert {c[1]["title"] for c in calls} == {
+        cw.TRIPWIRE_ISSUE_TITLE, cw.LIVE_SATURATION_ISSUE_TITLE}
+    assert all(c[0][0] == "resolve" for c in calls)
 
 
-def _tmp_dir():
-    import tempfile
+# ── 2. Material activity floor #17956 (false-RED regression) ───────────────
 
-    return Path(tempfile.mkdtemp(prefix="capacity-watch-test-"))
+def test_trivial_touched_orgs_do_not_trip_growth_red():
+    """56 touched orgs with one real tenant must evaluate GREEN (issue #17956)."""
+    orgs = [_org(137_500, 11 * GIB)] + [_org(0) for _ in range(55)]
+    verdict = cw.evaluate(_census(orgs), _health(), _falkordb())
+    assert verdict["level"] == "GREEN"
+    assert verdict["active_orgs_7d"] == 56
+    assert verdict["touched_orgs_7d"] == 56
+    assert verdict["material_active_orgs_7d"] == 1
+    assert verdict["channels"]["growth"]["level"] == "GREEN"
+
+    # The same census via the OLD pre-#17956 RPC payload (no touched/material
+    # fields and no per-org material flags) still derives materiality from raw
+    # org rows, so deploy lag cannot keep the workflow false-RED.
+    legacy = cw.evaluate(_census(orgs, legacy=True), _health(), _falkordb())
+    assert legacy["level"] == "GREEN"
+    assert legacy["active_orgs_7d"] == 56
+    assert legacy["material_active_orgs_7d"] == 1
 
 
-# ── 2. Yellow thresholds ────────────────────────────────────────────────────
+def test_material_floor_boundary_and_storage_is_not_activity():
+    assert cw.MATERIAL_MIN_EVENTS_7D == 100
+    orgs = [_org(99), _org(100), _org(0, 10 * GIB)]
+    verdict = cw.evaluate(_census(orgs), _health(), _falkordb())
+    # 99 events is trivial; 100 qualifies; 10 GiB lifetime storage is DEU load
+    # but not 7d activity (it must not keep an idle org permanently "active").
+    assert verdict["active_orgs_7d"] == 3
+    assert verdict["material_active_orgs_7d"] == 1
+    assert verdict["deu_total"] == pytest.approx(
+        0.000792 + 0.0008 + 1.0, abs=1e-6)
+    assert verdict["level"] == "GREEN"
+    assert verdict["channels"]["growth"]["level"] == "GREEN"
 
-@pytest.mark.parametrize("label,args", [
-    ("orgs", {"orgs": [_org(1) for _ in range(7)]}),
-    ("deu", {"orgs": [_org(6 * 125_000)]}),
-    ("resource_load", {"per_cpu": 0.61}),
+
+def test_material_fields_fail_loud_on_sql_python_drift():
+    _, health, falkordb = _baseline()
+    wrong_count = _census([_org(100)], decl_material=0)
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(wrong_count, health, falkordb)
+    assert exc.value.reason == "CENSUS_MATERIAL_MISMATCH"
+
+    wrong_flag = _census([_org(100)])
+    wrong_flag["orgs"][0]["material"] = False
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(wrong_flag, health, falkordb)
+    assert exc.value.reason == "CENSUS_MATERIAL_MISMATCH"
+
+    bad_flag = _census([_org(100)])
+    bad_flag["orgs"][0]["material"] = "yes"
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(bad_flag, health, falkordb)
+    assert exc.value.reason == "CENSUS_MATERIAL_FLAG_MALFORMED"
+
+
+# ── 3. Yellow thresholds (growth vs live channels) ──────────────────────────
+
+@pytest.mark.parametrize("label,args,channel", [
+    ("growth_orgs", {"orgs": [_org(100) for _ in range(7)]}, "growth"),
+    ("growth_deu", {"orgs": [_org(6 * 125_000)]}, "growth"),
+    ("live_resource_load", {"per_cpu": 0.61}, "live"),
 ])
-def test_yellow_thresholds(label, args):
+def test_yellow_thresholds(label, args, channel):
     census, health, falkordb = _baseline()
     if "orgs" in args:
         census = _census(args["orgs"])
@@ -136,20 +230,23 @@ def test_yellow_thresholds(label, args):
         health = _health(per_cpu=args["per_cpu"])
     verdict = cw.evaluate(census, health, falkordb)
     assert verdict["level"] == "YELLOW", (label, verdict["reasons"])
-    assert verdict["reasons"], label
+    assert verdict["channels"][channel]["level"] == "YELLOW", (label, verdict)
+    assert verdict["channels"][channel]["reasons"], label
+    other = "live" if channel == "growth" else "growth"
+    assert verdict["channels"][other]["level"] == "GREEN", (label, verdict)
 
 
-# ── 3. Red thresholds ───────────────────────────────────────────────────────
+# ── 4. Red thresholds (growth vs live channels) ─────────────────────────────
 
-@pytest.mark.parametrize("label,args", [
-    ("orgs", {"orgs": [_org(1) for _ in range(8)]}),
-    ("deu", {"orgs": [_org(8 * 125_000)]}),
-    ("deu_split", {"orgs": [_org(4 * 125_000)] * 2}),
-    ("resource_load", {"per_cpu": 0.71}),
-    ("resource_throttle", {"share": 0.72}),
-    ("falkordb_rss", {"rss_mb": 751.0}),
+@pytest.mark.parametrize("label,args,channel", [
+    ("growth_orgs", {"orgs": [_org(100) for _ in range(8)]}, "growth"),
+    ("growth_deu", {"orgs": [_org(8 * 125_000)]}, "growth"),
+    ("growth_deu_split", {"orgs": [_org(4 * 125_000)] * 2}, "growth"),
+    ("live_resource_load", {"per_cpu": 0.71}, "live"),
+    ("live_resource_throttle", {"share": 0.72}, "live"),
+    ("live_falkordb_rss", {"rss_mb": 751.0}, "live"),
 ])
-def test_red_thresholds(label, args):
+def test_red_thresholds(label, args, channel):
     census, health, falkordb = _baseline()
     if "orgs" in args:
         census = _census(args["orgs"])
@@ -161,7 +258,10 @@ def test_red_thresholds(label, args):
         falkordb = _falkordb(rss_mb=args["rss_mb"])
     verdict = cw.evaluate(census, health, falkordb)
     assert verdict["level"] == "RED", (label, verdict["reasons"])
-    assert verdict["reasons"], label
+    assert verdict["channels"][channel]["level"] == "RED", (label, verdict)
+    assert verdict["channels"][channel]["reasons"], label
+    other = "live" if channel == "growth" else "growth"
+    assert verdict["channels"][other]["level"] == "GREEN", (label, verdict)
 
 
 def test_falkordb_rss_at_750mb_is_not_red():
@@ -169,10 +269,46 @@ def test_falkordb_rss_at_750mb_is_not_red():
     census, health, _ = _baseline()
     verdict = cw.evaluate(census, health, _falkordb(rss_mb=750.0))
     assert verdict["level"] == "GREEN"
+    assert verdict["channels"]["live"]["level"] == "GREEN"
     assert verdict["falkordb_rss_mb"] == 750.0
 
 
-# ── 4. Calibrated formula, NOT the obsolete 1,000 writes/7d ─────────────────
+def test_live_saturation_crisis_is_unburied_from_false_growth_counts():
+    """The 2026-12-31 event: 56 touched orgs + 210.2% CPU must be live-RED and
+    must not be filed on the growth issue key."""
+    census = _census([_org(137_500, 11 * GIB)] + [_org(0) for _ in range(55)])
+    verdict = cw.evaluate(census, _health(per_cpu=2.102), _falkordb())
+    assert verdict["level"] == "RED"
+    assert verdict["channels"]["growth"]["level"] == "GREEN"
+    assert verdict["channels"]["live"]["level"] == "RED"
+    assert any("resource_pct=210.2" in r
+               for r in verdict["channels"]["live"]["reasons"])
+
+    sent: list[str] = []
+    calls: list[tuple] = []
+    out_dir = _tmp_dir()
+    result = cw.dispatch_alerts(
+        verdict, out_dir=out_dir, send_telegram=sent.append,
+        run_issue_substrate=lambda *a, **k: (calls.append((a, k)), _P())[1])
+    assert result["channels"]["live"]["issue"] == "filed"
+    assert result["channels"]["live"]["telegram"] == "sent"
+    assert result["channels"]["growth"]["issue"] == "resolved"
+    assert len(sent) == 1
+    assert "LIVE RESOURCE SATURATION" in sent[0]
+    assert "210.2" in sent[0]
+    file_calls = [c for c in calls if c[0][0] == "file"]
+    assert len(file_calls) == 1
+    assert file_calls[0][1]["title"] == cw.LIVE_SATURATION_ISSUE_TITLE
+    assert file_calls[0][1]["title"] != cw.TRIPWIRE_ISSUE_TITLE
+    assert (out_dir / "telegram-live.txt").read_text().strip() == sent[0]
+    assert (out_dir / "issue-body-live.md").read_text() == cw.compose_issue_body(
+        verdict, "live")
+    # The growth issue is resolved by its own GREEN state, never touched by the
+    # live alert's body.
+    assert not (out_dir / "issue-body-growth.md").exists()
+
+
+# ── 5. Calibrated formula, NOT the obsolete 1,000 writes/7d ─────────────────
 
 def test_calibrated_deu_formula_is_125k_events_and_10_gib():
     assert cw.EVENTS_PER_DEU == 125_000
@@ -180,7 +316,6 @@ def test_calibrated_deu_formula_is_125k_events_and_10_gib():
     assert cw.org_deu(125_000, 0)["deu"] == pytest.approx(1.0)
     assert cw.org_deu(1_000, 0)["deu"] == pytest.approx(0.008)  # NOT 1.0
     assert cw.org_deu(0, 10 * GIB)["deu"] == pytest.approx(1.0)
-    # The max of the two terms decides DEU.
     both = cw.org_deu(250_000, 30 * GIB)
     assert both["events_deu"] == pytest.approx(2.0)
     assert both["storage_deu"] == pytest.approx(3.0)
@@ -193,65 +328,102 @@ def test_calibrated_deu_formula_is_125k_events_and_10_gib():
     assert verdict["level"] == "RED"
 
 
-# ── 5. Alert payload dispatch (mocked — no live Telegram) ───────────────────
+# ── 6. Alert payload dispatch (mocked — no live Telegram) ───────────────────
 
-def test_red_dispatch_sends_mocked_telegram_and_files_one_issue():
+def test_growth_red_dispatch_files_growth_issue_and_resolves_live():
     _, health, falkordb = _baseline()
     verdict = cw.evaluate(_census([_org(8 * 125_000)]), health, falkordb)
     assert verdict["level"] == "RED"
+    assert verdict["channels"]["growth"]["level"] == "RED"
+    assert verdict["channels"]["live"]["level"] == "GREEN"
     sent: list[str] = []
     calls: list[tuple] = []
-
-    class _P:
-        returncode = 0
 
     out_dir = _tmp_dir()
     result = cw.dispatch_alerts(
         verdict, out_dir=out_dir, send_telegram=sent.append,
         run_issue_substrate=lambda *a, **k: (calls.append((a, k)), _P())[1])
+    assert result["channels"]["growth"]["telegram"] == "sent"
+    assert result["channels"]["growth"]["issue"] == "filed"
+    assert result["channels"]["live"]["telegram"] == "skipped"
+    assert result["channels"]["live"]["issue"] == "resolved"
     assert result["telegram"] == "sent"
     assert result["issue"] == "filed"
     assert len(sent) == 1
     page = sent[0]
     assert "RED" in page
-    assert "Active orgs (7d): 8" in page or "deu_total=8.0" in page
+    assert "Active orgs (7d): 1 materially active, 1 touched" in page
     assert "750 MB" in page
     assert "Phase 2" in page
-    # The issue substrate receives the stable dedupe title + body file + label.
-    args, kwargs = calls[0]
+    # live resolve ran before the growth file (live channel is dispatched first)
+    assert calls[0][0][0] == "resolve"
+    assert calls[0][1]["title"] == cw.LIVE_SATURATION_ISSUE_TITLE
+    args, kwargs = calls[1]
     assert args[0] == "file"
     assert kwargs["title"] == cw.TRIPWIRE_ISSUE_TITLE
     assert kwargs["title"] == "ops(capacity): hosted capacity tripwire fired"
-    assert Path(kwargs["body_file"]).read_text() == cw.compose_issue_body(verdict)
-    assert (out_dir / "telegram.txt").read_text().strip() == page
-    # Public payloads never carry org ids or credentials.
-    body = cw.compose_issue_body(verdict)
+    assert Path(kwargs["body_file"]).read_text() == cw.compose_issue_body(
+        verdict, "growth")
+    assert (out_dir / "telegram-growth.txt").read_text().strip() == page
+    assert (out_dir / "issue-body-growth.md").exists()
+    body = cw.compose_issue_body(verdict, "growth")
     assert "org_id" not in body
     assert "8" in body
 
-    # Public Actions-log summary is metadata-only.
     summary = json.loads(cw.public_summary(verdict))
     assert summary["level"] == "RED"
+    assert summary["channels"]["growth"]["level"] == "RED"
+    assert summary["channels"]["live"]["level"] == "GREEN"
+    assert summary["material_active_orgs_7d"] == 1
+    assert summary["touched_orgs_7d"] == 1
     assert "orgs" not in summary
+
+
+def test_both_channels_red_deliver_live_first_then_growth():
+    verdict = cw.evaluate(_census([_org(8 * 125_000)]),
+                          _health(per_cpu=0.71), _falkordb())
+    assert verdict["channels"]["growth"]["level"] == "RED"
+    assert verdict["channels"]["live"]["level"] == "RED"
+    sent: list[str] = []
+    calls: list[tuple] = []
+    out_dir = _tmp_dir()
+    result = cw.dispatch_alerts(
+        verdict, out_dir=out_dir, send_telegram=sent.append,
+        run_issue_substrate=lambda *a, **k: (calls.append((a, k)), _P())[1])
+    assert len(sent) == 2
+    assert "LIVE RESOURCE SATURATION" in sent[0]
+    assert "capacity growth runway" in sent[1]
+    assert [(c[0][0], c[1]["title"]) for c in calls] == [
+        ("file", cw.LIVE_SATURATION_ISSUE_TITLE),
+        ("file", cw.TRIPWIRE_ISSUE_TITLE),
+    ]
+    assert result["channels"]["live"]["issue"] == "filed"
+    assert result["channels"]["growth"]["issue"] == "filed"
+    assert (out_dir / "telegram-live.txt").exists()
+    assert (out_dir / "telegram-growth.txt").exists()
+    assert (out_dir / "issue-body-live.md").exists()
+    assert (out_dir / "issue-body-growth.md").exists()
 
 
 def test_yellow_dispatch_pages_but_never_files_a_red_issue():
     _, health, falkordb = _baseline()
-    verdict = cw.evaluate(_census([_org(1) for _ in range(7)]), health, falkordb)
+    verdict = cw.evaluate(
+        _census([_org(100) for _ in range(7)]), health, falkordb)
     assert verdict["level"] == "YELLOW"
+    assert verdict["channels"]["growth"]["level"] == "YELLOW"
     sent: list[str] = []
     calls: list[tuple] = []
-
-    class _P:
-        returncode = 0
 
     result = cw.dispatch_alerts(
         verdict, out_dir=_tmp_dir(), send_telegram=sent.append,
         run_issue_substrate=lambda *a, **k: (calls.append((a, k)), _P())[1])
-    assert result["telegram"] == "sent" and result["issue"] == "filed"
+    assert result["channels"]["growth"]["telegram"] == "sent"
+    assert result["channels"]["growth"]["issue"] == "filed"
     assert "YELLOW" in sent[0]
     assert "2-3 weeks" in sent[0]
-    assert calls[0][0][0] == "file"
+    file_calls = [c for c in calls if c[0][0] == "file"]
+    assert len(file_calls) == 1
+    assert file_calls[0][1]["title"] == cw.TRIPWIRE_ISSUE_TITLE
 
 
 def test_dry_run_sends_nothing_and_files_nothing():
@@ -264,11 +436,32 @@ def test_dry_run_sends_nothing_and_files_nothing():
     result = cw.dispatch_alerts(
         verdict, out_dir=_tmp_dir(), send_telegram=explode,
         run_issue_substrate=explode, dry_run=True)
+    assert result["channels"]["growth"]["telegram"] == "dry_run"
+    assert result["channels"]["growth"]["issue"] == "dry_run"
+    assert result["channels"]["live"]["telegram"] == "skipped"
+    assert result["channels"]["live"]["issue"] == "dry_run"
     assert result["telegram"] == "dry_run"
     assert result["issue"] == "dry_run"
 
 
-# ── 6. Fail-loud collection boundaries ──────────────────────────────────────
+def test_public_payloads_never_leak_tenant_ids():
+    secret = "tenant-secret-id-17956"
+    census = _census([
+        _org(137_500, 11 * GIB, org_id=secret),
+        _org(0, org_id="tenant-trivial-17956"),
+    ])
+    verdict = cw.evaluate(census, _health(per_cpu=0.71), _falkordb())
+    summary = cw.public_summary(verdict)
+    assert secret not in summary
+    assert "tenant-trivial-17956" not in summary
+    for channel in ("growth", "live"):
+        assert secret not in cw.compose_telegram(verdict, channel)
+        assert secret not in cw.compose_issue_body(verdict, channel)
+    assert secret not in cw.compose_telegram(verdict)
+    assert secret not in cw.compose_issue_body(verdict)
+
+
+# ── 7. Fail-loud collection boundaries ──────────────────────────────────────
 
 def test_collect_census_uses_management_api_and_requires_token():
     with pytest.raises(cw.CapacityWatchError) as exc:
@@ -345,7 +538,7 @@ def test_unreadable_falkordb_memory_fails_loud_instead_of_green(monkeypatch):
 
 def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path, capsys):
     """A YELLOW page that did not deliver must not end as a green run."""
-    census = _census([_org(1) for _ in range(7)])
+    census = _census([_org(100) for _ in range(7)])
     health, falkordb = _health(), _falkordb()
     seen_sample: list = []
     monkeypatch.setattr(cw, "collect_census",
@@ -355,9 +548,6 @@ def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path, capsys):
 
     def _fail_telegram(_text):
         raise cw.CapacityWatchError("TELEGRAM_CHANNELS_UNSET", "missing")
-
-    class _P:
-        returncode = 0
 
     monkeypatch.setattr(cw, "_send_telegram_live", _fail_telegram)
     monkeypatch.setattr(cw, "_run_issue_substrate", lambda *a, **k: _P())
@@ -369,9 +559,6 @@ def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path, capsys):
     assert seen_sample == [{"sample": True}]
 
     # A failed issue-file call also reds the run.
-    class _FailP:
-        returncode = 1
-
     monkeypatch.setattr(cw, "_send_telegram_live", lambda _text: None)
     monkeypatch.setattr(cw, "_run_issue_substrate", lambda *a, **k: _FailP())
     assert cw.main(["run", "--dispatch", "--out-dir", str(tmp_path)]) == 2
@@ -416,7 +603,7 @@ def test_evaluate_failures_exit_named_error_in_run(monkeypatch, tmp_path, capsys
     assert exc.value.reason == "CENSUS_ORG_FIELDS_MISSING"
 
 
-# ── 7. Workflow YAML contract ───────────────────────────────────────────────
+# ── 8. Workflow YAML contract ───────────────────────────────────────────────
 
 def test_capacity_watch_workflow_contract():
     doc = yaml.safe_load(WORKFLOW.read_text())
@@ -450,7 +637,7 @@ def test_capacity_watch_workflow_contract():
     assert "push" not in on and "pull_request" not in on
 
 
-# ── 8. RPC no-seq-scan + migration/grant contract ───────────────────────────
+# ── 9. RPC no-seq-scan + migration/grant contract ───────────────────────────
 
 def test_unreadable_health_capacity_fails_loud():
     census, _, falkordb = _baseline()
@@ -509,7 +696,7 @@ def test_malformed_capacity_subbocks_fail_loud():
 
 def test_malformed_census_inputs_raise_named_errors_not_tracebacks():
     _, health, falkordb = _baseline()
-    for bad in ({"active_orgs_7d": "x", "orgs": []},
+    for bad in ({}, {"active_orgs_7d": "x", "orgs": []},
                 {"active_orgs_7d": float("nan"), "orgs": []},
                 {"active_orgs_7d": 1, "orgs": [{"journal_events_7d": "nan",
                                                 "stored_bytes": 0}]},
@@ -555,20 +742,49 @@ def test_capacity_census_migration_contract():
     assert "capacity_census_snapshot" in sql
     assert "CREATE OR REPLACE FUNCTION public.capacity_census_sample()" in sql
     assert "'seq_delta'" in sql and "'recorded_at_probe'" in sql
-    # SQL assertion suite exists and is registered in the PGlite harness.
+
+    # #17956 additive calibration migration: newer prefix, same safety/grants,
+    # material floor pinned to the Python constant, no seq scan.
+    calm = CALIBRATION_MIGRATION.read_text()
+    assert CALIBRATION_MIGRATION.name == (
+        "20261231235900_capacity_census_material_active.sql")
+    assert "20261231235900" > "20261231165437"
+    assert "CREATE OR REPLACE FUNCTION public.capacity_census()" in calm
+    assert "SECURITY DEFINER" in calm
+    assert "SET search_path = ''" in calm
+    assert "SET statement_timeout = '2s'" in calm
+    assert "REVOKE ALL ON FUNCTION public.capacity_census()" in calm
+    assert "GRANT EXECUTE ON FUNCTION public.capacity_census()" in calm
+    assert "FROM public, anon, authenticated" in calm
+    assert "TO service_role" in calm
+    assert "SELECT count(*) FROM public.journal_event" not in calm
+    assert ("v_material_min_events bigint := "
+            f"{cw.MATERIAL_MIN_EVENTS_7D};") in calm
+    for key in ("'active_orgs_7d'", "'touched_orgs_7d'",
+                "'material_active_orgs_7d'", "'material', v_material"):
+        assert key in calm, key
+    assert "'material_min_events_7d'" in calm
+
+    # SQL assertion suites exist and are registered in the PGlite harness.
     assert SQL_SUITE.exists()
+    assert CALIBRATION_SUITE.exists()
     validate = (REPO_ROOT / "supabase" / "tests" / "pglite" / "validate.mjs").read_text()
     assert "'20261226000000_capacity_census.sql'" in validate
+    assert "'20261231235900_capacity_census_material_active.sql'" in validate
 
 
-def test_sql_suite_fails_mutation_in_memory():
-    """The PGlite suite is executable SQL (not prose): every check RAISEs."""
-    text = SQL_SUITE.read_text()
-    assert "RAISE EXCEPTION" in text
-    assert "public.capacity_census()" in text
-    assert "has_function_privilege" in text
-    assert "EXPLAIN (FORMAT JSON)" in text
-    assert "Seq Scan" in text
+def test_sql_suites_fail_mutation_in_memory():
+    """The PGlite suites are executable SQL (not prose): every check RAISEs."""
+    for suite in (SQL_SUITE, CALIBRATION_SUITE):
+        text = suite.read_text()
+        assert "RAISE EXCEPTION" in text
+        assert "public.capacity_census()" in text
+    assert "has_function_privilege" in SQL_SUITE.read_text()
+    assert "EXPLAIN (FORMAT JSON)" in SQL_SUITE.read_text()
+    assert "Seq Scan" in SQL_SUITE.read_text()
+    calm = CALIBRATION_SUITE.read_text()
+    assert "material_active_orgs_7d" in calm
+    assert "17956-trivial-99" in calm and "17956-mat-boundary" in calm
 
 
 def test_no_production_ddl_invoked_by_this_module():
