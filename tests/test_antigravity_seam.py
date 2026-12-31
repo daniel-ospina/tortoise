@@ -248,15 +248,34 @@ def _transcript(tmp_path: Path) -> Path:
     return path
 
 
+def _wait_for_call(log: Path, prefix: list[str],
+                   timeout: float = _WORKER_DEADLINE_S) -> list[str]:
+    """Wait until `_fake_tortoise` records an invocation starting with `prefix`."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if log.exists():
+            chunks = log.read_text(encoding="utf-8").split("DONE\n")
+            for chunk in chunks[:-1]:
+                argv = [line for line in chunk.splitlines() if line]
+                if argv[:len(prefix)] == prefix:
+                    return argv
+        time.sleep(0.05)
+    raw = log.read_text(encoding="utf-8") if log.exists() else "<missing>"
+    raise AssertionError(f"call {prefix!r} never reached {log}; saw:\n{raw}")
+
+
 def test_the_installed_stop_hook_files_with_the_documented_payload(tmp_path):
     """The load-bearing test: the INSTALLED artifact, a documented payload, the
     argv the capture step receives.
 
-    Mutation: drop `--harness antigravity` (or pass another harness) from the
-    worker's argv — the capture would post under a harness whose receipt key
-    the session was not filed against, and this REDs. Drop `--session-id` and a
-    re-filed conversation is de-duplicated by content hash instead of by its
-    real id.
+    #17757: Antigravity has no `SessionEnd` event — `Stop` fires after every
+    agent turn, so normal conversations take the cheap local spool (`session
+    spool`) rather than `sessions import` (which wrote a content-blind receipt
+    on Turn 1 and silently dropped Turns 2..N, or churned `imp_<hash>` when
+    `conversationId` was omitted).
+
+    Mutation: switch back to `sessions import`, drop `--harness antigravity`, or
+    drop `--session-id` — this REDs.
     """
     home = tmp_path / "home"
     install = install_capture("antigravity", home=home)
@@ -271,7 +290,7 @@ def test_the_installed_stop_hook_files_with_the_documented_payload(tmp_path):
     assert proc.returncode == 0, proc.stderr
     _wait_for(log, "DONE")
     argv = log.read_text().split()
-    assert argv[:2] == ["sessions", "import"], argv
+    assert argv[:2] == ["session", "spool"], argv
     assert "--harness" in argv and argv[argv.index("--harness") + 1] == (
         "antigravity"), argv
     assert "--file" in argv and argv[argv.index("--file") + 1] == str(
@@ -725,30 +744,35 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     # is neither a `.agents` seam nor `$HOME/.gemini/config`, so it keeps the
     # legacy UNSCOPED probe — never claims a machine-wide `global` scope it
     # cannot prove.
-    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "g")
+    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "g",
+                     extra_env={"TORTOISE_INJECT": "0"})
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == {"injectSteps": []}, (
         f"SessionStart must emit the empty injection list and nothing else: "
         f"{proc.stdout!r}")
-    _wait_for(log, "DONE")
-    argv = log.read_text().split()
+    argv = _wait_for_call(log, ["session", "probe"])
     assert argv[:2] == ["session", "probe"], argv
     assert argv[argv.index("--harness") + 1] == "antigravity"
     assert "--scope" not in argv, argv
     assert "--dir" not in argv, argv
+    drain_argv = _wait_for_call(log, ["session", "drain"])
+    assert "--min-idle-seconds" in drain_argv, drain_argv
+    assert drain_argv[drain_argv.index("--min-idle-seconds") + 1] == "900", drain_argv
+    assert "--exclude-session-id" in drain_argv, drain_argv
+    assert drain_argv[drain_argv.index("--exclude-session-id") + 1] == "conv-1", drain_argv
 
     # GLOBAL: an installed global seam (`$HOME/.gemini/config/hooks/`) probes
     # `--scope global` and no `--dir`.
     g_hook = home / ".gemini" / "config" / "hooks" / "session-start.sh"
     g_hook.parent.mkdir(parents=True)
     shutil.copy(START_HOOK, g_hook)
-    proc_g, log_g = _run(g_hook, payload, home=home, tmp_path=tmp_path / "g2")
+    proc_g, log_g = _run(g_hook, payload, home=home, tmp_path=tmp_path / "g2",
+                         extra_env={"TORTOISE_INJECT": "0"})
     assert proc_g.returncode == 0, proc_g.stderr
     assert json.loads(proc_g.stdout) == {"injectSteps": []}, (
         f"SessionStart must emit the empty injection list and nothing else: "
         f"{proc_g.stdout!r}")
-    _wait_for(log_g, "DONE")
-    argv_g = log_g.read_text().split()
+    argv_g = _wait_for_call(log_g, ["session", "probe"])
     assert argv_g[:2] == ["session", "probe"], argv_g
     assert argv_g[argv_g.index("--scope") + 1] == "global", argv_g
     assert "--dir" not in argv_g, argv_g
@@ -758,13 +782,13 @@ def test_the_session_start_hook_fires_the_install_probe_and_injects_nothing(
     ws_hook = tmp_path / "wsrepo" / ".agents" / "hooks" / "session-start.sh"
     ws_hook.parent.mkdir(parents=True)
     shutil.copy(START_HOOK, ws_hook)
-    proc2, log2 = _run(ws_hook, payload, home=home, tmp_path=tmp_path / "w")
+    proc2, log2 = _run(ws_hook, payload, home=home, tmp_path=tmp_path / "w",
+                       extra_env={"TORTOISE_INJECT": "0"})
     assert proc2.returncode == 0, proc2.stderr
     assert json.loads(proc2.stdout) == {"injectSteps": []}, (
         f"SessionStart must emit the empty injection list and nothing else: "
         f"{proc2.stdout!r}")
-    _wait_for(log2, "DONE")
-    argv2 = log2.read_text().split()
+    argv2 = _wait_for_call(log2, ["session", "probe"])
     assert argv2[:2] == ["session", "probe"], argv2
     assert argv2[argv2.index("--scope") + 1] == "workspace", argv2
     assert argv2[argv2.index("--dir") + 1] == str(ws_hook.parent.parent), argv2
@@ -1144,7 +1168,7 @@ def test_a_relative_or_variable_command_is_never_certified_ours(
     assert any("switched off" in a for a in again.actions), again.actions
 
 
-@pytest.mark.parametrize("generation", [3, 4])
+@pytest.mark.parametrize("generation", [3, 4, 5])
 def test_turn_recall_upgrade_distinguishes_legacy_from_removal(tmp_path, generation):
     home = tmp_path / "home"
     assert install_capture("antigravity", home=home).ok
@@ -1555,7 +1579,7 @@ def test_the_session_verify_probe_drives_this_harness_end_to_end(tmp_path):
     assert proc.returncode == 0, proc.stderr
     _wait_for(log, "DONE")
     argv = log.read_text().split()
-    assert argv[:2] == ["sessions", "import"], argv
+    assert argv[:2] == ["session", "capture"], argv
     assert argv[argv.index("--file") + 1] == str(transcript), argv
     assert argv[argv.index("--harness") + 1] == "antigravity", argv
     assert argv[argv.index("--session-id") + 1] == "verify-1", argv
@@ -2467,3 +2491,1043 @@ def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_mar
     assert sm["metadata"]["user_markdown"] == "*Tortoise recalled 1 memory*"
     assert "--harness antigravity" in calls_log.read_text()
     assert json.loads(window.read_text()) == expected
+
+
+# ── #17757: growing Antigravity transcripts spool under one stable id ──────
+
+
+def test_growing_antigravity_transcript_spools_under_one_id_with_and_without_conv_id(
+        tmp_path, monkeypatch):
+    """#17757: re-spooling a growing live Antigravity JSONL transcript across
+    Turns 1 -> 2 -> 3 preserves ALL 6 turns under ONE stable session id both
+    with and without `--session-id` (zero Turn 2..3 drops from early receipts,
+    zero per-turn `imp_<hash>` churn), prefers `transcript_full.jsonl`, and
+    drains in ONE POST once settled."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    from tortoise.capture_spool import (
+        PostOutcome,
+        flush_spool,
+        list_spool_metas,
+        read_spool_turns,
+    )
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+
+    # Case 1: explicit conversationId; Case 2: absent conversationId (path-anchored)
+    for case_name, conv_id in (("with-id", "conv-grow-1"), ("without-id", None)):
+        spool_root = tmp_path / f"spool-{case_name}"
+        tdir = tmp_path / f"logs-{case_name}"
+        tdir.mkdir()
+        transcript = tdir / "transcript.jsonl"
+        full_transcript = tdir / "transcript_full.jsonl"
+        monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+        monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+
+        compact_records: list[dict] = []
+        full_records: list[dict] = []
+        for turn_idx in (1, 2, 3):
+            user_rec = {
+                "type": "USER_INPUT",
+                "content": f"<USER_REQUEST>\nQuestion {turn_idx}\n</USER_REQUEST>",
+            }
+            compact_records.append(user_rec)
+            compact_records.append({
+                "type": "PLANNER_RESPONSE",
+                "content": f"Truncated answer {turn_idx}...",
+                "truncated_fields": ["content"],
+            })
+            full_records.append(user_rec)
+            full_records.append({
+                "type": "PLANNER_RESPONSE",
+                "content": f"Full complete answer {turn_idx} with tail",
+            })
+            transcript.write_text(
+                "\n".join(json.dumps(r) for r in compact_records) + "\n", encoding="utf-8")
+            full_transcript.write_text(
+                "\n".join(json.dumps(r) for r in full_records) + "\n", encoding="utf-8")
+            rc = cli._cmd_session_spool(SimpleNamespace(
+                file=str(transcript),
+                harness="antigravity",
+                session_id=conv_id,
+                model=None,
+            ))
+            assert rc == 0
+
+        metas, discards = list_spool_metas(spool_root)
+        assert discards == []
+        assert len(metas) == 1, f"{case_name} must stay in ONE spool entry: {metas}"
+        sid = metas[0]["session_id"]
+        if conv_id is not None:
+            assert sid == conv_id
+        else:
+            assert not sid.startswith("imp_"), sid
+        turns = read_spool_turns(spool_root, sid)
+        assert len(turns) == 6, turns
+        expected_contents = [
+            "Question 1", "Full complete answer 1 with tail",
+            "Question 2", "Full complete answer 2 with tail",
+            "Question 3", "Full complete answer 3 with tail",
+        ]
+        assert [t["content"] for t in turns] == expected_contents
+
+        posts: list[dict] = []
+
+        def _post(payload: dict, _sink: list[dict] = posts) -> PostOutcome:
+            _sink.append(payload)
+            return PostOutcome(ok=True, status=200, body={"extracted": 3})
+
+        summary = flush_spool(
+            spool_root, _post,
+            now=time.time() * 1000.0 + 1_000_000.0,
+            min_idle_seconds=900.0,
+        )
+        assert summary.filed == 1 and len(posts) == 1
+        assert len(posts[0]["conversation"]) == 6
+        assert [t["content"] for t in posts[0]["conversation"]] == expected_contents
+
+
+def test_spool_transcript_desktop_alias_and_plain_fallback_and_value_error(
+        tmp_path, monkeypatch):
+    """#17757: `_spool_transcript` normalizes `--harness desktop` to
+    `claude-desktop`, falls back to plain `User:/Assistant:` text when an
+    Antigravity file is not JSONL, and catches `ValueError` from
+    `parse_transcript` without breaking `session spool`'s exit-0 contract."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.session_import as si
+    from tortoise.capture_spool import read_discards, read_spool_turns
+
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+
+    # Plain User:/Assistant: fallback on --harness antigravity
+    plain = tmp_path / "plain.txt"
+    plain.write_text("User: hello\nAssistant: world\n", encoding="utf-8")
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(plain), harness="antigravity", session_id="plain-1", model=None
+    )) == 0
+    assert [t["role"] for t in read_spool_turns(spool_root, "plain-1")] == [
+        "user", "assistant"]
+
+    # --harness desktop normalizes to claude-desktop in PARSERS
+    desk = tmp_path / "desktop.jsonl"
+    desk.write_text(
+        json.dumps({"message": {"role": "user", "content": "hi desktop"}}) + "\n"
+        + json.dumps({"message": {"role": "assistant", "content": "hi back"}}) + "\n",
+        encoding="utf-8",
+    )
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(desk), harness="desktop", session_id="desk-1", model=None
+    )) == 0
+    assert [t["content"] for t in read_spool_turns(spool_root, "desk-1")] == [
+        "hi desktop", "hi back"]
+
+    # Unreadable/torn UTF-8 records transcript_unreadable discard and exits 0
+    bad_utf8 = tmp_path / "torn.jsonl"
+    bad_utf8.write_bytes(b"\xff\xfe\x00broken")
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(bad_utf8), harness="antigravity", session_id="torn-1", model=None
+    )) == 0
+    assert any(d["reason"] == "transcript_unreadable" for d in read_discards(spool_root))
+
+    # ValueError from parse_transcript returns rc=1 inside _spool_transcript and exit 0 in CLI
+    def _boom(_path: str, _harness: str) -> list[dict]:
+        raise ValueError("simulated corrupt JSON")
+
+    monkeypatch.setattr(si, "parse_transcript", _boom)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(plain), harness="antigravity", session_id="boom-1", model=None
+    )) == 0
+    assert read_spool_turns(spool_root, "boom-1") == []
+
+
+def test_session_start_drain_omits_exclude_without_conv_id(tmp_path):
+    """#17757: SessionStart omits `--exclude-session-id` when `conversationId`
+    is absent, still passing `--min-idle-seconds 900`."""
+    home = tmp_path / "home"
+    payload = json.dumps({"hookEventName": "SessionStart", "cwd": str(tmp_path)})
+    proc, log = _run(START_HOOK, payload, home=home, tmp_path=tmp_path / "s",
+                     extra_env={"TORTOISE_INJECT": "0"})
+    assert proc.returncode == 0
+    drain_argv = _wait_for_call(log, ["session", "drain"])
+    assert "--min-idle-seconds" in drain_argv, drain_argv
+    assert drain_argv[drain_argv.index("--min-idle-seconds") + 1] == "900", drain_argv
+    assert "--exclude-session-id" not in drain_argv, drain_argv
+
+
+def test_stop_hook_malformed_transcript_writes_capture_failure_breadcrumb_end_to_end(
+        tmp_path):
+    """#17757 Codex R1 P1: running the real `STOP_HOOK` against the real
+    `tortoise` CLI with a readable malformed JSONL transcript must keep exit 0
+    and `{"decision": "allow"}` while recording a `capture-failure` breadcrumb
+    instead of disappearing silently."""
+    home = tmp_path / "home"
+    (home / "tmp").mkdir(parents=True)
+    spool_root = tmp_path / "spool"
+    bad_transcript = tmp_path / "transcript.jsonl"
+    bad_transcript.write_text("{not valid json\njust garbage\n", encoding="utf-8")
+
+    # Symlink the worktree's `tortoise/` package + Python interpreter WITHOUT
+    # `.venv/bin/tortoise`: a linked worktree shares an editable `.venv` whose
+    # console script imports the hub checkout instead of `REPO_ROOT`.
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "tortoise").symlink_to(REPO_ROOT / "tortoise")
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "bin" / "python").symlink_to(sys.executable)
+
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),
+        "PYTHON_BIN": sys.executable,
+        "TORTOISE_SRC_DIR": str(checkout),
+        "TORTOISE_CAPTURE_SPOOL_DIR": str(spool_root),
+        "TMPDIR": str(home / "tmp"),
+    }
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="conv-malformed-1"),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"decision": "allow"}
+    _wait_for(bindir / "nohup.log", "NOHUP-DONE")
+
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    assert crumb_path.is_file(), (
+        "malformed Antigravity transcript under Stop hook must leave a "
+        "capture-failure breadcrumb, not silence")
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["kind"] == "capture-failure", crumb
+    assert crumb["harness"] == "antigravity", crumb
+    assert crumb["session_id"] == "conv-malformed-1", crumb
+    assert crumb["phase"] == "transcript", crumb
+    assert "no conversation turns parsed" in crumb["detail"], crumb
+
+
+def _make_real_stop_env(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
+    """Isolated HOME + checkout symlink + bare PATH for real Stop-hook runs."""
+    home = tmp_path / "home"
+    (home / "tmp").mkdir(parents=True)
+    spool_root = tmp_path / "spool"
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "tortoise").symlink_to(REPO_ROOT / "tortoise")
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    bindir = _bare_tool_path(tmp_path / "bin")
+    env = {
+        "HOME": str(home),
+        "PATH": str(bindir),
+        "PYTHON_BIN": sys.executable,
+        "TORTOISE_SRC_DIR": str(checkout),
+        "TORTOISE_CAPTURE_SPOOL_DIR": str(spool_root),
+        "TMPDIR": str(home / "tmp"),
+    }
+    return home, spool_root, bindir / "nohup.log", env
+
+
+def _wait_for_nohup_count(log: Path, count: int, timeout: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if log.is_file() and log.read_text(encoding="utf-8").count("NOHUP-DONE") >= count:
+            return
+        time.sleep(0.05)
+    raise AssertionError(
+        f"expected {count} NOHUP-DONE entries in {log}, got: "
+        f"{log.read_text(encoding='utf-8') if log.is_file() else '<missing>'}"
+    )
+
+
+def test_verify_probe_transcript_failure_keeps_the_cli_keyed_breadcrumb(tmp_path, monkeypatch):
+    """#17757 review: on the synthetic `verify-*` path the hook runs
+    `session capture`, which exits non-zero on an unusable transcript after
+    writing its own keyed `phase="transcript"` breadcrumb. The shell fallback
+    must not overwrite that richer record with an id-less generic one."""
+    home, _spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    env["TORTOISE_CAPTURE"] = "1"
+    env["TORTOISE_API_KEY"] = "tt_test"
+    env["TORTOISE_API_URL"] = "http://127.0.0.1:9"
+    bad_transcript = tmp_path / "transcript.jsonl"
+    bad_transcript.write_text("{not valid json\njust garbage\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-1"),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 1)
+
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["session_id"] == "verify-1", crumb
+    assert crumb["phase"] == "transcript", crumb
+    assert "recorded_at_ns" in crumb, crumb
+
+    # A newer successful observation supersedes the bad read. The CLI leaves
+    # the slot empty and the shell must not recreate the superseded failure.
+    crumb_path.unlink()
+    crumb_path.with_name(".antigravity.observed").write_text(
+        json.dumps({"verify-1": time.time_ns() + 60_000_000_000}), encoding="utf-8"
+    )
+    proc = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-1"),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    _wait_for_nohup_count(nohup_log, 2)
+    assert not crumb_path.exists()
+
+    # When the CLI fails before writing its own record (no resolvable config),
+    # the shell fallback must still carry the conversation identity so a later
+    # successful capture for this session can clear it (#4799 identity match).
+    home2, _spool2, nohup_log2, env2 = _make_real_stop_env(tmp_path / "case2")
+    env2["TORTOISE_CAPTURE"] = "1"
+    proc2 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-2"),
+        text=True, capture_output=True, env=env2, timeout=30,
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    _wait_for_nohup_count(nohup_log2, 1)
+    crumb2 = json.loads(
+        (home2 / ".tortoise" / "capture-errors" / "antigravity.json")
+        .read_text(encoding="utf-8"))
+    assert crumb2["kind"] == "capture-failure", crumb2
+    assert crumb2["session_id"] == "verify-2", crumb2
+    assert crumb2["phase"] == "transcript", crumb2
+    from tortoise.__main__ import _clear_capture_error
+
+    monkeypatch.setenv("HOME", str(home2))
+    _clear_capture_error(
+        "antigravity", session_id="verify-2", observed_at_ns=crumb2["recorded_at_ns"] - 1
+    )
+    assert (home2 / ".tortoise" / "capture-errors" / "antigravity.json").is_file()
+
+    # A generic failure for a different probe cannot replace existing evidence.
+    proc3 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-3"),
+        text=True, capture_output=True, env=env2, timeout=30,
+    )
+    assert proc3.returncode == 0, proc3.stderr
+    _wait_for_nohup_count(nohup_log2, 2)
+    assert json.loads(
+        (home2 / ".tortoise" / "capture-errors" / "antigravity.json")
+        .read_text(encoding="utf-8")
+    ) == crumb2
+
+    # A successful observation can also supersede a shell-only failure.
+    fallback_path = home2 / ".tortoise" / "capture-errors" / "antigravity.json"
+    fallback_path.unlink()
+    fallback_path.with_name(".antigravity.observed").write_text(
+        json.dumps({"verify-2": time.time_ns() + 60_000_000_000}), encoding="utf-8"
+    )
+    proc4 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(bad_transcript, conversation_id="verify-2"),
+        text=True, capture_output=True, env=env2, timeout=30,
+    )
+    assert proc4.returncode == 0, proc4.stderr
+    _wait_for_nohup_count(nohup_log2, 3)
+    assert not fallback_path.exists()
+
+    # A failed launch without conversationId uses the same path key as the CLI.
+    launcher = Path(env2["PATH"]) / "tortoise"
+    launcher.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    payload_fields = json.loads(_stop_payload(bad_transcript))
+    del payload_fields["conversationId"]
+    payload = json.dumps(payload_fields)
+    subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)], input=payload,
+        text=True, capture_output=True, env=env2, timeout=30, check=True,
+    )
+    _wait_for_nohup_count(nohup_log2, 4)
+    from tortoise.__main__ import _local_session_id
+
+    session_id = _local_session_id(bad_transcript)
+    assert json.loads(fallback_path.read_text())["session_id"] == session_id
+    launcher.unlink()
+    bad_transcript.write_text(_antigravity_turns(("Hello", "Hi")), encoding="utf-8")
+    subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)], input=payload,
+        text=True, capture_output=True, env=env2, timeout=30, check=True,
+    )
+    _wait_for_nohup_count(nohup_log2, 5)
+    from tortoise.capture_spool import read_spool_meta
+
+    recovered = json.loads(fallback_path.read_text())
+    assert recovered["recovered_capture_key"] == read_spool_meta(_spool2, session_id)[
+        "capture_key"
+    ]
+
+
+
+
+
+def _antigravity_turns(*pairs: tuple[str, str]) -> str:
+    lines = []
+    for question, answer in pairs:
+        lines.append(json.dumps({"role": "user", "content": question}))
+        lines.append(json.dumps({"role": "assistant", "content": answer}))
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("filed_by_pi", [False, True])
+def test_older_snapshot_drain_preserves_newer_transcript_failure_breadcrumb(
+        tmp_path, monkeypatch, filed_by_pi):
+    """#17757 Codex R2 P1: draining an older valid snapshot must NOT erase a
+    newer transcript-read/parse failure breadcrumb for the same session. Only
+    draining the exact recovered snapshot stamped after repair clears it."""
+    from tortoise.capture_spool import PostOutcome, _write_meta, flush_spool, read_spool_meta
+
+    home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    transcript = tmp_path / "transcript.jsonl"
+    conv_id = "conv-rec-1"
+
+    # 1. Valid Turn 1 is spooled.
+    transcript.write_text(_antigravity_turns(("Q1", "A1")), encoding="utf-8")
+    p1 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p1.returncode == 0 and json.loads(p1.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 1)
+    old_key = read_spool_meta(spool_root, conv_id)["capture_key"]
+
+    # 2. Transcript breaks; Stop writes a phase="transcript" breadcrumb.
+    transcript.write_text("{corrupt\n", encoding="utf-8")
+    p2 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p2.returncode == 0 and json.loads(p2.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 2)
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["session_id"] == conv_id and crumb["phase"] == "transcript"
+    assert "recovered_capture_key" not in crumb
+
+    # 3. Draining the OLD snapshot after 900s must KEEP the newer breadcrumb.
+    def _ok_post(_payload: dict) -> PostOutcome:
+        return PostOutcome(ok=True, status=200, body={"extracted": 1})
+
+    s1 = flush_spool(
+        spool_root, _ok_post,
+        now=time.time() * 1000.0 + 1_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert s1.filed == 1
+    assert crumb_path.is_file(), (
+        "draining older snapshot erased newer transcript-failure breadcrumb")
+
+    # 4. Transcript is repaired with Turn 1+2; Stop stamps recovered_capture_key.
+    transcript.write_text(
+        _antigravity_turns(("Q1", "A1"), ("Q2", "A2")), encoding="utf-8"
+    )
+    p3 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p3.returncode == 0 and json.loads(p3.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 3)
+    new_key = read_spool_meta(spool_root, conv_id)["capture_key"]
+    assert new_key != old_key
+    crumb_after_repair = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb_after_repair.get("recovered_capture_key") == new_key
+
+    # 5. Draining the repaired Turn 1+2 snapshot clears the breadcrumb.
+    if filed_by_pi:
+        meta = read_spool_meta(spool_root, conv_id)
+        meta["filed_key"] = new_key
+        meta["filed_lane"] = meta.get("capture_lane")
+        meta["filed_stamp"] = meta.get("client_captured_at")
+        meta.pop("pending_digest", None)
+        _write_meta(spool_root, meta)
+    s2 = flush_spool(
+        spool_root, _ok_post,
+        now=time.time() * 1000.0 + 2_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert (s2.filed, s2.skipped) == ((0, 1) if filed_by_pi else (1, 0))
+    assert not crumb_path.exists(), (
+        "draining the exact recovered snapshot must clear the breadcrumb")
+
+
+def test_rebroken_transcript_before_drain_preserves_breadcrumb(
+        tmp_path, monkeypatch):
+    """#17757 Codex R2 P1 edge: if the transcript breaks again AFTER repair
+    spooled Turn 1+2 but BEFORE Turn 1+2 drains, the newer failure overwrites
+    the breadcrumb without `recovered_capture_key`, so draining Turn 1+2 keeps
+    the breadcrumb."""
+    from tortoise.capture_spool import PostOutcome, flush_spool
+
+    home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    transcript = tmp_path / "transcript.jsonl"
+    conv_id = "conv-rec-2"
+
+    transcript.write_text("{corrupt-first\n", encoding="utf-8")
+    assert subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    ).returncode == 0
+    _wait_for_nohup_count(nohup_log, 1)
+
+    transcript.write_text(
+        _antigravity_turns(("Q1", "A1"), ("Q2", "A2")), encoding="utf-8"
+    )
+    assert subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    ).returncode == 0
+    _wait_for_nohup_count(nohup_log, 2)
+    assert "recovered_capture_key" in json.loads(crumb_path.read_text(encoding="utf-8"))
+
+    transcript.write_text("{corrupt-again\n", encoding="utf-8")
+    assert subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=_stop_payload(transcript, conversation_id=conv_id),
+        text=True, capture_output=True, env=env, timeout=30,
+    ).returncode == 0
+    _wait_for_nohup_count(nohup_log, 3)
+    assert "recovered_capture_key" not in json.loads(crumb_path.read_text(encoding="utf-8"))
+
+    s = flush_spool(
+        spool_root,
+        lambda _p: PostOutcome(ok=True, status=200, body={"extracted": 2}),
+        now=time.time() * 1000.0 + 1_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert s.filed == 1
+    assert crumb_path.is_file(), (
+        "draining Turn 1+2 must not erase a newer post-repair failure breadcrumb")
+
+
+def test_stop_hook_without_conversation_id_derives_matching_breadcrumb_id(
+        tmp_path, monkeypatch):
+    """#17757 Codex R2 P2: when `conversationId` is absent, both the failure
+    breadcrumb and the recovered spool entry use the path-derived session ID so
+    draining the recovered entry clears the breadcrumb instead of stranding a
+    permanent `session_id: null` record."""
+    from tortoise.capture_spool import PostOutcome, flush_spool
+
+    home, spool_root, nohup_log, env = _make_real_stop_env(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = home / ".tortoise" / "capture-errors" / "antigravity.json"
+    transcript = tmp_path / "no-conv-id.jsonl"
+    payload = json.dumps({"transcriptPath": str(transcript)})
+
+    transcript.write_text("{corrupt\n", encoding="utf-8")
+    p1 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=payload, text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p1.returncode == 0 and json.loads(p1.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 1)
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert isinstance(crumb["session_id"], str) and crumb["session_id"], crumb
+    assert crumb["phase"] == "transcript", crumb
+
+    transcript.write_text(_antigravity_turns(("Q1", "A1")), encoding="utf-8")
+    p2 = subprocess.run(
+        ["/bin/bash", str(STOP_HOOK)],
+        input=payload, text=True, capture_output=True, env=env, timeout=30,
+    )
+    assert p2.returncode == 0 and json.loads(p2.stdout) == {"decision": "allow"}
+    _wait_for_nohup_count(nohup_log, 2)
+    crumb_after_repair = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb_after_repair["session_id"] == crumb["session_id"]
+    assert crumb_after_repair.get("recovered_capture_key")
+
+    s = flush_spool(
+        spool_root,
+        lambda _p: PostOutcome(ok=True, status=200, body={"extracted": 1}),
+        now=time.time() * 1000.0 + 1_000_000.0,
+        min_idle_seconds=900.0,
+    )
+    assert s.filed == 1
+    assert not crumb_path.exists(), (
+        "recovered no-conversationId session drain must clear its breadcrumb")
+
+
+def test_breadcrumb_lock_serializes_concurrent_drain_and_new_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R3 P1: concurrent drain clearing and fresh transcript
+    failure recording must serialize under `breadcrumb_lock` so the drain can
+    never delete a newer failure, and stale `observed_at_ns` recovery calls
+    must leave newer failures untouched."""
+    import threading
+
+    import tortoise.__main__ as cli
+    import tortoise.capture_spool as spool
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    # (a) Drain paused after `exists()` before acquiring lock: writer records
+    # a fresh failure without `recovered_capture_key`; drain re-reads inside
+    # the lock and preserves it.
+    cli._record_capture_error(
+        "antigravity", "old failure", session_id="conv-race", phase="transcript"
+    )
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-old", already_filed=False
+    )
+    orig_lock = hi.breadcrumb_lock
+    injected = {"done": False}
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def _interleave_before_lock(harness: str):
+        if not injected["done"]:
+            injected["done"] = True
+            cli._record_capture_error(
+                harness, "newer failure before lock",
+                session_id="conv-race", phase="transcript",
+            )
+        with orig_lock(harness):
+            yield
+
+    monkeypatch.setattr(hi, "breadcrumb_lock", _interleave_before_lock)
+    spool._clear_breadcrumb_for("antigravity", "conv-race", posted_key="key-old")
+    monkeypatch.setattr(hi, "breadcrumb_lock", orig_lock)
+    assert crumb_path.is_file()
+    after_a = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert after_a["detail"] == "newer failure before lock"
+    assert "recovered_capture_key" not in after_a
+
+    # (b) Drain paused inside `breadcrumb_lock` after reading a matching
+    # recovered breadcrumb: worker thread recording a fresh failure must BLOCK
+    # until the drain unlinks and exits the lock, so the fresh failure survives.
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-match", already_filed=False
+    )
+    read_done = threading.Event()
+    release_drain = threading.Event()
+    orig_read_text = Path.read_text
+
+    def _paused_read(self: Path, *args, **kwargs):
+        data = orig_read_text(self, *args, **kwargs)
+        if (
+            self == crumb_path
+            and threading.current_thread().name == "drain-thread"
+            and not read_done.is_set()
+        ):
+            read_done.set()
+            assert release_drain.wait(timeout=10.0)
+        return data
+
+    monkeypatch.setattr(Path, "read_text", _paused_read)
+    drain_t = threading.Thread(
+        name="drain-thread",
+        target=spool._clear_breadcrumb_for,
+        args=("antigravity", "conv-race"),
+        kwargs={"posted_key": "key-match"},
+    )
+    drain_t.start()
+    assert read_done.wait(timeout=5.0)
+
+    writer_t = threading.Thread(
+        name="writer-thread",
+        target=lambda: cli._record_capture_error(
+            "antigravity", "newer failure during drain",
+            session_id="conv-race", phase="transcript",
+        ),
+    )
+    writer_t.start()
+    # Give writer a moment to contend on breadcrumb_lock; it must stay blocked.
+    time.sleep(0.15)
+    assert writer_t.is_alive(), "writer bypassed breadcrumb_lock while drain held it"
+    release_drain.set()
+    drain_t.join(timeout=5.0)
+    writer_t.join(timeout=5.0)
+    assert not drain_t.is_alive() and not writer_t.is_alive()
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+    assert crumb_path.is_file(), "concurrent drain erased newer transcript failure"
+    after_b = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert after_b["detail"] == "newer failure during drain"
+    assert "recovered_capture_key" not in after_b
+
+    # (c) Monotonic `observed_at_ns` guard on `_mark_transcript_failure_recovered`
+    # leaves newer failures untouched for both `already_filed=True` and `False`.
+    older_ns = after_b["recorded_at_ns"] - 1
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-stale",
+        already_filed=True, observed_at_ns=older_ns,
+    )
+    assert crumb_path.is_file()
+    cli._mark_transcript_failure_recovered(
+        "antigravity", "conv-race", "key-stale",
+        already_filed=False, observed_at_ns=older_ns,
+    )
+    after_c = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert "recovered_capture_key" not in after_c
+
+
+def test_clear_capture_error_preserves_unrelated_transcript_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R3 P2: an unrelated `sessions import` success must not
+    clear a live `phase="transcript"` failure breadcrumb for another session or
+    for a newer failure of the same session."""
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    cli._record_capture_error(
+        "antigravity", "session A parse failed",
+        session_id="conv-a", phase="transcript",
+    )
+    rec = json.loads(crumb_path.read_text(encoding="utf-8"))
+    older_ns = rec["recorded_at_ns"] - 1
+    newer_ns = rec["recorded_at_ns"] + 1
+
+    # Different session, no session, or older observation must preserve it.
+    cli._clear_capture_error(
+        "antigravity", session_id="conv-b", observed_at_ns=newer_ns
+    )
+    assert crumb_path.is_file()
+    cli._clear_capture_error("antigravity")
+    assert crumb_path.is_file()
+    cli._clear_capture_error(
+        "antigravity", session_id="conv-a", observed_at_ns=older_ns
+    )
+    assert crumb_path.is_file()
+
+    # Matching session observed at/after the failure clears it.
+    cli._clear_capture_error(
+        "antigravity", session_id="conv-a", observed_at_ns=newer_ns
+    )
+    assert not crumb_path.exists()
+
+
+def test_cross_harness_drain_respects_antigravity_default_idle_window(
+        tmp_path, monkeypatch):
+    """#17757 Codex R4 P1: an untargeted drain that names NO explicit window
+    (e.g. Claude SessionStart) must still respect Antigravity's per-entry 900s
+    idle window, while targeted drains and settled entries (>=900s) still file
+    immediately."""
+    from datetime import datetime
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    from tortoise.capture_spool import (
+        PostOutcome,
+        Snapshot,
+        flush_spool,
+        read_spool_meta,
+        write_spool_entry,
+    )
+
+    root = tmp_path / "spool"
+    write_spool_entry(root, Snapshot(
+        session_id="ag-live-1",
+        turns=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}],
+        source="ag-live-1",
+        machine_id="m" * 64,
+        harness="antigravity",
+    ))
+    meta = read_spool_meta(root, "ag-live-1")
+    updated_ms = datetime.fromisoformat(
+        meta["updated_at"].replace("Z", "+00:00")
+    ).timestamp() * 1000.0
+    posts: list[dict] = []
+
+    def _ok_post(payload: dict) -> PostOutcome:
+        posts.append(payload)
+        return PostOutcome(ok=True, status=200, body={"extracted": 1})
+
+    # Untargeted drain with no explicit window holds active Antigravity entry.
+    s_held = flush_spool(
+        root, _ok_post, now=updated_ms + 60_000.0, exclude_session_id="claude-live"
+    )
+    assert s_held.held_back == 1 and s_held.filed == 0 and posts == []
+
+    # Targeted final flush bypasses the idle floor immediately.
+    s_targeted = flush_spool(
+        root, _ok_post, now=updated_ms + 60_000.0, only_session_id="ag-live-1"
+    )
+    assert s_targeted.filed == 1 and len(posts) == 1
+
+    # Fresh entry aged >= 900s files on an untargeted Claude drain.
+    write_spool_entry(root, Snapshot(
+        session_id="ag-settled-1",
+        turns=[{"role": "user", "content": "done"}, {"role": "assistant", "content": "ok"}],
+        source="ag-settled-1",
+        machine_id="m" * 64,
+        harness="antigravity",
+    ))
+    meta2 = read_spool_meta(root, "ag-settled-1")
+    updated2_ms = datetime.fromisoformat(
+        meta2["updated_at"].replace("Z", "+00:00")
+    ).timestamp() * 1000.0
+    s_settled = flush_spool(
+        root, _ok_post, now=updated2_ms + 901_000.0, exclude_session_id="claude-live"
+    )
+    assert s_settled.filed == 1 and len(posts) == 2
+
+
+def test_stale_failure_writer_cannot_overwrite_newer_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R4 P1: if writer A obtains an older timestamp before
+    writer B publishes a newer failure, A acquiring `breadcrumb_lock` second
+    must reject its stale write and leave B intact."""
+    import contextlib
+
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    orig_lock = hi.breadcrumb_lock
+    older_ns = 1_700_000_000_000_000_000
+    newer_ns = older_ns + 500_000
+    published = {"done": False}
+
+    @contextlib.contextmanager
+    def _interleave_newer_writer(harness: str):
+        if not published["done"]:
+            published["done"] = True
+            with orig_lock(harness):
+                crumb_path.parent.mkdir(parents=True, exist_ok=True)
+                crumb_path.write_text(json.dumps({
+                    "harness": harness,
+                    "detail": "newer failure B",
+                    "kind": hi.KIND_CAPTURE_FAILURE,
+                    "session_id": "conv-b",
+                    "recorded_at": "2026-12-29T00:00:00Z",
+                    "recorded_at_ns": newer_ns,
+                    "phase": "transcript",
+                }), encoding="utf-8")
+        with orig_lock(harness):
+            yield
+
+    monkeypatch.setattr(hi, "breadcrumb_lock", _interleave_newer_writer)
+    cli._record_capture_error(
+        "antigravity", "older failure A",
+        session_id="conv-a", phase="transcript", observed_at_ns=older_ns,
+    )
+    after = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert after["session_id"] == "conv-b", after
+    assert after["recorded_at_ns"] == newer_ns, after
+    assert after["detail"] == "newer failure B", after
+
+
+def test_concurrent_drain_before_recovery_stamp_does_not_strand_breadcrumb(
+        tmp_path, monkeypatch):
+    """#17757 Codex R4 P2: if a drain files the repaired snapshot AFTER
+    `_spool_transcript` read `already_filed=False` and BEFORE
+    `_mark_transcript_failure_recovered` acquires `breadcrumb_lock`, recovery
+    re-reads live spool meta under the lock, sees `_entry_is_filed == True`,
+    and unlinks the breadcrumb instead of stamping an already-filed key."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.capture_spool as spool
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    transcript = tmp_path / "race-recover.jsonl"
+    conv_id = "conv-recover-race"
+    transcript.write_text("{corrupt\n", encoding="utf-8")
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id=conv_id, model=None
+    )) == 0
+    assert crumb_path.is_file()
+
+    transcript.write_text(_antigravity_turns(("Q1", "A1")), encoding="utf-8")
+    orig_mark = cli._mark_transcript_failure_recovered
+    drained = {"filed": 0}
+
+    def _drain_then_mark(*args, **kwargs):
+        s = spool.flush_spool(
+            spool_root,
+            lambda _p: spool.PostOutcome(ok=True, status=200, body={"extracted": 1}),
+            now=time.time() * 1000.0 + 1_000_000.0,
+        )
+        drained["filed"] += s.filed
+        # Drain ran before recovery stamped recovered_capture_key, so crumb survived.
+        assert crumb_path.is_file()
+        return orig_mark(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_mark_transcript_failure_recovered", _drain_then_mark)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id=conv_id, model=None
+    )) == 0
+    assert drained["filed"] == 1
+    assert not crumb_path.exists(), (
+        "recovery stamped an already-filed key and stranded the breadcrumb")
+
+
+def test_clear_capture_error_handles_invalid_utf8_breadcrumb(
+        tmp_path, monkeypatch):
+    """#17757 Codex R4 P2: invalid UTF-8 bytes in the breadcrumb file must
+    never raise `UnicodeDecodeError` out of `_clear_capture_error`."""
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+    crumb_path.parent.mkdir(parents=True, exist_ok=True)
+    crumb_path.write_bytes(b"\xff")
+
+    cli._clear_capture_error("antigravity", session_id="a")
+    assert not crumb_path.exists()
+
+
+def test_spool_transcript_forwards_observed_at_ns_on_parse_failure(
+        tmp_path, monkeypatch):
+    """#17757 Codex R5 P1: a delayed transcript parse failure for session A
+    must forward `_transcript_observed_at_ns` into `_record_capture_error` so a
+    newer failure published for session B while A was parsing survives."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.hook_install as hi
+    import tortoise.session_import as si
+
+    home = tmp_path / "home"
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    transcript = tmp_path / "older.jsonl"
+    transcript.write_text("{placeholder\n", encoding="utf-8")
+
+    def _delayed_parse_fail(_path: str, _harness: str) -> list[dict]:
+        time.sleep(0.01)
+        cli._record_capture_error(
+            "antigravity", "newer failure",
+            session_id="newer", phase="transcript",
+        )
+        raise ValueError("older parse failed")
+
+    monkeypatch.setattr(si, "parse_transcript", _delayed_parse_fail)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id="older", model=None
+    )) == 0
+    crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert crumb["session_id"] == "newer", crumb
+    assert crumb["detail"] == "newer failure", crumb
+
+
+def test_delayed_parse_failure_cannot_resurrect_after_newer_successful_spool(
+        tmp_path, monkeypatch):
+    """#17757 Codex R6 P2: when no breadcrumb exists yet, a newer successful
+    spool records a per-session `observed_at_ns` watermark in
+    `.{harness}.observed` so a delayed parse failure for the same session
+    cannot resurrect a stale warning — while later genuine failures for that
+    session and older failures for a different session still record."""
+    from types import SimpleNamespace
+
+    import tortoise.__main__ as cli
+    import tortoise.capture_spool as spool
+    import tortoise.hook_install as hi
+    import tortoise.session_import as si
+
+    home = tmp_path / "home"
+    spool_root = tmp_path / "spool"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("TORTOISE_IMPORT_RECEIPT_DIR", raising=False)
+    monkeypatch.setenv("TORTOISE_CAPTURE_SPOOL_DIR", str(spool_root))
+    monkeypatch.setattr(cli, "_project_routing_for_capture", lambda: None)
+    crumb_path = hi.breadcrumb_file("antigravity", hi.KIND_CAPTURE_FAILURE)
+
+    transcript = tmp_path / "recover-no-crumb.jsonl"
+    transcript.write_text("{malformed\n", encoding="utf-8")
+    real_parse = si.parse_transcript
+    other_session_old_ns = time.time_ns()
+
+    def _succeed_then_fail_old(path: str, harness: str) -> list[dict]:
+        time.sleep(0.01)
+        transcript.write_text(_antigravity_turns(("OK", "yes")), encoding="utf-8")
+        monkeypatch.setattr(si, "parse_transcript", real_parse)
+        try:
+            assert cli._cmd_session_spool(SimpleNamespace(
+                file=str(transcript), harness="antigravity", session_id="a", model=None
+            )) == 0
+        finally:
+            monkeypatch.setattr(si, "parse_transcript", _succeed_then_fail_old)
+        raise ValueError("old")
+
+    monkeypatch.setattr(si, "parse_transcript", _succeed_then_fail_old)
+    assert cli._cmd_session_spool(SimpleNamespace(
+        file=str(transcript), harness="antigravity", session_id="a", model=None
+    )) == 0
+    assert not crumb_path.exists(), (
+        "delayed failure resurrected a breadcrumb after a newer successful spool")
+
+    # Sidecar must not match `*.json` breadcrumb globs.
+    assert list(crumb_path.parent.glob("*.json")) == []
+
+    # Draining the repaired snapshot files cleanly with no lingering warning.
+    s = spool.flush_spool(
+        spool_root,
+        lambda _p: spool.PostOutcome(ok=True, status=200, body={"extracted": 1}),
+        now=time.time() * 1000.0 + 1_000_000.0,
+    )
+    assert s.filed == 1 and not crumb_path.exists()
+
+    # Cross-session isolation: an older failure for session "b" is NOT suppressed.
+    cli._record_capture_error(
+        "antigravity", "session b old failure",
+        session_id="b", phase="transcript", observed_at_ns=other_session_old_ns,
+    )
+    assert crumb_path.is_file()
+    b_crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert b_crumb["session_id"] == "b", b_crumb
+
+    # Later genuine failure for session "a" still records.
+    time.sleep(0.01)
+    cli._record_capture_error(
+        "antigravity", "session a later failure",
+        session_id="a", phase="transcript",
+    )
+    a_crumb = json.loads(crumb_path.read_text(encoding="utf-8"))
+    assert a_crumb["session_id"] == "a", a_crumb
+    assert a_crumb["detail"] == "session a later failure", a_crumb

@@ -695,6 +695,10 @@ class FlushSummary:
     # for its own final flush (see ``exclude_session_id``). Counted separately
     # from ``skipped`` so the drain reports WHICH it did.
     held_back: int = 0
+    #: Subset of ``held_back`` held only by the idle-debounce floor (#17757).
+    #: Named separately so a drain line distinguishes an idle-held session from
+    #: the live-session exclusion or a probe refusal.
+    idle_held: int = 0
     # `session verify` probes refused filing (they are synthetic by
     # construction). Separate from `held_back` so a drain can SAY a refusal
     # happened: a silent refusal would leave an operator wondering why a
@@ -3197,11 +3201,13 @@ def clear_terminal_failure(root: Path, session_id: str, *,
     return True
 
 
-def reset_terminal_entries(root: Path) -> int:
+def reset_terminal_entries(root: Path, *, cleared_ids: list[str] | None = None) -> int:
     """Clear every terminal marker on the spool; return how many were cleared.
 
     The enumeration is `list_spool_metas`, so the reset sees exactly the entries
     the drain sees (a corrupt entry is recorded, not skipped silently).
+    ``cleared_ids`` optionally collects the ids whose marker was actually
+    cleared, so a retry pass can bypass the idle floor for ONLY those entries.
     """
     metas, _discards = list_spool_metas(root)
     cleared = 0
@@ -3210,6 +3216,8 @@ def reset_terminal_entries(root: Path) -> int:
         if isinstance(session_id, str) and session_id \
                 and clear_terminal_failure(root, session_id):
             cleared += 1
+            if cleared_ids is not None:
+                cleared_ids.append(session_id)
     return cleared
 
 
@@ -6484,6 +6492,64 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
 PostFn = Callable[[dict], PostOutcome]
 
 
+#: Per-harness minimum idle window enforced across ALL untargeted drains so
+#: another harness's SessionStart drain cannot prematurely file a still-active
+#: session (e.g. Claude draining the shared spool while Antigravity is live).
+HARNESS_DEFAULT_MIN_IDLE_SECONDS: dict[str, float] = {
+    "antigravity": 900.0,
+}
+
+
+def _normalise_min_idle_seconds(value: float) -> float:
+    """Return a finite positive idle threshold in seconds, else 0.0 (disabled)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return float(value)
+
+
+def _is_idle_held(meta: dict, *, now_ms: float,
+                  only_session_id: str | None,
+                  min_idle_seconds: float | None,
+                  bypass_idle: bool = False) -> bool:
+    """True when an untargeted drain should wait for a session to settle.
+
+    ``min_idle_seconds is None`` means the caller named no explicit window, so
+    the per-harness default applies (Antigravity = 900s). An explicit number
+    overrides it, including an explicit ``0`` which disables the floor so an
+    operator can file immediately (e.g. ``--retry-terminal``).
+
+    Uses ``meta["updated_at"]`` (advanced only on new/changed turns and frozen
+    across identical re-spools and retry/backoff writes). Fail-open on missing,
+    unparseable, or far-future (>60s skew) timestamps so corrupt metadata can
+    never strand an entry.
+    """
+    if only_session_id or bypass_idle:
+        return False
+    if min_idle_seconds is None:
+        threshold_s = HARNESS_DEFAULT_MIN_IDLE_SECONDS.get(
+            _normalise_harness(meta.get("harness")), 0.0
+        )
+    else:
+        threshold_s = _normalise_min_idle_seconds(min_idle_seconds)
+    if threshold_s <= 0.0:
+        return False
+    raw = meta.get("updated_at")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        updated_ms = parsed.timestamp() * 1000.0
+    except (ValueError, TypeError, OverflowError):
+        return False
+    if not math.isfinite(updated_ms) or updated_ms > now_ms + 60_000.0:
+        return False
+    return (now_ms - updated_ms) < threshold_s * 1000.0
+
+
 def flush_spool(
     root: Path,
     post: PostFn,
@@ -6491,6 +6557,8 @@ def flush_spool(
     now: float | None = None,
     only_session_id: str | None = None,
     exclude_session_id: str | None = None,
+    min_idle_seconds: float | None = None,
+    bypass_idle_session_ids: set[str] | None = None,
     bounds: Bounds = DEFAULT_BOUNDS,
     claim_ttl_s: float | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -6634,6 +6702,8 @@ def flush_spool(
             root, post, summary, now_ms=now_ms,
             only_session_id=only_session_id,
             exclude_session_id=exclude_session_id,
+            min_idle_seconds=min_idle_seconds,
+            bypass_idle_session_ids=bypass_idle_session_ids,
             bounds=bounds, claim=claim,
             sleep=time.sleep if sleep is None else sleep,
             destination_resolver=destination_resolver)
@@ -6651,6 +6721,8 @@ def _flush_claimed(
     now_ms: float,
     only_session_id: str | None,
     exclude_session_id: str | None,
+    min_idle_seconds: float | None = None,
+    bypass_idle_session_ids: set[str] | None = None,
     bounds: Bounds,
     claim,
     sleep: Callable[[float], None],
@@ -6673,7 +6745,12 @@ def _flush_claimed(
                 return False
             if _terminal_marker(meta) is not None:
                 return False
-            return not _entry_is_filed(meta)
+            if _entry_is_filed(meta):
+                return False
+            return not _is_idle_held(
+                meta, now_ms=now_ms, only_session_id=only_session_id,
+                min_idle_seconds=min_idle_seconds,
+                bypass_idle=bool(bypass_idle_session_ids and sid in bypass_idle_session_ids))
 
         # Only entries that would actually be attempted may be counted as held
         # for a missing destination/credential. Already-filed, terminal, probe,
@@ -6780,7 +6857,9 @@ def _flush_claimed(
         try:
             _flush_one(root, meta, sid, summary, batch_post or post, now_ms,
                        only_session_id, exclude_session_id, bounds,
-                       batch_destination=batch_destination)
+                       batch_destination=batch_destination,
+                       min_idle_seconds=min_idle_seconds,
+                       bypass_idle=bool(bypass_idle_session_ids and sid in bypass_idle_session_ids))
         except Exception as exc:
             # A per-entry bug must never WEDGE the drain — one bad entry used to
             # make `flush_spool` raise for every later opportunity, forever.
@@ -6889,7 +6968,13 @@ def _capacity_yield_seconds(capacity: dict | None) -> float:
     return min(max(reported, 0.0), float(RETRY_BASE_SECONDS))
 
 
-def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
+def _clear_breadcrumb_for(
+    harness: str | None,
+    session_id: str | None,
+    *,
+    posted_key: str | None = None,
+    transcript_only: bool = False,
+) -> None:
     """Drop the capture-failure breadcrumb once THAT session has landed.
 
     The record is per-HARNESS, so this must be narrow in three directions or it
@@ -6918,34 +7003,58 @@ def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
     try:
         import json
 
-        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_file
+        from tortoise.hook_install import (
+            KIND_CAPTURE_FAILURE,
+            breadcrumb_file,
+            breadcrumb_lock,
+        )
 
         # The WRITER's derivation, not a second one: under an empty or absent
         # override both resolve under ``$HOME``, so a breadcrumb the writer
         # placed is the one this clears (``local_state_dir`` owns the rule, and
         # ``breadcrumb_file`` owns which of the two slots this kind occupies).
         path = breadcrumb_file(harness, KIND_CAPTURE_FAILURE)
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        if not path.exists():
             return
-        if record.get("kind") != KIND_CAPTURE_FAILURE:
-            return
-        recorded_id = record.get("session_id")
-        if recorded_id and session_id and recorded_id != session_id:
-            # A DIFFERENT session's failure — still current, must survive.
-            return
-        if not recorded_id:
-            # The shipped codex/cursor hooks write a `capture-failure` record
-            # WITHOUT a session id, and are not a legacy shape — so treating it
-            # as clearable lets ANY filing erase a still-current failure for a
-            # different session, which is what this function promises not to do.
-            # Their records also hold no identity to match on, so the safe
-            # direction is to leave them: a stale breadcrumb is a cosmetic
-            # wart, a wrongly-erased one is lost evidence.
-            return
-        with contextlib.suppress(OSError):
-            path.unlink()
+        with breadcrumb_lock(harness):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return
+            if not isinstance(record, dict):
+                return
+            if record.get("kind") != KIND_CAPTURE_FAILURE:
+                return
+            recorded_id = record.get("session_id")
+            if recorded_id and session_id and recorded_id != session_id:
+                # A DIFFERENT session's failure — still current, must survive.
+                return
+            if not recorded_id:
+                # The shipped codex/cursor hooks write a `capture-failure` record
+                # WITHOUT a session id, and are not a legacy shape — so treating it
+                # as clearable lets ANY filing erase a still-current failure for a
+                # different session, which is what this function promises not to do.
+                # Their records also hold no identity to match on, so the safe
+                # direction is to leave them: a stale breadcrumb is a cosmetic
+                # wart, a wrongly-erased one is lost evidence.
+                return
+            if record.get("phase") == "transcript":
+                # A transcript-read/parse failure can sit on disk alongside an OLDER
+                # valid snapshot for the same session. Only clear it once the exact
+                # recovered snapshot stamped by `_spool_transcript` has been posted.
+                recovered_key = record.get("recovered_capture_key")
+                if not (
+                    isinstance(recovered_key, str)
+                    and recovered_key
+                    and isinstance(posted_key, str)
+                    and posted_key
+                    and recovered_key == posted_key
+                ):
+                    return
+            elif transcript_only:
+                return
+            with contextlib.suppress(OSError):
+                path.unlink()
     except Exception:
         # Never let breadcrumb housekeeping affect a successful filing.
         return
@@ -6985,7 +7094,9 @@ def _remember_pi_receipt(fresh: dict, body: dict, posted_key: str) -> None:
 def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: PostFn,
                now_ms: float, only_session_id: str | None,
                exclude_session_id: str | None, bounds: Bounds,
-               *, batch_destination: dict | None = None) -> None:
+               *, batch_destination: dict | None = None,
+               min_idle_seconds: float | None = None,
+               bypass_idle: bool = False) -> None:
     """Attempt ONE spool entry. Extracted so `flush_spool` can guard every entry."""
     if only_session_id and sid != only_session_id:
         return
@@ -7043,7 +7154,18 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # #7708: BOTH sides go through ONE normaliser (see `_entry_is_filed`),
         # so a stored falsy lane agrees with the `None` the payload drops
         # rather than re-POSTing the whole transcript on every drain.
+        if meta.get("harness") == "antigravity":
+            # Pi can file this shared entry before a Python drain visits it.
+            _clear_breadcrumb_for(
+                "antigravity", sid, posted_key=meta["filed_key"], transcript_only=True,
+            )
         summary.skipped += 1
+        return
+    if _is_idle_held(meta, now_ms=now_ms, only_session_id=only_session_id,
+                     min_idle_seconds=min_idle_seconds,
+                     bypass_idle=bypass_idle):
+        summary.held_back += 1
+        summary.idle_held += 1
         return
     window = _backoff_ms(meta)
     if window > now_ms + RETRY_MAX_SECONDS * 1000:
@@ -7174,13 +7296,6 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     outcome = post(payload)
     summary.outcomes[sid] = outcome
     if outcome.ok:
-        # The deferred session HAS now landed, so the machine-local "this
-        # harness lost its last capture" breadcrumb is no longer true. It was
-        # only ever cleared on a 2xx inside `sessions import`, which a
-        # spooled-then-drained session never takes — so a recovered capture
-        # left the breadcrumb standing (and `session verify` reading a failure
-        # that had already been resolved) (#4714 review).
-        _clear_breadcrumb_for(meta.get("harness"), sid)
         # #12379: the 2xx may be honest about the turns and silent about the
         # extraction — the server stored them and never recorded whether
         # extraction ran. FILING is right (the spool's contract is turn
@@ -7353,6 +7468,13 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
             return
         # else: the posted content WAS filed; the entry keeps the newer turns
         # and stays unfiled, so they are re-posted next time.
+        #
+        # Clear the capture-failure breadcrumb AFTER the CAS `_write_meta` so
+        # `_mark_transcript_failure_recovered` (which re-reads spool meta under
+        # `breadcrumb_lock`) linearizes with `filed_key`: either recovery sees
+        # unfiled meta and stamps `recovered_capture_key` before this clear
+        # runs, or recovery sees `filed_key` already persisted and unlinks it.
+        _clear_breadcrumb_for(meta.get("harness"), sid, posted_key=posted_key)
         summary.filed += 1
         return
     if not may_keep_entry(outcome.status, outcome.detail):

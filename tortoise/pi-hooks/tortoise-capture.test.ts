@@ -5157,6 +5157,28 @@ test("the LIVE session held back from a flush is COUNTED, not silent", async () 
     "and it stays unfiled for its own final flush");
 });
 
+test("#17757: an untargeted drain holds a fresh Antigravity entry until idle", async () => {
+  const spool = tmpSpool();
+  const sid = "sess-ag-idle";
+  writeSpoolEntry(spool, snapshot(sid));
+  const metaPath = join(spool, "entries", `${entryKey(sid)}.meta.json`);
+  const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+  meta.harness = "antigravity";
+  writeFileSync(metaPath, JSON.stringify(meta));
+  const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+
+  const held = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: Date.now() });
+  assert.equal(held.heldBack, 1);
+  assert.equal(held.idleHeld, 1);
+  assert.equal(calls.length, 0);
+
+  const zero = await flushSpool(TEST_CFG, {
+    dir: spool, fetchImpl, now: Date.now(), minIdleSeconds: 0,
+  });
+  assert.equal(zero.filed, 1);
+  assert.equal(calls.length, 1);
+});
+
 test("an unlistable spool is RECORDED, not reported as an empty spool", async () => {
   // A mode-000 `entries/` is `existsSync`-true, so the old unguarded
   // `readdirSync` threw out of `flushSpool` and aborted the whole run with no

@@ -1,4 +1,4 @@
-// tortoise-hook-version: 50
+// tortoise-hook-version: 51
 // Generation 48 (#11674) covers the storage-deferred and processing-paused
 // backlog modes from #17698 (05d55bc804).
 //
@@ -2237,6 +2237,8 @@ export interface FlushSummary {
    * states, and a silent hold-back reads as a drop in the log.
    */
   heldBack: number;
+  /** Subset of `heldBack` held only by the per-harness idle floor (#17757). */
+  idleHeld: number;
   /** #7708: entries marked TERMINAL by a previous permanent refusal — KEPT on
    *  disk (never unlinked) but never retried. Counted separately so a spool
    *  whose entries are all terminal still reports on every flush instead of
@@ -6327,6 +6329,41 @@ async function refusalOutcomeVerdict(
 }
 
 /**
+ * #17757: per-harness minimum idle window enforced on UNTARGETED flushes so
+ * another harness's drain (e.g. Pi session_start) cannot prematurely file a
+ * still-active Antigravity session. Mirrors `capture_spool.py`'s
+ * `HARNESS_DEFAULT_MIN_IDLE_SECONDS` — both legs drain the same spool.
+ */
+const HARNESS_DEFAULT_MIN_IDLE_SECONDS: Record<string, number> = {
+  antigravity: 900,
+};
+
+function normaliseMinIdleSeconds(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function isIdleHeld(
+  meta: SpoolMeta,
+  nowMs: number,
+  onlySessionId: string | undefined,
+  minIdleSeconds: number | undefined,
+): boolean {
+  if (onlySessionId) return false;
+  const harness = typeof meta.harness === "string"
+    ? meta.harness.trim().toLowerCase()
+    : "";
+  const threshold = minIdleSeconds === undefined
+    ? (HARNESS_DEFAULT_MIN_IDLE_SECONDS[harness] ?? 0)
+    : normaliseMinIdleSeconds(minIdleSeconds);
+  if (threshold <= 0) return false;
+  const raw = typeof meta.updated_at === "string" ? meta.updated_at.trim() : "";
+  if (!raw) return false;
+  const updatedMs = Date.parse(raw);
+  if (!Number.isFinite(updatedMs) || updatedMs > nowMs + 60_000) return false;
+  return nowMs - updatedMs < threshold * 1000;
+}
+
+/**
  * Replay opportunity. For every spooled session whose content has not been
  * filed, attempt one POST. Transient failures back off; a permanent 4xx is
  * recorded and the entry is marked terminal and KEPT (never unlinked — #7708);
@@ -6375,6 +6412,8 @@ export async function flushSpool(
     maxAttempts?: number;
     budgetMs?: number;
     budgetClock?: () => number;
+    /** Omit for the per-harness default (Antigravity 900s); 0 disables. */
+    minIdleSeconds?: number;
   } = {},
 ): Promise<FlushSummary> {
   if (cfg.readOnly) return emptyFlushSummary();
@@ -6477,6 +6516,7 @@ function emptyFlushSummary(): FlushSummary {
     skipped: 0,
     heldByBackoff: 0,
     heldBack: 0,
+    idleHeld: 0,
     terminal: 0,
     remaining: 0,
     heldUnresolvedDestination: 0,
@@ -6507,6 +6547,8 @@ async function flushSpoolPass(
      *  BACKOFF clock a test may freeze at `1`; sharing it would make every pass
      *  look instantaneous or infinitely long). */
     budgetClock?: () => number;
+    /** Omit for the per-harness default (Antigravity 900s); 0 disables. */
+    minIdleSeconds?: number;
   } = {},
   /** #14350: the claim this pass holds, when it holds one (`flushSpool` owns
    *  acquire/release; `undefined` is a TARGETED pass, which takes none). */
@@ -6584,6 +6626,11 @@ async function flushSpoolPass(
     // CAS re-read below (see `entryFiled`).
     if (entryFiled(meta)) {
       summary.skipped += 1;
+      continue;
+    }
+    if (isIdleHeld(meta, nowMs, opts.onlySessionId, opts.minIdleSeconds)) {
+      summary.heldBack += 1;
+      summary.idleHeld += 1;
       continue;
     }
     const metaDest = metaDestination(meta);
@@ -9613,7 +9660,8 @@ function reportFlush(
   // is the silent refusal #14700 exists to remove. The Python gate already counts
   // it (`summary.discarded`), so this is also the cross-leg parity rule.
   if (summary.filed > 0 || summary.deferred > 0 || summary.heldByBackoff > 0 ||
-      summary.terminal > 0 || summary.remaining > 0 || summary.discarded.length > 0 ||
+      summary.heldBack > 0 || summary.terminal > 0 || summary.remaining > 0 ||
+      summary.discarded.length > 0 ||
       (summary.heldUnresolvedDestination ?? 0) > 0 ||
       (summary.heldUnresolvedCredential ?? 0) > 0) {
     log(
@@ -9624,7 +9672,7 @@ function reportFlush(
         // deferral is ever counted without a label.
         `(${refusalCodeList(summary.refusalCodes)}), ` +
         `skipped ${summary.skipped} (${summary.heldByBackoff} waiting on backoff), ` +
-        `held back ${summary.heldBack}, ` +
+        `held back ${summary.heldBack} (${summary.idleHeld} idle-debounced), ` +
         `terminal ${summary.terminal} (kept, not retried; re-file with ` +
         `'tortoise session drain --retry-terminal')` +
         // #2100: a bounded pass that left work queued says so, and names why.
