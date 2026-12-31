@@ -3541,11 +3541,11 @@ jobs:
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + test extras
         run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
+      - name: Install the isolated entity linkage worker (#17487)
+        if: contains(matrix.files, 'test_17487_entity_linkage')
+        run: pip install -c .github/ci-constraints.txt -e '.[linkage]'
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
-        # #1005: leaky runners accumulate redislite tempdirs from every failed
-        # embedded-redis run — discover() then skips its stale-socket walk
-        # (>5000 entries), so the reaper chaos tests fail with "orphan not
-        # cleaned". Reap strays before the suite.
+        # Reap strays before redislite skips discovery at 5,000 tempdirs.
         # #3653: it used to be `pkill -f "redis-server unixsocket"`, which
         # matches EVERY redislite on the box. This matrix runs up to four such
         # legs per workflow and its own orphan gate has measured ten other live

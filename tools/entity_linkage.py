@@ -3,10 +3,10 @@
 Run `uv run --extra linkage python -m tools.entity_linkage TRAIN.json TEST.json`.
 Inputs are trusted, frozen exports for one tenant and visibility snapshot. Evaluation
 must retain visibility of the training records, even though its labels are disjoint.
-Each has
-tenant [org, graph], as_of (UTC), visible_ids, records keyed by ID (name, kind,
-independently judged identity), references (the eligible target population), and
-pairs. Include every sampled mention once, even if its top target is null. Each
+Each has tenant [org, graph], as_of (UTC), visible_ids, records keyed by ID (name, kind,
+independently judged identity), references (the eligible target population),
+mentions (the sample frozen before retrieval) and pairs. Include every sampled
+mention once, even if it also appears in references or its top target is null. Each
 pair has mention, target, optional pre-decision judge facts and features keyed by
 FEATURES. Each feature supplies agree (bool), source_ids and optional valid_from,
 valid_to and neighbor_ids. The exporter must qualify handles, filter source
@@ -28,6 +28,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
+from time import monotonic
 
 from tortoise.entity_verdict import BAND_MERGE, judge
 from tortoise.entity_visibility import sources_visible
@@ -90,6 +91,9 @@ def admit(row, visible, instant):
 def _validate(data):
     records = data["records"]
     references = _ids(data["references"])
+    mentions = _ids(data["mentions"])
+    if len(mentions) != len(data["mentions"]) or mentions | references != records.keys():
+        raise ValueError("Invalid sampled mention or reference population")
     visible = _ids(data["visible_ids"])
     if not references <= records.keys() or not records.keys() <= visible:
         raise ValueError("Incomplete or inaccessible reference population")
@@ -108,8 +112,8 @@ def _validate(data):
         seen.add(a)
     if not seen:
         raise ValueError("No labelled mentions")
-    if records.keys() - references - seen:
-        raise ValueError("Missing top-candidate row for a labelled mention")
+    if seen != mentions:
+        raise ValueError("Expected one top-candidate row per sampled mention")
     return identities
 
 
@@ -278,11 +282,14 @@ def run(train, test):
     model = _fit(train)
     version = hashlib.sha256(json.dumps([FEATURES, model]).encode()).hexdigest()
     proposals = []
+    elapsed = 0.0
     peak = 0
     squared_error = 0.0
     compared = 0
     for batch in batched(_admitted(test), BATCH):
+        start = monotonic()
         scores, rss = _score(model, [item[1] for item in batch])
+        elapsed += monotonic() - start
         peak = max(peak, rss)
         for (row, levels, sources, neighbors), score in zip(batch, scores, strict=True):
             a, b = row["mention"], row["target"]
@@ -322,6 +329,7 @@ def run(train, test):
         proposals=proposals,
         model=version,
         peak_rss_kib=peak,
+        worker_seconds=elapsed,
         verdict=evaluate(test),
         compared=compared,
         brier_score=squared_error / compared,

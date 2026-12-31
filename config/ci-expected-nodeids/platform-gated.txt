@@ -129,3 +129,12 @@ tests/test_reap_redislite_orphans.py::test_the_seeded_wrapper_row_reaches_the_de
 tests/test_reap_redislite_orphans.py::test_undeterminable_ownership_is_kept
 tests/test_reap_redislite_orphans.py::test_view_evidence_rejects_unproven_identity_mount_and_pid_mapping_cases
 
+
+# #17487. Collected with the linkage extra on Linux. The owning shard installs
+# the extra and must execute every test, including the real capped subprocess.
+tests/test_17487_entity_linkage.py::test_frozen_judge_counts_misses_and_indirect_false_pairs
+tests/test_17487_entity_linkage.py::test_diagnostic_requires_both_precision_and_improvement
+tests/test_17487_entity_linkage.py::test_private_dependencies_missing_and_expired_evidence_are_neutral
+tests/test_17487_entity_linkage.py::test_worker_capped_and_contributions_reconstruct_review_only_scores
+tests/test_17487_entity_linkage.py::test_incomplete_worker_and_invalid_exports_cannot_pass
+tests/test_17487_entity_linkage.py::test_worker_cannot_substitute_a_weight_or_probability

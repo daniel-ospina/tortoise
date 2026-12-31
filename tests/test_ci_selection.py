@@ -4186,6 +4186,11 @@ def test_cli_extraction_engine_change_selects_core_and_carve_out_leg():
     assert set(r["test_files"]) != _tier1(), r
 
 
+def test_linkage_tool_changes_schedule_the_platform_worker():
+    for path in ("tools/entity_linkage.py", "tools/_entity_linkage_worker.py"):
+        assert _sel([path])["carve_out_run"], path
+
+
 def test_docs_lint_baseline_tool_change_selects_core_not_tier1():
     # #7435 review P1: tools/docs_lint_baseline.py owns
     # tests/test_docs_lint_baseline.py (`core`), whose 58 cases pin the differ's

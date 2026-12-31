@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import os
 import subprocess
 import sys
 
@@ -56,6 +57,7 @@ def _sample(prefix):
         tenant=["org", "graph"],
         records=records,
         pairs=pairs,
+        mentions=[node(i) for i in (0, 1, 3, 5, 7)],
         references=[node(i) for i in (1, 2, 4, 6)],
         visible_ids=[*records, "crm", "site", "team", "notes"],
     )
@@ -70,12 +72,40 @@ def test_frozen_judge_counts_misses_and_indirect_false_pairs():
         assert metrics[name]["recall"] == 0.5
         assert metrics[name]["indirect_false_pairs"] == 1
     assert not metrics["passed"]
-    with pytest.raises(ValueError):
-        er.run(data, data)
+    test = _sample("b")
+    test["visible_ids"].extend(data["records"])
+    test["records"]["b0"]["identity"] = "a0"
+    with pytest.raises(ValueError, match="identities must be disjoint"):
+        er.run(data, test)
     with pytest.raises(ValueError):
         er.evaluate({**data, "pairs": []})
-    with pytest.raises(ValueError, match="Missing top-candidate"):
-        er.evaluate({**data, "pairs": data["pairs"][:-1]})
+    for omitted in ("a1", "a7"):
+        incomplete = [row for row in data["pairs"] if row["mention"] != omitted]
+        with pytest.raises(ValueError, match="one top-candidate"):
+            er.evaluate({**data, "pairs": incomplete})
+
+
+def test_diagnostic_requires_both_precision_and_improvement():
+    data = _sample("a")
+    # Retain one true match, a year conflict and a miss. Add independent
+    # pairs to exercise both sides of the exact 49/50 precision boundary.
+    del data["pairs"][1:3]
+    del data["mentions"][1:3]
+    del data["records"]["a3"]
+    assert er.evaluate(data)["passed"]
+    data["pairs"][1]["target"] = None
+    assert not er.evaluate(data)["passed"]
+    data["pairs"][1]["target"] = "a6"
+    for i in range(49):
+        a, b = f"mention{i}", f"ref{i}"
+        data["records"][a] = dict(name="Same", identity=a)
+        data["records"][b] = dict(name="Same", identity=b if i == 0 else a)
+        data["visible_ids"].extend([a, b])
+        data["references"].append(b)
+        data["mentions"].append(a)
+        data["pairs"].append(dict(mention=a, target=b))
+        if i in (47, 48):
+            assert er.evaluate(data)["passed"] == (i == 48)
 
 
 def test_private_dependencies_missing_and_expired_evidence_are_neutral():
@@ -115,18 +145,22 @@ def test_private_dependencies_missing_and_expired_evidence_are_neutral():
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux RLIMIT_AS and ru_maxrss")
 def test_worker_capped_and_contributions_reconstruct_review_only_scores():
     if importlib.util.find_spec("splink") is None:
+        if os.environ.get("GITHUB_JOB") == "test-carve-out":
+            pytest.fail("The platform CI shard must install the linkage extra")
         pytest.skip("Install the optional linkage extra")
     train, test = _sample("train"), _sample("test")
     test["visible_ids"].extend(train["records"])
     for n in range(1296):
         key = f"extra{n}"
         test["visible_ids"].append(key)
+        test["mentions"].append(key)
         test["records"][key] = dict(name="Other", kind="tool", identity=key)
         test["pairs"].append(
             dict(mention=key, target="test1", features={"email": _feature(False, "crm")})
         )
     result = er.run(train, test)
     assert 0 < result["peak_rss_kib"] * 1024 <= 512_000_000
+    assert result["worker_seconds"] > 0
     assert len(result["proposals"]) == 1300
     assert 0 < result["brier_score"] < 0.25
     first, other = result["proposals"][:2]
@@ -158,9 +192,11 @@ def test_incomplete_worker_and_invalid_exports_cannot_pass(monkeypatch):
         er.run(train, test)
     train["visible_ids"].pop()
     test["pairs"].append(dict(mention="test2", target="test1", features={}))
+    test["mentions"].append("test2")
     with pytest.raises(ValueError, match="Repeated pair"):
-        er.run(train, test)
+        er.evaluate(test)
     test["pairs"].pop()
+    test["mentions"].pop()
     if sys.platform != "linux":
         return
 
@@ -181,3 +217,21 @@ def test_incomplete_worker_and_invalid_exports_cannot_pass(monkeypatch):
     monkeypatch.setattr(subprocess, "run", timeout)
     with pytest.raises(subprocess.TimeoutExpired):
         er.run(train, test)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker protocol")
+def test_worker_cannot_substitute_a_weight_or_probability(monkeypatch):
+    model = (0.5, [(0.75, 0.25)] * len(er.FEATURES))
+    vectors = [[True, *([None] * (len(er.FEATURES) - 1))]]
+
+    def fake(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps([[row], 12345]))
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    # The first substitution is internally consistent but uses the wrong rate.
+    row = [0, 1, 0.5, [0] * len(er.FEATURES)]
+    with pytest.raises(ValueError, match="feature contribution"):
+        er._score(model, vectors)
+    row[3][0] = math.log2(3)
+    with pytest.raises(ValueError, match="linkage probability"):
+        er._score(model, vectors)
