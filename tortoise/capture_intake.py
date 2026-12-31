@@ -223,7 +223,6 @@ CAPTURE_RECOVERY_MAX_WALL_S = 2.0      # wall-clock budget per slice
 #: earliest dropped one. Bounded so the cursor file cannot grow without
 #: limit (#17882 review P1).
 _DEFERRED_KEEP_MAX = 8192
-_DEFERRED_REPLAY_PER_SLICE = 16
 
 
 def _log_warning_deferred_overflow(total: int, kept: int) -> None:
@@ -762,6 +761,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     #: is carried forward — otherwise they are neither retried nor remembered
     #: (#17882 review P1).
     attempted_deferred = dict((p, m) for p, m in deferred_in)
+    deferred_paths = set(attempted_deferred)
     # ⛔ DEFERRED RETRIES GET THEIR OWN TIME BUDGET (#17882 review P1). They
     # used to be prepended to the same work list and drawn from the same
     # `max_wall_s` as the forward window: a deferred set whose header reads (or
@@ -775,7 +775,9 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         None if max_wall_s is None else max(0.0, float(max_wall_s) / 2.0))
     deferred_started = started
     forward_paths = paths
-    forward_started = time.monotonic()
+    #: Stamped at the FIRST forward entry (never before the deferred retries,
+    #: whose header reads must not be charged to the forward window).
+    forward_started: list[float] | None = None
     scanned = 0
     examined = 0
     seen_paths = {p for p, _m in forward_paths}
@@ -799,11 +801,16 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                     >= deferred_budget):
                 truncated = True
                 continue
-        elif (max_wall_s is not None and examined > 0
-                and (time.monotonic() - forward_started)
-                >= max(1e-9, float(max_wall_s))):
-            truncated = True
-            break
+        else:
+            if forward_started is None:
+                forward_started = [time.monotonic()]
+            # Gate on an entry already examined in THIS phase: the first
+            # forward entry always gets processed (progress guarantee).
+            if (max_wall_s is not None and scanned > 0
+                    and (time.monotonic() - forward_started[0])
+                    >= max(1e-9, float(max_wall_s))):
+                truncated = True
+                break
         examined += 1
         if not _is_deferred:
             scanned += 1
@@ -848,11 +855,26 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     #: the gate never fired and a long deferred list blew the slice budget
     #: (#17882 review P1).
     processed = 0
+    forward_settle_started: list[float] | None = None
+    deferred_settle_started = time.monotonic()
     for meta, path, item_id, org_id, graph, mtime in entries:
-        if (max_wall_s is not None and processed > 0
-                and (time.monotonic() - started) >= float(max_wall_s)):
-            truncated = True
-            break
+        _entry_is_deferred = path in deferred_paths
+        if max_wall_s is not None and processed > 0:
+            if _entry_is_deferred:
+                if (deferred_budget is not None
+                        and (time.monotonic() - deferred_settle_started)
+                        >= deferred_budget):
+                    truncated = True
+                    continue
+            else:
+                if forward_settle_started is None:
+                    forward_settle_started = [time.monotonic()]
+                if ((time.monotonic() - forward_settle_started[0])
+                        >= max(1e-9, float(max_wall_s))):
+                    truncated = True
+                    break
+        elif not _entry_is_deferred and forward_settle_started is None:
+            forward_settle_started = [time.monotonic()]
         processed += 1
         if meta is None:
             # Permanently unreadable header / malformed envelope: settled
@@ -952,6 +974,11 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                        if (round(float(e[0]), 6), str(e[1])) not in tried_keys]
             retried = [e for e in combined
                        if (round(float(e[0]), 6), str(e[1])) in tried_keys]
+            if not untried and len(retried) > 1:
+                # Everyone was attempted: still ROTATE, or the same head would
+                # consume the retry budget on every slice and the tail would
+                # never be retried (#17882 review P1).
+                retried = retried[1:] + retried[:1]
             combined = untried + retried
             # Bounded so the cursor file cannot grow without limit. The cap
             # trims the TAIL (least-recently blocked) — the cursor is NOT

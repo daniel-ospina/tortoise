@@ -4755,6 +4755,13 @@ def _capture_intake_enrol_sync() -> int:
     # slices — and across a process restart — instead of re-scanning the same
     # oldest N bodies every pass.
     cursor = _capture_recovery_load_cursor(root)
+    # #17882 review P1: a persisted backlog resumes at the FAST cadence in a
+    # fresh process too — `_CAPTURE_RECOVERY_SLICE_BACKLOG` otherwise starts
+    # `False`, so the first slice after a restart slept the full interval.
+    if isinstance(cursor, dict) and cursor.get("truncated"):
+        global _CAPTURE_RECOVERY_SLICE_BACKLOG
+        with _CAPTURE_RECOVERY_SLICE_LOCK:
+            _CAPTURE_RECOVERY_SLICE_BACKLOG = True
     # ⛔ A RESTART RE-WALKS FROM THE HEAD ONCE (#17882 review P2). `tenancy` —
     # the #14707 "admit every tenant with a staged body" set — is filled only
     # from the bodies THIS slice scans, and a persisted mid-backlog cursor
