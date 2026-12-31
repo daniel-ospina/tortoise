@@ -6559,6 +6559,17 @@ class TestLeanRebuildInvariants17248:
         ("We have included that.", True),
         ("We included that.", True),
         ("Actually, I was wrong.", False),
+        ("We are not wrong.", True),
+        ("I am not wrong about that.", True),
+        ("We were never wrong.", True),
+        ("We are not mistaken.", True),
+        ("We have withdrawn that.", False),
+        ("We have not yet included that.", False),
+        ("We never really included that.", False),
+        ("We are not including that.", False),
+        ("We have had 0 bugs.", False),
+        ("We are both wrong.", False),
+        ("We both include that.", True),
     ])
     def test_containment_followup_scope(self, followup: str, keep: bool) -> None:
         intro = "Basic includes SSO."

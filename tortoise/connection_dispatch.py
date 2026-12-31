@@ -2459,20 +2459,22 @@ _PRE_STOP_WORDS: frozenset[str] = _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLL
 _SPEAKER_CONTRACTION = re.compile(r"\b(i|we)'(m|re|ve)\b")
 _SPEAKER_CONTRACTION_WORDS = {"m": "am", "re": "are", "ve": "have"}
 _ZERO_COUNT = re.compile(
-    r"^(?:i|we) (?:(?:have|had)(?: got)?|got) (?:0|zero) (?!downtime\b)[a-z]"
+    r"^(?:i|we) (?:(?:have|had)(?: (?:got|had))?|got) (?:0|zero) (?!downtime\b)[a-z]"
 )
-_SPEAKER_CORRECTION_VERBS: frozenset[str] = frozenset({
-    "removed", "dropped", "withdrew", "retracted",
-    "include", "included", "offer", "offered", "provide", "provided",
-    "support", "supported", "cover", "covered",
+_SPEAKER_REMOVAL_VERBS: frozenset[str] = frozenset({
+    "removed", "dropped", "withdrew", "withdrawn", "retracted",
 })
 _SPEAKER_INCLUSION_VERBS: frozenset[str] = frozenset({
-    "include", "included", "offer", "offered", "provide", "provided",
-    "support", "supported", "cover", "covered",
+    "include", "included", "including", "offer", "offered", "offering",
+    "provide", "provided", "providing", "support", "supported", "supporting",
+    "cover", "covered", "covering",
 })
+_SPEAKER_CORRECTION_VERBS: frozenset[str] = _SPEAKER_REMOVAL_VERBS | _SPEAKER_INCLUSION_VERBS
 _SPEAKER_AUXILIARIES: frozenset[str] = frozenset({
+    "am", "are", "is", "was", "were",
     "have", "had", "do", "does", "did", "ever", "actually", "already",
-    "still", "been",
+    "still", "been", "yet", "really", "both", "all", "very", "dead", "so",
+    "totally", "clearly", "quite", "completely", "absolutely", "definitely",
 })
 _DEMONSTRATIVE_SUBJECTS: frozenset[str] = frozenset({"that", "this", "those", "these"})
 _RETRACTION_PREDICATES: frozenset[str] = frozenset(
@@ -2521,8 +2523,6 @@ def _speaker_retraction_holds(tokens: Sequence[str]) -> bool:
     if not tokens or tokens[0] not in {"i", "we"}:
         return False
     toks = list(tokens[1:])
-    if toks and toks[0] in {"am", "are", "was", "were"}:
-        return _wrongness_holds(toks[1:])
     # Strip auxiliaries and negations in any order: perfect aspect, "never did",
     # "did not actually", "no longer".
     negated = False
@@ -2539,7 +2539,8 @@ def _speaker_retraction_holds(tokens: Sequence[str]) -> bool:
         else:
             break
     if toks and toks[0] in {"wrong", "incorrect", "mistaken"}:
-        return _wrongness_holds(toks)
+        # "not wrong" agrees with the claim; it is not a retraction.
+        return not negated and _wrongness_holds(toks)
     if not toks or toks[0] not in _SPEAKER_CORRECTION_VERBS:
         return False
     if toks[0] in _SPEAKER_INCLUSION_VERBS and not negated:
