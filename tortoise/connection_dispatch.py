@@ -2456,6 +2456,37 @@ _FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = _FOLLOWUP_ALLOWED_TOKENS | _FOLLOW
 _PRE_STOP_WORDS: frozenset[str] = _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS
 
 
+_SPEAKER_RETRACTION = re.compile(
+    r"(?:i|we) (?:"
+    r"(?:am|are|was|were) (?:(?:both|all|very|dead|[a-z]+ly) )*(?:wrong|incorrect|mistaken)"
+    r"|(?:removed|dropped|withdrew|retracted|(?:do|did) (?:not|no longer) "
+    r"(?:include|offer|provide|support|cover)) (?:that|this|it)"
+    r")(?: (?:now|earlier|before|anymore|today|yesterday|last (?:night|week|month|year)))?"
+)
+_ZERO_COUNT = re.compile(r"^(?:i|we) (?:have|had) (?:0|zero) (?!downtime\b)[a-z]")
+
+
+def _separate_subject(tokens: Sequence[str]) -> bool:
+    """Distinguish 'that invoice was withdrawn' from 'that was withdrawn'."""
+    match tokens:
+        case ["that" | "this", noun, "is" | "was", predicate, *scope]:
+            if predicate not in {"withdrawn", "retracted", "wrong", "incorrect", "false"}:
+                return False
+        case _:
+            return False
+    # A reference to the claim itself needs an explicit, separate subject.
+    if noun in {"claim", "statement", "assertion"}:
+        if len(scope) != 3 or scope[0] not in _FOLLOWUP_PREPS or scope[1] not in _OPT_QUAL_DETS:
+            return False
+        noun = scope[2]
+    elif scope:
+        return False
+    return (noun.isalpha() and noun not in _FOLLOWUP_ALLOWED_TOKENS
+            and noun not in _STOPWORDS and noun not in _QUAL_PRE_MODS
+            and noun not in {"one", "item", "tier", "inclusion", "membership", "package"}
+            and not _is_ly_adverb(noun))
+
+
 def _is_followup_continuation(
     turn: str, other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (), *, for_disclosure: bool = True,
@@ -2601,9 +2632,20 @@ def _is_followup_continuation(
             return False
         sent_has_digit, pos_ok = any(ch.isdigit() for ch in clow), s_idx == 0 or not has_digit
         m_col = _COLON_LIKE_RE.search(clow)
+        # A speaker can retract a statement without naming either endpoint.
+        # This only vetoes the fast path. Disclosure still needs its own evidence.
+        header = clow[:m_col.start()].strip() if m_col else ""
+        labeled = header in {"correction", "update", "note"}
+        body = clow[m_col.end():].strip() if m_col and labeled else clow
+        if body.startswith(("that ", "this ")) and _separate_subject(_raw_token_seq(body)):
+            return False
+        if body.startswith(("i ", "we ")) and (
+            _SPEAKER_RETRACTION.fullmatch(" ".join(_raw_token_seq(body)))
+            or _ZERO_COUNT.match(_norm_ws_fold(body))
+        ):
+            return _other_entities_are_qualifying_only(body)
         if m_col is not None:
-            header = clow[:m_col.start()].strip()
-            if header in {"correction", "update", "note"}:
+            if labeled:
                 parsed = _parse_recognized_colon(chunk, clow, m_col, exact_cues=False)
                 return parsed is not None and _other_entities_are_qualifying_only(parsed[0])
             m_col_raw = _COLON_LIKE_RE.search(chunk)
@@ -2809,6 +2851,23 @@ def _turns_fit_budget(turns: Sequence[str]) -> bool:
         if total > _MAX_CHOICE_PASSAGE_CHARS:
             return False
     return total > 0
+
+
+_DOWNTIME_QUALIFIER = re.compile(
+    r" (has|with) (?:0|zero) downtime(?: (?:even )?as \w+ (?:spikes|rises|grows|increases))?\.?$"
+)
+
+
+def _only_downtime_detail(turn: str, original: str, part: object) -> bool:
+    """A performance metric can qualify the same assertion without replacing it."""
+    text = _norm_ws_fold(turn).strip()
+    match = _DOWNTIME_QUALIFIER.search(text)
+    if not match:
+        return False
+    subject = text[:match.start()]
+    if match[1] == "has":
+        return subject == _norm_anchor_key(part)
+    return subject == _norm_ws_fold(original).strip().removesuffix(".")
 
 
 def _relevant_turns_for(
@@ -4923,6 +4982,11 @@ def _dispatch_part_of(
                 return False
 
             contested = any(_item_has_part_or_anaphor_contest(idx) for idx in evidence_items)
+            # Keep the complete passage for privacy, quote and budget checks.
+            if len(relevant_turns) > 1 and not extra_turns and len(offered_cands) == 1:
+                first = relevant_turns[0]
+                if all(_only_downtime_detail(t, first, _part_name) for t in relevant_turns[1:]):
+                    relevant_turns = [first]
             source_turn_contested = undisclosable_followup
             if source_turns is not None and len(relevant_turns) == 1 and not source_turn_contested:
                 pt_single = prepared_by_raw.get(relevant_turns[0])

@@ -6488,6 +6488,65 @@ class TestLeanRebuildInvariants17248:
         assert seen
         assert all("190k" not in p and "Alice" not in p for p in seen)
 
+    @pytest.mark.parametrize(("followup", "keep"), [
+        ("Correction: I was wrong.", False),
+        ("Correction: I was very wrong.", False),
+        ("I was dead wrong.", False),
+        ("Correction: I was wrong earlier.", False),
+        ("Correction: we were both wrong.", False),
+        ("We removed that yesterday.", False),
+        ("We removed that last week.", False),
+        ("We do not include that now.", False),
+        ("We have 0 bugs in 1.5 million supported installations.", False),
+        ("That invoice was withdrawn.", True),
+        ("That claim was wrong on this invoice.", True),
+        ("Basic includes SSO with 0 downtime.", True),
+        ("SSO has 0 downtime even as traffic spikes.", True),
+        ("We were completely mistaken.", False),
+        ("We don't offer it anymore.", False),
+        ("That feature was withdrawn.", False),
+        ("That one was withdrawn.", False),
+        ("That inclusion was withdrawn.", False),
+        ("That capability was withdrawn from the package.", False),
+        ("That claim was wrong.", False),
+        ("That claim was wrong for this feature.", False),
+        ("That invoice was withdrawn, but it is not included.", False),
+        ("That contract was retracted.", True),
+        ("Correction: that invoice was withdrawn.", True),
+        ("I was wrong about the invoice.", True),
+        ("We removed that invoice yesterday.", True),
+        ("We have 0.5 million subscribers.", True),
+        ("SSO has zero downtime.", True),
+        ("Basic excludes SSO with 0 downtime.", False),
+        ("SSO has 0 downtime only if upgraded.", False),
+        ("SSO has 0 downtime. We removed that.", False),
+        ("Basic actually includes SSO with 0 downtime.", False),
+    ])
+    def test_containment_followup_scope(self, followup: str, keep: bool) -> None:
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+        }
+        out = dispatch_connections(
+            batch, source_turns=[intro, followup], decider=lambda _items: ({}, {"calls": 1})
+        )
+        edge = {"src": "Basic", "dst": "SSO", "predicate": "hasPart"}
+        assert out["relations"] == ([edge] if keep else [])
+
+        # A correction can block an offline write without authorizing disclosure.
+        if not keep and "SSO" not in followup:
+            private = followup + " Payroll details are confidential."
+            seen: list[str] = []
+            out = dispatch_connections(
+                batch, source_turns=[intro, private],
+                escalate=lambda _i, text, _o: (seen.append(text), "Basic")[1],
+            )
+            assert not out["relations"] and not seen
+
     @pytest.mark.parametrize("followup", ["Retracted.", "No."])
     def test_f2_standalone_retraction_blocks_offline_write(self, followup: str) -> None:
         batch = {
