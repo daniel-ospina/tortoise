@@ -81445,6 +81445,14 @@ class TortoiseSDK:
                     operation="create_edge", record="DirectEdgeCreated",
                     edge=(relation, canonical_id, target))
 
+    @staticmethod
+    def _validate_entity_relationships(props: dict) -> None:
+        for relation in _ENTITY_RELATIONS:
+            if relation in props:
+                target = props[relation]
+                if not isinstance(target, str) or not target.strip():
+                    raise ValueError(f"{relation} must be a non-empty string")
+
     def _validate_entity_create_payload(
         self,
         label: str,
@@ -81454,10 +81462,7 @@ class TortoiseSDK:
         _skip_sanitize: bool = False,
     ) -> dict:
         """Apply the same pre-write guards to a simulated or actual node."""
-        for relation in _ENTITY_RELATIONS:
-            target = props.get(relation)
-            if target is not None and (not isinstance(target, str) or not target.strip()):
-                raise ValueError(f"{relation} must be a non-empty string")
+        self._validate_entity_relationships(props)
         _refuse_unpaired_narrative(
             props,
             door=f"create_{label.lower()}",
@@ -81979,6 +81984,7 @@ class TortoiseSDK:
                 # line even though the caller receives QuotaExceededError (#17771).
                 if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                self._mark_cache_skipped_write()
                 self._write_entity_relationships(id_val, props)
                 if _notify_ep_committed:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
@@ -82000,7 +82006,6 @@ class TortoiseSDK:
                     self._emit_entity_tag_edge_events(
                         label, id_val, _ce_denied_sync,
                     )
-                self._mark_cache_skipped_write()
                 _logger.warning(
                     "create_entity(%s): the DERIVED cache DECLINED %s (#16385) — %s. "
                     "The record holds %s; FalkorDB fold skipped.",
@@ -88765,6 +88770,9 @@ class TortoiseSDK:
             **props,
         )
         t, props = prepared.layer, prepared.props
+        if t in ("object", "subject"):
+            # Resolving a legacy name can assign an ID before the entity write.
+            self._validate_entity_relationships(props)
         _guard, _layer_note = prepared.guard, prepared.layer_note
         _source_spec, _source_gap = prepared.source_spec, prepared.source_gap
         _source_envelope_applied = prepared.source_envelope_applied

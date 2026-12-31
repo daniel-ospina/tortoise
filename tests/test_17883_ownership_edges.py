@@ -130,7 +130,7 @@ def test_edge_record_refusal(sdk, monkeypatch, cache_denied):
 
 
 @by_relation
-@pytest.mark.parametrize("bad", [["subj-1"], 42, "", "   "])
+@pytest.mark.parametrize("bad", [["subj-1"], None, 42, "", "   "])
 def test_invalid_target_precedes_entity_and_edges(sdk, relation, bad):
     author = sdk._create_subject("Alice")["id"]
     journal = Path(sdk._event_log_path)
@@ -139,3 +139,26 @@ def test_invalid_target_precedes_entity_and_edges(sdk, relation, bad):
         sdk.create_entity("object", "Invalid", props={"authoredBy": author, relation: bad})
     assert journal.read_bytes() == before
     assert not sdk._get_proj().g.ro_query("MATCH (n:Object {name:'Invalid'}) RETURN n").result_set
+
+
+@pytest.mark.parametrize(("kind", "record"), [("object", "ObjectRegistered"), ("subject", "SubjectAdded")])
+def test_denied_edge_failure_preserves_committed_identity(sdk, kind, record):
+    with denied(), pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity(kind, "Retry", managedBy="missing")
+    events = map(json.loads, Path(sdk._event_log_path).read_text().splitlines())
+    [committed] = [e["id"] for e in events if e["type"] == record and e["name"] == "Retry"]
+    assert error.value.edge == ("managedBy", committed, "missing")
+    assert sdk.create_entity(kind, "Retry")["node"]["id"] == committed
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("bad", [[], None])
+def test_invalid_owner_leaves_idless_holder_unchanged(sdk, label, bad):
+    graph = sdk._get_proj().g
+    graph.query(f"CREATE (:{label} {{name:'Legacy'}})")
+    journal = Path(sdk._event_log_path)
+    before = journal.read_bytes() if journal.exists() else b""
+    with pytest.raises(ValueError, match="ownedBy must be a non-empty string"):
+        sdk.create_entity(label.lower(), "Legacy", ownedBy=bad)
+    assert graph.ro_query(f"MATCH (n:{label}) RETURN properties(n)").result_set == [[{"name": "Legacy"}]]
+    assert (journal.read_bytes() if journal.exists() else b"") == before
