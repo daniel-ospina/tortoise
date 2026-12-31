@@ -141,7 +141,7 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
         with conn.cursor() as cur:
             legacy = {
                 "aliases": ["  Brook ", "", "  ", None, 7, "X" * 121, "word " * 9, "Legacy"],
-                "aliasSources": '[{"alias":"The Brook","sources":"public"}]',
+                "aliasSources": '{"Brook":["private"],"The Brook":"public"}',
             }
             cur.execute("UPDATE public.subject SET props = props || %s::jsonb "
                         "WHERE org_id = %s AND graph_id = %s AND node_key = 'sub-parity'",
@@ -180,7 +180,7 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
             with conn.cursor() as cur:
                 cur.execute("SELECT embedding->0 FROM public.subject WHERE org_id = %s AND graph_id = %s "
                             "AND node_key = 'unicode'", tenant)
-                assert cur.fetchone() == (0.0,)
+                assert cur.fetchone() == (1.0,)
 
                 # A rejected legacy spelling can still own the admitted key's provenance.
                 long_alias = "a" * 117
