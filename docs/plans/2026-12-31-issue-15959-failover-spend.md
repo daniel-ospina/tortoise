@@ -15,7 +15,7 @@ aboutObjects: dispatch spend, S2 decision seam
 
 The epistemic team maintains this capture path under the S2 Decision Seam accounting contract.
 
-### Scope + Plan — #15959
+## Scope + Plan — #15959
 
 1. **Confirmed problem** (high confidence). Two successful responses can have different prices. At `c10a1892dac6` one aggregate assigns 100,100 prompt tokens to the final provider. Two correct buckets with only 100 rated tokens would falsify the diagnosis.
 2. **Alternatives considered**. Rejecting every mixed capture loses known prices. Keeping a full call log grows with call volume. Instead, group successes by serving provider and model, separating reported and silent prices and calls with and without tokens. This bounds storage per route. Keep legacy totals and name a scalar route only on agreement.
@@ -54,6 +54,7 @@ Extend the direct caller search with `git grep -lE 'by_stage|cost_by_stage|price
 **Rounds:** 2 (verifiers: 1, class: code)
 
 ### Review Scope Contract
+
 **Class:** code
 
 - R1 Wrong route or double count → compare each provider/model bucket and session tokens, cache splits and costs for one route, two different rates and a return to the first route. Run the omitted-route negative control above.
