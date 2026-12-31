@@ -4791,8 +4791,8 @@ def _capture_intake_enrol_sync() -> int:
     _REWIND_UNSET = object()
     rewind_to: object = _REWIND_UNSET
     #: Rows whose `put_row` did NOT land (or never got the chance to run).
-    #: They are re-added to the cursor's deferred list below so a failed write
-    #: can never strand an accepted turn behind the cursor.
+    #: The rewind below puts the cursor before the earliest of them, so a failed
+    #: write can never strand an accepted turn behind the cursor.
     failed_rows: list[dict] = []
     written_row_ids: set[int] = set()
 
@@ -4892,28 +4892,9 @@ def _capture_intake_enrol_sync() -> int:
             cursor.pop("after", None)
         else:
             cursor["after"] = [float(target[0]), str(target[1])]
-        # ⛔ AND THE UNWRITTEN ROWS ARE DEFERRED (#17882 review P1). For a row
-        # that came from the cursor's deferred list the recorded rewind target
-        # sits AHEAD of it, so the rewind alone would strand it; deferring each
-        # failed row guarantees it is re-attempted on the next slice.
-        deferred = list(cursor.get("deferred") or [])
-        known = {(round(float(e[0]), 6), str(e[1]))
-                 for e in deferred if isinstance(e, (list, tuple)) and len(e) == 2}
-        for row in failed_rows:
-            path = str(row.get("staged_path") or "")
-            if not path:
-                continue
-            try:
-                mtime = float(os.path.getmtime(path))
-            except OSError:
-                mtime = 0.0
-            key = (round(mtime, 6), path)
-            if key in known:
-                continue
-            known.add(key)
-            deferred.append([mtime, path])
-        if deferred:
-            cursor["deferred"] = deferred
+        # The rewind above is enough: every unwritten row sits AFTER the
+        # rewound position, so the next slice re-examines it (the stage listing
+        # is the single source of truth — there is no deferred list to lose).
         cursor["truncated"] = True
     _capture_recovery_store_cursor(root, cursor)
     # ⛔ ADMIT EVERY TENANT THAT STILL HAS A STAGED BODY, not only the ones whose

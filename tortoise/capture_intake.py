@@ -219,20 +219,6 @@ CAPTURE_RECOVERY_MAX_HEADER_BYTES = 64 * 1024   # header bytes read per file
 CAPTURE_RECOVERY_MAX_HASH_BYTES = 64 * 1024 * 1024  # bytes hashed per slice
 CAPTURE_RECOVERY_MAX_DB_ROWS = 256     # index rows read per slice query
 CAPTURE_RECOVERY_MAX_WALL_S = 2.0      # wall-clock budget per slice
-#: How many blocked bodies the cursor remembers before rewinding to the
-#: earliest dropped one. Bounded so the cursor file cannot grow without
-#: limit (#17882 review P1).
-_DEFERRED_KEEP_MAX = 8192
-
-
-def _log_warning_deferred_overflow(total: int, kept: int) -> None:
-    """Surface a deferred-memory overflow (never silent)."""
-    logging.getLogger(__name__).warning(
-        "capture recovery deferred backlog overflow: %s blocked bodies, "
-        "remembering %s — the rest are re-discovered on the next full walk",
-        total, kept)
-
-
 def rearm_delay_s(rearms: int) -> float:
     """How long a parked row with this many re-arms waits before `rearm_failed`.
 
@@ -699,23 +685,26 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     cutoff = float(now) - max(0.0, float(grace_s))
     cap = max(1, int(limit))
     enrolled: list[dict] = []
-    entries: list[tuple[dict, str, str, str, str | None, float]] = []
+    entries: list[tuple[dict | None, str, str, str, str | None, float]] = []
     truncated = False
+    blocked_any = False
     paths = staged_body_paths(root)
-    # #17817 (AT4): a restart-persistent CURSOR. Slices walk the oldest-first
-    # listing in bounded increments; `cursor["after"] = [mtime, path]` is where
-    # the last SETTLED entry stopped, so a backlog larger than `max_scan` still
-    # finishes over successive slices (and across a restart, because the caller
-    # persists this dict). A slice that reaches the end of the listing CLEARS
-    # the cursor, so the next one starts again at the oldest body and picks up
-    # anything new.
+    # #17817 (AT4): a restart-persistent CURSOR over the stage LISTING, which
+    # is the single source of truth for recovery work (review P1). The listing
+    # is durable and complete; the cursor only records `after = [mtime, path]`,
+    # where the last PROCESSED entry stopped, so a backlog larger than
+    # `max_scan` finishes over successive slices and across a restart.
     #
-    # ⛔ THE CURSOR ADVANCES ONLY FOR AN ENTRY THIS SLICE FULLY SETTLED
-    # (enrolled, already-indexed, or permanently unreadable) — never for an
-    # entry it merely SCANNED, and never past one whose tenant index could not
-    # be read or whose row could not be written. Otherwise a truncated slice
-    # would skip bodies past the cursor and strand accepted turns until the
-    # whole listing wrapped (review P1).
+    # ⛔ NO DEFERRED MEMORY IN THE CURSOR. A body whose tenant index is
+    # unreadable (or whose membership probe cannot answer) is NOT settled, but
+    # the cursor still moves past it so it can neither pin the `max_scan`
+    # window nor head-of-line block another tenant's bodies. Because the
+    # listing is the source of truth, the body stays on disk and is retried
+    # when the cursor reaches the END of the listing and clears — the next
+    # pass starts at the oldest body again. That closes the unbounded-deferred
+    # class: there is no keep-cap to overflow, no lost blocked entry behind a
+    # persisted cursor, and bounded memory regardless of how many bodies are
+    # blocked (review P1).
     if cursor is not None and cursor.get("after"):
         try:
             after_m, after_p = cursor["after"]
@@ -723,107 +712,37 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                      if (float(m), p) > (float(after_m), str(after_p))]
         except Exception:
             cursor.pop("after", None)
-    # ⛔ BLOCKED ENTRIES ARE RE-ATTEMPTED FIRST (review P1). A body whose tenant
-    # index could not be read is NOT settled, but the slice's CURSOR still moves
-    # on past it (otherwise one permanently unreadable tenant would pin the
-    # cursor and the `max_scan` window forever, hiding every newer body). Its
-    # `(mtime, path)` is remembered in `cursor["deferred"]` and prepended to the
-    # next slice's work list, bounded to `CAPTURE_RECOVERY_MAX_SCAN`.
-    all_deferred_in: list[tuple[str, float]] = []
-    if cursor is not None:
-        raw_deferred = cursor.get("deferred")
-        # #17882 review P2: a CORRUPT persisted value (`{"deferred": 1}`) must
-        # not raise TypeError out of the slice — the cursor is our own state
-        # file and an unreadable shape is treated as "no deferred entries".
-        if not isinstance(raw_deferred, (list, tuple)):
-            raw_deferred = ()
-        for entry in raw_deferred:
-            try:
-                m, p = entry
-                all_deferred_in.append((str(p), float(m)))
-            except Exception:
-                continue
-    # ⛔ A DEFERRED RETRY NEVER SPENDS THE FORWARD WINDOW (#17882 review P1).
-    # Deferred entries are re-attempted at most HALF the scan budget and are
-    # not charged against `max_scan`: charging them let >= max_scan blocked
-    # bodies pin every slice to re-scanning only themselves — no forward
-    # progress, no new body ever enrolled, and the sweep spinning at the fast
-    # cadence forever.
-    #
-    # The ones NOT re-attempted this slice are CARRIED FORWARD on the cursor
-    # (review P1): dropping them lost their retry record while the cursor had
-    # already moved past them.
-    _slice_budget = int(max_scan) if max_scan is not None else 64
-    deferred_in = all_deferred_in[: max(0, _slice_budget // 2)]
-    deferred_carry = all_deferred_in[max(0, _slice_budget // 2):]
-    #: Deferred entries pulled into THIS slice's work list. Any still here after
-    #: the settlement loop (a wall/cap/hash break stopped before reaching them)
-    #: is carried forward — otherwise they are neither retried nor remembered
-    #: (#17882 review P1).
-    attempted_deferred = dict((p, m) for p, m in deferred_in)
-    deferred_paths = set(attempted_deferred)
-    # ⛔ DEFERRED RETRIES GET THEIR OWN TIME BUDGET (#17882 review P1). They
-    # used to be prepended to the same work list and drawn from the same
-    # `max_wall_s` as the forward window: a deferred set whose header reads (or
-    # per-id probes) alone cost the slice wall left the loop breaking before a
-    # single forward entry was examined — the cursor never advanced and the
-    # round-robin re-prepended the same set forever (a permanent livelock).
-    # Now they run first under at most HALF the wall budget, and the forward
-    # window ALWAYS gets the rest.
+    # The WALL budget starts after the listing: the directory walk is the
+    # caller's `staged_body_paths`, not the slice's work, and charging it here
+    # let a slow listing expire the budget before the first body was examined
+    # (a slice that then made no progress at all — review P1).
     started = time.monotonic()
-    deferred_budget = (
-        None if max_wall_s is None else max(0.0, float(max_wall_s) / 2.0))
-    deferred_started = started
-    forward_paths = paths
-    #: Stamped at the FIRST forward entry (never before the deferred retries,
-    #: whose header reads must not be charged to the forward window).
-    forward_started: list[float] | None = None
     scanned = 0
-    examined = 0
-    seen_paths = {p for p, _m in forward_paths}
-    _work: list[tuple[str, float, bool]] = [
-        (p, m, True) for p, m in deferred_in if p not in seen_paths
-    ] + [(p, m, False) for p, m in forward_paths]
-    for path, mtime, _is_deferred in _work:
+    reached_end = True
+    for path, mtime in paths:
         if float(mtime) > cutoff:
             # Oldest-first: everything after this is younger than the grace
             # window too, so the slice is done.
-            if not _is_deferred:
-                break
-            continue
-        if (not _is_deferred and max_scan is not None
-                and scanned >= max(0, int(max_scan))):
-            truncated = True
             break
-        if _is_deferred:
-            if (deferred_budget is not None and examined > 0
-                    and (time.monotonic() - deferred_started)
-                    >= deferred_budget):
-                truncated = True
-                continue
-        else:
-            if forward_started is None:
-                forward_started = [time.monotonic()]
-            # Gate on an entry already examined in THIS phase: the first
-            # forward entry always gets processed (progress guarantee).
-            if (max_wall_s is not None and scanned > 0
-                    and (time.monotonic() - forward_started[0])
-                    >= max(1e-9, float(max_wall_s))):
-                truncated = True
-                break
-        examined += 1
-        if not _is_deferred:
-            scanned += 1
+        if max_scan is not None and scanned >= max(0, int(max_scan)):
+            truncated = True
+            reached_end = False
+            break
+        if (max_wall_s is not None and scanned > 0
+                and (time.monotonic() - started) >= float(max_wall_s)):
+            truncated = True
+            reached_end = False
+            break
+        scanned += 1
         try:
             meta = read_staged_meta(path)
         except StagedBodyUnavailable:
             # A body we cannot even read the header of is not enrolled — but it
             # is also NOT deleted: it stays on disk, where an operator can see
             # it, which is the safe direction for bytes that may be a turn.
-            # It IS settled for cursor purposes, and it is carried into the
-            # SETTLEMENT loop (review P1) so the cursor crosses it IN ORDER:
-            # advancing during the scan would let the cursor jump past entries
-            # the settlement loop has not reached yet.
+            # It is SETTLED for cursor purposes (carried into the settlement
+            # loop so the cursor crosses it IN ORDER): retrying it forever
+            # would wedge the slice on one bad file.
             entries.append((None, path, "", "", None, mtime))
             continue
         item_id = str(meta.get("item_id") or "")
@@ -845,41 +764,19 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 seen(meta)
     hashed_bytes = 0
     settled = 0
-    #: Bodies this slice could NOT settle (unreadable tenant index, or a
-    #: membership probe that could not answer). Kept on the cursor for the next
-    #: slice; the cursor itself still advances so the scan window is not pinned.
-    deferred_out: list[list] = []
-    #: Entries the slice finished with — SETTLED or BLOCKED (deferred) alike.
-    #: The wall-budget gate uses THIS, not `settled`: a slice led by blocked
-    #: bodies (failing tenant opens / probes) never incremented `settled`, so
-    #: the gate never fired and a long deferred list blew the slice budget
-    #: (#17882 review P1).
     processed = 0
-    forward_settle_started: list[float] | None = None
-    deferred_settle_started = time.monotonic()
     for meta, path, item_id, org_id, graph, mtime in entries:
-        _entry_is_deferred = path in deferred_paths
-        if max_wall_s is not None and processed > 0:
-            if _entry_is_deferred:
-                if (deferred_budget is not None
-                        and (time.monotonic() - deferred_settle_started)
-                        >= deferred_budget):
-                    truncated = True
-                    continue
-            else:
-                if forward_settle_started is None:
-                    forward_settle_started = [time.monotonic()]
-                if ((time.monotonic() - forward_settle_started[0])
-                        >= max(1e-9, float(max_wall_s))):
-                    truncated = True
-                    break
-        elif not _entry_is_deferred and forward_settle_started is None:
-            forward_settle_started = [time.monotonic()]
+        # At least ONE entry is always processed per slice, or a wall budget
+        # that a single entry's DB round trip exceeds would repeat forever.
+        if (max_wall_s is not None and processed > 0
+                and (time.monotonic() - started) >= float(max_wall_s)):
+            truncated = True
+            reached_end = False
+            break
         processed += 1
         if meta is None:
             # Permanently unreadable header / malformed envelope: settled
             # (never enrolled, retrying it forever would wedge the slice).
-            attempted_deferred.pop(path, None)
             settled += 1
             _cursor_advance(cursor, mtime, path)
             continue
@@ -888,34 +785,33 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
         if existing_ids is not None:
             known = existing_ids(org_id, graph)
             if known is None:
-                # An UNREADABLE index is not a verdict — settle nothing for
-                # this entry, remember it for the next slice, and keep going.
+                # An UNREADABLE index is not a verdict — settle nothing, skip
+                # past the entry so it cannot pin the window, and retry it on
+                # the listing re-walk (the stage listing is the source of
+                # truth; no deferred memory required).
                 truncated = True
-                attempted_deferred.pop(path, None)
-                deferred_out.append([float(mtime), path])
+                blocked_any = True
                 _cursor_advance(cursor, mtime, path)
                 continue
             try:
                 already = item_id in known
             except IdIndexUnavailable:
                 truncated = True
-                attempted_deferred.pop(path, None)
-                deferred_out.append([float(mtime), path])
+                blocked_any = True
                 _cursor_advance(cursor, mtime, path)
                 continue
             if already:
-                attempted_deferred.pop(path, None)
                 settled += 1
                 _cursor_advance(cursor, mtime, path)
                 continue
         if len(enrolled) >= cap:
             truncated = True
+            reached_end = False
             break
         if max_hash_bytes is not None:
             try:
                 _size = os.path.getsize(path)
             except OSError:
-                attempted_deferred.pop(path, None)
                 settled += 1
                 _cursor_advance(cursor, mtime, path)
                 continue
@@ -924,11 +820,11 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             # the cursor on itself forever.
             if hashed_bytes > 0 and (hashed_bytes + _size) > int(max_hash_bytes):
                 truncated = True
+                reached_end = False
                 break
             hashed_bytes += int(_size)
         content_sha256 = _sha256_of_file(path)
         if not content_sha256:
-            attempted_deferred.pop(path, None)
             settled += 1
             _cursor_advance(cursor, mtime, path)
             continue
@@ -947,71 +843,27 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             "rearms": 0,
         }
         put(row)
-        attempted_deferred.pop(path, None)
         enrolled.append(meta)
         settled += 1
         _cursor_advance(cursor, mtime, path)
     if cursor is not None:
-        # Newly blocked entries FIRST (this slice's), then the deferred ones
-        # this slice did not have budget to re-attempt.
-        combined: list[list] = list(deferred_out)
-        known_deferred = {(round(float(e[0]), 6), str(e[1]))
-                          for e in deferred_out if len(e) == 2}
-        # Entries pulled in for retry that the loop never reached ride along too.
-        carry = list(deferred_carry) + list(attempted_deferred.items())
-        for p, m in carry:
-            if (round(float(m), 6), str(p)) not in known_deferred:
-                combined.append([float(m), str(p)])
-                known_deferred.add((round(float(m), 6), str(p)))
-        if combined:
-            # ⛔ ROUND-ROBIN, NOT HEAD-FIRST (#17882 review P1). The retry
-            # budget is taken from the FRONT of this list, so entries that were
-            # re-attempted and blocked again go to the BACK: a permanently
-            # failing tenant can no longer occupy the whole retry budget and
-            # keep every later blocked body from ever being retried.
-            tried_keys = {(round(float(m), 6), str(p)) for p, m in deferred_in}
-            untried = [e for e in combined
-                       if (round(float(e[0]), 6), str(e[1])) not in tried_keys]
-            retried = [e for e in combined
-                       if (round(float(e[0]), 6), str(e[1])) in tried_keys]
-            if not untried and len(retried) > 1:
-                # Everyone was attempted: still ROTATE, or the same head would
-                # consume the retry budget on every slice and the tail would
-                # never be retried (#17882 review P1).
-                retried = retried[1:] + retried[:1]
-            combined = untried + retried
-            # Bounded so the cursor file cannot grow without limit. The cap
-            # trims the TAIL (least-recently blocked) — the cursor is NOT
-            # rewound here: rewinding on every overflow made the cursor
-            # oscillate between two blocked positions and never advance past
-            # them (#17882 review P1). A body dropped by the cap is
-            # re-discovered when the cursor completes its pass / re-walks.
-            keep = max(1, int(_DEFERRED_KEEP_MAX))
-            if len(combined) > keep:
-                # ⛔ A BOUNDED DEFERRED MEMORY CANNOT REMEMBER EVERY BLOCKED
-                # BODY (#17882 review P1). Trimming is surfaced (a warning and
-                # `deferred_overflow`) rather than silent, and a trimmed body is
-                # re-discovered by the process-start full re-walk
-                # (`hosted_api._CAPTURE_RECOVERY_CURSOR_WARMED`) or whenever the
-                # cursor completes a pass. Raising the cap to a realistic
-                # ceiling keeps that pathological case far away in practice.
-                _log_warning_deferred_overflow(len(combined), keep)
-                cursor["deferred_overflow"] = True
-            cursor["deferred"] = combined[:keep]
-        else:
-            cursor.pop("deferred", None)
-        cursor["truncated"] = bool(truncated) or bool(combined)
-        if not truncated and not combined:
+        if reached_end:
+            # END OF THE LISTING: clear the position so the NEXT slice starts
+            # at the oldest body again. That wrap is the retry mechanism for
+            # any blocked entry (and picks up newly staged bodies); it is why
+            # no deferred list has to be persisted.
             cursor.pop("after", None)
+        cursor.pop("deferred", None)
+        cursor["truncated"] = bool(truncated) or blocked_any
     return enrolled
 
 
 def _cursor_advance(cursor: dict | None, mtime: float, path: str) -> None:
     """Advance the persisted slice cursor MONOTONICALLY (#17882 review P1).
 
-    A deferred retry is an entry from BEFORE the cursor, so assigning the
-    cursor from it rewound the slice to an older position and made every later
-    slice re-walk the whole backlog. This only ever moves the cursor forward.
+    The scan walks oldest-first from the cursor, so this only ever moves the
+    cursor forward; a blocked entry also advances it (the listing re-walk is the
+    retry mechanism), so one tenant can never pin the window.
     """
     if cursor is None:
         return
@@ -1020,21 +872,6 @@ def _cursor_advance(cursor: dict | None, mtime: float, path: str) -> None:
     try:
         if (isinstance(current, (list, tuple)) and len(current) == 2
                 and [float(current[0]), str(current[1])] > key):
-            return
-    except (TypeError, ValueError):
-        pass
-    cursor["after"] = key
-
-
-def _cursor_rewind(cursor: dict | None, mtime: float, path: str) -> None:
-    """Move the persisted slice cursor BACK to an entry that must be redone."""
-    if cursor is None:
-        return
-    key = [float(mtime), str(path)]
-    current = cursor.get("after")
-    try:
-        if (isinstance(current, (list, tuple)) and len(current) == 2
-                and [float(current[0]), str(current[1])] < key):
             return
     except (TypeError, ValueError):
         pass

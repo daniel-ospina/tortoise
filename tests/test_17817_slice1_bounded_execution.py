@@ -756,11 +756,12 @@ def test_learned_tenancy_is_persisted_across_a_restart(
 def test_recovery_slice_defers_bodies_when_the_index_is_unreadable(
     tmp_path: Path,
 ) -> None:
-    """An unreadable tenant index settles NOTHING and DEFERS every body.
+    """An unreadable tenant index settles NOTHING and remembers NOTHING.
 
-    The bodies are remembered on the cursor (retried on the next slice) and the
-    slice reports a backlog so the sweep keeps slicing — while the cursor still
-    moves so the scan window is never pinned.
+    The stage listing is the single source of truth (review P1): the blocked
+    bodies stay on disk, the cursor clears at the end of the listing, and the
+    next pass re-walks from the oldest body and retries them. There is no
+    persisted deferred list to overflow or lose an entry from.
     """
     _stage(tmp_path, 3)
     root = str(tmp_path / "stage")
@@ -777,8 +778,21 @@ def test_recovery_slice_defers_bodies_when_the_index_is_unreadable(
     )
 
     assert out == []
-    assert len(cursor["deferred"]) == 3
+    assert "deferred" not in cursor
+    assert cursor.get("after") is None, (
+        "the cursor must wrap at the end of the listing so the blocked bodies "
+        "are retried from the head on the next pass"
+    )
     assert cursor["truncated"] is True
+    # Next pass with the index readable settles every blocked body.
+    out2 = ci.enrol_staged_bodies(
+        root, rows.append, now=1_800_010_000.0, grace_s=0,
+        cursor=cursor, existing_ids=lambda org_id, graph: set())
+    assert sorted(m["item_id"] for m in out2) == [
+        "item-0000", "item-0001", "item-0002"]
+    assert cursor["truncated"] is False
+    assert "deferred" not in cursor
+
 
 
 def test_recovery_slice_makes_progress_even_under_an_expired_wall_budget(
@@ -825,9 +839,10 @@ def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
 ) -> None:
     """One unreadable tenant index must not head-of-line block the others.
 
-    The blocked tenant's bodies are NOT enrolled, and the cursor is frozen
-    before the first blocked entry so its body is retried on the next slice
-    while the other tenant's body is enrolled now.
+    The blocked tenant's body is skipped (its cursor moves past it) so the
+    other tenant's body is enrolled now; the blocked body is retried when the
+    listing wraps to the head. Nothing is persisted for it — the listing is the
+    source of truth.
     """
     root_path = tmp_path / "stage"
     root_path.mkdir()
@@ -843,9 +858,6 @@ def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
             payload={"turns": ["x"]},
             graph_id="gid-1",
         )
-        # Explicit mtimes: the walk order is (mtime, path), and three bodies
-        # written in one tick would order by path instead of by this fixture's
-        # intended sequence.
         os.utime(path, (base + i, base + i))
     rows: list[dict] = []
     cursor: dict = {}
@@ -862,27 +874,46 @@ def test_recovery_slice_keeps_enrolling_other_tenants_when_one_index_fails(
     enrolled_ids = sorted(r["item_id"] for r in out)
     assert enrolled_ids == ["item-0000", "item-0002"]
     assert cursor["truncated"] is True
-    # The blocked body is REMEMBERED on the cursor (retried next slice) while
-    # the cursor itself keeps advancing so the scan window is not pinned.
-    deferred_paths = [entry[1] for entry in cursor["deferred"]]
-    assert len(deferred_paths) == 1
-    assert deferred_paths[0].endswith("item-0001.body")
-    # The cursor still advanced over the settled entries (the scan window is
-    # not pinned by the blocked one): it sits at the newest settled body, not
-    # at the blocked one.
-    assert cursor["after"][1].endswith("item-0002.body"), cursor["after"]
+    assert "deferred" not in cursor
+    already = {r["item_id"] for r in out}
+    # The cursor wrapped at the listing end, so the blocked body is retried
+    # from the head on the next pass — and settles once its index is readable.
+    out2 = ci.enrol_staged_bodies(
+        str(root_path),
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: (
+            None if org_id == "org-b" else set(already)),
+    )
+    # The blocked tenant's index is STILL unreadable -> nothing new settles,
+    # and the already-indexed bodies are skipped rather than re-enrolled.
+    assert out2 == []
+    already.add("item-0001")  # now its index answers
+    out3 = ci.enrol_staged_bodies(
+        str(root_path),
+        rows.append,
+        now=1_800_010_000.0,
+        grace_s=0,
+        cursor=cursor,
+        existing_ids=lambda org_id, graph: set(already),
+    )
+    assert out3 == []
+
 
 
 def test_recovery_slice_retries_a_deferred_body_on_the_next_slice(
     tmp_path: Path,
 ) -> None:
-    """A body deferred by an unreadable index is re-attempted and then settles."""
+    """A legacy `deferred` cursor shape is ignored, and blocked bodies retry."""
     _stage(tmp_path, 3)
     root = str(tmp_path / "stage")
     rows: list[dict] = []
     cursor: dict = {"deferred": [[1.0, "/nonexistent-ignored.body"]]}
 
-    # First slice: index unreadable for every tenant -> all three deferred.
+    # First slice: index unreadable for every tenant -> nothing enrolled, the
+    # legacy key dropped, the listing wrap clears the cursor.
     out = ci.enrol_staged_bodies(
         root,
         rows.append,
@@ -892,9 +923,9 @@ def test_recovery_slice_retries_a_deferred_body_on_the_next_slice(
         existing_ids=lambda org_id, graph: None,
     )
     assert out == []
-    assert len(cursor["deferred"]) == 3
+    assert "deferred" not in cursor
 
-    # Second slice: index readable again -> the deferred bodies settle.
+    # Second slice: index readable again -> every body settles from the listing.
     out2 = ci.enrol_staged_bodies(
         root,
         rows.append,
@@ -906,6 +937,7 @@ def test_recovery_slice_retries_a_deferred_body_on_the_next_slice(
     assert len(out2) == 3
     assert "deferred" not in cursor
     assert cursor["truncated"] is False
+
 
 
 def test_deferred_retries_never_consume_the_forward_scan_window(
@@ -1050,17 +1082,20 @@ def test_read_staged_meta_treats_non_utf8_and_nested_headers_as_unreadable(
         ci.read_staged_meta(str(nested))
 
 
-def test_deferred_retry_never_rewinds_the_persisted_cursor(
+def test_blocked_entries_never_rewind_or_pin_the_persisted_cursor(
     tmp_path: Path,
 ) -> None:
-    """A deferred (older) body re-attempted must not move `after` backwards."""
+    """Blocked entries advance the cursor past them; no memory is needed.
+
+    A legacy `deferred` list from an older cursor file is discarded rather than
+    rewinding the position: the listing re-walk retries blocked bodies, so the
+    cursor only ever moves monotonically forward.
+    """
     _stage(tmp_path, 3)
     root = str(tmp_path / "stage")
     listing = ci.staged_body_paths(root)
-    # The cursor is AHEAD of the first body; that body is still deferred and
-    # keeps failing its tenant index.
     cursor = {
-        "after": [float(listing[2][1]), listing[2][0]],
+        "after": [float(listing[1][1]), listing[1][0]],
         "deferred": [[float(listing[0][1]), listing[0][0]]],
     }
     rows: list[dict] = []
@@ -1076,40 +1111,151 @@ def test_deferred_retry_never_rewinds_the_persisted_cursor(
         max_scan=4,
     )
 
-    assert tuple(cursor["after"]) >= tuple(before), (
-        "retrying an older deferred body rewound the cursor — the next slice "
-        "would re-walk the whole backlog"
-    )
-    assert any(e[1].endswith("item-0000.body") for e in cursor["deferred"])
+    assert "deferred" not in cursor
+    # The one entry after the restored cursor was blocked (unreadable index);
+    # it advanced the cursor to the listing end, which wrapped/cleared it so
+    # the next pass retries from the head. A legacy deferred list cannot rewind.
+    assert cursor.get("after") is None
+    assert cursor["truncated"] is True
+    assert before == [float(listing[1][1]), listing[1][0]]
 
 
-def test_deferred_entries_unreached_by_a_slice_are_carried_forward(
+
+def test_entries_unreached_by_a_slice_stay_ahead_of_the_cursor(
     tmp_path: Path,
 ) -> None:
-    """A wall/cap break must not drop retried deferred entries still queued."""
+    """A wall/cap break leaves the cursor on the last PROCESSED entry only.
+
+    Unprocessed entries stay after the cursor in the listing, so the next slice
+    resumes at them without any persisted deferred memory.
+    """
     _stage(tmp_path, 3)
     root = str(tmp_path / "stage")
     listing = ci.staged_body_paths(root)
-    cursor = {
-        "deferred": [[float(m), path] for path, m in listing],
-    }
+    cursor: dict = {}
     rows: list[dict] = []
 
-    ci.enrol_staged_bodies(
-        root,
-        rows.append,
-        now=1_800_010_000.0,
-        grace_s=0,
-        cursor=cursor,
-        existing_ids=lambda org_id, graph: set(),
-        max_wall_s=0.0,
+    out1 = ci.enrol_staged_bodies(
+        root, rows.append, now=1_800_010_000.0, grace_s=0,
+        cursor=cursor, existing_ids=lambda org_id, graph: set(),
+        max_wall_s=0.0)
+    assert len(out1) == 1
+    assert cursor["after"][1] == listing[0][0]
+    assert "deferred" not in cursor
+
+    # The next slice resumes exactly after the first entry.
+    out2 = ci.enrol_staged_bodies(
+        root, rows.append, now=1_800_010_000.0, grace_s=0,
+        cursor=cursor, existing_ids=lambda org_id, graph: set(),
+        max_wall_s=0.0)
+    assert [m["item_id"] for m in out2] == ["item-0001"]
+    assert cursor["after"][1] == listing[1][0]
+
+
+
+def test_recovery_never_loses_blocked_bodies_beyond_the_old_deferred_cap(
+    tmp_path: Path,
+) -> None:
+    """More blocked bodies than the old 8192 keep-cap are all retried (P1).
+
+    The deferred list is gone — the stage listing is the source of truth — so
+    there is no cap to overflow and no body to lose behind the cursor. Every
+    one of 8,300 blocked bodies settles once the index becomes readable.
+    """
+    root_path = tmp_path / "stage"
+    org_dir = root_path / "org-many"
+    org_dir.mkdir(parents=True)
+    base = 1_800_000_000.0
+    n = 8_300
+    header = ci._envelope_header(
+        item_id="", org_id="org-many", graph="g", session_id="s",
+        enqueued_at=base, graph_id="gid-many")
+    for i in range(n):
+        meta = dict(header, item_id=f"item-{i:05d}", enqueued_at=base + i)
+        path = org_dir / f"item-{i:05d}.body"
+        path.write_text(
+            json.dumps(meta, separators=(",", ":"), sort_keys=True)
+            + "\n{}", encoding="utf-8")
+        os.utime(path, (base + i, base + i))
+
+    cursor: dict = {}
+    out = ci.enrol_staged_bodies(
+        str(root_path), lambda row: None,
+        now=1_800_010_000.0, grace_s=0, cursor=cursor,
+        existing_ids=lambda org_id, graph: None)
+    assert out == []
+    assert "deferred" not in cursor, (
+        "a deferred list came back — a bounded memory cannot remember an "
+        "unbounded blocked backlog"
+    )
+    assert cursor["truncated"] is True
+
+    settled = ci.enrol_staged_bodies(
+        str(root_path), lambda row: None,
+        now=1_800_010_000.0, grace_s=0, cursor=cursor,
+        existing_ids=lambda org_id, graph: set(), limit=n + 1)
+    assert len(settled) == n, (
+        f"{n - len(settled)} blocked bodies were lost behind the cursor"
+    )
+    assert "deferred" not in cursor
+
+
+def test_permanently_blocked_backlog_never_blocks_healthy_bodies_or_loses_one(
+    tmp_path: Path,
+) -> None:
+    """Blocked bodies neither pin the window nor get forgotten (P1)."""
+    root_path = tmp_path / "stage"
+    root_path.mkdir()
+    base = 1_800_000_000.0
+    for i in range(6):
+        path, _sha = ci.stage_body(
+            str(root_path), item_id=f"blk-{i:04d}", org_id="org-blocked",
+            graph="g", session_id=f"s-b{i}", enqueued_at=base + i,
+            payload={"turns": ["x"]}, graph_id="gid-1")
+        os.utime(path, (base + i, base + i))
+    healthy_path, _sha = ci.stage_body(
+        str(root_path), item_id="ok-0000", org_id="org-ok",
+        graph="g", session_id="s-ok", enqueued_at=base + 6,
+        payload={"turns": ["x"]}, graph_id="gid-1")
+    os.utime(healthy_path, (base + 6, base + 6))
+
+    cursor: dict = {}
+    enrolled: list[str] = []
+    readable = False
+
+    def _ids(org_id, graph):
+        if org_id == "org-blocked" and not readable:
+            return None
+        return {e for e in enrolled}
+
+    rows: list[dict] = []
+    for _slice in range(6):
+        out = ci.enrol_staged_bodies(
+            str(root_path), lambda row: None, now=1_800_010_000.0,
+            grace_s=0, cursor=cursor, max_scan=2, existing_ids=_ids)
+        enrolled.extend(m["item_id"] for m in out)
+        if "ok-0000" in enrolled:
+            break
+        # The blocked tenant's body is recorded as already-indexed on its own
+        # row list only when it settles; emulate the store seeing them.
+    assert "ok-0000" in enrolled, (
+        "a healthy body behind a permanently blocked tenant was never reached"
     )
 
-    # Only the first entry settled before the wall check broke the loop; the
-    # other two remain on the cursor instead of being forgotten.
-    remaining = {entry[1] for entry in cursor["deferred"]}
-    assert any(path.endswith("item-0001.body") for path in remaining)
-    assert any(path.endswith("item-0002.body") for path in remaining)
+    readable = True
+    for _slice in range(10):
+        out = ci.enrol_staged_bodies(
+            str(root_path), lambda row: None, now=1_800_010_000.0,
+            grace_s=0, cursor=cursor, max_scan=2,
+            existing_ids=lambda org_id, graph: set(enrolled))
+        enrolled.extend(m["item_id"] for m in out)
+        if all(f"blk-{i:04d}" in enrolled for i in range(6)):
+            break
+    assert all(f"blk-{i:04d}" in enrolled for i in range(6)), (
+        "blocked bodies were lost once their tenant index became readable"
+    )
+    assert "deferred" not in cursor
+    assert len(rows) == 0
 
 
 def test_recovery_cursor_is_persisted_under_the_stage_root(
