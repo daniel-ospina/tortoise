@@ -197,23 +197,26 @@ def test_escalate_failover_retains_only_the_known_price(reverse, provider, model
 def test_escalate_single_route_keeps_invoices_and_unmetered_attempts_distinct():
     route = ("deepseek", "deepseek-chat")
     stats, llm, routes = _escalation_spend(
-        (*route, 100, 0, 0, None), (*route, 10_000, 0, 0, 0.0),
-        (*route, 500, 0, 0, 0.25), (*route, 0, 0, 0, None), None)
+        (*route, 100, 0, 0, None), (*route, 500, 0, 80, 0.125),
+        (*route, 500, 0, -5, 0.25), (*route, 10_000, 0, 0, 0.0),
+        (*route, 0, 0, 0, None), None)
     assert (stats["provider"], stats["model"]) == route
-    assert stats["cost_usd"] == 0.25
+    assert stats["cost_usd"] == 0.375
     assert stats["calls_without_cost"] == 2
     served = routes["deepseek"]["deepseek-chat"]
-    assert served["calls"] == stats["calls"] == 4
+    assert served["calls"] == stats["calls"] == 5
+    assert served["prompt_cache_hit_tokens"] == 80
     assert served["calls_without_cost"] == served["calls_without_usage"] == 1
     assert served["usage_present"] is False
     failed = routes["unknown"]["unknown"]
     assert failed["calls"] == failed["calls_without_cost"] == failed["calls_without_usage"] == 1
     assert failed["prompt_tokens"] == failed["completion_tokens"] == failed["cost_usd"] == 0
-    assert llm["calls"] == stats["attempted"] == 5
+    assert llm["calls"] == stats["attempted"] == 6
     assert llm["calls_priced_from_table"] == 1
     assert llm["calls_without_cost"] == llm["calls_without_usage"] == 2
     expected, _ = price_tokens(*route, prompt_tokens=100, completion_tokens=0)
-    assert llm["cost_usd"] == pytest.approx(0.25 + expected)
+    assert served["cost_usd"] == pytest.approx(0.375 + expected)
+    assert llm["cost_usd"] == pytest.approx(0.375 + expected)
     assert llm["cost_source"] == "mixed"
     assert llm["cost_complete"] is False
 
@@ -222,12 +225,15 @@ def test_escalate_confirmation_failover_keeps_invoice_beside_table_price():
     class Model:
         last_prompt_tokens = 1_000
         last_completion_tokens = 50
-        last_route = None
+        provider = "vendor"
+        id = "custom"
+        last_cost_usd = None
 
         def complete(self, **kwargs):
-            if self.last_route is None:
-                self.last_route, self.model, self.last_cost_usd = "vendor", "custom", 0.02
+            if self.last_cost_usd is None:
+                self.last_cost_usd = 0.02
                 return "Pro"
+            self.route = "vendor"
             self.last_route, self.model, self.last_cost_usd = "deepseek", "deepseek-chat", None
             return "REASON: explicitly stated.\nLABEL: Pro"
 
