@@ -90612,7 +90612,14 @@ class TortoiseSDK:
         # only row that names an operator the caller can mitigate through.
         out.sort(key=lambda r: (0 if r["suggested_relation"] == "mitigate" else 1,
                                 r["candidate"]))
-        return out[:limit]
+        window = out[:limit]
+        # Keep the first anchor, but don't let a crowded window hide every
+        # stated contradiction. Preserve the existing order when both fit.
+        if 2 <= limit < len(out) and out[0]["suggested_relation"] == "mitigate":
+            first_nand = next((row for row in out if row["suggested_relation"] == "NAND"), None)
+            if first_nand is not None and first_nand not in window:
+                window[-1] = first_nand
+        return window
 
     def _absorbed_point_write(self, t: str, name: str, props: dict, *,
                               is_episodic: bool | None = None,
