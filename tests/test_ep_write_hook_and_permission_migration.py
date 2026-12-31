@@ -347,6 +347,7 @@ def test_question_edge_failure_still_reports_committed_option_and_decision():
     sdk.create_entity.return_value = {"node": {"id": "opt_committed"}, "identity": {"outcome": "minted"}}
     sdk._flat_entity_result.side_effect = lambda r: dict(r["node"])
     sdk._create_event.return_value = {"eventId": "dec_committed"}
+    sdk._write_menu_edge.side_effect = lambda *a, **kw: TortoiseSDK._write_menu_edge(sdk, *a, **kw)
     sdk._create_edge.side_effect = RuntimeError("edge boom")
     events = []
     ep.set_ep_write_hook(events.append)
