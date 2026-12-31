@@ -1082,6 +1082,18 @@ class TestCaptureSeam:
         from tortoise.extractor_v2 import build_master_list
 
         sdk, jpath = journal_sdk
+        # The shipped catalog has only core:workflow. Give the pack spelling
+        # a distinct concept in this graph so both writes reach the binder.
+        if any(kind == "product-strategy:workflow" for _, kind in emitted):
+            from tortoise.skos_kind_resolver import CORE_OBJECT_TYPES_SCHEME
+            from tortoise.skos_type_seeder import ConceptSeedSpec, _concept_seed_event
+
+            workflow = ConceptSeedSpec(
+                scheme_slug=CORE_OBJECT_TYPES_SCHEME, slug="product-strategy:workflow",
+                pref_label="Product workflow", origin="pack", pack_id="product-strategy",
+            )
+            sdk._apply_and_journal(sdk._get_proj(), _concept_seed_event(workflow))
+
         entities = [{"name": name, "kind": kind, "lifecycle": "created"}
                     for name, kind in emitted]
         ref = {"name": "Acme Corp", "kind": actor, "confidence": 0.9}
