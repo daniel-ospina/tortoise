@@ -81504,13 +81504,13 @@ class TortoiseSDK:
 
     # ── Entity CRUD (ONTOLOGY v2.5 §3, all 7 types) ──────────────────
 
-    def _write_entity_relationships(self, canonical_id: str, props: dict) -> None:
+    def _write_entity_relationships(self, label: str, canonical_id: str, props: dict) -> None:
         for relation in _ENTITY_RELATIONS:
             target = props.get(relation)
             if target is None:
                 continue
             if not self._create_structural_edge_with_denial(
-                    canonical_id, target, relation, require_confirmation=True):
+                    canonical_id, target, relation, source_label=label, require_confirmation=True):
                 self._raise_unconfirmed_edge(canonical_id, target, relation)
 
     def _raise_unconfirmed_edge(
@@ -82111,7 +82111,7 @@ class TortoiseSDK:
                         or not _record_sink_confirmed(_ce_record_sink)):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 self._mark_cache_skipped_write()
-                self._write_entity_relationships(id_val, props)
+                self._write_entity_relationships(label, id_val, props)
                 if _notify_ep_committed:
                     _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                     if _entity_report is not None and id_val:
@@ -82281,7 +82281,7 @@ class TortoiseSDK:
                         return _publish_entity_payload(entity), apply_result
                     return _publish_entity_payload(entity)
                 verify_registration(registration, registration_writes)
-                self._write_entity_relationships(canonical_id, props)
+                self._write_entity_relationships(label, canonical_id, props)
                 if event_type != "SourceCreated" and "tags" in props and isinstance(_ce_tags_for_sync, (list, tuple)):
                     tag_entity_label = "Source" if label == "Document" else label
                     tag_entity_id = canonical_id
@@ -99036,6 +99036,7 @@ class TortoiseSDK:
         *,
         asked_relation: str | None = None,
         carrier_token: str | None = None,
+        source_label: str | None = None,
         require_confirmation: bool = False,
         projected_sink: list[bool] | None = None,
     ) -> bool:
@@ -99092,6 +99093,7 @@ class TortoiseSDK:
         from .projection.edges import (
             _VALID_EDGE_PREDICATES,
             _record_addressable,
+            _scoped_edge_source_label,
             about_document_target_reason,
         )
 
@@ -99120,11 +99122,20 @@ class TortoiseSDK:
             sources, targets = endpoints(from_id), endpoints(to_id)
         else:
             sources = proj._resolve_entity(
-                from_id, by_id=True, by_eventId=True, by_url=True)
+                from_id, by_id=True, by_eventId=True, by_url=True, only_label=source_label)
+            if source_label is not None:
+                sources = [s for s in sources if s.get("label") == source_label]
             targets = proj._resolve_entity(
                 to_id, by_id=True, by_eventId=True, by_url=True)
             resident = bool(sources and targets)
-            if not sources:
+            if not sources and source_label is not None:
+                hit = self._lookup_nodes_by_label_in_record(
+                    [from_id], labels=(source_label,)).get((source_label, from_id))
+                if hit:
+                    key = "url" if source_label == "Source" and "id" not in hit else "id"
+                    sources = [{"label": source_label, "key": key,
+                                "value": hit.get(key) or from_id, "properties": hit}]
+            elif not sources:
                 sources = self._resolve_entity_in_record(from_id)
             if not targets:
                 targets = self._resolve_entity_in_record(to_id)
@@ -99203,16 +99214,18 @@ class TortoiseSDK:
                 # The projection records its own MERGE. Check that write without
                 # emitting a second record or hiding outcomes from an outer scope.
                 if not _has_truth_store:
-                    return proj.create_edge(from_id, to_id, relation)
+                    with _scoped_edge_source_label(source_label):
+                        return proj.create_edge(from_id, to_id, relation)
                 outer = _active_write_outcome_sinks.get()
                 writes = outer[0] if outer and outer[0] is not None else []
                 records = outer[1] if outer and outer[1] is not None else []
                 start = len(writes)
-                with _write_outcome_scope(writes, records):
+                with _write_outcome_scope(writes, records), _scoped_edge_source_label(source_label):
                     if not proj.create_edge(from_id, to_id, relation):
                         return False
                 for write in writes[start:]:
-                    if not self._confirm_resident_edge(write):
+                    if ((source_label is not None and write.event.get("source_label") != source_label)
+                            or not self._confirm_resident_edge(write)):
                         self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[write])
                 if len(writes) == start:
                     self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[])

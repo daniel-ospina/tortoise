@@ -228,6 +228,69 @@ def denied():
     return cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test"))
 
 
+def create_colliding_event(sdk, cache_denied):
+    sdk.create_entity("object", "Report", _server_id="same")
+    target = sdk.create_entity("subject", "Alice")["node"]["id"]
+    with denied() if cache_denied else nullcontext():
+        sdk.create_entity("event", "Review", eventKind="meeting", _server_id="same",
+                          props=dict.fromkeys(RELATIONS, target))
+    return target
+
+
+@pytest.mark.parametrize("cache_denied", [False, True])
+def test_jsonl_colliding_event(sdk, cache_denied):
+    target = create_colliding_event(sdk, cache_denied)
+    proj = sdk._get_proj()
+
+    def live_edges():
+        return sorted(proj.g.ro_query(
+            "MATCH (s {id:'same'})-[r]->(:Subject {id:$target}) "
+            "RETURN labels(s)[0], type(r)", params={"target": target},
+        ).result_set)
+
+    expected = [["Event", rel] for rel in sorted(RELATIONS)]
+    assert live_edges() == ([] if cache_denied else expected)
+    events = map(json.loads, Path(sdk._event_log_path).read_text().splitlines())
+    assert sorted([e["source_label"], e["edge_type"]] for e in events
+                  if e["type"] == "DirectEdgeCreated") == expected
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert live_edges() == expected
+
+
+@pytest.mark.parametrize("cache_denied", [False, True])
+def test_postgres_colliding_event(sdk, worker_store, cache_denied):
+    _, drain, cur, tenant = worker_store
+    drain()
+    target = create_colliding_event(sdk, cache_denied)
+    cur.execute(
+        "SELECT src_label, src_key, rel_type, tgt_label, tgt_key FROM public.relation "
+        "WHERE org_id=%s AND graph_id=%s AND rel_type = ANY(%s)", (*tenant, list(RELATIONS)),
+    )
+    assert sorted(cur.fetchall()) == [("Event", "same", rel, "Subject", target) for rel in sorted(RELATIONS)]
+
+
+def test_missing_event_cannot_use_recorded_object(sdk):
+    sdk.create_entity("object", "Report", _server_id="same")
+    target = sdk.create_entity("subject", "Alice")["node"]["id"]
+    with denied(), pytest.raises(WriteNotLandedError) as error:
+        sdk._write_entity_relationships("Event", "same", {"managedBy": target})
+    assert error.value.edge == ("managedBy", "same", target)
+    assert not edges(sdk)
+
+
+def test_resident_mismatched_source_label(sdk, monkeypatch):
+    sdk.create_entity("object", "Report", _server_id="same")
+    target = sdk.create_entity("subject", "Alice")["node"]["id"]
+    proj = sdk._get_proj()
+    record = proj._structural_edge_recorder
+    monkeypatch.setattr(proj, "_structural_edge_recorder",
+                        lambda edge: record(dict(edge, src_label="Object")))
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("event", "Review", eventKind="meeting", _server_id="same", managedBy=target)
+    assert error.value.edge == ("managedBy", "same", target)
+    assert error.value.record_committed
+
+
 def test_denied_entity_records_all_edges(sdk):
     target = sdk._create_subject("Alice")["id"]
     with denied():

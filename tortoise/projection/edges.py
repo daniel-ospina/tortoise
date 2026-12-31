@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import weakref
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from operator import methodcaller
 from typing import Any
@@ -1857,6 +1859,19 @@ def _descriptor_endpoint_key(end: Mapping[str, Any]) -> Any:
     if end.get("label") == "Source":
         return (end.get("properties") or {}).get("id") or end.get("value")
     return end.get("value")
+
+
+_EDGE_SOURCE_LABEL_FILTER: ContextVar[str | None] = ContextVar("edge_source_label", default=None)
+
+
+@contextmanager
+def _scoped_edge_source_label(label: str | None):
+    """Keep the creating entity's label across create_edge's second lookup."""
+    token = _EDGE_SOURCE_LABEL_FILTER.set(label)
+    try:
+        yield
+    finally:
+        _EDGE_SOURCE_LABEL_FILTER.reset(token)
 
 
 def _structural_edge_write_scope():
@@ -4017,7 +4032,11 @@ class _EdgeHandlers:
         # shape, and what `create_edge(target_id=…)` has always accepted — would
         # silently wire NOTHING. `url` exists on `:Source` only, so no other
         # label's target resolution is widened by this.
-        sources = self._resolve_entity(source_id, by_id=True, by_eventId=True, by_url=True)
+        want_label = _EDGE_SOURCE_LABEL_FILTER.get()
+        sources = self._resolve_entity(
+            source_id, by_id=True, by_eventId=True, by_url=True, only_label=want_label)
+        if want_label is not None:
+            sources = [s for s in sources if s.get("label") == want_label]
         targets = self._resolve_entity(
             target_id, by_id=True, by_eventId=True, by_url=True)
         if not sources or not targets:

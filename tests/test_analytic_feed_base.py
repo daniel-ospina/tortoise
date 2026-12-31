@@ -8138,7 +8138,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     quantityMinor=15, quantityExponent=0, unit="people",
                 )
             assert _rej_ent_fired["done"] is True
-            assert all(call.args[0] != _rej_ent_id for call in relationships.call_args_list)
+            assert all(call.args[1] != _rej_ent_id for call in relationships.call_args_list)
             assert proj_g.ro_query(
                 "MATCH (e:Event {id: $eid})-[:authoredBy]->() RETURN count(*)",
                 params={"eid": _rej_ent_id},
