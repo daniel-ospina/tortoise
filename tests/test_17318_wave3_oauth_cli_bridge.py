@@ -516,13 +516,19 @@ def _create_entity_params(**routing):
     }
 
 
-def test_bridge_routes_deferred_names_as_resolved_and_keeps_nested_graph():
+@pytest.mark.parametrize(("dispatcher", "operation"), [
+    ("tortoise_admin_tool", "create_entity"),
+    ("tortoise_write_tool", "commit_subgraph"),
+])
+def test_bridge_routes_deferred_names_as_resolved_and_keeps_nested_graph(dispatcher, operation):
     connection = mcp_client.Connection(
         url="http://upstream.example", key=None, source=None, sources=(),
         project_graph="g-main", project_read_graph="g-read",
     )
-    params = _create_entity_params()
-    params["arguments"]["name"] = " create_entity "
+    params = {
+        "name": dispatcher,
+        "arguments": {"name": f" {operation} ", "arguments": {}},
+    }
     payload = {"method": "tools/call", "params": params}
     routed = mcp_bridge._inject_graph_argument(payload, connection)
     assert routed["params"]["arguments"]["graph"] == "g-main"

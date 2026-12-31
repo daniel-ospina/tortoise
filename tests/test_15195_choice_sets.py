@@ -127,9 +127,9 @@ def test_a_set_write_creates_membership_and_the_word_derives_the_charge(lane):
     assert lane.members(me) == sorted(rivals)
     assert len(lane.operators(label="mutuallyExclusive")) == 6
     for op_id in lane.operators(label="mutuallyExclusive"):
-        props = lane.cypher("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction",
+        props = lane.cypher("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction, o.status",
                            id=op_id)[0]
-        assert props == ["NAND", "<->"]
+        assert props == ["NAND", "<->", "live"]
 
 
 def test_an_append_lands_on_the_same_set_and_reports_the_fold_count(lane):
@@ -1635,6 +1635,50 @@ def test_deleting_a_source_closes_every_set_and_frees_the_key(lane):
 # ══════════════════════════════════════════════════════════════════════════
 # The fold — §9: rebuild parity · concurrency · ambiguity
 # ══════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize("change", ["none", "overlap", "edge", "member", "source"])
+def test_choice_batch_rebuild_respects_carrier_lifetime(lane, change):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = lane.sdk
+    source, member, extra = map(lane.product, ("Oak", "Gamma", "Pine"))
+    item = {"source": source, "word": "hasMember", "members": [member]}
+    # Keep another carrier alive across an edge-only deletion so the set
+    # remains addressable without minting a second set for the same word.
+    original = {"choice_sets": [dict(item, members=[member, extra]) if change != "none" else item]}
+    other = {"choice_sets": [item]}
+    first = sdk.write_knowledge_batch(original)["batch_id"]
+    assert sdk.write_knowledge_batch(original)["batch_id"] == first
+    if change == "edge":
+        sdk._delete_structural_edge(source, member, "hasMember")
+    elif change in ("member", "source"):
+        key = source if change == "source" else member
+        assert sdk.delete_knowledge(key)
+        replacement = sdk.create_entity("object", "Replacement", _server_id=key,
+                                        objectKind="product-strategy:product")
+        assert replacement["node"]["id"] == key
+    if change != "none":
+        second = sdk.write_knowledge_batch(other)["batch_id"]
+        assert second != first
+
+    before = (lane.events / "events.jsonl").read_bytes()
+    sdk._get_proj().rebuild_all(str(lane.events), confirm_destructive=True)
+    tokens = lane.cypher(
+        "MATCH (:Object {id:$s})-[r:hasMember]->(:Object {id:$m}) RETURN r.carrierTokens",
+        s=source, m=member)
+    assert len(tokens) == 1
+    assert len(tokens[0][0]) == (2 if change == "overlap" else 1)
+    assert "carrierToken" not in json.dumps(sdk.explore_connections(source), default=str)
+    if change != "none":
+        assert sdk.write_knowledge_batch(other)["batch_id"] == second
+    if change in ("none", "overlap"):
+        assert sdk.write_knowledge_batch(original)["batch_id"] == first
+    else:
+        with pytest.raises(BundleValidationError) as exc:
+            sdk.write_knowledge_batch(original)
+        assert "resolve unambiguously" in str(exc.value.violations)
+    assert (lane.events / "events.jsonl").read_bytes() == before
+
 
 def test_a_rebuild_reproduces_membership_liveness_and_charge(lane):
     """§9 `rebuild parity`: after `rebuild_all` a set's membership, liveness and

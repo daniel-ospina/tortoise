@@ -18,6 +18,16 @@ related:
   - "#4113"
   - "#4114"
 ---
+**Deferred authoring and confidence reads (#17544, AD-6c and AD-6f, 2026-12-27).**
+Call `tortoise_write_tool(name="commit_subgraph", arguments={"bundle": ...})`
+to submit up to 100 items across `sources`, `points`, `entities`, `connections` and
+`choice_sets`. Each additional connection target or choice member counts toward
+the limit. Use local `ref` labels in the bundle and resolve them through the
+receipt's `refs` map. The tool has write risk and uses `write_knowledge_batch`.
+This overrides the former SDK-only restriction in the beta SDK proposal.
+Search and get return `confidence_freshness` as `fresh` or `pending`.
+For an immediate read-only calculation, pass `fresh=true` to `tortoise_get`.
+
 **Amended 2026-12-27 (#17543 — MCP v2 Hybrid 2-Layer Surface, AD-6 / AD-6b / AD-6e / AD-6g / AD-6h):**
 The owner-approved MCP v2 surface replaces the flat 29-tool surface with an 8-tool
 always-on Layer 1 core plus deferred atomic domain toolsets (`author`, `decide`,
@@ -25,7 +35,7 @@ always-on Layer 1 core plus deferred atomic domain toolsets (`author`, `decide`,
 and three risk-tier dispatchers. The **MCP target count is 8**:
 `tortoise_search`, `tortoise_get`, `tortoise_explore`, `tortoise_ingest`,
 `tortoise_discover_tools`, `tortoise_read_tool`, `tortoise_write_tool`, and
-`tortoise_admin_tool`. Layer 2 toolset members (`create_entity`, `link_entities`,
+`tortoise_admin_tool`. Layer 2 toolset members (`commit_subgraph`, `create_entity`, `link_entities`,
 `link_evidence`, `link_provenance`, `annotate_evidence`, `update_entity`,
 `retract_entity`, `supersede_entity`, `delete_entity`, `manage_choices`,
 `adjust_relevance`, `rank_options`, `find_knowledge_gaps`, `conclude_decision`,

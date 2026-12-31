@@ -34,3 +34,12 @@ from contextvars import ContextVar
 #: condition. Set ONLY by selfhost transport code.
 _selfhost_transport: ContextVar[bool] = ContextVar("_selfhost_transport",
                                                    default=False)
+
+#: True while a LOCAL stdio MCP transport is serving the request (#17544,
+#: AD6c). Set by ``tortoise.mcp_server.main()`` before ``mcp.run()`` so the SDK
+#: write-refresh seam (``sdk._mark_dirty`` -> ``_write_refresh``) can run its
+#: bounded post-commit local EP pass for self-hosted CLI users. A neutral
+#: ContextVar for the same reason as ``_selfhost_transport``: ``tortoise.sdk``
+#: cannot import ``tortoise.mcp_auth``.
+_stdio_transport: ContextVar[bool] = ContextVar("_stdio_transport",
+                                                default=False)

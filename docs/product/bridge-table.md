@@ -9,9 +9,9 @@ drift from the code it cites. The destination map is data in the generator; ever
 below is arithmetic computed against the **v2 served registry** — the 8 core MCP tools (deferred toolsets are not registry rows); the pre-v2 #3883 warning shims are retired. The generator **fails the build**
 if the map and the registry disagree — a mismatch is a finding, not something to reconcile.
 
-**Registry: 8 core MCP tools · 25 deferred tools across 4 toolsets · 0 retired-forward shims (the pre-v2 112→29 table is retired by #17543).**
+**Registry: 8 core MCP tools · 26 deferred tools across 4 toolsets · 0 retired-forward shims (the pre-v2 112→29 table is retired by #17543).**
 
-**The MCP v2 surface is 8 core tools plus 25 deferred tools across 4 toolsets.** The pre-v2 112-row absorption table below is historical and no longer generated.
+**The MCP v2 surface is 8 core tools plus 26 deferred tools across 4 toolsets.** The pre-v2 112-row absorption table below is historical and no longer generated.
 
 ---
 

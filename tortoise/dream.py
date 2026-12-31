@@ -762,6 +762,8 @@ class Dreamer:
         so a post-pass recomputation would be wrong — the
         all-null→whole-graph case would blow up entirely).
         """
+        self._failed_window_roots = set()
+        self._window_operators = set()
         eff_budget = resolve_window_budget(budget)
         if eff_budget <= 0:
             self._last_window = []
@@ -805,13 +807,18 @@ class Dreamer:
             # I1 "remaining-stale-before-pass" = the stale claims this pass
             # could reach; the closure is computed from THIS pre-pass list
             # because stamps written by the pass reorder the ranking).
+            # Recovery only drains persisted work. A stale ranking must not
+            # reintroduce retired or backed-off regions from another pass.
+            eligible = getattr(self._sdk, "_recovery_roots", None)
+            if eligible is not None:
+                window = [root for root in window if root in eligible]
             self._last_window = window
             if not window:
                 return {"mode": "stale-first", "batches": 0,
                         "converged": True, "converged_all": True,
                         "operators_deduped": 0, "budget_used": 0,
                         "affected_claims": []}
-            seen_ops: set[str] = set()
+            seen_ops = self._window_operators
             affected: set[str] = set()
             batches = 0
             converged_all = True
@@ -868,6 +875,8 @@ class Dreamer:
                 _iterations, converged, aff = self._ep_run_batch(
                     proj, seed_ids, max_hops, stamp=True,
                     warm_start=warm_start)
+                if not converged:
+                    self._failed_window_roots.update(new_ops | set(aff))
                 affected |= aff
                 total_belief_writes += getattr(
                     self, "_last_belief_write_count", 0) or 0

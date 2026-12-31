@@ -678,7 +678,7 @@ def test_a_failed_stamp_read_is_replayed_not_retried(sdk, monkeypatch):
     _chain(sdk, 2)
     calls = {"n": 0}
 
-    def boom():
+    def boom(**_kwargs):
         calls["n"] += 1
         raise RuntimeError("graph went away")
 

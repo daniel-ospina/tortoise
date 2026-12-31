@@ -632,6 +632,11 @@ MITIGATION_REASON_PREFIX = "[MITIGATION] "
 MITIGATION_STRENGTH_DEFAULT = 0.30
 
 
+def mitigation_content(reason: str) -> str:
+    """Canonical display text shared by the writer and bundle preflight."""
+    return f"{MITIGATION_REASON_PREFIX}{reason}"
+
+
 def mitigation_reason(content) -> str:
     """The REASON a stored mitigation's ``content`` carries, prefix stripped.
 

@@ -3090,25 +3090,29 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
 
     sdk = sdk_factory()
     try:
-        def _count(bundle):
-            proj = sdk._get_proj()
-            calls = []
-            real_q = type(proj.g).query
-            real_ro = type(proj.g).ro_query
+        def _count(bundle, names=None):
+            # Other SDKs can initialize indexes while validation runs. Count
+            # only calls on the graph whose bundle size we are varying.
+            graph = sdk._get_proj().g
+            calls = 0
 
-            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
-                _calls.append(("query", q))
-                return _real_q(self, q, **kwargs)
+            def observe(method):
+                def count(self, *args, **kwargs):
+                    nonlocal calls
+                    if self is graph:
+                        calls += 1
+                    return method(self, *args, **kwargs)
+                return count
 
-            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
-                _calls.append(("ro_query", q))
-                return _real_ro(self, q, **kwargs)
-
-            with patch.object(type(proj.g), "query", _spy_q), patch.object(
-                type(proj.g), "ro_query", _spy_ro
+            cls = type(graph)
+            with patch.object(cls, "query", observe(cls.query)), patch.object(
+                cls, "ro_query", observe(cls.ro_query)
             ):
-                assert sdk._validate_bundle(bundle) == []
-            return len(calls)
+                if names is None:
+                    assert sdk._validate_bundle(bundle) == []
+                else:
+                    sdk._bundle_endpoint_identities(bundle, names)
+            return calls
 
         conns = [
             {"from": "r0", "to": "r1", "operator": "IMPL", "reify": True,
@@ -3137,6 +3141,7 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
         q3 = _count(b3)
         q200_early = _count(b200_early)
         q200_late = _count(b200_late)
+        assert q3 > 0
         assert q200_early == q3, (q3, q200_early)
         assert q200_late == q3, (q3, q200_late)
 
@@ -3163,28 +3168,10 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
             ),
             "connections": ent_conns,
         }
-        def _count_identities(bundle, names):
-            proj = sdk._get_proj()
-            calls = []
-            real_q = type(proj.g).query
-            real_ro = type(proj.g).ro_query
 
-            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
-                _calls.append(("query", q))
-                return _real_q(self, q, **kwargs)
-
-            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
-                _calls.append(("ro_query", q))
-                return _real_ro(self, q, **kwargs)
-
-            with patch.object(type(proj.g), "query", _spy_q), patch.object(
-                type(proj.g), "ro_query", _spy_ro
-            ):
-                sdk._bundle_endpoint_identities(bundle, names)
-            return len(calls)
-
-        qe3 = _count_identities(e3, {"e0", "e1", "e2"})
-        qe50_late = _count_identities(e50_late, {"e0", "e1", "e2"})
+        qe3 = _count(e3, {"e0", "e1", "e2"})
+        qe50_late = _count(e50_late, {"e0", "e1", "e2"})
+        assert qe3 > 0
         assert qe50_late == qe3, (qe3, qe50_late)
     finally:
         sdk.close()
@@ -3718,11 +3705,19 @@ def test_r12f2_physical_sibling_primary_key_parity_both_orders(sdk_factory):
     finally:
         sdk1.close()
 
-    # Primary physical sibling holds OLD0 -> K0 is popped -> c mints separately -> clean.
+    # OLD0 prevents a duplicate pair, but the operator still needs a unique physical target.
     sdk2 = sdk_factory()
     try:
         sdk2._create_point("statement", "beta0", id="dual0", key="OLD0", dedup=False)
         sdk2._create_point("observation", "alpha0", id="dual0", dedup=False)
+        violations = sdk2._validate_bundle(bundle)
+        assert len(violations) == 1 and "ambiguous physical address" in violations[0]["message"]
+        with pytest.raises(BundleValidationError):
+            sdk2._ingest(bundle)
+        graph = sdk2._get_proj().g
+        assert graph.ro_query("MATCH (p:Point) RETURN count(p)").result_set == [[2]]
+        # With a distinct id for the other sibling the original two pairs must land.
+        graph.query("MATCH (p:Point {content:'alpha0'}) SET p.id = 'other0'")
         assert sdk2._validate_bundle(bundle) == []
         res = sdk2._ingest(bundle)
         assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res

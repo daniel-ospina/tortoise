@@ -4379,6 +4379,7 @@ class TortoiseEP:
     def scenario(self, scope, *, max_iter: int | None = None,
                  tol: float | None = None, seed: int = 0,
                  _overlay: dict | None = None,
+                 _visible_ids: frozenset[str] | None = None,
                  _evidence: dict[str, tuple[float, float]] | None = None) -> dict:
         """Compute EP over a caller-supplied scope WITHOUT persisting anything.
 
@@ -4538,9 +4539,10 @@ class TortoiseEP:
                 _overlay = _provider(interior)
         if _overlay is not None:
             work._scenario_overlay = _overlay
-        return work._scenario_compute(interior, seed=seed)
+        return work._scenario_compute(interior, seed=seed, visible_ids=_visible_ids)
 
-    def _scenario_compute(self, interior: list[str], *, seed: int) -> dict:
+    def _scenario_compute(self, interior: list[str], *, seed: int,
+                          visible_ids: frozenset[str] | None = None) -> dict:
         """The scenario body — runs ONLY on the throwaway sibling.
 
         Private on purpose: it mutates this instance's batch caches, which is
@@ -4587,6 +4589,14 @@ class TortoiseEP:
             interior_set, include_draft=True, skipped=skipped,
             present_labels=getattr(self, "_participant_labels", None),
         )
+        if visible_ids is not None:
+            # The boundary is derived after the caller chose the interior.
+            # A hidden factor or modifier invalidates the entire overlay.
+            involved = interior_set | {node for op, _, inputs, *_ in factors
+                                       for node in (op, *inputs)}
+            if (not involved.issubset(visible_ids) or
+                    claims_with_hidden_incident_edges(self.g, list(involved), visible_ids)):
+                raise ValueError("Incomplete visibility for scenario")
         participants: set[str] = set()
         for _op_id, _op_type, inputs, *_rest in factors:
             # `|=` rather than `participants.update(inputs)`: `tools/sdk_privatise.py

@@ -62,6 +62,7 @@ from tortoise import code_freshness as _code_freshness
 # ``create_direct_edge`` / 2a-DIRECT transfer probe it in this exact order) —
 # imported, never re-listed, so the preview cannot drift from the write.
 from tortoise.live import EPISTEMIC_LABELS
+from tortoise.project_routing import GRAPH_WRITE_TOOL_NAMES as _MCP_INTERACTIVE_WRITE_TOOLS
 # #4282 owner decision 2026-12-07: `scope=` names the population on the search door.
 # The vocabulary and the three-part refusal live in `state_intent` (stdlib-only, so
 # no cycle) and are imported at module level rather than inline so the DOOR and the
@@ -7916,9 +7917,12 @@ def main():
     # once they are in — otherwise their edits between start and the first health
     # call would be absorbed silently, the #9494 window in miniature.
     _code_freshness.observe(deep=True)
+    from tortoise.transport import _stdio_transport
+    token = _stdio_transport.set(True)
     try:
         mcp.run(transport="stdio")
     finally:
+        _stdio_transport.reset(token)
         # #2203: deterministic teardown when the stdio session ends (client
         # disconnect / stdin EOF / abnormal session end) — close every
         # embedded server THIS main() opened NOW instead of relying on
@@ -17302,15 +17306,6 @@ async def _dispatch_with_ui_enrichment_inner(
 # slow capture/mining/search calls). Routing interactive write tools onto the
 # dedicated `tortoise-write` daemon pool isolates MCP writes from anyio limiter
 # and default-executor saturation without modifying any `@mcp.tool` AST/schema.
-_MCP_INTERACTIVE_WRITE_TOOLS: frozenset[str] = frozenset({
-    "tortoise_ingest", "tortoise_write_tool", "tortoise_admin_tool",
-    "create_entity", "link_entities", "link_evidence", "link_provenance",
-    "annotate_evidence", "update_entity", "retract_entity", "supersede_entity",
-    "delete_entity", "manage_choices", "adjust_relevance", "conclude_decision",
-    "register_source", "capture_session", "configure_workspace_source",
-    "set_source_trust",
-})
-
 # #16154: Dedicated interactive read-lane bulkhead for sync MCP read tools so
 # slow capture/mining/other calls sharing anyio's default 40-thread limiter
 # cannot starve interactive reads into 504 Gateway Timeouts.

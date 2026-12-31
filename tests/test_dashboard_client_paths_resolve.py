@@ -76,7 +76,8 @@ FUNCTIONS = DASH / "functions"
 API_BASE = "/api"
 PROXY = FUNCTIONS / "api" / "v1" / "[[path]].ts"
 
-SEAMS = ("api", "authAction", "fetch")
+# PermissionsPanel destructures the dashboard's api prop as permRequest.
+SEAMS = {"api": "api", "permRequest": "api", "authAction": "authAction", "fetch": "fetch"}
 HOLE = "\x00"
 
 # Compiled once and matched AT AN OFFSET (`pattern.match(text, i)`) rather than against
@@ -313,7 +314,7 @@ def _skip_regex(text: str, i: int) -> int:
 
 
 def _find_calls(text: str) -> list[tuple[str, int]]:
-    """(seam name, offset) for every `api(`/`authAction(`/`fetch(` in CODE context.
+    """(canonical seam name, offset) for each recognized call in CODE context.
 
     Comments, string bodies and template bodies are skipped, so the text of a literal
     can never be mistaken for a live call — the dropped guard's false red.
@@ -337,7 +338,7 @@ def _find_calls(text: str) -> list[tuple[str, int]]:
         else:
             m = _CALL.match(text, i)
             if m and m.group(1) in SEAMS:
-                found.append((m.group(1), m.end()))
+                found.append((SEAMS[m.group(1)], m.end()))
                 i = m.end()
             else:
                 i += 1

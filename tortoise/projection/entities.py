@@ -10652,7 +10652,12 @@ class _EntityHandlers:
                    "recordKind": (ev.get("recordKind")
                                   or kind[:1].lower() + kind[1:])}
         for field_name in fields:
-            payload[field_name] = ev.get(field_name)
+            value = ev.get(field_name)
+            # Projection skips describe the old cache. Never carry them
+            # into a rebuilt graph or mutate the original journal record.
+            if field_name == "choiceBinding" and isinstance(value, dict):
+                value = {k: v for k, v in value.items() if k != "unprojectedMembers"}
+            payload[field_name] = value
         from ..event_store import append_event, next_seq
 
         append_event(self, next_seq(self), kind, payload,

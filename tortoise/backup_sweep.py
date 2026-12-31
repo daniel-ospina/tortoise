@@ -2097,6 +2097,10 @@ def _sweep_graph_list(source, org_id: str, *,
             f"invalid_default_{len(graphs)}"
             if gid == "default" and real_gid is None
             else (row_gid or f"custom_{len(graphs)}"))
+        # An invalid row cannot be selected for backup. Preserve its
+        # namespace separately so recovery can refuse any other claimant,
+        # even when locator validation fails before duplicate detection.
+        conflict = {"conflicting_graph_name": ns} if isinstance(ns, str) and ns else {}
         if not gid or not ns:
             # A Graph row missing id/namespace cannot be dumped or keyed — fail
             # that graph closed (visible per-graph error), the sweep never
@@ -2104,7 +2108,7 @@ def _sweep_graph_list(source, org_id: str, *,
             graphs.append({
                 "graph_id": invalid_gid,
                 "kind": row_kind,
-                "namespace": "", "graph_name": "", "_invalid": True,
+                "namespace": "", "graph_name": "", "_invalid": True, **conflict,
                 "_invalid_reason": (
                     f"{row_kind} Graph row missing id/namespace — cannot dump"),
             })
@@ -2124,15 +2128,11 @@ def _sweep_graph_list(source, org_id: str, *,
             ns = assert_tenant_locator(
                 ns, org_id=org_id, graph_id=real_gid,
                 where=f"sweep({org_id}/{row_gid})")
-        except GraphIdentityError as exc:
-            logger.warning(
-                "sweep: graph %s/%s declares a namespace %r that is not a "
-                "storage name for this tenant (%s) — refused (per-graph error, "
-                "never a guessed name)",
-                org_id, row_gid, ns, exc)
+        except GraphIdentityError:
+            logger.warning("sweep: invalid tenant graph namespace refused")
             graphs.append({
                 "graph_id": invalid_gid, "kind": row_kind,
-                "namespace": "", "graph_name": "", "_invalid": True,
+                "namespace": "", "graph_name": "", "_invalid": True, **conflict,
                 # ⛔ The ROW DEFECT is the reason, not a missing column: this arm
                 # fires on a namespace that is PRESENT and wrong (an id, or a name
                 # embedding another graph's id). Reporting it as "missing" sends
@@ -2151,7 +2151,7 @@ def _sweep_graph_list(source, org_id: str, *,
             graphs.append({
                 "graph_id": invalid_gid,
                 "kind": row_kind,
-                "namespace": "", "graph_name": "", "_invalid": True,
+                "namespace": "", "graph_name": "", "_invalid": True, **conflict,
                 "_invalid_reason": (
                     "default Graph row has no stable row id and its namespace "
                     "does not match the default pointer — cannot key it without "
@@ -2178,7 +2178,7 @@ def _sweep_graph_list(source, org_id: str, *,
             graphs.append({
                 "graph_id": invalid_gid,
                 "kind": row_kind,
-                "namespace": "", "graph_name": "", "_invalid": True,
+                "namespace": "", "graph_name": "", "_invalid": True, **conflict,
                 "_invalid_reason": (
                     "Duplicate active graph namespace — another active row "
                     "already claims this namespace; repair the duplicate row"),

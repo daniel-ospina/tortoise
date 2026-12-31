@@ -50,7 +50,10 @@ def test_write_names_cover_core_and_deferred_writers():
 
 def test_deferred_toolsets_are_complete_and_disjoint_from_core():
     names = [t.name for t in mcp_v2._DEFERRED]
-    assert len(names) == len(set(names)) == 25
+    assert len(names) == len(set(names)) == 26
+    assert ("author", "commit_subgraph", "write") in {
+        (t.toolset, t.name, t.risk) for t in mcp_v2._DEFERRED
+    }
     assert not set(names) & set(mcp_v2.CORE_TOOLS)
     by_set: dict[str, list[str]] = {}
     for t in mcp_v2._DEFERRED:

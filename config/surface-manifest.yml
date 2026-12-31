@@ -309,7 +309,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 473b972e4698cdf72b0b38d58299bf1990ed2b4c
+cut_at_commit: 04a88afead85aab6a3ecd6ab01fd353a22a8c61e
 allowed_transforms:
 - _HTTPToolFilter
 - _MCPV2Transform
@@ -997,7 +997,7 @@ rows:
   class: agent-reachable
   cluster_canonical: null
 - name: tortoise_get
-  served_from: tortoise/mcp_v2.py:ec401115ca292751
+  served_from: tortoise/mcp_v2.py:90f3d4b1bf83eec9
   served_attributes: ac904014d3f85674
   family: graph
   family_rank: 2

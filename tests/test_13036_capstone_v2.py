@@ -145,9 +145,14 @@ def _tool_payload(body):
 class _Door:
     """Authenticated MCP transport with a counter for JSON-RPC ids."""
 
-    def __init__(self, tc):
+    def __init__(self, tc, registry):
         self._tc = tc
+        self._registry = registry
         self._n = 0
+
+    def use_read_only_key(self, org):
+        key = self._registry._apikey_create(org, "reader", scopes=["graphs:read"])["api_key"]
+        self._tc.headers.update({"Authorization": f"Bearer {key}"})
 
     def call(self, name, arguments=None):
         self._n += 1
@@ -361,7 +366,7 @@ def seeded(tmp_path, monkeypatch):
         "Content-Type": "application/json",
     })
     with tc:
-        yield _Door(tc), s, sdk
+        yield _Door(tc, reg), s, sdk
 
 
 
@@ -391,7 +396,7 @@ def test_v2_core_is_the_only_advertised_default_surface(seeded):
     assert "anyOf" not in blob and "oneOf" not in blob and "$defs" not in blob
     # Deferred tools are discoverable and zero-upfront; ?toolsets= loads them.
     status, disc = door.call("tortoise_discover_tools", {})
-    assert status == 200 and disc["count"] == 25
+    assert status == 200 and disc["count"] == 26
     _, decide = door.call("tortoise_discover_tools", {"domain": "decide"})
     assert decide["count"] == 5 and all(t["toolset"] == "decide" for t in decide["tools"])
     profiled = {t["name"] for t in _list_tools(door._tc, "/mcp?toolsets=core,author,decide")}

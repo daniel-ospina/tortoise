@@ -7076,6 +7076,9 @@ def _relation_upsert_statement(
         "relation", {k: payload[k] for k in rel.attrs if k in payload},
         columns=columns, refused=refused,
     )
+    token = payload.get("carrierToken")
+    if rel_type == "hasMember" and isinstance(token, str) and token:
+        tail["carrierTokens"] = [token]
     # The endpoints are RESOLVED, never minted: the fold's `MATCH … MERGE`
     # creates no endpoints, and an infinite source of phantom `node_identity`
     # rows is exactly what let a link survive its object's hard delete. The
@@ -7173,8 +7176,22 @@ def _relation_upsert_statement(
             *select_parts,
             *(["%s"] * (len(col_values) + 1)),
         ])
+    # A later binding shares the live edge. Merge on the row being
+    # updated, so concurrent adds cannot overwrite one another's tokens.
+    props_update = "props = EXCLUDED.props"
+    if rel_type == "hasMember":
+        # Plain membership writes have no token array. Merge their other
+        # properties without replacing the existing array with SQL NULL.
+        props_update = (
+            "props = (COALESCE(relation.props, '{}'::jsonb) || (EXCLUDED.props - 'carrierTokens')) "
+            "|| CASE WHEN NOT (EXCLUDED.props ? 'carrierTokens') OR "
+            "(relation.props->'carrierTokens') @> (EXCLUDED.props->'carrierTokens') "
+            "THEN '{}'::jsonb ELSE jsonb_build_object('carrierTokens', "
+            "COALESCE(relation.props->'carrierTokens', '[]'::jsonb) || "
+            "(EXCLUDED.props->'carrierTokens')) END"
+        )
     updates = ", ".join(
-        f"{column} = EXCLUDED.{column}"
+        props_update if column == "props" else f"{column} = EXCLUDED.{column}"
         for column in [*col_values, "props"]
         # ON CREATE ONLY (#5256 / #5199): the anchor is written by the INSERT
         # and never by the conflict path — see the docstring. Dropping it here

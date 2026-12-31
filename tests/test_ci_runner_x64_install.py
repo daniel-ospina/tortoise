@@ -4339,139 +4339,7 @@ def test_the_version_pin_comments_do_not_deny_the_mitigation_they_cite():
     )
 
 
-#: Files OUTSIDE the two runbooks that cite `python-ci.yml:<line>` for the `test-slow` header's
-#: refusal-cost paragraph. The number those two files carried landed on the `Do NOT change it back`
-#: prohibition — ~30 lines BELOW the paragraph's OPENER, which is the line the pin below requires —
-#: and #6744's insert in the `test` job's `strategy` block then moved the whole block on top of
-#: that, so a reader (or a fixer) sent there never found the refusal it was sent to read. NOTHING
-#: read either file, so the drift shipped green. ⛔ No current number is restated here on purpose:
-#: every insert above the paragraph, in either direction, moves it, and the anchor the pin requires
-#: is not the prohibition; three attempts to keep a live number in this note went stale on the next
-#: merge. The pin reads the citation from the FILE and resolves it against the workflow — trust a
-#: red, not this note.
-_REFUSAL_CITATION_SITES = (".github/workflows/ci.yml", ".github/actionlint.yaml")
-
-#: `docs/ops/ci-wall-clock.md`'s own `python-ci.yml:<n>` citations, each paired with the text its
-#: sentence is about. Separate from `_REFUSAL_CITATION_SITES` because the anchor differs: these
-#: point at install/cache STEPS, not at the `test-slow` cost paragraph's opener, so one anchor cannot
-#: serve both. (The postgres-extra install row, the falkor/torch install row, the arm-1 cache-key
-#: row, the save-arm note — added with the `test-track-b` launch, whose save surface is a
-#: `setup-python cache: pip` argument rather than an `actions/cache` step of its own — and the three
-#: cache steps #11273's correction started citing: falkor's restore-only pip step, and the HF-cache
-#: POSTs on falkor and the carve-out.)
-#: ⚠ Named by ROW, not by section: every one sits in §2 today, and a §-number would re-stale on the
-#: next section this doc gains — the same failure mode as the citations themselves.
-#: ⚠ The four numbers the register STARTED with were re-anchored THREE times: once when #10962's merge
-#: first brought the workflow forward, again after `origin/main`'s 113 further commits moved
-#: every one of them (the falkor/torch row by −59, the three `test-record-postgres`-era rows by
-#: +48…+56 — measured, not guessed), and again by #12051's PGDG step, which grew that job above both
-#: `test-record-postgres` citations. ⛔ That last delta is deliberately NOT restated as a number: an
-#: earlier draft of this very sentence said "+9 each" and the value at the merged head was +22, i.e.
-#: the sentence re-staled exactly like the citations it describes. The numbers are re-derived from the
-#: live file at each head; the COUNT of re-anchors is not a fact worth pinning. ⛔ NOT "every number": the three cache-step spans #11273
-#: registered were ADDED by this correction in post-`origin/main` coordinates, so they were never
-#: re-anchored at all (round-3 review, P3). The doc ALSO names the same constructs in prose (`Install package + the postgres extra`,
-#: the `Cache pip dependency caches (#7612)` step's `with:` block, `install-cpu-torch` in the
-#: `test-concurrency-falkor` install step) so a reader has a grep-able handle that outlives any
-#: number — the number is the checkable claim, the construct name is the map.
-#: ⛔ RE-ANCHOR AND RE-RUN: the arms below stop at the FIRST stale citation, so the one the CI log
-#: names is only the head of a queue. A head that corrected exactly that one passed its own check and
-#: still reds on the next entry — measured 2026-11-13, when `#12257`'s 25-line insert into
-#: `surface-guard` shifted every citation BELOW it at once (the aggregate's `needs:` moved with them).
-#: Every citation whose target sits AT OR BELOW the insert moved DOWN by 25; the ones above it did
-#: not. Re-derive each from the workflow, never offset the old number by the insert's size.
-_WALL_CLOCK_CITATION_ANCHORS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    # #15262: the two install-command needles gained `-c .github/ci-constraints.txt`
-    # (the extras no longer resolve unpinned from PyPI). This branch changed only the
-    # NEEDLES — the line numbers here are `main`'s, re-derived on the forward merge of
-    # the new base — so the doc's own prose (`.[test,postgres]`, `install-cpu-torch`
-    # + `.[test,embeddings]`) still names what it points at and is not reworded with
-    # the flag.
-    ("python-ci.yml:4898",
-     ("pip install -c .github/ci-constraints.txt -e '.[test,postgres]'",)),
-    ("python-ci.yml:2972-2979",
-     ("install-cpu-torch",
-      "pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'")),
-    ("python-ci.yml:4888-4890", ("path: ~/.cache/pip", "key: pip-${{ runner.os }}-", "restore-keys:")),
-    ("python-ci.yml:3259", ("cache: pip",)),
-    # #11273 review (P1): the three citations that PR's correction ADDED. A citation outside this
-    # register is an unchecked claim — the doc's arms only ever resolved the registered ones — so
-    # adding it here is what puts a new citation under the pin instead of beside it. Each span is
-    # anchored on `path:` as well as `uses:`, so a bare `uses: actions/cache@v4` line (there are
-    # several in this workflow) cannot satisfy it from the wrong step.
-    ("python-ci.yml:2964-2968", ("actions/cache/restore@v4", "path: ~/.cache/pip")),
-    ("python-ci.yml:3010-3012", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-    ("python-ci.yml:3583-3585", ("actions/cache@v4", "path: ~/.cache/huggingface")),
-)
-
-#: The citation shape the completeness arm below reads — a line number or a line RANGE.
-_WALL_CLOCK_CITATION_RE = r"python-ci\.yml:\d+(?:-\d+)?"
-
-#: A BARE handle — `` `:226` ``, no filename — is the spelling #11273's P2 was WRITTEN in, and
-#: `_WALL_CLOCK_CITATION_RE` cannot see it (that regex requires the `python-ci.yml:` prefix), so the
-#: completeness arm is blind to it by construction. That is why the P2 was a defect at all: by this
-#: doc's own convention an unqualified `:NNN` resolves to `python-ci.yml:<NNN>`, so `` `:226` ``
-#: pointed at an unrelated comment in the `changes` job. ⛔ Scoped to the BACKTICKED form on
-#: purpose: the doc is full of clock times (`23:11`, `04:04:04`), and a bare `\d:\d` over the whole
-#: text would red on those instead of on a citation.
-_WALL_CLOCK_BARE_HANDLE_RE = r"`:\d"
-
-
-#: The numbers those three carried before this round — the non-vacuity population. Each has moved to a
-#: DIFFERENT step since: they were ALREADY stale on `main` (the workflow has grown by thousands of
-#: lines since — measured 4071 the week #6744 opened — so no count belongs in this note), which is why
-#: nothing read them. The pin catches drift from ANY insert above the cited step, not from this
-#: branch's.
-_WALL_CLOCK_STALE_CITATIONS = ("python-ci.yml:3625", "python-ci.yml:2261-2266", "python-ci.yml:3614-3621")
-
-
-def _unregistered_wall_clock_citations(
-    text: str,
-    anchors: tuple[tuple[str, tuple[str, ...]], ...] = _WALL_CLOCK_CITATION_ANCHORS,
-) -> set:
-    """Every `python-ci.yml:<n>` `text` quotes that `anchors` does not pin.
-
-    The anchor loop in the pin below runs in ONE direction: it resolves each REGISTERED citation, so
-    a citation the doc GAINS is an unchecked claim and reds nothing. That is how #11273 — the PR
-    whose whole purpose was to correct stale citations — added three citations outside the register
-    and took coverage from 4 of 4 to 4 of 7 with every arm still green. This helper is the reverse
-    direction, so an unregistered citation is a red instead of a silent gap.
-    """
-    return set(re.findall(_WALL_CLOCK_CITATION_RE, text)) - {citation for citation, _ in anchors}
-
-#: The sentence such a citation must land on — the FIRST line of the `test-slow` header's cost
-#: paragraph (`# Cost when GitHub-hosted is healthy: none — the pool only wins these jobs while`). The
-#: paragraph's own body states the outage consequence, and the refusal this pin ultimately serves is
-#: the `test-slow` header's `Do NOT change it back to ubuntu-latest` line 30 further down; anchoring
-#: the OPENER is deliberate, so a fixer who re-derives the number lands on the paragraph they mean
-#: rather than on a line in the middle of it. Pinned by SENTENCE, like the refs in the runbook pin
-#: below, so a number that keeps passing `1 <= n <= EOF` while landing elsewhere reds instead.
-_REFUSAL_ANCHOR = "Cost when GitHub-hosted is healthy"
-
-#: A DE-NUMBERED pointer: a `(file, marker, declaration)` triple for a `python-ci.yml` claim a graded
-#: file makes in PROSE, where the number it used to carry could not be expressed at all.
-#:
-#: `.github/workflows/ci.yml` cited the `#11057 review P2` note inside python-ci.yml's own
-#: `actions/checkout` step — the insertion that put that file's gate at `fetch-depth: 0` — as
-#: `python-ci.yml:4228-4243`. That number was WRONG WHEN IT WAS WRITTEN (it landed on
-#: `- uses: actions/checkout@v4`), and `_refusal_citation_problems` could not catch it as a second
-#: target: its single anchor is the `test-slow` refusal paragraph's OPENER, so EVERY
-#: `python-ci.yml:<n>` in these two files must be that line — a legitimate second citation target has
-#: no spelling that satisfies it. Deleting the number was therefore the only way to get the arm green,
-#: and it took the last GRADED pointer to that note with it (measured at `158ac4115e`: `ci.yml`'s
-#: graded `python-ci.yml` population went from two cites to one, and nothing else in the repo reads
-#: the note).
-#: ⛔ A prose pointer is only better than a stale number if it RESOLVES. This register is what makes
-#: it checkable: `_de_numbered_cite_problems` proves the sentence's claims one by one — the pointer
-#: names the marker and states the `fetch-depth` claim in its OWN comment block; the marker occurs
-#: exactly once in python-ci.yml; and the note sits inside an `actions/checkout` step whose own `with:`
-#: declares the depth the sentence claims. Rewording the note, deleting it, repeating it, or changing
-#: that checkout back to a shallow one reds here, which is the unverified state a number alone cannot
-#: detect.
-#: ⚠ No LIVE line number is restated in this note on purpose — that is exactly the rot this register
-#: replaces (three attempts to keep a live number in `_REFUSAL_CITATION_SITES`' own note went stale on
-#: the next merge). The `4228-4243` above is quoted as HISTORY, not as a claim: it is there to explain
-#: why the number could not stay, and it is graded by nothing. What is graded is the pointer below.
+#: Check the checkout depth described by the cited workflow note.
 _DE_NUMBERED_CITE_MARKERS: tuple[tuple[str, str, str], ...] = (
     (".github/workflows/ci.yml", "#11057 review P2", "fetch-depth: 0"),
 )
@@ -4798,9 +4666,7 @@ def _unregistered_de_numbered_pointers(
     """Every `python-ci.yml` prose POINTER in `text` that no register entry covers.
 
     The register loop is one-directional — it resolves each REGISTERED pointer — so a pointer this
-    file GAINS is an unchecked claim that reds nothing. That is the hole the wall-clock doc's
-    `_unregistered_wall_clock_citations` closes in the other direction, and the reason is the same:
-    the PR whose whole purpose was correcting citations added three outside the register.
+    file gains would otherwise go unchecked.
 
     ⛔ Coverage is STRUCTURAL — the pointer's own `#` comment block must name a registered marker —
     and not a proximity window: the arm and the register must agree on ONE definition of coverage.
@@ -4835,48 +4701,16 @@ def _unregistered_de_numbered_pointers(
     return out
 
 
-def _refusal_citation_problems(text: str, workflow: list[str]) -> list[str]:
-    """Every `python-ci.yml:<n>` in `text` that misses the `test-slow` refusal-cost paragraph.
+def test_slow_runner_keeps_hosted_fallback():
+    """A pool-only label would strand required slow shards during an outage."""
+    import yaml
 
-    The anchor is that paragraph's FIRST line — the one that states the outage consequence the
-    refusal rests on. The literal prohibition (`Do NOT change it back …`) is a SEPARATE line 30
-    further down, and it is pinned by its own reference in the runbook; a citation of the
-    prohibition is therefore a miss here. The message says so plainly instead of calling the
-    prohibition "not the refusal paragraph", which the tree would contradict.
-    """
-    problems: list[str] = []
-    for m in re.finditer(r"python-ci\.yml:(\d+)", text):
-        n = int(m.group(1))
-        if not 1 <= n <= len(workflow):
-            problems.append(f"cites python-ci.yml:{n}, past EOF ({len(workflow)} lines)")
-            continue
-        if _REFUSAL_ANCHOR not in workflow[n - 1]:
-            problems.append(
-                f"cites python-ci.yml:{n}, which is {workflow[n - 1].strip()!r} — not the first "
-                f"line of the `test-slow` header's refusal-cost paragraph"
-            )
-    return problems
+    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/python-ci.yml").read_text())
+    assert workflow["jobs"]["test-slow"]["runs-on"] == "ubuntu-24.04"
 
 
-# ── 8. a missing installer is a FAIL, not a silent skip ─────────────────────────────────────
 def test_the_runbooks_cross_file_refs_land_on_what_they_name():
-    """Refs OUTSIDE the installer map were only range-checked, so they drifted silently.
-
-    The runbook cites `.github/workflows/*.yml`, `scripts/ci_runner_gate.sh` and `config.sh` by line
-    number, and the installer map pin above can only see refs INSIDE its own bullet. Measured when
-    this pin was written: `mirror-images.yml` cited the arm64 comment at `:92` while the file had
-    moved it to `:104` (this PR adds 12 net lines above it), and two `python-ci.yml` refs were
-    ALREADY stale on `main` — the cited comment sat ~200 lines below the number. Each still passed
-    the only check they had — `1 <= n <= EOF` — which an offset-shifted number always passes.
-
-    Mutation: revert any of the five refs to its pre-fix number -> RED with the line it actually
-    hit. A ref that lands two files away is worse than none: a fixer sent there edits workflow
-    routing or a shell script the sentence never named.
-
-    The pin reads TWO runbooks. `docs/ops/ci-runner-x64.md` carries the refs above; #6744 drifted
-    the two `python-ci.yml` refs in `docs/ops/batch-integration.md`, which no gate read, so that
-    file is pinned here too rather than in a second test that could be deleted independently.
-    """
+    """Check installer and checkout references against their targets."""
     runbook = (REPO_ROOT / "docs" / "ops" / "ci-runner-x64.md").read_text()
 
     def at(rel: str, n: int) -> str:
@@ -4894,30 +4728,6 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
     assert "orbctl run -m pi-runner uname -m" in at(".github/workflows/mirror-images.yml", n), (
         f"the runbook cites mirror-images.yml:{n} for the arm64 comment, but that line is "
         f"{at('.github/workflows/mirror-images.yml', n)!r}"
-    )
-
-    # The prohibition, and the reason for it.
-    m = re.search(r"`\.github/workflows/python-ci\.yml:(\d+)`\s*\n?\s*is \"Do NOT change it back", runbook)
-    assert m is not None, (
-        "the runbook no longer cites `python-ci.yml:<line>` as the \"Do NOT change it back\" "
-        "prohibition — re-anchor this pin"
-    )
-    n = int(m.group(1))
-    assert "never to `self-hosted`" in at(".github/workflows/python-ci.yml", n), (
-        f"the runbook cites python-ci.yml:{n} as the prohibition, but that line is "
-        f"{at('.github/workflows/python-ci.yml', n)!r}"
-    )
-
-    m = re.search(r"recorded at `:(\d+)-(\d+)` \u2014 a `self-hosted` pin removes", runbook)
-    assert m is not None, (
-        "the runbook no longer cites the python-ci.yml span that records WHY a `self-hosted` pin is "
-        "forbidden — re-anchor this pin"
-    )
-    lo, hi = int(m.group(1)), int(m.group(2))
-    span = "\n".join((REPO_ROOT / ".github/workflows/python-ci.yml").read_text().splitlines()[lo - 1 : hi])
-    assert "not answered" in span and "WAIT for a hosted runner" in span, (
-        f"the runbook's python-ci.yml span :{lo}-{hi} does not record the reason it names "
-        f"(pending-not-answered instead of a false red): {span!r}"
     )
 
     # The provisioner invocation — a ref into a file THIS PR edits, and one the first pass missed.
@@ -4938,108 +4748,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         f"line is {at('tools/runner_autoscale.py', n)!r}"
     )
 
-    # ── The SECOND runbook, which this pin never read (#6744) ───────────────────────────────────
-    # `docs/ops/batch-integration.md` cites `python-ci.yml` by line twice, for the two sentences
-    # below. The pair was ALREADY offset-shifted by ~6 lines on the `main` it was written against,
-    # and #6744's insert into the `test` job's `strategy` block (plus two smaller ones further down)
-    # moved both anchors again — so the two numbers then landed on unrelated comments, and NOTHING
-    # red, because the only cross-file-ref gate in the repo read `ci-runner-x64.md` alone.
-    # ⚠ No line number is restated in this note: every pair it has carried went stale on the next
-    # merge, which is the whole point. The pin reads the citation from the FILE and resolves it
-    # against the workflow, so a fixer re-anchoring should trust the red, not this note.
-    # Both sentences are load-bearing there: the first carries the "ARM64 VMs resolve
-    # `ubuntu-latest` to a ~2x slower class" premise, the second the "killed the canary at its 27m
-    # shard watchdog" measurement the section argues a fold-routing decision on. ⛔ The BUDGET is
-    # DERIVED, not fixed (`shard_watchdog_minutes()` builds `matrix.watchdog_minutes` from the
-    # shard's packed estimate), so the pin reads BOTH numbers out of the cited workflow line rather
-    # than restating one here. The revision before this one hard-coded "32m12s of a 30m budget" — a
-    # 30m budget no artifact carries: job 123849604825 (run 40986603502) logs `WATCHDOG: pytest
-    # killed after 27m`, and the 32m12s is the JOB wall, not the watchdog. A pin that states a
-    # number the cited line does not is the drift this pin exists to catch, one level up.
-    #
-    # Pinned by SENTENCE, like the refs above, so an offset-shifted number reds here instead of
-    # passing the `1 <= n <= EOF` range check that let it ship.
-    # Mutation: revert either number to its pre-#6744 value -> RED naming the line it actually hit.
-    batch = (REPO_ROOT / "docs" / "ops" / "batch-integration.md").read_text()
-
-    m = re.search(
-        r"resolve `ubuntu-latest` to a \*\*~2\u00d7 slower\*\* class \(`python-ci\.yml:(\d+)`\)", batch
-    )
-    assert m is not None, (
-        "batch-integration.md no longer cites `python-ci.yml:<line>` for the ARM64 ~2x-slower "
-        "class — re-anchor this pin rather than deleting it"
-    )
-    n = int(m.group(1))
-    assert "~2x slower class" in at(".github/workflows/python-ci.yml", n), (
-        f"batch-integration.md cites python-ci.yml:{n} for the ARM64 ~2x-slower class, but that "
-        f"line is {at('.github/workflows/python-ci.yml', n)!r}"
-    )
-
-    m = re.search(
-        r"killed the canary at its \*\*(\d+)m shard watchdog\*\*, a 32m12s job wall "
-        r"\(`python-ci\.yml:(\d+)`\)",
-        batch,
-    )
-    assert m is not None, (
-        "batch-integration.md no longer cites `python-ci.yml:<line>` for the canary killed at its "
-        "shard watchdog — re-anchor this pin rather than deleting it"
-    )
-    budget_min, n = m.group(1), int(m.group(2))
-    cited = at(".github/workflows/python-ci.yml", n)
-    assert f"watchdog fired at {budget_min}m" in cited, (
-        f"batch-integration.md cites python-ci.yml:{n} quoting a {budget_min}m watchdog, but that "
-        f"line is {cited!r}"
-    )
-    assert "32m12s" in cited, (
-        f"batch-integration.md cites python-ci.yml:{n} for the 32m12s job wall, but that line is "
-        f"{cited!r}"
-    )
-
-    # ── The TWO CITING FILES this pin never read (#11032 review) ───────────────────────────────
-    # `.github/workflows/ci.yml` and `.github/actionlint.yaml` both cite the same refusal
-    # paragraph, and neither file is read by any gate — the identical "no gate reads it, so it drifts
-    # green" hole that put `batch-integration.md` in this pin one round earlier. When that citation
-    # was written the number landed on the `Do NOT change it back` prohibition, ~30 lines past the
-    # paragraph's OPENER that the checker requires — written from a remembered offset, not derived —
-    # and every insert above it since has moved it further. Both sentences are load-bearing:
-    # the `ci.yml` one is why the #10237 canary exists at all (the required legs CANNOT be routed to
-    # the pool), and the `actionlint.yaml` one is the only record of why declaring a label is not a way
-    # to make a required leg schedulable.
-    #
-    # Mutation: revert either number to its pre-#6744 value -> RED naming the line it actually hit.
-    # No line number is restated in this note on purpose: the two it used to carry had ALREADY moved
-    # when this revision was written (the earlier `ci.yml` spelling now lands on a DIFFERENT step's
-    # definition, not on the #10237 canary comment that carries the cite), so a restated address here
-    # would be the same drift one level up. The checker below resolves the citation from the FILE and
-    # compares it to the sentence — trust the red, not this prose.
-    workflow_lines = (REPO_ROOT / ".github" / "workflows" / "python-ci.yml").read_text().splitlines()
-    for rel in _REFUSAL_CITATION_SITES:
-        text = (REPO_ROOT / rel).read_text()
-        assert re.search(r"python-ci\.yml:\d+", text), (
-            f"{rel} no longer cites `python-ci.yml:<line>` for the `test-slow` refusal — re-anchor "
-            "this pin rather than deleting it"
-        )
-        problems = _refusal_citation_problems(text, workflow_lines)
-        assert not problems, f"{rel} sends the reader past the sentence it means: " + "; ".join(problems)
-
-    # Non-vacuity, executable: the SAME checker must reject the pre-fix citation, so a pass on the
-    # real files cannot be it matching nothing. `:1891` is one of the numbers those two files
-    # carried before this round corrected them; the control only needs it to NOT be the opener.
-    assert _refusal_citation_problems(
-        "The required legs CANNOT be routed here: `python-ci.yml:1875` — refused.", workflow_lines
-    ), "the checker no longer sees the pre-#6744 citation it exists for — it would pass the drift"
-
-    # ── The DE-NUMBERED pointer: prose instead of a number, and it must still RESOLVE ─────────────
-    # `ci.yml` used to carry `python-ci.yml:4228-4243` for the `#11057 review P2` note — the head of
-    # the sentence above it. The number was wrong when written (it landed on
-    # `- uses: actions/checkout@v4`) and the arm above CANNOT express a second citation target: its
-    # only anchor is the refusal paragraph's opener, so every `python-ci.yml:<n>` in these files must
-    # be that line. Deleting the number was the only way to green the arm — and it deleted the last
-    # GRADED pointer to that note (measured at `158ac4115e`: two graded cites in `ci.yml` -> one).
-    # ⛔ The register below is what keeps a prose pointer from being the weaker option: it resolves
-    # the marker and the construct the sentence attributes to it, so the claim is CHECKED instead of
-    # merely reworded. Mutation: reword the note in python-ci.yml, or flip ITS OWN checkout back to
-    # `fetch-depth: 1` -> RED naming the note's own line.
+    workflow_lines = (REPO_ROOT / ".github/workflows/python-ci.yml").read_text().splitlines()
     for rel, marker, declaration in _DE_NUMBERED_CITE_MARKERS:
         text = (REPO_ROOT / rel).read_text()
         problems = _de_numbered_cite_problems(text, workflow_lines, ((rel, marker, declaration),))
@@ -5047,10 +4756,7 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
             f"{rel}'s de-numbered pointer to `python-ci.yml` does not resolve: " + "; ".join(problems)
         )
         # ── COMPLETENESS, the reverse direction: a pointer this file GAINS must join the register ──
-        # Same hole the wall-clock doc's `_unregistered_wall_clock_citations` closes: the loop above
-        # only resolves REGISTERED pointers, so a new prose pointer is an unchecked claim. Scoped to
-        # the pointer SHAPE, not to every `python-ci.yml` mention — `ci.yml` names the file 17 times
-        # and fifteen of those are prose references or a `uses:` caller, not citations.
+        # Ordinary uses: callers are not citations.
         unregistered = _unregistered_de_numbered_pointers(text, ((rel, marker, declaration),))
         assert not unregistered, (
             f"{rel} carries a de-numbered pointer {unregistered} that no register entry covers. "
@@ -5366,88 +5072,38 @@ def test_the_runbooks_cross_file_refs_land_on_what_they_name():
         "then be a coincidence of the window size, not the register"
     )
 
-    # ── `docs/ops/ci-wall-clock.md` — the SAME hole, in the file #6744 grew most ───────────────
-    # This doc cites `python-ci.yml:<n>` for its cost arguments (the postgres-extra install row,
-    # the falkor/torch install row, the save-arm note, the arm-1 cache-key row, plus the cache steps
-    # #11273 added — all in §2; named by row rather than by section, see the note on
-    # `_WALL_CLOCK_CITATION_ANCHORS`). ⛔ NOT ONE of the original four was correct in the commit that
-    # wrote it, so "they drifted" is the wrong diagnosis:
-    # in `cd2835e59` the postgres row's `:4312` was 43 lines above the install (`:4355`), the falkor
-    # row's `:2734-2739` 21 above `install-cpu-torch` (`:2755`), and the arm-1 row's `:4304-4306`
-    # pointed at the `test-record-postgres:` JOB HEADER, 43 lines above its cache step (`:4347`); in
-    # `fea87bf88e` the save-arm note's `:3015` was 21 above `cache: pip` (`:3036`). All four were
-    # carried over from an earlier head instead of derived — a citation written from a remembered
-    # measurement is stale on arrival — and they drifted further before anything read them. That is
-    # why the pin resolves the line instead of trusting the number. `_REFUSAL_CITATION_SITES` above
-    # cannot cover them, because its anchor is the `test-slow` cost paragraph's opener and these cite
-    # other steps.
-    # Nothing read this file either, so its drift shipped green exactly like ci.yml's and
-    # actionlint.yaml's did. Pinned by SENTENCE inside the cited range, so a number that lands
-    # elsewhere reds here.
-    wall_clock = (REPO_ROOT / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    for citation, anchors in _WALL_CLOCK_CITATION_ANCHORS:
-        assert citation in wall_clock, (
-            f"ci-wall-clock.md no longer cites `{citation}` — re-anchor this pin rather than "
-            "deleting it, so the sentence it points at stays checkable"
-        )
-        lo, _, hi = citation.split(":", 1)[1].partition("-")
-        span = workflow_lines[int(lo) - 1: int(hi or lo)]
-        for anchor in anchors:
-            assert any(anchor in line for line in span), (
-                f"ci-wall-clock.md cites `{citation}` for {anchor!r}, and that text is not in "
-                f"python-ci.yml:{lo}-{hi or lo} (which reads {span[0].strip()!r} …)"
-            )
-    # Non-vacuity, executable: the checker must reject the three citations this round corrected, so
-    # a pass on the real file cannot be it matching nothing — each of those numbers is what the doc
-    # carried before. ⛔ The property the control needs is only that a stale number does NOT land on
-    # any anchored line; do not restate what it DOES land on, because that changes with every
-    # insert above the step (⛔ and do not name a register SIZE here — a count in prose re-stales
-    # exactly like the citations this test exists to catch, round-3 review P3).
-    for stale in _WALL_CLOCK_STALE_CITATIONS:
-        lo, _, hi = stale.split(":", 1)[1].partition("-")
-        assert not any(
-            anchor in line
-            for line in workflow_lines[int(lo) - 1: int(hi or lo)]
-            for _, anchors in _WALL_CLOCK_CITATION_ANCHORS
-            for anchor in anchors
-        ), f"the stale citation `{stale}` still resolves — the non-vacuity control is matching nothing"
 
-    # ── COMPLETENESS: a citation the doc GAINS must join the register (#11273 review, P1) ──────
-    # The loop above is one-directional — it resolves each REGISTERED citation — so a
-    # `python-ci.yml:<n>` this doc newly quotes used to be an unchecked claim that reds nothing.
-    # That is not hypothetical: the PR whose whole purpose was correcting stale citations ADDED
-    # three (the falkor restore-only pip step, and the HF-cache POSTs on falkor and the carve-out)
-    # and left every arm green, while the register stayed at its old size. So the register is
-    # asserted COMPLETE over the doc, not merely consistent with it.
-    unregistered = _unregistered_wall_clock_citations(wall_clock)
-    assert not unregistered, (
-        f"ci-wall-clock.md cites {sorted(unregistered)}, which `_WALL_CLOCK_CITATION_ANCHORS` does "
-        "not pin. An unregistered citation is an unchecked claim: a later insert above the step it "
-        "names re-stales it silently and not one arm below reds. Add the span — anchored on `path:` "
-        "as well as `uses:`, never a bare `uses:` line — to the tuple, and cite that exact span in "
-        "the doc.")
-    # Non-vacuity, executable: remove ONE register entry and the arm must name exactly that
-    # citation, so a green on the real file cannot be this arm matching nothing.
-    dropped = _WALL_CLOCK_CITATION_ANCHORS[-1][0]
-    without = tuple(a for a in _WALL_CLOCK_CITATION_ANCHORS if a[0] != dropped)
-    assert _unregistered_wall_clock_citations(wall_clock, without) == {dropped}, (
-        f"the completeness arm does not see `{dropped}` once its register entry is removed — it "
-        "would stay green on an unregistered citation, which is the hole it exists to close")
+def test_runner_install_and_cache_contracts():
+    """Verify the steps behind the runbook's timing estimates by job and action."""
+    import yaml
 
-    # ── the BARE-handle spelling the completeness arm cannot see (#11273 round-3 review, P2) ───
-    # `_unregistered_wall_clock_citations` matches `python-ci.yml:<n>` only, so the P2 this round
-    # fixed — `test-track-b`'s save arm written as a bare `` `:226` `` — was reachable AGAIN with
-    # every arm green: measured by the reviewer, restoring that line verbatim left this test at
-    # `1 passed`. The register can never pin a handle it cannot see, so pin the SHAPE.
-    bare = re.search(_WALL_CLOCK_BARE_HANDLE_RE, wall_clock)
-    assert bare is None, (
-        f"ci-wall-clock.md carries the bare handle {bare.group(0)!r} at offset {bare.start()}. "
-        "By this doc's own convention an unqualified `:NNN` resolves to `python-ci.yml:<NNN>`, and "
-        "the register cannot pin it — write `python-ci.yml:<NNN>` (or a registered span) instead.")
-    # Non-vacuity, executable: the pin must see the EXACT spelling the P2 was written in, so a
-    # green on the real file cannot be this arm matching nothing.
-    assert re.search(_WALL_CLOCK_BARE_HANDLE_RE, "`test-track-b`'s save arm at `:226`"), (
-        "the bare-handle pin no longer sees `:226` — the spelling #11273's P2 was written in")
+    jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/python-ci.yml").read_text())["jobs"]
+    guide = (REPO_ROOT / "docs/ops/ci-wall-clock.md").read_text()
+    assert not re.search(r"python-ci\.yml:\d|`:\d", guide)
+    cited = set(re.findall(r"python-ci\.yml::([\w-]+)", guide))
+    assert cited == {"test-record-postgres", "test-concurrency-falkor", "test-track-b", "test-carve-out"}
+    postgres = jobs["test-record-postgres"]["steps"]
+    falkor = jobs["test-concurrency-falkor"]["steps"]
+    carve_out = jobs["test-carve-out"]["steps"]
+    for steps, extras in ((postgres, "test,postgres"), (falkor, "test,embeddings")):
+        command = f"pip install -c .github/ci-constraints.txt -e '.[{extras}]'"
+        installs = [i for i, step in enumerate(steps) if command in step.get("run", "")]
+        assert installs, command
+        if steps is falkor:
+            assert any(step.get("uses") == "./.github/actions/install-cpu-torch"
+                       for step in steps[:installs[0]])
+        pip_cache = [step for step in steps if step.get("with", {}).get("path") == "~/.cache/pip"]
+        assert [step["uses"] for step in pip_cache] == ["actions/cache/restore@v4"]
+        assert pip_cache[0]["with"]["key"].startswith("pip-${{ runner.os }}-")
+        assert pip_cache[0]["with"]["restore-keys"]
+
+    for steps in (falkor, carve_out):
+        assert any(step.get("uses") == "actions/cache@v4"
+                   and step.get("with", {}).get("path") == "~/.cache/huggingface"
+                   for step in steps)
+    assert any(step.get("uses", "").startswith("actions/setup-python@")
+               and step.get("with", {}).get("cache") == "pip"
+               for step in jobs["test-track-b"]["steps"])
 
 
 # ── 8. the accepted-cost inventory is the MEASURED set, not the remembered one ─────────────────

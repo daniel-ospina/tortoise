@@ -395,6 +395,8 @@ def test_create_point_idempotency_release_fail_open_onboarding_and_quota_error(
             return None
 
     class _FakeSDK:
+        _bind_write_refresh_sink = hosted_api.TortoiseSDK._bind_write_refresh_sink
+
         def __init__(self):
             self._dirty_roots = ["p_ok"]
 

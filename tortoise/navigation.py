@@ -705,6 +705,13 @@ def entityProfile(
     )
 
 
+def _profile_node(node: dict) -> dict:
+    # Queue state belongs to the graph cache, not the durable connection
+    # profile. Leave the walk intact for readers that inspect freshness.
+    return {k: v for k, v in node.items()
+            if k not in {"ep_dirty", "ep_dirty_at", "ep_retry_attempts"}}
+
+
 def profile_from_walk(
     walked: Walk,
     *,
@@ -719,12 +726,12 @@ def profile_from_walk(
     """
     if not walked.found:
         return {"entity": {}, "connected": {b: [] for b in WALK_BUCKETS}}
-    root = walked.entity
+    root = _profile_node(walked.entity)
 
     # Categorize by the node's DECLARED type, one bucket each.
     result: dict[str, list] = {b: [] for b in WALK_BUCKETS}
     for walked_node in walked.nodes:
-        node = walked_node.node
+        node = _profile_node(walked_node.node)
         node["_relationship"] = walked_node.relationship
         node["_idx"] = walked_node.idx
         node["_from"] = walked_node.from_id
