@@ -73242,29 +73242,49 @@ def _is_paid_tier(tier: object) -> bool:
     return isinstance(tier, str) and tier not in ("", "free", "anon")
 
 
-async def _stored_tier_for_webhook(sdk, org_id: str) -> str | None:
-    """Read the org's stored tier BEFORE a subscription.updated applies.
+async def _stored_billing_state_for_webhook(
+    sdk, org_id: str
+) -> tuple[str | None, str | None]:
+    """Read the org's stored (tier, subscription_id) BEFORE the event applies.
 
     Seam-aware (Supabase control plane in hosted mode, registry node in
-    selfhost) and off-loop. Used only to distinguish an upgrade of an existing
-    paid org (``plan_upgraded``) from a fresh paid activation.
+    selfhost) and off-loop. Used to distinguish an upgrade of an existing paid
+    org (``plan_upgraded``) from a fresh paid activation, and to recognise a
+    late event for a superseded subscription (which the apply skips).
     """
     from tortoise.supabase_control import is_supabase_enabled
 
     if is_supabase_enabled():
-        from tortoise.supabase_control import get_control_plane, org_tier
-        cp = get_control_plane()
-        return await _cp_offload(lambda: org_tier(cp, org_id), op="org_tier_prev")
+        from tortoise.billing import org_billing_identity
+        identity = await _cp_offload(
+            lambda: org_billing_identity(None, org_id),
+            op="org_billing_identity_prev")
+        return (identity.get("tier"), identity.get("subscription_id"))
 
-    def _read() -> str | None:
+    def _read() -> tuple[str | None, str | None]:
         if sdk is None:
-            return None
+            return (None, None)
         rows = sdk._get_registry().query(
-            "MATCH (t:Team {id:$id}) RETURN t.tier", params={"id": org_id},
+            "MATCH (t:Team {id:$id}) RETURN t.tier, t.subscription_id",
+            params={"id": org_id},
         ).result_set
-        return rows[0][0] if rows else None
+        if not rows:
+            return (None, None)
+        return (rows[0][0], rows[0][1])
 
-    return await _graph_offload(functools.partial(_read), op="org_tier_prev")
+    return await _graph_offload(
+        functools.partial(_read), op="org_billing_identity_prev")
+
+
+def _tier_for_price_id(price_id: object) -> str | None:
+    """Resolve a Stripe price id to its catalog tier (None when unknown)."""
+    if not isinstance(price_id, str) or not price_id:
+        return None
+    try:
+        from tortoise.billing import PriceCatalog
+        return PriceCatalog().tier_for_price(price_id)
+    except Exception:
+        return None
 
 
 def _price_id_from_payload(payload: object) -> str | None:
@@ -73375,11 +73395,7 @@ def _previous_tier_from_event(event: dict) -> str | None:
         price_id = price
     if not price_id:
         return None
-    try:
-        from tortoise.billing import PriceCatalog
-        return PriceCatalog().tier_for_price(price_id)
-    except Exception:
-        return None
+    return _tier_for_price_id(price_id)
 
 
 def _previous_status_from_event(event: dict) -> str | None:
@@ -73481,12 +73497,14 @@ async def webhooks_stripe(request: Request):
         # #17903: only a paid-tier change on subscription.updated needs the
         # prior stored tier (to distinguish plan_upgraded from a fresh start).
         prev_tier: str | None = None
+        prev_sub_id: str | None = None
         if etype in ("checkout.session.completed",
                      "customer.subscription.updated"):
             # #4015 invariant: a read failure must leave the event unclaimed
             # (500 -> Stripe retries) rather than swallow it and lose the
             # paid-conversion event behind a claimed marker.
-            prev_tier = await _stored_tier_for_webhook(sdk, org_id)
+            prev_tier, prev_sub_id = await _stored_billing_state_for_webhook(
+                sdk, org_id)
         # Idempotent apply (SETs converge on replay). The apply itself is
         # seam-aware (#771 re-review P1: _webhook_apply_event's _set branches
         # to the orgs row in Supabase mode; the registry twin for selfhost).
@@ -73639,14 +73657,27 @@ async def webhooks_stripe(request: Request):
                 _logger.warning(
                     "webhook: analytics emit failed (non-fatal): %s",
                     _safe_log(exc))
-        if is_first:
+        event_sub_id = data.get("id") if etype == "customer.subscription.updated" else None
+        superseded = (etype == "customer.subscription.updated"
+                      and isinstance(prev_sub_id, str) and prev_sub_id
+                      and isinstance(event_sub_id, str) and event_sub_id
+                      and event_sub_id != prev_sub_id)
+        if is_first and not superseded:
             # #17903: server-side PostHog paid conversion — fail-safe and
             # deduped (first-seen marker + deterministic PostHog event uuid).
             try:
+                conversion_tier = tier
+                if etype == "customer.subscription.updated":
+                    # Derive the event's own tier from its current price rather
+                    # than the stored row (which may hold another tier, e.g.
+                    # after a skip or an unresolved price).
+                    price_tier = _tier_for_price_id(_price_id_from_payload(data))
+                    if price_tier:
+                        conversion_tier = price_tier
                 previous_tier = prev_tier
                 activation_retry = False
                 if (etype == "customer.subscription.updated"
-                        and previous_tier == tier):
+                        and previous_tier == conversion_tier):
                     # A retry after an apply whose post-apply marker claim
                     # failed sees the store already updated; recover the prior
                     # tier from the Stripe event itself, or treat a prior
@@ -73658,7 +73689,7 @@ async def webhooks_stripe(request: Request):
                             "incomplete", "incomplete_expired"):
                         activation_retry = True
                 conversion = _paid_conversion_event(
-                    etype, previous_tier, tier,
+                    etype, previous_tier, conversion_tier,
                     activation_retry=activation_retry)
                 if conversion:
                     meta = data.get("metadata")
@@ -73683,7 +73714,7 @@ async def webhooks_stripe(request: Request):
                                  else event_id)
                     event_uuid = str(_uuid.uuid5(
                         _uuid.NAMESPACE_URL,
-                        f"tortoise:{dedup_key}:{conversion}:{tier}",
+                        f"tortoise:{dedup_key}:{conversion}:{conversion_tier}",
                     ))
                     emit = (subscription_started
                             if conversion == "subscription_started"
@@ -73691,8 +73722,9 @@ async def webhooks_stripe(request: Request):
                     await _telemetry_hook_off_loop(
                         functools.partial(
                             emit, distinct_id, org_id,
-                            tier=tier, interval=interval, currency=currency,
-                            utm=utm, event_uuid=event_uuid,
+                            tier=conversion_tier, interval=interval,
+                            currency=currency, utm=utm,
+                            event_uuid=event_uuid,
                         ),
                         op="paid_conversion")
             except Exception as exc:  # noqa: BLE001, RUF100 — never 500 a webhook

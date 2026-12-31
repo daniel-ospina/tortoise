@@ -465,6 +465,31 @@ async def _boom_prev_tier(sdk, org_id):
     raise RuntimeError("control plane unavailable")
 
 
+def test_superseded_subscription_event_emits_no_conversion(
+        registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='team', t.stripe_customer_id='cus_s', "
+        "t.subscription_id='sub_new'", params={"id": org_id})
+    stale = {
+        "type": "customer.subscription.updated", "id": "evt_17903_stale",
+        "data": {
+            "object": {
+                "id": "sub_old", "customer": "cus_s", "status": "active",
+                "currency": "usd", "current_period_end": 9999999999,
+                "metadata": {"user_id": UID},
+                "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+            },
+            "previous_attributes": {
+                "items": {"data": [{"price": {"id": "price_100soloM"}}]},
+            },
+        },
+    }
+    assert _webhook(tc, monkeypatch, stale).status_code == 200
+    assert not [e for e in events if e["event"] in (
+        "plan_upgraded", "subscription_started")], events
+
+
 def test_previous_tier_read_failure_returns_500_without_claiming(
         registry, events, monkeypatch):
     import tortoise.hosted_api as ha
@@ -473,7 +498,8 @@ def test_previous_tier_read_failure_returns_500_without_claiming(
     sdk._get_registry().query(
         "MATCH (t:Team {id:$id}) SET t.tier='solo', t.stripe_customer_id='cus_r', "
         "t.subscription_id='sub_r'", params={"id": org_id})
-    monkeypatch.setattr(ha, "_stored_tier_for_webhook", _boom_prev_tier)
+    monkeypatch.setattr(
+        ha, "_stored_billing_state_for_webhook", _boom_prev_tier)
     event = {
         "type": "customer.subscription.updated", "id": "evt_17903_prevfail",
         "data": {"object": {

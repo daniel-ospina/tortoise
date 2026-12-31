@@ -127,8 +127,10 @@ function oauthConversionPage(target: string): string {
     poll();
   }
   function boot() {
-    // Never strand the sign-in on a stalled telemetry request.
-    setTimeout(finish, 2000);
+    // Never strand the sign-in on a stalled telemetry request. This guard is
+    // cleared once the fetch settles so the consented beacon wait below gets
+    // its own bounded window instead of being capped here.
+    var fetchGuard = setTimeout(finish, 2000);
     fetch("/api/v1/onboarding/x-conversion", {
       method: "POST",
       credentials: "same-origin",
@@ -155,6 +157,7 @@ function oauthConversionPage(target: string): string {
       })
       .catch(function () { /* never strand the sign-in on telemetry */ })
       .then(function () {
+        clearTimeout(fetchGuard);
         var granted = false;
         try {
           granted = (typeof window.consentState === "function") &&
