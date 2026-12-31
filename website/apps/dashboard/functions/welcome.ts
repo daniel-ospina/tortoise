@@ -109,6 +109,8 @@ function oauthConversionPage(target: string): string {
     window.location.replace(target);
   }
   function boot() {
+    // Never strand the sign-in on a stalled telemetry request.
+    setTimeout(finish, 2000);
     fetch("/api/v1/onboarding/x-conversion", {
       method: "POST",
       credentials: "same-origin",

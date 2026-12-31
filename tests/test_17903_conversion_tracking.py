@@ -272,6 +272,85 @@ def test_subscription_upgrade_emits_plan_upgraded_and_same_tier_does_not(
         "plan_upgraded", "subscription_started")]) == 1
 
 
+def test_paid_downgrade_emits_no_plan_upgraded(registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='team', t.stripe_customer_id='cus_d', "
+        "t.subscription_id='sub_d'", params={"id": org_id})
+    downgrade = {
+        "type": "customer.subscription.updated", "id": "evt_17903_downgrade",
+        "data": {"object": {
+            "id": "sub_d", "customer": "cus_d", "status": "active",
+            "currency": "usd", "current_period_end": 9999999999,
+            "metadata": {"user_id": UID},
+            "items": {"data": [{"price": {"id": "price_100soloM"}}]},
+        }},
+    }
+    assert _webhook(tc, monkeypatch, downgrade).status_code == 200
+    assert not [e for e in events if e["event"] in (
+        "plan_upgraded", "subscription_started")]
+
+
+def test_interval_uses_event_price_and_normalizes_vocabulary(monkeypatch):
+    from tortoise.hosted_api import _paid_interval_currency
+
+    monkeypatch.setenv("STRIPE_PRICE_IDS", json.dumps(CATALOG))
+    data = {
+        "currency": "usd",
+        "items": {"data": [{"price": {
+            "id": "price_200proAA",
+            "recurring": {"interval": "year"},
+        }}]},
+    }
+    # Subscription metadata is stale (checkout was monthly); the event's own
+    # current price wins and resolves annual.
+    assert _paid_interval_currency(
+        "customer.subscription.updated", data,
+        {"price_id": "price_200proMM"}) == ("annual", "usd")
+    # Without a catalog entry, the Stripe payload's month/year vocabulary is
+    # normalized to the catalog's monthly/annual.
+    monkeypatch.setenv("STRIPE_PRICE_IDS", "{}")
+    week_data = {
+        "currency": "usd",
+        "items": {"data": [{"price": {
+            "id": "price_x", "recurring": {"interval": "month"},
+        }}]},
+    }
+    assert _paid_interval_currency(
+        "customer.subscription.updated", week_data, {}) == ("monthly", "usd")
+
+
+async def _boom_prev_tier(sdk, org_id):
+    raise RuntimeError("control plane unavailable")
+
+
+def test_previous_tier_read_failure_returns_500_without_claiming(
+        registry, events, monkeypatch):
+    import tortoise.hosted_api as ha
+
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='solo', t.stripe_customer_id='cus_r', "
+        "t.subscription_id='sub_r'", params={"id": org_id})
+    monkeypatch.setattr(ha, "_stored_tier_for_webhook", _boom_prev_tier)
+    event = {
+        "type": "customer.subscription.updated", "id": "evt_17903_prevfail",
+        "data": {"object": {
+            "id": "sub_r", "customer": "cus_r", "status": "active",
+            "currency": "usd", "current_period_end": 9999999999,
+            "metadata": {"user_id": UID},
+            "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+        }},
+    }
+    assert _webhook(tc, monkeypatch, event).status_code == 500
+    seen = sdk._get_registry().query(
+        "MATCH (w:WebhookEvent {event_id:$id}) RETURN w.event_id",
+        params={"id": "evt_17903_prevfail"}).result_set
+    assert seen == [], "a failed pre-read must leave the webhook marker unclaimed"
+    assert not [e for e in events if e["event"] in (
+        "plan_upgraded", "subscription_started")]
+
+
 def test_cancel_and_telemetry_outage_do_not_emit_or_fail(registry, events, monkeypatch):
     tc, sdk, org_id = registry
     sdk._get_registry().query(

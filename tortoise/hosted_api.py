@@ -73286,18 +73286,22 @@ def _paid_interval_currency(
 ) -> tuple[str, str]:
     """Resolve (interval, currency) for the paid-conversion event.
 
-    Interval comes from the server-side PriceCatalog keyed by the Checkout
-    ``metadata[price_id]`` (always written by #17903), then the subscription
-    payload, then one guarded subscription fetch for a legacy session that
-    predates the metadata. Currency comes from the Stripe payload; the product
-    catalog is USD, so ``usd`` is the documented fallback.
+    Interval comes from the server-side PriceCatalog. A subscription.updated
+    event prefers the event's OWN current items[0].price.id over the Checkout
+    ``metadata[price_id]`` (subscription metadata is copied at creation and
+    goes stale after a plan change); a checkout session prefers its metadata,
+    then the subscription payload, then one guarded subscription fetch for a
+    legacy session that predates the metadata. Currency comes from the Stripe
+    payload; the product catalog is USD, so ``usd`` is the documented fallback.
     """
     from tortoise.billing import PriceCatalog, _subscription_items
 
-    price_id = meta.get("price_id") if isinstance(meta, dict) else None
-    price_id = price_id if isinstance(price_id, str) and price_id else None
-    if not price_id:
-        price_id = _price_id_from_payload(sub) or _price_id_from_payload(data)
+    meta_price = meta.get("price_id") if isinstance(meta, dict) else None
+    meta_price = meta_price if isinstance(meta_price, str) and meta_price else None
+    if etype == "customer.subscription.updated":
+        price_id = _price_id_from_payload(data) or meta_price or _price_id_from_payload(sub)
+    else:
+        price_id = meta_price or _price_id_from_payload(sub) or _price_id_from_payload(data)
     if not price_id and etype == "checkout.session.completed" and sub is None:
         sub_id = data.get("subscription")
         if isinstance(sub_id, str) and sub_id:
@@ -73325,10 +73329,26 @@ def _paid_interval_currency(
         if not interval:
             recurring = price.get("recurring")
             if isinstance(recurring, dict) and isinstance(recurring.get("interval"), str):
-                interval = recurring["interval"]
+                recurring_interval = recurring["interval"]
+                interval = {
+                    "month": "monthly", "year": "annual",
+                    "week": "weekly", "day": "daily",
+                }.get(recurring_interval, recurring_interval)
         if not currency and isinstance(price.get("currency"), str):
             currency = price["currency"].lower()
     return interval or "unknown", currency or "usd"
+
+
+def _tier_rank(tier: object) -> int:
+    """Monthly price of a tier from the pricing catalog (0 when unknown)."""
+    from tortoise.pricing import tier_price
+
+    if not isinstance(tier, str) or not tier:
+        return 0
+    try:
+        return tier_price(tier)
+    except Exception:
+        return 0
 
 
 def _paid_conversion_event(
@@ -73342,7 +73362,10 @@ def _paid_conversion_event(
     if etype == "customer.subscription.updated":
         if not previous_tier or previous_tier == new_tier:
             return None
-        return "plan_upgraded" if _is_paid_tier(previous_tier) else "subscription_started"
+        if not _is_paid_tier(previous_tier):
+            return "subscription_started"
+        return ("plan_upgraded"
+                if _tier_rank(new_tier) > _tier_rank(previous_tier) else None)
     return None
 
 
@@ -73407,12 +73430,10 @@ async def webhooks_stripe(request: Request):
         # prior stored tier (to distinguish plan_upgraded from a fresh start).
         prev_tier: str | None = None
         if etype == "customer.subscription.updated":
-            try:
-                prev_tier = await _stored_tier_for_webhook(sdk, org_id)
-            except Exception as exc:
-                _logger.warning(
-                    "webhook: previous tier read failed (non-fatal): %s",
-                    _safe_log(exc))
+            # #4015 invariant: a read failure must leave the event unclaimed
+            # (500 -> Stripe retries) rather than swallow it and lose the
+            # paid-conversion event behind a claimed marker.
+            prev_tier = await _stored_tier_for_webhook(sdk, org_id)
         # Idempotent apply (SETs converge on replay). The apply itself is
         # seam-aware (#771 re-review P1: _webhook_apply_event's _set branches
         # to the orgs row in Supabase mode; the registry twin for selfhost).
@@ -73574,7 +73595,9 @@ async def webhooks_stripe(request: Request):
                     meta = data.get("metadata")
                     meta = meta if isinstance(meta, dict) else {}
                     utm = acquisition.normalize_utm(meta)
-                    interval, currency = _paid_interval_currency(etype, data, meta)
+                    # Off-loop: the legacy-session fallback may call Stripe.
+                    interval, currency = await asyncio.to_thread(
+                        _paid_interval_currency, etype, data, meta)
                     from tortoise.sdk import _is_uuid_shape
                     raw_uid = meta.get("user_id")
                     distinct_id = str(raw_uid) if _is_uuid_shape(raw_uid) else org_id

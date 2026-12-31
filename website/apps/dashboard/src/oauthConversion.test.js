@@ -72,6 +72,7 @@ test('welcome oauth landing renders server-validated target and conversion scrip
   assert.match(html, /api\/v1\/onboarding\/x-conversion/)
   assert.ok(html.includes('x_signup'))
   assert.ok(html.includes('consent.js'))
+  assert.ok(html.includes('setTimeout(finish, 2000)'))
   const targetMatch = html.match(/var target = ("(?:[^"\\]|\\.)*");/)
   assert.ok(targetMatch, 'target literal missing from landing page')
   assert.equal(JSON.parse(targetMatch[1]),

@@ -216,15 +216,31 @@ def test_returning_oauth_login_creates_no_marker_or_event(client, cp, events):
 def test_x_conversion_failure_is_503_and_does_not_consume(client, cp, events):
     hosted_api.app.dependency_overrides[get_current_user] = lambda: {
         "user_id": USER, "session_id": str(uuid4()), "email": "a@example.com"}
+    from datetime import UTC, datetime
     cp.seed("signup_acquisition", [{
         "user_id": USER, "provider": "github", "x_conversion_pending": True,
         "x_conversion_claimed_at": None,
+        "created_at": datetime.now(UTC).isoformat(),
     }])
     cp.fail_query(table="signup_acquisition", method="PATCH")
     assert client.post(XCONV).status_code == 503
     assert cp.query("signup_acquisition")[0]["x_conversion_pending"] is True
     ok = client.post(XCONV)
     assert ok.status_code == 200 and ok.json()["fired"] is True
+
+
+def test_stale_x_conversion_marker_never_fires_on_return(client, cp, events):
+    from datetime import UTC, datetime, timedelta
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": str(uuid4()), "email": "a@example.com"}
+    cp.seed("signup_acquisition", [{
+        "user_id": USER, "provider": "github", "x_conversion_pending": True,
+        "x_conversion_claimed_at": None,
+        "created_at": (datetime.now(UTC) - timedelta(hours=2)).isoformat(),
+    }])
+    r = client.post(XCONV)
+    assert r.status_code == 200 and r.json() == {"fired": False}
+    assert cp.query("signup_acquisition")[0]["x_conversion_pending"] is True
 
 
 def test_oauth_acquisition_write_failure_keeps_claim_and_event(client, cp, events):

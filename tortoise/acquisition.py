@@ -28,9 +28,14 @@ never break signup, login or checkout.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 SIGNUP_ACQUISITION_TABLE = "signup_acquisition"
+
+#: The one-time X conversion marker belongs to the signup flow, not a later
+#: return visit: a stale unclaimed row (abandoned landing, fetch failure) is
+#: not claimable after this window.
+X_CONVERSION_WINDOW_S = 3600
 
 #: The only acquisition keys accepted from a URL, request body or Stripe
 #: metadata. Never a passthrough — an unknown key is dropped, not stored.
@@ -140,12 +145,13 @@ def record_email_signup(
 def claim_x_conversion(cp, user_id: str) -> bool:
     """Atomically consume the one-time OAuth X signup marker.
 
-    One UPDATE matches only an unclaimed pending row, so concurrent callers
-    (and a repeat login) see at most one winner. Returns True only for the
-    winner.
+    One UPDATE matches only an unclaimed pending row created inside
+    ``X_CONVERSION_WINDOW_S``, so concurrent callers and a later return login
+    see at most one winner. Returns True only for the winner.
     """
     if not isinstance(user_id, str) or not user_id:
         return False
+    cutoff = (datetime.now(UTC) - timedelta(seconds=X_CONVERSION_WINDOW_S)).isoformat()
     rows = cp.query(
         SIGNUP_ACQUISITION_TABLE,
         method="PATCH",
@@ -153,6 +159,7 @@ def claim_x_conversion(cp, user_id: str) -> bool:
             ("user_id", "eq", user_id),
             ("x_conversion_pending", "eq", True),
             ("x_conversion_claimed_at", "is", None),
+            ("created_at", "gt", cutoff),
         ],
         json_body={
             "x_conversion_pending": False,
