@@ -708,7 +708,7 @@ def test_pg_bidirectional_check_constraints_and_pk_unique_parity(isolated_record
 
 
 def test_record_backup_refuses_equivalent_scratch_before_connecting(tmp_path, monkeypatch):
-    for name in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+    for name in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGPORT"):
         monkeypatch.delenv(name, raising=False)
     driver = Mock()
     with pytest.raises(rb.RecordRestoreRefused, match="SAME database"):
@@ -721,6 +721,52 @@ def test_record_backup_refuses_equivalent_scratch_before_connecting(tmp_path, mo
     driver.connect.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("source_dsn", "scratch_dsn", "missing_port"),
+    [
+        (
+            "postgresql://source@127.0.0.1/record",
+            "postgresql://scratch@127.0.0.1:55432/record",
+            "source",
+        ),
+        (
+            "postgresql://source@127.0.0.1:55433/record",
+            "postgresql://scratch@127.0.0.1/record",
+            "scratch",
+        ),
+    ],
+)
+def test_record_backup_refuses_ambiguous_ambient_pgport_before_connecting(
+    tmp_path, monkeypatch, source_dsn, scratch_dsn, missing_port
+):
+    for name in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PGPORT", "55432")
+    driver = Mock()
+    with pytest.raises(rb.RecordRestoreRefused, match=rf"PGPORT.*{missing_port} DSN"):
+        _run_backup_round_trip(source_dsn, scratch_dsn, driver, tmp_path)
+    driver.connect.assert_not_called()
+
+
+def test_connect_pinned_uses_explicit_libpq_coordinates(monkeypatch):
+    monkeypatch.setenv("PGPORT", "55432")
+    monkeypatch.setenv("PGDATABASE", "other")
+    monkeypatch.setenv("PGUSER", "other")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "99")
+    driver = Mock()
+    _connect_pinned(driver, "postgresql://source@127.0.0.1/record")
+    args, kwargs = driver.connect.call_args
+    assert not args
+    assert kwargs["host"] == "127.0.0.1"
+    assert kwargs["port"] == "5432"
+    assert kwargs["dbname"] == "record"
+    assert kwargs["user"] == "source"
+    assert int(kwargs["connect_timeout"]) == rb.RECORD_CONNECT_TIMEOUT_S
+
+    _connect_pinned(driver, "postgresql://scratch@127.0.0.1:55432/record")
+    assert driver.connect.call_args.kwargs["port"] == "55432"
+
+
 def test_pg_record_backup_round_trip_reset_scratch_and_pre_migration_refusal(tmp_path):
     source_dsn, psycopg2 = _driver()
     scratch_dsn = os.environ.get(SCRATCH_DB_ENV)
@@ -730,8 +776,34 @@ def test_pg_record_backup_round_trip_reset_scratch_and_pre_migration_refusal(tmp
     _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path)
 
 
+def _connect_pinned(psycopg2, dsn: str):
+    """Use the same coordinates as the identity guard and backup connector."""
+    env = rb.libpq_env(dsn, ambient=True)
+    kwargs = {"port": env.get("PGPORT", "5432"), "dbname": env["PGDATABASE"]}
+    for key, param in (
+        ("PGHOST", "host"),
+        ("PGUSER", "user"),
+        ("PGPASSWORD", "password"),
+        ("PGHOSTADDR", "hostaddr"),
+        ("PGSSLMODE", "sslmode"),
+        ("PGSSLROOTCERT", "sslrootcert"),
+        ("PGOPTIONS", "options"),
+        ("PGCONNECT_TIMEOUT", "connect_timeout"),
+    ):
+        if key in env:
+            kwargs[param] = env[key]
+    return psycopg2.connect(**kwargs)
+
+
 def _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path):
     rb.refuse_same_database(source_dsn, scratch_dsn)
+    if os.environ.get("PGPORT", "").strip():
+        for label, dsn in (("source", source_dsn), ("scratch", scratch_dsn)):
+            if "PGPORT" not in rb.libpq_env(dsn, ambient=True):
+                raise rb.RecordRestoreRefused(
+                    f"PGPORT is set but the {label} DSN omits an explicit port"
+                )
+
     from tests.test_9078_record_written_by_production_path import _ensure_record_schema
 
     tag = uuid.uuid4().hex[:8]
@@ -752,7 +824,7 @@ def _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path):
         },
     }
 
-    source_conn = psycopg2.connect(source_dsn)
+    source_conn = _connect_pinned(psycopg2, source_dsn)
     source_conn.autocommit = True
     try:
         _ensure_record_schema(source_conn)
@@ -782,7 +854,7 @@ def _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path):
     finally:
         source_conn.close()
 
-    scratch_conn = psycopg2.connect(scratch_dsn)
+    scratch_conn = _connect_pinned(psycopg2, scratch_dsn)
     scratch_conn.autocommit = True
     try:
         _ensure_record_schema(scratch_conn)
@@ -807,7 +879,7 @@ def _run_backup_round_trip(source_dsn, scratch_dsn, psycopg2, tmp_path):
     assert verdict["scratch_reset"] is True, verdict
     assert TABLE_NAME in verdict["tables"], verdict
 
-    verify_conn = psycopg2.connect(scratch_dsn)
+    verify_conn = _connect_pinned(psycopg2, scratch_dsn)
     verify_conn.autocommit = True
     try:
         with verify_conn.cursor() as cur:
