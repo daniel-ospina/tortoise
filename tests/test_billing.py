@@ -1247,7 +1247,7 @@ class TestCheckoutPortal:
         monkeypatch.setattr(billing.StripeClient, "list_subscriptions", lambda self, cid: [])
         monkeypatch.setattr(
             billing.StripeClient, "create_checkout_session",
-            lambda self, tid, pid, cid, su, cu: f"https://checkout.stripe.com/pay/{suffix}")
+            lambda self, tid, pid, cid, su, cu, metadata=None: f"https://checkout.stripe.com/pay/{suffix}")
 
     def test_checkout_session_user_email_fallback(self, monkeypatch, billing_client):
         """#4504: a session-authenticated user whose org has no Team.email and
@@ -2844,6 +2844,20 @@ class TestWebhook:
         ops = [a[2] for a in audited if len(a) > 2]  # (request, org_id, operation)
         assert "billing_cancel" in ops, "billing_cancel audit event must be recorded"
 
+    def test_credit_webhook_failure_omits_exception(self, monkeypatch, billing_client, caplog):
+        event = {"type": "invoice.paid", "data": {"object": {}}}
+        monkeypatch.setattr(billing.StripeClient, "verify_webhook_signature", self._verify(event))
+
+        def fail_credit_post(_event):
+            raise RuntimeError("opaque-provider-marker")
+
+        monkeypatch.setattr(billing, "_apply_credit_event", fail_credit_post)
+        response = self._post(billing_client["client"], event)
+        assert response.status_code == 500
+        assert response.json() == {"ok": False}
+        assert "credit webhook failed (RuntimeError)" in caplog.text
+        assert "opaque-provider-marker" not in caplog.text
+
     def test_webhook_failure_log_redacts_secret(self, monkeypatch, billing_client, caplog):
         """review fix 9: no secret value leaks into webhook error logs."""
         import logging  # noqa: I001
@@ -4253,7 +4267,7 @@ class TestTeamInfoBillingSurface:
         tenant = TortoiseSDK(os.path.join(tmp_path, "billing_api.db"),
                              namespace=org_id)
         try:
-            tenant._create_object("acme", objectKind="org")
+            tenant._create_object("acme")
             r = billing_client["client"].get(
                 "/v1/team", headers=billing_client["headers"])
             assert r.status_code == 200, r.text

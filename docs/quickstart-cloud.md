@@ -52,7 +52,7 @@ Clients that support remote MCP with OAuth 2.1 connect directly to `https://api.
 
 ### Option B — Stdio bridge with an API key
 
-The hosted MCP endpoint is `https://api.premiselabs.co/mcp/`. For harnesses using an API key, connect through the local bridge (`python3 -m tortoise.mcp_bridge`), which reads your key on every request from `TORTOISE_API_KEY` or `~/.tortoise/credentials.json` (and a legacy `./.tortoise` if present) without storing credentials inside config files.
+The hosted MCP endpoint is `https://api.premiselabs.co/mcp/`. For harnesses using an API key, install `tortoise-graph` on **Python >= 3.12** (see §3 below) and connect through the distribution-unique local bridge command (`tortoise-mcp-bridge`), which reads your key on every request from `TORTOISE_API_KEY` or `~/.tortoise/credentials.json` (and a legacy `./.tortoise` if present) without storing credentials inside config files. Using `tortoise-mcp-bridge` (instead of bare `python3 -m tortoise.mcp_bridge`) avoids failing when system `python3` is `< 3.12` or has the unrelated PyPI `tortoise` (Tortoise ORM) package installed; `python3.12 -m tortoise.mcp_bridge` also works when invoking an explicit Python >= 3.12 interpreter with `tortoise-graph` installed.
 
 Export your API key in your shell (add to `~/.zshrc` or `~/.bashrc` to persist):
 
@@ -75,8 +75,8 @@ Or configure your client manually:
   "mcpServers": {
     "tortoise": {
       "type": "stdio",
-      "command": "python3",
-      "args": ["-m", "tortoise.mcp_bridge"],
+      "command": "tortoise-mcp-bridge",
+      "args": [],
       "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }
     }
   }
@@ -91,8 +91,8 @@ Approve the project `.mcp.json` prompt when Claude Code starts (or run `/mcp`).
 {
   "mcpServers": {
     "tortoise": {
-      "command": "python3",
-      "args": ["-m", "tortoise.mcp_bridge"],
+      "command": "tortoise-mcp-bridge",
+      "args": [],
       "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }
     }
   }
@@ -102,7 +102,7 @@ Approve the project `.mcp.json` prompt when Claude Code starts (or run `/mcp`).
 **Codex**:
 
 ```bash
-codex mcp add tortoise -- python3 -m tortoise.mcp_bridge
+codex mcp add tortoise -- tortoise-mcp-bridge
 ```
 
 Make sure `TORTOISE_API_KEY` and `TORTOISE_MCP_URL=https://api.premiselabs.co/mcp/` are available in Codex's environment.
@@ -125,12 +125,14 @@ The installer updates only the section between `<!-- tortoise:start -->` and `<!
 
 ## 3. Use the CLI (optional)
 
-Install the package from PyPI (`tortoise-graph`) or GitHub and connect to Tortoise Cloud:
+**Requires Python >= 3.12.** Install **`tortoise-graph`** from PyPI (or GitHub) — **not** the unrelated PyPI `tortoise` package (Tortoise ORM), which shares the top-level `tortoise` import name and does not include `tortoise.mcp_bridge` — and connect to Tortoise Cloud:
 
 ```bash
-pip install tortoise-graph
+pip install tortoise-graph      # or: uv tool install tortoise-graph (Python >= 3.12)
 tortoise init --api-key tt_YOUR_KEY
 ```
+
+Installing `tortoise-graph` puts both `tortoise` and the `tortoise-mcp-bridge` console script on your `PATH`.
 
 `tortoise init --api-key` saves your credentials to `~/.tortoise/credentials.json` (mode `0600` in a `0700` directory, written atomically) — it does not create any file in your working directory. Export `TORTOISE_API_KEY` to override the stored key in a shell.
 
@@ -167,10 +169,10 @@ export TORTOISE_CAPTURE=1     # truthy values: 1 | true | yes | on
 
 Notes on other surfaces:
 
-- The hosted MCP capture tool (`tortoise_ingest_knowledge(conversation=...)`, also the retired
+- The hosted MCP capture tool (`tortoise_write_tool(name="capture_session", ...)`, also the retired
   `tortoise_session_capture`) runs server-side, where your `TORTOISE_CAPTURE` cannot be read. It
   requires the client-carried consent header **`X-Tortoise-Capture: 1`** (absent/falsy is refused
-  with 403) in addition to your graph's recording policy (`tortoise_graph_set_recording`). The
+  with 403) in addition to your graph's recording policy (`tortoise_admin_tool(name="configure_workspace_source", arguments={"action": "set_recording", ...})`). The
   stdio bridge sends that header automatically when `TORTOISE_CAPTURE=1` is set in its own
   environment — add `"TORTOISE_CAPTURE": "1"` to the `env` block of the bridge config above to
   opt in. Direct HTTP MCP clients must send the header in their connection config.
@@ -180,7 +182,9 @@ Notes on other surfaces:
 
 ### Processing deferred session backlogs
 
-If sessions were captured before an LLM extraction provider key was configured (or while extraction was paused), their transcripts are saved without extracted claims. Manage the backlog with:
+If a session was saved without extraction, for example because a provider key was missing or extraction was paused, you can process it later. The backlog lists captures recorded on this machine. Review the estimated cost before starting extraction.
+
+The Pi extension keeps the transcript path and capture result in its local spool. Run `tortoise sessions backlog`, `tortoise doctor`, or `tortoise session drain` to pick up deferred Pi sessions. Keep the original JSONL file and use the same project and credentials to process it. If the conversation has changed, review it before importing it explicitly. Older Pi captures without this information, and entries evicted before pickup, need an explicit `tortoise sessions import --harness pi --file <path> --session-id <id>`.
 
 ```bash
 tortoise sessions backlog                # inspect deferred sessions and estimated units
@@ -251,7 +255,7 @@ Move a self-hosted graph to Tortoise Cloud with **`tortoise export` → hosted i
    ```
 
    Re-importing the same archive is idempotent; tampered or invalid archives are rejected (`422`) without modifying the live graph.
-4. **Verify parity:** Compare the `restored` counts in the import response against your local graph, then check `tortoise team info`, `tortoise context`, and the MCP tool `tortoise_graph_overview(section="structure")` and `tortoise_graph_overview(section="structure_check")`.
+4. **Verify parity:** Compare the `restored` counts in the import response against your local graph, then check `tortoise team info`, `tortoise context`, and the MCP tool `tortoise_read_tool(name="graph_overview", arguments={"section": "structure_check"})` and `tortoise_search`.
 
 ### Manual replay fallback
 

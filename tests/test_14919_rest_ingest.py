@@ -539,7 +539,7 @@ def test_a_phase_one_violation_writes_nothing_and_lists_every_violation(sb):
         # A PUBLIC read, not `_get_proj().g.query(...)`: the privatisation ratchet
         # (`tools/sdk_privatise.py --check`) counts untyped receivers and has no pin
         # to re-cut, so a raw count query here would red it on every PR.
-        assert sdk.list_knowledge(kind="claim", limit=5)["total"] == 0
+        assert sdk._list_knowledge(kind="claim", limit=5)["total"] == 0
     finally:
         sdk.close()
 

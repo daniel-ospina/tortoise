@@ -1799,7 +1799,8 @@ def test_hermes_home_resolves_absolute(tmp_path):
     abs_root = tmp_path / "abs-custom"
     res = _run_piped(j, "hermes", extra={"HERMES_HOME": str(abs_root)})
     assert res.returncode == 0, res.stdout + res.stderr
-    assert (abs_root / "skills" / "how-to-use-tortoise" / "SKILL.md").exists()
+    skills = abs_root / "skills"
+    assert (skills / "how-to-use-tortoise" / "SKILL.md").exists()
 
 
 # 15) A closed stderr (2>&-) must not abort delivery_fail under set -e while
@@ -1993,7 +1994,7 @@ def test_closed_stderr_on_advisory_stamp_exits_zero(tmp_path):
     assert "House rules: keep this after." in updated
     assert "tortoise:block v0" not in updated
     assert "stale block body" not in updated
-    assert "<!-- tortoise:block v4 -->" in updated
+    assert "<!-- tortoise:block v5 -->" in updated
     assert updated.index("House rules: keep this before.") < updated.index("<!-- tortoise:start -->")
     assert updated.index("<!-- tortoise:end -->") < updated.index("House rules: keep this after.")
 

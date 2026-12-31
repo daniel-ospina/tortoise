@@ -265,6 +265,14 @@ def normalize_credential_policy(org: Mapping[str, Any]) -> EffectiveKeyPolicy:
                     delete_mode, delete_set = "selected", set(ids)
                 else:
                     delete_mode = "none"
+    elif "graphs:delete_content" in scopes:
+        # Independent Delete scope on a non-agent-scoped credential (or a
+        # rotation child policy check): binds to `graph_id` if graph-bound,
+        # otherwise all graphs, without requiring `graphs:write`.
+        if graph_id is not None:
+            delete_mode, delete_graph_id = "single", graph_id
+        else:
+            delete_mode = "all"
     # A graph-bound credential stays pinned to its `graph_id` for Delete too:
     # the agent matrix may narrow it, never widen it to another graph.
     if graph_id is not None and delete_mode is not None:

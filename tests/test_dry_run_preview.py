@@ -1278,9 +1278,9 @@ class TestDryRunIsMeteredAsARead:
         monkeypatch.setattr(
             abuse_mod, "record_read",
             lambda key_id, org_id, now=None: calls.append((key_id, org_id)))
-        ms.maybe_record_mcp_read("tortoise_delete", "team-x", {"key_id": "k1"})
+        ms.maybe_record_mcp_read("tortoise_admin_tool", "team-x", {"key_id": "k1"})
         assert calls == [], "a real delete is a write, never counted as a read"
-        ms.maybe_record_mcp_read("tortoise_delete", "team-x",
+        ms.maybe_record_mcp_read("tortoise_admin_tool", "team-x",
                                  {"key_id": "k1"}, dry_run=True)
         assert calls == [("k1", "team-x")], "a dry run is a read"
 
@@ -1320,12 +1320,13 @@ class TestDryRunIsMeteredAsARead:
         rejects the key and never performs the read. Recording one would count
         a call that did not happen."""
         assert self._dispatch_reads(
-            monkeypatch, "tortoise_create_point", {"dry_run": True}) == []
+            monkeypatch, "tortoise_ingest", {"dry_run": True}) == []
 
     def test_a_declared_dry_run_is_still_metered_through_the_seam(
             self, monkeypatch):
         assert self._dispatch_reads(
-            monkeypatch, "tortoise_delete", {"dry_run": True}
+            monkeypatch, "tortoise_admin_tool",
+            {"name": "delete_entity", "arguments": {"dry_run": True}},
         ) == [("k1", "team-x")]
 
     def test_the_SPELLING_of_false_is_not_metered_as_a_preview(
@@ -1346,11 +1347,13 @@ class TestDryRunIsMeteredAsARead:
         """
         for truthy in (True, "true", "TRUE", "1", 1):
             assert self._dispatch_reads(
-                monkeypatch, "tortoise_delete", {"dry_run": truthy}
+                monkeypatch, "tortoise_admin_tool",
+                {"name": "delete_entity", "arguments": {"dry_run": truthy}},
             ) == [("k1", "team-x")], f"{truthy!r} is a preview"
         for falsy in (False, "false", "0", "no", 0, None):
             assert self._dispatch_reads(
-                monkeypatch, "tortoise_delete", {"dry_run": falsy}
+                monkeypatch, "tortoise_admin_tool",
+                {"name": "delete_entity", "arguments": {"dry_run": falsy}},
             ) == [], f"{falsy!r} takes the WRITE branch, so it is not a read"
 
 
@@ -1373,33 +1376,19 @@ class TestPreviewToolSetIsDeclared:
         "tortoise_retract_point": "tortoise_update_knowledge",
     }
 
-    def test_the_six_preview_tools_declare_dry_run(self):
+    def test_the_preview_tools_declare_dry_run(self):
+        import tortoise.mcp_server as m
+        from tortoise import mcp_v2
+        names = m._dry_run_tool_names()
+        assert "delete_entity" in names
+        props = mcp_v2.DEFERRED_TOOLS["delete_entity"].parameters["properties"]
+        assert "dry_run" in props
+
+    def test_removed_preview_doors_are_not_in_the_set(self):
+        """Pre-v2 preview names were removed by the v2 clean break."""
         import tortoise.mcp_server as m
         names = m._dry_run_tool_names()
-        live = {self.CONTAINER_OF.get(t, t) for t in DESTRUCTIVE_TOOLS}
-        assert live <= names, sorted(live - names)
-
-    def test_a_RETIRED_door_that_still_ANSWERS_keeps_its_preview(self):
-        """`tools/call` on a retired name still runs the ORIGINAL handler.
-
-        ⛔ The `CONTAINER_OF` mapping above is right about ADVERTISING and wrong
-        about ANSWERING, and the difference is a false write-ack. A retired name
-        is absent from `tools/list`, but `_RetiredToolTransform` resolves it on
-        `get_tool` and `build_retired_tools` builds its shim from the ORIGINAL
-        module handler — so `dry_run=True` on the old door really does preview,
-        and a set derived from `TOOL_REGISTRY` alone called that preview
-        `committed: "unknown"` + "this call is NOT safe to repeat".
-
-        Measured at the #11609 Phase-2 head: all three mapped names above are
-        retired, still answering, still declare `dry_run`, and all three were
-        missing from the set — the CI red was
-        `test_wait_bound_write_ack.py::test_a_COERCED_true_is_a_preview_and_a_coerced_false_is_not`.
-        """
-        import tortoise.mcp_server as m
-        names = m._dry_run_tool_names()
-        missing = sorted(set(self.CONTAINER_OF) - names)
-        assert not missing, (
-            f"retired-but-answering preview doors missing from the set: {missing}")
+        assert not (set(self.CONTAINER_OF) & names)
 
     def test_a_write_tool_without_dry_run_is_not_in_the_set(self):
         import tortoise.mcp_server as m
@@ -1407,9 +1396,10 @@ class TestPreviewToolSetIsDeclared:
 
     def test_every_name_in_the_set_really_declares_dry_run(self):
         import tortoise.mcp_server as m
+        from tortoise import mcp_v2
         for name in sorted(m._dry_run_tool_names()):
-            assert "dry_run" in inspect.signature(
-                getattr(m, name)).parameters, name
+            spec = mcp_v2.DEFERRED_TOOLS.get(name)
+            assert spec is not None and "dry_run" in spec.parameters["properties"], name
 
 
 # ── #4021: the preview must not preview a write the writer refuses ────

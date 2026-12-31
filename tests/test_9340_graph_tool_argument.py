@@ -504,6 +504,7 @@ def test_a_cross_workspace_graph_id_cannot_be_reached_through_the_dispatch(monke
         mcp_auth._current_org_id.reset(org)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_a_tool_that_names_its_graph_explicitly_refuses_the_argument(monkeypatch):
     """Silently ignoring `graph` is how a caller believes it chose a graph."""
     org = mcp_auth._current_org_id.set(ORG_A)
@@ -841,6 +842,89 @@ def test_list_graphs_names_the_workspaces_other_graphs(monkeypatch):
         assert leaked not in listed, f"cross-tenant enumeration through {leaked}"
 
 
+@pytest.mark.parametrize("stable_id", ["g_default", None])
+def test_graph_metadata_uses_the_current_label_and_stable_default_id(monkeypatch, stable_id):
+    default = {**DEFAULT, "name": "Renamed default", "stable_id": stable_id}
+    rows = [default, FUND_A, FUND_B, DELETED, OTHER_TENANT]
+
+    class _SDK(_FakeSDK):
+        def _list_graphs(self):
+            # FUND_B exists only in the control plane. The other excluded rows
+            # still exist in the graph store, but are deleted or foreign.
+            return [r["namespace"] for r in (default, FUND_A, DELETED, OTHER_TENANT)]
+
+    sdk = _SDK(rows)
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    monkeypatch.setattr(mcp_auth, "_get_org_sdk", lambda: sdk)
+    org = mcp_auth._current_org_id.set(ORG_A)
+    mode = mcp_auth._transport_mode.set("http")
+    try:
+        namespaces = [default["namespace"], FUND_A["namespace"]]
+        assert mcp_server.tortoise_list_graphs() == namespaces
+        legacy = mcp_server.tortoise_graph_overview(section="graphs")
+        assert legacy.structured_content == {
+            "result": namespaces,
+        }
+        assert mcp_server.tortoise_graph_overview(section="graph_metadata") == {
+            "graphs": [
+                {"name": "Renamed default", "id": stable_id,
+                 "namespace": default["namespace"]},
+                {"name": FUND_A["name"], "id": FUND_A["graph_id"],
+                 "namespace": FUND_A["namespace"]},
+            ],
+        }
+    finally:
+        mcp_auth._transport_mode.reset(mode)
+        mcp_auth._current_org_id.reset(org)
+
+
+@pytest.mark.parametrize("transport,org_id,selfhost", [
+    ("stdio", None, False),
+    ("http", mcp_auth.SELFHOST_ORG_ID, True),
+    ("http", None, False),
+])
+def test_graph_metadata_is_hosted_only(monkeypatch, transport, org_id, selfhost):
+    from tortoise.transport import _selfhost_transport
+    def unexpected_sdk():
+        pytest.fail("Graph metadata attempted local graph discovery")
+
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", unexpected_sdk)
+    org = mcp_auth._current_org_id.set(org_id)
+    mode = mcp_auth._transport_mode.set(transport)
+    local = _selfhost_transport.set(selfhost)
+    try:
+        assert mcp_server.tortoise_graph_overview(section="graph_metadata") == {
+            "graphs": [],
+        }
+    finally:
+        _selfhost_transport.reset(local)
+        mcp_auth._transport_mode.reset(mode)
+        mcp_auth._current_org_id.reset(org)
+
+
+def test_graph_metadata_accepts_hosted_org_named_selfhost(monkeypatch):
+    org_id = mcp_auth.SELFHOST_ORG_ID
+    row = {**FUND_A, "org_id": org_id, "namespace": f"org_{org_id}_g_fund_a"}
+
+    class _SDK(_FakeSDK):
+        def _list_graphs(self):
+            return [row["namespace"]]
+
+    sdk = _SDK([row])
+    monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
+    monkeypatch.setattr(mcp_auth, "_get_org_sdk", lambda: sdk)
+    org = mcp_auth._current_org_id.set(org_id)
+    mode = mcp_auth._transport_mode.set("http")
+    try:
+        assert mcp_server.tortoise_graph_overview(section="graph_metadata") == {
+            "graphs": [{"name": row["name"], "id": row["graph_id"],
+                        "namespace": row["namespace"]}],
+        }
+    finally:
+        mcp_auth._transport_mode.reset(mode)
+        mcp_auth._current_org_id.reset(org)
+
+
 def test_a_prefix_collision_between_workspace_ids_does_not_leak(monkeypatch):
     """A PEER whose id begins with ours — a namespace-prefix test leaks it.
 
@@ -908,6 +992,7 @@ def _schema(name):
     return tool.parameters
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_the_argument_is_advertised_on_a_graph_touching_tool():
     # ⛔ `tortoise_query` was the subject until #11609 lane P12 ARCHIVED it: the door is no
     # longer in `TOOL_REGISTRY` or on the FastMCP instance, so `_schema` found nothing and
@@ -935,6 +1020,7 @@ def test_the_argument_is_advertised_on_a_graph_touching_tool():
         instructions)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_the_excluded_tools_are_real_and_do_not_advertise_it():
     """Every excluded name must RESOLVE, and every advertised one must not offer it.
 
@@ -954,6 +1040,7 @@ def test_the_excluded_tools_are_real_and_do_not_advertise_it():
             f"{name} advertises a `graph` argument it does not honour")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_every_workspace_level_tool_is_excluded_by_derivation():
     """A tool that REFUSES a selected graph must not advertise one.
 
@@ -1179,6 +1266,7 @@ def test_analyze_anchors_route_through_the_dispatch_GRAPH_SELECTION_ARCHIVED():
         "that the analyze call can reuse")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_no_advertised_handler_names_the_workspace_default_itself():
     """The complement of the workspace-level derivation: HONOURED, not ignored.
 
@@ -1657,6 +1745,7 @@ def test_a_refusal_that_lands_MID_SEAM_does_not_emit_a_second_breach(monkeypatch
         f"one refusal recorded as {rows} instead of one truthful row")
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat registry assertion; live v2 coverage in test_mcp_v2_surface.py")
 def test_an_excluded_tool_is_not_a_graph_error_when_the_transport_refused(
         monkeypatch):
     """#9762: the VALIDATION half must not beat the transport's refusal either.

@@ -44,7 +44,7 @@ def _count(sdk, cypher: str, **params) -> int:
 def test_write_question_open_decision_menu_zero_selection_and_rankable(sdk_factory):
     sdk = sdk_factory()
     try:
-        filed = sdk.write_question(
+        filed = sdk._write_question(
             ["JSON", "YAML"],
             [
                 {"option_index": 0, "text": "JSON parses natively"},
@@ -117,7 +117,7 @@ def test_write_question_open_decision_menu_zero_selection_and_rankable(sdk_facto
         # decision and fails closed WITHOUT mutating the graph.
         nodes_before = _count(sdk, "MATCH (n) RETURN count(n)")
         with pytest.raises(ValueError, match="ambiguous"):
-            sdk.write_question(["A", "B"], ["supports?"], choice=None)
+            sdk._write_question(["A", "B"], ["supports?"], choice=None)
         assert _count(sdk, "MATCH (n) RETURN count(n)") == nodes_before
     finally:
         sdk.close()
@@ -129,7 +129,7 @@ def test_record_decision_refuses_goal_id_without_promote_to_work(sdk_factory):
         goal = sdk.create_entity(
             "object", "Goal without work promotion", objectKind="core:goal"
         )["node"]["id"]
-        filed = sdk.write_question(["JSON", "YAML"], [], choice=None)
+        filed = sdk._write_question(["JSON", "YAML"], [], choice=None)
         did = filed["decision_id"]
         chosen = filed["option_ids"][0]
         nodes_before = _count(sdk, "MATCH (n) RETURN count(n)")
@@ -138,7 +138,7 @@ def test_record_decision_refuses_goal_id_without_promote_to_work(sdk_factory):
         with pytest.raises(
             ValueError, match="goal_id requires promote_to_work=True"
         ):
-            sdk.record_decision(
+            sdk._record_decision(
                 decision_id=did,
                 selected_option_id=chosen,
                 goal_id=goal,
@@ -163,7 +163,7 @@ def test_select_decision_option_failed_link_leaves_draft_option_unpromoted(
 
     sdk = sdk_factory()
     try:
-        filed = sdk.write_question(["JSON", "YAML"], [], choice=None)
+        filed = sdk._write_question(["JSON", "YAML"], [], choice=None)
         did = filed["decision_id"]
         opt = filed["option_ids"][0]
 
@@ -174,7 +174,7 @@ def test_select_decision_option_failed_link_leaves_draft_option_unpromoted(
             decide_wiring, "_link_with_visibility", _fail_selection
         )
         with pytest.raises(ValueError, match="selection link failed"):
-            sdk.record_decision(decision_id=did, selected_option_id=opt)
+            sdk._record_decision(decision_id=did, selected_option_id=opt)
 
         row = _rows(sdk, "MATCH (o:Object {id:$id}) RETURN o.status", id=opt)[0]
         assert row[0] == "draft"
@@ -195,7 +195,7 @@ def test_promote_decision_option_rolls_back_selectedin_on_produces_failure(
 
     sdk = sdk_factory()
     try:
-        filed = sdk.write_question(["JSON", "YAML"], [], choice=None)
+        filed = sdk._write_question(["JSON", "YAML"], [], choice=None)
         did = filed["decision_id"]
         opt = filed["option_ids"][0]
         original_name = _rows(
@@ -211,7 +211,7 @@ def test_promote_decision_option_rolls_back_selectedin_on_produces_failure(
 
         monkeypatch.setattr(decide_wiring, "_link_with_visibility", _fail_produces)
         with pytest.raises(ValueError, match="produces write failed"):
-            sdk.record_decision(
+            sdk._record_decision(
                 decision_id=did,
                 selected_option_id=opt,
                 promote_to_work=True,
@@ -244,11 +244,11 @@ def test_record_decision_selection_and_work_promotion_writes_semantic_handoff(sd
         goal = sdk.create_entity(
             "object", "Ship a stable decision flow", objectKind="core:goal"
         )["node"]["id"]
-        filed = sdk.write_question(["JSON", "YAML"], [], choice=None)
+        filed = sdk._write_question(["JSON", "YAML"], [], choice=None)
         did = filed["decision_id"]
         chosen = filed["option_ids"][0]
 
-        result = sdk.record_decision(
+        result = sdk._record_decision(
             decision_id=did,
             selected_option_id=chosen,
             goal_id=goal,
@@ -303,12 +303,12 @@ def test_record_decision_selection_and_work_promotion_writes_semantic_handoff(sd
             "subject", "Reviewer", subjectKind="person"
         )["node"]["id"]
         artifact = sdk.create_entity(
-            "object", "Spec doc", objectKind="core:document"
+            "document", "Spec doc", documentKind="spec"
         )["node"]["id"]
         claim = sdk._create_point(
             "statement", "The decision flow is reviewed", status="live"
         )["id"]
-        approval = sdk.record_decision(
+        approval = sdk._record_decision(
             approver_id=approver, artifact_id=artifact, point_ids=[claim]
         )
         assert approval["event_id"]
@@ -342,7 +342,7 @@ def test_non_object_option_creation_uses_realises_and_produces_edges(sdk_factory
         )["node"]["id"]
         sdk.link_entities("consideredIn", point_opt, did)
 
-        result = sdk.record_decision(
+        result = sdk._record_decision(
             decision_id=did,
             selected_option_id=point_opt,
             goal_id=goal,

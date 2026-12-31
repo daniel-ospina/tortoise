@@ -59,7 +59,12 @@ import logging
 import threading
 from typing import NamedTuple
 
-from tortoise.entity_resolver import normalize_entity_name
+from tortoise.entity_resolver import (
+    _is_stale_canonical_name,
+    _pre_17487_fold,
+    _stored_or_name_fold,
+    normalize_entity_name,
+)
 from tortoise.live import _terminal_excluded
 
 logger = logging.getLogger(__name__)
@@ -233,6 +238,7 @@ def live_name_holder_ids(g, label: str, name: str, *,
                          name_props: tuple = ("name",),
                          also: tuple = (),
                          alias_of: tuple = (),
+                         canonical_also: tuple = (),
                          live_only: bool = True) -> list:
     """Every LIVE holder of ``name`` for ``label``, by ``n.id`` (raw).
 
@@ -264,13 +270,11 @@ def live_name_holder_ids(g, label: str, name: str, *,
                             case_insensitive=case_insensitive,
                             live_only=live_only,
                             name_props=name_props, also=also,
-                            alias_of=alias_of)
+                            alias_of=alias_of, canonical_also=canonical_also)
 
 
-def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
-                         node_id: str, *,
-                         name_props: tuple = ("name",)) -> None:
-    """Stamp a freshly minted ``node_id`` onto the single id-less LIVE holder.
+def _adopt_idless_holder(g, label: str, name: str, node_id: str, *, name_props: tuple) -> None:
+    """Stamp a unique name holder, leaving a sole alias-only match for a fresh mint.
 
     #3590 review F2: ``MERGE (o:Object {name:$name})`` (a legacy / raw /
     foreign writer's construction) mints a row with NO id. A create that merely
@@ -292,34 +296,60 @@ def _adopt_idless_holder(g, label: str, names: str | tuple[str, ...],
     concurrent create re-mints the very second carrier this prevents.
     """
     _require_identity_label(label)
-    # #12047 review F4: match on the SAME spelling that resolved. A folded
-    # lookup that found an id-less holder via `canonical_name` used to hand
-    # `_adopt_idless_holder` the folded VALUE but let it match `name` — so it
-    # adopted nothing and the create minted a twin beside the legacy row.
-    if isinstance(names, str):
-        names = (names,)
-    # ⛔ The holder may have been found through EITHER spelling (the raw surface
-    # form or its fold) on EITHER property — the union `_live_holders_same_entity`
-    # counts. Matching only one of those pairs is the F4 defect again, one rung
-    # out (#12047 review N1): a legacy row named "Legacy" found by the raw arm was
-    # matched with the FOLDED value and nothing was adopted.
-    spellings = [s for s in dict.fromkeys(names) if s]
-    if not spellings:
+    folded = normalize_entity_name(name)
+    legacy = _pre_17487_fold(name) if folded else None
+    if legacy == folded:
+        legacy = None
+    clause, params = _name_key_predicate(
+        "n",
+        name,
+        name_props=name_props,
+        also=(folded,) if folded else (),
+        alias_of=(folded,) if folded else (),
+        canonical_also=(legacy,) if legacy else (),
+    )
+    rows = g.query(
+        f"MATCH (n:{label}) WHERE {clause} AND {_terminal_excluded('n.status')} "
+        "AND n.id IS NULL RETURN ID(n), n.name, n.canonical_name, n.aliases",
+        params=params,
+    ).result_set
+    # The lossy legacy key can find unrelated rows (C++ and C# both stored as c).
+    matches = [row for row in rows or () if name_space_row_ok(*row[1:], name)]
+    if len(matches) != 1:
+        raise AmbiguousEntityName(label, name, ["<id-less>"])
+    iid, stored_name, canonical, _ = matches[0]
+    # An alias counts for ambiguity but cannot by itself adopt an id-less row.
+    name_match = stored_name == name or (bool(folded) and stored_name == folded)
+    stale = _is_stale_canonical_name(stored_name, canonical)
+    direct_canonical_match = bool(canonical) and not stale and canonical in (name, folded)
+    fold_canonical_match = (
+        bool(canonical)
+        and bool(folded)
+        and canonical in {k for k in (name, folded, legacy) if k}
+        and (
+            normalize_entity_name(stored_name) == folded
+            or _stored_or_name_fold(stored_name, canonical) == folded
+        )
+    )
+    canonical_match = direct_canonical_match or fold_canonical_match
+    if not (name_match or canonical_match):
         return
-    arms = " OR ".join(f"n.{prop} IN $names" for prop in name_props)
-    # #12047 round-4 finding 2: the adopted row also GAINS the folded key, in the
-    # same `SET`. Without it an adopted legacy row stays invisible to the folded
-    # rung and the next variant spelling mints the twin the adoption just avoided
-    # (an id-less row is `n.id IS NULL`, so nothing had ever written the key).
-    folded = normalize_entity_name(names[0] if isinstance(names, tuple) else names)
+    # A stale key can be the incoming literal even without a distinct legacy probe.
+    repair_key = canonical if stale else legacy
+    canonical_set = (
+        "    n.canonical_name = CASE WHEN n.canonical_name IS NULL "
+        "OR n.canonical_name = $legacy THEN $cn ELSE n.canonical_name END"
+        if repair_key
+        else "    n.canonical_name = coalesce(n.canonical_name, $cn)"
+    )
+    params = {"iid": iid, "id": node_id, "cn": folded}
+    if repair_key:
+        params["legacy"] = repair_key
     g.query(
-        f"MATCH (n:{label}) "
-        f"WHERE ({arms}) "
-        f"AND {_terminal_excluded('n.status')} "
-        "AND n.id IS NULL "
+        f"MATCH (n:{label}) WHERE ID(n) = $iid AND n.id IS NULL "
         "SET n.id = $id, "
-        "    n.canonical_name = coalesce(n.canonical_name, $cn)",
-        params={"names": spellings, "id": node_id, "cn": folded})
+        f"{canonical_set}",
+        params=params)
 
 
 #: One lock per ``(label, name)`` for the CREATE-side resolve-or-mint
@@ -669,10 +699,12 @@ def _name_holder_ids_same_entity(g, label: str, name: str, *,
     # silent WRONG WRITE: that shape strips punctuation without inserting a space,
     # so its key for "a-b" is "ab" — the same key the NEW fold gives "AB", and a
     # write of "a-b" then resolved onto an unrelated "AB" node. A merge the queue
-    # can never show (neither fold compares them equal). The repair path for
-    # legacy rows is the review flow, which already sees them — `scan_entities`
-    # re-folds `canonical_name or name` in Python, so such a pair IS queued, and
-    # `apply_entity_merge` then writes the new-shape key onto both nodes.
+    # can never show (neither fold compares them equal).
+    # #17487: a stored `canonical_name` equal to the PRE-#17487 (lossy) fold of the
+    # row's name (`C++` stored as `c`) is likewise NOT a legitimate key — the query
+    # may still match it, but `_name_holder_ids` drops it unless the row's raw name
+    # or an alias genuinely matches (see `_row_holds_name`), and a merge rewrites
+    # the stale key to the current fold.
     # One query, through the audited name-keyed primitive (`also=`), so a probe
     # for the lock/probe agreement (#3590) still sees every holder read and an
     # id-less row is counted per NODE (review F-B).
@@ -680,7 +712,9 @@ def _name_holder_ids_same_entity(g, label: str, name: str, *,
         g, label, name,
         name_props=("name", "canonical_name"),
         also=(folded,),
-        alias_of=(folded,))
+        alias_of=(folded,),
+        canonical_also=((_pre_17487_fold(name),)
+                        if _pre_17487_fold(name) not in ("", folded) else ()))
 
 
 def _live_holders_same_entity(g, label: str, name: str, *,
@@ -739,18 +773,20 @@ def live_holder_kinds(g, label: str, name: str) -> list[dict]:
     """
     _require_identity_label(label)
     folded = normalize_entity_name(name)
+    legacy = _pre_17487_fold(name)
     clause, params = _name_key_predicate(
         "n", name,
         name_props=("name", "canonical_name"),
         also=(folded,) if folded else (),
         alias_of=(folded,) if folded else (),
+        canonical_also=((legacy,) if legacy and legacy != folded else ()),
     )
     if not clause:
         return []
     kind_prop = "subjectKind" if label == "Subject" else "objectKind"
     rows = g.query(
         f"MATCH (n:{label}) WHERE {clause} AND {_terminal_excluded('n.status')} "
-        f"RETURN n.id, n.name, n.{kind_prop}",
+        f"RETURN n.id, n.name, n.{kind_prop}, n.canonical_name, n.aliases",
         params=params,
     ).result_set
     if rows:
@@ -770,8 +806,19 @@ def live_holder_kinds(g, label: str, name: str) -> list[dict]:
         return []
     by_id: dict[str, dict] = {}
     idless: list[dict] = []
+    spellings = [s for s in dict.fromkeys((name, folded)) if s]
+    _alias_spellings = [folded] if folded else []
     for row in rows:
         if not row:
+            continue
+        if not _row_holds_name(
+                row[1] if len(row) > 1 else None,
+                row[3] if len(row) > 3 else None,
+                row[4] if len(row) > 4 else None,
+                spellings=spellings,
+                alias_spellings=_alias_spellings,
+                folded=folded,
+                case_insensitive=False):
             continue
         rid = None if row[0] is None else str(row[0])
         rec = {
@@ -846,6 +893,7 @@ def kind_conflict_holds(g, refs) -> dict[int, dict]:
     conflicts for every member that has no matching live holder, so the outcome
     does not depend on payload order (no "choose the type by order"). A holder
     stored as `other`/unclassified is not a competing classification (#9572).
+    With no graph, only sibling classifications are considered.
     """
     from .kind_fallbacks import bare_kind, is_specific_kind, kinds_conflict
 
@@ -870,7 +918,7 @@ def kind_conflict_holds(g, refs) -> dict[int, dict]:
         # first would make the verdict depend on payload order.
         holders: list[dict] = []
         _seen_holders: set[tuple] = set()
-        for _spelling in dict.fromkeys(_m for _, _m, _ in members):
+        for _spelling in dict.fromkeys(_m for _, _m, _ in members) if g is not None else ():
             for _h in live_holder_kinds(g, label, _spelling):
                 _hk = (_h.get("id"), _h.get("name"), _h.get("kind"))
                 if _hk in _seen_holders:
@@ -1007,21 +1055,10 @@ def resolve_or_mint(g, label: str, name: str, *,
             return follow_resolved_from(g, label, str(holders[0])), False
         from .ids import ulid
         if holders:
-            # ONE LIVE holder, carrying NO id (a legacy / foreign / raw
-            # ``MERGE (n:Label {name:…})`` row). ⛔ ADOPT it, never mint beside
-            # it (#3590 review F2): a second live carrier makes every later
-            # create of this name refuse `AmbiguousEntityName`, with no
-            # by-name repair path — the name create-poisoned for good, and
-            # silently. Stamping the id here makes that row addressable, and
-            # the caller's write (which MERGEs on `id`) then folds onto it, so
-            # ONE carrier remains. `created=True` because the node carries no
-            # registration of its own: the caller's journal line is what makes
-            # the adopted id replayable.
-            adopted = ulid()
-            _adopt_idless_holder(
-                g, label, (name, normalize_entity_name(name)),
-                adopted, name_props=_props)
-            return adopted, True
+            # Both adoption and a fresh mint require a replayable registration.
+            node_id = ulid()
+            _adopt_idless_holder(g, label, name, node_id, name_props=_props)
+            return node_id, True
         # Zero live holders: mint an opaque id. The returned id is only half of
         # the contract: the WRITE that makes it visible must happen before this
         # lock is released, or a concurrent create passes the same empty-holder
@@ -1225,7 +1262,8 @@ def _name_key_predicate(var: str, name: str, *,
                         case_insensitive: bool = False,
                         name_props: tuple = ("name",),
                         also: tuple = (),
-                        alias_of: tuple = ()) -> tuple[str, dict]:
+                        alias_of: tuple = (),
+                        canonical_also: tuple = ()) -> tuple[str, dict]:
     """THE key space for "who holds this name": a WHERE clause + its params.
 
     #12120: one question — *which nodes hold this name* — is asked by readers
@@ -1264,6 +1302,16 @@ def _name_key_predicate(var: str, name: str, *,
             col = (f"toLower({var}.{prop})" if case_insensitive
                    else f"{var}.{prop}")
             arms.append(f"{col} = ${key}")
+    # #17487: a spelling that matches ONLY `canonical_name` — used to find a row
+    # whose stored key is the pre-#17487 fold (`C++` stored as `c`) when the
+    # request is its current fold (`c++`). `_name_holder_ids` post-filters these so
+    # a stale key can never match a DIFFERENT current entity (`C`).
+    for i, spelling in enumerate([s for s in dict.fromkeys(canonical_also) if s]):
+        key = f"ck{i}"
+        params[key] = spelling.lower() if case_insensitive else spelling
+        col = (f"toLower({var}.canonical_name)" if case_insensitive
+               else f"{var}.canonical_name")
+        arms.append(f"{col} = ${key}")
     if not arms:
         # #12047 review F4: "no spelling to match" is a ZERO-ROW answer, never a
         # degenerate predicate. `spellings` drops falsy names, so a blank `name`
@@ -1331,6 +1379,8 @@ def name_key_space_same_entity(
         # backend (#9599), which is why every other name-keyed read misses it too.
         # The answer stays; its ENGINE-DEPENDENCE is stated rather than implied.
         return "", {}
+    legacy = _pre_17487_fold(name)
+    canonical_also = ((legacy,) if legacy and legacy != folded else ())
     try:
         from .ep_visibility import is_id_visible, resolve_visible_ids
         _vis = resolve_visible_ids()
@@ -1339,13 +1389,15 @@ def name_key_space_same_entity(
     if _vis is None:
         return _name_key_predicate(
             var, name, name_props=("name", "canonical_name"),
-            also=(folded,), alias_of=(folded,))
+            also=(folded,), alias_of=(folded,),
+            canonical_also=canonical_also)
     # #17495: under an active visibility scope, drop hidden holders and only
     # match aliases whose provenance is caller-visible (no private-alias oracle).
     visible = _vis if isinstance(_vis, frozenset) else frozenset(_vis)
     name_where, params = _name_key_predicate(
         var, name, name_props=("name", "canonical_name"),
-        also=(folded,), alias_of=())
+        also=(folded,), alias_of=(),
+        canonical_also=canonical_also)
     params = dict(params)
     params["__scoped_visible_ids"] = sorted(visible)
     parts: list[str] = []
@@ -1471,38 +1523,88 @@ def _scope_filter_holder_ids(
                 raw_props, visible_ids=visible, entity=True)
         except Exception:
             continue
-        matched = False
-        for prop in name_props:
-            val = raw_props.get(prop)
-            if not isinstance(val, str):
-                continue
-            for spelling in spellings:
-                if case_insensitive:
-                    if val.casefold() == spelling.casefold():
-                        matched = True
-                        break
-                elif val == spelling:
-                    matched = True
-                    break
-            if matched:
-                break
-        if not matched and alias_spellings:
-            vis_aliases = filtered.get("aliases")
-            if isinstance(vis_aliases, str):
-                vis_aliases = [vis_aliases]
-            if isinstance(vis_aliases, (list, tuple)):
-                for alias in vis_aliases:
-                    if not isinstance(alias, str):
-                        continue
-                    for spelling in alias_spellings:
-                        if alias == spelling:
-                            matched = True
-                            break
-                    if matched:
-                        break
+        vis_aliases = filtered.get("aliases")
+        if isinstance(vis_aliases, str):
+            vis_aliases = [vis_aliases]
+        if not isinstance(vis_aliases, (list, tuple)):
+            vis_aliases = []
+        # #17487: name-side matching uses the same fold equivalence as the
+        # unscoped path (`_row_holds_name`), so a visible legacy row (stale
+        # canonical `c` for `C++`) is not dropped under a visibility scope.
+        # Aliases stay restricted to the caller-visible list above.
+        matched = _row_holds_name(
+            raw_props.get("name"),
+            (raw_props.get("canonical_name")
+             if "canonical_name" in name_props else None),
+            vis_aliases,
+            spellings=spellings,
+            alias_spellings=alias_spellings,
+            folded=normalize_entity_name(name) or None,
+            case_insensitive=case_insensitive,
+        )
         if matched:
             out.append(holder)
     return out
+
+
+def _row_holds_name(name_row, canonical_row, aliases_row, *,
+                    spellings, alias_spellings, folded: str | None = None,
+                    case_insensitive: bool) -> bool:
+    """Is a matched row a legitimate holder, not a stale-canonical-only hit?
+
+    #17487: a stored ``canonical_name`` written by the pre-#17487 fold matched
+    the query for the wrong key (``C++`` stored as ``c`` matched a request for
+    ``C``). A row is legitimate when ANY of these holds:
+
+    * its effective fold (:func:`_stored_or_name_fold`) equals the requested
+      ``folded`` key — true for a legacy row asked for its CURRENT fold
+      (``c++`` matches legacy ``C++``/``c``), false for a different entity
+      (``C`` has fold ``c``, legacy ``C++`` has ``c++``);
+    * its raw name matches a requested spelling (raw-name arm);
+    * one of its aliases matches an ``alias_of`` spelling (alias arm);
+    * a NON-stale ``canonical_name`` matches a requested spelling (a
+      caller-supplied key).
+    """
+    target = folded or ""
+    current = normalize_entity_name(name_row) if name_row is not None else ""
+    if target and (current == target or _stored_or_name_fold(
+            name_row, canonical_row) == target):
+        return True
+    aliases = (list(aliases_row)
+               if isinstance(aliases_row, (list, tuple, set)) else [])
+
+    def _eq(a, b) -> bool:
+        if case_insensitive:
+            return str(a).lower() == str(b).lower()
+        return str(a) == str(b)
+
+    if any(_eq(name_row or "", s) for s in spellings):
+        return True
+    if any(_eq(a, s) for a in aliases for s in alias_spellings):
+        return True
+    return bool(
+        canonical_row
+        and not _is_stale_canonical_name(name_row, canonical_row)
+        and any(_eq(canonical_row, s) for s in spellings))
+
+
+def name_space_row_ok(name_row, canonical_row, aliases_row, name: str, *,
+                      case_insensitive: bool = False) -> bool:
+    """Does a row matched by :func:`name_key_space_same_entity` really hold ``name``?
+
+    #17487: the Cypher clause cannot fold a row's own name, so a row matched only
+    through a stale pre-#17487 ``canonical_name`` (``C++`` stored as ``c``, asked
+    for as ``C``) is dropped here with the same predicate the id-reading twins
+    apply (:func:`_row_holds_name`).
+    """
+    folded = normalize_entity_name(name) or None
+    spellings = [s for s in dict.fromkeys((name, folded)) if s]
+    return _row_holds_name(
+        name_row, canonical_row, aliases_row,
+        spellings=spellings,
+        alias_spellings=[folded] if folded else [],
+        folded=folded,
+        case_insensitive=case_insensitive)
 
 
 def _name_holder_ids(g, label: str, name: str, *,
@@ -1510,7 +1612,8 @@ def _name_holder_ids(g, label: str, name: str, *,
                      live_only: bool,
                      name_props: tuple = ("name",),
                      also: tuple = (),
-                     alias_of: tuple = ()) -> list:
+                     alias_of: tuple = (),
+                     canonical_also: tuple = ()) -> list:
     """Raw holder ids for ``name`` (and any ``also`` spelling); ``live_only`` applies D2's.
 
     ``also`` widens the SAME query to more spellings of one entity's key — the
@@ -1520,24 +1623,42 @@ def _name_holder_ids(g, label: str, name: str, *,
     into another by a Python dedupe keyed on ``id``.
 
     The arms come from :func:`_name_key_predicate` — the ONE definition of the
-    name key space (#12120).
+    name key space (#12120). A row whose only match was a pre-#17487 stale
+    ``canonical_name`` is dropped unless it is the requested entity
+    (:func:`_row_holds_name`, #17487).
     """
     _require_identity_label(label)
     live_pred = f"AND {_terminal_excluded('n.status')} " if live_only else ""
     where, params = _name_key_predicate(
         "n", name, case_insensitive=case_insensitive, name_props=name_props,
-        also=also, alias_of=alias_of)
+        also=also, alias_of=alias_of, canonical_also=canonical_also)
     if not where:
         return []
     rows = g.query(
         f"MATCH (n:{label}) "
         f"WHERE {where} "
         f"{live_pred}"
-        "RETURN n.id",
+        "RETURN n.id, n.name, n.canonical_name, n.aliases",
         params=params).result_set
-    ids = [r[0] for r in rows]
+    spellings = [s for s in dict.fromkeys((name, *also)) if s]
+    alias_spellings = [s for s in dict.fromkeys(alias_of) if s]
+    target = normalize_entity_name(name) or None
+    check_canonical = "canonical_name" in name_props or bool(canonical_also)
+    out: list = []
+    for row in rows:
+        row_id = row[0]
+        if check_canonical and not _row_holds_name(
+                row[1] if len(row) > 1 else None,
+                row[2] if len(row) > 2 else None,
+                row[3] if len(row) > 3 else None,
+                spellings=spellings,
+                alias_spellings=alias_spellings,
+                folded=target,
+                case_insensitive=case_insensitive):
+            continue
+        out.append(row_id)
     return _scope_filter_holder_ids(
-        g, label, ids, name=name, name_props=name_props,
+        g, label, out, name=name, name_props=name_props,
         also=also, alias_of=alias_of, case_insensitive=case_insensitive,
     )
 
@@ -1546,7 +1667,8 @@ def all_name_holder_ids(g, label: str, name: str, *,
                         case_insensitive: bool = False,
                         name_props: tuple = ("name",),
                         also: tuple = (),
-                        alias_of: tuple = ()) -> list:
+                        alias_of: tuple = (),
+                        canonical_also: tuple = ()) -> list:
     """Every holder of ``name`` for ``label`` — ANY status (raw ids).
 
     The complement of :func:`live_name_holder_ids`: used ONLY to tell a
@@ -1563,7 +1685,7 @@ def all_name_holder_ids(g, label: str, name: str, *,
     return _name_holder_ids(g, label, name,
                             case_insensitive=case_insensitive, live_only=False,
                             name_props=name_props, also=also,
-                            alias_of=alias_of)
+                            alias_of=alias_of, canonical_also=canonical_also)
 
 
 def _endpoint_idents(g, value: str, *, include_url: bool) -> set:
@@ -1774,7 +1896,8 @@ def _record_if_any_holder(g, label: str, value: str,
                           *, predicate: str | None = None,
                           name_props: tuple = ("name",),
                           also: tuple = (),
-                          alias_of: tuple = ()) -> None:
+                          alias_of: tuple = (),
+                          canonical_also: tuple = ()) -> None:
     """Record a ``no-live-holder`` refusal iff ``value`` has ANY holder.
 
     Called only on the resolver's "no live holder" path: a name with at least
@@ -1788,7 +1911,8 @@ def _record_if_any_holder(g, label: str, value: str,
     if predicate is None:
         holders = all_name_holder_ids(
             g, label, value, case_insensitive=case_insensitive_name,
-            name_props=name_props, also=also, alias_of=alias_of)
+            name_props=name_props, also=also, alias_of=alias_of,
+            canonical_also=canonical_also)
     else:
         holders = [r[0] for r in g.query(
             f"MATCH (n) WHERE {predicate} "
@@ -1807,6 +1931,7 @@ def resolve_entity_id(g, label: str, value: str | None, *,
                       record_misses: bool = True,
                       also: tuple = (),
                       alias_of: tuple = (),
+                      canonical_also: tuple = (),
                       live_only: bool = True) -> str | None:
     """Route-then-refuse: the single live id for an id-or-name coordinate.
 
@@ -1884,7 +2009,8 @@ def resolve_entity_id(g, label: str, value: str | None, *,
         live_name_holder_ids(g, label, value,
                              case_insensitive=case_insensitive_name,
                              name_props=name_props, also=also,
-                             alias_of=alias_of, live_only=live_only))
+                             alias_of=alias_of, canonical_also=canonical_also,
+                             live_only=live_only))
     if len(by_name) > 1:
         # ⛔ `record_misses=False` suppresses the RECORD, never the refusal: an
         # ambiguous lookup is a real answer, and returning None would let a
@@ -1906,7 +2032,7 @@ def resolve_entity_id(g, label: str, value: str | None, *,
     if record_misses:
         _record_if_any_holder(g, label, value, case_insensitive_name,
                               name_props=name_props, also=also,
-                              alias_of=alias_of)
+                              alias_of=alias_of, canonical_also=canonical_also)
     return None
 
 
@@ -1939,11 +2065,14 @@ def resolve_entity_id_same_entity(g, label: str, value: str | None, *,
                                  record_misses=record_misses,
                                  case_insensitive_name=case_insensitive_name,
                                  live_only=live_only)
+    legacy = _pre_17487_fold(value) if value else ""
     return resolve_entity_id(
         g, label, value, addressing=addressing, record_misses=record_misses,
         case_insensitive_name=case_insensitive_name,
         name_props=("name", "canonical_name"), also=(folded,),
-        alias_of=(folded,), live_only=live_only)
+        alias_of=(folded,),
+        canonical_also=((legacy,) if legacy and legacy != folded else ()),
+        live_only=live_only)
 
 
 #: A document is a ``:Source`` carrying ``documentKind`` (D10, ONTOLOGY v3.15

@@ -1001,7 +1001,8 @@ one session were refused on an idle-looking box, and the investigation into them
 The body carries
 
 ```json
-"capture": {"in_flight": 0, "max_in_flight": 16, "workers": 4, "capacity_refused_total": 0,
+"capture": {"in_flight": 0, "physical_workers_active": 0, "max_in_flight": 16, "workers": 4,
+            "capacity_refused_total": 0,
             "last_refused_at": null, "refusing": false, "refusal_window_s": 300.0,
             "code": "capture_capacity_saturated", "retry_after": 30,
             "intake": {"enabled": true, "accepted": 0, "completed": 0, "failed": 0,
@@ -1068,6 +1069,13 @@ Four properties, because each is a different misread:
   at a 16K budget). So a steady `in_flight` with a low arrival rate is the signature of long
   extractions, not of a flood.
 - **`error` is `null` on a good read.** `null` on the counters means the read failed, not zero.
+- **`physical_workers_active` is the PHYSICAL half of the same gate** (#17817). `in_flight` is a
+  logical admission slot and is RECLAIMED by the watchdog when a capture overruns its bound — that
+  says nothing about whether the pool thread it sits on is free (CPython cannot cancel a started
+  thread). `physical_workers_active` counts pool threads actually RUNNING a capture callable and is
+  released only when that callable returns, so `in_flight` low with `physical_workers_active` at
+  `workers` is the signature of a reclaimed slot whose worker is still parked. Both keys are `null`
+  on the degraded arm.
 
 ```bash
 curl -sS https://api.premiselabs.co/health | jq '.capture'
@@ -2251,6 +2259,22 @@ when the team turned extraction OFF in the dashboard (#4258, default ON). The re
 product path (#822) and there is no fallback, so with no key no memory points
 are produced. This section is the ops contract for making sure extraction is
 enabled.
+
+### Paid extraction rollout
+
+Keep `TORTOISE_ARM_PAID_EXTRACTION_CAP=0` until the `org_credit_ledger`
+migration has committed and the service role can reach `credit_summary`,
+`credit_month_usage` and `credit_meter_capture`. Restart all workers with
+the flag enabled together. A hosted worker that finds the summary RPC
+missing at startup retains the included hard cap and legacy meter until
+restart. Other probe failures block startup. Verify the migration before
+retrying. Keep funding disabled until all workers use the ledger.
+
+A `credit-paused` receipt stores turns without extracting. Inspect
+`credit_pause_reason` for `cap`, `balance` or `unavailable`. For
+`unavailable`, check usage reads and meter failures before retrying.
+A `m2-retry-deferred` receipt leaves the stored session pending another
+extraction attempt. Neither receipt confirms successful extraction.
 
 ### Env keys (set on `tortoise-y4mjjq`/Fly; GitHub Actions secrets are the source)
 

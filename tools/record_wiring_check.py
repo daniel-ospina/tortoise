@@ -79,7 +79,9 @@ import ast
 import contextlib
 import json
 import sys
+from contextvars import ContextVar
 from pathlib import Path
+from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = REPO_ROOT / "tortoise"
@@ -159,18 +161,122 @@ def _iter_package_modules() -> list[Path]:
     return sorted(p for p in PACKAGE.rglob("*.py") if p.is_file())
 
 
-def _imported_names(tree: ast.AST) -> set[str]:
+class _PackageScan(NamedTuple):
+    callers: list[dict[str, object]]
+    parse_problems: list[str]
+    position_problems: list[str]
+    ordinal_problems: list[str]
+    journal_skip_problems: list[str]
+
+
+#: One scan slot per `check()` invocation; empty outside a check so a direct
+#: rule call never reads a tree measured by an earlier call (#17750).
+_SCAN_SCOPE: ContextVar[list[_PackageScan] | None] = ContextVar(
+    "record_wiring_scan_scope", default=None)
+
+
+def _scan_package() -> _PackageScan:
+    """Read and parse each non-record package module once, running every
+    per-module rule on that tree (#17750).
+
+    `check()` asks four module-wide questions (production callers, position
+    deferral, ordinal provenance, journal-skip forwarding). Each rule used to
+    walk and parse the whole package itself, so one `check()` parsed every
+    module four times and four checks consumed about a quarter of the required
+    `test-record-postgres` budget. Findings stay per-rule and independent; only
+    the read/parse is shared.
+    """
+    callers: list[dict[str, object]] = []
+    parse_problems: list[str] = []
+    position_problems: list[str] = []
+    ordinal_problems: list[str] = []
+    journal_skip_problems: list[str] = []
+    for path in _iter_package_modules():
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        if path.stem in _RECORD_STEMS:
+            continue
+        try:
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=rel)
+        except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+            parse_problems.append(f"{rel}: could not be parsed ({exc})")
+            continue
+        # Neither resolution arm can reach the record module without one of
+        # these names in the source; skip the AST walks for unrelated modules.
+        if ("record_writer" not in source
+                and "record_projection" not in source):
+            continue
+        names, modules, functions = _import_scan(tree)
+        bindings = (modules, functions)
+        scoped_calls = _calls_by_scope(tree)
+        calls = [call for _scope, call in scoped_calls]
+        if _imports_the_record(names) or modules or functions:
+            called = sorted(_record_calls(tree, bindings=bindings, calls=calls))
+            if called:
+                callers.append({"module": rel, "calls": called})
+        position_problems.extend(position_problems_for_module(
+            tree, rel, bindings=bindings, calls=calls))
+        ordinal_problems.extend(ordinal_argument_problems(
+            tree, rel, bindings=bindings, scoped_calls=scoped_calls))
+        journal_skip_problems.extend(journal_skip_forwarding_problems(
+            tree, rel, bindings=bindings, scoped_calls=scoped_calls))
+    return _PackageScan(callers, parse_problems, position_problems,
+                        ordinal_problems, journal_skip_problems)
+
+
+def _package_scan_results() -> _PackageScan:
+    scope = _SCAN_SCOPE.get()
+    if scope:
+        return scope[0]
+    results = _scan_package()
+    if scope is not None:
+        scope.append(results)
+    return results
+
+
+@contextlib.contextmanager
+def _scan_scope():
+    token = _SCAN_SCOPE.set([])
+    try:
+        yield
+    finally:
+        _SCAN_SCOPE.reset(token)
+
+
+def _import_scan(tree: ast.AST) -> tuple[
+        set[str], dict[str, str], dict[str, tuple[str, str]]]:
+    """One AST walk for imported names AND record-module bindings."""
     names: set[str] = set()
+    modules: dict[str, str] = {}
+    functions: dict[str, tuple[str, str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 names.add(alias.name)
+                stem = alias.name.split(".")[-1]
+                if stem not in _RECORD_STEMS:
+                    continue
+                local = alias.asname or (
+                    alias.name.split(".")[0] if "." in alias.name
+                    else alias.name)
+                modules[local] = stem
         elif isinstance(node, ast.ImportFrom):
             if node.module:
                 names.add(node.module)
             for alias in node.names:
                 names.add(alias.name)
-    return names
+                stem = alias.name.split(".")[-1]
+                if stem in _RECORD_STEMS:
+                    modules[alias.asname or alias.name] = stem
+                    continue
+                owner = (node.module or "").split(".")[-1]
+                if owner in _RECORD_STEMS:
+                    functions[alias.asname or alias.name] = (owner, alias.name)
+    return names, modules, functions
+
+
+def _imported_names(tree: ast.AST) -> set[str]:
+    return _import_scan(tree)[0]
 
 
 def _call_name(node: ast.Call) -> str | None:
@@ -204,32 +310,7 @@ def _record_bindings(
     Resolving each module's own import table closes that without a second list
     of module names.
     """
-    modules: dict[str, str] = {}
-    functions: dict[str, tuple[str, str]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                stem = alias.name.split(".")[-1]
-                if stem not in _RECORD_STEMS:
-                    continue
-                # `import tortoise.record_writer` binds `tortoise`, so the
-                # spelling is `tortoise.record_writer.write_records(…)` —
-                # resolved by the dotted-path branch below.
-                local = alias.asname or (
-                    alias.name.split(".")[0] if "." in alias.name
-                    else alias.name)
-                modules[local] = stem
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                stem = alias.name.split(".")[-1]
-                if stem in _RECORD_STEMS:
-                    # `from . import record_writer [as rw]`
-                    modules[alias.asname or alias.name] = stem
-                    continue
-                owner = (node.module or "").split(".")[-1]
-                if owner in _RECORD_STEMS:
-                    # `from .record_writer import write_records [as wr]`
-                    functions[alias.asname or alias.name] = (owner, alias.name)
+    modules, functions = _import_scan(tree)[1:]
     return modules, functions
 
 
@@ -281,11 +362,14 @@ def _resolve_record_call(
     return None, None
 
 
-def _record_calls(tree: ast.AST) -> set[str]:
+def _record_calls(
+        tree: ast.AST, *,
+        bindings: tuple[dict[str, str], dict[str, tuple[str, str]]] | None = None,
+        calls: list[ast.Call] | None = None) -> set[str]:
     """Calls reached THROUGH the record module (never a bare name collision)."""
-    modules, functions = _record_bindings(tree)
+    modules, functions = bindings or _record_bindings(tree)
     found: set[str] = set()
-    for node in ast.walk(tree):
+    for node in (calls if calls is not None else ast.walk(tree)):
         if isinstance(node, ast.Call):
             owner, name = _resolve_record_call(node, modules, functions)
             if owner is not None and name in _CALL_NAMES:
@@ -295,24 +379,8 @@ def _record_calls(tree: ast.AST) -> set[str]:
 
 def find_production_callers() -> tuple[list[dict[str, object]], list[str]]:
     """Modules in the package that import AND call the record's write half."""
-    callers: list[dict[str, object]] = []
-    problems: list[str] = []
-    for path in _iter_package_modules():
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        if path.stem in _RECORD_STEMS:
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        except (OSError, SyntaxError, UnicodeDecodeError) as exc:
-            problems.append(f"{rel}: could not be parsed ({exc})")
-            continue
-        if not (_imports_the_record(_imported_names(tree))
-                or any(_record_bindings(tree))):
-            continue
-        called = sorted(_record_calls(tree))
-        if called:
-            callers.append({"module": rel, "calls": called})
-    return callers, problems
+    results = _package_scan_results()
+    return list(results.callers), list(results.parse_problems)
 
 
 def layer_writers() -> tuple[dict[str, list[str]], list[str]]:
@@ -673,7 +741,10 @@ def _references_ordinal(value: ast.expr | None) -> bool:
     return ast.unparse(value) in _ORDINAL_EXPRESSION_FORMS
 
 
-def position_problems_for_module(tree: ast.AST, rel: str) -> list[str]:
+def position_problems_for_module(
+        tree: ast.AST, rel: str, *,
+        bindings: tuple[dict[str, str], dict[str, tuple[str, str]]] | None = None,
+        calls: list[ast.Call] | None = None) -> list[str]:
     """Every `position`-taking record call in ONE module must bind `False`.
 
     The walker below feeds this the real tree; the tests feed it synthetic
@@ -682,9 +753,9 @@ def position_problems_for_module(tree: ast.AST, rel: str) -> list[str]:
     only proves the rule is SATISFIED — a rule mutated to `return []` stayed
     green, #9231 review P2).
     """
-    modules, functions = _record_bindings(tree)
+    modules, functions = bindings or _record_bindings(tree)
     problems: list[str] = []
-    for node in ast.walk(tree):
+    for node in (calls if calls is not None else ast.walk(tree)):
         if not isinstance(node, ast.Call):
             continue
         owner, name = _resolve_record_call(node, modules, functions)
@@ -724,17 +795,7 @@ def production_callers_defer_the_position() -> list[str]:
     it takes the ORDINAL (`seq`) and derives the flag internally, which is the
     point of a single door (and what lets layer 1 be written on the live path).
     """
-    problems: list[str] = []
-    for path in _iter_package_modules():
-        if path.stem in _RECORD_STEMS:
-            continue
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        except (OSError, SyntaxError, UnicodeDecodeError):
-            continue  # `find_production_callers` already reports this
-        problems.extend(position_problems_for_module(tree, rel))
-    return problems
+    return list(_package_scan_results().position_problems)
 
 
 def live_call_sites_pass_the_ordinal() -> list[str]:
@@ -755,17 +816,7 @@ def live_call_sites_pass_the_ordinal() -> list[str]:
     `TypeError`, not a silent `None`) or (b) assigned in the same scope from a
     journal `append(...)` call (the append IS the ordinal's only source).
     """
-    problems: list[str] = []
-    for path in _iter_package_modules():
-        if path.stem in _RECORD_STEMS:
-            continue
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        except (OSError, SyntaxError, UnicodeDecodeError):
-            continue  # `find_production_callers` already reports this
-        problems.extend(ordinal_argument_problems(tree, rel))
-    return problems
+    return list(_package_scan_results().ordinal_problems)
 
 
 def the_door_reads_the_allocate_flag(
@@ -924,16 +975,20 @@ def the_door_reads_the_allocate_flag(
     return problems
 
 
-def ordinal_argument_problems(tree: ast.AST, rel: str) -> list[str]:
+def ordinal_argument_problems(
+        tree: ast.AST, rel: str, *,
+        bindings: tuple[dict[str, str], dict[str, tuple[str, str]]] | None = None,
+        scoped_calls: list[tuple[ast.AST, ast.Call]] | None = None) -> list[str]:
     """The per-module half of :func:`live_call_sites_pass_the_ordinal`.
 
     Synthetic-module shaped (like :func:`position_problems_for_module`), because
     a rule that is only ever run against a complying tree cannot be proven to
     fire.
     """
-    modules, functions = _record_bindings(tree)
+    modules, functions = bindings or _record_bindings(tree)
     problems: list[str] = []
-    for scope, call in _calls_by_scope(tree):
+    for scope, call in (scoped_calls if scoped_calls is not None
+                        else _calls_by_scope(tree)):
         owner, name = _resolve_record_call(call, modules, functions)
         if owner is None or name != _LIVE_DOOR:
             continue
@@ -1356,7 +1411,10 @@ def the_chokepoint_skips_the_append(module_path: Path | None = None) -> list[str
     return problems
 
 
-def journal_skip_forwarding_problems(tree: ast.AST, rel: str) -> list[str]:
+def journal_skip_forwarding_problems(
+        tree: ast.AST, rel: str, *,
+        bindings: tuple[dict[str, str], dict[str, tuple[str, str]]] | None = None,
+        scoped_calls: list[tuple[ast.AST, ast.Call]] | None = None) -> list[str]:
     """The per-module half of :func:`live_call_sites_forward_the_journal_skip`.
 
     Synthetic-module shaped (like :func:`position_problems_for_module`), because
@@ -1373,9 +1431,10 @@ def journal_skip_forwarding_problems(tree: ast.AST, rel: str) -> list[str]:
     same rule :func:`the_chokepoint_skips_the_append` fact 4 applies at the
     chokepoint.
     """
-    modules, functions = _record_bindings(tree)
+    modules, functions = bindings or _record_bindings(tree)
     problems: list[str] = []
-    for scope, call in _calls_by_scope(tree):
+    for scope, call in (scoped_calls if scoped_calls is not None
+                        else _calls_by_scope(tree)):
         owner, name = _resolve_record_call(call, modules, functions)
         if owner is None or name != _LIVE_DOOR:
             continue
@@ -1449,92 +1508,83 @@ def live_call_sites_forward_the_journal_skip() -> list[str]:
     sites.
     """
     problems = the_chokepoint_skips_the_append()
-    for path in _iter_package_modules():
-        if path.stem in _RECORD_STEMS:
-            continue
-        rel = path.relative_to(REPO_ROOT).as_posix()
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        except (OSError, SyntaxError, UnicodeDecodeError):
-            continue  # `find_production_callers` already reports this
-        problems.extend(journal_skip_forwarding_problems(tree, rel))
+    problems.extend(_package_scan_results().journal_skip_problems)
     return problems
 
 
 def check() -> tuple[int, dict[str, object]]:
     """The whole gate: read the tree, import the fold, return `(exit code, report)`.
 
-    NOT memoised (it was documented as memoised once, which was false — the
-    docstring described a cache that did not exist, #9231 review P2). A caller
-    that needs it twice should hold the result: the import dominates the cost
-    and `sys.path` is not appended twice, but a verdict tool that silently
-    re-reads a tree it just measured is a stale answer waiting to happen, so no
-    cache is offered.
+    The shared package scan is scoped to THIS invocation (`_scan_scope`) and
+    reset in `finally`, so each call reads the current tree and a later call or
+    direct rule call never sees a cached verdict (#17750). `check()` itself is
+    not memoised across calls.
     """
-    callers, parse_problems = find_production_callers()
-    writers, fold_problems = layer_writers()
+    with _scan_scope():
+        callers, parse_problems = find_production_callers()
+        writers, fold_problems = layer_writers()
 
-    gaps = []
-    declared_gaps: list[dict[str, str]] = []
-    for layer, tables in LAYERS.items():
-        for table in tables:
+        gaps = []
+        declared_gaps: list[dict[str, str]] = []
+        for layer, tables in LAYERS.items():
+            for table in tables:
+                if writers.get(table):
+                    continue
+                deferral = DECLARED_GAPS.get(table)
+                if deferral:
+                    declared_gaps.append(
+                        {"layer": layer, "table": table, "deferral": deferral})
+                else:
+                    gaps.append(
+                        f"{layer} layer has NO writer: {table} is not written by "
+                        "any record type in RECORD_MUTATIONS"
+                    )
+        # A STALE exemption is a FAILURE, not a permanent licence (#9231 review P2):
+        # `DECLARED_GAPS` is the one lever that can turn this gate from exit 1 to
+        # exit 0 (delete the sole failure a missing layer produces), so it must not
+        # outlive the reason it was granted. The day `journal_event` gains a live
+        # writer, #9190 is done and this entry has to go — silently keeping it would
+        # hide the NEXT table that lost its writer.
+        for table, deferral in DECLARED_GAPS.items():
             if writers.get(table):
-                continue
-            deferral = DECLARED_GAPS.get(table)
-            if deferral:
-                declared_gaps.append(
-                    {"layer": layer, "table": table, "deferral": deferral})
-            else:
                 gaps.append(
-                    f"{layer} layer has NO writer: {table} is not written by "
-                    "any record type in RECORD_MUTATIONS"
+                    f"DECLARED_GAPS is STALE: {table} HAS a writer now "
+                    f"({', '.join(sorted(set(writers[table])))}), so the deferral "
+                    f"({deferral.splitlines()[0][:60]}…) must be removed — a "
+                    "standing exemption turns a future missing writer into a pass"
                 )
-    # A STALE exemption is a FAILURE, not a permanent licence (#9231 review P2):
-    # `DECLARED_GAPS` is the one lever that can turn this gate from exit 1 to
-    # exit 0 (delete the sole failure a missing layer produces), so it must not
-    # outlive the reason it was granted. The day `journal_event` gains a live
-    # writer, #9190 is done and this entry has to go — silently keeping it would
-    # hide the NEXT table that lost its writer.
-    for table, deferral in DECLARED_GAPS.items():
-        if writers.get(table):
-            gaps.append(
-                f"DECLARED_GAPS is STALE: {table} HAS a writer now "
-                f"({', '.join(sorted(set(writers[table])))}), so the deferral "
-                f"({deferral.splitlines()[0][:60]}…) must be removed — a "
-                "standing exemption turns a future missing writer into a pass"
+        position_problems = (live_door_writes_the_journals_position()
+                             + retry_wrapper_forwards_the_seam_flags()
+                             + live_call_sites_pass_the_ordinal()
+                             + production_callers_defer_the_position()
+                             + the_door_reads_the_allocate_flag()
+                             + live_call_sites_forward_the_journal_skip())
+
+        report: dict[str, object] = {
+            "production_callers": callers,
+            "layer_writers": {t: sorted(set(types)) for t, types in writers.items()},
+            "gaps": gaps,
+            "declared_gaps": declared_gaps,
+            "parse_problems": parse_problems,
+            "fold_problems": fold_problems,
+            "position_problems": position_problems,
+        }
+
+        if parse_problems or fold_problems:
+            report["verdict"] = "CANNOT ANSWER"
+            return 2, report
+        if not callers:
+            report["verdict"] = "NOT WIRED"
+            report["reason"] = (
+                "no module inside tortoise/ imports AND calls the record's write "
+                "half — the record has no production call site (#9078)"
             )
-    position_problems = (live_door_writes_the_journals_position()
-                         + retry_wrapper_forwards_the_seam_flags()
-                         + live_call_sites_pass_the_ordinal()
-                         + production_callers_defer_the_position()
-                         + the_door_reads_the_allocate_flag()
-                         + live_call_sites_forward_the_journal_skip())
-
-    report: dict[str, object] = {
-        "production_callers": callers,
-        "layer_writers": {t: sorted(set(types)) for t, types in writers.items()},
-        "gaps": gaps,
-        "declared_gaps": declared_gaps,
-        "parse_problems": parse_problems,
-        "fold_problems": fold_problems,
-        "position_problems": position_problems,
-    }
-
-    if parse_problems or fold_problems:
-        report["verdict"] = "CANNOT ANSWER"
-        return 2, report
-    if not callers:
-        report["verdict"] = "NOT WIRED"
-        report["reason"] = (
-            "no module inside tortoise/ imports AND calls the record's write "
-            "half — the record has no production call site (#9078)"
-        )
-        return 1, report
-    if gaps or position_problems:
-        report["verdict"] = "NOT WIRED"
-        return 1, report
-    report["verdict"] = "WIRED"
-    return 0, report
+            return 1, report
+        if gaps or position_problems:
+            report["verdict"] = "NOT WIRED"
+            return 1, report
+        report["verdict"] = "WIRED"
+        return 0, report
 
 
 def main(argv: list[str] | None = None) -> int:

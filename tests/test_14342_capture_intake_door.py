@@ -284,7 +284,7 @@ def test_a_gate_refusal_from_the_saturated_door_still_records_last_error(
         ha, "_record_capture_last_error",
         lambda org_id, harness, detail: recorded.append((org_id, harness, detail)))
 
-    async def _no_harness(_org, _sid):
+    async def _no_harness(_org, _sid, **_kwargs):
         return None
 
     monkeypatch.setattr(ha, "_stored_session_harness", _no_harness)
@@ -786,6 +786,92 @@ def test_a_partial_extraction_is_not_deleted_as_a_completed_turn(
         f"the row carries no reason for the requeue: {rows[0].last_error!r}")
     assert os.path.exists(staged_path), (
         "the staged body was unlinked — the durable copy of the turn is gone")
+
+
+def test_a_processing_paused_capture_is_not_deleted_as_a_completed_turn(
+    monkeypatch: pytest.MonkeyPatch, intake, intake_clock,
+) -> None:
+    """A paused extraction stored the raw session but still owes extraction.
+
+    The receipt is `status: ok` with no errors, so the drain would delete the
+    row and staged body while the client already pruned its copy on the 202 —
+    permanently dropping that turn's extraction instead of retrying it.
+    """
+    import os
+
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    row = intake.rows()[0]
+    staged_path = row.staged_path
+    assert os.path.exists(staged_path)
+
+    async def _paused(_body, _request, _org, slot=None, state=None,
+                      deferred_resume=False, gate_only=False,
+                      ingest_charged=False):
+        return {"status": "ok", "errors": [],
+                "extraction_mode": "processing-paused",
+                "processing_pause_reason": "starter"}
+
+    async def _fail(org, item, exc):
+        q = ci.CaptureIntake(store=intake,
+                             counters=ha._CAPTURE_INTAKE_COUNTERS,
+                             now=(lambda: intake_clock["t"]),
+                             stage_root=(lambda: None))
+        return q.fail(item, f"{type(exc).__name__}: {exc}")
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _paused)
+    monkeypatch.setattr(ha, "_capture_intake_fail_sync", _fail)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+
+    asyncio.run(ha._capture_intake_drain(_org(), "org_1", "org_1:org_1"))
+
+    rows = intake.rows()
+    assert len(rows) == 1, (
+        "a paused extraction deleted the queue row — the accepted turn's "
+        "extraction is gone with no retry and no visible `failed` row")
+    assert rows[0].state == "queued" and rows[0].attempts == 1
+    assert "paused" in (rows[0].last_error or "")
+    assert os.path.exists(staged_path), (
+        "the staged body was unlinked — the durable copy of the turn is gone")
+
+
+@pytest.mark.parametrize("mode", ["credit-paused", "m2-retry-deferred"])
+def test_a_credit_paused_receipt_is_deferred_not_deleted(
+    monkeypatch: pytest.MonkeyPatch, intake, intake_clock, mode,
+) -> None:
+    """P1: a deferred receipt skipped extraction, so the queue
+    must keep the row and staged body for a retry rather than finish() them."""
+    import os
+
+    _saturated(monkeypatch)
+    asyncio.run(ha.capture_session(_body(1), None, _org()))
+    row = intake.rows()[0]
+    staged_path = row.staged_path
+
+    async def _paused(_body, _request, _org, slot=None, state=None,
+                      deferred_resume=False, gate_only=False,
+                      ingest_charged=False):
+        return {"status": "ok", "extraction_mode": mode,
+                "errors": [], "warnings": []}
+
+    async def _fail(org, item, exc):
+        q = ci.CaptureIntake(store=intake,
+                             counters=ha._CAPTURE_INTAKE_COUNTERS,
+                             now=(lambda: intake_clock["t"]),
+                             stage_root=(lambda: None))
+        return q.fail(item, f"{type(exc).__name__}: {exc}")
+
+    monkeypatch.setattr(ha, "_capture_session_impl", _paused)
+    monkeypatch.setattr(ha, "_capture_intake_fail_sync", _fail)
+    monkeypatch.setattr(ha, "_reserve_capture_slot", lambda _k=None: _Slot())
+
+    asyncio.run(ha._capture_intake_drain(_org(), "org_1", "org_1:org_1"))
+
+    rows = intake.rows()
+    assert len(rows) == 1, "a credit pause deleted the queue row"
+    assert rows[0].state == "queued" and rows[0].attempts == 1
+    assert mode in (rows[0].last_error or "")
+    assert os.path.exists(staged_path), "the staged body was unlinked"
 
 
 def test_the_published_intake_counters_do_not_lose_increments(

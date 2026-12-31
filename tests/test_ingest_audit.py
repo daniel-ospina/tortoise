@@ -302,6 +302,7 @@ def test_audit_mcp_mirror(sdk, monkeypatch):
         mcp_mod._get_org_sdk = orig
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_audit_tool_registry_surface():
     """A13 SC5 surface: the mirror tools are registered, read-only, and
     HTTP-accessible (a read surface)."""

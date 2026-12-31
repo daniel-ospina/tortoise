@@ -156,8 +156,8 @@ Next: connect your agent (step 4)
   <div class="note">
     <strong>Setup guide:</strong> after setup, give your agent the Tortoise
     setup guide — it identifies your harness, connects the MCP server, and verifies the connection with
-    <code>tortoise_graph_overview(section="graphs")</code> and
-    <code>tortoise_graph_overview(section="health")</code>. Read it at
+    <code>tortoise_read_tool(name="graph_overview", arguments={"section": "graphs"})</code> and
+    <code>tortoise_read_tool(name="graph_overview", arguments={"section": "summary"})</code>. Read it at
     <code><a href="https://premiselabs.co/setup.md" target="_blank" rel="noopener">premiselabs.co/setup.md</a></code>
     (it is a document your agent reads — never an installed skill) or run
     <code class="cmd">tortoise onboard</code> and copy the URL it prints.

@@ -57,7 +57,7 @@ def _point_count(sdk: TortoiseSDK, content: str) -> int:
 
 # ── embedded / SDK lane ────────────────────────────────────────────────────
 
-def _run_pair_create(sdk: TortoiseSDK, content: str) -> list[str | None]:
+def _run_pair_create(sdk: TortoiseSDK, content: str, **props) -> list[str | None]:
     barrier = threading.Barrier(2)
     ids: list[str | None] = [None, None]
     errors: list[BaseException] = []
@@ -66,7 +66,7 @@ def _run_pair_create(sdk: TortoiseSDK, content: str) -> list[str | None]:
             _barrier=barrier, _ids=ids, _errors=errors) -> None:
         try:
             _barrier.wait(timeout=10)
-            point = _sdk._create_point("statement", _content, dedup=True)
+            point = _sdk._create_point("statement", _content, dedup=True, **props)
             _ids[slot] = point.get("id")
         except BaseException as exc:
             _errors.append(exc)
@@ -94,6 +94,20 @@ def test_concurrent_identical_creates_mint_exactly_one_point(sdk_factory):
                 f"round {round_no}: writers returned different ids {ids!r}")
         finally:
             sdk.close()
+
+
+def test_17669_concurrent_and_nested_retries_share_the_stored_kind(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        content = "Concurrent observations of the same event"
+        ids = _run_pair_create(sdk, content, pointKind="observation")
+        retry = sdk._create_point(
+            "statement", content, dedup=True, props={"pointKind": "observation"})
+        assert _point_count(sdk, content) == 1
+        assert ids[0] == ids[1] == retry["folded_into"] == retry["id"]
+        assert retry["pointKind"] == "observation"
+    finally:
+        sdk.close()
 
 
 def test_concurrent_key_and_content_writer_fold_to_one_point(sdk_factory):
@@ -573,6 +587,135 @@ def test_concurrent_record_writers_mint_one_point_across_processes(
     finally:
         sdk_a.close()
         sdk_b.close()
+
+
+@pytest.fixture
+def record_alias_sdk(tmp_path, monkeypatch):
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _record_db,
+        _seed_tenant,
+    )
+
+    tenant = _new_tenant()
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    sdk = TortoiseSDK(db_path=str(tmp_path / "alias.db"),
+                      event_log_path=str(tmp_path / "alias.jsonl"))
+    sdk._record_tenant = tenant
+    try:
+        cap = svc.CLAIM_CANDIDATE_BUDGET * 8
+        sdk._get_proj().g.query(
+            "UNWIND range(1, $count) AS i CREATE (:Point {id:'n'+tostring(i), "
+            "pointKind:'observation', content:'noise'+tostring(i), updatedAt:'9999-01-01'})",
+            params={"count": cap})
+        yield sdk
+    finally:
+        sdk.close()
+        # The record pool is process-global; hand its idle connections back.
+        with contextlib.suppress(Exception):
+            record_writer._release_pooled_connections()
+
+
+_ALIAS = "Orchard harvest scheduling"
+_PRIOR = {"id": "old", "kind": "observation", "content": _ALIAS + " starts in September",
+          "key": "held", "aliases": [_ALIAS]}
+
+
+@pytest.mark.parametrize("source", ["stored", "bundle", "transient", "fts"])
+def test_17669_record_seeded_alias_outside_window_rejects_terminal_fold(
+        record_alias_sdk, source, monkeypatch):
+    from tortoise import record_lexical
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = record_alias_sdk
+    g = sdk._get_proj().g
+    sdk._create_point("observation", "Berry", id="dead", status="retracted")
+    points = [
+        {"content": _ALIAS, "pointKind": "observation", "key": "fresh"},
+        {"kind": "observation", "content": "Berry", "key": "fresh"},
+    ]
+    if source == "bundle":
+        points.insert(0, dict(_PRIOR))
+    else:
+        sdk._create_point(**_PRIOR)
+        assert "old" not in {r["id"] for r in sdk._claim_candidate_rows("observation")}
+        assert "old" in svc.record_claim_seed_ids(sdk, content=_ALIAS, limit=120)
+        assert sdk._resolve_authored_paraphrase(_ALIAS, "observation").prior_id == "old"
+    if source in ("transient", "fts"):
+        module, name = ((svc, "record_claim_seed_ids") if source == "transient"
+                        else (record_lexical, "text_search"))
+        original = getattr(module, name)
+        failed = False
+
+        def fail_once(*args, **kwargs):
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise TimeoutError("record search timed out")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, fail_once)
+        match = "record.*seed"
+    else:
+        match = rf"points\[{len(points) - 1}\].*terminal point 'dead'"
+    with pytest.raises(BundleValidationError, match=match):
+        sdk._ingest({"points": points}, promotion_policy="auto")
+    assert not g.query("MATCH (n:Point) WHERE n.batch_id IS NOT NULL RETURN n.id").result_set
+    if source == "bundle":
+        assert not g.query("MATCH (n:Point {id:'old'}) RETURN n.id").result_set
+
+
+@pytest.mark.parametrize("ending", ["sibling", "outdated", "isClosed", "pipelineSlot"])
+def test_17669_r5_record_alias_cannot_stamp_a_terminal_sibling(record_alias_sdk, ending):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = record_alias_sdk
+    sdk._create_point(**_PRIOR)
+    g = sdk._get_proj().g
+    g.query("MATCH (n:Point {id:'old'}) SET n.updatedAt='1998', n.aliases=NULL")
+    g.query("CREATE (:Point {id:'old', pointKind:'observation', updatedAt:'2000', "
+            "status:$status, content:'nothing'}), "
+            "(:Point {id:'old', pointKind:'observation', updatedAt:'2001', "
+            "content:'Garden', aliases:[$alias], outdated:$outdated, "
+            "isClosed:$closed, pipelineSlot:$slot})",
+            params={"alias": _ALIAS, "status": "retracted" if ending == "sibling" else "live",
+                    "outdated": ending == "outdated", "closed": ending == "isClosed",
+                    "slot": "terminal" if ending == "pipelineSlot" else "active"})
+    assert sdk._resolve_authored_paraphrase(_ALIAS, "observation").prior_id == "old"
+    with pytest.raises(BundleValidationError, match=r"terminal.*'old'"):
+        sdk._ingest({"points": [
+            {"content": _ALIAS, "pointKind": "observation", "key": "fresh"},
+        ]}, promotion_policy="auto")
+    assert g.query("MATCH (n:Point {id:'old'}) RETURN n.batch_id").result_set == [[None]] * 3
+
+
+@pytest.mark.parametrize("update", [False, True])
+def test_17669_r5_reuses_validated_seeds_with_earlier_alias_writes(record_alias_sdk, monkeypatch, update):
+    sdk = record_alias_sdk
+    alias = "New lighthouse maintenance schedule"
+    first = {**_PRIOR, "aliases": [alias]}
+    if update:
+        sdk._create_point(**_PRIOR)
+        first.pop("id")
+    calls = []
+    original = svc.record_claim_seed_ids
+
+    def lookup(*args, **kwargs):
+        calls.append(kwargs["content"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "record_claim_seed_ids", lookup)
+    result = sdk._ingest({"points": [
+        first, {"content": alias, "pointKind": "observation", "key": "fresh"},
+    ]}, promotion_policy="auto")
+    assert result["ids"]["points"] == ["old", "old"]
+    assert calls.count(alias) == 1
+    assert sdk._get_point("old")["key"] == "held"
 
 
 def test_record_lane_key_and_content_writers_fold_to_one_row(

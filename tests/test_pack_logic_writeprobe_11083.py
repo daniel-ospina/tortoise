@@ -262,8 +262,8 @@ def test_g1c_the_written_column_distinguishes_a_bridge_from_an_edge():
 
 # ── G2 — the first `<-` table value, on the write leg ───────────────────────
 def test_g2_produces_stores_the_target_to_source_direction(sdk):
-    a = sdk.create_entity("object", "census-g2-asset", objectKind="widget")["node"]["id"]
-    b = sdk.create_entity("object", "census-g2-program", objectKind="widget")["node"]["id"]
+    a = sdk.create_entity("object", "census-g2-asset", objectKind="venture:asset")["node"]["id"]
+    b = sdk.create_entity("object", "census-g2-program", objectKind="venture:program")["node"]["id"]
     op = sdk._create_operator("IMPL", a, [b], label="producedBy",
                              semantics="produces")
     direction, basis = _stored(sdk, op["id"])
@@ -277,8 +277,8 @@ def test_g2_produces_stores_the_target_to_source_direction(sdk):
 def test_g2b_the_direction_survives_a_rebuild(sdk, events_dir):
     """#7852's invariant extended to the new row: the direction is re-derived from
     the journal, not from the live node."""
-    a = sdk.create_entity("object", "census-g2b-asset", objectKind="widget")["node"]["id"]
-    b = sdk.create_entity("object", "census-g2b-program", objectKind="widget")["node"]["id"]
+    a = sdk.create_entity("object", "census-g2b-asset", objectKind="venture:asset")["node"]["id"]
+    b = sdk.create_entity("object", "census-g2b-program", objectKind="venture:program")["node"]["id"]
     op = sdk._create_operator("IMPL", a, [b], label="producedBy",
                              semantics="produces")
     sdk._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
@@ -341,15 +341,15 @@ def test_g3b_the_endpoint_cache_is_keyed_on_the_NAMESPACED_kind(sdk):
 
     cache: dict[str, str] = {}
     minted: list[str] = []
-    dev = census._mint_endpoint(sdk, "dev:widget", cache, minted)
-    pm = census._mint_endpoint(sdk, "pm:widget", cache, minted)
+    dev = census._mint_endpoint(sdk, "dev:issue", cache, minted)
+    pm = census._mint_endpoint(sdk, "pm:issue", cache, minted)
     assert dev != pm, (
         "two namespaces sharing a kind LABEL collapsed onto ONE node — a row "
         "declaring a cross-namespace edge would be measured as a self-loop")
     assert len(minted) == 2
     # …while the same namespaced kind still REUSES its node: the per-kind cache is
     # the cost bound this probe exists behind (create_entity ≈1 s/call).
-    assert census._mint_endpoint(sdk, "dev:widget", cache, minted) == dev
+    assert census._mint_endpoint(sdk, "dev:issue", cache, minted) == dev
     assert len(minted) == 2
 
 

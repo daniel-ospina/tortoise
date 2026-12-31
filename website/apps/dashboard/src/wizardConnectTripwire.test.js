@@ -399,21 +399,26 @@ test('#2710: every wizard exit path clears the shared modal (per-path, not a glo
   // (cycle-3 finding: a commented-out clear satisfied the raw-text version).
   assert.match(
     stripBlockAndWholeLineComments(mainJsx),
-    /window\.history\.replaceState\(\{\}, '', '#\/' \+ tab\)[\s\S]{0,200}?setWelcomeMode\(false\)[\s\S]{0,200}?setKeyModalOpen\(false\)/,
+    /window\.history\.replaceState\(\{\}, '', currentRouteHash\(\)\)[\s\S]{0,200}?setWelcomeMode\(false\)[\s\S]{0,200}?setKeyModalOpen\(false\)/,
     'the wizard header exit must clear keyModalOpen (#2710 stray-modal leak)',
   )
   // Path 3 — and NOTHING in the wizard may QUEUE it: the only live
-  // `setKeyModalOpen(true)` in main.jsx is the API-Keys tab's "+ New key"
-  // button (the deleted auto-open effect was the original leak site, which sat
-  // ABOVE the connect-step slice).
+  // `setKeyModalOpen(true)` in main.jsx lives inside `openNewKeyModal` (called
+  // from Agents & Keys `+ New key` and per-graph `+ Create key` actions —
+  // never from the wizard connect step).
   const strippedJsx = stripBlockAndWholeLineComments(mainJsx)
   const queued = [...strippedJsx.matchAll(/setKeyModalOpen\(true\)/g)]
   assert.equal(queued.length, 1,
-    'exactly ONE setKeyModalOpen(true) call site may exist (the keys-tab + New key button)')
+    'exactly ONE setKeyModalOpen(true) call site may exist (inside openNewKeyModal)')
   assert.match(
-    strippedJsx.slice(queued[0].index - 200, queued[0].index + 160),
-    /\+ New key/,
-    'the only queue site must be the keys-tab + New key handler',
+    strippedJsx.slice(Math.max(0, queued[0].index - 900), queued[0].index + 40),
+    /function openNewKeyModal\(/,
+    'the only setKeyModalOpen(true) call must live inside openNewKeyModal',
+  )
+  assert.doesNotMatch(
+    connectStep(),
+    /openNewKeyModal\(/,
+    'the wizard connect step must never invoke openNewKeyModal (#2710)',
   )
 })
 
@@ -2043,7 +2048,7 @@ test('#3218/#3232: every config-writing step-1 prompt installs the skills before
 // Codex emitted ONE prompt carrying both calls with no restart cue anywhere in
 // the flow (Pi/Cursor already had the two-block handshake).
 test('#3232: every config-writing prompt crosses the MCP session boundary before it calls the server', () => {
-  const SERVER_CALLS = ['tortoise_graph_overview', 'tortoise_create_entity']
+  const SERVER_CALLS = ['tortoise_read_tool', 'tortoise_admin_tool']
   const RETIRED_CALLS = ['tortoise_health', 'tortoise_create_point']
   // R4 (branch neutrality): the copy may state what a RESTARTED session
   // guarantees, never what a client can or cannot do — C2 is documented-flow
@@ -2071,7 +2076,7 @@ test('#3232: every config-writing prompt crosses the MCP session boundary before
       for (const text of [step2, targeted]) {
         assert.ok(text.endsWith(WIZARD_STEP2_TEXT))
         const guard = text.slice(0, -WIZARD_STEP2_TEXT.length)
-        assert.match(guard, /tortoise_graph_overview\(section="graphs"\)/)
+        assert.match(guard, /tortoise_read_tool\(name="graph_overview", arguments=\{"section": "graphs"\}\)/)
         assert.match(guard, /if the call fails, stop without writing/i)
         assert.ok(!text.includes('tk_test'))
       }

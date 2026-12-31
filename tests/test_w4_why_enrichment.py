@@ -581,6 +581,7 @@ def _ask_lane(sdk, question: str) -> dict:
     return run_ask_lane(sdk, question)
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_flag_drift_all_three_live_surfaces(w4_flag, monkeypatch):
     """E2E-1 flag-drift: a contested point recalled through every LIVE enriched
     surface (tortoise_search / MCP recall_state + the eval-only ask lane, #3849)
@@ -652,6 +653,7 @@ def test_flag_drift_all_three_live_surfaces(w4_flag, monkeypatch):
         sdk.close()
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 flat-surface assertion")
 def test_flag_off_mcp_surfaces_byte_identical(monkeypatch):
     """Flag OFF ⇒ the MCP surfaces emit no W4 keys (byte-identical). The
     search leg locates the seeded claim FIRST (absence loops over empty

@@ -387,9 +387,15 @@ def declare_residency(g, declaration: ResidencyDeclaration) -> None:
     # reads back as ``None`` ("claims NO key") via ``_parse_hot_keys``, so the
     # write is a full REPLACE, not a merge.
     props["hot_keys"] = sorted(declaration.hot_keys or [])
+    # Repeated evictions revise the marker but do not start a new period
+    # of partial coverage. A completed refill ends all prior skip exemptions.
     g.query(
-        "MERGE (n:Meta {key:$key}) SET n += $props",
-        params={"key": DECLARATION_META_KEY, "props": props},
+        "MERGE (n:Meta {key:$key}) "
+        "SET n.partial_since = CASE WHEN n.coverage = 'partial' "
+        "THEN coalesce(n.partial_since, $revision) ELSE $revision END "
+        "SET n += $props",
+        params={"key": DECLARATION_META_KEY, "props": props,
+                "revision": props["residency_revision"]},
     )
 
 

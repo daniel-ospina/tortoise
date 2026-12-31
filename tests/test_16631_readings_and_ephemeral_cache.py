@@ -369,7 +369,7 @@ def test_reading_schema_and_rebuild_all_provenance_parity(tmp_path):
         reading_id = created["node"]["eventId"]
 
         # Conclude a decision to produce decisionReading events with decision:<id> Source
-        filed = sdk.write_question(["Option A", "Option B"], ["A is faster"], 0)
+        filed = sdk._write_question(["Option A", "Option B"], ["A is faster"], 0)
         decision_id = filed["decision_id"]
         decision_source_url = f"decision:{decision_id}"
 

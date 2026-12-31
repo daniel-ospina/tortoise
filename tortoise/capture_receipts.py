@@ -14,9 +14,11 @@ state keys (never client state):
   keys carry no harness, `#3700`), so nothing here proves the server OBSERVED
   which harness captured. The bare ``session_capture_receipt`` is the
   harness-unproven key (legacy no-harness hooks, session-JWT captures).
-* ``session_capture_last_error_<harness>`` carries the last non-2xx attempt's
-  detail (the per-harness failure sub-line). Same conclusion, same resolution:
-  every capture surface — the REST endpoint and the MCP
+* ``session_capture_last_error_<harness>`` carries the last refusal or sanitized
+  extraction failure. A healthy live extraction clears the error it observed.
+  Historical recovery matches the session or a verified legacy reference.
+  Replays and store-only captures cannot establish recovery.
+  Every capture surface — the REST endpoint and the MCP
   ``tortoise_session_capture`` tool (``tortoise/mcp_server.py``) — resolves the
   harness with ``hosted_api._observed_capture_harness`` (stored or claimed)
   before writing the key (#3681 / #4898). That helper is the single resolver;

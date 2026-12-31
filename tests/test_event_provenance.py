@@ -79,7 +79,7 @@ class TestUsesProducesEdges:
 
         The object is REGISTERED first (#3590 D1: the fold resolves a mention,
         it does not mint it)."""
-        sdk._create_object("release-v1.0", "release")
+        sdk._create_object("release-v1.0", "dev:software")
         proj = sdk._get_proj()
         proj.apply({
             "type": "EventRecorded",
@@ -106,8 +106,8 @@ class TestUsesProducesEdges:
         """_upsert_event with uses list creates uses edges.
 
         Both `uses[]` targets are REGISTERED first (#3590 D1)."""
-        sdk._create_object("dataset-a", "dataset")
-        sdk._create_object("dataset-b", "dataset")
+        sdk._create_object("dataset-a")
+        sdk._create_object("dataset-b")
         proj = sdk._get_proj()
         proj.apply({
             "type": "EventRecorded",
@@ -129,7 +129,7 @@ class TestUsesProducesEdges:
 
     def test_uses_single_string(self, sdk):
         """_upsert_event with uses as a single string works."""
-        sdk._create_object("paper-xyz", "paper")
+        sdk._create_object("paper-xyz")
         proj = sdk._get_proj()
         proj.apply({
             "type": "EventRecorded",
@@ -153,8 +153,8 @@ class TestUsesProducesEdges:
         Both targets are REGISTERED first (#3590 D1), so the count this pins
         is really about the edge MERGE rather than about how many stubs the
         fold could have minted."""
-        sdk._create_object("a", "dataset")
-        sdk._create_object("b", "dataset")
+        sdk._create_object("a")
+        sdk._create_object("b")
         proj = sdk._get_proj()
         proj.apply({
             "type": "EventRecorded",
@@ -237,7 +237,7 @@ class TestUsesProducesEdges:
 
     def test_create_event_wires_about_object(self, sdk):
         """create_event with aboutObject creates aboutObject edge."""
-        obj = sdk._create_object("artifact-v2", "release")
+        obj = sdk._create_object("artifact-v2")
         ev = sdk._create_event("publish", "publication",
                               aboutObject=obj["id"],
                               subject="eve")
@@ -257,8 +257,8 @@ class TestWasDerivedFrom:
 
     def test_create_derivation(self, sdk):
         """create_derivation creates wasDerivedFrom edge."""
-        src = sdk._create_object("source-data", "dataset")
-        dst = sdk._create_object("derived-report", "report")
+        src = sdk._create_object("source-data")
+        dst = sdk._create_object("derived-report")
         result = sdk._create_derivation(src["id"], dst["id"])
         assert result["derived"] is True
         assert result["src"] == src["id"]
@@ -266,8 +266,8 @@ class TestWasDerivedFrom:
 
     def test_was_derived_from_edge_exists(self, sdk):
         """Verify wasDerivedFrom edge exists in graph."""
-        src = sdk._create_object("raw-log", "log")
-        dst = sdk._create_object("summary", "summary")
+        src = sdk._create_object("raw-log")
+        dst = sdk._create_object("summary")
         sdk._create_derivation(src["id"], dst["id"])
         proj = sdk._get_proj()
         r = proj.g.query(
@@ -279,8 +279,8 @@ class TestWasDerivedFrom:
 
     def test_was_derived_from_via_create_edge(self, sdk):
         """create_edge with wasDerivedFrom also works."""
-        src = sdk._create_object("csv-export-122", "file")
-        dst = sdk._create_object("json-transform-122", "file")
+        src = sdk._create_object("csv-export-122")
+        dst = sdk._create_object("json-transform-122")
         proj = sdk._get_proj()
         ok = proj.create_edge(dst["id"], src["id"], "wasDerivedFrom")
         assert ok is True
@@ -295,16 +295,16 @@ class TestWasDerivedFrom:
         """#213: partOf has no producer — create_edge with partOf raises ValueError.
         hasPart is the canonical composition edge; inverse is implicit via
         reverse traversal (MATCH (child)<-[:hasPart]-(parent))."""
-        src = sdk._create_object("parent-doc-213", "document")
-        child = sdk._create_object("child-section-213", "document")
+        src = sdk._create_object("parent-doc-213")
+        child = sdk._create_object("child-section-213")
         proj = sdk._get_proj()
         with pytest.raises(ValueError, match="Unknown predicate: partOf"):
             proj.create_edge(child["id"], src["id"], "partOf")
 
     def test_haspart_create_edge_still_works(self, sdk):
         """#213: hasPart via create_edge continues to work — canonical composition."""
-        parent = sdk._create_object("parent-doc-213", "document")
-        child = sdk._create_object("child-section-213", "document")
+        parent = sdk._create_object("parent-doc-213")
+        child = sdk._create_object("child-section-213")
         proj = sdk._get_proj()
         ok = proj.create_edge(parent["id"], child["id"], "hasPart")
         assert ok is True
@@ -859,7 +859,7 @@ class TestNegativePaths:
 
     def test_create_derivation_nonexistent_src(self, sdk):
         """create_derivation with non-existent src returns derived=False."""
-        dst = sdk._create_object("valid-dst", "dataset")
+        dst = sdk._create_object("valid-dst")
         result = sdk._create_derivation("nonexistent-src-id", dst["id"])
         assert result["derived"] is False
         assert result["src"] == "nonexistent-src-id"
@@ -867,7 +867,7 @@ class TestNegativePaths:
 
     def test_create_derivation_nonexistent_dst(self, sdk):
         """create_derivation with non-existent dst returns derived=False."""
-        src = sdk._create_object("valid-src", "dataset")
+        src = sdk._create_object("valid-src")
         result = sdk._create_derivation(src["id"], "nonexistent-dst-id")
         assert result["derived"] is False
         assert result["src"] == src["id"]
@@ -1086,7 +1086,7 @@ class TestNegativePaths:
         `valid-input` is REGISTERED first (#3590 D1 — a mention is resolved,
         never minted), so the surviving edge is the one the fold can actually
         wire; an empty string is not a writable MERGE key at all."""
-        sdk._create_object("valid-input", "dataset")
+        sdk._create_object("valid-input")
         ev = sdk._create_event("ev-empty-uses", "analysis",
                               uses=["", "valid-input", ""],
                               subject="test-agent")

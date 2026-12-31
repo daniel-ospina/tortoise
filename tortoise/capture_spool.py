@@ -455,6 +455,13 @@ class Snapshot:
     #: #17320: SHA-256 fingerprint of the capture credential, stored only for
     #: org-unbound destinations so a replay under a different key is held.
     credential_fingerprint: str | None = None
+    # Local Pi re-import source for a parked manual retry. Never sent.
+    import_transcript_path: str | None = None
+    import_turns: int | None = None  # Parsed source count before windowing.
+    # None means no observation. A CLI that saw no source before its POST
+    # supplies (None, None, None), so it cannot undo a concurrent first
+    # snapshot. The digest also detects an in-place growth of the same path.
+    import_prior_source: tuple[str | None, int | None, str | None] | None = None
 
 
 @dataclass
@@ -688,6 +695,10 @@ class FlushSummary:
     # for its own final flush (see ``exclude_session_id``). Counted separately
     # from ``skipped`` so the drain reports WHICH it did.
     held_back: int = 0
+    #: Subset of ``held_back`` held only by the idle-debounce floor (#17757).
+    #: Named separately so a drain line distinguishes an idle-held session from
+    #: the live-session exclusion or a probe refusal.
+    idle_held: int = 0
     # `session verify` probes refused filing (they are synthetic by
     # construction). Separate from `held_back` so a drain can SAY a refusal
     # happened: a silent refusal would leave an operator wondering why a
@@ -1019,6 +1030,10 @@ def _log_path(root: Path, session_id: str) -> Path:
     return _entries_dir(root) / f"{entry_key(session_id)}.turns.jsonl"
 
 
+def _pi_source_path(root: Path, session_id: str) -> Path:
+    return _entries_dir(root) / f"{entry_key(session_id)}.pi-source.json"
+
+
 def _discard_path(root: Path) -> Path:
     return root / "discarded.jsonl"
 
@@ -1165,6 +1180,11 @@ def _meta_destination(meta: object) -> dict | None:
     if any(k in meta for k in _DESTINATION_FIELDS):
         return normalize_destination(flat)
     return None
+
+
+def _same_spool_route(before: dict, after: dict) -> bool:
+    return (_meta_destination(before) == _meta_destination(after)
+            and before.get("credential_fingerprint") == after.get("credential_fingerprint"))
 
 
 def destination_key(destination: dict | None) -> tuple[str, str | None, str | None] | None:
@@ -2184,7 +2204,8 @@ def _parse_turns(data: bytes) -> list[dict]:
     """The tolerant decode + per-line filter — ONE reading for both states."""
     text = data.decode("utf-8", errors="replace")
     turns: list[dict] = []
-    for line in text.splitlines():
+    # JSONL uses LF. U+2028, U+2029 and U+0085 are legal inside a turn.
+    for line in text.split("\n"):
         if not line.strip():
             continue
         try:
@@ -2224,9 +2245,60 @@ def _parse_turns(data: bytes) -> list[dict]:
     return turns
 
 
+def _pi_source_scope(meta: dict) -> list:
+    # A filing leaves these fields intact. A new snapshot or route invalidates
+    # the override, even if it happens to have the same session ID.
+    return [meta.get(k) for k in ("capture_key", "updated_at", "destination",
+                                  "credential_fingerprint", "manual_import")]
+
+
+def _with_pi_source(root: Path, meta: dict) -> dict:
+    """Overlay only the local source fields. Both drains own the filing fields."""
+    if not isinstance(meta, dict) or meta.get("harness") != "pi" or not isinstance(meta.get("session_id"), str):
+        return meta
+    try:
+        source = json.loads(_pi_source_path(root, meta["session_id"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return meta
+    if not isinstance(source, dict) or source.get("scope") != _pi_source_scope(meta):
+        return meta
+    if isinstance(source.get("transcript_path"), str):
+        meta["transcript_path"] = source["transcript_path"]
+    if meta.get("manual_import") and isinstance(source.get("import_turns"), int):
+        meta["import_turns"] = source["import_turns"]
+    return meta
+
+
+def _refresh_pi_source(root: Path, prior: dict, path: str, count: int | None) -> None:
+    """Update an undelivered Pi snapshot's source without rewriting its filing."""
+    if _entry_is_filed(prior):
+        return
+    updates = {"transcript_path": path}
+    if prior.get("manual_import") and count is not None:
+        updates["import_turns"] = count
+    if all(prior.get(k) == v for k, v in updates.items()):
+        return
+    # Either drain can file between this read and write. Publish the source
+    # separately and serialize only with Python's receipt pickup.
+    from tortoise.capture_backlog import pi_receipt_lock
+
+    sid = prior["session_id"]
+    with pi_receipt_lock():
+        current = read_spool_meta(root, sid)
+        # A transient drain failure changes only retry timing. Reject a
+        # replacement snapshot or a newer move, independently of backoff.
+        if (not current or _entry_is_filed(current)
+                or _pi_source_scope(current) != _pi_source_scope(prior)
+                or any(current.get(k) != prior.get(k) for k in updates)):
+            return
+        source = {"scope": _pi_source_scope(prior), **updates}
+        _atomic_write(_pi_source_path(root, sid), json.dumps(source))
+
+
 def read_spool_meta(root: Path, session_id: str) -> dict | None:
     try:
-        return json.loads(_meta_path(root, session_id).read_text(encoding="utf-8"))
+        meta = json.loads(_meta_path(root, session_id).read_text(encoding="utf-8"))
+        return _with_pi_source(root, meta)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         # `UnicodeDecodeError` is a `ValueError` — see `read_spool_turns`.
         return None
@@ -2285,12 +2357,12 @@ def _read_prior_meta(root: Path, session_id: str) -> tuple[dict | None, str]:
     if not isinstance(meta, dict) or not isinstance(meta.get("session_id"), str) \
             or not meta["session_id"]:
         return None, PRIOR_META_UNUSABLE
-    return meta, PRIOR_META_OK
+    return _with_pi_source(root, meta), PRIOR_META_OK
 
 
 def _entry_bytes(root: Path, session_id: str) -> int:
     total = 0
-    for path in (_meta_path(root, session_id), _log_path(root, session_id)):
+    for path in (_meta_path(root, session_id), _log_path(root, session_id), _pi_source_path(root, session_id)):
         with contextlib.suppress(OSError):
             total += path.stat().st_size
     return total
@@ -2362,6 +2434,7 @@ def _unreadable_entry_bytes(root: Path, stems: list[str]) -> int:
     for stem in stems:
         total += _file_size(d / f"{stem}.meta.json")
         total += _file_size(d / f"{stem}.turns.jsonl")
+        total += _file_size(d / f"{stem}.pi-source.json")
     return total
 
 
@@ -2824,7 +2897,7 @@ def read_discards(root: Path) -> list[dict]:
 
 
 def _remove_entry_files(root: Path, session_id: str) -> None:
-    for path in (_meta_path(root, session_id), _log_path(root, session_id)):
+    for path in (_meta_path(root, session_id), _log_path(root, session_id), _pi_source_path(root, session_id)):
         with contextlib.suppress(OSError):
             path.unlink()
 
@@ -3128,11 +3201,13 @@ def clear_terminal_failure(root: Path, session_id: str, *,
     return True
 
 
-def reset_terminal_entries(root: Path) -> int:
+def reset_terminal_entries(root: Path, *, cleared_ids: list[str] | None = None) -> int:
     """Clear every terminal marker on the spool; return how many were cleared.
 
     The enumeration is `list_spool_metas`, so the reset sees exactly the entries
     the drain sees (a corrupt entry is recorded, not skipped silently).
+    ``cleared_ids`` optionally collects the ids whose marker was actually
+    cleared, so a retry pass can bypass the idle floor for ONLY those entries.
     """
     metas, _discards = list_spool_metas(root)
     cleared = 0
@@ -3141,6 +3216,8 @@ def reset_terminal_entries(root: Path) -> int:
         if isinstance(session_id, str) and session_id \
                 and clear_terminal_failure(root, session_id):
             cleared += 1
+            if cleared_ids is not None:
+                cleared_ids.append(session_id)
     return cleared
 
 
@@ -3448,7 +3525,7 @@ def _scan_spool(
             with contextlib.suppress(OSError):
                 path.unlink()
             continue
-        metas.append(meta)
+        metas.append(_with_pi_source(root, meta))
     # ── #11802: ONE record per distinct unreadable SET ─────────────────────┐
     # An unreadable meta is STATE ("these entries cannot be read by this uid"),
     # not a per-turn event. Recorded per FILE per scan, `discarded.jsonl` grows
@@ -3975,6 +4052,23 @@ def write_spool_entry(
         and not lane_upgrade
         and not stamp_upgrade
     ):
+        if (prior.get("harness") == snapshot.harness == "pi" and snapshot.import_transcript_path
+                and (snapshot.import_prior_source is None or snapshot.import_prior_source
+                     == (prior.get("transcript_path"), prior.get("import_turns"),
+                         prior.get("content_digest")))):
+            _refresh_pi_source(root, prior, snapshot.import_transcript_path, snapshot.import_turns)
+        return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id), "discards": discards}
+
+    # A delayed manual retry must not overwrite a newer snapshot taken while
+    # its POST was in flight. Its source/digest observation is a CAS: a changed
+    # stored entry is a newer state, so the stale retry is a no-op.
+    if (prior is not None and snapshot.harness == "pi"
+            and prior.get("harness") == "pi"
+            and snapshot.import_transcript_path
+            and snapshot.import_prior_source is not None
+            and snapshot.import_prior_source != (
+                prior.get("transcript_path"), prior.get("import_turns"),
+                prior.get("content_digest"))):
         return {"written": False, "bytes": _entry_bytes(root, snapshot.session_id), "discards": discards}
 
     # ⛔ THE LOG AXIS IS NOT NESTED INSIDE THE META AXIS (#14347 review, cycle 3,
@@ -4237,6 +4331,22 @@ def write_spool_entry(
     # a body this leg would clear on too.
     if (prior or {}).get(UNRECORDED_OUTCOME_KEY) == UNRECORDED_OUTCOME_VALUE:
         meta[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE
+    # A path follows the session. A receipt only covers the posted window
+    # and route, including the credential and org assertion outside the key.
+    if prior and prior.get("harness") == meta["harness"] == "pi":
+        if "transcript_path" in prior:
+            meta["transcript_path"] = prior["transcript_path"]
+        if prior.get("capture_key") == meta["capture_key"] and _same_spool_route(prior, meta):
+            for field in ("backlog_receipt", "backlog_key"):
+                if field in prior:
+                    meta[field] = prior[field]
+    if meta["harness"] == "pi" and snapshot.import_transcript_path:
+        meta["transcript_path"] = snapshot.import_transcript_path
+        # This snapshot came from an explicit retry. A later live snapshot
+        # owns its own window and must not inherit this flag.
+        meta["manual_import"] = True
+        if snapshot.import_turns is not None:
+            meta["import_turns"] = snapshot.import_turns
     # Set-only-when-present, FIRST-WRITER-WINS, and — unlike `model` below,
     # which is never carried forward — carried forward across snapshots. The
     # `prior` lane wins when both are set, so a later snapshot can only FILL IN
@@ -6382,6 +6492,64 @@ def _record_capture_status(root: Path, summary: FlushSummary, *,
 PostFn = Callable[[dict], PostOutcome]
 
 
+#: Per-harness minimum idle window enforced across ALL untargeted drains so
+#: another harness's SessionStart drain cannot prematurely file a still-active
+#: session (e.g. Claude draining the shared spool while Antigravity is live).
+HARNESS_DEFAULT_MIN_IDLE_SECONDS: dict[str, float] = {
+    "antigravity": 900.0,
+}
+
+
+def _normalise_min_idle_seconds(value: float) -> float:
+    """Return a finite positive idle threshold in seconds, else 0.0 (disabled)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return float(value)
+
+
+def _is_idle_held(meta: dict, *, now_ms: float,
+                  only_session_id: str | None,
+                  min_idle_seconds: float | None,
+                  bypass_idle: bool = False) -> bool:
+    """True when an untargeted drain should wait for a session to settle.
+
+    ``min_idle_seconds is None`` means the caller named no explicit window, so
+    the per-harness default applies (Antigravity = 900s). An explicit number
+    overrides it, including an explicit ``0`` which disables the floor so an
+    operator can file immediately (e.g. ``--retry-terminal``).
+
+    Uses ``meta["updated_at"]`` (advanced only on new/changed turns and frozen
+    across identical re-spools and retry/backoff writes). Fail-open on missing,
+    unparseable, or far-future (>60s skew) timestamps so corrupt metadata can
+    never strand an entry.
+    """
+    if only_session_id or bypass_idle:
+        return False
+    if min_idle_seconds is None:
+        threshold_s = HARNESS_DEFAULT_MIN_IDLE_SECONDS.get(
+            _normalise_harness(meta.get("harness")), 0.0
+        )
+    else:
+        threshold_s = _normalise_min_idle_seconds(min_idle_seconds)
+    if threshold_s <= 0.0:
+        return False
+    raw = meta.get("updated_at")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        updated_ms = parsed.timestamp() * 1000.0
+    except (ValueError, TypeError, OverflowError):
+        return False
+    if not math.isfinite(updated_ms) or updated_ms > now_ms + 60_000.0:
+        return False
+    return (now_ms - updated_ms) < threshold_s * 1000.0
+
+
 def flush_spool(
     root: Path,
     post: PostFn,
@@ -6389,6 +6557,8 @@ def flush_spool(
     now: float | None = None,
     only_session_id: str | None = None,
     exclude_session_id: str | None = None,
+    min_idle_seconds: float | None = None,
+    bypass_idle_session_ids: set[str] | None = None,
     bounds: Bounds = DEFAULT_BOUNDS,
     claim_ttl_s: float | None = None,
     sleep: Callable[[float], None] | None = None,
@@ -6532,6 +6702,8 @@ def flush_spool(
             root, post, summary, now_ms=now_ms,
             only_session_id=only_session_id,
             exclude_session_id=exclude_session_id,
+            min_idle_seconds=min_idle_seconds,
+            bypass_idle_session_ids=bypass_idle_session_ids,
             bounds=bounds, claim=claim,
             sleep=time.sleep if sleep is None else sleep,
             destination_resolver=destination_resolver)
@@ -6549,6 +6721,8 @@ def _flush_claimed(
     now_ms: float,
     only_session_id: str | None,
     exclude_session_id: str | None,
+    min_idle_seconds: float | None = None,
+    bypass_idle_session_ids: set[str] | None = None,
     bounds: Bounds,
     claim,
     sleep: Callable[[float], None],
@@ -6571,7 +6745,12 @@ def _flush_claimed(
                 return False
             if _terminal_marker(meta) is not None:
                 return False
-            return not _entry_is_filed(meta)
+            if _entry_is_filed(meta):
+                return False
+            return not _is_idle_held(
+                meta, now_ms=now_ms, only_session_id=only_session_id,
+                min_idle_seconds=min_idle_seconds,
+                bypass_idle=bool(bypass_idle_session_ids and sid in bypass_idle_session_ids))
 
         # Only entries that would actually be attempted may be counted as held
         # for a missing destination/credential. Already-filed, terminal, probe,
@@ -6678,7 +6857,9 @@ def _flush_claimed(
         try:
             _flush_one(root, meta, sid, summary, batch_post or post, now_ms,
                        only_session_id, exclude_session_id, bounds,
-                       batch_destination=batch_destination)
+                       batch_destination=batch_destination,
+                       min_idle_seconds=min_idle_seconds,
+                       bypass_idle=bool(bypass_idle_session_ids and sid in bypass_idle_session_ids))
         except Exception as exc:
             # A per-entry bug must never WEDGE the drain — one bad entry used to
             # make `flush_spool` raise for every later opportunity, forever.
@@ -6787,7 +6968,13 @@ def _capacity_yield_seconds(capacity: dict | None) -> float:
     return min(max(reported, 0.0), float(RETRY_BASE_SECONDS))
 
 
-def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
+def _clear_breadcrumb_for(
+    harness: str | None,
+    session_id: str | None,
+    *,
+    posted_key: str | None = None,
+    transcript_only: bool = False,
+) -> None:
     """Drop the capture-failure breadcrumb once THAT session has landed.
 
     The record is per-HARNESS, so this must be narrow in three directions or it
@@ -6816,43 +7003,100 @@ def _clear_breadcrumb_for(harness: str | None, session_id: str | None) -> None:
     try:
         import json
 
-        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_file
+        from tortoise.hook_install import (
+            KIND_CAPTURE_FAILURE,
+            breadcrumb_file,
+            breadcrumb_lock,
+        )
 
         # The WRITER's derivation, not a second one: under an empty or absent
         # override both resolve under ``$HOME``, so a breadcrumb the writer
         # placed is the one this clears (``local_state_dir`` owns the rule, and
         # ``breadcrumb_file`` owns which of the two slots this kind occupies).
         path = breadcrumb_file(harness, KIND_CAPTURE_FAILURE)
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        if not path.exists():
             return
-        if record.get("kind") != KIND_CAPTURE_FAILURE:
-            return
-        recorded_id = record.get("session_id")
-        if recorded_id and session_id and recorded_id != session_id:
-            # A DIFFERENT session's failure — still current, must survive.
-            return
-        if not recorded_id:
-            # The shipped codex/cursor hooks write a `capture-failure` record
-            # WITHOUT a session id, and are not a legacy shape — so treating it
-            # as clearable lets ANY filing erase a still-current failure for a
-            # different session, which is what this function promises not to do.
-            # Their records also hold no identity to match on, so the safe
-            # direction is to leave them: a stale breadcrumb is a cosmetic
-            # wart, a wrongly-erased one is lost evidence.
-            return
-        with contextlib.suppress(OSError):
-            path.unlink()
+        with breadcrumb_lock(harness):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return
+            if not isinstance(record, dict):
+                return
+            if record.get("kind") != KIND_CAPTURE_FAILURE:
+                return
+            recorded_id = record.get("session_id")
+            if recorded_id and session_id and recorded_id != session_id:
+                # A DIFFERENT session's failure — still current, must survive.
+                return
+            if not recorded_id:
+                # The shipped codex/cursor hooks write a `capture-failure` record
+                # WITHOUT a session id, and are not a legacy shape — so treating it
+                # as clearable lets ANY filing erase a still-current failure for a
+                # different session, which is what this function promises not to do.
+                # Their records also hold no identity to match on, so the safe
+                # direction is to leave them: a stale breadcrumb is a cosmetic
+                # wart, a wrongly-erased one is lost evidence.
+                return
+            if record.get("phase") == "transcript":
+                # A transcript-read/parse failure can sit on disk alongside an OLDER
+                # valid snapshot for the same session. Only clear it once the exact
+                # recovered snapshot stamped by `_spool_transcript` has been posted.
+                recovered_key = record.get("recovered_capture_key")
+                if not (
+                    isinstance(recovered_key, str)
+                    and recovered_key
+                    and isinstance(posted_key, str)
+                    and posted_key
+                    and recovered_key == posted_key
+                ):
+                    return
+            elif transcript_only:
+                return
+            with contextlib.suppress(OSError):
+                path.unlink()
     except Exception:
         # Never let breadcrumb housekeeping affect a successful filing.
         return
 
 
+def _remember_pi_receipt(fresh: dict, body: dict, posted_key: str) -> None:
+    """Mirror rememberBacklogReceipt in the same guarded write as filed_key.
+
+    The drain summary also contains responses for snapshots superseded
+    during a POST. Only this write can associate a response with its turns.
+    """
+    mode = body.get("extraction_mode")
+    if body.get("errors") or mode in (
+            "no-provider", "extraction-disabled", "processing-paused",
+            "deferred", "credit-paused", "m2-retry-deferred", "error", "empty"):
+        receipt = {}
+        if isinstance(mode, str):
+            receipt["extraction_mode"] = mode
+        if body.get("errors"):
+            receipt["errors"] = True
+        fresh["backlog_receipt"] = receipt
+    elif outcome_recorded(body) and body.get("confirmed") != "unextracted":
+        fresh["backlog_receipt"] = {"confirmed": "filed"}
+    else:
+        warnings = body.get("warnings")
+        if isinstance(warnings, list) and warnings:
+            prior = fresh.get("backlog_receipt")
+            receipt = dict(prior) if isinstance(prior, dict) else {}
+            keys = receipt.get("warning_keys")
+            keys = dict(keys) if isinstance(keys, dict) else {}
+            keys.update({w: posted_key for w in warnings if isinstance(w, str)})
+            fresh["backlog_receipt"] = {**receipt, "warning_keys": keys}
+        return
+    fresh["backlog_key"] = posted_key
+
+
 def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: PostFn,
                now_ms: float, only_session_id: str | None,
                exclude_session_id: str | None, bounds: Bounds,
-               *, batch_destination: dict | None = None) -> None:
+               *, batch_destination: dict | None = None,
+               min_idle_seconds: float | None = None,
+               bypass_idle: bool = False) -> None:
     """Attempt ONE spool entry. Extracted so `flush_spool` can guard every entry."""
     if only_session_id and sid != only_session_id:
         return
@@ -6910,7 +7154,18 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # #7708: BOTH sides go through ONE normaliser (see `_entry_is_filed`),
         # so a stored falsy lane agrees with the `None` the payload drops
         # rather than re-POSTing the whole transcript on every drain.
+        if meta.get("harness") == "antigravity":
+            # Pi can file this shared entry before a Python drain visits it.
+            _clear_breadcrumb_for(
+                "antigravity", sid, posted_key=meta["filed_key"], transcript_only=True,
+            )
         summary.skipped += 1
+        return
+    if _is_idle_held(meta, now_ms=now_ms, only_session_id=only_session_id,
+                     min_idle_seconds=min_idle_seconds,
+                     bypass_idle=bypass_idle):
+        summary.held_back += 1
+        summary.idle_held += 1
         return
     window = _backoff_ms(meta)
     if window > now_ms + RETRY_MAX_SECONDS * 1000:
@@ -7041,13 +7296,6 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
     outcome = post(payload)
     summary.outcomes[sid] = outcome
     if outcome.ok:
-        # The deferred session HAS now landed, so the machine-local "this
-        # harness lost its last capture" breadcrumb is no longer true. It was
-        # only ever cleared on a 2xx inside `sessions import`, which a
-        # spooled-then-drained session never takes — so a recovered capture
-        # left the breadcrumb standing (and `session verify` reading a failure
-        # that had already been resolved) (#4714 review).
-        _clear_breadcrumb_for(meta.get("harness"), sid)
         # #12379: the 2xx may be honest about the turns and silent about the
         # extraction — the server stored them and never recorded whether
         # extraction ran. FILING is right (the spool's contract is turn
@@ -7096,6 +7344,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         fresh = read_spool_meta(root, sid)
         if (fresh is not None
                 and content_digest(fresh_turns) == posted_digest
+                and _same_spool_route(meta, fresh)
                 # #7708: normalised on BOTH sides, like the skip clause — the
                 # wire carried the NORMALISED lane (`posted_lane`), so a raw
                 # stored falsy/foreign value could never equal it and the CAS
@@ -7192,6 +7441,9 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                 fresh[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE
             elif outcome_recorded(outcome.body):
                 fresh.pop(UNRECORDED_OUTCOME_KEY, None)
+            if (not unrecorded and fresh.get("harness") == "pi"
+                    and fresh.get("transcript_path") and isinstance(outcome.body, dict)):
+                _remember_pi_receipt(fresh, outcome.body, posted_key)
             _write_meta(root, fresh)
         elif isinstance(outcome, _ConfirmedWhileDisabled) and fresh is not None and not _entry_is_filed(fresh):
             # The prior chat was confirmed durable by GET, but the POST returned
@@ -7216,6 +7468,13 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
             return
         # else: the posted content WAS filed; the entry keeps the newer turns
         # and stays unfiled, so they are re-posted next time.
+        #
+        # Clear the capture-failure breadcrumb AFTER the CAS `_write_meta` so
+        # `_mark_transcript_failure_recovered` (which re-reads spool meta under
+        # `breadcrumb_lock`) linearizes with `filed_key`: either recovery sees
+        # unfiled meta and stamps `recovered_capture_key` before this clear
+        # runs, or recovery sees `filed_key` already persisted and unlinks it.
+        _clear_breadcrumb_for(meta.get("harness"), sid, posted_key=posted_key)
         summary.filed += 1
         return
     if not may_keep_entry(outcome.status, outcome.detail):

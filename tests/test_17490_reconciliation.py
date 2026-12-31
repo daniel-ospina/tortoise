@@ -98,11 +98,11 @@ def test_retrospective_cross_source_reconciliation_over_500_points(tmp_path):
 
         # Entity anchors: low-impact non-spine notes + three Spine products.
         note_a = sdk.create_entity(
-            "object", "Zephyr Telemetry", objectKind="note"
+            "object", "Zephyr Telemetry"
         )["node"]["id"]
-        pipelines = sdk.create_entity("object", "Pipelines", objectKind="note")["node"]["id"]
+        pipelines = sdk.create_entity("object", "Pipelines")["node"]["id"]
         note_b = sdk.create_entity(
-            "object", "Orbit Rollout", objectKind="note"
+            "object", "Orbit Rollout"
         )["node"]["id"]
         spine_1 = sdk.create_entity(
             "object", "Helio Billing Platform", objectKind="product"
@@ -666,7 +666,7 @@ def test_scalar_population_must_be_closed(graph, template, exclusive):
     ("Checkout", ["Kestrel", "Billing"], False),
 ])
 def test_scalar_scope_requires_distinct_shared_anchor(graph, scope, anchors, confirmed):
-    about = [graph.create_entity("object", name, objectKind="note")["node"]["id"] for name in anchors]
+    about = [graph.create_entity("object", name)["node"]["id"] for name in anchors]
     ids = [_add_point(graph, f"Kestrel timeout is {n} seconds for {scope}.", url, about=about)
            for n, url in ((10, SRC_A), (20, SRC_B))]
     result = run_retrospective_reconciliation(graph)
@@ -715,7 +715,7 @@ def test_scalar_scope_requires_distinct_shared_anchor(graph, scope, anchors, con
     ("Usually Kestrel retains invoices for {} days.", False),
 ])
 def test_scalar_subject_must_start_the_claim(graph, template, anchored):
-    about = [graph.create_entity("object", "Kestrel", objectKind="note")["node"]["id"]] if anchored else []
+    about = [graph.create_entity("object", "Kestrel")["node"]["id"]] if anchored else []
     ids = [_add_point(graph, template.format(n), url, about=about) for n, url in ((10, SRC_A), (20, SRC_B))]
     result = run_retrospective_reconciliation(graph)
     assert not _nand_pairs(graph, ids)
@@ -750,7 +750,7 @@ def test_scalar_checks_original_casing_on_both_sides(graph, ambiguous):
 def test_scalar_emphasis_preserves_subject_and_nand(graph, left, right):
     about = []
     if "Telemetry" in left:
-        about.append(graph.create_entity("object", "Kestrel Telemetry", objectKind="note")["node"]["id"])
+        about.append(graph.create_entity("object", "Kestrel Telemetry")["node"]["id"])
     ids = [_add_point(graph, f"{subject} timeout is {n} seconds.", url, about=about)
            for subject, n, url in ((left, 10, SRC_A), (right, 20, SRC_B))]
     result = run_retrospective_reconciliation(graph)
@@ -1266,7 +1266,7 @@ def test_explicit_measurements_are_not_calendar_years(graph, value, frame):
 def test_disjoint_anchors_cannot_authorize_identical_or_conflicting_claims(graph, other):
     ids = []
     for name, text, url in (("Kestrel", LIMIT, SRC_A), ("Osprey", other, SRC_B)):
-        eid = graph.create_entity("object", name, objectKind="note")["node"]["id"]
+        eid = graph.create_entity("object", name)["node"]["id"]
         ids.append(_add_point(graph, text.replace("Kestrel", "The"), url, about=[eid]))
     run_retrospective_reconciliation(graph)
     assert (_nand_pairs(graph, ids), [graph._get_point(i).get("dedup_reviewed") for i in ids]) == (set(), [None, None])
@@ -1274,7 +1274,7 @@ def test_disjoint_anchors_cannot_authorize_identical_or_conflicting_claims(graph
 
 def test_budget_skips_same_source_and_resumes_after_abstention(graph):
     text = "Marigold warehouses inventory counts are measured monthly per department at headquarters."
-    anchor = graph.create_entity("object", "Marigold", objectKind="note")["node"]["id"]
+    anchor = graph.create_entity("object", "Marigold")["node"]["id"]
     _add_point(graph, text, SRC_A, about=[anchor])
     _add_point(graph, text.replace("monthly", "weekly"), SRC_B, about=[anchor])
     ids = [_add_point(graph, f"Pine timeout is {n} seconds.", url)
@@ -2042,7 +2042,7 @@ def test_interrupted_fold_discards_stale_eligibility(graph, monkeypatch, change)
         mc._graph_query(proj.g, "MATCH (p:Point {id:$id})-[r:extractedFrom]->(:Source) "
                         "SET r.sourceVersion='new-read'", {"id": sid if change == "survivor_version" else fid})
     elif change == "anchor":
-        entity = graph.create_entity("object", "Kestrel", objectKind="note")["node"]["id"]
+        entity = graph.create_entity("object", "Kestrel")["node"]["id"]
         graph.link_entities("aboutObject", fid, entity)
     elif change not in {"incoming_url", "swap"}:
         mc._graph_query(proj.g, f"MATCH (p:Point {{id:$id}}) SET p.{change}", {"id": fid})
@@ -2167,7 +2167,7 @@ def test_clarify_admits_highest_voi_and_only_canonical_sources(graph):
     for i, name in enumerate(("Alder", "Birch", "Cedar", "Dogwood", "Elm", "Kestrel")):
         # Lower VOI pairs have additional matching words and rank ahead on retrieval.
         subject = name if i == 5 else f"{name} Enterprise Messaging Platform"
-        eid = graph.create_entity("object", subject, objectKind="note")["node"]["id"]
+        eid = graph.create_entity("object", subject)["node"]["id"]
         ids.append({_add_point(graph, text.replace("Kestrel", subject), url,
                                confidence=0.9 if i == 5 else 0.65, about=[eid])
                     for text, url in ((LIMIT, SRC_A), (OTHER, SRC_B))})
@@ -2268,7 +2268,7 @@ def test_repair_provenance_after_edge_before_property_failure(graph, monkeypatch
 @pytest.mark.parametrize("dirty_cap", [1, 2])
 def test_dense_progress_survives_unrelated_edits(graph, dirty_cap):
     g = graph._get_proj().g
-    eid = graph.create_entity("object", "Kestrel", objectKind="note")["node"]["id"]
+    eid = graph.create_entity("object", "Kestrel")["node"]["id"]
     root = _add_point(graph, LIMIT, SRC_A, about=[eid])
     unrelated = _add_point(graph, "Distant mountains.", SRC_A)
     mc._graph_query(g, "MATCH (p:Point {id:$id}) SET p.id = 'a', p.updatedAt = '2090-01-01'",
@@ -2571,7 +2571,7 @@ def test_shared_token_edit_does_not_rewind_eligible_posting(graph, same_source):
 def test_busy_sibling_cannot_starve_candidate_33(graph, max_pairs, expected):
     g = graph._get_proj().g
     for root, name, count in (("a", "Pine", 100), ("b", "Kestrel", 205)):
-        eid = graph.create_entity("object", name, objectKind="note")["node"]["id"]
+        eid = graph.create_entity("object", name)["node"]["id"]
         pid = _add_point(graph, LIMIT.replace("Kestrel", name), SRC_A, about=[eid])
         mc._graph_query(g, "MATCH (p:Point {id:$id}) SET p.id=$root, p.updatedAt='2090-01-01'",
                         {"id": pid, "root": root})
@@ -2796,7 +2796,7 @@ def test_arithmetic_confirmation(graph, monkeypatch, left, right, subject, const
     spec = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
                           bound=20, unit="seat", capacity_by_unit={"seat": "person"})
     monkeypatch.setattr(mc, "_declared_reconciliation_constraints", lambda: (spec,))
-    about = [graph.create_entity("object", subject, objectKind="note")["node"]["id"]] if subject else []
+    about = [graph.create_entity("object", subject)["node"]["id"]] if subject else []
     ids = [_add_point(graph, text, url, about=about) for text, url in ((left, SRC_A), (right, SRC_B))]
     result = run_retrospective_reconciliation(graph)
     assert _nand_pairs(graph, ids) == ({frozenset(ids)} if constraint_id else set())
@@ -2822,7 +2822,7 @@ def test_r19_clear_verifies_both_endpoints(graph, second_writer, monkeypatch, ed
         if edit == "survivor_source":
             second_writer._fold_source_evidence(sid, [SRC_A, SRC_B], [gamma])
         elif edit == "folded_anchor":
-            anchor = second_writer.create_entity("object", "Project", objectKind="note")["node"]["id"]
+            anchor = second_writer.create_entity("object", "Project")["node"]["id"]
             second_writer.link_entities("aboutObject", fid, anchor)
         elif edit == "survivor_review":
             second_writer._update_point(sid, dedup_target_id="manual")
@@ -2971,7 +2971,7 @@ def test_r20_recover_checks_claim_snapshot(graph, monkeypatch, change):
         progress["fold"]["metadata"] = mc._fold_metadata((sid, fid), {r["id"]: r for r in rows}, anchors)
         mc._save_pair_progress(proj, progress)
     elif change == "anchor":
-        anchor = graph.create_entity("object", "Project", objectKind="note")["node"]["id"]
+        anchor = graph.create_entity("object", "Project")["node"]["id"]
         graph.link_entities("aboutObject", fid, anchor)
     elif change != "clean":
         edit = {
@@ -3134,7 +3134,7 @@ def test_r21_review_event_order(tmp_path, case):
         if case == "temporal":
             mc._graph_query(proj.g, "MATCH (n:Point {id:$id}) SET n.temporal_candidate=true, "
                             "n.temporal_target_id=$target", {"id": fid, "target": sid})
-            assert sdk.approve_merge(fid, action="merge")["candidate_type"] == "temporal"
+            assert sdk._approve_merge(fid, action="merge")["candidate_type"] == "temporal"
             expected = (None, None, True)
         else:
             assert sdk._dedup_content_candidates([fid])["hits"] == 1
@@ -3146,11 +3146,11 @@ def test_r21_review_event_order(tmp_path, case):
                 if action == "keep":
                     # The public door refuses keep. A stored review snapshot can still carry it.
                     with pytest.raises(ValueError, match="action must be"):
-                        sdk.approve_merge(fid, action=action)
+                        sdk._approve_merge(fid, action=action)
                 else:
                     if action == "merge":
-                        sdk.approve_merge(fid, action="reject")
-                    assert sdk.approve_merge(fid, action=action)["action"] == action
+                        sdk._approve_merge(fid, action="reject")
+                    assert sdk._approve_merge(fid, action=action)["action"] == action
                     expected = (action, sid, True)
         assert _review_state(sdk, fid) == expected
         point = {"id": fid, "content": LIMIT, "pointKind": "decision"}
@@ -3269,7 +3269,7 @@ def test_r22_review_boundaries(tmp_path, case):
                 point["id"] = fid
                 assert sdk._dedup_content_candidates([fid])["hits"] == 1
                 assert run_retrospective_reconciliation(sdk)["duplicates_folded"] == 1
-                assert sdk.approve_merge(fid, action="merge")["action"] == "merge"
+                assert sdk._approve_merge(fid, action="merge")["action"] == "merge"
                 assert sdk._promote_point(fid)["promoted"]
                 assert _review_state(sdk, fid) == ("merge", sid, True)
             else:

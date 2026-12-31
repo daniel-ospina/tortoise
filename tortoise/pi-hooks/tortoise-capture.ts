@@ -1,4 +1,7 @@
-// tortoise-hook-version: 46
+// tortoise-hook-version: 51
+// Generation 48 (#11674) covers the storage-deferred and processing-paused
+// backlog modes from #17698 (05d55bc804).
+//
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -2061,6 +2064,17 @@ export interface SpoolMeta {
   session_id: string;
   harness: string;
   source: string;
+  /** Local only. Python needs the actual Pi JSONL for sessions backlog --process. */
+  transcript_path?: string;
+  /** Pending evidence for Python's _deferral_reason, never a price or a ledger row. */
+  backlog_key?: string;
+  backlog_receipt?: {
+    extraction_mode?: string;
+    errors?: true;
+    confirmed?: "filed";
+    // Replay warnings are candidates until classified by Python.
+    warning_keys?: Record<string, string>;
+  };
   machine_id: string;
   model?: string;
   /** #3516 §B: the PRODUCER lane ('hook'). Set-only-when-present, carried
@@ -2175,6 +2189,7 @@ export interface DiscardRecord {
 
 export interface SpoolSnapshot {
   sessionId: string;
+  transcriptPath?: string;
   turns: Turn[];
   source: string;
   machineId: string;
@@ -2222,6 +2237,8 @@ export interface FlushSummary {
    * states, and a silent hold-back reads as a drop in the log.
    */
   heldBack: number;
+  /** Subset of `heldBack` held only by the per-harness idle floor (#17757). */
+  idleHeld: number;
   /** #7708: entries marked TERMINAL by a previous permanent refusal — KEPT on
    *  disk (never unlinked) but never retried. Counted separately so a spool
    *  whose entries are all terminal still reports on every flush instead of
@@ -2527,6 +2544,16 @@ function destinationKey(dest: SpoolDestination | undefined): string | undefined 
   return JSON.stringify([dest.endpoint, dest.org_id ?? null, dest.graph_id ?? null]);
 }
 
+// A filing belongs to the posted routing scope, even if a credential
+// upgrade changes only the org assertion (outside the capture key).
+function sameSpoolRoute(before: SpoolMeta, after: SpoolMeta): boolean {
+  const a = metaDestination(before);
+  const b = metaDestination(after);
+  return destinationKey(a) === destinationKey(b)
+    && (a?.org_asserted !== false) === (b?.org_asserted !== false)
+    && before.credential_fingerprint === after.credential_fingerprint;
+}
+
 /** Whether one credential can serve both frozen destinations. The graph is part
  *  of the entry's identity (dedup/headers), not of the credential's scope: a
  *  shared spool drained from another repo in the same org may carry a different
@@ -2691,6 +2718,11 @@ function metaPathFor(dir: string, sessionId: string): string {
 }
 function logPathFor(dir: string, sessionId: string): string {
   return join(entriesDir(dir), `${entryKey(sessionId)}.turns.jsonl`);
+}
+// Python may move an import source while either leg is filing. The
+// source override belongs to this entry for accounting and eviction.
+function piSourcePathFor(dir: string, sessionId: string): string {
+  return join(entriesDir(dir), `${entryKey(sessionId)}.pi-source.json`);
 }
 function discardPath(dir: string): string {
   return join(dir, "discarded.jsonl");
@@ -3127,6 +3159,7 @@ function unreadableEntryBytes(dir: string, stems: string[]): number {
   for (const stem of stems) {
     total += fileSize(join(root, `${stem}.meta.json`));
     total += fileSize(join(root, `${stem}.turns.jsonl`));
+    total += fileSize(join(root, `${stem}.pi-source.json`));
   }
   return total;
 }
@@ -3134,7 +3167,7 @@ function unreadableEntryBytes(dir: string, stems: string[]): number {
 /** Size on disk of one spool entry (meta + turn log). */
 export function spoolEntryBytes(dir: string, sessionId: string): number {
   let total = 0;
-  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId)]) {
+  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId), piSourcePathFor(dir, sessionId)]) {
     try {
       total += statSync(path).size;
     } catch {
@@ -3652,7 +3685,7 @@ export function recordRefusal(
 }
 
 function removeEntryFiles(dir: string, sessionId: string): void {
-  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId)]) {
+  for (const path of [metaPathFor(dir, sessionId), logPathFor(dir, sessionId), piSourcePathFor(dir, sessionId)]) {
     try {
       unlinkSync(path);
     } catch {
@@ -4050,6 +4083,7 @@ export function writeSpoolEntry(
   // identical writes).
   const sameContent =
     prior !== undefined &&
+    (!snapshot.transcriptPath || snapshot.transcriptPath === prior.transcript_path) &&
     storedMatches &&
     destinationKey(metaDestination(prior)) === destinationKey(destination) &&
     prior.content_digest === newDigest &&
@@ -4243,6 +4277,7 @@ export function writeSpoolEntry(
     session_id: snapshot.sessionId,
     harness: HARNESS,
     source: snapshot.source,
+    transcript_path: snapshot.transcriptPath || prior?.transcript_path,
     machine_id: snapshot.machineId,
     ...(snapshot.model ? { model: snapshot.model } : {}),
     ...(lane ? { capture_lane: lane } : {}),
@@ -4265,7 +4300,7 @@ export function writeSpoolEntry(
     updated_at: now,
     turns_count: snapshot.turns.length,
     content_digest: contentDigest(snapshot.turns),
-    capture_key: captureKey(snapshot.sessionId, snapshot.turns, destination),
+    capture_key: newCaptureKey,
     // The backoff belongs to the ENTRY, not to one snapshot. A session that
     // keeps growing writes a new meta on EVERY turn; resetting these here
     // re-armed the retry window each time, so a deferred 402 was re-POSTed at
@@ -4342,6 +4377,10 @@ export function writeSpoolEntry(
         }
       : {}),
   };
+  if (prior?.capture_key === newCaptureKey && sameSpoolRoute(prior, meta)) {
+    meta.backlog_receipt = prior.backlog_receipt;
+    meta.backlog_key = prior.backlog_key;
+  }
   syncTerminalFailure(meta);
   const metaText = `${JSON.stringify(meta, null, 2)}\n`;
   // Size the entry as it will exist AFTER this write: the new meta, plus the
@@ -5633,6 +5672,44 @@ export function rearmPolicyParkedEntries(
 const UNRECORDED_OUTCOME_KEY = "extraction_outcome";
 const UNRECORDED_OUTCOME_VALUE = "unknown";
 
+// Keep only the receipt fields Python needs, in the same CAS as filed_key.
+// A plain replay says nothing about a previous deferral. In particular it
+// must not erase one while the user resumes a session before running doctor.
+function rememberBacklogReceipt(meta: SpoolMeta, body: unknown): void {
+  if (meta.harness !== HARNESS || !body || typeof body !== "object" ||
+      outcomeUnrecorded(body)) return;
+  const { extraction_mode, errors, warnings, extracted, confirmed } = body as Record<string, unknown>;
+  const mode = typeof extraction_mode === "string" ? extraction_mode : undefined;
+  const failed = Array.isArray(errors) && errors.length > 0;
+  const notices = Array.isArray(warnings)
+    ? warnings.filter((w): w is string => typeof w === "string") : [];
+  if (failed || ["no-provider", "extraction-disabled", "processing-paused",
+                 "deferred", "credit-paused", "m2-retry-deferred",
+                 "error", "empty"].includes(mode ?? "")) {
+    meta.backlog_receipt = {
+      ...(mode && { extraction_mode: mode }),
+      ...(failed && { errors: true }),
+    };
+  } else if (extractionObserved(extracted) || confirmed === "filed") {
+    // The earlier deferral may already be in the ledger. A positive
+    // receipt retires it on the next read, without creating a new row.
+    meta.backlog_receipt = { confirmed: "filed" };
+  } else if (notices.length) {
+    // Python owns the exact warning strings. Keep the earlier reason as
+    // well, so an unrelated warning cannot erase a pending deferral.
+    const receipt = meta.backlog_receipt ??= {};
+    receipt.warning_keys = {
+      ...receipt.warning_keys,
+      ...Object.fromEntries(notices.map(w => [w, meta.capture_key])),
+    };
+    return;
+  } else {
+    return;
+  }
+  // Python checks this key against the filed turns and destination.
+  meta.backlog_key = meta.capture_key;
+}
+
 /**
  * The `confirmed` verdicts that mean the capture's ending is settled, so a marker
  * standing over one of them is stale.
@@ -6120,19 +6197,19 @@ function servedTurnsAreOurCapture(
   return true;
 }
 
-/** #12603: the confirm-on-refusal read's three answers. See
+/** #12603: the confirm-on-refusal read's answers. See
  *  `refusalOutcomeVerdict`. */
-export type RefusalOutcomeVerdict = "unrecorded" | "recorded" | "inconclusive";
+export type RefusalOutcomeVerdict = "unrecorded" | "recorded" | "extracted" | "inconclusive";
 
 /**
  * #12603: after a RETRYABLE refusal, what did the server RECORD about extraction
- * for the capture we just posted? Three-valued, and both directions read it:
+ * for the capture we just posted?
  *
  * - `"unrecorded"` — an explicit `extraction.outcome_known === false` over a
  *   turn-matched read. STAMPS.
- * - `"recorded"` — a turn-matched read that proves an outcome exists: an
- *   integer `extracted >= 1` (`_extraction_verdict`'s `FILED`), or an explicit
- *   `outcome_known === true` (its `UNEXTRACTED`). CLEARS.
+ * - `"extracted"` — matching turns with points. Clears both traces.
+ * - `"recorded"` — matching turns with an explicit `outcome_known === true`.
+ *   Clears only the unknown-outcome trace.
  * - `"inconclusive"` — anything else (no/unreadable body, turn mismatch,
  *   missing or non-boolean `outcome_known`). Decides NOTHING.
  *
@@ -6236,7 +6313,7 @@ async function refusalOutcomeVerdict(
   // directions cannot drift; its one documented divergence from
   // `session_extracted` (a float-spelled count) is stated where it lives.
   if (extractionObserved((detail as Record<string, unknown>).extracted)) {
-    return "recorded";
+    return "extracted";
   }
   const block = (detail as Record<string, unknown>).extraction;
   if (!block || typeof block !== "object" || Array.isArray(block)) {
@@ -6249,6 +6326,41 @@ async function refusalOutcomeVerdict(
   if (known === false) return "unrecorded";
   if (known === true) return "recorded";
   return "inconclusive";
+}
+
+/**
+ * #17757: per-harness minimum idle window enforced on UNTARGETED flushes so
+ * another harness's drain (e.g. Pi session_start) cannot prematurely file a
+ * still-active Antigravity session. Mirrors `capture_spool.py`'s
+ * `HARNESS_DEFAULT_MIN_IDLE_SECONDS` — both legs drain the same spool.
+ */
+const HARNESS_DEFAULT_MIN_IDLE_SECONDS: Record<string, number> = {
+  antigravity: 900,
+};
+
+function normaliseMinIdleSeconds(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function isIdleHeld(
+  meta: SpoolMeta,
+  nowMs: number,
+  onlySessionId: string | undefined,
+  minIdleSeconds: number | undefined,
+): boolean {
+  if (onlySessionId) return false;
+  const harness = typeof meta.harness === "string"
+    ? meta.harness.trim().toLowerCase()
+    : "";
+  const threshold = minIdleSeconds === undefined
+    ? (HARNESS_DEFAULT_MIN_IDLE_SECONDS[harness] ?? 0)
+    : normaliseMinIdleSeconds(minIdleSeconds);
+  if (threshold <= 0) return false;
+  const raw = typeof meta.updated_at === "string" ? meta.updated_at.trim() : "";
+  if (!raw) return false;
+  const updatedMs = Date.parse(raw);
+  if (!Number.isFinite(updatedMs) || updatedMs > nowMs + 60_000) return false;
+  return nowMs - updatedMs < threshold * 1000;
 }
 
 /**
@@ -6300,6 +6412,8 @@ export async function flushSpool(
     maxAttempts?: number;
     budgetMs?: number;
     budgetClock?: () => number;
+    /** Omit for the per-harness default (Antigravity 900s); 0 disables. */
+    minIdleSeconds?: number;
   } = {},
 ): Promise<FlushSummary> {
   if (cfg.readOnly) return emptyFlushSummary();
@@ -6402,6 +6516,7 @@ function emptyFlushSummary(): FlushSummary {
     skipped: 0,
     heldByBackoff: 0,
     heldBack: 0,
+    idleHeld: 0,
     terminal: 0,
     remaining: 0,
     heldUnresolvedDestination: 0,
@@ -6432,6 +6547,8 @@ async function flushSpoolPass(
      *  BACKOFF clock a test may freeze at `1`; sharing it would make every pass
      *  look instantaneous or infinitely long). */
     budgetClock?: () => number;
+    /** Omit for the per-harness default (Antigravity 900s); 0 disables. */
+    minIdleSeconds?: number;
   } = {},
   /** #14350: the claim this pass holds, when it holds one (`flushSpool` owns
    *  acquire/release; `undefined` is a TARGETED pass, which takes none). */
@@ -6509,6 +6626,11 @@ async function flushSpoolPass(
     // CAS re-read below (see `entryFiled`).
     if (entryFiled(meta)) {
       summary.skipped += 1;
+      continue;
+    }
+    if (isIdleHeld(meta, nowMs, opts.onlySessionId, opts.minIdleSeconds)) {
+      summary.heldBack += 1;
+      summary.idleHeld += 1;
       continue;
     }
     const metaDest = metaDestination(meta);
@@ -6707,6 +6829,7 @@ async function flushSpoolPass(
         if (
           onDisk &&
           contentDigest(onDiskTurns) === postedDigest &&
+          sameSpoolRoute(meta, onDisk) &&
           // #7708: normalised on BOTH sides, like the skip clause — the wire
           // carried the NORMALISED lane (`postedLane`), so a raw stored
           // falsy/foreign value could never equal it and the CAS would never
@@ -6774,6 +6897,7 @@ async function flushSpoolPass(
           } else if (outcomeRecorded(res.body)) {
             delete onDisk[UNRECORDED_OUTCOME_KEY];
           }
+          rememberBacklogReceipt(onDisk, res.body);
           writeMeta(dir, onDisk);
         }
         // else: the posted content WAS filed; the entry keeps the newer turns
@@ -6992,8 +7116,11 @@ async function flushSpoolPass(
       // which records nothing).
       if (verdict === "unrecorded") {
         pending[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE;
-      } else if (verdict === "recorded") {
+      } else if (verdict === "recorded" || verdict === "extracted") {
         delete pending[UNRECORDED_OUTCOME_KEY];
+        if (verdict === "extracted" && pending.capture_key === postedKey && sameSpoolRoute(meta, pending)) {
+          rememberBacklogReceipt(pending, { confirmed: "filed" });
+        }
       }
       writeMeta(dir, pending);
       summary.deferred += 1;
@@ -9533,7 +9660,8 @@ function reportFlush(
   // is the silent refusal #14700 exists to remove. The Python gate already counts
   // it (`summary.discarded`), so this is also the cross-leg parity rule.
   if (summary.filed > 0 || summary.deferred > 0 || summary.heldByBackoff > 0 ||
-      summary.terminal > 0 || summary.remaining > 0 || summary.discarded.length > 0 ||
+      summary.heldBack > 0 || summary.terminal > 0 || summary.remaining > 0 ||
+      summary.discarded.length > 0 ||
       (summary.heldUnresolvedDestination ?? 0) > 0 ||
       (summary.heldUnresolvedCredential ?? 0) > 0) {
     log(
@@ -9544,7 +9672,7 @@ function reportFlush(
         // deferral is ever counted without a label.
         `(${refusalCodeList(summary.refusalCodes)}), ` +
         `skipped ${summary.skipped} (${summary.heldByBackoff} waiting on backoff), ` +
-        `held back ${summary.heldBack}, ` +
+        `held back ${summary.heldBack} (${summary.idleHeld} idle-debounced), ` +
         `terminal ${summary.terminal} (kept, not retried; re-file with ` +
         `'tortoise session drain --retry-terminal')` +
         // #2100: a bounded pass that left work queued says so, and names why.
@@ -9766,6 +9894,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
           sessionId,
           turns,
           source: sourceName(sessionFile),
+          transcriptPath: sessionFile ? pythonResolve(sessionFile) : undefined,
           machineId: deriveMachineId(),
           model: modelLabel(ctx?.model),
           // #3516 §B: this IS the in-process hook, so the entry it spools

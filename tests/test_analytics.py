@@ -70,6 +70,62 @@ class TestCapture:
              "properties": {"provider": "email"}}
         ]
 
+    def test_capture_passes_optional_dedup_uuid(self):
+        calls = []
+        _enable(lambda **kw: calls.append(kw))
+        analytics.capture("subscription_started", "u1", {"org_id": "o1"},
+                          uuid="11111111-1111-5111-8111-111111111111")
+        assert calls == [{
+            "distinct_id": "u1", "event": "subscription_started",
+            "properties": {"org_id": "o1"},
+            "uuid": "11111111-1111-5111-8111-111111111111",
+        }]
+
+    def test_user_signed_up_merges_bounded_utm(self):
+        calls = []
+        _enable(lambda **kw: calls.append(kw))
+        analytics.user_signed_up("user-uuid", "github", {
+            "utm_source": "x", "utm_medium": "paid",
+            "utm_campaign": "launch", "utm_content": "ad1",
+            "utm_term": "memory", "email": "pii@example.com",
+        })
+        assert calls == [{
+            "distinct_id": "user-uuid", "event": "user_signed_up",
+            "properties": {
+                "provider": "github",
+                "utm_source": "x", "utm_medium": "paid",
+                "utm_campaign": "launch", "utm_content": "ad1",
+                "utm_term": "memory",
+            },
+        }]
+
+    def test_paid_conversion_wrappers(self):
+        calls = []
+        _enable(lambda **kw: calls.append(kw))
+        utm = {"utm_source": "x", "utm_campaign": "bad<script>"}
+        analytics.subscription_started(
+            "u1", "o1", tier="pro", interval="monthly", currency="usd",
+            utm=utm, event_uuid="evt-uuid",
+        )
+        analytics.plan_upgraded(
+            "o1", "o1", tier="team", interval="annual", currency="usd",
+        )
+        assert calls[0] == {
+            "distinct_id": "u1", "event": "subscription_started",
+            "properties": {
+                "org_id": "o1", "tier": "pro", "interval": "monthly",
+                "currency": "usd", "utm_source": "x",
+            },
+            "uuid": "evt-uuid",
+        }
+        assert calls[1] == {
+            "distinct_id": "o1", "event": "plan_upgraded",
+            "properties": {
+                "org_id": "o1", "tier": "team", "interval": "annual",
+                "currency": "usd",
+            },
+        }
+
     def test_capture_never_raises_when_client_fails(self):
         def _boom(**kw):
             raise RuntimeError("posthog down")

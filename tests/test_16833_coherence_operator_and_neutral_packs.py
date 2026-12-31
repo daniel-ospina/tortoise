@@ -40,6 +40,15 @@ from tortoise.relation_write import RELATION_OPERATOR, apply_relation_edges
 from tortoise.sdk import TortoiseSDK
 
 
+def _on_fold(**props):
+    """Only update_point unfolds this second layer after a dedup hit.
+
+    A top-level or singly nested pointKind now selects the lookup itself
+    (#17669). Migration fixtures need to change kind after selecting a holder.
+    """
+    return {"props": {"props": props}}
+
+
 def _set_evidence(sdk: TortoiseSDK, node_id: str, alpha: float, beta: float) -> None:
     sdk._get_proj().g.query(
         "MATCH (n {id:$id}) SET n.ep_alpha=$al, n.ep_beta=$be, n.baseline_set=true",
@@ -486,9 +495,9 @@ def test_memory_consolidation_operator_star_clique_and_outdated(sdk_factory):
     # 1. One-way coherence star A -> [B, C] => 2 edges, never (B, C)
     s_star = sdk_factory()
     try:
-        a = s_star.create_entity("object", "Star A", objectKind="product")["node"]["id"]
-        b = s_star.create_entity("object", "Star B", objectKind="segment")["node"]["id"]
-        c = s_star.create_entity("object", "Star C", objectKind="segment")["node"]["id"]
+        a = s_star.create_entity("object", "Star A", objectKind="product-strategy:capability")["node"]["id"]
+        b = s_star.create_entity("object", "Star B", objectKind="product-strategy:customerSegment")["node"]["id"]
+        c = s_star.create_entity("object", "Star C", objectKind="product-strategy:customerSegment")["node"]["id"]
         s_star._create_operator("coherence", a, [b, c], label="serves", direction="->")
         assert measure_spine_connectedness(s_star)["spine_edge_count"] == 2
         _objs, _claims, existing_pairs, neighbors = _load_graph_snapshot(s_star, max_nodes=50)
@@ -514,8 +523,8 @@ def test_memory_consolidation_operator_star_clique_and_outdated(sdk_factory):
     s_impl = sdk_factory()
     try:
         a = s_impl.create_entity("object", "Impl A", objectKind="product")["node"]["id"]
-        b = s_impl.create_entity("object", "Impl B", objectKind="segment")["node"]["id"]
-        c = s_impl.create_entity("object", "Impl C", objectKind="segment")["node"]["id"]
+        b = s_impl.create_entity("object", "Impl B", objectKind="product-strategy:customerSegment")["node"]["id"]
+        c = s_impl.create_entity("object", "Impl C", objectKind="product-strategy:customerSegment")["node"]["id"]
         s_impl._create_operator("IMPL", a, [b, c], direction="<->")
         assert measure_spine_connectedness(s_impl)["spine_edge_count"] == 2
         _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_impl, max_nodes=50)
@@ -526,8 +535,8 @@ def test_memory_consolidation_operator_star_clique_and_outdated(sdk_factory):
     # 4. Legacy outdated=true with status='live' excludes the operator bridge
     s_out = sdk_factory()
     try:
-        a = s_out.create_entity("object", "Out A", objectKind="product")["node"]["id"]
-        b = s_out.create_entity("object", "Out B", objectKind="segment")["node"]["id"]
+        a = s_out.create_entity("object", "Out A", objectKind="product-strategy:capability")["node"]["id"]
+        b = s_out.create_entity("object", "Out B", objectKind="product-strategy:customerSegment")["node"]["id"]
         op_id = s_out._create_operator("coherence", a, [b], label="serves", direction="->")["id"]
         assert measure_spine_connectedness(s_out)["spine_edge_count"] == 1
         s_out._get_proj().g.query(
@@ -1118,7 +1127,7 @@ def test_mixed_kind_star_neutral_related_and_mechanism_coexistence(sdk_factory):
     try:
         pt = s_mix._create_point("statement", "Upstream gate claim", dedup=False)["id"]
         b = s_mix.create_entity("object", "Mix B", objectKind="product")["node"]["id"]
-        c = s_mix.create_entity("object", "Mix C", objectKind="segment")["node"]["id"]
+        c = s_mix.create_entity("object", "Mix C", objectKind="product-strategy:customerSegment")["node"]["id"]
         s_mix._create_operator("coherence", pt, [b, c], direction="->")
         assert measure_spine_connectedness(s_mix)["spine_edge_count"] == 0
         _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_mix, max_nodes=50)
@@ -1340,8 +1349,9 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
 
         wire_ok = asyncio.run(
             ms._dispatch_with_ui_enrichment_inner(
-                "tortoise_link_entities",
-                {"relation": "serves", "from_id": prov, "to_id": [cons]},
+                "tortoise_write_tool",
+                {"name": "link_entities", "arguments": {
+                    "relation": "serves", "from_id": prov, "target_ids": [cons]}},
             )
         )
         wire_ok_payload = getattr(wire_ok, "structured_content", wire_ok)
@@ -1352,13 +1362,13 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
         for bad_wire_dir in ("bidirectional", ""):
             wire_bad = asyncio.run(
                 ms._dispatch_with_ui_enrichment_inner(
-                    "tortoise_link_entities",
-                    {
+                    "tortoise_write_tool",
+                    {"name": "link_entities", "arguments": {
                         "relation": "serves",
                         "from_id": prov,
-                        "to_id": [cons],
+                        "target_ids": [cons],
                         "direction": bad_wire_dir,
-                    },
+                    }},
                 )
             )
             wire_bad_payload = getattr(wire_bad, "structured_content", wire_bad)
@@ -1402,18 +1412,19 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             with pytest.raises(ValueError, match="pins direction to '->'"):
                 bad_call()
         for bad_wire_args in (
-            {"relation": "mutuallySupportive", "from_id": prov, "to_id": [cons], "label": "serves"},
+            {"relation": "mutuallySupportive", "from_id": prov, "target_ids": [cons], "label": "serves"},
             {
                 "relation": "coherence",
                 "from_id": prov,
-                "to_id": [cons],
+                "target_ids": [cons],
                 "label": "serves",
                 "semantics": "produces",
             },
         ):
             bad_sem_wire = asyncio.run(
                 ms._dispatch_with_ui_enrichment_inner(
-                    "tortoise_link_entities", bad_wire_args
+                    "tortoise_write_tool",
+                    {"name": "link_entities", "arguments": bad_wire_args},
                 )
             )
             bad_sem_payload = getattr(bad_sem_wire, "structured_content", bad_sem_wire)
@@ -2211,7 +2222,7 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             "points": [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "content": "old", "key": "K"},
-                {"content": "old", "pointKind": "observation"},
+                {"content": "old", **_on_fold(pointKind="observation")},
                 {"ref": "c", "content": "new", "kind": "observation", "key": "K"},
             ],
             "connections": [
@@ -2276,6 +2287,14 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
     # intervening content/key folds) normalize via the writer's own pipeline.
     r8_f1_cases = [
         (
+            "override_lookup",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
+                {"ref": "c", "content": "new", "key": "K", "props": {"pointKind": "observation"}},
+            ],
+        ),
+        (
             "top_mint",
             [
                 {"ref": "a", "content": "one"},
@@ -2296,7 +2315,7 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "content": "old", "key": "K"},
-                {"content": "old", "point_kind": "observation"},
+                {"content": "old", **_on_fold(point_kind="observation")},
                 {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
             ],
         ),
@@ -2305,7 +2324,7 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "content": "old", "key": "K"},
-                {"content": "other", "key": "K", "point_kind": "observation"},
+                {"content": "other", "key": "K", **_on_fold(point_kind="observation")},
                 {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
             ],
         ),
@@ -2342,8 +2361,9 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
-                {"ref": "x", "content": "second", "key": "K", "pointKind": "observation"},
-                {"kind": "observation", "content": "old", "pointKind": "statement"},
+                {"ref": "x", "content": "second", "key": "K"},
+                {"content": "second", **_on_fold(pointKind="observation")},
+                {"kind": "observation", "content": "old", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
             ],
             True,
@@ -2353,7 +2373,8 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
-                {"ref": "x", "content": "second", "key": "K", "pointKind": "observation"},
+                {"ref": "x", "content": "second", "key": "K"},
+                {"content": "second", **_on_fold(pointKind="observation")},
                 {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
             ],
             False,
@@ -2363,8 +2384,9 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             [
                 {"ref": "a", "content": "one"},
                 {"ref": "b", "kind": "observation", "content": "same"},
-                {"ref": "x", "content": "same", "pointKind": "observation"},
-                {"kind": "observation", "content": "same", "pointKind": "statement"},
+                {"ref": "x", "content": "same"},
+                {"content": "same", **_on_fold(pointKind="observation")},
+                {"kind": "observation", "content": "same", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "same"},
             ],
             True,
@@ -2602,7 +2624,7 @@ def test_r9f1_surviving_content_holder_and_hash_tiering(sdk_factory):
         bundle = {
             "points": [
                 {"ref": "a", "content": "one"},
-                {"kind": "observation", "content": "same", "pointKind": "statement"},
+                {"kind": "observation", "content": "same", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "same"},
             ],
             "connections": [
@@ -2672,7 +2694,7 @@ def test_r9f1_surviving_content_holder_and_hash_tiering(sdk_factory):
         post_mig_conflict = {
             "points": [
                 {"ref": "a", "content": "one"},
-                {"kind": "observation", "content": "same-tier", "pointKind": "statement"},
+                {"kind": "observation", "content": "same-tier", **_on_fold(pointKind="statement")},
                 {"ref": "c", "kind": "observation", "content": "same-tier"},
             ],
             "connections": [
@@ -2713,7 +2735,7 @@ def test_r9f2_discovery_order_independence(sdk_factory, b_id, y_id, winner_id, l
 
         pts = [
             {"ref": "a", "content": "one"},
-            {"kind": "statement", "content": "migrate-me", "pointKind": "observation"},
+            {"kind": "statement", "content": "migrate-me", **_on_fold(pointKind="observation")},
             {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
         ]
         conflict_bundle = {
@@ -2819,7 +2841,7 @@ def test_r9_monotonic_ulid_and_custom_id_order(sdk_factory):
         pts = [
             {"ref": "a", "content": "one"},
             {"ref": "m", "kind": "observation", "content": "fresh-obs", "key": "K"},
-            {"kind": "statement", "content": "move-custom", "pointKind": "observation"},
+            {"kind": "statement", "content": "move-custom", **_on_fold(pointKind="observation")},
             {"ref": "c", "kind": "observation", "content": "lookup-k", "key": "K"},
         ]
         conflict_bundle = {
@@ -2872,7 +2894,7 @@ def test_r10f1_reserved_mint_id_survives_clock_advance(sdk_factory, monkeypatch)
         pts = [
             {"ref": "a", "content": "one"},
             {"ref": "m", "kind": "observation", "content": "fresh-obs", "key": "K"},
-            {"kind": "statement", "content": "move-existing", "pointKind": "observation"},
+            {"kind": "statement", "content": "move-existing", **_on_fold(pointKind="observation")},
             {"ref": "c", "kind": "observation", "content": "lookup-k", "key": "K"},
         ]
         conflict_bundle = {
@@ -3068,25 +3090,29 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
 
     sdk = sdk_factory()
     try:
-        def _count(bundle):
-            proj = sdk._get_proj()
-            calls = []
-            real_q = type(proj.g).query
-            real_ro = type(proj.g).ro_query
+        def _count(bundle, names=None):
+            # Other SDKs can initialize indexes while validation runs. Count
+            # only calls on the graph whose bundle size we are varying.
+            graph = sdk._get_proj().g
+            calls = 0
 
-            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
-                _calls.append(("query", q))
-                return _real_q(self, q, **kwargs)
+            def observe(method):
+                def count(self, *args, **kwargs):
+                    nonlocal calls
+                    if self is graph:
+                        calls += 1
+                    return method(self, *args, **kwargs)
+                return count
 
-            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
-                _calls.append(("ro_query", q))
-                return _real_ro(self, q, **kwargs)
-
-            with patch.object(type(proj.g), "query", _spy_q), patch.object(
-                type(proj.g), "ro_query", _spy_ro
+            cls = type(graph)
+            with patch.object(cls, "query", observe(cls.query)), patch.object(
+                cls, "ro_query", observe(cls.ro_query)
             ):
-                assert sdk._validate_bundle(bundle) == []
-            return len(calls)
+                if names is None:
+                    assert sdk._validate_bundle(bundle) == []
+                else:
+                    sdk._bundle_endpoint_identities(bundle, names)
+            return calls
 
         conns = [
             {"from": "r0", "to": "r1", "operator": "IMPL", "reify": True,
@@ -3115,6 +3141,7 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
         q3 = _count(b3)
         q200_early = _count(b200_early)
         q200_late = _count(b200_late)
+        assert q3 > 0
         assert q200_early == q3, (q3, q200_early)
         assert q200_late == q3, (q3, q200_late)
 
@@ -3141,28 +3168,10 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
             ),
             "connections": ent_conns,
         }
-        def _count_identities(bundle, names):
-            proj = sdk._get_proj()
-            calls = []
-            real_q = type(proj.g).query
-            real_ro = type(proj.g).ro_query
 
-            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
-                _calls.append(("query", q))
-                return _real_q(self, q, **kwargs)
-
-            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
-                _calls.append(("ro_query", q))
-                return _real_ro(self, q, **kwargs)
-
-            with patch.object(type(proj.g), "query", _spy_q), patch.object(
-                type(proj.g), "ro_query", _spy_ro
-            ):
-                sdk._bundle_endpoint_identities(bundle, names)
-            return len(calls)
-
-        qe3 = _count_identities(e3, {"e0", "e1", "e2"})
-        qe50_late = _count_identities(e50_late, {"e0", "e1", "e2"})
+        qe3 = _count(e3, {"e0", "e1", "e2"})
+        qe50_late = _count(e50_late, {"e0", "e1", "e2"})
+        assert qe3 > 0
         assert qe50_late == qe3, (qe3, qe50_late)
     finally:
         sdk.close()
@@ -3696,11 +3705,19 @@ def test_r12f2_physical_sibling_primary_key_parity_both_orders(sdk_factory):
     finally:
         sdk1.close()
 
-    # Primary physical sibling holds OLD0 -> K0 is popped -> c mints separately -> clean.
+    # OLD0 prevents a duplicate pair, but the operator still needs a unique physical target.
     sdk2 = sdk_factory()
     try:
         sdk2._create_point("statement", "beta0", id="dual0", key="OLD0", dedup=False)
         sdk2._create_point("observation", "alpha0", id="dual0", dedup=False)
+        violations = sdk2._validate_bundle(bundle)
+        assert len(violations) == 1 and "ambiguous physical address" in violations[0]["message"]
+        with pytest.raises(BundleValidationError):
+            sdk2._ingest(bundle)
+        graph = sdk2._get_proj().g
+        assert graph.ro_query("MATCH (p:Point) RETURN count(p)").result_set == [[2]]
+        # With a distinct id for the other sibling the original two pairs must land.
+        graph.query("MATCH (p:Point {content:'alpha0'}) SET p.id = 'other0'")
         assert sdk2._validate_bundle(bundle) == []
         res = sdk2._ingest(bundle)
         assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
@@ -3729,7 +3746,7 @@ def test_r12f3_paraphrase_window_survives_kind_migration(sdk_factory):
         bundle = {
             "points": [
                 {"ref": "a", "kind": "observation", "content": "anchor"},
-                {"content": "noise1", "pointKind": "observation"},
+                {"content": "noise1", **_on_fold(pointKind="observation")},
                 {
                     "ref": "c",
                     "content": "The 31,000 pound cash buffer is committed to March supplier payments.",
@@ -4189,7 +4206,7 @@ def test_r13f4_paraphrase_replay_sorts_null_updated_at_first(sdk_factory):
         bundle = {
             "points": [
                 {"ref": "a", "kind": "observation", "content": "anchor"},
-                {"content": "noise1", "pointKind": "observation"},
+                {"content": "noise1", **_on_fold(pointKind="observation")},
                 {
                     "ref": "c",
                     "content": "The 31,000 pound cash buffer is committed to March supplier payments.",
@@ -4718,6 +4735,486 @@ def test_r14f3_resolved_from_cycles_match_writer_pass2_endpoint(sdk_factory):
         sdk_pair.close()
 
 
+def _canonical_connection_cases():
+    for canonical, declared in [
+        ("hammer", "hammer"),
+        ("a hammer", "a-hammer"),
+        ("the hammer", "the-hammer"),
+        ("an hammer", "AN-HAMMER"),
+        ("a hammer", "A.Hammer"),
+        ("a hammer", "A/Hammer"),
+        ("a hammer", "A—Hammer"),
+        ("A-Hammer", "A-Hammer"),  # Literal spelling differs from its fold.
+    ]:
+        yield canonical, declared, "Tooling", True
+        yield canonical, declared, "other name", True
+        if declared != "hammer":
+            yield canonical, declared, "hammer", True
+    for canonical, declared in [
+        ("HAMMER", "hammer"),
+        ("Hammer", "hammer"),
+        ("the hammer", "hammer"),
+        ("A-Hammer", "a hammer"),
+        ("a-hammer", "a hammer"),
+        ("the-hammer", "the hammer"),
+    ]:
+        yield canonical, declared, "Tooling", False
+        yield canonical, declared, "other name", False
+
+
+def _seed_canonical_holder(g, holder, name, canonical, aliases, label):
+    props = {"name": name, "canonical_name": canonical, "aliases": aliases}
+    if holder != "idless":
+        props["id"] = "t1"
+    if holder == "resolved_from":
+        props["resolved_from"] = "survivor"
+        g.query(f"CREATE (:{label} {{id:'survivor', name:'Live', canonical_name:'live'}})")
+    g.query(f"CREATE (n:{label}) SET n = $props", params={"props": props})
+
+
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from"])
+@pytest.mark.parametrize("aliases", [[], ["hammer"]], ids=["no-alias", "alias"])
+@pytest.mark.parametrize(
+    "canonical, declared, second_name, direct", list(_canonical_connection_cases())
+)
+def test_stored_canonical_fold_bundle_connections(
+    sdk_factory, holder, aliases, canonical, declared, second_name, direct
+):
+    # An alias alone can resolve a registered ID but cannot adopt an id-less row.
+    reused = direct or (bool(aliases) and holder != "idless")
+    if second_name == "hammer":
+        conflict = bool(aliases)
+    else:
+        conflict = second_name == ("Tooling" if reused else "other name")
+    _check_canonical_connections(
+        sdk_factory, holder, "Tooling", canonical, aliases, declared, second_name, conflict
+    )
+
+
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from"])
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "declared, second_name, conflict",
+    [
+        ("c++", "the C++", True),
+        # A fresh mint under "the C++" cannot match "c++" by literal name.
+        ("the C++", "c++", True),
+        ("c", "C++", False),
+    ],
+)
+def test_stale_canonical_key_bundle_connections(
+    sdk_factory, holder, label, declared, second_name, conflict
+):
+    _check_canonical_connections(
+        sdk_factory, holder, "C++", "c", [], declared, second_name, conflict, label
+    )
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("aliases", [[], ["hammer"]])
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from"])
+@pytest.mark.parametrize(
+    "stored, canonical, declared, second_name",
+    [
+        ("List++", "list", "The A List++", "list++"),
+        ("C++", "c", "the the C++", "c++"),
+        ("C++", "c", "c++", "the the C++"),
+    ],
+)
+def test_stale_key_requires_declarations_own_legacy_fold(
+    sdk_factory, holder, stored, canonical, declared, second_name, label, aliases
+):
+    # Only id-less adoption upgrades the key for a later declaration.
+    conflict = holder == "idless" and declared == "c++"
+    _check_canonical_connections(
+        sdk_factory, holder, stored, canonical, aliases, declared, second_name, conflict, label
+    )
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("aliases", [[], ["hammer"]])
+@pytest.mark.parametrize(
+    "stored, canonical, declared, second_name",
+    [("c++", "the c", "the the C++", "the-c"), ("list++", "a list", "The A List++", "a-list")],
+)
+def test_adoption_retires_old_canonical_key(
+    sdk_factory, label, aliases, stored, canonical, declared, second_name
+):
+    _check_canonical_connections(
+        sdk_factory, "idless", stored, canonical, aliases, declared, second_name, False, label
+    )
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "holder, first, canonical, second, conflict",
+    [
+        ("idless", "c++", "other name", "the the C++", True),
+        ("registered", "c++", "other name", "the the C++", True),
+        ("resolved_from", "c++", "other name", "the the C++", True),
+        ("fresh", "C++", "c", "c++", True),
+        ("fresh", "C++", "c", "c", False),
+    ],
+)
+def test_legacy_candidate_bundle(sdk_factory, label, holder, first, canonical, second, conflict):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        fresh = holder == "fresh"
+        if not fresh:
+            _seed_canonical_holder(g, holder, "the the C++", "c", [], label)
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {
+                    "ref": "first_entity",
+                    "type": label.lower(),
+                    "name": first,
+                    "canonical_name": canonical,
+                },
+                {
+                    "ref": "second_entity",
+                    "type": label.lower(),
+                    "name": second,
+                },
+            ],
+            to_a="first_entity",
+            to_b="second_entity",
+        )
+        if not conflict:
+            assert sdk._validate_bundle(bundle) == []
+            result = sdk._ingest(bundle)
+            assert (result["created"]["connections"], result["deduped"]["connections"]) == (2, 0)
+            return
+        assert any("conflicting duplicates" in v["message"] for v in sdk._validate_bundle(bundle))
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+        bundle["connections"][1]["mitigation"]["strength"] = 0.2
+        assert sdk._validate_bundle(bundle) == []
+        result = sdk._ingest(bundle)
+        assert (result["created"]["connections"], result["deduped"]["connections"]) == (1, 1)
+        rows = g.query(
+            f"MATCH (n:{label}) WHERE n.name IN ['the the C++', 'c++', 'C++'] "
+            "RETURN n.name, n.canonical_name, n.id IS NOT NULL"
+        ).result_set
+        assert rows == [
+            ["C++" if fresh else "the the C++", "c++" if holder == "idless" else "c", True]
+        ]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("holder", ["idless", "registered", "resolved_from", "fresh"])
+def test_article_key_conflicting_connections(sdk_factory, label, holder):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        if holder != "fresh":
+            _seed_canonical_holder(sdk._get_proj().g, holder, "Tooling", "the hammer", [], label)
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {
+                    "ref": "b",
+                    "type": label.lower(),
+                    "name": "Tooling",
+                    "canonical_name": "the hammer",
+                },
+                {"ref": "c", "type": label.lower(), "name": "the the Hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert any("conflicting duplicates" in v["message"] for v in sdk._validate_bundle(bundle))
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+def test_literal_adoption_repairs_key_before_next_declaration(sdk_factory, label):
+    _check_canonical_connections(
+        sdk_factory,
+        "idless",
+        "the the Hammer",
+        "the hammer",
+        [],
+        "the hammer",
+        "hammer",
+        True,
+        label,
+    )
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "stored, canonical, declared",
+    [
+        ("Tooling", "the hammer", "the the Hammer"),
+        ("Tooling", "a hammer", "The A Hammer"),
+        ("the the Hammer", "the hammer", "the hammer"),
+    ],
+)
+def test_article_key_repeated_adoption(sdk_factory, label, stored, canonical, declared):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", stored, canonical, [], label)
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {
+                    "ref": "b",
+                    "type": label.lower(),
+                    "name": declared,
+                    "canonical_name": "other name",
+                },
+                {"ref": "c", "type": label.lower(), "name": declared},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        bundle["connections"][1]["mitigation"]["strength"] = 0.2
+        assert sdk._validate_bundle(bundle) == []
+        result = sdk._ingest(bundle)
+        assert (result["created"]["connections"], result["deduped"]["connections"]) == (1, 1)
+        rows = g.query(
+            f"MATCH (n:{label}) WHERE n.name IN $names RETURN n.name, n.canonical_name, n.id IS NOT NULL",
+            params={"names": [stored, declared]},
+        ).result_set
+        assert rows == [[stored, "hammer", True]]
+    finally:
+        sdk.close()
+
+
+def _check_canonical_connections(
+    sdk_factory, holder, stored, canonical, aliases, declared, second_name, conflict, label="Object"
+):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        _seed_canonical_holder(sdk._get_proj().g, holder, stored, canonical, aliases, label)
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {
+                    "ref": "b",
+                    "type": label.lower(),
+                    "name": declared,
+                    "canonical_name": "other name",
+                },
+                {"ref": "c", "type": label.lower(), "name": second_name},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        violations = sdk._validate_bundle(bundle)
+        if conflict:
+            assert any("conflicting duplicates" in v["message"] for v in violations), violations
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+            return
+        assert violations == []
+        result = sdk._ingest(bundle)
+        assert (result["created"]["connections"], result["deduped"]["connections"]) == (2, 0)
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "stored, canonical, second, connections",
+    [
+        ("Tooling", None, "hammer", 2),
+        ("Hammer", "other name", "hammer", 2),
+        ("Hammer", "other name", "other name", 2),
+        ("Tooling", None, "hammer", 1),
+        ("Tooling", None, "hammer", 0),
+    ],
+)
+def test_predicted_alias_ambiguity_refuses_before_writes(
+    sdk_factory, label, stored, canonical, second, connections
+):
+    _check_alias_refusal(sdk_factory, label, stored, canonical, second, connections)
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("connections", [0, 2])
+@pytest.mark.parametrize("position", [0, 1])
+@pytest.mark.parametrize("caller_id", [None, "explicit"])
+def test_caller_id_does_not_bypass_alias_validation(
+    sdk_factory, label, connections, position, caller_id
+):
+    _check_alias_refusal(
+        sdk_factory, label, "Tooling", None, "hammer", connections, position, caller_id
+    )
+
+
+def _check_alias_refusal(
+    sdk_factory, label, stored, canonical, second, connections, position=None, caller_id=None
+):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", stored, canonical, ["hammer"], label)
+        entities = [
+            {"ref": "b", "type": label.lower(), "name": "hammer", "canonical_name": "other name"},
+            {"ref": "c", "type": label.lower(), "name": second},
+        ]
+        if position is not None:
+            entities[position]["id"] = caller_id
+        bundle = {"entities": entities}
+        if connections:
+            bundle = _r13_entity_conflict_bundle(entities, to_a="b", to_b="c")
+            bundle["connections"][1]["mitigation"]["strength"] = 0.2
+            del bundle["connections"][connections:]
+
+        violations = sdk._validate_bundle(bundle)
+        expected = [("entities", 1)]
+        if position is not None:
+            expected.insert(0, ("entities", position))
+            assert "'id' is server-managed" in violations[0]["message"]
+        assert [(v["section"], v["index"]) for v in violations] == expected
+        assert "2 LIVE entities" in violations[-1]["message"]
+        if stored == "Tooling":
+            assert "1 stored, 1 from earlier declarations" in violations[-1]["message"]
+        with pytest.raises(BundleValidationError) as exc:
+            sdk._ingest(bundle)
+        assert exc.value.violations == violations
+        assert g.query("MATCH (p:Point) RETURN count(p)").result_set == [[0]]
+        rows = g.query(
+            f"MATCH (n:{label}) RETURN n.name, n.canonical_name, n.aliases, n.id"
+        ).result_set
+        assert rows == [[stored, canonical, ["hammer"], None]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"id": None},
+        {"id": "explicit"},
+        {"props": {"id": "nested"}},
+        {"credibility": 1},
+        {"ep_alpha": 1},
+        {"sourcePath": "/etc/passwd"},
+        {"props": {"credibility": 1}},
+        {"props": {"props": {"ep_alpha": 1}}},
+    ],
+)
+def test_entity_props_refused_before_distinct_mint_on_retry(sdk_factory, label, fields):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", "Tooling", None, ["hammer"], label)
+        entities = [
+            {"type": label.lower(), "name": "hammer", "canonical_name": "other name"},
+            {"type": label.lower(), "name": "Mallet", **fields},
+        ]
+        for items in (entities[1:], entities):
+            bundle = {"entities": items}
+            violations = sdk._validate_bundle(bundle)
+            assert [(v["section"], v["index"]) for v in violations] == [
+                ("entities", len(items) - 1)
+            ]
+            for _ in range(2):
+                with pytest.raises(BundleValidationError) as exc:
+                    sdk._ingest(bundle)
+                if "id" in fields or "id" in fields.get("props", {}):
+                    assert "'id' is server-managed" in str(exc.value)
+                assert isinstance(exc.value, ValueError)
+                assert exc.value.violations == violations
+                assert g.query(
+                    f"MATCH (n:{label}) RETURN n.name, n.canonical_name, n.aliases, n.id"
+                ).result_set == [["Tooling", None, ["hammer"], None]]
+    finally:
+        sdk.close()
+
+
+def test_entity_sanitizer_stops_at_writer_depth(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        nested = {"props": {"props": {"credibility": 1}}}
+        entities = [
+            {"type": "object", "name": "Sledge", "props": nested},
+            {"type": "subject", "name": "Mallet", "props": nested},
+            {"type": "document", "name": "Manual", "documentKind": "guide", **nested},
+            {
+                "type": "event",
+                "name": "Meeting",
+                "eventKind": "sessionCaptured",
+                "props": nested,
+                "event": {"discarded": 2**65},
+            },
+        ]
+        assert sdk._validate_bundle({"entities": entities}) == []
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Object", "Subject"])
+@pytest.mark.parametrize("stored", [0, 1])
+def test_bundle_aliases_on_registered_entities_are_predicted(sdk_factory, label, stored):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        aliases = ["hammer"] if stored else []
+        g.query(
+            f"CREATE (:{label} {{id:'s', name:'Sledge', aliases:$aliases}}), "
+            f"(:{label} {{id:'m', name:'Mallet', aliases:[]}})",
+            params={"aliases": aliases},
+        )
+        entities = [
+            {"type": label.lower(), "name": "Sledge", "aliases": ["hammer"]},
+            {"type": label.lower(), "name": "Mallet", "aliases": ["hammer"]},
+            {"type": label.lower(), "name": "hammer"},
+        ]
+        with pytest.raises(BundleValidationError) as exc:
+            sdk._ingest({"entities": entities})
+        message = str(exc.value)
+        assert f"{stored} stored, {2 - stored} from earlier declarations in this bundle" in message
+        assert (
+            "already hold" not in message and "committed" not in message and "retire" not in message
+        )
+        assert g.query(
+            f"MATCH (n:{label}) RETURN n.name, n.aliases ORDER BY n.name"
+        ).result_set == [["Mallet", []], ["Sledge", aliases]]
+    finally:
+        sdk.close()
+
+
+def test_ambiguity_from_two_bundle_mints_is_predicted(sdk_factory):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        bundle = {
+            "entities": [
+                {"type": "object", "name": "Sledge", "aliases": ["hammer"]},
+                {"type": "object", "name": "Mallet", "aliases": ["hammer"]},
+                {"type": "object", "name": "hammer"},
+            ]
+        }
+        with pytest.raises(BundleValidationError, match="2 LIVE entities") as exc:
+            sdk._ingest(bundle)
+        message = str(exc.value)
+        assert "0 stored" in message and "2 from earlier declarations" in message
+        assert "already hold" not in message and "committed" not in message
+        assert sdk._get_proj().g.query("MATCH (n:Object) RETURN count(n)").result_set == [[0]]
+    finally:
+        sdk.close()
+
+
 def test_r14f4_alias_only_idless_holder_mints_with_explicit_canonical_name(sdk_factory):
     """PR #17128 R14-F4: alias-only id-less holder is not adopted and new mint keeps canonical_name."""
     from tortoise.exceptions import BundleValidationError
@@ -4755,6 +5252,19 @@ def test_r14f4_alias_only_idless_holder_mints_with_explicit_canonical_name(sdk_f
         assert sdk2._validate_bundle(bundle2) == []
         res2 = sdk2._ingest(bundle2)
         assert res2["created"]["connections"] == 2 and res2["deduped"]["connections"] == 0, res2
+        rows = (
+            sdk2._get_proj()
+            .g.query(
+                "MATCH (o:Object) WHERE o.name IN ['hammer', 'Tooling'] "
+                "RETURN o.name, o.canonical_name, o.id ORDER BY o.name"
+            )
+            .result_set
+        )
+        assert [(name, key) for name, key, _ in rows] == [
+            ("Tooling", "tooling"),
+            ("hammer", "other name"),
+        ]
+        assert all(row[2] for row in rows) and rows[0][2] != rows[1][2]
     finally:
         sdk2.close()
 
@@ -5434,3 +5944,1326 @@ def test_r16f4_longer_merge_cycles_new_alias_and_terminal_hop(sdk_factory):
         assert res_term["ids"]["entities"][1] not in ("e0", "e1", "e2", "e3"), res_term["ids"]["entities"]
     finally:
         sdk_term.close()
+
+
+def _entity_graph_snapshot(g):
+    return (
+        g.query("MATCH (n) RETURN id(n), labels(n), properties(n) ORDER BY id(n)").result_set,
+        g.query(
+            "MATCH (a)-[r]->(b) RETURN id(a), type(r), id(b), properties(r) ORDER BY id(r)"
+        ).result_set,
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"type": "subject", "name": 123, "credibility": 0.9},
+        {"type": "object", "intent": 2**65},
+        {"type": "subject", "intent": 2**65},
+        {"type": "event", "eventKind": 2**65},
+        {"type": "document", "documentKind": 2**65},
+        {"type": "subject", "subjectKind": "core:tool", "roleHolder": 2**65},
+        {"type": "subject", "subjectKind": "core:tool", "role_holder": 2**65},
+        {"type": "subject", "subjectKind": "naturalPerson", "roleHolder": "Ann"},
+        {"type": "subject", "subjectKind": "role", "roleHolder": "Missing"},
+        {"type": "subject", "subjectKind": "role", "roleHolder": ["Ann"]},
+        {"type": "event", "eventKind": "sessionCaptured", "aboutObject": 2**65},
+        {"type": "event", "eventKind": "sessionCaptured", "props": {"eventKind": "other"}},
+    ],
+)
+def test_writer_preflight_refuses_before_any_mint_on_retry(sdk_factory, fields):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", "Tooling", None, ["hammer"], "Object")
+        bundle = {
+            "entities": [
+                {"type": "object", "name": "hammer", "canonical_name": "other name"},
+                {"name": "Wrench", **fields},
+            ]
+        }
+        before = _entity_graph_snapshot(g)
+        violations = sdk._validate_bundle(bundle)
+        assert [(v["section"], v["index"]) for v in violations] == [("entities", 1)]
+        if "eventKind" in fields.get("props", {}):
+            with pytest.raises(TypeError, match=r"multiple values.*eventKind") as duplicate:
+                sdk._create_event("Wrench", fields["eventKind"], props=fields["props"])
+            assert violations[0]["message"] == f"ingest: entities[1] {duplicate.value}"
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest(bundle)
+            assert exc.value.violations == violations
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("layer", ["subject", "object"])
+@pytest.mark.parametrize("field", ["as_declared", "ordinary", "kind"])
+def test_explicit_writer_argument_wins_over_nested_value(sdk_factory, layer, field):
+    sdk = sdk_factory()
+    try:
+        key = layer + "Kind" if field == "kind" else "intent"
+        kind = "naturalPerson" if layer == "subject" else "tool"
+        value = kind if field == "kind" else field
+        item = {"type": layer, "name": "Example", key: value, "props": {key: 2**65}}
+        for _ in range(2):
+            sdk._ingest({"entities": [item]})
+            rows = (
+                sdk._get_proj()
+                .g.query(f"MATCH (n:{layer.title()} {{name:'Example'}}) RETURN n.{key}")
+                .result_set
+            )
+            assert rows == [[None if field == "as_declared" else value]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+def test_writer_preflight_resolves_earlier_subject(sdk_factory, adopt):
+    sdk = sdk_factory()
+    try:
+        if adopt:
+            _seed_canonical_holder(sdk._get_proj().g, "idless", "Ann", None, [], "Subject")
+        holder = {"type": "subject", "name": "Ann", "subjectKind": "naturalPerson"}
+        role = {"type": "subject", "name": "Chair", "subjectKind": "role", "roleHolder": "Ann"}
+        for _ in range(2):
+            sdk._ingest({"entities": [holder, role]})
+            assert sdk._get_proj().g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
+            ).result_set == [["Ann", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("case", ["self", "ambiguous", "forward"])
+def test_writer_preflight_refuses_invalid_role_edges_on_retry(sdk_factory, case):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        holder = {"type": "subject", "name": "Ann", "aliases": ["annie"]}
+        role = {"type": "subject", "subjectKind": "role", "name": "Chair", "role_holder": "annie"}
+        entities = [holder, role]
+        if case == "self":
+            role["name"] = "Ann"
+        elif case == "ambiguous":
+            _seed_canonical_holder(g, "registered", "Annie", "annie", [], "Subject")
+        else:
+            entities.reverse()
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": entities})
+            assert [v["index"] for v in exc.value.violations] == [entities.index(role)]
+            assert {
+                "self": "cannot hold itself",
+                "ambiguous": "2 live carriers",
+                "forward": "matches no live",
+            }[case] in str(exc.value)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+def test_event_about_values_refused_before_direct_write(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        for rel, value in (
+            ("aboutSubject", ["Ann"]),
+            ("aboutObject", 2**65),
+            ("aboutPoint", {"id": "p"}),
+            ("aboutDocument", True),
+        ):
+            with pytest.raises(ValueError, match=f"{rel} must be a str"):
+                sdk.create_entity("event", "Next", eventKind="sessionCaptured", **{rel: value})
+        assert sdk._get_proj().g.query("MATCH (e:Event) RETURN count(e)").result_set == [[0]]
+    finally:
+        sdk.close()
+
+
+def _hammer_prefix(g):
+    _seed_canonical_holder(g, "idless", "Tooling", None, ["hammer"], "Object")
+    return [{"type": "object", "name": "hammer", "canonical_name": "other name"}]
+
+
+@pytest.mark.parametrize("collision", [{"aliases": ["ann"]}, {"canonical_name": "ann"}])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_role_collision_keeps_resolved_holder(sdk_factory, collision, prefix):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = _hammer_prefix(g) if prefix else []
+        entities.extend(
+            [
+                {"type": "subject", "name": "Ann", "subjectKind": "naturalPerson"},
+                {
+                    "type": "subject",
+                    "name": "Chair",
+                    "subjectKind": "role",
+                    "roleHolder": "Ann",
+                    **collision,
+                },
+            ]
+        )
+        sdk._ingest({"entities": entities})
+        assert g.query("MATCH (s:Subject) RETURN s.name ORDER BY s.name").result_set == [
+            ["Ann"],
+            ["Chair"],
+        ]
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
+        ).result_set == [["Ann", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("label", ["Subject", "Object"])
+@pytest.mark.parametrize("origin", ["registered", "idless", "bundle", "single"])
+def test_goal_remention_refuses_before_mutation(sdk_factory, label, origin):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = [] if origin == "single" else _hammer_prefix(g)
+        target = {"type": label.lower(), "name": "Finish"}
+        if origin == "bundle":
+            entities.append(target)
+        else:
+            _seed_canonical_holder(g, origin, "Finish", "finish", [], label)
+        ending = dict(target, status="archived", goalState="abandoned")
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": [*entities, ending]})
+            assert any(
+                v["index"] == len(entities) and "RE-MENTION" in v["message"]
+                for v in exc.value.violations
+            )
+            assert _entity_graph_snapshot(g) == before
+        sdk._ingest({"entities": [*entities, target]})
+        assert g.query(f"MATCH (n:{label} {{name:'Finish'}}) RETURN n.id").result_set[0][0]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("layer", ["subject", "object"])
+def test_goal_remention_already_ended(sdk_factory, layer):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        # An outdated survivor can still be reached through a live merged carrier.
+        g.query(
+            f"CREATE (:{layer.title()} {{name:'Finish', id:'old', resolved_from:'ended'}}), "
+            f"(:{layer.title()} {{name:'Finished', id:'ended', status:'outdated'}})"
+        )
+        ending = {"type": layer, "name": "Finish", "status": "archived", "goalState": "abandoned"}
+        sdk._ingest({"entities": [ending]})
+        assert g.query(
+            f"MATCH (n:{layer.title()}) RETURN n.id, n.status, n.goalState ORDER BY n.id"
+        ).result_set == [["ended", "outdated", "abandoned"], ["old", None, None]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_ordered_guard_abstains_on_alias_ambiguity(sdk_factory, stored):
+    sdk = sdk_factory()
+    try:
+        objects = [
+            {"type": "object", "name": name, "aliases": ["issue daniel ospina tortoise#12060"]}
+            for name in ("Alpha", "Beta")
+        ]
+        if stored:
+            sdk._ingest({"entities": [objects.pop(0)]})
+        issue = "issue:daniel-ospina/tortoise#12060"
+        sdk._ingest({"entities": [*objects, {"type": "subject", "name": issue}]})
+        g = sdk._get_proj().g
+        assert g.query("MATCH (o:Object) RETURN o.name ORDER BY o.name").result_set == [
+            ["Alpha"],
+            ["Beta"],
+        ]
+        assert g.query("MATCH (s:Subject) RETURN s.name").result_set == [[issue]]
+    finally:
+        sdk.close()
+
+
+def test_goal_remention_concurrent_adoption_refuses_before_write(sdk_factory, monkeypatch):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = _hammer_prefix(g)
+        _seed_canonical_holder(g, "idless", "Finish", "finish", [], "Object")
+        entities.append(
+            {"type": "object", "name": "Finish", "status": "archived", "goalState": "abandoned"}
+        )
+        check = sdk._check_entity_writer_preflight
+
+        def adopt_then_check(*args):
+            g.query("MATCH (o:Object {name:'Finish'}) SET o.id='other-writer'")
+            return check(*args)
+
+        monkeypatch.setattr(sdk, "_check_entity_writer_preflight", adopt_then_check)
+        with pytest.raises(BundleValidationError) as exc:
+            sdk._ingest({"entities": entities})
+        assert [v["index"] for v in exc.value.violations] == [1]
+        assert g.query(
+            "MATCH (o:Object) RETURN o.name, o.id, o.goalState ORDER BY o.name"
+        ).result_set == [
+            ["Finish", "other-writer", None],
+            ["Tooling", None, None],
+        ]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("alias_only", [False, True])
+@pytest.mark.parametrize("collision", [{"aliases": ["ann"]}, {"canonical_name": "ann"}, None])
+def test_idless_role_holder_refused_before_writes(sdk_factory, prefix, alias_only, collision):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        entities = _hammer_prefix(g) if prefix else []
+        name, aliases = ("Anna", ["ann"]) if alias_only else ("Ann", [])
+        _seed_canonical_holder(g, "idless", name, None, aliases, "Subject")
+        if collision:
+            entities.append(
+                dict(type="subject", name="Amy", subjectKind="naturalPerson", **collision)
+            )
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Ann"))
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": entities})
+            assert [v["index"] for v in exc.value.violations] == [len(entities) - 1]
+            assert ("2 live carriers" if collision else "matches no live") in str(exc.value)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("holder", ["Ann", "annie", "literal"])
+def test_idless_role_holder_adoption_and_id_precedence(sdk_factory, holder):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_canonical_holder(g, "idless", "Ann", None, ["annie", "literal"], "Subject")
+        g.query("CREATE (:Subject {id:'literal', name:'Lee'})")
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", subjectKind="naturalPerson"),
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder=holder),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.name, r.name"
+        ).result_set == [["Lee" if holder == "literal" else "Ann", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("route", ["direct", "bundle", "prefix"])
+@pytest.mark.parametrize("collision", [{}, {"aliases": ["ann"]}, {"canonical_name": "ann"}])
+@pytest.mark.parametrize("name", ["Chair", "Bee"])
+def test_cyclic_role_holder_uses_validated_id(sdk_factory, route, collision, name):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {name:'Ann', id:'a', resolved_from:'b'}), "
+            "(:Subject {name:'Bee', id:'b', resolved_from:'a', subjectKind:'naturalPerson'})"
+        )
+        if name == "Bee":
+            assert sdk._entity_identity_for("Subject", name) == "b"
+        if route == "direct":
+            sdk._create_subject(name, "role", roleHolder="Ann", **collision)
+        else:
+            entities = _hammer_prefix(g) if route == "prefix" else []
+            entities.append(
+                dict(type="subject", name=name, subjectKind="role", roleHolder="Ann", **collision)
+            )
+            sdk._ingest({"entities": entities})
+        edges = g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id, r.id, r.name, r.subjectKind"
+        ).result_set
+        assert [(sid, role, kind) for sid, _, role, kind in edges] == [("a", name, "role")]
+        if name == "Bee":
+            assert edges[0][1] == "b"
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("collision", [{"aliases": ["ann"]}, {"canonical_name": "ann"}, None])
+def test_empty_id_role_holder(sdk_factory, prefix, collision):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query("CREATE (:Subject {name:'Ann', id:''})")
+        entities = _hammer_prefix(g) if prefix else []
+        if collision:
+            entities.append(dict(type="subject", name="Amy", **collision))
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Ann"))
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": entities})
+            assert [v["index"] for v in exc.value.violations] == [len(entities) - 1]
+            assert ("2 live carriers" if collision else "matches no live") in str(exc.value)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+def _seed_role_chain(g, chain):
+    g.query("CREATE (:Subject {name:'Ann', id:'a', resolved_from:'b'})")
+    g.query("CREATE (:Subject {name:'Bee', id:'b', subjectKind:'naturalPerson'})")
+    if chain == 2:
+        g.query("MATCH (b:Subject {id:'b'}) SET b.resolved_from='a'")
+    elif chain == 3:
+        g.query(
+            "MATCH (b:Subject {id:'b'}) SET b.resolved_from='c' CREATE (:Subject {name:'Cee', id:'c', resolved_from:'a'})"
+        )
+
+
+@pytest.mark.parametrize("spelling", [{"aliases": ["annie"]}, {"canonical_name": "annie"}])
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("chain", [1, 2, 3])
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_replayed_role_holder(sdk_factory, spelling, prefix, chain, ambiguous):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, chain)
+        entities = _hammer_prefix(g) if prefix else []
+        entities.append(dict(type="subject", name="Ann", subjectKind="naturalPerson", **spelling))
+        if ambiguous:
+            entities.append(dict(type="subject", name="Amy", aliases=["annie"]))
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"))
+        if ambiguous:
+            before = _entity_graph_snapshot(g)
+            for _ in range(2):
+                with pytest.raises(BundleValidationError, match="2 live carriers") as exc:
+                    sdk._ingest({"entities": entities})
+                assert [v["index"] for v in exc.value.violations] == [len(entities) - 1]
+                assert _entity_graph_snapshot(g) == before
+        else:
+            sdk._ingest({"entities": entities})
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id, r.name"
+            ).result_set == [[{1: "b", 2: "a", 3: "c"}[chain], "Chair"]]
+    finally:
+        sdk.close()
+
+
+def test_cyclic_role_fallback(sdk_factory):
+    from tortoise.sdk import _EntityPreflight
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, 2)
+        _EntityPreflight().check_holder(sdk, "Ann", "Bee")
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", aliases=["annie"]),
+                    dict(type="subject", name="Bee", subjectKind="role", roleHolder="Annie"),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id, r.id"
+        ).result_set == [["a", "b"]]
+    finally:
+        sdk.close()
+
+
+def _seed_pointer_entity(g, sid, pointer, archived=False, shared=False, label="Subject"):
+    props = {"name": "Ann", "id": sid, "status": "archived" if archived else "live"}
+    props["resolved_from"] = pointer if pointer in (None, "") else "b"
+    g.query(f"CREATE (s:{label}) SET s = $props", params={"props": props})
+    if pointer == "missing":
+        return
+    bee = {"name": "Bee", "id": "b", "status": "live"}
+    if shared:
+        bee["aliases"] = ["annie"]
+    if pointer == "archived":
+        bee["status"] = "archived"
+    if pointer in (2, 3):
+        bee["resolved_from"] = "c"
+        g.query(
+            f"CREATE (:{label} {{name:'Cee', id:'c', resolved_from:$next}})",
+            params={"next": "b" if pointer == 2 else "d"},
+        )
+        if pointer == 3:
+            g.query(f"CREATE (:{label} {{name:'Dee', id:'d', resolved_from:'b'}})")
+    g.query(f"CREATE (s:{label}) SET s = $props", params={"props": bee})
+
+
+@pytest.mark.parametrize("sid", [None, "", "a"])
+@pytest.mark.parametrize("pointer", [None, "", "live", 2, 3, "missing", "archived"])
+@pytest.mark.parametrize("archived", [False, True])
+def test_role_pointer_matrix(sdk_factory, sid, pointer, archived):
+    from tortoise.entity_identity import AmbiguousEntityName
+    from tortoise.entity_resolver import resolve_role_holder
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_pointer_entity(g, sid, pointer, archived)
+        ann = dict(type="subject", name="Ann", aliases=["annie"])
+        role = dict(type="subject", name="Bee", subjectKind="role", roleHolder="Annie")
+        before = _entity_graph_snapshot(g)
+        errors = sdk._validate_bundle({"entities": [ann, role]})
+        assert _entity_graph_snapshot(g) == before
+        if sid == "" and not archived:
+            with pytest.raises(AmbiguousEntityName):
+                sdk._create_subject("Ann", aliases=["annie"])
+            assert any(v["index"] == 0 for v in errors)
+            return
+        sdk._create_subject("Ann", aliases=["annie"])
+        try:
+            holder = resolve_role_holder(sdk, "Annie")
+        except ValueError as exc:
+            assert "matches no live" in str(exc)
+            assert any(v["index"] == 1 and "matches no live" in v["message"] for v in errors)
+        else:
+            if holder == sdk._entity_identity_for("Subject", "Bee"):
+                assert any(v["index"] == 1 and "cannot hold itself" in v["message"] for v in errors)
+            else:
+                assert not errors
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("layer", ["subject", "object"])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_empty_declaration_refuses_before_write(sdk_factory, layer, prefix):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(f"CREATE (:{layer.capitalize()} {{name:'Ann', id:''}})")
+        entities = _hammer_prefix(g) if prefix else [dict(type=layer, name="Amy", aliases=["ann"])]
+        entities.append(dict(type=layer, name="Ann", aliases=["annie"]))
+        if layer == "subject":
+            entities.append(dict(type=layer, name="Chair", subjectKind="role", roleHolder="Annie"))
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError) as exc:
+                sdk._ingest({"entities": entities})
+            assert any(v["index"] == 1 for v in exc.value.violations)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("pointer", ["live", 2, 3, "missing", "archived"])
+@pytest.mark.parametrize("role", ["Bee", "Chair"])
+def test_role_pointer_adoption(sdk_factory, prefix, pointer, role):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_pointer_entity(g, None, pointer, shared=role == "Chair")
+        entities = _hammer_prefix(g) if prefix else []
+        entities.extend(
+            [
+                dict(type="subject", name="Ann", aliases=["annie"]),
+                dict(type="subject", name=role, subjectKind="role", roleHolder="Annie"),
+            ]
+        )
+        before = _entity_graph_snapshot(g)
+        if role == "Bee" or pointer in ("missing", "archived"):
+            reason = (
+                "matches no live" if pointer in ("missing", "archived") else "cannot hold itself"
+            )
+            for _ in range(2):
+                with pytest.raises(BundleValidationError, match=reason):
+                    sdk._ingest({"entities": entities})
+                assert _entity_graph_snapshot(g) == before
+        else:
+            sdk._ingest({"entities": entities})
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["c" if pointer == 3 else "b", "Chair"]]
+            assert g.query("MATCH (s:Subject {name:'Ann'}) RETURN s.id").result_set[0][0] not in (
+                None,
+                "",
+                "b",
+                "c",
+                "d",
+            )
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_replay_pointer_guards(sdk_factory, terminal):
+    from tortoise.sdk import _EntityPreflight
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_pointer_entity(g, "a", 3)
+        if terminal:
+            g.query("MATCH (b:Subject {id:'b'}) SET b.status='archived'")
+        bundle = {"entities": [dict(type="subject", name="Ann", ref="ref")]}
+        replay = _EntityPreflight() if terminal else None
+        assert sdk._bundle_endpoint_identities(bundle, {"ref"}, _entity_replay=replay)["ref"] == (
+            "id",
+            "c",
+        )
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("holder", ["Ann", "Annie"])
+@pytest.mark.parametrize("pointer", ["live", "missing"])
+def test_replay_pointer_stored_spellings(sdk_factory, holder, pointer):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_pointer_entity(g, None, pointer, shared=True)
+        g.query("MATCH (s:Subject {name:'Ann'}) SET s.aliases=['annie']")
+        bundle = {
+            "entities": [
+                dict(type="subject", name="Ann", ref="adopt"),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder=holder),
+            ]
+        }
+        if pointer == "missing":
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="matches no live"):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+            return
+        lookup = {
+            "entities": [bundle["entities"][0], dict(type="subject", name=holder, ref="again")]
+        }
+        refs = sdk._bundle_endpoint_identities(lookup, {"adopt", "again"})
+        assert refs["again"] == ("id", "b") != refs["adopt"]
+        sdk._ingest(bundle)
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+        ).result_set == [["b", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("sid", [None, "", "a"])
+@pytest.mark.parametrize("pointer", [None, "", "live", 2, 3, "missing", "archived"])
+@pytest.mark.parametrize("archived", [False, True])
+def test_object_pointer_matrix(sdk_factory, sid, pointer, archived):
+    from tortoise.entity_identity import AmbiguousEntityName
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_pointer_entity(g, sid, pointer, archived, label="Object")
+        bundle = {
+            "entities": [
+                dict(type="object", name="Ann", ref="first", aliases=["annie"]),
+                dict(type="object", name="Annie", ref="second"),
+            ]
+        }
+        errors = []
+        refs = sdk._bundle_endpoint_identities(bundle, {"first", "second"}, violations=errors)
+        if sid == "" and not archived:
+            with pytest.raises(AmbiguousEntityName):
+                sdk._create_object("Ann", aliases=["annie"])
+            assert any(v["index"] == 0 for v in errors)
+            return
+        assert not errors
+        first = sdk._create_object("Ann", aliases=["annie"])["id"]
+        second = sdk._create_object("Annie")["id"]
+        assert (refs["first"] == refs["second"]) == (first == second)
+        for key, value in (("first", first), ("second", second)):
+            if value in {"a", "b", "c", "d"}:
+                assert refs[key] == ("id", value)
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_replay_pointer_shared_survivor(sdk_factory, duplicate):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {name:'Ann', aliases:['annie'], resolved_from:'b'}), "
+            "(:Subject {name:'Amy', aliases:['annie'], resolved_from:'b'}), "
+            "(:Subject {name:'Bee', id:'b'})"
+        )
+        if duplicate:
+            g.query("CREATE (:Subject {name:'Other', id:'b'})")
+        bundle = {
+            "entities": [
+                dict(type="subject", name="Ann"),
+                dict(type="subject", name="Amy"),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+            ]
+        }
+        if duplicate:
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="2 live carriers"):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+        else:
+            sdk._ingest(bundle)
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["b", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("archived_first", [True, False])
+def test_replay_pointer_mixed_survivors(sdk_factory, archived_first):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {name:'Ann', resolved_from:'b'}), (:Subject {name:'Amy', id:'m', aliases:['annie']})"
+        )
+        for archived in (archived_first, not archived_first):
+            g.query(
+                "CREATE (:Subject {id:'b',name:$name,status:$status})",
+                params={
+                    "name": "Other" if archived else "Bee",
+                    "status": "archived" if archived else "live",
+                },
+            )
+        before = _entity_graph_snapshot(g)
+        with pytest.raises(BundleValidationError, match="2 live carriers"):
+            sdk._ingest(
+                {
+                    "entities": [
+                        dict(type="subject", name="Ann", aliases=["annie"]),
+                        dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+                    ]
+                }
+            )
+        assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("props", [{"isClosed": True}, {"pipelineSlot": "terminal"}])
+@pytest.mark.parametrize("order", ["before", "after", "direct"])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_holder_lifecycle_adoption(sdk_factory, props, order, prefix):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_pointer_entity(g, None, "live", shared=order != "direct")
+        entities = _hammer_prefix(g) if prefix else []
+        ann = dict(type="subject", name="Ann", aliases=["annie"])
+        bee = dict(type="subject", name="Bee", **props)
+        if order == "direct":
+            entities.append(dict(ann, **props))
+        else:
+            entities.extend([bee, ann] if order == "before" else [ann, bee])
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"))
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            with pytest.raises(BundleValidationError, match="matches no live") as exc:
+                sdk._ingest({"entities": entities})
+            assert [v["index"] for v in exc.value.violations] == [len(entities) - 1]
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("origin", ["fresh", "existing", "adopt", "remint", "cycle2", "cycle3"])
+@pytest.mark.parametrize(
+    "props",
+    [
+        {"isClosed": True},
+        {"pipelineSlot": "terminal"},
+        {"isClosed": False},
+        {"pipelineSlot": "working"},
+        {"status": "archived"},
+        {"status": "active"},
+        {"archived": True},
+        {"archived": False},
+        {"outdated": True},
+    ],
+)
+def test_holder_lifecycle_matrix(sdk_factory, origin, props):
+    from tortoise.entity_resolver import resolve_role_holder
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        if origin in ("existing", "adopt"):
+            _seed_canonical_holder(
+                g,
+                "idless" if origin == "adopt" else "registered",
+                "Ann",
+                None,
+                ["annie"],
+                "Subject",
+            )
+        if origin.startswith("cycle"):
+            _seed_pointer_entity(g, "a", int(origin[-1]))
+        declarations = [{"name": "Ann", "aliases": ["annie"], **props}]
+        if origin == "remint":
+            declarations.insert(0, {"name": "Ann", "aliases": ["annie"]})
+        entities = [dict(type="subject", **item) for item in declarations]
+        entities.append(dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"))
+        errors = sdk._validate_bundle({"entities": entities})
+        if "outdated" in props or props.get("status") == "active":
+            assert any(v["index"] == len(entities) - 2 for v in errors)
+            with pytest.raises(ValueError):
+                sdk._create_subject(**declarations[-1])
+            return
+        for item in declarations:
+            sdk._create_subject(**item)
+        try:
+            resolve_role_holder(sdk, "Annie")
+        except ValueError as exc:
+            assert "matches no live" in str(exc)
+            assert any(
+                v["index"] == len(entities) - 1 and "matches no live" in v["message"]
+                for v in errors
+            )
+        else:
+            assert not errors
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("case", ["literal", "survivor", "retained"])
+def test_holder_recount_after_adoption(sdk_factory, case):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {name:'Ann', aliases:['annie'], resolved_from:'gone'}), (:Subject {name:'Bee', id:'b', aliases:['annie']})"
+        )
+        if case == "literal":
+            g.query(
+                "CREATE (:Subject {name:'First', id:'Annie'}), (:Subject {name:'Second', id:'Annie'})"
+            )
+        if case == "survivor":
+            g.query("CREATE (:Subject {name:'Other', id:'b'})")
+        bundle = {
+            "entities": [
+                dict(type="subject", name="Ann"),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+            ]
+        }
+        if case == "retained":
+            sdk._ingest(bundle)
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["b", "Chair"]]
+        else:
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="2 live carriers"):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+def test_first_claimant_pointer(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {name:'Ann',resolved_from:'b'}), (:Subject {name:'Bee',id:'b',status:'archived',resolved_from:'c'}), (:Subject {name:'Other',id:'b',resolved_from:'d'}), (:Subject {name:'Cee',id:'c',aliases:['annie']}), (:Subject {name:'Dee',id:'d'})"
+        )
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", aliases=["annie"]),
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+        ).result_set == [["c", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("initial", [True, False])
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"isClosed": False},
+        {"pipelineSlot": "working"},
+        {"isClosed": False, "pipelineSlot": "working"},
+    ],
+)
+def test_holder_lifecycle_cycle_reopen(sdk_factory, initial, update):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, 3)
+        entities = []
+        if initial:
+            g.query("MATCH (b:Subject {id:'b'}) SET b.isClosed=true,b.pipelineSlot='terminal'")
+        else:
+            entities.append(
+                dict(type="subject", name="Ann", isClosed=True, pipelineSlot="terminal")
+            )
+        entities.extend(
+            [
+                dict(type="subject", name="Ann", aliases=["annie"], **update),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+            ]
+        )
+        if len(update) == 2:
+            sdk._ingest({"entities": entities})
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["c", "Chair"]]
+        else:
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="matches no live"):
+                sdk._ingest({"entities": entities})
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("holder", ["Annie", "b"])
+def test_holder_lifecycle_new_carrier_after_close(sdk_factory, holder):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query("CREATE (:Subject {id:'b',name:'Bee',aliases:['annie']})")
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Bee", isClosed=True),
+                    dict(type="subject", name="Bee", isClosed=False, aliases=["annie"]),
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder=holder),
+                ]
+            }
+        )
+        rows = g.query("MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name").result_set
+        assert len(rows) == 1 and rows[0][1] == "Chair"
+        assert (rows[0][0] == "b") == (holder == "b")
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("spelling", ["Annie", "the Annie"])
+@pytest.mark.parametrize("key", ["roleHolder", "role_holder"])
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_holder_lifecycle_resolves_remaining_stored_alias(sdk_factory, spelling, key, depth):
+    holder = {key: spelling}
+    for _ in range(depth):
+        holder = {"props": holder}
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'a', name:'Ann', aliases:['annie']}), "
+            "(:Subject {id:'b', name:'Bee', aliases:['annie']})"
+        )
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", pipelineSlot="terminal"),
+                    dict(type="subject", name="Chair", subjectKind="role", **holder),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id, r.name"
+        ).result_set == [["b", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("closed_first", [True, False])
+@pytest.mark.parametrize("shared", [True, False])
+def test_holder_lifecycle_duplicate_positions(sdk_factory, closed_first, shared):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'a',name:'Ann'}), (:Subject {id:'c',name:'Cee',aliases:['annie']})"
+        )
+        for closed in (closed_first, not closed_first):
+            g.query(
+                "CREATE (:Subject {id:'b',name:$name,isClosed:$closed,aliases:$aliases})",
+                params={
+                    "name": "Bee" if closed else "Other",
+                    "closed": closed,
+                    "aliases": ["annie"] if closed or shared else [],
+                },
+            )
+        bundle = {
+            "entities": [
+                dict(type="subject", name="Ann", isClosed=True),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+            ]
+        }
+        if shared:
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="2 live carriers"):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+        else:
+            sdk._ingest(bundle)
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["c", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("first", ["gone", "d"])
+def test_holder_lifecycle_claimant_pointer(sdk_factory, first):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'a',name:'Ann'}), "
+            "(:Subject {id:'b',name:'First',status:'archived',resolved_from:$first}), "
+            "(:Subject {id:'b',name:'Bee',aliases:['annie'],resolved_from:$second}), "
+            "(:Subject {id:'d',name:'Dee'})",
+            params={"first": first, "second": "d" if first == "gone" else "gone"},
+        )
+        bundle = {
+            "entities": [
+                dict(type="subject", name="Ann", isClosed=True),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+            ]
+        }
+        if first == "gone":
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="matches no live"):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+        else:
+            sdk._ingest(bundle)
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["d", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+@pytest.mark.parametrize("cap", [False, True])
+def test_removed_holder_alias(sdk_factory, prefix, cap):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        aliases = [f"other{i}" for i in range(16)] if cap else []
+        g.query(
+            "CREATE (:Subject {id:'a',name:'Ann',canonical_name:'ann',aliases:$aliases})",
+            params={"aliases": [*aliases, "annie"]},
+        )
+        entities = _hammer_prefix(g) if prefix else []
+        entities.extend(
+            [
+                dict(type="subject", name="Ann" if cap else "Annie", aliases=["newalias"]),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+            ]
+        )
+        bundle = {"entities": entities}
+        before = _entity_graph_snapshot(g)
+        for _ in range(2):
+            assert [v["index"] for v in sdk._validate_bundle(bundle)] == [len(entities) - 1]
+            with pytest.raises(BundleValidationError, match="matches no live"):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("size", [2, 3])
+@pytest.mark.parametrize("route", ["direct", "alone", "closure"])
+def test_duplicate_final_holder(sdk_factory, size, route):
+    from tortoise.entity_identity import AmbiguousEntityName
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'a',name:'Ann'}), "
+            "(:Subject {id:'b',name:'Former',status:'archived',resolved_from:'c'}), "
+            "(:Subject {id:'b',name:'Bee',aliases:['annie'],resolved_from:'gone'}), "
+            "(:Subject {id:'c',name:'Cee',resolved_from:$target})",
+            params={"target": "b" if size == 2 else "d"},
+        )
+        if size == 3:
+            # Two cycle-guarded traversals from b end at c via d.
+            g.query(
+                "CREATE (:Subject {id:'d',name:'Dee',resolved_from:'b'}), "
+                "(:Subject {id:'c',name:'Other'})"
+            )
+        before = _entity_graph_snapshot(g)
+        if route == "direct":
+            with pytest.raises(AmbiguousEntityName):
+                sdk.create_entity("subject", "Chair", subjectKind="role", roleHolder="Annie")
+        else:
+            entities = (
+                [dict(type="subject", name="Ann", isClosed=True)] if route == "closure" else []
+            )
+            entities.append(
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie")
+            )
+            bundle = {"entities": entities}
+            assert [v["index"] for v in sdk._validate_bundle(bundle)] == [len(entities) - 1]
+            with pytest.raises(BundleValidationError, match="2 live carriers"):
+                sdk._ingest(bundle)
+        assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+def test_reopened_physical_holder(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, 3)
+        g.query("MATCH (b:Subject {id:'b'}) SET b.isClosed=true,b.aliases=['annie']")
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Ann", isClosed=False),
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+        ).result_set == [["c", "Chair"]]
+    finally:
+        sdk.close()
+
+
+def test_pointerless_claimant_holder(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'b',name:'First',status:'archived',resolved_from:'c'}), "
+            "(:Subject {id:'b',name:'Bee',aliases:['annie']}), (:Subject {id:'c',name:'Cee'})"
+        )
+        sdk._ingest(
+            {
+                "entities": [
+                    dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie")
+                ]
+            }
+        )
+        assert g.query(
+            "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+        ).result_set == [["c", "Chair"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("stored", [None, "", "Ann"])
+def test_holder_name_fill_after_alias_removal(sdk_factory, stored):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:'a',name:$name,canonical_name:'ann',aliases:['annie']})",
+            params={"name": stored},
+        )
+        entities = [
+            dict(type="object", name="Prefix"),
+            dict(type="subject", name="Annie", aliases=["newalias"]),
+            dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+        ]
+        if stored is None:
+            sdk._ingest({"entities": entities})
+            assert g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) RETURN s.id,r.name"
+            ).result_set == [["a", "Chair"]]
+        else:
+            before = _entity_graph_snapshot(g)
+            with pytest.raises(BundleValidationError, match="matches no live"):
+                sdk._ingest({"entities": entities})
+            assert _entity_graph_snapshot(g) == before
+            sdk._ingest({"entities": entities[:2]})
+        assert g.query("MATCH (s:Subject {id:'a'}) RETURN s.name,s.aliases").result_set == [
+            ["Annie" if stored is None else stored, ["newalias"]]
+        ]
+    finally:
+        sdk.close()
+
+
+def test_duplicate_intermediate_holder(sdk_factory):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        _seed_role_chain(g, 2)
+        g.query("CREATE (:Subject {id:'b',name:'Former',status:'archived'})")
+        bundle = {
+            "entities": [
+                dict(type="object", name="Prefix"),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder="Ann"),
+            ]
+        }
+        before = _entity_graph_snapshot(g)
+        assert [v["index"] for v in sdk._validate_bundle(bundle)] == [1]
+        with pytest.raises(BundleValidationError, match="2 live carriers"):
+            sdk._ingest(bundle)
+        assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("sid, canonical", [("a", "c"), (None, "c++"), (None, "c")])
+@pytest.mark.parametrize("holder", ["c++", "C"])
+def test_name_fill_canonical_holder(sdk_factory, sid, canonical, holder):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Subject {id:$sid,canonical_name:$canonical,aliases:['c++']})",
+            params={"sid": sid, "canonical": canonical},
+        )
+        bundle = {
+            "entities": [
+                dict(type="object", name="Prefix"),
+                dict(type="subject", name="C++", aliases=["newalias"]),
+                dict(type="subject", name="Chair", subjectKind="role", roleHolder=holder),
+            ]
+        }
+        before = _entity_graph_snapshot(g)
+        violations = sdk._validate_bundle(bundle)
+        # A NULL-ID row matching only by alias cannot be adopted.
+        alias_only = sid is None and canonical == "c"
+        if holder == "C" or alias_only:
+            assert [v["index"] for v in violations] == [2]
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+            assert _entity_graph_snapshot(g) == before
+        else:
+            assert violations == []
+            sdk._ingest(bundle)
+            rows = g.query(
+                "MATCH (s:Subject)-[:holdsRole]->(r:Subject) "
+                "RETURN s.id,s.name,s.canonical_name,s.aliases,r.name"
+            ).result_set
+            assert len(rows) == 1
+            actual_id = rows[0][0]
+            assert actual_id and (sid is None or actual_id == sid)
+            assert rows == [[actual_id, "C++", canonical, ["newalias"], "Chair"]]
+    finally:
+        sdk.close()
+
+
+def test_bundle_inline_source_kind_refused_before_prefix(sdk_factory, monkeypatch):
+    entity = dict(
+        type="event",
+        name="Reading",
+        eventKind="occurrence",
+        source={"url": "https://example.test/reading", "sourceKind": "blocked:kind"},
+    )
+    _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, "sourceKind")
+
+
+@pytest.mark.parametrize(
+    "layer, prop",
+    [
+        ("object", "objectKind"),
+        ("subject", "subjectKind"),
+        ("event", "eventKind"),
+        ("document", "documentKind"),
+    ],
+)
+def test_bundle_property_kind_refused_before_prefix(sdk_factory, monkeypatch, layer, prop):
+    entity = {"type": layer, "name": "Blocked", prop: "blocked:kind"}
+    _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop)
+
+
+def test_bundle_undeclared_object_kind_refused_before_prefix(sdk_factory, monkeypatch):
+    # An installed namespace alone does not make the kind valid.
+    entity = dict(type="object", name="Unknown", objectKind="dev:undeclared")
+    _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, "dev:undeclared")
+
+
+def _assert_blocked_bundle_kind(sdk_factory, monkeypatch, entity, prop):
+    from tortoise import pack_state
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        pack_state.set_graph_packs(
+            sdk, packs=[{"namespace": "dev"}], expected_revision=0, updated_by="test"
+        )
+        g = sdk._get_proj().g
+        scans = []
+        scan = pack_state.graph_kind_namespaces
+
+        def count_scan(graph):
+            scans.append(1)
+            return scan(graph)
+
+        monkeypatch.setattr(pack_state, "graph_kind_namespaces", count_scan)
+        bundle = {
+            "entities": [
+                dict(type="object", name="Prefix", objectKind="dev:code"),
+                entity,
+            ]
+        }
+        before = _entity_graph_snapshot(g)
+        with pytest.raises(BundleValidationError) as exc:
+            sdk._ingest(bundle)
+        assert [v["index"] for v in exc.value.violations] == [1]
+        assert prop in str(exc.value)
+        assert len(scans) == 1
+        assert _entity_graph_snapshot(g) == before
+    finally:
+        sdk.close()

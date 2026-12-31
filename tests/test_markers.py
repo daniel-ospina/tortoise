@@ -523,6 +523,41 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     "test_agent_ops_pack.py": {"registry": "prod-coupled"},
     "test_domain_validators.py": {"registry": "prod-coupled"},
     "test_vocab_gating_callers_5163.py": {"registry": "prod-coupled"},
+    # pre-existing main-red literals (tracked by #16706/#9443/#13479): each is
+    # either the canonical registry namespace prod resolves (prod-coupled) or a
+    # tmp_path-bound embedded namespace whose shared-graph hazard is closed by
+    # the per-path redirect (redirect-derived per-path).
+    "test_11713_phase2_kind_check.py": {"registry": "prod-coupled"},
+    "test_17319_github_repo_graph_routing.py": {"registry": "prod-coupled"},
+    "test_17488_hold_vetoed_reversible_unmerge.py": {"team-17488": "redirect-derived per-path"},
+    "test_17582_permission_w2_enforcement.py": {"org-17582": "redirect-derived per-path"},
+    "test_reconciliation_inbox.py": {"inbox": "redirect-derived per-path"},
+    "test_17125_dependson_coherence_and_readers.py": {
+        "ns-17125": "redirect-derived per-path",
+        "team-17125": "redirect-derived per-path",
+        "ns-17125-f1": "redirect-derived per-path",
+        "ns-17125-r2f1": "redirect-derived per-path",
+        "ns-17125-r3p2": "redirect-derived per-path",
+        "ns-17125-r4p22": "redirect-derived per-path",
+        "ns-17125-r4p23": "redirect-derived per-path",
+        "ns-17125-r4p23-full": "redirect-derived per-path",
+        "ns-17125-r5p21": "redirect-derived per-path",
+        "ns-17125-r5p22": "redirect-derived per-path",
+        "ns-17125-r6p21": "redirect-derived per-path",
+        "ns-17125-r6p22": "redirect-derived per-path",
+        "ns-17125-r6p245": "redirect-derived per-path",
+        "ns-17125-r7p21": "redirect-derived per-path",
+        "ns-17125-r7p22": "redirect-derived per-path",
+        "ns-17125-r7p23": "redirect-derived per-path",
+        "ns-17125-r8p21": "redirect-derived per-path",
+        "ns-17125-r9p21": "redirect-derived per-path",
+        "ns-17125-r9p22": "redirect-derived per-path",
+        "ns-17125-r9p22-fwd": "redirect-derived per-path",
+    },
+    # #17903: the Stripe webhook conversion fixture builds the same embedded
+    # `registry` namespace hosted_api._make_sdk(namespace="registry") reads in
+    # the registry lane (tmp_path-bound, per-test isolation).
+    "test_17903_conversion_tracking.py": {"registry": "prod-coupled"},
 }
 
 # ── ROUTED_SELECT_GRAPH_SITES (cycle-6 P2-10) ───────────────────────────────

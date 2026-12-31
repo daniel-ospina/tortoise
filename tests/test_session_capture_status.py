@@ -409,6 +409,13 @@ def test_extraction_state_set_agreement():
     }
     assert produced == set(SESSION_EXTRACTION_STATES), produced
 
+    # #14245: the paid-extraction cap pause stores the turns and attempts
+    # nothing, so it must read the same honest `stored` as the other two
+    # store-only lanes — not `stored-extraction-failed`.
+    assert session_extraction_status(False, "credit-paused") == {
+        "status": "stored", "extractor": "credit-paused",
+        "outcome_known": True}
+
     # §B: the extraction status is a RESPONSE field, never an onboarding state
     # key. Registering it would add a dead key nothing writes, and make the
     # state-key registration test green-but-meaningless.

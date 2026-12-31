@@ -1,5 +1,5 @@
 ---
-title: "Ingest Contract — Bundle Ingest & tortoise_ingest_knowledge"
+title: "Ingest Contract — Bundle Ingest & tortoise_ingest"
 type: engineering
 domain: platform
 doc_status: live
@@ -9,12 +9,12 @@ aboutSubjects: tortoise
 aboutObjects: tortoise-ingest, tortoise-mcp
 ---
 
-# Ingest Contract (`POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest_knowledge`)
+# Ingest Contract (`POST /v1/graphs/{graph_id}/ingest`, `sdk.write_knowledge_batch`, and `tortoise_ingest`)
 
 Tortoise provides two complementary ingest surfaces:
 
-- **Structured bundle ingest** (`POST /v1/graphs/{graph_id}/ingest` over REST, or `sdk.write_knowledge_batch(...)` in Python) writes a complete bundle of **points, entities, sources, and connections** in a single validated call with deterministic zero-mutation Phase-1 validation and `batch_id` tracking.
-- **Unstructured & agent MCP ingest** (`tortoise_ingest_knowledge(...)`) extracts and ingests knowledge from plain text / Markdown (`text=`), documents or spreadsheets (`content_base64=`), URLs (`url=`), conversation turns (`conversation=`), or structured items (`items=`).
+- **Structured bundle ingest** (`POST /v1/graphs/{graph_id}/ingest` over REST, `sdk.write_knowledge_batch(...)` in Python, or `tortoise_write_tool(name="commit_subgraph", arguments={"bundle": ...})` over MCP) writes a complete bundle of **points, entities, sources, and connections** in a single validated call with deterministic zero-mutation Phase-1 validation and `batch_id` tracking.
+- **Unstructured & agent MCP ingest** (`tortoise_ingest(...)`) extracts and ingests knowledge from plain text / Markdown (`text=`), documents or spreadsheets (`content_base64=`), URLs (`url=`), conversation turns (`conversation=`), or structured items (`items=`).
 
 This document is the customer contract for structured bundle ingest: bundle shape, worked examples with exact response payloads, warning keys, error codes and retry actions, quota semantics, promotion rules, and recovery tools.
 
@@ -27,7 +27,7 @@ Related docs:
 
 ## 1. Quickstart & authentication
 
-- **Hosted:** Use `https://api.premiselabs.co` with `Authorization: Bearer tt_<key>` (or a graph-scoped `tk_<key>`). Structured bundles post to `POST /v1/graphs/{graph_id}/ingest`; MCP agents connect to `https://api.premiselabs.co/mcp/` and call `tortoise_ingest_knowledge(text="...", title="...")`.
+- **Hosted:** Use `https://api.premiselabs.co` with `Authorization: Bearer tt_<key>` (or a graph-scoped `tk_<key>`). Structured bundles post to `POST /v1/graphs/{graph_id}/ingest`; MCP agents connect to `https://api.premiselabs.co/mcp/` and call `tortoise_ingest(text="...", title="...")`.
 - **Self-hosted:** Run the Docker Compose stack (`docker compose up -d`) or local daemon (`TORTOISE_DB_URI=docker://:<password>@localhost:6379/tortoise`).
 
 | Variable | Purpose |
@@ -39,7 +39,7 @@ Related docs:
 
 ### 2.1 Bundle shape
 
-Over REST the bundle is wrapped in the request body: `POST /v1/graphs/{graph_id}/ingest` takes `{"bundle": {...}, "granularity": "bulk", "promotion_policy": "gated"}` (the graph is the URL path segment and the tenant is the credential; `granularity` and `promotion_policy` default to `bulk` and `gated`). In Python, `sdk.write_knowledge_batch(bundle, granularity="bulk", promotion_policy="gated")` takes the bundle directly.
+Over REST the bundle is wrapped in the request body: `POST /v1/graphs/{graph_id}/ingest` takes `{"bundle": {...}, "granularity": "bulk", "promotion_policy": "gated"}` (the graph is the URL path segment and the tenant is the credential; `granularity` and `promotion_policy` default to `bulk` and `gated`). For MCP, pass `promotion_policy` alongside `bundle` in `arguments`. The default is `gated`. Use `auto` for live evidence in the decision graph. In Python, `sdk.write_knowledge_batch(bundle, granularity="bulk", promotion_policy="gated")` takes the bundle directly.
 
 ```json
 {
@@ -69,7 +69,11 @@ Bundle rules:
 - **Direction values** accept `->` (source → target), `<-` (target → source), `<->` (mutual), and `-` (no confidence transfer), as well as aliases `unidirectional` (`->`) and `bidirectional` (`<->`).
 - **Endpoint-aware routing:** Any `IMPL`/`NAND` connection whose endpoints include a `:Point` is automatically operator-mediated (pass `reify: true` to declare that explicitly). Operator-less direct edges are used only for non-Point pairs (`Object`, `Subject`, `Event`) and are the only ingest connections that accept edge-carried `confidence` or `weight` attributes.
 - **Multiple targets (`to` as a list):** Supported on operator-routed connections (including any Point-bearing pair, or non-Point pairs with `reify: true` / `mitigation`). Duplicate entries pointing to the same target are collapsed and reported via `duplicate_target_deduped`.
-- **Relevance modifiers (`mitigation: {reason, strength}`):** Applied to operator-routed connections by creating a live modifier Point linked via `mitigated_by` and stamped with `batch_id`. Re-submitting with a new `(reason, strength)` updates in place and emits `mitigation_strength_change`; a withdrawn modifier is never silently revived by an identical redelivery. `mitigation` is rejected on structural `relation` connections.
+- **Choice sets** use `{"source": "decisionRef", "word": "mutuallyExclusive", "members": ["first", "second"]}` in `choice_sets`. Each entry adds membership through the choice writer and requires a journal. A bare `hasMember` connection is refused.
+- **Retries** can supply a stable `key` or `eventId` on Event and Document items. Use a different key for a different occurrence.
+- **MCP authoring** accepts up to 100 items, counting each extra target or choice member. The response includes `batch_id`, `refs`, counts and warnings. Use the returned references directly with `rank_options` and `tortoise_get(fresh=true)`.
+- **Provenance** uses `references` from the source to the entity with a source version, and `wasDerivedFrom` from the derived item to its origin.
+- **Relevance modifiers** accept `reason`, `charge`, `magnitude` and `credibility` in `mitigation`. Optional `annotation` carries `bias`, `precision`, `consistency` and `directness`. Legacy numeric `strength` remains supported. Applied to operator-routed connections by creating a live modifier Point linked via `mitigated_by` and stamped with `batch_id`. Re-submitting with a new `(reason, strength)` updates in place and emits `mitigation_strength_change`; a withdrawn modifier is never silently revived by an identical redelivery. `mitigation` is rejected on structural `relation` connections.
 - **Draft-by-default under `gated`:** Under the default `promotion_policy="gated"`, newly created statement Points start as `status: "draft"`. Explicit `status: "live"` on bundle items requires `promotion_policy="auto"`. Modifier Points created by `mitigation` are born `live` so their relevance dampening takes effect immediately.
 
 ### 2.2 Bulk + gated response (default)
@@ -271,10 +275,10 @@ draft_claims = sdk.list_knowledge(kind="claim", status="draft")
 
 Equivalent MCP calls:
 
-- Recall subgraph: `tortoise_check_confidence(recall=True, mode="subgraph", seed="01J8…", depth=2, completeness="core")`
-- Full-text / kind search (paginated via `limit` and `offset`): `tortoise_search_knowledge(mode="full_text", kind="statement")`
-- List claims: `tortoise_list_knowledge(kind="claim", limit=20)`
-- Ingest a document or note directly over MCP: `tortoise_ingest_knowledge(text="Architecture note...", title="Design Spec")`
+- Recall subgraph: `tortoise_get(id_or_url="01J8…", include_evidence=True)` or `tortoise_explore("01J8…", hops=2)`
+- Full-text / kind search (paginated via `limit` and `offset`): `tortoise_search(mode="full_text", kind="statement")`
+- List claims: `tortoise_search(query=None, kind="claim", limit=20)`
+- Ingest a document or note directly over MCP: `tortoise_ingest(text="Architecture note...", title="Design Spec")`
 - Inspect team usage: `tortoise team info` (or `GET /v1/team`)
 
 ## 5. Validation errors (`ERR_BUNDLE_INVALID`)
@@ -300,9 +304,9 @@ Tortoise is append-only by default so provenance stays intact:
 
 | Need | MCP tool | Behavior |
 |---|---|---|
-| Replace a wrong claim with a corrected one | `tortoise_supersede_knowledge(old_id="01J8…", new_id="01J9…")` | Marks the old Point superseded, links `(new)-[:CORRECTS]->(old)`, and transfers edges according to disposition rules |
-| Permanently delete an item | `tortoise_delete_knowledge(id="01J8…", dry_run=True)` | Previews affected edges and returns a confirmation token; pass `confirmation="<token>"` to confirm permanent deletion |
-| Retract (invalidate), update metadata, or promote a draft claim | `tortoise_update_knowledge(id="01J8…", valid_until="2026-12-17")` or `props={"status": "live"}` | Retracts/invalidates a claim temporally without deleting history, updates mutable properties, or promotes a draft claim to `live` |
+| Replace a wrong claim with a corrected one | `tortoise_admin_tool(name="supersede_entity", arguments={"old_id": "01J8…", "new_id": "01J9…"})` | Marks the old Point superseded, links `(new)-[:CORRECTS]->(old)`, and transfers edges according to disposition rules |
+| Permanently delete an item | `tortoise_admin_tool(name="delete_entity", arguments={"id": "01J8…", "dry_run": True})` | Previews affected edges and returns a confirmation token; pass `confirmation="<token>"` to confirm permanent deletion |
+| Retract (invalidate), update metadata, or promote a draft claim | `tortoise_admin_tool(name="update_entity", arguments={"id": "01J8…", "props": {"validTo": "2026-12-17"}})` or `props={"status": "live"}` | Retracts/invalidates a claim temporally without deleting history, updates mutable properties, or promotes a draft claim to `live` |
 
 To correct a wrongly ingested operator, create the corrected claims and operator, then supersede the incorrect claims so the old operator becomes inert.
 
@@ -311,7 +315,7 @@ To correct a wrongly ingested operator, create the corrected claims and operator
 If an ingest request times out or disconnects mid-flight, **resubmit the exact same bundle unmodified**:
 
 - **Idempotent sections:** `points` (content hash + kind / key), `sources` (URL), `subject`/`object` entities (name), and connections between them deduplicate cleanly under the same content-derived `batch_id`.
-- **Append-only sections:** `entities` with `type: "event"` or `type: "document"` mint a new occurrence ID on every call. If you only need to confirm or finish the idempotent portion of a bundle after a timeout, check `created.entities` and `ids.entities` or retry only the point/connection items.
+- **Append-only items:** Unkeyed `entities` with `type: "event"` or `type: "document"` mint a new occurrence ID on every call. If you only need to confirm or finish the idempotent portion of a bundle after a timeout, check `created.entities` and `ids.entities` or retry only the point/connection items.
 - Do not modify a bundle before retrying after a timeout—changing items produces a different `batch_id`.
 
 ## 8. Error codes & retry actions
@@ -349,8 +353,8 @@ Ingest continues to work if embeddings are unavailable; retrieval falls back to 
 ## 11. Promotion & Expectation Propagation (EP)
 
 - Under `promotion_policy="gated"`, ingested Points and operators start as `draft` and remain excluded from EP belief propagation until promoted.
-- Promote draft claims with `tortoise_update_knowledge(id="01J8…", props={"status": "live"})` or `sdk.update_knowledge(id="01J8…", props={"status": "live"})`.
-- Direct entity writes such as `tortoise_create_entity(type="point", name="Service uses TLS 1.3", props={"pointKind": "statement", "status": "live"})` and automated session captures (`POST /v1/sessions`) promote claims immediately when requested.
+- Promote draft claims with `tortoise_admin_tool(name="update_entity", arguments={"id": "01J8…", "props": {"status": "live"}})` or `sdk.update_knowledge(id="01J8…", props={"status": "live"})`.
+- Direct entity writes such as `tortoise_admin_tool(name="create_entity", arguments={"type": "point", "name": "Service uses TLS 1.3", "props": {"pointKind": "statement", "status": "live"}})` and automated session captures (`POST /v1/sessions`) promote claims immediately when requested.
 - **Derived liveness:** An operator participates in EP only when at least two of its connected claims are `live` and the operator itself is `live`.
 - **Authoring guidance:** Use `kind: "statement"` for all new extracted claims, record decisions as `eventKind: "decision"` Events, keep provenance `quote` strings to ≤200 characters, and omit server-managed fields (`batch_id`, `c_cal`). When omitting `direction` on ingest connections, `NAND` defaults to unidirectional (`->`) and `IMPL` defaults to mutual (`<->`).
 

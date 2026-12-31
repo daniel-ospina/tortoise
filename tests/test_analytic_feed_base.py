@@ -299,6 +299,7 @@ await db.exec(`
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
   CREATE SCHEMA auth;
   CREATE TABLE auth.users (instance_id uuid, id uuid PRIMARY KEY, aud varchar(255), role varchar(255), email varchar(255) UNIQUE, encrypted_password varchar(255), email_confirmed_at timestamptz, last_sign_in_at timestamptz, raw_app_meta_data jsonb DEFAULT '{}', raw_user_meta_data jsonb DEFAULT '{}');
+  CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE);
   CREATE TABLE auth.identities (id uuid PRIMARY KEY, user_id uuid NOT NULL, provider text NOT NULL, provider_id text NOT NULL, identity_data jsonb, email text, created_at timestamptz NOT NULL DEFAULT now(), last_sign_in_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now());
   CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''), '00000000-0000-0000-0000-000000000000')::uuid $$;
   CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
@@ -1861,7 +1862,7 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
 
     # Structural chain head in _live_reading_props ignores recycled FalkorDB id(e):
     # force r_head to reuse a lower node id than r_pred and confirm reconcile_chain picks r_head.
-    placeholder = sdk._create_object("Placeholder Reuse", objectKind="concept")
+    placeholder = sdk._create_object("Placeholder Reuse")
     chain_ind = sdk._create_object("Structural Chain Ind", objectKind="indicator", slug="struct_chain_ind")
     chain_key = SnapshotKey(
         connector_id=conn["id"],
@@ -2060,7 +2061,7 @@ def test_non_throwing_record_refusal_blocks_predecessor_retirement(sdk_factory, 
         params={"eid": splat_ev["id"], "oid": splat_obj["id"]},
     ).result_set[0][0]) == 1
     with pytest.raises(ValueError, match="_server_id"):
-        sdk._create_object("Forged", objectKind="product", props={"_server_id": "forged-id"})
+        sdk._create_object("Forged", props={"_server_id": "forged-id"})
 
     sdk.close()
 
@@ -2174,7 +2175,7 @@ def test_rebuild_all_and_record_projection_rebuild_parity(sdk_factory, tmp_path)
             logicalSourceKey="synthetic_feed:acct_1",
             externalCoordinate="synthetic_feed:acct_1:cust_gone",
         )
-        keep_obj = fresh._create_object("Keep Me", objectKind="concept")
+        keep_obj = fresh._create_object("Keep Me")
         assert reconcile_erased_after_rebuild(cp, fresh, org_id=ORG_A, connector_id=conn["id"]) == 1
         assert fresh.get_entity(res_ev["id"], cache_only=True) == {}
         assert fresh.get_entity(keep_obj["id"], cache_only=True).get("id") == keep_obj["id"]
@@ -2405,6 +2406,10 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
     assert conn_after["sync_cursor"]["keep"] == "cust_10"
     assert "cust_10" in conn_after["last_error"] and coord_1 not in conn_after["last_error"]
     assert sdk.get_entity(sibling_10["event_id"], cache_only=True).get("id") == sibling_10["event_id"]
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (s:Source)-[:references]->(:Event {id: $eid}) RETURN s.url",
+        params={"eid": sibling_10["event_id"]},
+    ).result_set == [["https://feed.example.test/snapshots/1"]]
     assert sdk.get_entity(unrelated_src_res["event_id"], cache_only=True).get("id") == unrelated_src_res["event_id"]
     assert any(r["connector_id"] == other_conn["id"] for r in rows_table)
 
@@ -9639,7 +9644,9 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                 _sdk_c4 = _make_journaled_sdk(sdk_factory, _c4_events_dir / "events.jsonl")
                 try:
                     with mock.patch.object(_sdk_c4, "_pg_record_scope", return_value=None):
-                        _c4_ind = _sdk_c4._create_object("R12 C4 Indicator", objectKind="indicator", slug="r12_c4_ind")
+                        _c4_ind = _sdk_c4._create_object(
+                            "R12 C4 Indicator", objectKind="indicator", slug="r12_c4_ind",
+                        )["id"]
                         _c4_proj_g = _sdk_c4._get_proj().g
                         _c4_raw_g = _c4_proj_g._g
                         _c4_orig_gq = _c4_raw_g.query

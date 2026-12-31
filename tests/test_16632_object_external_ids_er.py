@@ -81,7 +81,7 @@ def test_object_external_ids_round_trip_refusal_and_rebuild_parity(sdk):
     created = sdk.create_entity(
         "object",
         "Enterprise Renewal Q4",
-        props={"objectKind": "document", "externalIds": records},
+        props={"externalIds": records},
     )
     oid = created["node"]["id"]
     expected = [
@@ -238,7 +238,7 @@ def test_external_ids_first_resolution_and_merge_union_for_objects_and_subjects(
 
     queue = {
         r["candidate_id"]: r
-        for r in sdk.review_link_candidates("dedup", candidate_type="entity", limit=100)
+        for r in sdk._review_link_candidates("dedup", candidate_type="entity", limit=100)
     }
 
     # `:Object` external_id match beats older name-only exact match (`obj-name-only`).
@@ -275,7 +275,7 @@ def test_external_ids_first_resolution_and_merge_union_for_objects_and_subjects(
     assert resolved["requires_review"] is False
 
     # Merging both pairs via `approve_merge` preserves deduplicated `externalIds` union.
-    obj_verdict = sdk.approve_merge("obj-acme-2", action="merge")
+    obj_verdict = sdk._approve_merge("obj-acme-2", action="merge")
     assert obj_verdict["wired"] is True
     assert obj_verdict["survived_id"] == "obj-acme-1"
     assert obj_verdict["method"] == "external_id"
@@ -286,7 +286,7 @@ def test_external_ids_first_resolution_and_merge_union_for_objects_and_subjects(
         {"id": "ENG-77", "provider": "linear"},
     ]
 
-    sub_verdict = sdk.approve_merge("sub-acme-2", action="merge")
+    sub_verdict = sdk._approve_merge("sub-acme-2", action="merge")
     assert sub_verdict["wired"] is True
     assert sub_verdict["survived_id"] == "sub-acme-1"
     survivor_sub_ext = sdk.get_entity("sub-acme-1")["externalIds"]
@@ -410,7 +410,7 @@ def test_external_ids_cluster_survivor_and_safety_guards(sdk, monkeypatch):
     g = sdk._get_proj().g
     queue = {
         r["candidate_id"]: r
-        for r in sdk.review_link_candidates("dedup", candidate_type="entity", limit=100)
+        for r in sdk._review_link_candidates("dedup", candidate_type="entity", limit=100)
     }
 
     # Cluster siblings point cleanly to oldest survivor `obj-z` and merge newest-first.
@@ -422,7 +422,7 @@ def test_external_ids_cluster_survivor_and_safety_guards(sdk, monkeypatch):
         assert "tied_with" not in row
 
     for cid in ("obj-m", "obj-a"):
-        verdict = sdk.approve_merge(cid, action="merge")
+        verdict = sdk._approve_merge(cid, action="merge")
         assert verdict["wired"] is True
         assert verdict["survived_id"] == "obj-z"
     for cid in ("obj-a", "obj-m"):
@@ -439,7 +439,7 @@ def test_external_ids_cluster_survivor_and_safety_guards(sdk, monkeypatch):
     assert dist_row["ambiguous"] is True
     assert dist_row["tied_with"] == ["dist-2"]
     with pytest.raises(ValueError, match="refusing to guess"):
-        sdk.approve_merge("dist-cand", action="merge")
+        sdk._approve_merge("dist-cand", action="merge")
 
     # Conflicting declared kinds are never auto_mergeable and keep kind_mismatch=True.
     kind_row = queue["kind-2"]
@@ -452,12 +452,12 @@ def test_external_ids_cluster_survivor_and_safety_guards(sdk, monkeypatch):
 
     # Rejecting (rej-2, rej-1) suppresses the pair AND prevents collapsing a 3rd
     # entity carrying the same externalId onto the rejected pair.
-    rej_verdict = sdk.approve_merge("rej-2", action="reject")
+    rej_verdict = sdk._approve_merge("rej-2", action="reject")
     assert rej_verdict["action"] == "reject"
     assert rej_verdict["target_id"] == "rej-1"
     after_rej = {
         r["candidate_id"]: r
-        for r in sdk.review_link_candidates("dedup", candidate_type="entity", limit=100)
+        for r in sdk._review_link_candidates("dedup", candidate_type="entity", limit=100)
     }
     assert "rej-2" not in after_rej
 
@@ -468,7 +468,7 @@ def test_external_ids_cluster_survivor_and_safety_guards(sdk, monkeypatch):
     )
     after_rej3 = {
         r["candidate_id"]: r
-        for r in sdk.review_link_candidates("dedup", candidate_type="entity", limit=100)
+        for r in sdk._review_link_candidates("dedup", candidate_type="entity", limit=100)
     }
     assert after_rej3["rej-3"]["ambiguous"] is True
     assert after_rej3["rej-3"]["tied_with"] == ["rej-2"]

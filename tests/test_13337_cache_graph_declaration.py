@@ -1380,10 +1380,16 @@ def test_BOTH_DOORS_write_ONE_cache_graph_and_reconcile_CLEAN_on_it(
         _restore_control_plane(table)
     out = capsys.readouterr()
     assert code == 0, f"clean on the READ name: {out.out}\n{out.err}"
-    assert '"checked": 2' in out.out, out.out
-    assert '"missing_in_cache": 0' in out.out, out.out
-    assert '"extra_in_cache": 0' in out.out, out.out
-    assert '"cache_graph_source": "control_plane"' in out.out, out.out
+    payload = json.loads(out.out)
+    assert payload["verdict"] == "clean", out.out
+    assert payload["divergent"] == 0, out.out
+    assert payload["divergent_keys"] == [], out.out
+    assert payload["missing_in_cache"] == 0, out.out
+    assert payload["extra_in_cache"] == 0, out.out
+    assert payload["cache_graph_source"] == "control_plane", out.out
+    # `checked` aggregates the two seeded objects plus the SKOS vocabulary
+    # edges (#16580) — assert it covers at least the writes, not a fixed total.
+    assert payload["checked"] >= 2, out.out
 
     # (b) the SAME name, STATED — the two credentials agree about it
     table = {}
@@ -1532,3 +1538,309 @@ def test_an_ORG_WIDE_event_is_PRESENT_once_the_name_is_READ(monkeypatch, capsys)
     assert "WARNING: --cache-graph" in derived_out.err, (
         "a stated name that disagrees with a readable fact must WARN — a wrong "
         f"coordinate is a wrong verdict: {derived_out.err}")
+
+
+@pytest.fixture
+def hosted_record(monkeypatch, tmp_path):
+    _both_stores()
+    import psycopg2
+
+    from tests.test_commit_endpoint import TEST_TEAM
+    from tortoise import hosted_api as api
+
+    org = f"org17738{uuid.uuid4().hex[:10]}"
+    graph_id = f"g_{uuid.uuid4().hex[:16]}"
+    team = dict(TEST_TEAM, org_id=org, default_graph_id=graph_id)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _record_app_dsn())
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+    monkeypatch.delenv("TORTOISE_RECORD_ALLOCATE", raising=False)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.delenv("TORTOISE_SESSION_EXTRACTOR", raising=False)
+    monkeypatch.setitem(api.app.dependency_overrides, api.get_current_org, lambda: dict(team))
+    monkeypatch.setattr(api, "_resolve_record_tenant", lambda cred: (
+        cred["org_id"], cred["default_graph_id"]))
+    conn = psycopg2.connect(_owner_dsn())
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            yield team, cur
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_17738_seed_without_default_graph(hosted_record, monkeypatch, interactive):
+    from tortoise import hosted_api as api
+    from tortoise import supabase_control as control
+
+    team, cur = hosted_record
+    org, gid = team["org_id"], team["default_graph_id"]
+    namespace = f"org_{org}"
+    rows = []
+
+    class ControlPlane:
+        def query(self, table, **kwargs):
+            assert table == "graphs"
+            return rows
+
+    def provision(cp, org_id):
+        assert org_id == org
+        _seed_default_graph(org, gid, namespace)
+        rows.append({"id": gid, "namespace": namespace})
+        return gid
+
+    monkeypatch.setattr(control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(control, "get_control_plane", ControlPlane)
+    monkeypatch.setattr(control, "ensure_default_graph_row", provision)
+    monkeypatch.setattr(api, "_graph_available", lambda _: True)
+    monkeypatch.setattr(api, "_get_onboarding_state", lambda _: {})
+    monkeypatch.setattr(api, "_get_onboarding_projection", lambda _: {})
+    monkeypatch.setattr(api, "_maybe_apply_completion", lambda _: None)
+    monkeypatch.setattr(api, "_emit_onboarding_step_events", lambda *a, **kw: None)
+    runner = api._run_onboarding_seed if interactive else api._run_starter_seed
+    token = api._resolved_default_namespace.set((org, namespace, None) if interactive else None)
+    try:
+        seed = runner(org, org_name="Example Org", person_name="Example Person",
+                      person_user_id=str(uuid.uuid4()))
+    finally:
+        api._resolved_default_namespace.reset(token)
+    pair = seed["user_subject"]["id"], seed["org_subject"]["id"]
+    sdk = api._data_sdk(team)
+    try:
+        assert sdk._get_proj().g.query(
+            "MATCH (u:Subject)-[:memberOf]->(o:Subject) RETURN u.id, o.id"
+        ).result_set == [list(pair)]
+    finally:
+        sdk.close()
+    cur.execute("SELECT id FROM public.subject WHERE org_id=%s AND graph_id=%s", (org, gid))
+    assert sorted(row[0] for row in cur) == sorted(pair)
+    cur.execute("SELECT src_key, tgt_key FROM public.relation WHERE org_id=%s "
+                "AND graph_id=%s AND rel_type='memberOf'", (org, gid))
+    assert cur.fetchall() == [pair]
+
+
+def test_17738_capture_and_replay_preserve_private_story(hosted_record, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tortoise import extractor_v2
+    from tortoise import hosted_api as api
+
+    team, cur = hosted_record
+    org, gid = team["org_id"], team["default_graph_id"]
+    _seed_default_graph(org, gid, f"org_{org}")
+    # The commit payload caps its copy at 4,000 characters. S1 retains the original.
+    narrative = "A synthetic session narrative for Record alone. " * 90
+    stories = {"story": narrative, "empty": "  "}
+    calls = []
+
+    def extract(*args, **kwargs):
+        calls.append(kwargs["session_id"])
+        story = stories[kwargs["session_id"]]
+        return {"story_arc": story, "payload": {"story_arc": story[:4000]}}
+
+    monkeypatch.setattr(extractor_v2, "extract_session_v2", extract)
+    sdk = api._data_sdk(team)
+    try:
+        graph = sdk._get_proj().g
+        with TestClient(api.app) as client:
+            for sid, story in stories.items():
+                body = {"session_id": sid, "harness": "claude", "conversation": [
+                    {"role": "user", "content": "Review the project timeline."}]}
+                for _ in range(2):
+                    response = client.post("/v1/sessions", json=body)
+                    assert response.status_code == 200, response.text
+                    assert '"story_arc"' not in response.text
+                    assert narrative[:40] not in response.text
+                assert calls.count(sid) == 1
+                live = graph.query(
+                    "MATCH (s:Session {id:$sid}) RETURN s.capture_ok, s.capture_extractor, "
+                    "s.commit_count, s.draft_count", params={"sid": sid}).result_set
+                assert live == [[True, "v2", None, None]]
+                cur.execute("SELECT capture_ok, capture_extractor, commit_count, draft_count "
+                            "FROM public.session WHERE org_id=%s AND graph_id=%s AND id=%s",
+                            (org, gid, sid))
+                recorded = cur.fetchall()
+                cur.execute("SELECT narrative FROM public.session_narrative WHERE org_id=%s "
+                            "AND graph_id=%s AND session_id=%s AND narrative IS NOT NULL",
+                            (org, gid, sid))
+                assert (recorded, cur.fetchall()) == (
+                    [tuple(live[0])], [(story,)] if story.strip() else [])
+        cur.execute("SELECT count(*) FROM public.journal_event WHERE org_id=%s "
+                    "AND graph_id=%s AND event_type='SessionNarrated'", (org, gid))
+        assert cur.fetchone() == (1,)
+        assert graph.query("MATCH (n) WHERE n.story_arc IS NOT NULL RETURN count(n)").result_set == [[0]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_recovery_narrative_requires_a_live_record_session(hosted_record, monkeypatch, deleted):
+    from tortoise import hosted_api as api
+
+    team, cur = hosted_record
+    org, gid = team["org_id"], team["default_graph_id"]
+    _seed_default_graph(org, gid, f"org_{org}")
+    sdk = api._data_sdk(team)
+    session_id = "recovery-story"
+    story = "The recovered session produced a narrative."
+    try:
+        proj = sdk._get_proj()
+        opening = {"id": session_id, "capture_ok": False, "capture_extractor": "v2"}
+        assert sdk._emit_event("SessionRecorded", **opening)
+        proj._fold_session_recorded(opening)
+        emit = sdk._emit_event
+
+        def emit_after_delete(event_type, *args, **kwargs):
+            if deleted and event_type == api.NARRATIVE_RECORD_TYPE:
+                assert emit("SessionDeleted", id=session_id)
+            return emit(event_type, *args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_emit_event", emit_after_delete)
+        narrative = api._narrative_carrier(
+            story, None, session_id=session_id,
+            event_id=api._session_capture_event_id(session_id), captured_at=None,
+        )
+        assert api._run_capture_terminal_write(
+            proj, session_id, True, "v2", None, sdk, None,
+            narrative=narrative, recovery=True,
+        ) == (True, True)
+        cur.execute(
+            "SELECT narrative FROM public.session_narrative "
+            "WHERE org_id=%s AND graph_id=%s AND session_id=%s",
+            (org, gid, session_id),
+        )
+        assert cur.fetchall() == ([] if deleted else [(story,)])
+    finally:
+        sdk.close()
+
+
+def test_17738_full_story_passes_write_policy_without_entering_metadata(tmp_path, monkeypatch):
+    from tortoise import ep_visibility as ep
+    from tortoise import extractor_v2
+    from tortoise.sdk import TortoiseSDK
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    story = "x" * 4000 + "restricted ending"
+    monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: {
+        "story_arc": story, "payload": {"story_arc": story[:4000]}})
+    sdk = TortoiseSDK(db_path=str(tmp_path / "story.db"))
+    previous = ep.get_ep_write_hook()
+    stories = []
+    try:
+        def extract():
+            return sdk._extract_session_v2(
+                [{"role": "user", "content": "Review the project."}], "story",
+                "2026-01-01T00:00:00Z", narrative_sink=stories)
+
+        ep.set_ep_write_hook(lambda ev: {"action": "deny"}
+                             if "restricted ending" in (ev.get("content") or "") else None)
+        with pytest.raises(ep.EPWriteDeniedError):
+            extract()
+        assert not stories
+        ep.set_ep_write_hook(None)
+        _, meta = extract()
+        assert stories == [story]
+        assert "story_arc" not in meta and story[:40] not in str(meta)
+    finally:
+        ep.set_ep_write_hook(previous)
+        sdk.close()
+
+
+@pytest.mark.asyncio
+async def test_17738_abandoned_attempt_records_the_retry_lane(hosted_record, monkeypatch):
+    import asyncio
+
+    from tortoise import hosted_api as api
+
+    team, cur = hosted_record
+    org, gid = team["org_id"], team["default_graph_id"]
+    _seed_default_graph(org, gid, f"org_{org}")
+
+    async def cancel(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(api, "_run_capture_bounded", cancel)
+    body = api.SessionRequest(session_id="cancel", harness="claude", conversation=[
+        {"role": "user", "content": "Review the timeline."}])
+    state = {}
+    slot = api._reserve_capture_slot()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await api._capture_session_impl(body, None, team, slot, state)
+        await asyncio.wrap_future(state["attempt"]._finalizer_future)
+        live = state["proj"].g.query(
+            "MATCH (s:Session {id:'cancel'}) RETURN s.capture_ok, s.capture_extractor"
+        ).result_set
+        assert live == [[False, "v2"]]
+        cur.execute("SELECT capture_ok, capture_extractor FROM public.session "
+                    "WHERE org_id=%s AND graph_id=%s AND id='cancel'", (org, gid))
+        assert cur.fetchall() == [tuple(live[0])]
+    finally:
+        slot.release()
+
+
+def test_17738_commit_snapshots_survive_retries_and_late_delivery(hosted_record):
+    from fastapi.testclient import TestClient
+
+    from tests.test_commit_endpoint import _finalize, _raw_payload
+    from tortoise import hosted_api as api
+
+    team, cur = hosted_record
+    org, gid = team["org_id"], team["default_graph_id"]
+    _seed_default_graph(org, gid, f"org_{org}")
+    sdk = api._data_sdk(team)
+    try:
+        raw = _raw_payload(session_id="totals")
+        raw["points"][0]["status"] = "draft"
+        body = _finalize(raw)
+        with TestClient(api.app) as client:
+            for _ in range(2):
+                response = client.post("/v1/sessions/commit", json=body)
+                assert response.status_code == 200, response.text
+        live = sdk._get_proj().g.query(
+            "MATCH (s:Session {id:'totals'}) RETURN s.commit_count, s.draft_count, "
+            "s.value_nodes_created").result_set
+        assert live[0][:2] == [1, 1] and live[0][2] > 0
+        for late in (False, True):
+            if late:
+                assert sdk._emit_event("SessionRecorded", id="totals", commit_count=0,
+                                       draft_count=0, value_nodes_created=0)
+            cur.execute("SELECT commit_count, draft_count, value_nodes_created FROM "
+                        "public.session WHERE org_id=%s AND graph_id=%s AND id='totals'",
+                        (org, gid))
+            assert cur.fetchall() == [tuple(live[0])]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("failure", ["unreadable", "refused", "raised"])
+def test_17738_seed_refuses_unresolved_hosted_graph(monkeypatch, failure):
+    from tortoise import hosted_api as api
+    from tortoise import supabase_control as control
+
+    class ControlPlane:
+        def query(self, *args, **kwargs):
+            if failure == "unreadable":
+                raise OSError
+            return []
+
+    def provision(cp, org):
+        if failure == "unreadable":
+            pytest.fail("a failed read must never trigger a mint")
+        if failure == "raised":
+            raise OSError
+        return None
+
+    monkeypatch.setattr(control, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(control, "get_control_plane", ControlPlane)
+    monkeypatch.setattr(control, "ensure_default_graph_row", provision)
+    monkeypatch.setattr(api, "_graph_available", lambda _: True)
+    monkeypatch.setattr(api, "_org_sdk_from_name",
+                        lambda *_: pytest.fail("seed opened an unresolved graph"))
+    with pytest.raises(api.HTTPException) as exc:
+        api._run_starter_seed("example", org_name="Example Org")
+    assert exc.value.status_code == 503
+    monkeypatch.setattr(control, "is_supabase_enabled", lambda: False)
+    monkeypatch.setattr(control, "get_control_plane", lambda: pytest.fail("self-host"))
+    assert api._org_default_graph("example", provision=True) == (None, None)

@@ -197,7 +197,7 @@ class VisibilityExtras:
         spaces = self.raw_source_allowed_spaces
         if not spaces:
             return False
-        return space_id is not None and space_id in spaces
+        return isinstance(space_id, str) and bool(space_id.strip()) and space_id in spaces
 
     def action_allowed(self, action: str) -> bool:
         if self.action_gates is None:
@@ -230,7 +230,7 @@ class VisibilityFrame:
         spaces = self.raw_source_allowed_spaces
         if not spaces:
             return False
-        return space_id is not None and space_id in spaces
+        return isinstance(space_id, str) and bool(space_id.strip()) and space_id in spaces
 
     def action_allowed(self, action: str) -> bool:
         if self.action_gates is None:
@@ -531,6 +531,30 @@ def current_allowed_space_ids() -> frozenset[str] | None:
 def current_graph_namespace() -> str | None:
     """Graph namespace bound to the active request, for SQL Space scoping."""
     return _CURRENT_GRAPH_NAMESPACE.get()
+
+
+def _bind_record_space_scope(read):
+    """Carry the SQL Space filter across search workers, including nested reads."""
+    from functools import wraps
+
+    extras = _CURRENT_VISIBILITY_EXTRAS.get()
+    namespace = current_graph_namespace()
+    # Access to every item does not imply raw access to every Space.
+    if extras is None or (extras.all_spaces and not extras.raw_source_allowed_spaces):
+        return read
+
+    @wraps(read)
+    def scoped(*args, **kwargs):
+        effective = _narrow_extras(_CURRENT_VISIBILITY_EXTRAS.get(), extras)
+        token = _CURRENT_VISIBILITY_EXTRAS.set(effective)
+        ns_token = _CURRENT_GRAPH_NAMESPACE.set(namespace)
+        try:
+            return read(*args, **kwargs)
+        finally:
+            _CURRENT_GRAPH_NAMESPACE.reset(ns_token)
+            _CURRENT_VISIBILITY_EXTRAS.reset(token)
+
+    return scoped
 
 
 def action_allowed(action: str) -> bool:
@@ -1433,6 +1457,31 @@ _INTERNAL_ENTITY_READ: ContextVar[bool] = ContextVar(
     "tortoise_ep_internal_entity_read",
     default=False,
 )
+
+
+_INTERNAL_ENTITY_WRITE: ContextVar[bool] = ContextVar(
+    "tortoise_ep_internal_entity_write",
+    default=False,
+)
+
+
+@contextmanager
+def internal_entity_write_scope():
+    """Allow internal graph maintenance to update hidden entities (#17495).
+
+    Merge/reversal maintenance must preserve referential invariants on nodes
+    outside the caller's visibility scope; public write doors still gate on
+    ``resolve_visible_ids`` unless they are inside this internal scope.
+    """
+    token = _INTERNAL_ENTITY_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _INTERNAL_ENTITY_WRITE.reset(token)
+
+
+def is_internal_entity_write() -> bool:
+    return _INTERNAL_ENTITY_WRITE.get()
 
 
 @contextmanager

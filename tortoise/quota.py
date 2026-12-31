@@ -149,13 +149,9 @@ MAX_OPERATORS = 500
 # events/sources caps close.
 # TWO further per-entry growths are deliberately NOT bounded here, because
 # neither adds a graph node and both are pre-existing on surfaces of their own:
-# ``Point.slots`` nested lists grow the EVENT JOURNAL (one
-# EntityBindingRefused/EntityLinked record per slot entry,
-# ``bind_point_subjects``), and ``ProvenanceRef.spans`` grows the property
-# above. (``CommitEvent.slots`` is validated but never written — the write
-# phase consumes ``Point.slots`` only, ``hosted_api.py:16461``.) Recorded so
-# the next reader does not mistake this cap set for "the commit payload is
-# fully bounded".
+# Point and Event slots can grow the journal by one EntityBindingRefused
+# or EntityLinked record per entry. ProvenanceRef.spans grows the property
+# above. These caps bound node counts, not the entire commit payload.
 MAX_EVENTS = 500
 MAX_SOURCES = 500
 MAX_PROVENANCE_REFS = 500
@@ -907,6 +903,37 @@ def _arm_graph_storage(limits: dict, tier: str) -> dict:
     return limits
 
 
+def extraction_overage_available(org_id: str) -> bool:
+    """Paid processing beyond the included amount requires the #14245 ledger.
+
+    When the credit ledger is armed, it owns paid overage (balance, cap and the
+    monthly allowance): `quota._arm_extraction` must not ALSO install a hard
+    `max_extraction_tokens` cap that would pause at the included allowance and
+    never reach the wallet.
+    """
+    from tortoise.credit_ledger import paid_cap_armed
+    from tortoise.supabase_control import is_supabase_enabled
+
+    return bool(org_id) and paid_cap_armed() and is_supabase_enabled()
+
+
+def _arm_extraction(limits: dict, tier: str) -> None:
+    """Keep the document budget available independently of capture rollout."""
+    from tortoise.env_truthy import env_flag
+    from tortoise.pricing import extraction_limits
+
+    plan = extraction_limits(tier)
+    monthly = plan["is_monthly"]
+    limits["_extraction_token_allowance"] = plan["max_extraction_tokens"]
+    limits["_extraction_is_monthly"] = monthly
+    if monthly and (
+        not env_flag("TORTOISE_ARM_PAID_EXTRACTION_CAP", False)
+        or extraction_overage_available(limits["org_id"])
+    ):
+        return
+    limits["max_extraction_tokens"] = plan["max_extraction_tokens"]
+
+
 def resolve_org_limits(org_id: str) -> dict:
     """Resolve an org's limits from the control plane.
 
@@ -986,9 +1013,8 @@ def resolve_org_limits(org_id: str) -> dict:
             # #8893: the grace degrade must never lift the anon ceiling.
             tier = base_tier
         grace_degraded = tier != base_tier
-        from tortoise.pricing import extraction_limits, tier_limits
+        from tortoise.pricing import tier_limits
         lim = tier_limits(tier)
-        _ext_lim = extraction_limits(tier)
         # #1082 PR2: when the derived tier is anon, the STORED quota columns
         # (minted at free values by agent_signup/register) are overridden
         # read-time with the reduced anon caps — an unclaimed zero-email
@@ -1038,15 +1064,7 @@ def resolve_org_limits(org_id: str) -> dict:
             "max_sessions": None,
         }
         _arm_graph_storage(out, tier)
-        # #1843: the tier's Ingest-token allowance feeds the extraction
-        # budget ONLY (issue analysis / GitHub docs). It is NOT emitted under
-        # the allowance gate's `max_extraction_tokens` key, which would hard-
-        # refuse a paying org's session captures at the allowance — the
-        # recorded position is that a paying customer is not refused on a
-        # consumption meter (docs/architecture/USAGE-AND-OVERAGE.md §4).
-        if "max_extraction_tokens" in _ext_lim:
-            out["_extraction_token_allowance"] = _ext_lim[
-                "max_extraction_tokens"]
+        _arm_extraction(out, tier)
         return out
     reg = _make_sdk(namespace="registry")
     rows = reg._get_registry().query(
@@ -1064,9 +1082,8 @@ def resolve_org_limits(org_id: str) -> dict:
     tier = effective_tier({"tier": base_tier,
                            "subscription_status": sub_status,
                            "grace_until": grace_until})
-    from tortoise.pricing import extraction_limits, tier_limits
+    from tortoise.pricing import tier_limits
     lim = tier_limits(tier)
-    _ext_lim = extraction_limits(tier)
     if tier != base_tier:
         # #8893: lazy grace degrade — replace the paid-tier stored caps with
         # the degraded tier's caps (None here means UNLIMITED in the registry
@@ -1098,9 +1115,7 @@ def resolve_org_limits(org_id: str) -> dict:
         "max_sessions": None,
     }
     _arm_graph_storage(out, tier)
-    if "max_extraction_tokens" in _ext_lim:
-        out["_extraction_token_allowance"] = _ext_lim[
-            "max_extraction_tokens"]
+    _arm_extraction(out, tier)
     return out
 
 
@@ -1824,9 +1839,8 @@ def _enforce_ruled_allowances(limits: dict, resource: str, org_id: str, *,
     stop (115.5 / 153 / 922.5 MB measured). That is the answer to "what can
     refuse a write": the graph cap can, and this is the call it refuses from.
     ``free``/``anon`` carry ``0`` and are UNARMED (an unset amount is not a cap
-    of zero), and the other two dimensions stay unconfigured — a dict-miss
-    each — because ``postgres_storage`` is BLOCKED on a per-org byte meter and
-    ``capture_extraction`` has no resolved allowance. The ordering the storage
+    of zero), and ``postgres_storage`` is BLOCKED. Extraction is checked
+    separately on the hosted capture path before the points estimate. The ordering the storage
     architecture requires (wire the meter, then configure) is what #13084
     completed for the graph dimension.
     """
@@ -1944,6 +1958,39 @@ def _validated_limit(limits: dict, resource: str, org_id: str) -> int | None:
             f"({limit!r})") from None
 
 
+def check_extraction_allowance(
+        limits: dict, *, allow_pause: bool = False) -> tuple[str, str | None] | None:
+    """Check extraction on the ledger lane before estimating new points.
+
+    Return the reason and renewal date for a store-only receipt. Keep the
+    comparison in the dimension gate. Malformed limits still fail closed.
+    """
+    from .allowance_gate import _extraction_tokens, enforce_allowances
+    from .metering import report_extraction_read_fault
+
+    org_id = limits.get("org_id")
+    if not org_id or limits.get("max_extraction_tokens") is None:
+        return None
+    monthly = limits.get("_extraction_is_monthly", limits.get("tier") not in ("free", "anon"))
+    try:
+        reading = _extraction_tokens(org_id, lifetime=not monthly, check_drops=True)
+    except Exception as error:
+        report_extraction_read_fault(org_id, error)
+        if not allow_pause:
+            raise QuotaCheckError("capture_extraction usage could not be measured") from error
+        return "meter-unavailable", None
+    try:
+        enforce_allowances(
+            {"max_extraction_tokens": limits["max_extraction_tokens"]},
+            org_id=org_id, resource="sessions",
+            meters={"capture_extraction": lambda _: reading})
+    except QuotaExceededError as error:
+        if not allow_pause or error.resource != "capture_extraction":
+            raise
+        return ("monthly" if monthly else "starter", getattr(reading, "period_end", None))
+    return None
+
+
 def enforce_capture_limits(limits: dict | None, *, sdk=None,
                            truth_carried: bool = False):
     """The CAPTURE door's org gate (#10133).
@@ -1958,8 +2005,8 @@ def enforce_capture_limits(limits: dict | None, *, sdk=None,
     2. The ruled-dimension ALLOWANCE gate on the ``sessions`` resource — the
        declared dimensions are ``graph_storage`` (#13134, the fold's door) and
        ``capture_extraction`` — through the SAME helper ``enforce_org_limit``
-       uses, so a store-only (#3892/#4258) or replay capture cannot skip it now
-       that the vacuous ``max_sessions`` call is gone.
+       uses. Hosted callers already checked extraction on the ledger lane
+       if applicable and pass only the remaining limits here.
 
     It does NOT count nodes and cannot 402 on ``max_points``: the capture lane's
     points cap is the estimate-aware gate in

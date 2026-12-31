@@ -68,7 +68,11 @@ def _client_for(monkeypatch, *, tier: str, capture_usage: dict, graph_reading):
     monkeypatch.setattr(metering, "get_ask_usage", lambda _oid: {})
     monkeypatch.setattr(metering, "get_embedding_usage", lambda _oid: {})
     monkeypatch.setattr(metering, "get_retrieval_usage", lambda _oid: {})
-    monkeypatch.setattr(metering, "get_capture_usage", lambda _oid: dict(capture_usage))
+    def read_capture(_oid, *, lifetime):
+        assert lifetime == (tier in ("free", "anon"))
+        return dict(capture_usage)
+
+    monkeypatch.setattr(metering, "get_capture_usage", read_capture)
     monkeypatch.setattr(ag, "read_dimension", lambda _dim, _oid, meter=None: graph_reading)
 
     ha.app.dependency_overrides[ha.get_current_org_session_ungated] = lambda: dict(org)
@@ -150,3 +154,18 @@ def test_v1_team_measured_capture_tokens_and_legacy_fields_preserved(monkeypatch
     assert body["write_ops_period"] == "2026-12"
     assert body["nodes_used"] == 3
     assert body["max_nodes"] == 100000
+
+
+def test_v1_team_empty_renewal_keeps_monthly_capture_period(monkeypatch):
+    capture = {"measured": False, "unmeasured_reason": "absent", "period": "2027-01"}
+    client, ha = _client_for(monkeypatch, tier="pro", capture_usage=capture, graph_reading=None)
+    try:
+        response = client.get("/v1/team")
+        assert response.status_code == 200, response.text
+        body = response.json()
+    finally:
+        ha.app.dependency_overrides.clear()
+
+    assert body["ingest_tokens_used"] == 0
+    assert body["ingest_tokens_period"] == "2027-01"
+    assert body["write_ops_period"] == "2026-12"

@@ -121,6 +121,7 @@ CLIENT_IMAGES = ("mirror.gcr.io/postgres:16", "postgres:16")
 #: populated `journal_event` and an allocator that restarts at 1 (round-1 B3).
 RECORD_TABLES_DECLARED = (
     "capture_intake",
+    "extraction_checkpoints",
     "concept",
     "concept_scheme",
     "event",
@@ -145,6 +146,7 @@ RECORD_TABLES_DECLARED = (
     "subject",
     "memory_injection_events",
     "memory_feedback_judgements",
+    "outcome_sink_receipts",
 )
 
 
@@ -2211,14 +2213,15 @@ def test_D8_the_artifact_restores_into_a_scratch_record_and_the_falsifier_fires(
 
     # ── the falsifier: the same counting step, on a copy that lost a table ──
     source_counts = rb.record_row_counts(armed.dsn)
-    # `journal_event` is APPEND-ONLY by trigger (`journal_event_is_append_only`
-    # refuses DELETE unless `app.record_journal_purge=on`), so the falsifier picks
-    # the largest table it can actually shorten. That is a property of the schema,
-    # not a carve-out: the deletion is the measurement, and it has to be allowed.
+    # `journal_event` and `outcome_sink_receipts` are APPEND-ONLY by trigger
+    # (`public.record_table_is_append_only()` refuses DELETE unless
+    # `app.record_journal_purge=on`), so the falsifier picks the largest table
+    # it can actually shorten. That is a property of the schema, not a
+    # carve-out: the deletion is the measurement, and it has to be allowed.
     candidates = {
         name: count
         for name, count in source_counts.items()
-        if name != "journal_event" and count > 0
+        if name not in {"journal_event", "outcome_sink_receipts"} and count > 0
     }
     assert candidates, (
         f"no record table outside the append-only journal carries a row ({source_counts}) "

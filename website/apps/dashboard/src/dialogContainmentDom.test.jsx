@@ -65,6 +65,33 @@ test('applyBackgroundInert marks the background and restore removes only its own
   expect(alreadyInert.hasAttribute('inert')).toBe(true) // pre-existing, preserved
 })
 
+test('applyBackgroundInert auto-releases inert markers if modalNode detaches from the DOM', async () => {
+  const background = document.createElement('section')
+  const bgButton = document.createElement('button')
+  bgButton.textContent = 'background'
+  background.appendChild(bgButton)
+
+  const host = document.createElement('div')
+  const modal = document.createElement('div')
+  modal.setAttribute('role', 'dialog')
+  modal.setAttribute('aria-modal', 'true')
+  host.appendChild(modal)
+
+  mount(background, host)
+
+  applyBackgroundInert(modal, document)
+  expect(background.hasAttribute('inert')).toBe(true)
+
+  // Detach the modal host without invoking restore(), then mount a new sibling view
+  host.remove()
+  const replacement = document.createElement('section')
+  document.body.appendChild(replacement)
+
+  await new Promise((r) => setTimeout(r, 0))
+  expect(background.hasAttribute('inert')).toBe(false)
+  expect(replacement.hasAttribute('inert')).toBe(false)
+})
+
 test('containTabFocus wraps Tab/Shift+Tab on the real document.activeElement', () => {
   const first = document.createElement('button')
   const last = document.createElement('button')

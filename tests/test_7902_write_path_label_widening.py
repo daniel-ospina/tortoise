@@ -562,34 +562,21 @@ def test_list_batch_detail_agrees_with_list_batches_for_a_non_point_edge(sdk):
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# 7. PINNED GAP — the residual split to #7927 (not a contract)
+# 7. #7927 — the cross-request gap is CLOSED (was the pinned gap)
 # ═══════════════════════════════════════════════════════════════════════
 
-def test_pinned_gap__non_point_write_is_not_graph_persisted():
-    """PINNED, not silenced — a measured boundary, not desired behaviour.
+def test_non_point_write_persists_and_hydrates_across_processes():
+    """#7927: the dirty lifecycle now spans EPISTEMIC_LABELS.
 
-    The EP DIRTY MARKER is graph-persisted for ``:Point`` writers only:
-    ``_mark_dirty``'s persist + zombie-classification queries,
-    ``_hydrate_dirty_roots``, ``_sweep_dirty_roots`` and
-    ``_prune_nonexistent_dirty_roots`` all anchor ``MATCH (n:Point)``. So a
-    write whose endpoints are ALL non-``:Point`` is EP-live IN the writing
-    process (the widened EP reads see it) but EP-inert across the
-    request/process boundary.
-
-    #7927 landed the READ half (``analyze._bfs_select_operators`` now selects
-    non-``:Point`` roots and direct-edge factors), which fixed the IN-PROCESS
-    half of this gap: the write-triggered local dream now sees the written
-    factor instead of returning an empty affected set. What remains — and what
-    this test still pins — is the CROSS-REQUEST half: the dirty marker never
-    reaches the graph, so a fresh SDK runs zero iterations and the endpoint's
-    convergence is never recomputed. Widening this lifecycle is NOT a label
-    predicate edit — it must move in lockstep with the selector (already
-    widened) or a persisted non-Point root is never swept, the #2422 / #1243
-    stale-region class.
-
-    Do NOT delete this test: #7927 did NOT close the cross-request gap, and
-    deleting the pin would let a later PR claim a guarantee it does not have.
-    Delete it only when the lifecycle persistence itself is widened.
+    Was ``test_pinned_gap__non_point_write_is_not_graph_persisted``. The EP
+    dirty marker used to be graph-persisted for ``:Point`` writers only
+    (``_mark_dirty`` persist/classification, ``_hydrate_dirty_roots``,
+    ``_sweep_dirty_roots``, ``_prune_nonexistent_dirty_roots`` all anchored
+    ``MATCH (n:Point)``), so a non-Point write was EP-live in-process and
+    EP-inert across the request/process boundary. The lifecycle now persists on
+    each present epistemic label and sweeps/classifies the non-Point root, so
+    the pinned gap is closed by the widening (its docstring said to delete it
+    when that happened).
     """
     dbdir = tempfile.mkdtemp(prefix="s7902_pin_")
     db = os.path.join(dbdir, "test.db")
@@ -599,32 +586,28 @@ def test_pinned_gap__non_point_write_is_not_graph_persisted():
         obj = _node(s1, "Object", "obj-7902-pin")
         assert s1._create_direct_edge("IMPL", sub, obj)["created"] is True
 
-        assert _graph_dirty(s1) == [], (
-            "the dirty marker reached the graph for a non-Point write — the "
-            "pinned gap is CLOSED; delete this test (#7927)")
-        assert sorted(s1._dirty_roots) == [obj, sub], (
-            "in-process mirror only")
+        assert sorted(_graph_dirty(s1)) == sorted([obj, sub]), (
+            "the non-Point dirty marker must reach the graph (#7927)")
+        assert sorted(s1._dirty_roots) == sorted([obj, sub])
 
-        # #7927: the IN-PROCESS half is now FIXED — the widened selector sees
-        # the (Subject)-[:IMPL]->(Object) direct-edge factor, so the local dream
-        # runs it instead of returning an empty affected set.
-        d = s1._dream(mode="local")
+        # A FRESH scope (the shape #1163's hydration exists for) sees the
+        # persisted marker and recomputes the non-Point factor.
+        s1.close()
+        s2 = TortoiseSDK(db)
+        assert s2._hydrate_dirty_roots() == {obj, sub}
+        d = s2._dream(mode="local", require_calibration=False)
         assert sorted(d["affected_claims"]) == sorted([obj, sub]), (
             "the write-triggered local dream no longer sees the non-Point "
             "direct-edge factor — the #7927 selector widening regressed")
         assert d["iterations"] >= 1
+        assert _graph_dirty(s2) == [], (
+            "a converged pass must sweep the persisted non-Point roots")
 
-        # a FRESH scope (the shape #1163's hydration exists for) sees nothing
-        s1.close()
-        s2 = TortoiseSDK(db)
-        assert s2._hydrate_dirty_roots() == set()
-        assert s2._compute_confidence()["iterations"] == 0
-
-        # CONTROL: a :Point endpoint takes the pre-existing persisted path.
+        # CONTROL: a :Point endpoint takes the same persisted path.
         pt = _point(s2, "ctrl-7902-pin")
         obj2 = _node(s2, "Object", "obj-7902-pin")
         assert s2._create_direct_edge("IMPL", pt, obj2)["created"] is True
-        assert _graph_dirty(s2) == [pt], "the :Point half must persist"
+        assert pt in _graph_dirty(s2), "the :Point half must persist"
         s2.close()
     finally:
         shutil.rmtree(dbdir, ignore_errors=True)

@@ -42,8 +42,9 @@ consumer must NOT hard-code this list):
   (``tortoise_get_entity(<id>)`` -> ``TortoiseSDK.get_entity``), #13093. It is a
   UNION over the five labels a bare value can name in the cache
   (``ENTITY_UNION_JURISDICTION``), so it has no ONE coordinate — and it is served
-  only for ``ENTITY_UNION_LABELS`` (the labels whose record row reproduces the
-  cache node), abstaining with ``residency: "not-hot"`` rather than claiming an
+  for ``ENTITY_UNION_LABELS`` (the labels whose record row reproduces the
+  cache node) plus complete decision ``Event`` rows (#16385), abstaining with
+  ``residency: "not-hot"`` rather than claiming an
   absence it cannot establish (:func:`entity_absent_wire`'s coverage rule is the
   one home of that decision — ⚠️ it asks with NO label, so the abstention is the
   DOOR's, not a partition over labels: today every absent NAMED id on an ARMED
@@ -54,14 +55,10 @@ consumer must NOT hard-code this list):
 **Not served, with the reason** — a decision that does not name its exclusions
 in the same artifact is indistinguishable from an omission:
 
-* ``anchored-neighbours`` — the anchor's edges. The record shape exists
-  (``public.relation``) but the cache's answer to it includes operator nodes and
-  an ``idx`` convention that a record row cannot reproduce without re-deciding
-  it. Serving it now would pin parity to an answer this unit cannot show is the
-  same one, so it is deferred *by name*, not forgotten. (The cache read also had
-  a real defect in this family — #6976, an operator-hop requirement that hid
-  operator-less direct edges; fixed by #8991. It is the reason this module
-  treats an unbound anchor as an error rather than a plausible answer.)
+* ``anchored-neighbours`` — general graph traversal remains deferred. The
+  narrow exception is ``explore_connections`` for a complete decision by ID
+  (#17795, ``decision_connections``). A profile with a positive confidence
+  floor still requires the graph's stored beliefs.
 * ``anchored-ep-scalars`` — a read whose answer IS the epistemic scalars
   (``confidence`` / ``ep_*`` / ``posterior_*``), e.g. an EP ranking. These are
   **recomputed from the structure** and the record REFUSES them as columns and as
@@ -200,6 +197,7 @@ import threading
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 __all__ = [
@@ -378,8 +376,10 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:   rather than reddening.
 #: WHY THE OTHER TWO ARE NOT — measured, per label:
 #:
-#: * ``Event`` — the door still abstains and Event is not in
-#:   :data:`ENTITY_UNION_LABELS`. #12949 closed the create-time gap on the
+#: * ``Event`` — legacy and non-decision Events still abstain and Event is not
+#:   in :data:`ENTITY_UNION_LABELS`; complete decision Events are served by
+#:   :func:`serve_entity` through :func:`servable_decision_event` (#16385).
+#:   #12949 closed the create-time gap on the
 #:   WRITE side: every record-producing ``:Event`` writer now states
 #:   ``subject``/``object``/``startedAt``/``participants``/
 #:   ``classificationLevel``/``format`` in the journal payload (the fold doors
@@ -388,7 +388,8 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:   declares only the one value decidable from a NULL row — the ONTOLOGY §4.5
 #:   ``eventKind``. A historical pre-#12949 row whose payload omitted the six
 #:   keeps NULL columns and matches the live node that writer left bare, but
-#:   parity coverage for ``Event`` is still not claimed here. ``id`` is NOT part
+#:   parity coverage for legacy/non-decision ``Event`` rows is still not claimed
+#:   here. ``id`` is NOT part
 #:   of any gap: #15734 made it the Event's contract KEY and a NOT-NULL column.
 #:   ``endedAt``/``parentEvent`` are not defaults at all: ``SET e += $props``
 #:   REMOVES a null-valued key, so a silent row already matches the live node.
@@ -542,12 +543,13 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "`{}`). Served for the labels whose row reproduces the cache "
                "answer — :data:`ENTITY_UNION_LABELS`, i.e. the labels #9634's "
                "`FOLD_ON_CREATE_DEFAULTS` clears (`Subject`/`Object`) plus "
-               "`Point` — and, on an "
-               "armed deployment, ABSTAINS (`residency: \"not-hot\"`) rather than "
-               "answering an absence it cannot establish: `Event` carries the "
-               "historical-row gap (#15940: pre-#12949 rows can still hold NULLs "
-               "for `_upsert_event`'s six create defaults, since every older "
-               "writer did not state them and no backfill exists), and `Source` carries "
+               "`Point` — plus complete decision `Event` rows (#16385); on an "
+               "armed deployment it still ABSTAINS (`residency: \"not-hot\"`) rather "
+               "than answering an absence it cannot establish: legacy or "
+               "non-decision `Event`s carry the historical-row gap (#15940: "
+               "pre-#12949 rows can still hold NULLs for `_upsert_event`'s six "
+               "create defaults, since every older writer did not state them and "
+               "no backfill exists), and `Source` carries "
                "the parity gap (#9710: the prefix-conditional `sourceKind`, "
                "`documentKind`, `title=$url`, `contentHash`) and "
                "ALSO sits in "
@@ -569,42 +571,10 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
     "anchored-neighbours": AnchoredRead(
         name="anchored-neighbours",
         status=NOT_SERVED,
-        # ⚠️ NOT a query — this field states the read this unit REFUSES, and nothing
-        # executes an `AnchoredRead.cypher` at all: the registry's only two readers
-        # (`served_reads` / `not_served_reads`) enumerate its names and statuses.
-        # It is written in WORDS because the Cypher sketch it carried was wrong
-        # twice over. `MATCH (a {id:$id})-[r]-(op) ... RETURN …` reads as an
-        # ALL-TYPE walk, while the cache read it meant
-        # (`search_engine.get_relationships`, reached by `sdk.expand_relationships`)
-        # BINDS its types — `:IMPL|NAND|hasPart` off the anchor to an operator node,
-        # `:IMPL|NAND|hasPart` on to the related claim, plus a direct `:IMPL|NAND`
-        # leg — so the sketch OVERSTATED the read it described. And a pseudo-query
-        # sitting in a prose field WAS a false positive for `#7948`'s census (that
-        # gate is deleted — see below), which
-        # derived an all-type walk from any governed `MATCH … -[r]- …` string and
-        # would have had to carry this documentation string as an `EMPTY_PATTERN`
-        # EXCLUSION — a register whose three legal grounds all excuse a REAL read
-        # site by a fact about the pattern's schema (type-restricted, endpoints
-        # outside every `aboutObject` triple, structural degree/existence test),
-        # stated in §13 of `docs/architecture/STORAGE-ARCHITECTURE.md`. A fourth,
-        # prose-based ground ("this string is never executed") would widen a gate to
-        # accommodate a comment; §13 enumerates real readers and this entry is not one
-        # of them. ⚠️ The census gate and its `_about_call_time_census.py` derivation
-        # were deleted by `#14948` (#15732) — they measured the document, not the
-        # product — so §13's table is now prose, un-gated.
-        cypher="not a query — the cache's neighbour answer is a two-leg operator "
-               "hop over `IMPL|NAND|hasPart` edges plus a direct `IMPL|NAND` leg, "
-               "labelled from the operator node's `op_type`/`label` and an `idx` "
-               "convention a record row cannot reproduce without re-deciding it "
-               "(see `reason`)",
-        reason="the record shape exists (public.relation) but the cache's "
-               "answer includes operator nodes and an idx convention a record "
-               "row cannot reproduce without re-deciding it. Pinning parity to "
-               "an answer this unit cannot show is the same one would freeze a "
-               "decision it has not made. (#6976 — an operator-hop requirement "
-               "that returned [] for points that had edges, fixed by #8991 — is "
-               "the historical member of this defect family, and the reason an "
-               "unbound anchor is an error rather than a plausible answer.)",
+        cypher="general anchored neighbourhoods, including epistemic edges",
+        reason="Only explore_connections for complete decisions by ID is "
+        "covered (#17795). Positive confidence floors require the "
+        "graph. Other anchors and general traversal remain unserved.",
     ),
     "anchored-ep-scalars": AnchoredRead(
         name="anchored-ep-scalars",
@@ -690,41 +660,14 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
     ),
     "auto-detect-by-id": AnchoredRead(
         name="auto-detect-by-id",
-        status=NOT_SERVED,
-        # ⚠️ NOT a query — words, deliberately, for the reason
-        # `anchored-neighbours` gives: the real shape is a UNION of
-        # label-scoped, INDEX-BACKED branches (`projection._RESOLVE_BRANCHES`,
-        # reached through `_resolve_entity`), one per (label, key property) —
-        # Point/Subject/Object/Source by `id`, Event by `eventId`, Source also by
-        # `url` — and `_get_auto_detect` then takes the FIRST branch's hit.
-        # Writing an all-label `MATCH (n) WHERE n.id = … OR n.eventId = …` here
-        # would both misdescribe it and mint a governed all-type pattern that the
-        # (since-deleted) `#7948` census would have had to carry as an exclusion
-        # (#12941 review
-        # P2-3).
-        cypher="a UNION of label-scoped, indexed id lookups (Point/Subject/"
-               "Object/Source by id, Event by eventId, Source also by url), "
-               "first hit wins — not a single MATCH",
-        reason="the RETIRED bare-by-id door `tortoise_get(<id>)` with no `type` "
-               "(`mcp_server._get_auto_detect`), which resolves a node id across "
-               "FIVE labels with Point priority and then an AgentSession lookup, "
-               "all on the cache. ⛔ The LIVE bare form is NOT this door: "
-               "`tortoise_get_entity(<id>)` routes to `TortoiseSDK.get_entity` "
-               "(`entity-union-by-id` above), because the tool only dispatches when a "
-               "`type` is given — so a lane closing the residual must decide about "
-               "BOTH. It carries a "
-               "coordinate but not ONE label's, so a record answer would have to "
-               "re-decide the resolution ORDER across labels before it could "
-               "claim parity, and `node-by-key`'s parity is measured for `Point` "
-               "only (#9710's `:Source` create clauses and #15940's "
-               "`:Event` writer-class gap are the undeclared remainder). "
-               "Enumerated here rather than left unlisted because "
-               "it is a LIVE caller-facing read-your-writes gap: an agent that "
-               "writes a Point and verifies with the bare form still reads `{}` "
-               "(#12941's residual, filed there rather than absorbed by a parity "
-               "claim this unit cannot show). The TYPED point form "
-               "(`type=\"point\"`) is served — it lands on "
-               "`tortoise_get_point`, see `internal-accessor`.",
+        status=SERVED,
+        cypher="UNION of indexed id, eventId and url branches, Point first",
+        parity="MCP v2 WorkItem properties before and after eviction (#17844)",
+        reason="Prefer accepts a resident match first. Record resolves directly in projection "
+        "order. Both keep retained history addressable by ID. Record reads suppress "
+        "deleted and tombstoned entities before session fallback. "
+        "Source and Event aliases are lookup keys, not a claim of full "
+        "create-default parity (#9710, #15940). Sessions remain cache-only.",
     ),
     "session-accessor": AnchoredRead(
         name="session-accessor",
@@ -799,8 +742,8 @@ class AnchorDidNotBind(RecordServeError):
 class RecordUnavailable(RecordServeError):
     """The record is armed for serving but could not be reached or read.
 
-    Raised only in :data:`MODE_RECORD`, where a fallback is not permitted. In
-    :data:`MODE_PREFER` the same condition is a *named* fallback instead.
+    Raised in :data:`MODE_RECORD` and on prefer-mode reads where an answer
+    from the cache cannot establish completeness.
     """
 
 
@@ -901,8 +844,9 @@ FALLBACK_RECORD_BOUND_MISS = "record-read-bound-miss"
 #: named coordinate: the record WAS asked, answered `no row` for every label this
 #: door serves, and the door does NOT serve every label the read could have
 #: meant. It is the UNION door's own condition (#13093): `tortoise_get_entity`
-#: resolves across five labels while only `ENTITY_UNION_LABELS` are served, so a
-#: `no row` among those cannot establish that the id is absent — it may name an
+#: resolves across five labels while only `ENTITY_UNION_LABELS` plus complete
+#: decision `Event` rows (#16385) are served, so a `no row` among those cannot
+#: establish that the id is absent — it may name a legacy or non-decision
 #: `Event` (#15940: five of its create defaults are not decidable from a row,
 #: plus the sequenced `classificationLevel`) or
 #: a `Source`, which this door does not serve: it carries the open create-clause
@@ -1302,9 +1246,8 @@ def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
     this returns ``None`` — the caller's "cannot fold on the population" —
     rather than binding an oversized array.
 
-    ``drop_vector_payloads`` omits ``embedding`` / ``embedding_vec`` via
-    :func:`tortoise.record_vector._fold_prefetch_select` so latency-sensitive
-    read doors (dense search post-folding) do not fetch unused vector blobs.
+    For search (``drop_vector_payloads``) only the id and name of a sibling
+    participate in disambiguation. Candidate properties come from ``nodes``.
 
     Only `:Object` carries the connector fold; other labels pass through.
     """
@@ -1334,10 +1277,10 @@ def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
             len(wanted_names), len(wanted_ids)) > max_array_keys:
         return None
     if drop_vector_payloads:
-        from .record_vector import _fold_prefetch_select
-
+        # Never re-project a malformed sibling's props while disambiguating
+        # an otherwise valid candidate. Its identity still counts (#17671).
         sql = (
-            f"SELECT {_fold_prefetch_select('object')} FROM public.object AS t "
+            "SELECT t.node_key, t.id, t.name FROM public.object AS t "
             "WHERE t.org_id = %s AND t.graph_id = %s "
             "AND (t.name = ANY(%s) OR t.node_key = ANY(%s))"
         )
@@ -1477,6 +1420,7 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
                      keys: Any, cur: Any = None,
                      lifecycle_events: Any = None,
                      fold_lifecycle: bool = True,
+                     identity_births: dict[str, datetime] | None = None,
                      ) -> dict[str, dict[str, Any]]:
     """BATCHED form of :func:`read_node` — one query for a whole key set (#16461).
 
@@ -1516,12 +1460,26 @@ def read_nodes_batch(conn: Any, *, org_id: str, graph_id: str, label: str,
         from .record_projection import scope_connection
 
         cur = scope_connection(conn, org_id)
-    rows = _rows(
-        cur,
-        f"SELECT * FROM public.{table} "
-        f"WHERE org_id = %s AND graph_id = %s AND {NODE_KEY_COLUMN} = ANY(%s)",
-        (org_id, graph_id, uniq),
-    )
+    if identity_births is None:
+        rows = _rows(
+            cur,
+            f"SELECT * FROM public.{table} "
+            f"WHERE org_id = %s AND graph_id = %s AND {NODE_KEY_COLUMN} = ANY(%s)",
+            (org_id, graph_id, uniq),
+        )
+    else:
+        # Eviction needs the identity and the recoverable row in one snapshot.
+        # Keep server metadata separate from caller-writable entity properties.
+        rows = _rows(
+            cur,
+            f"SELECT n.*, i.created_at AS identity_birth FROM public.{table} n "
+            "JOIN public.node_identity i USING (org_id, graph_id, node_label, node_key) "
+            "WHERE n.org_id = %s AND n.graph_id = %s AND n.node_label = %s "
+            "AND n.node_key = ANY(%s)",
+            (org_id, graph_id, label, uniq),
+        )
+        for row in rows:
+            identity_births[row[NODE_KEY_COLUMN]] = row.pop("identity_birth")
     if not rows:
         return {}
     keyed: list[tuple[str, Any]] = []
@@ -1601,9 +1559,11 @@ def entity_coverage_complete() -> bool:
     ``public.node_identity`` CASE, movable only by a migration) — so no code
     change could flip it, while the docstring claimed it *"becomes True exactly
     when the union genuinely covers the addressable labels"*. It never did, and
-    **#9721 landing did not make it, and neither did #15940**: ``Event`` is
-    still unserved (five of its create defaults are not decidable from a row, and
-    ``classificationLevel`` is sequenced behind them) and
+    **#9721 landing did not make it, and neither did #15940**: legacy and
+    non-decision ``Event`` rows are still unserved (five of their create defaults
+    are not decidable from a row, and ``classificationLevel`` is sequenced behind
+    them; complete decision Events are served through :func:`serve_entity`'s
+    #16385 gate, which does not make coverage complete) and
     ``Source`` still keys on ``url`` AND still carries #9710's undeclared create
     clauses.
 
@@ -1700,8 +1660,10 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     cannot tell the two apart; the sixth, ``classificationLevel``, is withheld
     only so the residual closes as one unit (#15940); see this module's ``Event``
     bullet.
-    Only :func:`serve_entity` decides what may be SERVED, and it
-    reads through this function with no ``labels`` argument. State this rather
+    Only :func:`serve_entity` decides what may be SERVED; it reads through this
+    function with no ``labels`` argument and, on a miss, probes complete
+    decision `Event` rows via :func:`servable_decision_event` (#16385). State
+    this rather
     than let a future caller infer a parity guarantee from proximity.
 
     ⛔ THE KEY IS THE LABEL'S OWN, READ FROM THE CONTRACT — never a hard-coded
@@ -1739,8 +1701,9 @@ def read_entity(conn: Any, *, org_id: str, graph_id: str, id_val: str,
     :func:`entity_absent_wire`'s decision, not this function's.
 
     ⚠️ COST, stated rather than implied: one row query (plus, for ``Subject`` /
-    ``Object``, the event-stream ``status`` fold) PER SERVED LABEL, so a miss
-    costs three indexed primary-key reads instead of one. That is the price of
+    ``Object``, the event-stream ``status`` fold) PER SERVED LABEL, so a union
+    miss costs three indexed primary-key reads plus the Event probe in
+    :func:`serve_entity` (#16385) instead of one. That is the price of
     not re-deciding the union's semantics inside a new multi-label SQL statement
     — one reader (:func:`read_node`), one row→property map
     (``cache_projection.node_from_row``), no second copy to drift.
@@ -2550,9 +2513,10 @@ def entity_absent_wire(answer: ServedAnswer) -> dict[str, Any]:
       labels it does NOT serve could still hold the node.
 
     ⛔ THE COVERAGE CONDITION IS NOT A NICETY. `tortoise_get_entity` is a union
-    over five labels and only :data:`ENTITY_UNION_LABELS` are served at parity
-    (#9710 owns `Source`'s create clauses, #15940 `Event`'s), so a `no row` from
-    the record settles three of the five. Passing
+    over five labels and only :data:`ENTITY_UNION_LABELS` plus complete decision
+    `Event` rows (#16385) are served (#9710 owns `Source`'s create clauses,
+    #15940 owns legacy/non-decision `Event`'s), so a `no row` from the record
+    settles only those served coordinates. Passing
     that off as an absence would answer `{}` for every Event and Source — the
     "we cannot see it" / "it does not exist" conflation this whole module
     exists to remove, re-introduced by the door that was supposed to close it.
@@ -2742,6 +2706,23 @@ def serve_point(*, tenant: tuple[str, str], point_id: str,
                         labels=("Point",) if props is not None else ())
 
 
+def servable_decision_event(props: Mapping[str, Any], key: str) -> bool:
+    """#16385: admit only the decision rows that already carry the live fold.
+
+    #15940 still applies to Event as a class. Never synthesize a field that an
+    older writer omitted or a later mutation explicitly cleared.
+    """
+    from .lifecycle_vocabulary import names_a_decision
+    from .live import EVENT_FOLD_DEFAULTS
+
+    return (
+        props.get("id") == key
+        and props.get("eventId") == key
+        and names_a_decision(props.get("eventKind"))
+        and all(props.get(k) is not None for k in EVENT_FOLD_DEFAULTS)
+    )
+
+
 def serve_entity(*, tenant: tuple[str, str], id_val: str,
                  cache_answer: Callable[[], dict[str, Any] | None] | None,
                  record_dsn: str | None = None,
@@ -2756,9 +2737,8 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     ⛔ THE DIFFERENCE FROM :func:`serve_point` IS THE VERDICT, NOT THE SEAM.
     A single-label read that misses has settled its whole coordinate, so the
     record's `no row` IS an absence. This read is a UNION over
-    ``ENTITY_UNION_LABELS`` while the door behind it can be handed the id of a
-    label it does not serve (`Event` — #15940, `Source` — #9710), so its
-    `no row` settles only those labels. :func:`entity_absent_wire` holds that rule; this
+    ``ENTITY_UNION_LABELS`` plus complete decision Events (#16385). Other
+    Events (#15940) and Sources (#9710) still leave coverage incomplete. :func:`entity_absent_wire` holds that rule; this
     function's job is to answer honestly and never to decide the caller's
     absence for it. ⛔ WHAT AN ARMED MISS CARRIES DIFFERS BY MODE, and the
     difference is deliberate: in ``prefer`` the read FELL BACK, so the miss is
@@ -2806,8 +2786,15 @@ def serve_entity(*, tenant: tuple[str, str], id_val: str,
     def _from_record() -> tuple[str, dict[str, Any]] | None:
         conn = opener(record_dsn)
         try:
-            return _read_entity_with_label(
+            hit = _read_entity_with_label(
                 conn, org_id=org_id, graph_id=graph_id, id_val=id_val)
+            if hit is not None:
+                return hit
+            event = read_node(conn, org_id=org_id, graph_id=graph_id,
+                              label="Event", key=id_val)
+            if event is not None and servable_decision_event(event, id_val):
+                return "Event", event
+            return None
         finally:
             with contextlib.suppress(Exception):
                 conn.close()
@@ -2965,6 +2952,10 @@ def serve_entity_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:
     implementation, so the two doors cannot disagree about what "too slow"
     means or about what the caller is owed when it happens.
     """
+    return _bounded_entity_read(bound_s, lambda: serve_entity(**kwargs))
+
+
+def _bounded_entity_read(bound_s: float, read: Callable[[], ServedAnswer]) -> ServedAnswer:
     if bound_s <= 0:
         raise ValueError(f"bound_s must be positive, got {bound_s!r}")
 
@@ -2973,7 +2964,7 @@ def serve_entity_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:
 
     def _run() -> None:
         try:
-            box["answer"] = serve_entity(**kwargs)
+            box["answer"] = read()
         except BaseException as exc:      # re-raised on the caller's thread
             box["error"] = exc
             box["tb"] = sys.exc_info()[2]
@@ -2983,6 +2974,82 @@ def serve_entity_bounded(*, bound_s: float, **kwargs: Any) -> ServedAnswer:
     threading.Thread(target=_run, name="record-union-read-bound",
                      daemon=True).start()
     return _await_bounded(done, box, bound_s)
+
+
+def _auto_detect_in_record(
+    tenant: tuple[str, str] | None, target: str, branches: tuple[tuple[str, str], ...], mode: str
+) -> ServedAnswer:
+    """Resolve a projection miss in one tenant snapshot, including exact aliases."""
+    from .cache_projection import NODE_TABLES, CacheProjectionError, node_from_row
+    from .monitoring import record_read_timeout_s
+    from .record_projection import RecordProjectionError, scope_connection
+
+    def fallback(reason: str) -> ServedAnswer:
+        return answered_by_cache(
+            read="auto-detect-by-id", coordinate=target, props=None, reason=reason
+        )
+
+    if tenant is None:
+        if mode == MODE_RECORD:
+            raise RecordServeError("this SDK carries no record tenant")
+        return fallback(FALLBACK_RECORD_TENANT_UNRESOLVED)
+    org_id, graph_id = tenant
+
+    def read() -> ServedAnswer:
+        with contextlib.closing(open_record(consistent_read=True)) as conn:
+            for label, prop in branches:
+                if prop == "id":
+                    props = read_node(
+                        conn, org_id=org_id, graph_id=graph_id, label=label, key=target
+                    )
+                else:
+                    # Aliases need not be unique. Choose one stable winner
+                    # before visibility checks, never a second, more visible row.
+                    column = {"eventId": "event_id", "url": "url"}[prop]
+                    with contextlib.closing(scope_connection(conn, org_id)) as cur:
+                        rows = _rows(
+                            cur,
+                            f"SELECT * FROM public.{NODE_TABLES[label]} "
+                            f"WHERE org_id = %s AND graph_id = %s AND {column} = %s "
+                            'ORDER BY node_key COLLATE "C" LIMIT 1',
+                            (org_id, graph_id, target),
+                        )
+                    props = dict(node_from_row(label, rows[0]).props) if rows else None
+                if props is None:
+                    continue
+                # The record splits labels into tables. A Point sharing its
+                # identity with a Source must not publish the Source body.
+                labels = (label,)
+                if label != "Source" and _read_row(
+                    conn,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    table=NODE_TABLES["Source"],
+                    key_column=NODE_KEY_COLUMN,
+                    key=props.get("id") or target,
+                ):
+                    labels += ("Source",)
+                return ServedAnswer(
+                    "auto-detect-by-id", target, "record", props, matched_label=label, labels=labels
+                )
+            return ServedAnswer("auto-detect-by-id", target, "record")
+
+    try:
+        return _bounded_entity_read(record_read_timeout_s(), read)
+    except RecordReadBoundMiss as exc:
+        if mode == MODE_RECORD:
+            raise RecordUnavailable(str(exc)) from exc
+        return fallback(FALLBACK_RECORD_BOUND_MISS)
+    except RecordUnavailable:
+        if mode == MODE_RECORD:
+            raise
+        return fallback(FALLBACK_RECORD_UNAVAILABLE)
+    except (RecordServeError, CacheProjectionError, RecordProjectionError):
+        raise
+    except Exception as exc:
+        if mode == MODE_RECORD:
+            raise RecordUnavailable("record lookup failed") from exc
+        return fallback(FALLBACK_RECORD_UNAVAILABLE)
 
 
 def _await_bounded(done: threading.Event, box: dict[str, Any],

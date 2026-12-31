@@ -956,7 +956,7 @@ def test_a_write_refusal_carries_the_stage_beside_its_committed_verdict():
     from tortoise.mcp_server import _wait_bound_refusal_result
 
     staged = _wait_bound_refusal_result(
-        "tortoise_create_point", dispatched=False,
+        "tortoise_write_tool", dispatched=False,
         stages={"stage": STAGE_PRE_HANDLER, "stages_ms": {}})
     data = staged.structured_content["error"]["data"]
     assert data["stage"] == STAGE_PRE_HANDLER
@@ -1786,6 +1786,11 @@ def test_rest_search_final_refusal_omits_queued_query_and_keeps_late_normal(
     else:
         monkeypatch.delenv("TORTOISE_READ_STATUS", raising=False)
     monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    # #16684 bounds dense query embeds below the transport wait bound so a
+    # saturated embed seam degrades cleanly to FTS; lift it here so the outer
+    # 504 transport wait bound expires first (same seam as
+    # tests/test_10893_pre_handler_parts.py).
+    monkeypatch.setattr(es, "resolve_query_embed_budget_s", lambda **kw: 20.0)
     backing = _RestGateBacking()
     es.install_backing(backing)
     blocker = threading.Thread(
@@ -1904,6 +1909,11 @@ def test_rest_issue_insight_final_refusal_omits_queued_query(
     semantic query, leaves the wire refusal clean and lets the late task end
     normally without a false 500."""
     monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 1.5)
+    # #16684 bounds dense query embeds below the transport wait bound so a
+    # saturated embed seam degrades cleanly to FTS; lift it here so the outer
+    # 504 transport wait bound expires first (same seam as
+    # tests/test_10893_pre_handler_parts.py).
+    monkeypatch.setattr(es, "resolve_query_embed_budget_s", lambda **kw: 20.0)
     backing = _RestGateBacking()
     es.install_backing(backing)
     blocker = threading.Thread(
@@ -2011,6 +2021,9 @@ def test_rest_read_pool_timeout_is_not_a_final_transport_refusal(
     pending; it does not publish transport refusal, so the query still encodes
     after release and transport breach accounting is unchanged."""
     assert monitoring.read_offload_timeout_s() == 8.0
+    # #16684 bounds dense query embeds to 2.5 s; lift it here so the real 8 s
+    # read-pool 503 expires while the query is still queued.
+    monkeypatch.setattr(es, "resolve_query_embed_budget_s", lambda **kw: 20.0)
     backing = _RestGateBacking()
     es.install_backing(backing)
     blocker = threading.Thread(

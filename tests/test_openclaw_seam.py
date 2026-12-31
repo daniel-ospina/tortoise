@@ -178,6 +178,60 @@ def test_fail_open_contract_is_explicit():
         "break the turn")
 
 
+_LOCAL_FAILURE_DRIVER = """
+const entry = await import(process.env.TORTOISE_ENTRY_URL);
+const handlers = {};
+const api = {
+  config: { command: process.env.TORTOISE_COMMAND, timeoutMs: 50 },
+  on(name, fn) { handlers[name] = fn; },
+};
+entry.default(api);
+const res = await handlers.before_prompt_build(
+  { prompt: "hi" },
+  { trigger: "user", sessionKey: "crumb-session" },
+);
+console.log(JSON.stringify({ prependContext: res?.prependContext ?? null }));
+"""
+
+
+@pytest.mark.skipif(
+    _node_version() is None or _node_version() < _NODE_MIN,
+    reason="node >= 22.18 required for the .mjs loader")
+def test_local_reflex_timeout_leaves_install_inert_breadcrumb_at_the_shared_slot(tmp_path):
+    """A timed-out local `command` reflex must leave #4314 evidence, not
+    silence, at the slot the Python derivation names
+    (`hook_install.breadcrumb_name`)."""
+    node = shutil.which("node")
+    home = tmp_path / "home"
+    home.mkdir()
+    slow = tmp_path / "slow-tortoise"
+    slow.write_text("#!/bin/sh\nexec sleep 5\n")
+    slow.chmod(0o755)
+    driver = tmp_path / "local-failure.mjs"
+    driver.write_text(_LOCAL_FAILURE_DRIVER)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "TORTOISE_IMPORT_RECEIPT_DIR": "",
+        "TORTOISE_COMMAND": str(slow),
+        "TORTOISE_ENTRY_URL": ENTRY.as_uri(),
+    }
+    proc = subprocess.run(
+        [node, str(driver)], capture_output=True, text=True, timeout=120,
+        env=env, cwd=str(tmp_path))
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    assert json.loads(proc.stdout) == {"prependContext": None}, (
+        "a failed reflex must still be fail-open")
+    crumb = (home / ".tortoise" / "capture-errors"
+             / hook_install.breadcrumb_name(
+                 "openclaw", hook_install.KIND_INSTALL_INERT))
+    assert crumb.is_file(), f"no install-inert breadcrumb at {crumb}"
+    record = json.loads(crumb.read_text(encoding="utf-8"))
+    assert record["kind"] == "install-inert"
+    assert record["harness"] == "openclaw"
+    assert "timed out after 50 ms" in record["detail"]
+
+
 # ── install layout ─────────────────────────────────────────────────────
 
 

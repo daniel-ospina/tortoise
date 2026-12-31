@@ -56,6 +56,7 @@ _ITEM_SECTIONS = ("points", "entities", "sources")
 # canonical JSON of the referenced item during ref expansion.
 _REF_FIELDS = {
     "connections": ("from", "to"),
+    "choice_sets": ("source", "members", "retire", "set"),
     "entities": ("authoredBy", "ownedBy", "managedBy",
                  "aboutSubject", "aboutObject", "aboutPoint", "aboutDocument"),
     "points": ("extractedFrom",),
@@ -148,7 +149,7 @@ def _crockford_ulid(digest: bytes) -> str:
     return "".join(chars)
 
 
-def _resolve_ref_field(value: Any, ref_items: dict[str, dict],
+def _resolve_ref_field(value: Any, ref_items: dict[str, tuple[str, dict]],
                        _depth: int = 0) -> Any:
     """Resolve bundle-local refs inside one field value.
 
@@ -165,11 +166,13 @@ def _resolve_ref_field(value: Any, ref_items: dict[str, dict],
     if isinstance(value, list):
         return [_resolve_ref_field(v, ref_items, _depth + 1) for v in value]
     if isinstance(value, str) and value in ref_items:
-        return _item_canonical_json(ref_items[value], ref_items, _depth + 1)
+        section, item = ref_items[value]
+        return _item_canonical_json(section, item, ref_items, _depth + 1)
     return value
 
 
-def _item_canonical_json(item: dict, ref_items: dict[str, dict],
+def _item_canonical_json(section: str, item: dict,
+                         ref_items: dict[str, tuple[str, dict]],
                          _depth: int = 0) -> str:
     """Canonical JSON of one bundle item, its own ref-valued fields resolved.
 
@@ -178,7 +181,7 @@ def _item_canonical_json(item: dict, ref_items: dict[str, dict],
     the reference graph (item → item → item) leaves batch_id identical.
     """
     resolved = {
-        k: _resolve_ref_field(v, ref_items, _depth)
+        k: _resolve_ref_field(v, ref_items, _depth) if k in _REF_FIELDS.get(section, ()) else v
         for k, v in item.items()
     }
     return canonical_json(resolved)
@@ -195,19 +198,19 @@ def resolve_refs(bundle: dict) -> dict:
     The copy is shallow at the section level but items/connections are new
     dicts — the caller's bundle is never mutated.
     """
-    ref_items: dict[str, dict] = {}
+    ref_items: dict[str, tuple[str, dict]] = {}
     for section in _ITEM_SECTIONS:
         for item in bundle.get(section) or []:
             if isinstance(item, dict) and item.get("ref"):
                 stripped = {k: v for k, v in item.items() if k != "ref"}
-                ref_items[item["ref"]] = stripped
+                ref_items[item["ref"]] = (section, stripped)
 
     resolved: dict[str, Any] = {}
     for section, items in bundle.items():
         if isinstance(items, list):
             resolved[section] = [
                 {
-                    k: _resolve_ref_field(v, ref_items)
+                    k: _resolve_ref_field(v, ref_items) if k in _REF_FIELDS.get(section, ()) else v
                     for k, v in item.items()
                     if k != "ref"   # ref keys are pure syntax — never hashed
                 }
@@ -234,7 +237,7 @@ def canonical_bundle(bundle: dict) -> str:
     """
     resolved = resolve_refs(bundle)
 
-    for section in _ITEM_SECTIONS:
+    for section in (*_ITEM_SECTIONS, "choice_sets"):
         items = resolved.get(section)
         if isinstance(items, list):
             canonical_items = [canonicalize(i) for i in items]

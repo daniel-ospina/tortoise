@@ -373,14 +373,14 @@ def test_merge_approval_lost_response(tmp_path, monkeypatch):
         for name in ("Acme Billing Cloud", "Acme Billing Cloud Platform"):
             sdk.create_entity("object", name, objectKind="product")
         item, = worker.run_consolidation_cycle(sdk)["clarify_items"]
-        approve = sdk.approve_merge
+        approve = sdk._approve_merge
 
         def interrupt(*args, **kwargs):
             approve(*args, **kwargs)
             raise RuntimeError("lost merge response")
 
         with monkeypatch.context() as patch:
-            patch.setattr(sdk, "approve_merge", interrupt)
+            patch.setattr(sdk, "_approve_merge", interrupt)
             first = worker.batch_accept_clarify_items(sdk, item_ids=[item["id"]])
         assert first["skipped_ids"] == [item["id"]]
         assert first["status"] == "incomplete" and first["proposals_written"] == 1
@@ -429,7 +429,7 @@ def test_merge_approval_rejects_a_different_survivor(tmp_path):
         item, = worker.run_consolidation_cycle(sdk)["clarify_items"]
         other = sdk.create_entity("object", "Acme Payments", objectKind="product")["node"]["id"]
         candidate = item["payload"]["candidate_id"]
-        assert sdk.approve_merge(candidate, target_id=other)["survived_id"] == other
+        assert sdk._approve_merge(candidate, target_id=other)["survived_id"] == other
         result = worker.batch_accept_clarify_items(sdk, item_ids=[item["id"]])
         assert result["accepted_ids"] == [] and result["skipped_ids"] == [item["id"]]
         assert result["status"] == "incomplete" and result["proposals_written"] == 0

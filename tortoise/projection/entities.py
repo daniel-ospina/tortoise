@@ -2487,7 +2487,7 @@ _SOURCE_OCCUPANCY = (
     "OPTIONAL MATCH (p:Meta {key:'skos:Source:' + $id}) "
     "OPTIONAL MATCH (s:Source {id:$id}) "
     "OPTIONAL MATCH (b:Meta {owner:$id}) WHERE b.key STARTS WITH 'skos:SourceEdit:' "
-    "WITH s,p,count(b) AS bindings "
+    "WITH s,p,count(b) AS bindings, collect(b.releasedSessionUrl) AS released "
 )
 
 
@@ -2593,8 +2593,9 @@ def _resolve_source_stub(
         if not document:
             occupied = _EntityHandlers._exec_skos_cypher(
                 g,
-                _SOURCE_OCCUPANCY + "RETURN s.id, p.key, bindings",
-                {"id": source.id},
+                _SOURCE_OCCUPANCY
+                + "RETURN s.id, p.key, bindings - size([url IN released WHERE url = $ref])",
+                {"id": source.id, "ref": ref},
             ).result_set
             if occupied and any(occupied[0]):
                 return SourceKey(id="", url=ref), normalized, _SourceType(), _SourceType()
@@ -5315,11 +5316,22 @@ class _EntityHandlers:
             if _annotator_value_ok(uid):
                 sets.append("s.actor_user_id=coalesce(s.actor_user_id, $uid)")
                 params["uid"] = uid
-        r = self.g.query(
-            f"MERGE (s:Session {{id:$sid}}) SET {', '.join(sets)} "
-            "RETURN count(s)",
-            params=params,
-        )
+        # A recovery can race with deletion after updating the live Session.
+        # Its terminal record may update an existing Session during replay.
+        # Both clauses stay literal so the :Session writer inventory
+        # (tools/session_retrofit_audit.py) still attributes this site.
+        if ev.get("recovery_terminal") is True:
+            r = self.g.query(
+                f"MATCH (s:Session {{id:$sid}}) SET {', '.join(sets)} "
+                "RETURN count(s)",
+                params=params,
+            )
+        else:
+            r = self.g.query(
+                f"MERGE (s:Session {{id:$sid}}) SET {', '.join(sets)} "
+                "RETURN count(s)",
+                params=params,
+            )
         return int(r.result_set[0][0]) if r.result_set else 0
 
     def _link_session(self, session_id: str, point_id: str) -> None:
@@ -8582,7 +8594,7 @@ class _EntityHandlers:
             or (
                 fold_index is not None
                 and fold_index.owns_state(
-                    object_kind, kind_concept_id=obj_kcid, concept_cache=concept_cache,
+                    kind_text, kind_concept_id=obj_kcid, concept_cache=concept_cache,
                 )
             )
         ):
@@ -9600,6 +9612,10 @@ class _EntityHandlers:
             k: inner.get(k) for k in _scope_keys
             if inner.get(k) is not None
         }
+        # Analytic readings share a snapshot URL across customers. The
+        # coordinate owns the measurement, not the snapshot it references.
+        if inner.get("eventKind") == "measurement" and inner.get("originKey"):
+            _scope_extra.pop("externalCoordinate", None)
         _scope_clause = ""
         _scope_params: dict = {}
         if _scope_extra:
@@ -10636,7 +10652,12 @@ class _EntityHandlers:
                    "recordKind": (ev.get("recordKind")
                                   or kind[:1].lower() + kind[1:])}
         for field_name in fields:
-            payload[field_name] = ev.get(field_name)
+            value = ev.get(field_name)
+            # Projection skips describe the old cache. Never carry them
+            # into a rebuilt graph or mutate the original journal record.
+            if field_name == "choiceBinding" and isinstance(value, dict):
+                value = {k: v for k, v in value.items() if k != "unprojectedMembers"}
+            payload[field_name] = value
         from ..event_store import append_event, next_seq
 
         append_event(self, next_seq(self), kind, payload,
@@ -10812,6 +10833,11 @@ class _EntityHandlers:
                     "collect(pinKey) AS keys WHERE size(nodes) <= 1 AND size(pins) <= 1 "
                     "WITH nodes[0] AS n, pins[0] AS p, keys[0] AS k "
                     "WHERE n IS NULL OR p IS NULL OR p.key = k "
+                    # Preserve edit receipts for retry detection. Only this
+                    # deleted address may reuse its former stub identity.
+                    "OPTIONAL MATCH (b:Meta) WHERE b.key STARTS WITH 'skos:SourceEdit:' "
+                    "AND 'skos:Source:' + b.owner = coalesce(k, p.key) "
+                    "SET b.releasedSessionUrl = $id WITH DISTINCT n, p "
                 )
             else:
                 guard = _UNIQUE_SOURCE_MATCH

@@ -1447,6 +1447,15 @@ def finalize_state(state: JournalFoldState) -> JournalFoldState:
                 "rel": rel_str, "src": src_key, "tgt": tgt_key,
                 "src_label": src_lbl, "tgt_label": tgt_lbl, "idx": idx,
             }, ev)
+            # Deletion discards the edge and its witnesses together. Publish
+            # each immutable snapshot to the same replay plan the cache uses.
+            token = ev.get("carrierToken")
+            if norm_rel == "hasMember" and isinstance(token, str) and token:
+                edge = state.edges[key]
+                tokens = edge.get("carrierTokens", [])
+                if token not in tokens:
+                    tokens = [*tokens, token]
+                edge["carrierTokens"] = attrs["carrierTokens"] = tokens
             state.edges[key]["raw_src"] = src
             state.edges[key]["raw_tgt"] = tgt
             record_at_terminal = bool(src_lbl == "Point" and src_key in state.point_succ)

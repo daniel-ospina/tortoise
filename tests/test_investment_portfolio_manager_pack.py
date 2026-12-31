@@ -1058,32 +1058,31 @@ class TestKindsAreMintable:
         question — and a rule that accepted "some IMPL operator to some Object"
         would report it clean while claiming the mark reaches a position.
         """
-        sdk.create_entity("object", "Mandate M-7",
-                          objectKind=f"{NS}:mandate", is_episodic=False)
+        # Today's writer refuses a miswired mark. Seed valid edges, then
+        # reproduce legacy data with exactly one defect on each path.
+        wrong_rel, wrong_target = [
+            sdk.create_entity("event", name, eventKind=f"{NS}:valuationMark")["node"]["id"]
+            for name in ("VM wrong-relation", "VM wrong-target")
+        ]
+        for mark in (wrong_rel, wrong_target):
+            position = sdk._create_object(f"Position {mark}", objectKind="venture:investment")
+            sdk._create_operator("IMPL", mark, [position["id"]],
+                                 label="marks", semantics="related")
 
-        # (a) an IMPL operator with the WRONG label
-        wrong_rel = sdk.create_entity("event", "VM wrong-relation",
-                                      eventKind=f"{NS}:valuationMark")
-        sdk._create_operator("IMPL", wrong_rel["node"]["id"],
-                            [sdk._get_proj().g.query(
-                                "MATCH (o:Object {name:'Mandate M-7'}) "
-                                "RETURN o.id").result_set[0][0]],
-                            label="producedBy", semantics="related")
-
-        # (b) the RIGHT label on the WRONG kind of target
-        wrong_target = sdk.create_entity("event", "VM wrong-target",
-                                          eventKind=f"{NS}:valuationMark")
-        sdk._create_operator("IMPL", wrong_target["node"]["id"],
-                            [sdk._get_proj().g.query(
-                                "MATCH (o:Object {name:'Mandate M-7'}) "
-                                "RETURN o.id").result_set[0][0]],
-                            label="marks", semantics="related")
+        graph = sdk._get_proj().g
+        graph._query(
+            "MATCH (:Event {id:$id})-[:INPUT]->(op:Point {label:'marks'}) "
+            "SET op.label = 'producedBy'",
+            params={"id": wrong_rel}, read_only=False)
+        graph._query(
+            "MATCH (:Event {id:$id})-[:INPUT]->(:Point {label:'marks'})-[:IMPL]->(o:Object) "
+            "SET o.objectKind = $kind",
+            params={"id": wrong_target, "kind": f"{NS}:mandate"}, read_only=False)
 
         verdict = sdk.graph_overview("validate_domain", domain=NS)
         flagged = {v["ref"] for v in verdict["violations"]
                    if v["rule"] == "orphaned_valuation_mark"}
-        assert flagged == {wrong_rel["node"]["id"], wrong_target["node"]["id"]}, (
-            flagged)
+        assert flagged == {wrong_rel, wrong_target}, flagged
 
     @requires_db
     def test_a_superseded_mandate_is_not_an_undeclared_status(self, sdk):

@@ -152,7 +152,7 @@
     },
     {
       "file": "tortoise/hosted_backup.py",
-      "line": "892",
+      "line": "1236",
       "reader": "_restore_event_meta",
       "snippets": [
         "MATCH (e:GraphEvent) RETURN max(e.seq), min(e.seq)"
@@ -163,29 +163,30 @@
     },
     {
       "file": "tortoise/hosted_backup.py",
-      "line": "1382",
+      "line": "1902",
       "reader": "whole-graph scan (restore's dirty-target pre-check)",
       "snippets": [
-        "MATCH (n) RETURN labels(n), properties(n)"
+        "MATCH (n) RETURN labels(n), properties(n)",
+        "g.query(\"MATCH (n) RETURN labels(n), properties(n)\")"
       ],
-      "min_occurrences": 2,
-      "occurrences": 4,
-      "needs": "a full label-agnostic read of the target graph",
+      "needs": "a label-agnostic read of the target graph",
       "class": "maintenance",
-      "why": "this is `restore_graph`'s pre-check (`hosted_backup.py:1382`, inside `def restore_graph` at `:1147`), NOT the export: it refuses a dirty target before the rebuild, so a re-home must keep it reading every node whatever shape it carries. \u26a0\ufe0f It is censused because the restore must decide what it does with a `:GraphEvent` node, not because it reads one. \u26a0\ufe0f NEITHER EXPORT-SIDE READER IS IN THIS CENSUS: the paged dump's node statement is `_DUMP_NODE_PAGE_QUERY` (`hosted_backup.py:454`, consumed by `dump_graph` at `:647`), and the export endpoint's own whole-graph scan is `hosted_api._export_graph_snapshot` (its `\"GraphEvent\" in labels` branch and its `events.append(d)` \u2014 a SERVING reader under this census's own class rule, so the `serving: 1` count in this file excludes it). No row carries either (#14204). \u26a0\ufe0f This statement occurs FOUR times in `hosted_backup.py` \u2014 `:1382`, `:1583`, the live read at `:3683` (`_restore_into_temp_verify_swap`) and a docstring mention at `:3522` \u2014 and the exact count is pinned, so deleting any of them reds. What the pin cannot do is say WHICH occurrence a row addresses: the `line` is that address and nothing grades it."
+      "why": "restore_graph refuses a target with existing content, including GraphEvent nodes. The paged dump and hosted_api._export_graph_snapshot remain outside this restore census (#14204)."
     },
     {
       "file": "tortoise/hosted_backup.py",
-      "line": "1583",
-      "reader": "whole-graph scan (restore's node-count verification)",
+      "line": "4213",
+      "reader": "_data_node_count (restore verification and live graph check)",
       "snippets": [
-        "MATCH (n) RETURN labels(n), properties(n)"
+        "MATCH (n) WHERE {_CONTENT_NODE_PREDICATE} RETURN count(n)",
+        "g.query( _COUNT_DATA_NODES_QUERY,",
+        "actual_nodes = _data_node_count(g)",
+        "live_nodes = _data_node_count(live_g)"
       ],
-      "min_occurrences": 2,
-      "occurrences": 4,
-      "needs": "a full label-agnostic read of the graph",
+      "occurrences": 1,
+      "needs": "aggregate (count of content nodes)",
       "class": "maintenance",
-      "why": "the second restore-side scan (the restore's `actual_nodes` verification, `hosted_backup.py:1582-1583`): the same statement shape as the line above, so both rows require two occurrences \u2014 see the residual noted on that row."
+      "why": "restore_graph verifies the rebuilt node count and _restore_into_temp_verify_swap checks the live graph before replacing it. Both include GraphEvent nodes and exclude bookkeeping. A single aggregate row avoids result-set truncation."
     }
   ],
   "counts": {

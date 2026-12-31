@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
+import { ReconciliationInbox } from './sense-making-ui/ReconciliationInbox.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
+import { KnowledgeSourcesView } from './KnowledgeSourcesView.jsx'
 import { useOnboardingWebsite } from './onboardingWebsite.js'
 import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 import {
@@ -35,6 +37,7 @@ function isStructuredDecision(d) {
 
 function modeForInitialRoute(route) {
   const norm = normalizeMapKind(route?.kind)
+  if (norm === 'sources') return 'sources'
   if (norm === 'spine') return 'spine'
   if (norm === 'people') return 'people'
   if (norm === 'decisions') return 'decision'
@@ -42,6 +45,11 @@ function modeForInitialRoute(route) {
   if (norm === 'data-model') return 'model'
   if (norm === 'entity') return 'entity'
   return 'goal'
+}
+
+function modelViewForRoute(id, view) {
+  if (id) return 'instances'
+  return view === 'reconciliation' ? 'reconciliation' : 'blueprint'
 }
 
 function topLevelStorageKey(orgId, graphId) {
@@ -144,6 +152,9 @@ export function MapView({
   fetchImpl = null,
   onNavigateHash = null,
   onOpenDataSources = null,
+  onOpenPacks = null,
+  sourcesProps = null,
+  onSourcesRendered = null,
 }) {
   // A map opened from setup carries its org in the URL; keep that binding on
   // every in-map navigation so reload/share/sign-in cannot substitute another org.
@@ -230,7 +241,7 @@ export function MapView({
     initialNormKind === 'data-model' ? (initialRoute.id || null) : null,
   )
   const [modelViewPref, setModelViewPref] = useState(
-    initialNormKind === 'data-model' && initialRoute.id ? 'instances' : 'blueprint',
+    initialNormKind === 'data-model' ? modelViewForRoute(initialRoute.id, initialRoute.view) : 'blueprint',
   )
   const [modelIncludeEmpty, setModelIncludeEmpty] = useState(true)
   const [neighborhoodFilters, setNeighborhoodFilters] = useState({
@@ -367,6 +378,12 @@ export function MapView({
   }, [resolvedGraphId])
 
   useEffect(() => {
+    if (mode === 'sources' && typeof onSourcesRendered === 'function') {
+      onSourcesRendered()
+    }
+  }, [mode, onSourcesRendered])
+
+  useEffect(() => {
     if (!connectState || connectState.targetEdge) {
       setPickModeActive(false)
     }
@@ -398,7 +415,7 @@ export function MapView({
       graphId: initialGraphId,
       orgId: orgIdForHash(initialKind),
       ...nextQuery,
-      view: initialKind === 'work' ? initialView : null,
+      view: initialView,
       groupBy: initialKind === 'work' ? initialGroupBy : null,
     })
     if (lastSyncedHashRef.current === routeHash) {
@@ -416,7 +433,16 @@ export function MapView({
     }
     setGraphId(nextGraphId)
     explicitGoalsViewRef.current = initialKind === 'goals'
-    if (initialKind === 'spine') {
+    if (initialKind === 'sources') {
+      setMode('sources')
+      setSelectedSpineId(null)
+      setSelectedGoalId(null)
+      setSelectedWorkId(null)
+      setSelectedPersonId(null)
+      setSelectedDecisionId(null)
+      setSelectedEntityId(null)
+      setSelectedModelKind(null)
+    } else if (initialKind === 'spine') {
       setMode('spine')
       setSelectedSpineId(initialId || null)
       setSelectedGoalId(null)
@@ -473,7 +499,7 @@ export function MapView({
     } else if (initialKind === 'data-model') {
       setMode('model')
       setSelectedModelKind(initialId || null)
-      setModelViewPref(initialId ? 'instances' : 'blueprint')
+      setModelViewPref(modelViewForRoute(initialId, initialView))
       setSelectedSpineId(null)
       setSelectedGoalId(null)
       setSelectedWorkId(null)
@@ -1049,6 +1075,11 @@ export function MapView({
             }
           }
         }
+      } else if (mode === 'sources') {
+        setCascade(null)
+        setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
       } else if (selectedGoalId) {
         await loadGoalDetail(selectedGoalId, { autoSelected: false })
       } else if (gList.length > 1 || (hasFocusFilters && gList.length === 1)) {
@@ -1347,7 +1378,7 @@ export function MapView({
       graphId: nextGraph,
       ...q,
       orgId: orgIdForHash(nextKind),
-      view: nextKind === 'work' ? (workOpts?.view ?? workView) : null,
+      view: workOpts?.view ?? (nextKind === 'work' ? workView : null),
       groupBy: nextKind === 'work' ? (workOpts?.groupBy ?? workGroupBy) : null,
     })
     lastSyncedHashRef.current = nextHash
@@ -1508,35 +1539,39 @@ export function MapView({
 
   const activeRouteDescriptor = useCallback(() => {
     const activeKind =
-      mode === 'spine'
-        ? 'spine'
-        : mode === 'people'
-          ? 'people'
-          : mode === 'decision'
-            ? 'decisions'
-            : mode === 'work'
-              ? 'work'
-              : mode === 'entity'
-                ? 'entity'
-                : mode === 'model'
-                  ? 'data-model'
-                  : cascade
-                    ? 'goals'
-                    : 'index'
+      mode === 'sources'
+        ? 'sources'
+        : mode === 'spine'
+          ? 'spine'
+          : mode === 'people'
+            ? 'people'
+            : mode === 'decision'
+              ? 'decisions'
+              : mode === 'work'
+                ? 'work'
+                : mode === 'entity'
+                  ? 'entity'
+                  : mode === 'model'
+                    ? 'data-model'
+                    : cascade
+                      ? 'goals'
+                      : 'index'
     const activeId =
-      mode === 'spine'
-        ? selectedSpineId
-        : mode === 'people'
-          ? selectedPersonId
-          : mode === 'decision'
-            ? selectedDecisionId
-            : mode === 'work'
-              ? selectedWorkId
-              : mode === 'entity'
-                ? selectedEntityId
-                : mode === 'model'
-                  ? selectedModelKind
-                  : selectedGoalId
+      mode === 'sources'
+        ? null
+        : mode === 'spine'
+          ? selectedSpineId
+          : mode === 'people'
+            ? selectedPersonId
+            : mode === 'decision'
+              ? selectedDecisionId
+              : mode === 'work'
+                ? selectedWorkId
+                : mode === 'entity'
+                  ? selectedEntityId
+                  : mode === 'model'
+                    ? selectedModelKind
+                    : selectedGoalId
     return { activeKind, activeId }
   }, [mode, cascade, selectedSpineId, selectedPersonId, selectedDecisionId, selectedWorkId, selectedEntityId, selectedModelKind, selectedGoalId])
 
@@ -1877,12 +1912,19 @@ export function MapView({
     setPickModeActive(false)
   }, [])
 
-  const handleOpenBlueprint = useCallback(() => {
+  const handleOpenBlueprint = useCallback((view) => {
+    const reconciliation = view === 'reconciliation'
+    const nextQuery = { ...routeQuery, drawer: null }
+    setRouteQuery(nextQuery)
+    setHistoryState({ data: null, loading: false, error: '' })
+    setConnectState(null)
+    setDriftNotice('')
+    setDriftError('')
     autoSelectedTargetRef.current = null
     explicitGoalsViewRef.current = false
     setMode('model')
     setSelectedModelKind(null)
-    setModelViewPref('blueprint')
+    setModelViewPref(reconciliation ? 'reconciliation' : 'blueprint')
     setModelIncludeEmpty(true)
     setModelInstances(null)
     setSelectedGoalId(null)
@@ -1890,8 +1932,8 @@ export function MapView({
     setSelectedPersonId(null)
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
-    syncRoute('data-model', null)
-  }, [syncRoute])
+    syncRoute('data-model', null, resolvedGraphId, nextQuery, { view: reconciliation ? 'reconciliation' : null })
+  }, [syncRoute, resolvedGraphId, routeQuery])
 
   const handleOpenKind = useCallback((slug) => {
     autoSelectedTargetRef.current = null
@@ -2075,7 +2117,7 @@ export function MapView({
       graphId: resolvedGraphId,
       ...routeQuery,
       orgId: orgIdForHash(activeKind),
-      view: activeKind === 'work' ? workView : null,
+      view: activeKind === 'work' ? workView : modelViewPref,
       groupBy: activeKind === 'work' ? workGroupBy : null,
     })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
@@ -2742,8 +2784,9 @@ export function MapView({
     (goals.length > 1 || (hasActiveFocusFilters && goals.length === 1)) &&
     !unavailableError
   const shouldExpectInstances = Boolean(selectedModelKind) || modelViewPref === 'instances'
+  const showReconciliation = mode === 'model' && modelViewPref === 'reconciliation'
   const hasModelCanvas =
-    mode === 'model' &&
+    mode === 'model' && !showReconciliation &&
     (Boolean(modelInstances) || (!shouldExpectInstances && Boolean(blueprint)))
   const hasEntityCanvas = mode === 'entity' && Boolean(entityNeighborhood)
   const hasWorkView = mode === 'work' && workDataMatchesView
@@ -2755,7 +2798,7 @@ export function MapView({
     hasPeopleCanvas ||
     hasModelCanvas ||
     hasEntityCanvas
-  const hasActiveLensCanvas = hasSpatialCanvas || hasWorkView || hasSpineView
+  const hasActiveLensCanvas = hasSpatialCanvas || hasWorkView || hasSpineView || showReconciliation
   const isLoadingCanvas =
     (loading || graphsPending) && !hasActiveLensCanvas && !unavailableError && !actionError
   const historyOpen = Boolean(historyState.data || historyState.loading || historyState.error)
@@ -3071,7 +3114,9 @@ export function MapView({
     listProjectionStatus,
   ])
   const currentFocusLabel =
-    mode === 'spine'
+    mode === 'sources'
+      ? 'Sources'
+      : mode === 'spine'
       ? 'Business Map'
       : mode === 'people'
         ? (peopleData?.mode === 'focus' ? (peopleData?.person?.title || 'Person Focus') : 'People & Roles')
@@ -3221,6 +3266,20 @@ export function MapView({
                 >
                   Data Model
                 </button>
+                {sourcesProps && (
+                  <button
+                    type="button"
+                    className={`sm-seg-btn ${mode === 'sources' ? 'active' : ''}`}
+                    aria-pressed={mode === 'sources'}
+                    data-knowledge-sources-tab="true"
+                    onClick={() => {
+                      setMode('sources')
+                      syncRoute('sources', null)
+                    }}
+                  >
+                    Sources
+                  </button>
+                )}
           </div>
 
           <MapSearchBar
@@ -3235,25 +3294,32 @@ export function MapView({
         </div>
 
         <div className="sm-toolbar-actions">
-          <button
-            type="button"
-            className={`sm-clarify-pill-btn ${clarifyDrawerOpen ? 'active' : ''} ${clarifyTotalOpen > 0 ? 'has-items' : ''}`}
-            data-map-clarify-badge="true"
-            aria-pressed={clarifyDrawerOpen}
-            onClick={() => (clarifyDrawerOpen ? handleCloseClarify() : handleOpenClarify())}
-          >
-            {clarifyTotalOpen > 0 ? `Clarify · ${clarifyTotalOpen}` : 'Clarify'}
-          </button>
-          {driftItems.length > 0 && (
-            <button
-              type="button"
-              className="sm-drift-pill-btn"
-              data-map-drift-badge="true"
-              onClick={() => handleOpenDrift(driftItems[0]?.entity_id || null)}
-            >
-              {driftHeadlineForSystem(driftItems[0]?.system_name)}
-              {driftItems.length > 1 ? ` (${driftItems.length})` : ''}
-            </button>
+          {mode !== 'model' && (
+            <>
+              <button type="button" className="sm-chip-btn" onClick={() => handleOpenBlueprint('reconciliation')}>
+                Reconcile
+              </button>
+              <button
+                type="button"
+                className={`sm-clarify-pill-btn ${clarifyDrawerOpen ? 'active' : ''} ${clarifyTotalOpen > 0 ? 'has-items' : ''}`}
+                data-map-clarify-badge="true"
+                aria-pressed={clarifyDrawerOpen}
+                onClick={() => (clarifyDrawerOpen ? handleCloseClarify() : handleOpenClarify())}
+              >
+                {clarifyTotalOpen > 0 ? `Clarify · ${clarifyTotalOpen}` : 'Clarify'}
+              </button>
+              {driftItems.length > 0 && (
+                <button
+                  type="button"
+                  className="sm-drift-pill-btn"
+                  data-map-drift-badge="true"
+                  onClick={() => handleOpenDrift(driftItems[0]?.entity_id || null)}
+                >
+                  {driftHeadlineForSystem(driftItems[0]?.system_name)}
+                  {driftItems.length > 1 ? ` (${driftItems.length})` : ''}
+                </button>
+              )}
+            </>
           )}
           {mode === 'decision' && loggedNotesCount > 0 && (
             <button
@@ -3280,7 +3346,44 @@ export function MapView({
         </div>
       </div>
 
-      <ProjectionStatusBanner status={activeProjectionStatus} />
+      {mode === 'sources' && sourcesProps && (
+        <KnowledgeSourcesView
+          orgId={orgId}
+          graphId={resolvedGraphId}
+          graphs={graphs}
+          {...sourcesProps}
+        />
+      )}
+
+      {mode !== 'sources' && !showReconciliation && <ProjectionStatusBanner status={activeProjectionStatus} />}
+
+      {mode === 'model' && (
+        <div className="sm-submode-bar">
+          <div className="sm-seg" role="group" aria-label="Data Model view">
+            <button
+              type="button"
+              className={`sm-seg-btn ${!showReconciliation ? 'active' : ''}`}
+              aria-pressed={!showReconciliation}
+              onClick={() => handleOpenBlueprint()}
+            >
+              Ontology &amp; Packs
+            </button>
+            <button
+              type="button"
+              className={`sm-seg-btn ${showReconciliation ? 'active' : ''}`}
+              aria-pressed={showReconciliation}
+              onClick={() => handleOpenBlueprint('reconciliation')}
+            >
+              Entity Reconciliation
+            </button>
+          </div>
+          {!showReconciliation && onOpenPacks && activeGraphObj && (
+            <button type="button" className="sm-chip-btn" onClick={(e) => onOpenPacks(resolvedGraphId, e.currentTarget)}>
+              Manage packs
+            </button>
+          )}
+        </div>
+      )}
 
       {(mode === 'goal' || mode === 'work') && !unavailableError && (
         <div className="sm-submode-bar">
@@ -3351,7 +3454,18 @@ export function MapView({
         </div>
       )}
 
-      {isLoadingCanvas && (
+      {showReconciliation && !graphsPending && (
+        <ReconciliationInbox
+          key={JSON.stringify([orgId, resolvedGraphId])}
+          api={api}
+          onVerdict={(body) => runWrite(() => api.submitReconciliationFeedback(body))}
+          onWriteback={handleWritebackDrift}
+          syncNotice={driftNotice}
+          syncBusy={driftBusy}
+        />
+      )}
+
+      {mode !== 'sources' && isLoadingCanvas && (
         <div className="sm-card sm-loading-card" role="status" aria-live="polite">
           <span className="sm-spinner" aria-hidden="true" />
           <span>
@@ -3360,7 +3474,7 @@ export function MapView({
         </div>
       )}
 
-      {isEmptyGraph && (
+      {mode !== 'sources' && isEmptyGraph && (
         <div className="sm-card">
           <h3 className="sm-card-title">Your map is empty</h3>
           <p className="sm-dim">

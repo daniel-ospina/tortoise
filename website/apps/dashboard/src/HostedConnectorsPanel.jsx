@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   applyBackgroundInert,
   containTabFocus,
+  hasActiveInertModal,
+  subscribeActiveInertModals,
   rememberRestoreTarget,
   deferRestoreFocus,
   cancelDeferredRestore,
@@ -111,6 +113,7 @@ function ConnectorModal({
   initialOAuthPayload,
   onClose,
   onChanged,
+  dialogRef: externalDialogRef = null,
 }) {
   const methods = useMemo(
     () => (Array.isArray(connector?.connection_methods) ? connector.connection_methods : []),
@@ -168,7 +171,8 @@ function ConnectorModal({
   }))
   const [preview, setPreview] = useState(null)
   const [previewSig, setPreviewSig] = useState('')
-  const dialogRef = useRef(null)
+  const internalDialogRef = useRef(null)
+  const dialogRef = externalDialogRef || internalDialogRef
   const closeRef = useRef(null)
   const inertReleaseRef = useRef(null)
   const mountedRef = useRef(true)
@@ -1055,10 +1059,14 @@ export function HostedConnectorsPanel({
   surface = 'settings',
   navigateTo = null,
   initialOpenSource = null,
+  initialOpenSeq = 0,
+  initialTriggerRef = null,
   initialReturnStatus = null,
   initialReturnReason = null,
   initialOAuthPayload = null,
   onClearReturn = null,
+  onCatalogChange = null,
+  deferModal = false,
 }) {
   const [connectors, setConnectors] = useState(null)
   const [failure, setFailure] = useState(null)
@@ -1066,11 +1074,23 @@ export function HostedConnectorsPanel({
   const [returnInfo, setReturnInfo] = useState(
     initialOpenSource ? { status: initialReturnStatus, reason: initialReturnReason, oauthPayload: initialOAuthPayload } : null,
   )
+  const modalDialogRef = useRef(null)
+  const [otherInertModalActive, setOtherInertModalActive] = useState(() => hasActiveInertModal(null))
   const lastTriggerRef = useRef(null)
   const panelRef = useRef(null)
   const mountedRef = useRef(true)
   const apiRef = useRef(api)
+  const onCatalogChangeRef = useRef(onCatalogChange)
+  onCatalogChangeRef.current = onCatalogChange
   const catalogReqIdRef = useRef(0)
+
+  useEffect(() => {
+    const sync = () => {
+      setOtherInertModalActive(hasActiveInertModal(modalDialogRef.current))
+    }
+    sync()
+    return subscribeActiveInertModals(sync)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -1086,13 +1106,16 @@ export function HostedConnectorsPanel({
     try {
       const data = await apiRef.current(withOrgQuery(CONNECTOR_CATALOG_PATH, orgId), { useSession: true })
       if (!mountedRef.current || reqId !== catalogReqIdRef.current) return
+      const nextList = Array.isArray(data?.connectors) ? data.connectors : []
       setFailure(null)
-      setConnectors(Array.isArray(data?.connectors) ? data.connectors : [])
+      setConnectors(nextList)
+      onCatalogChangeRef.current?.(nextList)
     } catch (err) {
       if (!mountedRef.current || reqId !== catalogReqIdRef.current) return
       if (!preserveOnError) {
         setFailure(err)
         setConnectors(null)
+        onCatalogChangeRef.current?.([])
       }
       if (throwOnError) throw err
     }
@@ -1107,10 +1130,54 @@ export function HostedConnectorsPanel({
   useEffect(() => {
     if (initialOpenSource) {
       cancelDeferredRestore(lastTriggerRef)
+      if (initialTriggerRef?.current) {
+        rememberRestoreTarget(lastTriggerRef, initialTriggerRef.current)
+      }
       setOpenSource(initialOpenSource)
       setReturnInfo({ status: initialReturnStatus, reason: initialReturnReason, oauthPayload: initialOAuthPayload })
     }
-  }, [initialOpenSource, initialReturnStatus, initialReturnReason, initialOAuthPayload])
+  }, [initialOpenSource, initialOpenSeq, initialTriggerRef, initialReturnStatus, initialReturnReason, initialOAuthPayload])
+
+  useEffect(() => {
+    if (!openSource) return
+    if (connectors !== null) {
+      const found = Array.isArray(connectors) && connectors.some((c) => c.source_type === openSource)
+      if (found) return
+      setOpenSource(null)
+      setReturnInfo(null)
+      onClearReturn?.()
+      if (
+        typeof document !== 'undefined'
+        && (!document.activeElement || document.activeElement === document.body)
+        && !hasActiveInertModal()
+      ) {
+        deferRestoreFocus(lastTriggerRef, {
+          fallback: () => {
+            const target = panelRef.current?.querySelector('button')
+              || document.querySelector('[data-connect-data-source="true"]')
+              || document.getElementById('settings-memory-heading')
+            if (target && typeof target.focus === 'function') target.focus()
+          },
+        })
+      }
+      return
+    }
+    if (
+      failure
+      && typeof document !== 'undefined'
+      && (!document.activeElement || document.activeElement === document.body)
+      && !hasActiveInertModal()
+    ) {
+      deferRestoreFocus(lastTriggerRef, {
+        fallback: () => {
+          const target = panelRef.current?.querySelector('button')
+            || document.querySelector('[data-connect-data-source="true"]')
+            || document.getElementById('settings-memory-heading')
+          if (target && typeof target.focus === 'function') target.focus()
+        },
+      })
+    }
+  }, [connectors, failure, openSource, onClearReturn])
 
   const handleCloseModal = useCallback(() => {
     const closingSource = openSource
@@ -1190,7 +1257,7 @@ export function HostedConnectorsPanel({
         })}
       </ul>
 
-      {activeConnector && (
+      {activeConnector && !deferModal && !otherInertModalActive && (
         <ConnectorModal
           key={activeConnector.source_type}
           connector={activeConnector}
@@ -1204,6 +1271,7 @@ export function HostedConnectorsPanel({
           initialOAuthPayload={returnInfo?.oauthPayload || null}
           onClose={handleCloseModal}
           onChanged={handleModalChanged}
+          dialogRef={modalDialogRef}
         />
       )}
     </div>

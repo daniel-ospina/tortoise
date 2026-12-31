@@ -216,6 +216,12 @@ def _make_env(monkeypatch, proj, *, seed_point: bool = True,
     such a test at ZERO net new sites. Graphs are not created here — call
     `_seed_team_graph` for any org whose graph must exist.
     """
+    if _DOCKER_LANE:
+        # A previous setup in this test may already have consumed the journal.
+        from tests._embedded import _journal_append
+
+        _journal_append(_REGISTRY_GRAPH)
+        _journal_append(_team_graph("team_x"))
     wipe(proj)
     registry = proj.db.select_graph(_REGISTRY_GRAPH)
     # ONE call site for every org, batched: `team_x` alone is the historical
@@ -1072,7 +1078,7 @@ def test_sweep_backs_up_team_and_writes_state(shared_proj):
         assert state["node_count"] == 1
 
 
-def test_sweep_size_guard_aborts_before_dump(shared_proj):
+def test_sweep_size_guard_aborts_before_upload(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
             return
@@ -1081,7 +1087,7 @@ def test_sweep_size_guard_aborts_before_dump(shared_proj):
         store = MemoryStorage()
         res = run_backup_sweep(
             db=proj.db, registry=reg, storage=store,
-            config=_config(size_guard_max_nodes=0),
+            config=_config(size_guard_max_bytes=1),
         )
         org_res = res["results"]["team_x"]
         assert org_res["status"] == "aborted_size_guard"
@@ -4499,8 +4505,9 @@ def test_sweep_custom_size_guard_is_per_graph(shared_proj):
             params={"ns": ns},
         )
         store = MemoryStorage()
-        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
-                               config=_config(size_guard_max_nodes=10))
+        res = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=_config(size_guard_max_bytes=1024)
+        )
         org_res = res["results"]["team_sz"]
         assert org_res["graphs"]["default"]["status"] == "backed_up"
         assert org_res["graphs"]["g_big"]["status"] == "aborted_size_guard"
@@ -6707,8 +6714,8 @@ def test_default_graph_promotion_migrates_baseline_from_alias_and_pins_old(
     proj = shared_proj
     org = "team_promo"
     promoted_gid = "g_promo1"
-    promoted_ns = f"org_{org}_{promoted_gid}"
-    old_ns = f"team_{org}"
+    promoted_ns = _MYAPP_GRAPH if _DOCKER_LANE else f"org_{org}_{promoted_gid}"
+    old_ns = _BETA_GRAPH if _DOCKER_LANE else f"team_{org}"
     _seed_points_on(proj, promoted_ns, 2)
     _seed_points_on(proj, old_ns, 1)
     cp = FakeControlPlane().seed("organizations", [
@@ -6799,7 +6806,7 @@ def test_default_graph_tombstoned_old_pointer_starts_fresh(shared_proj, caplog):
     wipe(shared_proj)
     proj = shared_proj
     org = "team_repl"
-    new_ns = f"org_{org}_g_new"
+    new_ns = _MYAPP_GRAPH if _DOCKER_LANE else f"org_{org}_g_new"
     old_ns = "team_old_deleted"
     _seed_points_on(proj, new_ns, 2)
     cp = FakeControlPlane().seed("organizations", [
@@ -6838,7 +6845,7 @@ def test_default_graph_empty_replacement_still_fires_data_loss(shared_proj):
     wipe(shared_proj)
     proj = shared_proj
     org = "team_empty"
-    new_ns = f"org_{org}_g_new"
+    new_ns = _MYAPP_GRAPH if _DOCKER_LANE else f"org_{org}_g_new"
     old_ns = "team_old_empty"
     proj.db.select_graph(new_ns)  # exists, 0 nodes
     cp = FakeControlPlane().seed("organizations", [
@@ -6903,7 +6910,7 @@ def test_default_graph_bookkeeping_only_replacement_is_still_empty(
     wipe(shared_proj)
     proj = shared_proj
     org = "team_book"
-    new_ns = f"org_{org}_g_new"
+    new_ns = _MYAPP_GRAPH if _DOCKER_LANE else f"org_{org}_g_new"
     old_ns = "team_old_book"
     g = proj.db.select_graph(new_ns)
     g.query("CREATE (:Meta {key:'point_fts_v2'})")
@@ -7229,3 +7236,46 @@ def test_mid_dump_recovery_promotes_quarantine_archive_to_backups(
     assert ledger["self_key"].startswith(f"backups/{bid}/")
     assert all(o["key"].startswith(f"backups/{bid}/") for o in ledger["objects"])
     assert not any(bid in k for k in store.list(f"quarantine/{org}/default/"))
+
+
+@pytest.mark.parametrize("fault", ["short", "manifest", "bytes", "sha256", "readback", None])
+def test_quarantine_promotion_checks_original_dump(fault):
+    source = "quarantine/team/run/dump.enc"
+
+    uploads = []
+
+    class Store(MemoryStorage):
+        def upload_file(self, key, path, content_type=None):
+            uploads.append(key)
+            super().upload_file(key, path, content_type)
+
+        def download_to_file(self, key, path):
+            super().download_to_file(key, path)
+            if (fault == "short" and key == source) or (fault == "readback" and key != source):
+                os.truncate(path, len(blob) - 1)
+
+    store = Store()
+    blob = b"intact encrypted archive"
+    digest = hashlib.sha256(blob).hexdigest()
+    store.upload(source, blob)
+    manifest = {"sha256": "bad" if fault == "manifest" else digest}
+    store.upload("quarantine/team/run/manifest.json", json.dumps(manifest).encode())
+    if fault != "short":  # Pre-ledger archives still have a manifest.
+        entry = {
+            "key": source,
+            "bytes": 1 if fault == "bytes" else len(blob),
+            "sha256": "bad" if fault == "sha256" else digest,
+        }
+        store.upload("quarantine/team/run/ledger.json", json.dumps({"objects": [entry]}).encode())
+    before = {key: store.download(key) for key in store.list("")}
+    moved = backup_sweep._move_backup_prefix(
+        store, "team/run", src_prefix="quarantine", dst_prefix="backups"
+    )
+    if fault:
+        assert not moved
+        if fault != "readback":
+            assert not uploads
+        assert {key: store.download(key) for key in store.list("")} == before
+    else:
+        assert moved and not store.list("quarantine/")
+        assert store.download("backups/team/run/dump.enc") == blob

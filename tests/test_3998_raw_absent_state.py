@@ -213,7 +213,7 @@ def _chain(sdk, point_id: str) -> dict:
     """
     # The chain is not an EP surface: the posterior gate is opted out, exactly as
     # `_check_confidence_provenance` (mcp_server) does the same for the live door.
-    return sdk.check_confidence(point_id, include_provenance=True,
+    return sdk._check_confidence(point_id, include_provenance=True,
         require_calibration=False)['provenance']
 
 
@@ -1331,8 +1331,8 @@ def test_the_declaration_covers_every_in_tree_source_writer(sdk):
         ).result_set
         return set(rows[0][0]) if rows else set()
 
-    s.register_source(RAW_URL, "document", contentHash="h1", title="t",
-                    source_path="/tmp/x.md")
+    s.register_source(RAW_URL, "document", credibilityTier="T2", contentHash="h1",
+                    title="t", source_path="/tmp/x.md")
     s._get_source_reliability(RAW_URL)          # the reliability cache writer
     produced = set(_source_props(s))
 
@@ -1894,5 +1894,5 @@ def test_provenance_reads_do_not_raise_and_invent_no_raw_for_a_sourceless_point(
 
     # A point with NO source at all: still no raise, and NO raw key invented.
     orphan = s._create_point("statement", "orphan claim")["id"]
-    assert "raw" not in s.check_confidence(orphan, include_provenance=True,
+    assert "raw" not in s._check_confidence(orphan, include_provenance=True,
         require_calibration=False)['provenance']

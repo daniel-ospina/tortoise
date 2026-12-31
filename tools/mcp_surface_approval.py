@@ -47,8 +47,8 @@ WHY NOT `tools/surface-target-check.py`
 
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
-    docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
-    surface in tortoise/__all__.py (owner, 42 methods; cross-checked against
+    docs/product/canonical-mcp-tools.md (owner, 8 MCP core tools + deferred toolsets) and from the declared SDK
+    surface in tortoise/__all__.py (owner, 37 approved entries / 36 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them. Same ruling, same
     marker as `tools/surface-guard.py`, `tools/surface_manifest.py` and
     `tools/surface-target-check.py`; this is its NAMES half.
@@ -301,6 +301,34 @@ def mcp_target_count(beta: Path | None = None, canonical: Path | None = None) ->
     return found[0]
 
 
+#: MCP v2 clean-break amendment (#17543): the owner-approved target is the 8-tool
+#: core listed in this paragraph. Read the names from the paragraph itself so a
+#: doc-only edit still moves the reader (the same guard the pre-v2 twin table had).
+_V2_PARA_MARK = "**Amended 2026-12-27 (#17543"
+_V2_TOOL_NAME = re.compile(r"`(tortoise_[a-z0-9_]+)`")
+
+
+def _v2_names_from_canonical(canonical: Path) -> tuple[str, ...]:
+    text = _read(canonical)
+    start = text.find(_V2_PARA_MARK)
+    if start < 0:
+        raise ApprovalUnreadable(
+            f"{canonical} carries no MCP v2 amendment paragraph for the 8-tool target")
+    end = text.find("Layer 2 toolset members", start)
+    if end < 0:
+        end = text.find("\n\n", start)
+    m = re.search(r"\*\*MCP target count is \d+\*\*:", text[start:end])
+    if m is not None:
+        start = start + m.start()
+    para = text[start:end]
+    names = tuple(dict.fromkeys(_V2_TOOL_NAME.findall(para)))
+    if len(names) != 8:
+        raise ApprovalUnreadable(
+            f"the MCP v2 amendment paragraph yields {len(names)} tool name(s), not 8: "
+            f"{list(names)}")
+    return names
+
+
 def load_approved_tools(
     beta: Path | None = None, canonical: Path | None = None
 ) -> tuple[str, ...]:
@@ -315,6 +343,9 @@ def load_approved_tools(
     _frontmatter(canonical, "MCP surface")
     _frontmatter(beta, "beta surface")
 
+    count = mcp_target_count(beta=beta, canonical=canonical)
+    if count == 8:
+        return _v2_names_from_canonical(canonical)
     names = _beta_twins(beta)
     # The beta doc's MCP-only table and the canonical doc's amendments may declare a name
     # that the numbered rows ALREADY yielded (`manage_sources` is all three: row 3's twin,
@@ -342,7 +373,6 @@ def load_approved_tools(
             "duplicate would be probed twice and counted twice."
         )
 
-    count = mcp_target_count(beta=beta, canonical=canonical)
     if len(names) != count:
         raise ApprovalUnreadable(
             f"the documents state an MCP target of {count} but yield {len(names)} approved "

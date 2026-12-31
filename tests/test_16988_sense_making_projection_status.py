@@ -111,7 +111,7 @@ def _seed_graph(seed_sdk) -> dict[str, str]:
         decision = sdk.create_entity("event", "Pick cache strategy", eventKind="decision")["node"]["id"]
         option = sdk.create_entity("object", "Partial hot cache", objectKind="core:Project")["node"]["id"]
         sdk.link_entities("consideredIn", option, decision)
-        service = sdk.create_entity("object", "Billing Service", objectKind="dev:service")["node"]["id"]
+        service = sdk.create_entity("object", "Billing Service", objectKind="dev:software")["node"]["id"]
         point = sdk.create_entity("point", "Cache reads stay available", status="live")["node"]["id"]
         return {
             "goal": goal,
@@ -138,7 +138,7 @@ def test_every_sense_making_response_carries_healthy_projection_status(sense_mak
         f"/v1/sense-making/decisions/{ids['decision']}",
         f"/v1/sense-making/entities/{ids['point']}/history",
         "/v1/sense-making/model/blueprint",
-        "/v1/sense-making/model/kinds/dev%3Aservice",
+        "/v1/sense-making/model/kinds/dev%3Asoftware",
         f"/v1/sense-making/entities/{ids['service']}/neighborhood",
         "/v1/sense-making/indicators/feeds",
         "/v1/sense-making/clarify",

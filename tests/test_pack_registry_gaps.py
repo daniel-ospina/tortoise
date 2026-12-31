@@ -540,9 +540,14 @@ def query_registry(tmp_path):
     return registry
 
 
+@pytest.fixture
+def relations(query_registry):
+    # Core can declare the same predicate with different endpoints and cardinality.
+    return [r for r in query_registry.list_relations() if r["pack"] == "test"]
+
+
 class TestListRelations:
-    def test_returns_predicate_and_mechanism(self, query_registry):
-        relations = query_registry.list_relations()
+    def test_returns_predicate_and_mechanism(self, relations):
         assert len(relations) == 2
         for r in relations:
             assert "predicate" in r
@@ -552,25 +557,21 @@ class TestListRelations:
             assert "pack" in r
             assert r["pack"] == "test"
 
-    def test_returns_correct_predicates(self, query_registry):
-        relations = query_registry.list_relations()
+    def test_returns_correct_predicates(self, relations):
         predicates = {r["predicate"] for r in relations}
         assert predicates == {"addresses", "competesWith"}
 
-    def test_returns_correct_mechanisms(self, query_registry):
-        relations = [r for r in query_registry.list_relations() if r["pack"] == "test"]
+    def test_returns_correct_mechanisms(self, relations):
         mechanisms = {r["mechanism"] for r in relations}
         assert mechanisms == {"IMPL", "NAND"}
 
-    def test_includes_cardinality_when_present(self, query_registry):
-        relations = query_registry.list_relations()
+    def test_includes_cardinality_when_present(self, relations):
         addr = [r for r in relations if r["predicate"] == "addresses"][0]  # noqa: RUF015
         assert addr["cardinality"] == "one_to_many"
         comp = [r for r in relations if r["predicate"] == "competesWith"][0]  # noqa: RUF015
         assert "cardinality" not in comp
 
-    def test_includes_semantics_and_near_misses_when_present(self, query_registry):
-        relations = query_registry.list_relations()
+    def test_includes_semantics_and_near_misses_when_present(self, relations):
         addr = [r for r in relations if r["predicate"] == "addresses"][0]  # noqa: RUF015
         assert addr["semantics"] == "addresses"
         assert addr["nearMisses"] == ["supports"]
@@ -729,7 +730,8 @@ class TestRelationWriteVerdict:
         assert "no runtime write path" not in caplog.text
         assert "has no effect" not in caplog.text
         # ... and the discoverable API reports the author's choice, not a defect.
-        assert [r["write_verdict"] for r in reg.list_relations()] == ["declaration-only"]
+        rows = [r for r in reg.list_relations() if r["pack"] == "test"]
+        assert [r["write_verdict"] for r in rows] == ["declaration-only"]
 
     def test_declaration_only_on_a_writable_relation_has_no_effect(self, caplog):
         """A marker the runtime contradicts must not pass in silence."""
@@ -766,10 +768,9 @@ class TestRelationWriteVerdict:
         })
         assert any("'declarationOnly' must be a boolean" in e for e in errors), errors
 
-    def test_list_relations_carries_the_verdict(self, query_registry):
+    def test_list_relations_carries_the_verdict(self, relations):
         """The discoverable API must not assert a path the declaration does not
         bind."""
-        relations = [r for r in query_registry.list_relations() if r["pack"] == "test"]
         assert {r["write_verdict"] for r in relations} == {"writable"}
         assert {tuple(r["write_paths"]) for r in relations} == {("operator",)}
 
@@ -843,9 +844,13 @@ class TestRelationWriteVerdict:
         # cross-pack/spine bridges across `product-strategy`, `dev`, `gtm`, and `pm`.
         # 151 -> 152 IS A NAMED ADDITION (#17439): `core:WorkItem -> core:WorkItem`
         # `dependsOn` in CORE_RELATIONS for WorkItem prerequisite DAGs.
+        # 152 -> 155 IS A NAMED ADDITION (#17676): product-strategy declares
+        # `product —hasPart→ component`, `product —hasPart→ interface`, and
+        # `product —hasPart→ core:workflow` so product composition has declared
+        # pairs (the legacy `architecture` alias resolves through `component`).
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 152, (
+        assert len(relations) == 155, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -858,7 +863,8 @@ class TestRelationWriteVerdict:
             "capability` and `component —hasPart→ interface`, and 148 with "
             "product-strategy `product -> product` `hasPart` for bundles, "
             "151 with #17200 WorkItem, plan and experiment testing a statement, "
-            "152 with #17439 WorkItem -> WorkItem dependsOn"
+            "152 with #17439 WorkItem -> WorkItem dependsOn, 155 with #17676 "
+            "product -> component/interface/core:workflow hasPart"
         )
         reported = {
             (r["pack"], r["predicate"])
@@ -3013,12 +3019,12 @@ class TestReadFilterKinds:
         assert "WorkItem" not in _expand("dev:issue")
         assert "dev:issue" in _expand("dev:issue")
 
-    def test_the_up_helper_has_exactly_one_caller(self):
-        """Structurally: the UP surface has exactly ONE caller of each spelling.
+    def test_kind_expansion_is_only_used_for_membership(self):
+        """Only known membership checks may expand a kind to its ancestors.
 
         `Registry.expand_kind` is the MEMBERSHIP surface and `sdk._expand_kind`
         is its one wrapper; only `_operator_scope_clauses` (`"operator" in …`)
-        may use them. The `tortoise_fts_query` kind filter (`n.{kind_field} IN
+        may use the wrapper. The `tortoise_fts_query` kind filter (`n.{kind_field} IN
         [...]`) cannot be pinned behaviourally without a query vector and an
         embedder, so its wiring is pinned as a rule instead — over EVERY module
         under `tortoise/`, not just `sdk.py`, because a read-filter site can land
@@ -3029,7 +3035,7 @@ class TestReadFilterKinds:
         any module/function pair that is not allow-listed, INCLUDING a call in a
         module body or a class body (attributed to `<module>`, never allowed) and
         a call in a nested `def` (attributed to the innermost one). It does NOT
-        report a NEW call added inside the one allow-listed function itself —
+        report a NEW call added inside an allow-listed function itself —
         that is what an allow-list keyed on a function name means, and the
         alternative (keying on a line span) would red on every unrelated
         refactor of `_operator_scope_clauses`. The residual is the intended
@@ -3050,6 +3056,8 @@ class TestReadFilterKinds:
                 # include goal/Project/WorkItem, and relation_candidates needs
                 # the UPWARD ancestors only (it subtracts read_filter_kinds).
                 ("tortoise/mcp_server.py", "_build_ui_enrichment_sync"),
+                # Workspace routes classify by the same ancestor membership.
+                ("tortoise/mcp_server.py", "_classify_workspace_route_kind"),
                 ("tortoise/relation_candidates.py", "_upward_ancestors"),
             },
         }

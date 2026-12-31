@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 4
+# tortoise-hook-version: 6
 # Tortoise session capture + memory injection for Google Antigravity — SessionStart hook (#15607, #15820).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -26,11 +26,13 @@
 #      see tortoise/antigravity_config.py.
 #   3. THE PAYLOAD. Documented (conversationId / transcriptPath / workspacePaths
 #      / cwd / hookEventName; `fullyIdle` + `terminationReason` belong to
-#      `Stop`, not this event). ⛔ THIS HALF READS NO FIELD FROM IT: the probe
-#      is `session probe --harness antigravity`, which takes no conversation id,
-#      so stdin is drained into a temp file and discarded. An unreadable payload
-#      is therefore NOT a failure here — it is simply not read. The only
-#      breadcrumb this file writes is the resolution failure below.
+#      `Stop`, not this event). The worker reads `conversationId` ONLY to pass
+#      `--exclude-session-id` to the deferred drain (so the live conversation
+#      is not replayed mid-session); it files nothing directly. The probe is
+#      `session probe --harness antigravity`, which takes no conversation id.
+#      An unreadable payload is not a failure here — it degrades to a drain
+#      with no exclude id. The only breadcrumb this file writes is the
+#      resolution failure below.
 #   4. TOOL NAMESPACING. Tools from a directly-configured server are lazy-loaded
 #      by default and reached through `call_mcp_tool`; a plugin's server is
 #      namespaced. This seam writes the DIRECT config entry (no plugin), so the
@@ -46,10 +48,12 @@
 # `_record_breadcrumb`), never to stdout — a stray line would corrupt the
 # conversation's first turn.
 #
-# ⛔ THIS IS THE PROBE HALF, NOT THE CAPTURE HALF. Nothing is filed from here:
-# the payload carries `conversationId` but the session is not over, so filing
-# would capture a fragment. The capture half is `session-end.sh` on `Stop`,
-# which is also where the `fullyIdle` gate lives (this event has no such flag).
+# ⛔ THIS IS THE PROBE + DEFERRED-DRAIN HALF, NOT AN IMMEDIATE CAPTURE: the
+# session is not over, so filing THIS conversation here would capture a
+# fragment. What this hook does file is OTHER sessions that have settled past
+# the 15-minute idle floor (`session drain --min-idle-seconds 900`), excluding
+# the live `conversationId`. The capture half is `session-end.sh` on `Stop`,
+# which spools and owns the `fullyIdle` gate (this event has no such flag).
 #
 # ── WHY THIS HOOK DETACHES ─────────────────────────────────────────────────
 # A `SessionStart` handler that performs the probe POST synchronously delays
@@ -472,10 +476,28 @@ _resolve_tortoise() {
 _probe() {
   PAYLOAD="${TORTOISE_ANTIGRAVITY_PAYLOAD:-}"
   [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || exit 0
-  # Nothing is read out of the payload (see the header): drain-and-discard.
+  _resolve_tortoise
+  _LIVE_CONV="${TORTOISE_ANTIGRAVITY_CONV_ID:-}"
+  if [ -z "$_LIVE_CONV" ] && [ -s "$PAYLOAD" ]; then
+    _WORKER_PY="${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}"
+    if [ -n "$_WORKER_PY" ]; then
+      _LIVE_CONV="$("$_WORKER_PY" -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json
+try:
+    d = json.loads(open(sys.argv[1], encoding="utf-8", errors="replace").read())
+    if isinstance(d, dict):
+        v = d.get("conversationId")
+        if isinstance(v, str):
+            print(v.replace("\n", " ").replace("\t", " "))
+except Exception:
+    pass
+' "$PAYLOAD" 2>/dev/null || true)"
+    fi
+  fi
   rm -f "$PAYLOAD" 2>/dev/null || true
 
-  _resolve_tortoise
   if ! _tortoise_antigravity_capture_enabled; then
     exit 0
   fi
@@ -506,6 +528,17 @@ _probe() {
     "$PYTHON_BIN" -c \
       'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' \
       "$TORTOISE_MODULE" "${ARGS[@]}" >/dev/null 2>&1 || true
+  fi
+  # #3963 / #17757: deferred filing of settled Antigravity sessions (>=15 min
+  # idle) while excluding the live conversation so later turns are not replayed.
+  DRAIN_ARGS=(session drain --min-idle-seconds 900)
+  [ -n "$_LIVE_CONV" ] && DRAIN_ARGS+=(--exclude-session-id "$_LIVE_CONV")
+  if [ -n "$TORTOISE_BIN" ]; then
+    "$TORTOISE_BIN" "${DRAIN_ARGS[@]}" >/dev/null 2>&1 || true
+  elif [ -n "$PYTHON_BIN" ]; then
+    "$PYTHON_BIN" -c \
+      'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' \
+      "$TORTOISE_MODULE" "${DRAIN_ARGS[@]}" >/dev/null 2>&1 || true
   fi
   exit 0
 }
@@ -541,12 +574,16 @@ try:
             ws = d.get("workspacePaths")
             if isinstance(ws, list) and ws and isinstance(ws[0], str):
                 cwd = ws[0].replace("\n", " ").replace("\t", " ")
-        print(f"{cid}\t{rid}\t{cwd}")
+        print(cid)
+        print(rid)
+        print(cwd)
 except Exception:
     pass
 ' "$PAYLOAD" 2>/dev/null || true)"
   if [ -n "$_META" ]; then
-    IFS=$'\t' read -r _CONV_ID _ROOT_CONV_ID _CWD <<< "$_META"
+    _CONV_ID="$(printf '%s\n' "$_META" | sed -n '1p')"
+    _ROOT_CONV_ID="$(printf '%s\n' "$_META" | sed -n '2p')"
+    _CWD="$(printf '%s\n' "$_META" | sed -n '3p')"
   fi
 fi
 
@@ -557,7 +594,7 @@ case "$SELF" in
 esac
 
 if [ -s "$PAYLOAD" ]; then
-  TORTOISE_ANTIGRAVITY_PAYLOAD="$PAYLOAD" nohup "$SELF" --worker >/dev/null 2>&1 &
+  TORTOISE_ANTIGRAVITY_PAYLOAD="$PAYLOAD" TORTOISE_ANTIGRAVITY_CONV_ID="$_CONV_ID" nohup "$SELF" --worker >/dev/null 2>&1 &
   disown 2>/dev/null || true
 else
   rm -f "$PAYLOAD" 2>/dev/null || true

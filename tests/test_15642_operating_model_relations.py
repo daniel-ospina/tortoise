@@ -171,7 +171,8 @@ def test_each_new_relation_round_trips_into_the_graph(sdk, relation):
         ).result_set
         assert rows == [["coherence", "serves", "->", "semantics"]], rows
         return
-    src, dst = _pair(sdk, relation)
+    src = sdk._create_object(f"provider {relation}", "product-strategy:component")
+    dst = sdk._create_object(f"consumer {relation}", "product-strategy:capability")
     result = sdk.link_entities(relation, src["id"], dst["id"])
     assert not (isinstance(result, dict) and result.get("created") is False), result
     assert _edges_of(sdk, relation, relation) == [
@@ -419,7 +420,8 @@ def test_the_MCP_edge_door_REFUSES_a_qualifier_carrying_predicate(sdk,
     tokens = [(_transport_mode, _transport_mode.set("stdio")),
               (_current_org_limits, _current_org_limits.set(None))]
     try:
-        src, dst = _pair(sdk, "mcp-door")
+        src = sdk._create_object("component mcp-door", "product-strategy:component")
+        dst = sdk._create_object("interface mcp-door", "product-strategy:interface")
         refused = mcp_server.tortoise_create_edge(
             source_id=src["id"], target_id=dst["id"], predicate="access")
         assert isinstance(refused, mcp_server._SafeError), refused

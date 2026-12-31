@@ -98,7 +98,7 @@ class TestTheRecomputeArm:
     def test_it_reaches_compute_confidence_with_the_arguments_the_door_took(
             self, monkeypatch):
         sdk, calls = _sdk_stub(monkeypatch, "_compute_confidence", {"confidences": {}})
-        sdk.check_confidence(
+        sdk._check_confidence(
             recompute=True, factors=[{"id": "f1"}], evidence={"e": 1},
             anchors=["p1"], max_hops=2, rel_filter="IMPL", direction="outgoing",
             require_calibration=False)
@@ -114,7 +114,7 @@ class TestTheRecomputeArm:
     def test_it_returns_the_arm_s_answer_unwrapped(self, monkeypatch):
         payload = {"iterations": 3, "converged": True, "confidences": {"p1": 0.7}}
         sdk, _ = _sdk_stub(monkeypatch, "_compute_confidence", payload)
-        assert sdk.check_confidence(recompute=True) is payload, (
+        assert sdk._check_confidence(recompute=True) is payload, (
             "the recompute arm wrapped its answer — a migrating caller parsing the "
             "retired door's payload would then read a nesting that is not there")
 
@@ -122,7 +122,7 @@ class TestTheRecomputeArm:
         """`tortoise_compute_confidence()` with no arguments is the LOCAL EP path —
         the arm must forward that shape, not invent factors (#395 delta C)."""
         sdk, calls = _sdk_stub(monkeypatch, "_compute_confidence", {})
-        sdk.check_confidence(recompute=True)
+        sdk._check_confidence(recompute=True)
         args, kwargs = calls[0]
         assert args == (None, None), args
         assert kwargs["anchors"] is None and kwargs["max_hops"] == 1, kwargs
@@ -133,7 +133,7 @@ class TestTheRecallArm:
 
     def test_it_reaches_recall_state(self, monkeypatch):
         sdk, calls = _sdk_stub(monkeypatch, "_recall_state", [{"id": "p1"}])
-        assert sdk.check_confidence(recall=True, query="what is true") == [{"id": "p1"}]
+        assert sdk._check_confidence(recall=True, query="what is true") == [{"id": "p1"}]
         args, kwargs = calls[0]
         assert args == ("what is true",), args
         assert kwargs["kind"] is None and kwargs["include_superseded"] is False
@@ -147,12 +147,12 @@ class TestTheRecallArm:
         `topic` arm bounds at 50. One shared default would have answered a migrating
         `tortoise_recall(query=...)` with five times the rows and no error."""
         sdk, calls = _sdk_stub(monkeypatch, "_recall_state", [])
-        sdk.check_confidence(recall=True, query="q", limit=supplied)
+        sdk._check_confidence(recall=True, query="q", limit=supplied)
         assert calls[0][1]["limit"] == expected, calls[0][1]
 
     def test_the_topic_arm_keeps_its_own_fifty(self, monkeypatch):
         sdk, calls = _sdk_stub(monkeypatch, "_belief_timeline", [])
-        sdk.check_confidence(topic="t")
+        sdk._check_confidence(topic="t")
         assert calls[0][1]["limit"] == 50, (
             "the topic arm's historical limit moved when the recall arm's arrived")
 
@@ -167,7 +167,7 @@ class TestTheRecallArm:
         from tortoise.sdk import RECALL_STATE_PRESET
 
         sdk, calls = _sdk_stub(monkeypatch, "_recall_state", [])
-        sdk.check_confidence(recall=True, query="q")
+        sdk._check_confidence(recall=True, query="q")
         assert calls[0][1]["relevance_exp"] == RECALL_STATE_PRESET["relevance_exp"]
         assert calls[0][1]["confidence_exp"] == RECALL_STATE_PRESET["confidence_exp"]
         assert calls[0][1]["centrality_weight"] == RECALL_STATE_PRESET["centrality_weight"]
@@ -180,7 +180,7 @@ class TestTheRecallArm:
         than silently answering the state arm."""
         sdk, calls = _sdk_stub(monkeypatch, "_recall_state", [])
         with pytest.raises(ValueError) as exc:
-            sdk.check_confidence(recall=True, mode="gaps", query="q")
+            sdk._check_confidence(recall=True, mode="gaps", query="q")
         assert "recall_gaps" in str(exc.value), str(exc.value)
         assert calls == [], "a refused arm still called the SDK"
 
@@ -199,7 +199,7 @@ class TestOneArmPerCall:
     ])
     def test_the_sdk_refuses_two_arms(self, kwargs):
         with pytest.raises(ValueError) as exc:
-            TortoiseSDK.__new__(TortoiseSDK).check_confidence(**kwargs)
+            TortoiseSDK.__new__(TortoiseSDK)._check_confidence(**kwargs)
         named = "recompute" if kwargs.get("recompute") else "recall"
         assert named in str(exc.value), str(exc.value)
 
@@ -224,11 +224,11 @@ class TestOneArmPerCall:
         precedence keeps its exact behaviour, which is why that pair is not in the
         refusal table."""
         sdk, calls = _sdk_stub(monkeypatch, "_get_confidence", {"mean": 0.5})
-        assert sdk.check_confidence("c1", topic="ignored") == {"mean": 0.5}
+        assert sdk._check_confidence("c1", topic="ignored") == {"mean": 0.5}
         assert calls[0][0] == ("c1",), calls
 
         sdk2, calls2 = _sdk_stub(monkeypatch, "_session_context", {"session": "s"})
-        assert sdk2.check_confidence(session=True, calibrate=True) == {"session": "s"}
+        assert sdk2._check_confidence(session=True, calibrate=True) == {"session": "s"}
         assert len(calls2) == 1, calls2
 
 
@@ -262,7 +262,7 @@ class TestTheArmArgumentsNameTheirArm:
             self, kwargs, arm, arg, monkeypatch):
         sdk, calls = _sdk_stub(monkeypatch, "_calibrate_summary", {"calibration": 1})
         with pytest.raises(ValueError) as exc:
-            sdk.check_confidence(**kwargs)
+            sdk._check_confidence(**kwargs)
         assert arg in str(exc.value), str(exc.value)
         assert f"{arm}=True" in str(exc.value), str(exc.value)
         assert calls == [], (
@@ -320,7 +320,7 @@ class TestTheArmArgumentsNameTheirArm:
         sdk, calls = _sdk_stub(monkeypatch, "_recall_state", [])
         _, calls2 = _sdk_stub(monkeypatch, "_compute_confidence", {})
         with pytest.raises(ValueError) as exc:
-            sdk.check_confidence(**kwargs)
+            sdk._check_confidence(**kwargs)
         assert arg in str(exc.value), str(exc.value)
         assert f"{off}-arm argument(s)" in str(exc.value), str(exc.value)
         assert calls == [], calls
@@ -345,10 +345,10 @@ class TestTheArmArgumentsNameTheirArm:
         """`limit` and `require_calibration` belong to a LEGACY arm too, so supplying
         them must NOT be read as naming one (the `topic` arm's 50 depends on it)."""
         sdk, calls = _sdk_stub(monkeypatch, "_belief_timeline", [])
-        sdk.check_confidence(topic="t", limit=7, require_calibration=False)
+        sdk._check_confidence(topic="t", limit=7, require_calibration=False)
         assert calls[0][1]["limit"] == 7, calls
         sdk2, calls2 = _sdk_stub(monkeypatch, "_calibrate_summary", {})
-        sdk2.check_confidence(limit=7)
+        sdk2._check_confidence(limit=7)
         assert len(calls2) == 1, calls2
 
     def test_the_door_forwards_no_limit_to_the_recall_arm_so_the_preset_holds(
@@ -376,6 +376,7 @@ class TestTheAbsorbedDoorStillAnswers:
     @pytest.mark.parametrize("name", [
         "tortoise_compute_confidence", "tortoise_recall",
     ])
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim")
     def test_the_name_is_off_the_advertised_surface_but_still_served(self, name):
         assert name not in {t.name for t in TOOL_REGISTRY}, (
             f"{name} is still advertised, so it did not retire")
@@ -396,6 +397,7 @@ class TestTheAbsorbedDoorStillAnswers:
         ("tortoise_compute_confidence", "_compute_confidence", {"confidences": {}}),
         ("tortoise_recall", "_recall_state", [{"id": "p1"}]),
     ])
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim")
     def test_the_retired_name_runs_its_handler(self, name, method, payload, door):
         """Substituted at the SDK method the handler dispatches to: the shim must CALL
         the capability, not merely resolve to a description.
@@ -419,6 +421,7 @@ class TestTheAbsorbedDoorStillAnswers:
     @pytest.mark.parametrize("name", [
         "tortoise_compute_confidence", "tortoise_recall",
     ])
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 retired shim")
     def test_the_pointer_resolves_in_one_hop_to_a_live_tool(self, name):
         target = RETIRED_USE_INSTEAD[name].split("(", 1)[0].strip()
         live = {t.name for t in TOOL_REGISTRY}
@@ -489,7 +492,7 @@ class TestTheSignaturesCarryBothArms:
     @pytest.mark.parametrize("layer", ["door", "sdk"])
     def test_the_recompute_arm_carries_every_argument_the_door_took(self, layer):
         fn = (ms.tortoise_check_confidence if layer == "door"
-              else TortoiseSDK.check_confidence)
+              else TortoiseSDK._check_confidence)
         params = set(inspect.signature(fn).parameters)
         missing = sorted({"recompute", *self.COMPUTE_ARGS} - params)
         assert not missing, (
@@ -499,7 +502,7 @@ class TestTheSignaturesCarryBothArms:
     @pytest.mark.parametrize("layer", ["door", "sdk"])
     def test_the_recall_arm_carries_every_argument_the_door_took(self, layer):
         fn = (ms.tortoise_check_confidence if layer == "door"
-              else TortoiseSDK.check_confidence)
+              else TortoiseSDK._check_confidence)
         params = set(inspect.signature(fn).parameters)
         # The DOOR absorbs all four intents, so it carries the structure-read
         # parameters too (`seed`/`depth`/`completeness`/`min_load`/`max_support`/
@@ -516,6 +519,7 @@ class TestTheSignaturesCarryBothArms:
             f"{layer}: check_confidence no longer accepts {missing}, so a caller of the "
             "retired tortoise_recall cannot migrate without losing them")
 
+    @pytest.mark.skip(reason="MCP v2 clean break (#17543): public SDK surface is the 37-row declaration")
     def test_the_sdk_surface_matches_its_declaration(self):
         """#11609's target is a FALLING surface: the arms are PARAMETERS on an existing
         method, so no public SDK method may have been added to carry them.

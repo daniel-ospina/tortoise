@@ -151,6 +151,7 @@ import logging
 import math
 import re
 import threading
+import time
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -585,6 +586,16 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # halfvec HNSW indexes are valid and serving.
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
     "20261228020000_record_lexical_space_prefilter.sql",
+    "20261229070000_record_extraction_checkpoints.sql",
+    # #17224 — Phase-3 calibration telemetry: nullable compact `surfaced_scores`
+    # jsonb column on `public.memory_injection_events` (whitelisted numeric /
+    # closed-enum retrieval scores per surfaced ref, zero prose).
+    "20261230183000_record_memory_feedback_scores.sql",
+    # #17571 Stage 1 — dedicated append-only Postgres table for talking-point
+    # outcome receipts (`public.outcome_sink_receipts`) plus unified
+    # `public.record_table_is_append_only()` trigger function shared with
+    # `public.journal_event`. NOT a node table.
+    "20261231010000_record_outcome_sink_receipts.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -808,6 +819,8 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # accepted-but-unprocessed capture. Listed here so the dump/restore, the RLS
     # posture read, the pre-backup counts and `table_columns()` all know it.
     "capture_intake",
+    # Per-session v2 extraction progress and fenced writer leases (#16215).
+    "extraction_checkpoints",
     # #13632 — persisted dense-leg vector coverage verdicts (org_id, graph_id,
     # label). Not a node table: stores substantive coverage verdicts so cold
     # workers re-hydrate the contract across deploys (#16052). Listed here so
@@ -819,6 +832,10 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # schema readers all cover them.
     "memory_injection_events",
     "memory_feedback_judgements",
+    # #17571 Stage 1 — dedicated append-only Postgres table for talking-point
+    # outcome receipts (Option B-tx). NOT a node table: listed so dump/restore,
+    # RLS posture, counts, tenancy checks, and schema readers all cover it.
+    "outcome_sink_receipts",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
@@ -2291,7 +2308,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     "SessionRecorded": Mutation(
         NodeSnapshot(Node("session", "Session", "id"), path=None, key_from="id"),
-        note="four records per capture, merged onto one row — see the "
+        note="partial capture and commit records merge onto one row — see the "
              "first-writer-wins / last-writer-wins split below. #9599: a BLANK "
              "session id is NOT refused here, deliberately — the RECORD keeps "
              "what the client sent (it is the faithful carrier, and a Postgres "
@@ -2307,8 +2324,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     # ── §9.1's narrative carrier (#9555, R7) ─────────────────────────────────
     NARRATIVE_RECORD_TYPE: Mutation(
         NoRecordEffect(
-            "#9555/R7 — the §9.1 narrative's own carrier, emitted by the layer-1 "
-            "commit path (`hosted_api._execute_commit_writes`) so the narrative "
+            "#9555/R7 — the §9.1 narrative's own carrier, emitted by hosted "
+            "capture and commit so the narrative "
             "and the raw turn text have a home in the record instead of only a "
             "field on whichever row happened to hold them. It materialises NO "
             "node on purpose: §9.1 places the narrative 'not in the graph, not a "
@@ -5268,8 +5285,15 @@ def _key_list(record: Mapping[str, Any], keys_from: str) -> list[str]:
     return [key for key in value if isinstance(key, str)]
 
 
+def _identity_birth_sql(live_write: bool) -> str:
+    # A rebuilt identity with no surviving birth time has unknown age. PostgreSQL's
+    # negative infinity keeps it outside any finite grace window. A conflict
+    # always preserves the original clock, including on replay and re-registration.
+    return "now()" if live_write else "'-infinity'::timestamptz"
+
+
 def _identity_statement(org_id: str, graph_id: str, node: Node,
-                        key: str | _SqlExpr, *, skip_unbound: bool = False,
+                        key: str | _SqlExpr, *, live_write: bool, skip_unbound: bool = False,
                         gate: _SqlExpr | None = None) -> Statement:
     """The `(label, key)` FK parent. Written first, always.
 
@@ -5284,7 +5308,7 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
     `public.source` would refuse the pair.
     """
     key_sql, key_params = _render_value(key)
-    values = f"%s, %s, %s, {key_sql}"
+    values = f"%s, %s, %s, {key_sql}, {_identity_birth_sql(live_write)}"
     source = f"VALUES ({values})"
     where: list[str] = []
     params: list[Any] = [org_id, graph_id, node.label, *key_params]
@@ -5298,7 +5322,7 @@ def _identity_statement(org_id: str, graph_id: str, node: Node,
         source = f"SELECT {values} WHERE " + " AND ".join(where)
     return Statement(
         "INSERT INTO public.node_identity "
-        f"(org_id, graph_id, node_label, node_key) {source} "
+        f"(org_id, graph_id, node_label, node_key, created_at) {source} "
         "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
         tuple(params),
     )
@@ -5615,6 +5639,10 @@ def _upsert_statement(
                     "THEN event.event_status ELSE EXCLUDED.event_status END"
                 )
             return f"{column} = CASE WHEN {_ev_stale_sql} THEN event.{column} ELSE EXCLUDED.{column} END"
+        if node.table == "session" and column in (
+                "commit_count", "draft_count", "value_nodes_created"):
+            # A delayed snapshot of cumulative commit totals cannot undo a later commit.
+            return f"{column} = GREATEST(session.{column}, EXCLUDED.{column})"
         if node.table == "session" and column == "actor_user_id":
             # A later commit can update a session without changing who created it.
             return "actor_user_id = COALESCE(session.actor_user_id, EXCLUDED.actor_user_id)"
@@ -6310,6 +6338,14 @@ def _bind_session_journal_time(
     ))
 
 
+def _existing_session_sql(org_id: str, graph_id: str, session_id: str) -> _SqlExpr:
+    return _SqlExpr(
+        "EXISTS (SELECT 1 FROM public.session s "
+        "WHERE s.org_id = %s AND s.graph_id = %s AND s.node_key = %s)",
+        (org_id, graph_id, session_id),
+    )
+
+
 def _session_binding_plan(
     org_id: str, graph_id: str, record: Mapping[str, Any],
     position: int | _SourceAllocation | None,
@@ -6332,6 +6368,11 @@ def _session_binding_plan(
     allow = _session_allow_new_sql(
         org_id, graph_id, record, session_id, digest, position,
     )
+    if kind == "recorded" and record.get("recovery_terminal") is True:
+        # Recovery writes the outcome of an existing Session. A delete ordered
+        # ahead of that outcome takes precedence in both record and graph replay.
+        existing = _existing_session_sql(org_id, graph_id, session_id)
+        allow = _SqlExpr(f"({allow.sql}) AND {existing.sql}", (*allow.params, *existing.params))
     statements: list[Statement] = []
     gate = _SqlExpr("current_setting('app.session_apply', true) = '1'")
     if numbered:
@@ -7044,6 +7085,9 @@ def _relation_upsert_statement(
         "relation", {k: payload[k] for k in rel.attrs if k in payload},
         columns=columns, refused=refused,
     )
+    token = payload.get("carrierToken")
+    if rel_type == "hasMember" and isinstance(token, str) and token:
+        tail["carrierTokens"] = [token]
     # The endpoints are RESOLVED, never minted: the fold's `MATCH … MERGE`
     # creates no endpoints, and an infinite source of phantom `node_identity`
     # rows is exactly what let a link survive its object's hard delete. The
@@ -7141,8 +7185,22 @@ def _relation_upsert_statement(
             *select_parts,
             *(["%s"] * (len(col_values) + 1)),
         ])
+    # A later binding shares the live edge. Merge on the row being
+    # updated, so concurrent adds cannot overwrite one another's tokens.
+    props_update = "props = EXCLUDED.props"
+    if rel_type == "hasMember":
+        # Plain membership writes have no token array. Merge their other
+        # properties without replacing the existing array with SQL NULL.
+        props_update = (
+            "props = (COALESCE(relation.props, '{}'::jsonb) || (EXCLUDED.props - 'carrierTokens')) "
+            "|| CASE WHEN NOT (EXCLUDED.props ? 'carrierTokens') OR "
+            "(relation.props->'carrierTokens') @> (EXCLUDED.props->'carrierTokens') "
+            "THEN '{}'::jsonb ELSE jsonb_build_object('carrierTokens', "
+            "COALESCE(relation.props->'carrierTokens', '[]'::jsonb) || "
+            "(EXCLUDED.props->'carrierTokens')) END"
+        )
     updates = ", ".join(
-        f"{column} = EXCLUDED.{column}"
+        props_update if column == "props" else f"{column} = EXCLUDED.{column}"
         for column in [*col_values, "props"]
         # ON CREATE ONLY (#5256 / #5199): the anchor is written by the INSERT
         # and never by the conflict path — see the docstring. Dropping it here
@@ -9376,6 +9434,7 @@ def _turn_row_statements(
     graph_id: str,
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
+    *, live_write: bool,
 ) -> list[Statement]:
     """The `public.point` rows :data:`TURNS_RECORD_TYPE` contributes — its HOME.
 
@@ -9445,7 +9504,7 @@ def _turn_row_statements(
     if len({key for key, _cv, _tail in rows}) != len(rows):
         statements: list[Statement] = []
         for key, col_values, tail in rows:
-            statements.append(_identity_statement(org_id, graph_id, node, key))
+            statements.append(_identity_statement(org_id, graph_id, node, key, live_write=live_write))
             statements.append(
                 _upsert_statement(org_id, graph_id, node, key, col_values, tail))
             statements.extend(_envelope_relation_statements(
@@ -9457,7 +9516,7 @@ def _turn_row_statements(
     for start in range(0, len(keys), _TURN_IDENTITY_BATCH_SIZE):
         statements.append(_batch_identity_statement(
             org_id, graph_id, node,
-            keys[start:start + _TURN_IDENTITY_BATCH_SIZE]))
+            keys[start:start + _TURN_IDENTITY_BATCH_SIZE], live_write=live_write))
     statements.extend(_batch_turn_rows_statements(
         org_id, graph_id, node, rows, columns[node.table]))
     # AFTER every identity + row upsert: the session endpoint must already be
@@ -9487,12 +9546,8 @@ _TURN_POINT_TEXT_COLUMNS = ("content", "search_keys", "quote")
 #: Savepoint for one turn-point batch statement (#17162). Released after every
 #: statement, so reusing the name across batches is safe.
 _ADAPTIVE_TURN_SAVEPOINT = "tortoise_turn_batch"
-#: How many 57014 split events one replay attempt may spend (#17162). A normal
-#: spike costs one (split once, remember the smaller chunk for the rest of this
-#: write); a persistent single-row timeout still raises for the live writer's
-#: bounded whole-write retry instead of looping. Sized to the full halving
-#: depth of the largest turn chunk (`_TURN_ROW_BATCH_SIZE`) so even a large
-#: vectorless batch can shrink to single rows before a timeout surfaces.
+#: Share one timeout budget across splits and the single-row retry (#17162).
+#: It covers the full halving depth of the largest vectorless chunk.
 _ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS = max(3, _TURN_ROW_BATCH_SIZE.bit_length())
 
 
@@ -9561,12 +9616,12 @@ def _iter_turn_row_chunks(
 
 
 def _batch_identity_statement(
-    org_id: str, graph_id: str, node: Node, keys: list[str],
+    org_id: str, graph_id: str, node: Node, keys: list[str], *, live_write: bool,
 ) -> Statement:
     return Statement(
         "INSERT INTO public.node_identity "
-        "(org_id, graph_id, node_label, node_key) "
-        "SELECT %s, %s, %s, k FROM unnest(%s::text[]) AS k "
+        "(org_id, graph_id, node_label, node_key, created_at) "
+        f"SELECT %s, %s, %s, k, {_identity_birth_sql(live_write)} FROM unnest(%s::text[]) AS k "
         "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
         (org_id, graph_id, node.label, list(keys)),
     )
@@ -9788,6 +9843,7 @@ def mutations_for(
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
     derived: Mapping[str, Any] | None = None,
+    live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
 ) -> list[Statement]:
     """The Postgres mutations for ONE journal record. **Total by construction.**
@@ -9849,12 +9905,12 @@ def mutations_for(
         *_declared_mutations(
             record, org_id=org_id, graph_id=graph_id,
             columns=columns, refused=refused, derived=derived,
-            source_position=source_position, session_gate=session_gate,
+            source_position=source_position, session_gate=session_gate, live_write=live_write,
         ),
         *_narrative_statements(record, org_id, graph_id, gate=session_gate),
         # #10017 step 7: the raw-turn carrier's HOME home — one `public.point`
         # row per turn at `cache_tier = 'record_only'`, and no node anywhere.
-        *_turn_row_statements(record, org_id, graph_id, columns, refused),
+        *_turn_row_statements(record, org_id, graph_id, columns, refused, live_write=live_write),
     ]
 
 
@@ -10787,6 +10843,7 @@ def _declared_mutations(
     columns: Mapping[str, frozenset[str]] | None = None,
     refused: Mapping[str, frozenset[str]] | None = None,
     derived: Mapping[str, Any] | None = None,
+    live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
     session_gate: _SqlExpr | None = None,
 ) -> list[Statement]:
@@ -10823,7 +10880,7 @@ def _declared_mutations(
             # earlier extractedFrom edges. Keep it out of automatic eviction
             # even after a metadata edit, until the record is repaired.
             tail["_sourceTrustSeed"] = True
-            return [_identity_statement(org_id, graph_id, node, key),
+            return [_identity_statement(org_id, graph_id, node, key, live_write=live_write),
                     _upsert_statement(org_id, graph_id, node, key, values, tail, insert_only=True),
                     *patches]
         return patches
@@ -11239,7 +11296,7 @@ def _declared_mutations(
             _node_src_params = (org_id, graph_id, resolved_key)
         return [
             *registration,
-            _identity_statement(org_id, graph_id, node, resolved_key,
+            _identity_statement(org_id, graph_id, node, resolved_key, live_write=live_write,
                                 skip_unbound=node.table == "source",
                                 gate=session_gate if node.table == "session" else None),
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
@@ -11656,6 +11713,9 @@ def _narrative_statements(
     # rebuilds them carries that text.
     if not values:
         return []
+    if record.get("type") == NARRATIVE_RECORD_TYPE and record.get("recovery_terminal") is True:
+        # A delete ordered before the recovery carrier must also win for the narrative.
+        gate = _existing_session_sql(org_id, graph_id, session_id)
     return [_narrative_upsert_statement(org_id, graph_id, session_id, values,
                                         resets, gate)]
 
@@ -12422,6 +12482,8 @@ class ReplayReport:
     no_effects: list[str] = field(default_factory=list)
     first_seq: int = 0
     last_seq: int = 0
+    # The writer still holds the turn locks while measuring the journal.
+    _turn_recovery_deadline: float | None = field(default=None, repr=False, compare=False)
 
     def __str__(self) -> str:  # pragma: no cover - cosmetic
         return (f"replayed {self.events} journal records → {self.statements} "
@@ -13392,6 +13454,7 @@ class _AdaptiveSplitState:
 
     learned_limit: int | None = None
     timeouts: int = 0
+    recovery: _TurnRecovery | None = None
 
 
 def _is_statement_timeout(exc: BaseException, depth: int = 4) -> bool:
@@ -13420,6 +13483,101 @@ def _statement_error(
     )
 
 
+_TURN_LOCK_WAITER_SQL = """
+SELECT 1 FROM pg_catalog.pg_locks
+WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+LIMIT 1
+"""
+
+
+_TURN_PROBE_INTERVAL = 0.25
+# Meter cleanup rolls back/releases its savepoint after the read; a tiny
+# statement_timeout there could abort the caller's transaction (#12781).
+_TURN_METER_MIN_TIMEOUT_MS = 100
+
+
+def _tighten_turn_timeout(cursor: Any, remaining_ms: int) -> str:
+    """Apply a transaction-local bound without lengthening a shorter timeout."""
+    # Reading pg_settings could itself block before the probe is bounded.
+    # current_setting needs no relation lock. Let PostgreSQL parse its units.
+    cursor.execute(
+        "SELECT setting, set_config('statement_timeout', "
+        "LEAST(NULLIF(setting, 0), %s)::text, true) "
+        "FROM (SELECT (EXTRACT(EPOCH FROM "
+        "pg_catalog.current_setting('statement_timeout')::interval) * 1000)::int "
+        "AS setting) AS timeout_ms",
+        (remaining_ms,))
+    row = cursor.fetchone()
+    return str(row["setting"] if isinstance(row, Mapping) else row[0])
+
+
+def _prepare_turn_meter(cursor: Any, deadline: float) -> bool:
+    """Inside the meter savepoint, yield to waiters and cap the optional read."""
+    def bound_step() -> bool:
+        budget = int(min(_TURN_PROBE_INTERVAL, deadline - time.monotonic()) * 1000)
+        if budget < _TURN_METER_MIN_TIMEOUT_MS:
+            return False
+        _tighten_turn_timeout(cursor, budget)
+        return True
+
+    # The probe itself can stall. Charge its elapsed time to the same deadline.
+    if not bound_step():
+        return False
+    cursor.execute(_TURN_LOCK_WAITER_SQL)
+    return cursor.fetchone() is None and bound_step()
+
+
+@dataclass
+class _TurnRecovery:
+    """One lock-hold budget across the retry, remaining chunks and journal."""
+
+    error: RecordStatementError
+    cause: Exception
+    # Leave headroom within the competing writer's 3 x 2.5s lock waits.
+    deadline: float = field(default_factory=lambda: time.monotonic() + 6.0)
+    next_probe: float = 0.0
+    original_timeout: str | None = None
+
+    def _probe(self, cursor: Any) -> bool:
+        """Bound inspection itself, including both samples before the retry."""
+        budget = int(min(_TURN_PROBE_INTERVAL, self.deadline - time.monotonic()) * 1000)
+        if budget <= 0:
+            return False
+        previous = _tighten_turn_timeout(cursor, budget)
+        if self.original_timeout is None:
+            self.original_timeout = previous
+        cursor.execute(_TURN_LOCK_WAITER_SQL)
+        return cursor.fetchone() is None
+
+    def check(self, cursor: Any) -> None:
+        now = time.monotonic()
+        if now >= self.deadline:
+            raise self.error from self.cause
+        if self.original_timeout is not None and now < self.next_probe:
+            return
+        try:
+            # A writer can be between lock waits. Sample again beyond its
+            # 100ms backoff before retaining locks for another statement.
+            initial = self.original_timeout is None
+            clear = self._probe(cursor)
+            if initial and clear:
+                time.sleep(0.15)
+                clear = self._probe(cursor)
+            # Charge both samples and the backoff to the same deadline. Leave
+            # room for a statement starting just before the next sample.
+            self.next_probe = time.monotonic() + _TURN_PROBE_INTERVAL
+            remaining = int((self.deadline - self.next_probe) * 1000)
+            if clear and remaining > 0 and self.original_timeout is not None:
+                # The saved timeout is in milliseconds, with zero meaning unlimited.
+                original_ms = int(self.original_timeout)
+                cursor.execute("SELECT set_config('statement_timeout', %s, true)",
+                               (str(min(original_ms or remaining, remaining)),))
+                return
+        except Exception:
+            _LOGGER.warning("cannot bound turn recovery — retrying whole write")
+        raise self.error from self.cause
+
+
 def _execute_adaptive_turn_statement(
     cursor: Any,
     statement: Statement,
@@ -13444,23 +13602,19 @@ def _execute_adaptive_turn_statement(
                 and len(spec.rows) > state.learned_limit):
             pending[0:0] = list(spec.statements(state.learned_limit))
             continue
+        if state.recovery is not None:
+            state.recovery.check(cursor)
         try:
             cursor.execute(f"SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+        except Exception as exc:
+            raise _statement_error(current, exc, index, total) from exc
+        try:
             cursor.execute(current.sql, current.params)
         except Exception as exc:
-            if (spec is not None and len(spec.rows) > 1
+            if (spec is not None
+                    and (len(spec.rows) > 1 or state.recovery is None)
                     and _is_statement_timeout(exc)
                     and state.timeouts < _ADAPTIVE_TURN_SPLIT_MAX_TIMEOUTS):
-                rows = len(spec.rows)
-                half = max(1, (rows + 1) // 2)
-                state.learned_limit = (
-                    half if state.learned_limit is None
-                    else min(state.learned_limit, half))
-                state.timeouts += 1
-                _LOGGER.warning(
-                    "record turn batch of %d rows hit the statement timeout — "
-                    "splitting into %d-row chunks and continuing this write "
-                    "(#17162)", rows, state.learned_limit)
                 try:
                     cursor.execute(
                         f"ROLLBACK TO SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
@@ -13470,6 +13624,26 @@ def _execute_adaptive_turn_statement(
                     raise _statement_error(
                         current, cleanup_exc, index, total,
                     ) from cleanup_exc
+                state.timeouts += 1
+                rows = len(spec.rows)
+                if rows == 1:
+                    # A transient stall can outlast the last split. Retry in
+                    # place without forcing unrelated later batches to singles.
+                    state.recovery = _TurnRecovery(
+                        _statement_error(current, exc, index, total), exc)
+                    _LOGGER.warning(
+                        "record turn insert timed out — retrying one row "
+                        "in the same transaction (#17162)")
+                    pending.insert(0, current)
+                    continue
+                half = (rows + 1) // 2
+                state.learned_limit = (
+                    half if state.learned_limit is None
+                    else min(state.learned_limit, half))
+                _LOGGER.warning(
+                    "record turn batch of %d rows hit the statement timeout — "
+                    "splitting into %d-row chunks and continuing this write "
+                    "(#17162)", rows, state.learned_limit)
                 pending[0:0] = list(spec.statements(state.learned_limit))
                 continue
             with contextlib.suppress(Exception):
@@ -13477,6 +13651,8 @@ def _execute_adaptive_turn_statement(
                     f"ROLLBACK TO SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
                 cursor.execute(
                     f"RELEASE SAVEPOINT {_ADAPTIVE_TURN_SAVEPOINT}")
+            if state.recovery is not None and _is_statement_timeout(exc):
+                raise state.recovery.error from state.recovery.cause
             raise _statement_error(current, exc, index, total) from exc
         else:
             try:
@@ -13491,6 +13667,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
            position: bool = True,
            allocate: bool = False,
            carried_positions: bool = False,
+           live_write: bool = False,
            derived: Mapping[int, Mapping[str, Any]] | None = None,
            adaptive_turn_batches: bool = False,
            ) -> ReplayReport:
@@ -13642,7 +13819,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                            start_seq=start_seq, position=position,
                            allocate=allocate,
                            carried_positions=carried_positions,
-                           derived=derived)
+                           live_write=live_write, derived=derived)
     except Exception as exc:
         # ⛔ MARK THE PHASE, NOT THE TYPE (#11783). Everything `replay_plan`
         # raises is raised BEFORE a single statement runs — that is what the
@@ -13720,6 +13897,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 cursor, statement, index=index, total=total,
                 state=adaptive_state)
             continue
+        if adaptive_state.recovery is not None:
+            adaptive_state.recovery.check(cursor)
         try:
             cursor.execute(statement.sql, statement.params)
             if is_allocation:
@@ -13762,6 +13941,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
             # keeps this module's attribution.
             if is_allocation and ra is not None:
                 ra.raise_named(exc, where="the position allocation")
+            if adaptive_state.recovery is not None and _is_statement_timeout(exc):
+                raise adaptive_state.recovery.error from adaptive_state.recovery.cause
             # ⛔ ATTRIBUTION, NOT A BARE RE-RAISE (#10620). The caller's wrap
             # (`RecordWriter.write`) used to name only the exception CLASS, so
             # the record's own log could not say which statement, table or
@@ -13795,7 +13976,10 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
             # `ON CONFLICT DO NOTHING`, so a duplicate is a `23505` that fails
             # the transaction and rolls the counter's increment back.
             _refuse_a_journal_collision(cursor, statement, index, total)
+    recovery = adaptive_state.recovery
     report = ReplayReport(events=len(records), statements=0)
+    if recovery is not None:
+        report._turn_recovery_deadline = recovery.deadline
     for statement in plan:
         if _JOURNAL_INSERT_PREFIX in statement.sql:
             continue
@@ -13886,6 +14070,11 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         session.applied = str(row[4]) == "1"
                         session.persisted = True
                         break
+    # The restore runs after the post-loop SQL too: those statements still hold
+    # the recovered turn locks and must stay under the recovery budget (#17162).
+    if recovery is not None and recovery.original_timeout is not None:
+        cursor.execute("SELECT set_config('statement_timeout', %s, true)",
+                       (recovery.original_timeout,))
     return report
 
 
@@ -13972,6 +14161,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
                 position: bool = True,
                 allocate: bool = False,
                 carried_positions: bool = False,
+                live_write: bool = False,
                 derived: Mapping[int, Mapping[str, Any]] | None = None,
                 ) -> list[Statement]:
     """Every statement a full replay emits, in order, WITHOUT executing any.
@@ -14048,7 +14238,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
         for index, record in enumerate(records):
             plan.extend(mutations_for(
                 record, org_id=org_id, graph_id=graph_id,
-                columns=columns, refused=refused,
+                columns=columns, refused=refused, live_write=live_write,
                 derived=(derived or {}).get(index), source_position=_SourceAllocation(index)))
         if records:
             plan.append(allocation_statement(
@@ -14075,7 +14265,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
         # the carried column is the reading.
         plan.extend(mutations_for(
             record, org_id=org_id, graph_id=graph_id,
-            columns=columns, refused=refused,
+            columns=columns, refused=refused, live_write=live_write,
             derived=(derived or {}).get(index),
             source_position=start_seq + index if position else None))
         if position:

@@ -1839,8 +1839,8 @@ def _seed_record(psycopg2, dsn: str, org: str, graph: str, rows) -> None:
                 else:
                     cur.execute(
                         f"INSERT INTO public.{table} (org_id, graph_id, node_key, "
-                        f"{column}) VALUES (%s, %s, %s, %s)",
-                        (org, graph, key, key))
+                        f"id, {column}) VALUES (%s, %s, %s, %s, %s)",
+                        (org, graph, key, key, key))
     finally:
         conn.close()
 
@@ -1858,8 +1858,9 @@ def live_graph(tmp_path, monkeypatch):
         "CREATE (p:Point {id: 'pt-live', embedding: $p}), "
         "(o:Object {id: 'obj-live', embedding: $o}), "
         "(sub:Subject {id: 'sub-live', embedding: $s}), "
-        "(e:Event {eventId: 'evt-live', embedding: $e}), "
-        "(src:Source {url: 'https://example.test/live', embedding: $src}), "
+        "(e:Event {id: 'evt-live', eventId: 'evt-live', embedding: $e}), "
+        "(src:Source {id: 'https://example.test/live', "
+        "url: 'https://example.test/live', embedding: $src}), "
         "(orphan:Object {id: 'obj-orphan', embedding: $o})",
         {"p": _vec(0.11), "o": _vec(0.22), "s": _vec(0.33),
          "e": _vec(0.44), "src": _vec(0.55)})

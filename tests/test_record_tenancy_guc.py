@@ -714,6 +714,10 @@ def test_the_migration_covers_every_record_table() -> None:
         # there is nothing to update: a row IS its event, and a re-written feed
         # row is a different event wearing the same `event_id`.
         "graph_event": frozenset({"SELECT", "INSERT"}),
+        # #17571 Stage 1 — append-only talking-point outcome receipts: evidence
+        # outlives projection mutations/deletes, and the recording role must
+        # neither update nor delete rows (tenant erasure cascades via org FK).
+        "outcome_sink_receipts": frozenset({"SELECT", "INSERT"}),
     }
     granted: dict[str, set[str]] = {t: set() for t in rp.THE_RECORD_TABLES}
     for privileges, table, grantees in re.findall(

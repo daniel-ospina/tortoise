@@ -21,12 +21,18 @@ cannot silently go stale when a new edge type is added.
 """
 from __future__ import annotations
 
+import ast
 import ipaddress
+import json
 import os
 import re
 import socket
-from collections.abc import Iterable, Mapping
+from bisect import bisect_left
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 # ── Filter keys (sdk.query / sdk.paginated_query) ─────────────────────────
@@ -572,7 +578,8 @@ def redact_error_with_env(e: BaseException, env_names: Iterable[str],
 #         anchored on the ``Authorization: Bearer`` header name / a bare
 #         ``bearer`` keyword; each keeps its anchor text in the output, so the
 #         record stays diagnostic. The AWS pair's ID half is covered by a
-#         vendor shape.
+#         vendor shape. Plain-text passwords (#17334) likewise require
+#         an explicit assignment or a constrained “password is” phrase.
 #         ⛔ The BARE ``bearer`` form is NOT value-shape-less — its body carries
 #         a credential-shape gate, because "any 24+ char space-free span" is not
 #         credential-shaped (#5471): it redacted hyphen/underscore-joined
@@ -664,8 +671,8 @@ def redact_error_with_env(e: BaseException, env_names: Iterable[str],
 # extensible by one anchored line when a new credential shape is adopted.
 # Shapes a reader may reach for and NOT find here, with the reason: ``ssh-rsa
 # AAAA…`` (a public key is not a secret), a bare 64-hex or 40-char base64 body
-# with no vendor prefix (matches prose), a plain ``password=…`` (the context
-# heuristic above), vendor prefixes with no fixed grammar to anchor on
+# with no vendor prefix (matches prose), vendor prefixes with no fixed grammar
+# to anchor on
 # (``dckr_pat_``, ``pypi-``), a connection URL on a scheme OUTSIDE
 # ``_CONNECTION_URL_SCHEMES`` (the closed allow-list's inherent property), and a
 # URL whose credential is a bare userinfo token with no ``:``
@@ -811,10 +818,11 @@ _CONNECTION_URL_PASSWORD_STOPS = "\"',;{}<>"
 #:   * ``$VAR`` / ``${VAR}`` — an unexpanded reference, not a value (trufflehog
 #:     skips ``$``-prefixed passwords for the same reason).
 #:   * ``<password>`` — the documentation placeholder form.
-_CONNECTION_URL_PLACEHOLDER = (
-    r"(?!(?:\*+|(?:%2[aA])+|\[redacted:[a-z0-9_]+\]"
-    r"|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]{0,64}>)@)"
+_URL_PLACEHOLDER_VALUE = (
+    r"(?:\*+|(?:%2[aA])+|\[redacted:[a-z0-9_]+\]"
+    r"|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]{0,64}>)"
 )
+_CONNECTION_URL_PLACEHOLDER = rf"(?!{_URL_PLACEHOLDER_VALUE}@)"
 
 #: The prefilter + the structural confirmation, in one anchored shape:
 #: ``scheme://user:password@host``.
@@ -971,8 +979,2416 @@ _CONNECTION_URL_REPLACEMENT = (
 # makes the span visibly incomplete rather than silently cut.
 _SK_TAIL = r"(?:[^\sA-Za-z0-9]+[A-Za-z0-9_./+=-]*)?"
 
+# #17334: match only the field and its separator. An explicit separator wins
+# even after "is", so "password is: ..." has the same grammar as "password: ...".
+_PASSWORD_PREFIX = rf"""(?ix)
+    (?:(?P<query>[?&])(?:[\w.-]{{1,64}}+=)*|(?<![^\s,;:"'`“‘({{\[$>@*|_~=])|(?<=\\u201[8c])|(?P<line>\\(?-i:[nrt])))
+    # Don't claim part of a URL username before the connection URL rule.
+    (?! (?<=\S\S) [^\s/?#:@]{{1,64}} : {_URL_PLACEHOLDER_VALUE}@ )
+    (?<!\[REDACTED:)
+    (?:
+        (?:[\w.-]{{0,64}}[_.-]|[\w.-]{{0,64}}\[|)(?:password|passwd|(?P<pwd>pwd))
+      |(?-i:[A-Z]{{2,64}})(?i:password|passwd|pwd)
+      |[A-Za-z][A-Za-z0-9]{{0,64}}(?-i:P)(?i:assword|asswd|wd)
+      |(?P<compound>[a-z][a-z0-9]{{1,64}})(?i:password|passwd|pwd)
+      |\\+u201[8c](?:password|passwd|pwd)
+    )
+    (?:\[[\w.-]{{0,32}}\])?\]?[*_~|]*+
+    (?(query) (?:[^\S\r\n]|\\+t)*+ = (?:[^\S\r\n]|\\+t)*+ |
+        (?> (?:(?P<key_quote>\\*["'”’`]|\\+u201[9d])(?:[ \t]*\])?)?
+            (?> (?: (?:[^\S\r\n]|\\+t|\\+u(?:00a0|2009|202f|3000|200[2-9a]))++ is (?:[^\S\r\n]|\\+t|\\+u(?:00a0|2009|202f|3000|200[2-9a]))*+ )?
+                (?:[^\S\r\n]|\\+t|\\+u(?:00a0|2009|202f|3000|200[2-9a]))*+ (?P<sep> := | :: | => | : | =(?!=) )[*_~|]*+ (?:[^\S\r\n]|\\+t|\\+u(?:00a0|2009|202f|3000|200[2-9a]))*+
+                (?:(?: := | :: | => | : | =(?!=) | [-–] )[*_~|]*+ (?:[^\S\r\n]|\\+t|\\+u(?:00a0|2009|202f|3000|200[2-9a]))++)?
+              | (?:[^\S\r\n]|\\+t|\\+u(?:00a0|2009|202f|3000|200[2-9a]))++ (?P<spoken>is|was) (?:[^\S\r\n]|\\+t|\\+u(?:00a0|2009|202f|3000|200[2-9a]))++ ) ) )
+"""
+_PASSWORD_FIELD = re.compile(_PASSWORD_PREFIX)
+_UNICODE_QUOTES = {r"\u201c": r"\u201d", r"\u2018": r"\u2019"}
+_QUOTE_PAIRS = {**_UNICODE_QUOTES, '"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", r'\"': r'\"'}
+# Escapes and runs of backticks are indivisible. A literal backtick inside
+# a code span cannot close a longer delimiter.
+_ESCAPE_OR_TICKS = r"\\u201[89cd]|\\[^\r\n]|`++"
+_QUOTE_EVENTS = re.compile(_ESCAPE_OR_TICKS + r"""|[\r\n"“”‘]|(?!(?<=\w)['’]\w)['’]""")
+_ESCAPED_QUOTE_OPENER = re.compile(r"""(?<!\\)(?:\\\\)*\\"|\\+['”’]""")
+_UNICODE_QUOTE_OPENER = re.compile(r"(\\+)u201([8c])")
+_REDACTED_VALUE = re.compile(r"\[REDACTED:[a-z0-9_]++\]")
+_MARKER_TAIL = re.compile(r"\[REDACTED:[a-z0-9_]++\]$")
+# A bare value has no escapes: a backslash is ordinary text unless it escapes
+# a quote/backtick/backslash, so `\ `, `\&`, `\;` must still break the field.
+# A JSON `\n` / `\r` / `\t` escape is a line boundary, like a raw newline.
+_BARE_ESCAPE = r"""\\u201[89cd]|\\["'`]|\\\\|`++"""
+_JSON_LINE_ESCAPE = r"\\[nrt]"
+_JSON_BREAKS = (r"\r", r"\n", r"\t")
+
+
+_QUOTE_CHARS = re.compile(r'["\'”’]')
+
+
+def _quote_event_run(text: str, event: re.Match[str]) -> int:
+    token = event[0]
+    if not token.startswith("\\"):
+        return 0  # pairs consumed by the lexer: an unescaped delimiter
+    quote_index = event.end() - 1
+    run_start = quote_index
+    while run_start > 0 and text[run_start - 1] == "\\":
+        run_start -= 1
+    return quote_index - run_start
+
+
+def _advance_quotes(text: str, start: int, stop: int, stack: list[str],
+                    runs: list[int] | None = None) -> None:
+    """Track enclosing quotes between fields, including JSON inside backticks."""
+    for event in _QUOTE_EVENTS.finditer(text, start, stop):
+        token = event[0]
+        if token in ("\r", "\n"):
+            stack.clear()
+            if runs is not None:
+                runs.clear()
+            continue
+        if not (token in _QUOTE_PAIRS or token.startswith("`")):
+            continue
+        run = _quote_event_run(text, event)
+        match = None
+        for idx in range(len(stack) - 1, -1, -1):
+            if stack[idx] == token and (runs is None or runs[idx] == run):
+                match = idx
+                break
+        if (match is None and runs is not None and token.startswith("\\")
+                and stack):
+            top = runs[-1]
+            if run != 2 * top + 1:
+                for idx in range(len(stack) - 1, -1, -1):
+                    if (stack[idx] == token and run >= runs[idx]
+                            and (run - runs[idx]) % 2 == 0):
+                        match = idx
+                        break
+        if match is not None:
+            del stack[match:]
+            if runs is not None:
+                del runs[match:]
+            continue
+        if token.startswith("`"):
+            if not any(item.startswith("`") and (runs is None or runs[idx] == run)
+                       for idx, item in enumerate(stack)):
+                stack.append(token)
+                if runs is not None:
+                    runs.append(run)
+        elif token in _QUOTE_PAIRS:
+            pos = event.start()
+            if token == r'\"' and '"' not in stack:
+                continue  # escaped delimiters enclose text inside JSON strings
+            if pos and text[pos - 1].isalnum():
+                continue  # e.g. James' password or a 20" display
+            closer = _QUOTE_PAIRS[token]
+            if not any(item == closer and (runs is None or runs[idx] == run)
+                       for idx, item in enumerate(stack)):
+                stack.append(closer)
+                if runs is not None:
+                    runs.append(run)
+
+
+def _line_break_matches(run_len: int, expected: int | frozenset[int]) -> bool:
+    return run_len == expected if isinstance(expected, int) else run_len in expected
+
+
+def _quoted_value_end(
+    text: str, start: int, closing: str, outer_closings: frozenset[str],
+    line_break_run: int | frozenset[int] = 1,
+) -> int:
+    """A clipped passphrase cannot cross a line or its enclosing string.
+
+    A JSON escaped line break is a line break: values never extend onto
+    another line (#17334), so an unterminated quote leaves the note after
+    it byte-identical.
+    """
+    if closing.lstrip("\\").startswith("u201"):
+        index = start
+        length = len(text)
+        base_run = (line_break_run if isinstance(line_break_run, int)
+                    else min(line_break_run))
+        enclosing_run = max(0, base_run - 1)
+        while index < length:
+            if text.startswith(closing, index):
+                return index
+            char = text[index]
+            if char in "\r\n":
+                return index
+            if char == '"':
+                run = index
+                while run > start and text[run - 1] == "\\":
+                    run -= 1
+                if index - run == enclosing_run and '"' in outer_closings:
+                    return run
+                index += 1
+                continue
+            if char == "\\":
+                run_end = index
+                while run_end < length and text[run_end] == "\\":
+                    run_end += 1
+                run_len = run_end - index
+                if run_end < length and text[run_end] in "nrt":
+                    if _line_break_matches(run_len, line_break_run):
+                        return index
+                elif (run_end < length and text[run_end] in "\"'”’"
+                      and run_len == enclosing_run and enclosing_run > 0):
+                    return index
+                index = run_end + 1 if run_end < length else run_end
+                continue
+            index += 1
+        return length
+    if closing.startswith("\\"):
+        return _escaped_quoted_value_end(
+            text, start, _backslash_layers(closing), closing[-1])
+    in_json = '"' in outer_closings
+    cursor = start
+    skip_until = start
+    for event in _QUOTE_EVENTS.finditer(text, start):
+        pos = event.start()
+        token = event[0]
+        if pos < skip_until and token and set(token) == {"\\"}:
+            continue
+        if token in ("\r", "\n"):
+            return pos
+        if token in outer_closings:
+            if token.startswith("\\"):
+                run_start = event.end() - 1
+                while run_start > 0 and text[run_start - 1] == "\\":
+                    run_start -= 1
+                return run_start
+            return pos
+        if token.startswith("\\"):
+            run_end = pos
+            while run_end < len(text) and text[run_end] == "\\":
+                run_end += 1
+            skip_until = run_end
+            if ((in_json or (isinstance(line_break_run, int)
+                             and line_break_run > 1)
+                     or not isinstance(line_break_run, int))
+                    and _line_break_matches(run_end - pos, line_break_run)
+                    and run_end < len(text)
+                    and text[run_end] in "nrt"):
+                return pos
+        if in_json and token in _JSON_BREAKS:
+            return pos
+        if pos < cursor or token != closing:
+            continue
+        if closing in ("'", '"') and text.startswith(closing, pos + 1):
+            cursor = pos + 2  # doubled YAML / CSV delimiter
+            continue
+        return pos
+    return len(text)
+
+
+def _unescape_char(char: str) -> str:
+    return {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}.get(char, char)
+
+
+def _backslash_layers(token: str) -> int:
+    run = len(token) - len(token.lstrip("\\"))
+    return run.bit_length()
+
+
+def _decoded_events(
+    text: str, start: int, layers: int,
+) -> Iterable[tuple[str, int, int]]:
+    """Decode JSON string escape layers, keeping each char's raw span."""
+    events: Iterable[tuple[str, int, int]] = (
+        (text[i], i, i + 1) for i in range(start, len(text))
+    )
+    for _ in range(layers):
+        def decode(source: Iterable[tuple[str, int, int]]) -> Iterable[tuple[str, int, int]]:
+            tokens = iter(source)
+            for char, raw_start, raw_end in tokens:
+                if char == "\\":
+                    nxt = next(tokens, None)
+                    if nxt is None:
+                        yield ("\\", raw_start, raw_end)
+                    else:
+                        yield (_unescape_char(nxt[0]), raw_start, nxt[2])
+                else:
+                    yield (char, raw_start, raw_end)
+
+        events = decode(events)
+    return events
+
+
+def _escaped_quoted_value_end(
+    text: str, start: int, layers: int, quote_char: str,
+) -> int:
+    """End of a quoted value in a JSON-escaped view."""
+    escaped = False
+    for char, raw_start, raw_end in _decoded_events(text, start, layers):
+        if raw_end == raw_start + 1 and text[raw_start] == '"':
+            return raw_start
+        if char in "\r\n\t":
+            return raw_start
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\":
+            escaped = True
+            continue
+        if char == quote_char:
+            return raw_start
+    return len(text)
+
+
+def _fence_key(token: str) -> str | int:
+    # Repeated lookups of a long outer run must not compare its bytes for
+    # every inner field. A backtick delimiter is identified by length alone.
+    return len(token) if token.startswith("`") else token
+
+
+def _fence_end(
+    positions: dict[str | int, deque[int]], start: int, fence: str, stack: list[str],
+    *, query: bool = False,
+) -> int | None:
+    """Find the next equal run before a line break or enclosing delimiter.
+
+    Unmatched fences leave the rest of the line available for other fields.
+    Searches move forward, so each indexed position is discarded at most once.
+    """
+    def next_position(token: str) -> int | None:
+        queue = positions.get(_fence_key(token))
+        while queue and queue[0] < start:
+            queue.popleft()
+        return queue[0] if queue else None
+
+    end = next_position(fence)
+    if end is None:
+        return None
+    boundaries = ("\r", "\n", *stack)
+    if query:
+        boundaries += ("&", "#")
+    if '"' in stack:
+        boundaries += _JSON_BREAKS
+    for token in boundaries:
+        stop = next_position(token)
+        if query and token != fence and token in ("'", '"', r'\"'):
+            queue = positions.get(token)
+            while (queue and len(queue) > 1 and queue[0] < end
+                   and queue[1] == queue[0] + len(token)):
+                queue.popleft()
+                queue.popleft()
+            stop = queue[0] if queue else None
+        if stop is not None and stop < end:
+            return None
+    return end
+
+
+# Commas and semicolons separate prose fields but are legal query bytes.
+_ESCAPED_PROSE = re.compile(r"\\u(?:201[34]|2026|3002)")
+_FIELD_BREAK = re.compile(
+    rf"""{_BARE_ESCAPE}|{_JSON_LINE_ESCAPE}|\\u(?:201[34]|2026|3002)|[\s,;<>—–。…]|&[\w.-]++=|["'”’]""")
+_QUERY_BREAK = re.compile(
+    rf"""{_BARE_ESCAPE}|{_JSON_LINE_ESCAPE}|\\u(?:201[34]|2026|3002)|[\s&#"'”’—–。…]""")
+# A query parameter value runs to its own delimiter, past any container inside it.
+_QUERY_TAIL_STOP = re.compile(r"\\u(?:201[34]|2026|3002)|[\s&#—–。…]")
+# A bracketed value under a JSON password key is replaced as a whole: judging
+# whether it is valid JSON would need bounds, and a bounded answer is where a
+# partial span came from. One linear bracket pass per escape layer answers
+# every lookup.
+_BRACKET_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’"}
+
+
+def _preceded_by_escape(text: str, index: int) -> bool:
+    """An odd backslash run right before ``index`` escapes that character."""
+    run = 0
+    pos = index - 1
+    while pos >= 0 and text[pos] == "\\":
+        run += 1
+        pos -= 1
+    return run % 2 == 1
+
+
+def _pop_bracket(
+    stack: list[tuple[int, str, int]], char: str, index: int, newlines: int,
+    ends: dict[int, tuple[int, bool]],
+) -> None:
+    if not stack or char != ("]" if stack[-1][1] == "[" else "}"):
+        stack.clear()
+        return
+    opener, _, opener_line = stack.pop()
+    ends[opener] = (index, newlines > opener_line)
+
+
+def _raw_container_spans(text: str) -> dict[int, tuple[int, bool]]:
+    """Every balanced bracket span in one linear pass."""
+    ends: dict[int, tuple[int, bool]] = {}
+    stack: list[tuple[int, str, int]] = []
+    quote = ""
+    escaped = False
+    newlines = 0
+    last_sig = ""
+    for index, char in enumerate(text):
+        if char in "\r\n":
+            escaped = False
+            newlines += 1
+            continue
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\" and quote in ('"', "'"):
+                escaped = True
+            elif char == quote:
+                quote = ""
+                last_sig = char
+            continue
+        if char in " \t":
+            continue
+        if char in _BRACKET_QUOTES:
+            if char in ("'", "‘") and index and text[index - 1].isalnum():
+                last_sig = char
+                continue
+            if char == '"' and _preceded_by_escape(text, index):
+                last_sig = char
+                continue
+            if stack and last_sig in "{[,:":
+                quote = _BRACKET_QUOTES[char]
+            last_sig = char
+            continue
+        if char in "[{":
+            if not _preceded_by_escape(text, index):
+                stack.append((index, char, newlines))
+        elif char in "]}":
+            _pop_bracket(stack, char, index + 1, newlines, ends)
+        last_sig = char
+    return ends
+
+
+def _enclosing_string_limit(text: str, start: int, *,
+                            closer: str | None = None,
+                            run: int = 0,
+                            quote_map: dict[tuple[str, int], list[int]] | None = None,
+                            line_breaks: list[int] | None = None) -> int:
+    """End of the enclosing string (plain or escaped), or line end."""
+    if closer is None:
+        index = start
+        while index < len(text):
+            char = text[index]
+            if char in "\r\n":
+                return index
+            if char == "\\":
+                index += 2
+                continue
+            if char == '"':
+                return index
+            index += 1
+        return len(text)
+    if quote_map is not None:
+        positions = quote_map.get((closer[-1], run))
+        quoted_end = len(text)
+        if positions:
+            index = bisect_left(positions, start)
+            if index < len(positions):
+                quoted_end = positions[index]
+        if line_breaks is not None:
+            index = bisect_left(line_breaks, start)
+            if index < len(line_breaks):
+                return min(quoted_end, line_breaks[index])
+        return quoted_end
+    for event in _QUOTE_EVENTS.finditer(text, start):
+        token = event[0]
+        if token in ("\r", "\n"):
+            return event.start()
+        if token == closer and _quote_event_run(text, event) == run:
+            return event.start()
+    return len(text)
+
+
+def _local_container_end(text: str, start: int, *,
+                         quote_run: int = 0,
+                         limit: int | None = None) -> tuple[int, bool] | None:
+    """Balanced bracket span from `start`, independent of outer quote state."""
+    opener = text[start]
+    closer = "]" if opener == "[" else "}"
+    depth = 0
+    index = start
+    quote = ""
+    escaped = False
+    stop = len(text) if limit is None else min(limit, len(text))
+    if text.find(closer, start + 1, stop) == -1:
+        return None
+    while index < stop:
+        char = text[index]
+        if char in "\r\n":
+            return None
+        if index - start > 4096:
+            return None
+        if char == "\\" and index + 1 < len(text):
+            run_end = index
+            while run_end < len(text) and text[run_end] == "\\":
+                run_end += 1
+            run_len = run_end - index
+            if (quote_run and run_end < len(text)
+                    and text[run_end] in "\"'”’"
+                    and run_len == quote_run):
+                return None  # closes the enclosing escaped string
+            if run_end < len(text) and text[run_end] in "nrt":
+                return None  # a decoded line break ends the value
+            index = run_end + 1 if run_end < len(text) else run_end
+            continue
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\" and quote in ('"', "'"):
+                escaped = True
+            elif char == quote:
+                quote = ""
+            index += 1
+            continue
+        if char in "\"'":
+            quote = char
+        elif char == "\\" and index + 1 < len(text):
+            index += 2
+            continue
+        elif char == opener:
+            depth += 1
+        elif char == closer:
+            depth -= 1
+            if depth == 0:
+                return index + 1, False
+        index += 1
+    return None
+
+
+def _escaped_container_spans(
+    text: str, layers: int,
+) -> dict[int, tuple[int, bool]]:
+    """Every balanced bracket span in a JSON-escaped view, one linear pass."""
+    ends: dict[int, tuple[int, bool]] = {}
+    stack: list[tuple[int, str, int]] = []
+    quote = ""
+    escaped = False
+    newlines = 0
+    last_sig = ""
+    for token, raw_start, raw_end in _decoded_events(text, 0, layers):
+        if raw_end == raw_start + 1:
+            raw_char = text[raw_start]
+            if raw_char == '"':
+                quote = ""
+                escaped = False
+                stack.clear()
+                last_sig = ""
+                continue  # an outer wrapper string boundary
+            if raw_char in "\r\n":
+                quote = ""
+                escaped = False
+                newlines += 1
+                continue
+        if token in "\r\n":
+            newlines += 1
+        if quote:
+            if escaped:
+                escaped = False
+            elif token == "\\" and quote in ('"', "'"):
+                escaped = True
+            elif token == quote:
+                quote = ""
+                last_sig = token
+            continue
+        if token in " \t\r\n":
+            continue
+        if escaped:
+            escaped = False
+            continue
+        if token == "\\":
+            escaped = True
+            continue
+        if token in _BRACKET_QUOTES:
+            if token in ("'", "‘") and last_sig.isalnum():
+                last_sig = token
+                continue
+            if stack and last_sig in "{[,:":
+                quote = _BRACKET_QUOTES[token]
+            last_sig = token
+            continue
+        if token in "[{":
+            stack.append((raw_start, token, newlines))
+        elif token in "]}":
+            _pop_bracket(stack, token, raw_end, newlines, ends)
+        last_sig = token
+    return ends
+
+
+def _decode_span(text: str, start: int, end: int, layers: int) -> str:
+    parts: list[str] = []
+    for token, raw_start, _ in _decoded_events(text, start, layers):
+        if raw_start >= end:
+            break
+        parts.append(token)
+    return "".join(parts)
+
+
+_QUERY_PARAM = re.compile(r"&[\w.-]{0,64}=")
+_PROSE_TAIL_BOUNDARIES = "—–。…"
+
+
+def _enclosing_quote_run(text: str, pos: int, stack: list[str],
+                         runs: list[int] | None = None,
+                         quote_map: dict[tuple[str, int], list[int]] | None = None,
+                         ) -> int:
+    """Backslash depth of the quote opening the string containing ``pos``."""
+    floor = max(0, pos - 512)
+    first = _QUOTE_CHARS.search(text, floor, pos)
+    if first is None:
+        return runs[-1] if runs else 0
+    ordered: list[int] = [first.start()]
+    ordered.extend(match.start()
+                   for match in _QUOTE_CHARS.finditer(text, first.end(), pos))
+
+    def quote_run_at(index: int) -> int:
+        run_start = index
+        while run_start > floor and text[run_start - 1] == "\\":
+            run_start -= 1
+        raw = index - run_start
+        return raw if raw % 2 else 0
+
+    by_run: dict[int, list[int]] = {}
+    for quote_index in ordered:
+        by_run.setdefault(quote_run_at(quote_index), []).append(quote_index)
+
+    def before(positions: list[int], limit: int) -> int:
+        index = bisect_left(positions, limit) - 1
+        return positions[index] if index >= 0 else -1
+
+    def structural_before(quote_index: int, run: int) -> bool:
+        probe = quote_index - run - 1
+        while probe >= floor and text[probe] in " \t":
+            probe -= 1
+        return probe < floor or text[probe] in "{[\n\r,:\t\""
+
+    memo: dict[tuple[int, int, int], bool] = {}
+
+    def valid_opener(quote_index: int, run: int, depth: int = 0) -> bool:
+        if run == 0:
+            return structural_before(quote_index, run)
+        if depth > 6:
+            return False
+        key = (quote_index, run, depth)
+        cached = memo.get(key)
+        if cached is not None:
+            return cached
+        parent_run = (run - 1) // 2
+        candidates = by_run.get(parent_run, ())
+        scan = before(candidates, quote_index - run)
+        found = False
+        while scan >= floor:
+            if structural_before(scan, parent_run):
+                probe = scan + 1
+                while probe < len(text) and text[probe] in " \t":
+                    probe += 1
+                opener_ok = (probe < len(text)
+                             and text[probe] in "{[\\")
+                if opener_ok and valid_opener(scan, parent_run, depth + 1):
+                    found = True
+                    break
+            scan = before(candidates, scan)
+        memo[key] = found
+        return found
+
+    def has_closer(quote_index: int, run: int) -> bool:
+        target = text[quote_index]
+        if quote_map is not None:
+            positions = quote_map.get((target, run), ())
+            return bisect_left(positions, pos) < len(positions)
+        for event in _QUOTE_EVENTS.finditer(text, pos):
+            token = event[0]
+            if token in ("\r", "\n"):
+                return False
+            if ((token == target or token[-1] == target)
+                    and _quote_event_run(text, event) == run):
+                return True
+        return False
+
+    index = before(ordered, pos)
+    while index >= floor:
+        run = quote_run_at(index)
+        if (structural_before(index, run) and valid_opener(index, run)
+                and (run == 0 or has_closer(index, run))):
+            return run
+        index = before(ordered, index)
+    if runs:
+        return runs[-1]
+    return 0
+
+
+_TABLE_LINE_START = re.compile(r"""(?:^|\n|\\n|[\"'])[ \t]*\|""")
+def _has_separator_row(line: str) -> bool:
+    """Linear check for a markdown table rule inside ``line``."""
+    index = 0
+    length = len(line)
+    while index < length:
+        start = index
+        while index < length and line[index] not in "\n\"'":
+            if line[index] == "\\" and line.startswith("\\n", index):
+                break
+            index += 1
+        segment = line[start:index].strip(" \t")
+        if (segment and "|" in segment and "-" in segment
+                and not (set(segment) - set("|-: \t"))):
+            return True
+        if index >= length:
+            break
+        index += 2 if line.startswith("\\n", index) else 1
+    return False
+
+
+def _marker_json_continues(text: str, end: int, *, braces: bool) -> bool:
+    """True when a JSON value still follows a marker: a closer or a next field.
+
+    Prose after a marker (`[REDACTED:password] end`, `... BP 120/80, "Mark"`)
+    or a bracketed note (`[REDACTED:password] is in [brackets]`) is not part
+    of the value. Only inside an object can a comma or an unclosed bracket
+    continue it.
+    """
+    token_start = end
+    while token_start < len(text) and text[token_start] in " \t.-_:!@#$%*+=/~^&":
+        token_start += 1
+    token_end = token_start
+    while (token_end < len(text) and not text[token_end].isspace()
+           and text[token_end] not in ",;\"'}]"):
+        token_end += 1
+    if (token_start >= len(text)
+            or not _PASSWORD_SIGNAL.search(text, token_start, token_end)):
+        return False
+    probe = end
+    has_alnum = False
+    while probe < len(text) and text[probe] not in "\r\n\"'":
+        char = text[probe]
+        if char.isalnum():
+            has_alnum = True
+        if char in "[{":
+            closing = "]" if char == "[" else "}"
+            depth = 1
+            scan = probe + 1
+            while scan < len(text) and text[scan] not in "\r\n\"'":
+                if text[scan] == char:
+                    depth += 1
+                elif text[scan] == closing:
+                    depth -= 1
+                    if depth == 0:
+                        break
+                scan += 1
+            if depth:
+                return braces  # an unclosed container inside an object
+            probe = scan + 1
+            continue
+        if char in "}]":
+            return braces and has_alnum
+        if char == "," and braces:
+            after = probe + 1
+            while after < len(text) and text[after] in " \t":
+                after += 1
+            if after >= len(text) or text[after] in "\"'\\{[(}]":
+                return True  # a next field follows the comma
+        probe += 1
+    return False
+
+
+def _container_tail_end(text: str, start: int, *, escaped: bool = False,
+                        json_container: bool = False,
+                        amp_boundary: bool = True,
+                        table: bool = False,
+                        braces_boundary: bool = True,
+                        stack: list[str] | None = None,
+                        quote_run: int = 0,
+                        line_break_run: int | frozenset[int] | None = None) -> int:
+    """End of an attached container tail token, or start when none."""
+    stop = len(text)
+    index = start
+    has_alnum = False
+    while index < stop:
+        char = text[index]
+        if char.isspace() or char in _PROSE_TAIL_BOUNDARIES:
+            break
+        if char in "\"'”’`":
+            break
+        if char == "|" and table:
+            break  # a table cell delimiter, not a continuation
+        if char in "])}":
+            if char == "}" and braces_boundary:
+                break
+            probe = index
+            while probe < stop and text[probe] in "])}":
+                probe += 1
+            following = text[probe:probe + 1]
+            if following == ":":
+                if not text[probe + 1:probe + 2].isalnum():
+                    break  # `]: note` closes; `):hunter2` keeps the token
+            elif (probe - index > 1
+                    or not following or following.isspace()
+                    or following in ",;)]}([{\"'`”’"
+                    or following in _PROSE_TAIL_BOUNDARIES
+                    or _QUERY_PARAM.match(text, probe)):
+                break
+            index = probe
+            continue
+        elif char == ",":
+            following = text[index + 1:index + 2]
+            if (index == start or not has_alnum or not following
+                    or following.isspace() or following in "\"'}]"):
+                break  # a separator: glued tails (`abc,def`) continue
+        elif char in ";<>":
+            if not (json_container and char == ";"):
+                break
+        elif char == "&" and (
+                escaped or (amp_boundary and _QUERY_PARAM.match(text, index))):
+            break
+        if char in "[{":
+            nested = _local_container_end(text, index, quote_run=quote_run)
+            if nested is None:
+                break
+            has_alnum = True
+            index = nested[0]
+            continue
+        if char == "\\" and index + 1 < stop:
+            run_end = index
+            while run_end < stop and text[run_end] == "\\":
+                run_end += 1
+            run_len = run_end - index
+            if run_end < stop and text[run_end] in "\"'”’":
+                if run_len == quote_run or quote_run == 0:
+                    break  # closes a string, or wraps prose in an open one
+                index = run_end + 1
+                continue
+            if (run_end < stop and text[run_end] == "u"
+                    and run_end + 5 <= stop):
+                token_end = run_end + 5
+                if stack and text[index:token_end] in stack:
+                    break
+                try:
+                    decoded = chr(int(text[run_end + 1:token_end], 16))
+                except ValueError:
+                    decoded = ""
+                if decoded:
+                    if decoded in _PROSE_TAIL_BOUNDARIES:
+                        break
+                    if decoded.isalnum():
+                        has_alnum = True
+                index = token_end
+                continue
+            nxt = text[run_end] if run_end < stop else ""
+            if nxt in "nrt":
+                break
+            index = run_end
+            continue
+        if char.isalnum():
+            has_alnum = True
+        index += 1
+    return index if has_alnum else start
+
+
+def _marker_span_has_text(text: str, index: int, end: int) -> bool:
+    """True when a quoted value carries a token after its marker."""
+    while index < end:
+        char = text[index]
+        if char == "\\" and index + 1 < end:
+            nxt = text[index + 1]
+            if nxt == "u" and index + 6 <= end:
+                try:
+                    decoded = chr(int(text[index + 2:index + 6], 16))
+                except ValueError:
+                    decoded = ""
+                if decoded.isalnum():
+                    return True
+                index += 6
+                continue
+            if _unescape_char(nxt).isalnum():
+                return True
+            index += 2
+            continue
+        if char.isalnum():
+            return True
+        index += 1
+    return False
+
+
+def _escaped_bare_value_end(text: str, start: int, layers: int) -> int:
+    """End of an unquoted value in an escaped-JSON field."""
+    line_runs = {1 << k for k in range(0, max(1, layers) + 1)}
+    pending_line_start: int | None = None
+    pending_line_end = -1
+    for token, raw_start, raw_end in _decoded_events(text, start, layers):
+        if pending_line_start is not None:
+            if token in "nrt" and raw_start == pending_line_end:
+                return pending_line_start
+            pending_line_start = None
+        if token == "\\" and raw_end - raw_start in line_runs:
+            pending_line_start = raw_start
+            pending_line_end = raw_end
+            continue
+        if token == "&" and re.match(r"&[\w.-]{1,64}=", text[raw_start:raw_start + 70]):
+            return raw_start
+        if token in "&#":
+            following = text[raw_end:raw_end + 1]
+            if following and (following.isalnum() or following in "_-"):
+                continue
+            return raw_start
+        if token.isspace() or token in ",;\"'”’}]":
+            return raw_start
+    return len(text)
+
+
+def _json_value_end(text: str, start: int, stack: list[str], *,
+                    break_ampersand: bool = False) -> int:
+    """A bare JSON-field value runs to its structural delimiter."""
+    index = start
+    length = len(text)
+    outer_string = '"' in stack or r'\"' in stack
+    while index < length:
+        char = text[index]
+        if char in "\r\n":
+            break
+        if char == "\\" and index + 1 < length:
+            nxt = text[index + 1]
+            if nxt in "nrt" and outer_string:
+                break
+            index += 2
+            continue
+        if char == "[":
+            marker = _REDACTED_VALUE.match(text, index)
+            if marker is not None:
+                index = marker.end()
+                continue
+        if char in ",}]":
+            if char == ",":
+                after = index + 1
+                while after < length and text[after] in " \t":
+                    after += 1
+                if (after < length
+                        and text[after] not in ",}]\"'\\{["
+                        and text[index + 1] not in " \t\r\n"
+                        and not re.match(r"[\w.-]{1,64}[ \t]*[:=]",
+                                         text[after:after + 72])):
+                    index += 1
+                    continue
+            break
+        if char == ";":
+            break
+        if char in " \t":
+            look = index + 1
+            while look < length and text[look] in " \t":
+                look += 1
+            if (look < length
+                    and (text[look] in "\"';:"
+                         or (_PASSWORD_SIGNAL.search(text, start, index)
+                             and not _REDACTED_VALUE.match(text, look)))):
+                break
+            index += 1
+            continue
+        if char == "&" and (break_ampersand or re.match(r"&[\w.-]{0,64}=", text[index:index + 70])):
+            break  # a query continuation, not part of the JSON value
+        if char == '"' and '"' in stack:
+            break
+        index += 1
+    while index > start and text[index - 1] in " \t":
+        index -= 1
+    return index
+_PASSWORD_SIGNAL = re.compile(r"[\d_@#$%*+=/~^&]|[.!](?=\w)")
+_PASSWORD_UNIT = (
+    r"(?:alphanumeric|char(?:acter)?s?|letters?|"
+    r"digits?|symbols?|words?|bytes?|bits?|days?|weeks?|months?|years?|hours?|"
+    r"minutes?|long|old|min|max)"
+)
+# A range needs a second endpoint or a comparison with a unit. The "to"
+# in "123456 to log in" introduces neither. All runs are possessive.
+_POLICY_MEASURE = re.compile(
+    r"(?:\d{1,2}\+?(?:\s*(?:[–-]|to|or)\s*\d{1,2}\+?)?\s*"
+    r"(?:characters?|letters?|digits?|symbols?|words?|days?|weeks?|months?|"
+    r"years?|hours?|minutes?|long|old)\b)",
+    re.IGNORECASE)
+_FILLER_WORDS = frozenset({
+    "set", "to", "now", "it", "that", "is", "be", "are", "was",
+    "were", "equal", "equals", "has", "been", "changed",
+})
+_LEAD_WORDS = frozenset({
+    "this", "the", "value", "secret", "token", "phrase", "passphrase",
+    "text", "field", "entry",
+})
+_PROSE_VALUE_WORDS = frozenset({
+    "a", "an", "and", "are", "as", "ask", "at", "be", "been", "being",
+    "but", "by", "can", "cannot", "change", "characters", "check", "click",
+    "could", "did", "do", "does", "enter", "for", "forgot", "from", "had",
+    "has", "have", "he", "help", "her", "here", "his", "if", "in", "is",
+    "it", "link", "local", "may", "might", "minimum", "must", "my", "new",
+    "not", "of", "on", "optional", "or", "our", "please", "policy",
+    "remember", "required", "reset", "said", "see", "sent", "she", "should",
+    "stored", "that", "the", "their", "then", "there", "these", "they",
+    "this", "those", "to", "update", "use", "visit", "was", "we", "were",
+    "will", "with", "would", "you", "your", "expires", "expire", "hidden",
+    "incorrect", "expired", "never", "soon", "auto-lock", "rotated",
+    "managed", "passed", "sensitive", "case", "security", "enabled",
+    "disabled", "valid", "invalid", "require", "requires", "up", "changed",
+    "correct", "wrong", "ok", "okay", "active", "inactive", "ready",
+    "updated", "created", "deleted", "shared", "visible", "safe", "secure",
+    "temporary", "permanent", "default", "standard", "weak", "strong",
+    "fine", "good", "bad", "email", "note", "call", "message", "contact",
+    "tell",
+})
+_PASSWORD_MEASURE = re.compile(rf"""(?ix)
+    \d++ (?: \+ | [–-]\d++ | ) (?: [ \t]++ | - )
+    (?: {_PASSWORD_UNIT}
+      | (?:to|or) [ \t]++ (?: \d++ | (?:more|fewer|less|above|below|under|over) [ \t]++ {_PASSWORD_UNIT} )
+    ) \b
+""")
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?+(?:[eE][+-]?[0-9]++)?+")
+
+
+def _bare_value_end(text: str, start: int, query: bool, stack: list[str],
+                    line_break_run: int | frozenset[int] = 1) -> int:
+    skip_until = start
+    for event in (_QUERY_BREAK if query else _FIELD_BREAK).finditer(text, start):
+        token = event[0]
+        if (event.start() < skip_until and token
+                and set(token) == {"\\"}):
+            continue
+        if token.startswith("\\"):
+            run_end = event.start()
+            while run_end < len(text) and text[run_end] == "\\":
+                run_end += 1
+            skip_until = run_end
+            if (text[run_end:run_end + 1] in "nrt"
+                    and re.match(r"[ \t]*[\w.-]{1,32}[ \t]*:",
+                                 text[run_end + 1:run_end + 40])):
+                return event.start()
+            if (("'" in stack or '"' in stack
+                 or not isinstance(line_break_run, int) or line_break_run > 1)
+                    and _line_break_matches(run_end - event.start(), line_break_run)
+                    and run_end < len(text)
+                    and text[run_end] in "nrt"):
+                return event.start()
+        if token in _JSON_BREAKS:
+            return event.start()
+        if _ESCAPED_PROSE.fullmatch(token):
+            return event.start()  # an escaped prose delimiter, not value text
+        if token.startswith("\\") and token not in stack:
+            continue  # escaped quote inside a bare value
+        if (token.startswith("\\") and event.start() == start
+                and len(token) == 2 and token[1] in "'\"”’`"):
+            following = text[event.end():event.end() + 1]
+            if (following and not following.isspace()
+                    and following not in ":;,)]}\"'"):
+                continue  # an escaped opener at the value head is data
+        if token.startswith("\\") and event.start() > start and text[event.start() - 1] == "\\":
+            if token in stack or token in _QUOTE_PAIRS.values():
+                following = text[event.end():event.end() + 1]
+                if following and (following.isalnum() or following in "_-"):
+                    continue  # an internal quote inside the bare value
+                run_start = event.start()
+                while run_start > start and text[run_start - 1] == "\\":
+                    run_start -= 1
+                return run_start
+            continue  # part of a deeper escape run
+        if token.startswith("`") and query and token not in stack:
+            continue  # an unmatched backtick is query data
+        if token == '"' and query and '"' not in stack:
+            if event.start() == start:
+                continue
+            following = text[event.end():event.end() + 1]
+            if following and (following.isalnum() or following in "_-"):
+                continue
+            tail_end = event.end()
+            while tail_end < len(text):
+                char = text[tail_end]
+                if (char.isspace() or char in "&#"
+                        or char in _PROSE_TAIL_BOUNDARIES):
+                    break
+                tail_end += 1
+            if _PASSWORD_SIGNAL.search(text, event.end(), tail_end):
+                continue
+            return event.end()
+        if token in ("”", "’") and query and token not in stack:
+            following = text[event.end():event.end() + 1]
+            if (following and (following.isalnum()
+                               or following in "_-’”’\"'")):
+                continue
+            tail_end = event.end()
+            while tail_end < len(text):
+                char = text[tail_end]
+                if (char.isspace() or char in "&#"
+                        or char in _PROSE_TAIL_BOUNDARIES):
+                    break
+                tail_end += 1
+            if _PASSWORD_SIGNAL.search(text, event.end(), tail_end):
+                continue
+            return event.end()
+        if token in _QUOTE_PAIRS.values() or token.startswith("`"):
+            if token in ("'", "’") and event.end() < len(text) and text[event.end()].isalnum():
+                continue  # an internal apostrophe
+            # An apostrophe is legal query data. Only a real wrapper can
+            # turn it into a terminator (e.g. 'https://...?password=abc').
+            if token == "'" and query:
+                following = text[event.end():event.end() + 1]
+                if token not in stack or (following and not following.isspace()
+                                          and following not in ",;:.)]}"):
+                    continue
+            elif token not in stack:
+                if query:
+                    return event.end()  # consume a stray delimiter, never reopen it
+                continue
+        return event.start()
+    return len(text)
+
+
+def _trim_password_punctuation(text: str, start: int, end: int) -> int:
+    """Keep trailing delimiters intact, including their escape if present."""
+    while end > start and (text[end - 1] in """.])}"'`,"""
+                             or text[end - 1] in "*|~"):
+        closing = text[end - 1]
+        if closing == ")" and end - start >= 2 and text[end - 2] == "(":
+            break
+        if (closing == "]" and end - start >= 11
+                and _MARKER_TAIL.search(text[max(start, end - 128):end])):
+            break  # a marker's closing bracket is not punctuation
+        end -= 1
+        if text[end] in "\"'`":
+            quote_end = end
+            pos = quote_end
+            while pos > start and text[pos - 1] == "\\":
+                pos -= 1
+            if (pos < quote_end and quote_end + 1 < len(text)
+                    and text[quote_end + 1] in ",}]"):
+                end = pos  # the whole escape closes an enclosing JSON value
+            else:
+                end -= (quote_end - pos) % 2
+    return end
+
+
+class _RedactionSpan(NamedTuple):
+    start: int
+    end: int
+    quote: str = ""
+
+
+_QUERY_EVENT = re.compile(r"""\\++(?:["'”’]|u201[89cd]|[nrt])?|`++|[&#\r\n"'‘’“”]""")
+_WORD_CHAR = re.compile(r"\w")
+
+
+def _query_wrapper(
+    text: str, start: int, stack: list[str], positions: dict[str | int, deque[int]],
+) -> tuple[int, int, int] | None:
+    """Preserve a complete wrapper only within a single query parameter.
+
+    An unmatched quote is ordinary query data. Stop at the next parameter
+    even inside pasted JSON, without searching the rest of the message.
+    """
+    first = _QUERY_EVENT.match(text, start)
+    if first is None:
+        return None
+    opener = first[0]
+    closing = opener if opener.startswith("`") else _QUOTE_PAIRS.get(opener)
+    if unicode_match := _UNICODE_QUOTE_OPENER.fullmatch(opener):
+        closing = unicode_match.group(1) + "u201" + ("d" if unicode_match.group(2) == "c" else "9")
+    elif opener.endswith(("u2019", "u201d")):
+        # A JSON-encoded backslash plus a curly quote is a symmetric
+        # delimiter. A quote alone has a power-of-two escape run.
+        slashes = len(opener) - 5
+        if slashes & (slashes - 1):
+            closing = opener
+    if closing is None:
+        if not _ESCAPED_QUOTE_OPENER.fullmatch(opener):
+            return None
+        closing = opener
+    if opener in stack and (first.end() == len(text) or text[first.end()].isspace()
+                            or text[first.end()] in ":;,.!?)]}"):
+        return None
+    if not positions:
+        # Index once. A question mark is legal query data, so a failed search
+        # must not rescan the suffix for each later ?password= on this line.
+        for event in _QUERY_EVENT.finditer(text, start):
+            token = event[0]
+            pos = event.start()
+            if token.startswith("\\") and token.endswith(("'", '"')):
+                # A delimiter at escape depth d uses 2**d - 1 slashes.
+                # Earlier pairs encode literal backslashes in the value.
+                width = len(token) & -len(token)
+                pos = event.end() - width
+                token = token[-width:]
+            elif token.endswith(("u2019", "u201d")):
+                slashes = len(token) - 5
+                width = (slashes & -slashes) + 5
+                pos = event.end() - width
+                token = token[-width:]
+            elif token.endswith(("”", "’")):
+                pos = event.end() - 1
+                token = token[-1]
+            if pos != event.start():
+                # A matching opener may use the entire escaped delimiter.
+                positions[event[0]].append(event.start())
+            if (token in ("'", "’", r"\u2019") and pos and _WORD_CHAR.match(text, pos - 1)
+                    and _WORD_CHAR.match(text, event.end())):
+                continue  # apostrophe within a word
+            positions[_fence_key(token)].append(pos)
+    end = _fence_end(positions, first.end(), closing, stack, query=True)
+    # Only closers inside the value can be doubled. An empty pair includes
+    # the opener, so its single remaining quote still closes the field.
+    while (end is not None and closing not in stack and closing.endswith(("'", '"'))
+           and text.startswith(closing, end + len(closing))):
+        later = _fence_end(positions, end + 2 * len(closing), closing, stack, query=True)
+        if later is None:
+            break  # adjacent field and wrapper closers at a deeper JSON layer
+        end = later
+    if end is None:
+        return None
+    return first.end(), end, end + len(closing)
+
+
+def _key_after_object_sep(text: str, key_start: int, key_quote: str) -> bool:
+    """A quoted key sits right after a JSON member separator."""
+    index = key_start - len(key_quote) - 1
+    while index >= 0 and text[index] in " \t\r\n":
+        index -= 1
+    return index >= 0 and text[index] in "{,"
+
+
+class _BraceDepth:
+    """Track unclosed object depth up to an index in one forward pass."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.pos = 0
+        self.depth = 0
+        self.stack: list[str] = []
+
+    def at(self, stop: int) -> int:
+        text = self.text
+        while self.pos < stop:
+            event = _QUOTE_EVENTS.search(text, self.pos, stop)
+            chunk_end = event.start() if event is not None else stop
+            if not self.stack:
+                chunk = text[self.pos:chunk_end]
+                self.depth = max(0, self.depth + chunk.count("{") - chunk.count("}"))
+            if event is None:
+                self.pos = stop
+                break
+            token = event.group(0)
+            if token in ("\r", "\n"):
+                self.stack.clear()
+            elif token in self.stack:
+                del self.stack[self.stack.index(token):]
+            elif token in _QUOTE_PAIRS:
+                closer = _QUOTE_PAIRS[token]
+                if closer not in self.stack:
+                    self.stack.append(closer)
+            self.pos = event.end()
+        return self.depth
+
+
+def _key_is_indexed(text: str, start: int) -> bool:
+    """A quoted key under a bracket is a subscript, not a JSON field."""
+    index = start - 1
+    if index < 0 or text[index] not in "\"'”’":
+        return False
+    quote = text[index]
+    paired = {"\"": "\"", "'": "'", "”": "”", "’": "’"}[quote]
+    index -= 1
+    while index >= 0 and text[index] in " \t\\":
+        index -= 1
+    if not (index >= 0 and text[index] == "["):
+        return False
+    probe = start
+    while (probe < len(text)
+           and (text[probe].isalnum() or text[probe] in "_.-[]")):
+        probe += 1
+    if probe >= len(text) or text[probe] != paired:
+        return False
+    probe += 1
+    while probe < len(text) and text[probe] in " \t":
+        probe += 1
+    return probe < len(text) and text[probe] == "]"
+
+
+_YAML_VALUE_PREFIX = re.compile(r"(?:&[^\s,;]{1,1023}|![^\s,;]{1,1023})[ \t]+")
+_YAML_BLOCK = re.compile(
+    r"[|>](?:[+-][1-9]?|[1-9][+-]?)?(?=[ \t]*(?:#[^\r\n]*)?"
+    r"(?:(?:\r\n|\r|\n)|(?:\\+r)?\\+n|$))")
+_YAML_SPACING = re.compile(r"[ \t]*(?:#[^\r\n]*)?")
+_YAML_KEYISH = re.compile(r"[ \t]*(?:-[ \t]+)?[\w.-]+[ \t]*:(?:[ \t]|$)")
+_YAML_BREAK = re.compile(r"(?:\r\n|\r|\n|(?:\\+r)?\\+n)")
+_REAL_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_KNOWN_TYPE_NAMES = frozenset({
+    "str", "int", "float", "bool", "bytes", "bytearray", "complex",
+    "object", "list", "dict", "tuple", "set", "frozenset", "Any",
+    "Optional", "Union", "Sequence", "Mapping", "Iterable", "Callable",
+    "SecretStr", "None",
+})
+_TYPE_ATOM_NAME = re.compile(r"(?:[A-Za-z_][\w-]*\.)*([A-Za-z_][\w-]*)")
+_TYPE_UNION = re.compile(r"[ \t]*\|[ \t]*")
+_TYPE_EQUALS = re.compile(r"([ \t]*)=([ \t]*)")
+_TYPE_ANNOTATION_LIMIT = 1024
+
+
+def _scan_type_atom(text: str, index: int, limit: int) -> tuple[int, str, str] | None:
+    """End and names of one annotation atom, with bounded balanced generics."""
+    match = _TYPE_ATOM_NAME.match(text, index, limit)
+    if match is None:
+        return None
+    end = match.end()
+    last = match.group(1)
+    if end < limit and text[end] == "[":
+        depth = 0
+        probe = end
+        budget = limit - end
+        quote = ""
+        escaped_quote = False
+        while probe < limit and budget > 0:
+            char = text[probe]
+            if quote:
+                if escaped_quote:
+                    if char == "\\":
+                        run_end = probe
+                        while run_end < limit and text[run_end] == "\\":
+                            run_end += 1
+                        if run_end < limit and text[run_end] == quote:
+                            quote = ""
+                            escaped_quote = False
+                            budget -= run_end + 1 - probe
+                            probe = run_end + 1
+                            continue
+                        if run_end < limit:
+                            budget -= run_end - probe
+                            probe = run_end
+                            continue
+                        return None
+                    if char == quote:
+                        quote = ""
+                    probe += 1
+                    budget -= 1
+                    continue
+                if char == "\\":
+                    probe += 2
+                    budget -= 2
+                    continue
+                if char == quote:
+                    quote = ""
+                probe += 1
+                budget -= 1
+                continue
+            if char in "\r\n":
+                return None
+            if char == "\\":
+                run_end = probe
+                while run_end < limit and text[run_end] == "\\":
+                    run_end += 1
+                if run_end < limit and text[run_end] in "\"'":
+                    quote = text[run_end]
+                    escaped_quote = True
+                    budget -= run_end + 1 - probe
+                    probe = run_end + 1
+                    continue
+                if run_end < limit:
+                    budget -= run_end - probe
+                    probe = run_end
+                    continue
+                return None
+            if char in "\"'":
+                quote = char
+                escaped_quote = False
+            elif char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    probe += 1
+                    end = probe
+                    break
+            probe += 1
+            budget -= 1
+        if depth != 0 or quote:
+            return None
+    return end, match.group(0), last
+
+
+def _type_annotation_end(text: str, start: int) -> int | None:
+    """End of a typed assignment prefix (`<type> = `), or None."""
+    limit = min(len(text), start + _TYPE_ANNOTATION_LIMIT)
+    index = start
+    recognized = False
+    underscore_name = False
+    while True:
+        atom = _scan_type_atom(text, index, limit)
+        if atom is None:
+            prefix = _TYPE_ATOM_NAME.match(text, index, limit)
+            if (prefix is not None and prefix.end() < limit
+                    and text[prefix.end()] == "["):
+                return -1  # annotation-like with an unresolved generic bound
+            return None
+        end, full, last = atom
+        if last in _KNOWN_TYPE_NAMES or last[:1].isupper():
+            recognized = True
+        if "_" in full or "-" in full:
+            underscore_name = True
+        index = end
+        union = _TYPE_UNION.match(text, index, limit)
+        if union is None:
+            break
+        index = union.end()
+    equals = _TYPE_EQUALS.match(text, index, limit)
+    if equals is None:
+        return None
+    ws_before = bool(equals.group(1))
+    end = equals.end()
+    if recognized:
+        return end
+    # An unrecognized name is an annotation only when it reads like one: a
+    # space before `=`, or a quoted/container RHS, plus a value after.
+    if not ws_before and (end >= len(text)
+                          or text[end] not in "\"'`“”‘’[{"):
+        return None
+    if end >= len(text) or text[end] in "\r\n":
+        return None
+    rhs = text[end:min(len(text), end + 80)]
+    if not rhs:
+        return None
+    if rhs[0] in "\"'`“”‘’[{":
+        return end
+    token_match = re.match(r"[^\s,;]+", rhs)
+    first = token_match.group(0) if token_match else ""
+    if not first:
+        return None
+    has_alpha = any(ch.isalpha() for ch in first)
+    if (has_alpha
+            and (_PASSWORD_SIGNAL.search(first)
+                 or (first.isalpha() and first.islower()
+                     and first not in _PROSE_VALUE_WORDS)
+                 or (first.isalpha() and not first.islower()
+                     and not first.istitle() and not first.isupper()))):
+        return end
+    if underscore_name and _PASSWORD_SIGNAL.search(first):
+        return end
+    return None
+
+
+def _annotation_equals_end(text: str, start: int) -> int | None:
+    """Fallback end for a typed-looking left side ending in ` = <value>`."""
+    line_ends = [index for index in (text.find("\n", start),
+                                     text.find("\r", start)) if index != -1]
+    limit = min([len(text), start + 128, *line_ends])
+    if _REDACTED_VALUE.match(text, start) is not None:
+        return None
+    match = re.search(r"[ \t]+=[ \t]+", text[start:limit])
+    if match is None:
+        return None
+    lhs = text[start:start + match.start()]
+    if not lhs or re.search(r"[\s=]", lhs):
+        return None
+    if "[" not in lhs and "]" not in lhs and "{" not in lhs and "}" not in lhs:
+        return None
+    end = start + match.end()
+    if end >= len(text) or text[end] in "\r\n":
+        return None
+    rhs = text[end:min(len(text), end + 80)]
+    first = rhs.split(None, 1)[0] if rhs.split(None, 1) else ""
+    if not first:
+        return None
+    if (first[0] in "\"'`“”‘’[{"
+            or _PASSWORD_SIGNAL.search(first)
+            or (first.isalpha() and first.islower()
+                and first not in _PROSE_VALUE_WORDS)
+            or (first.isalpha() and not first.islower()
+                and not first.istitle() and not first.isupper())):
+        return end
+    return None
+
+
+def _yaml_block_content(line: str) -> bool:
+    """An unindented first line carries a value, not prose or a table row."""
+    stripped = line.lstrip(" \t")
+    if not stripped or stripped.startswith("|"):
+        return False
+    if " " not in stripped and "\t" not in stripped:
+        return True
+    return bool(_PASSWORD_SIGNAL.search(line))
+
+
+def _yaml_block_end(text: str, start: int, *, in_string: bool = False) -> int | None:
+    """End of a YAML block scalar's indented body, or None when empty."""
+    header = _YAML_BLOCK.match(text, start)
+    if header is None:
+        return None
+    after = header.end()
+    spacing = _YAML_SPACING.match(text, after)
+    pos = spacing.end() if spacing else after
+    delimiter = _YAML_BREAK.match(text, pos)
+    if delimiter is None:
+        return None
+    escaped_mode = "\\" in delimiter.group(0)
+    line_start = text.rfind("\n", 0, start) + 1
+    if escaped_mode:
+        scan = start
+        while scan > 0:
+            char = text[scan - 1]
+            if char in "\r\n":
+                break
+            if char == '"' and not _preceded_by_escape(text, scan - 1):
+                break
+            if char in "nr" and scan >= 2:
+                pos_bs = scan - 1
+                while pos_bs > 0 and text[pos_bs - 1] == "\\":
+                    pos_bs -= 1
+                if pos_bs < scan - 1:
+                    break
+            scan -= 1
+        line_start = scan
+    header_line = text[line_start:start]
+    stripped_header = header_line.lstrip(" \t")
+    base_indent = len(header_line) - len(stripped_header)
+    seq_item = stripped_header.startswith("-")
+    if seq_item:
+        rest = stripped_header[1:]
+        base_indent += 1 + len(rest) - len(rest.lstrip(" \t"))
+    index = delimiter.end()
+    quote_limit = len(text)
+    if escaped_mode and in_string:
+        probe = delimiter.end()
+        while probe < len(text):
+            found = text.find('"', probe)
+            if found == -1:
+                break
+            if not _preceded_by_escape(text, found):
+                quote_limit = found
+                break
+            probe = found + 1
+    end: int | None = None
+    body_break = _YAML_BREAK if escaped_mode else _REAL_LINE_BREAK
+    while index < quote_limit:
+        separator = body_break.search(text, index)
+        if separator is None or separator.start() >= quote_limit:
+            stop, next_index = quote_limit, None
+        else:
+            stop = separator.start()
+            next_index = separator.end()
+        line = text[index:stop]
+        if line.strip():
+            indent = len(line) - len(line.lstrip(" \t"))
+            if (indent <= base_indent
+                    and not (end is None and indent == base_indent
+                             and not _YAML_KEYISH.match(line)
+                             and (seq_item or _yaml_block_content(line)))):
+                break
+            end = stop
+        if next_index is None:
+            break
+        index = next_index
+    return end
+
+
+def _line_escape_run(text: str, match_start: int) -> int:
+    run = 0
+    pos = match_start
+    while pos >= 0 and text[pos] == "\\":
+        run += 1
+        pos -= 1
+    return run
+
+
+def _is_shell_cwd(text: str, start: int) -> bool:
+    index = start
+    if index < len(text) and text[index] in "\"'":
+        index += 1
+    if index >= len(text):
+        return False
+    if text[index] in "/~":
+        return True
+    return (text[index].isalpha() and index + 2 < len(text)
+            and text[index + 1] == ":" and text[index + 2] in "\\/")
+
+
+def _filler_inner_has_prose(inner: str) -> bool:
+    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", inner)
+    if not words:
+        return False
+    for word in words:
+        base = re.split(r"['’]", word, maxsplit=1)[0]
+        if (base.istitle() or base.isupper() or base.lower() in _PROSE_VALUE_WORDS
+                or word.lower() in _PROSE_VALUE_WORDS):
+            return True
+    return False
+
+
+def _filler_quoted_has_prose(inner: str) -> bool:
+    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", inner)
+    if len(words) <= 1:
+        return False
+    if any(re.fullmatch(r"[A-Z][a-z]+['’]s?", word) for word in words):
+        return True  # a possessive proper name (e.g. "Mark's birthday")
+    return all(word.lower() in _PROSE_VALUE_WORDS for word in words)
+
+
+def _filler_lead_ahead(text: str, end: int) -> int:
+    """End of a prose lead-in (`this is`, `the value is`), or 0."""
+    lead = re.match(
+        r"[ \t]+(?:[a-z][a-z'’-]*[ \t]+){0,2}"
+        r"(?:is|was|equals?|been|be)[ \t]+",
+        text[end:end + 96])
+    return end + lead.end() if lead is not None else 0
+
+
+def _lead_candidate_is_secret(text: str, start: int, end: int) -> bool:
+    """A lead-in candidate is explicit (signal or quoted/container)."""
+    if _PASSWORD_SIGNAL.search(text, start, end):
+        return True
+    if start > 0 and text[start - 1] in "\"'“”‘’`([{":
+        return True
+    return start < len(text) and text[start] in "[{"
+
+
+def _lead_has_value(text: str, start: int) -> bool:
+    """A non-filler token follows the copula, so the lead word was phrasing."""
+    pos = start
+    limit = min(len(text), start + 128)
+    while pos < limit and text[pos] not in "\r\n":
+        char = text[pos]
+        if char in " \t,;":
+            pos += 1
+            continue
+        word = re.match(r"[A-Za-z]+", text[pos:pos + 64])
+        if word and word.group(0).lower() in _FILLER_WORDS:
+            pos += word.end()
+            tail = re.match(r"['’]s?", text[pos:pos + 4])
+            if tail:
+                pos += tail.end()
+            continue
+        return True
+    return False
+
+
+def _at_enclosing_close(
+    text: str, index: int, closings: frozenset[str],
+) -> bool:
+    """True when an unescaped enclosing closing quote starts at ``index``."""
+    return bool(closings) and any(
+        text.startswith(closing, index)
+        and not _preceded_by_escape(text, index)
+        for closing in closings)
+
+
+def _filler_secret_span(
+    text: str, end: int, *, spoken: bool = False,
+    stack: list[str] | None = None,
+    line_break_run: int | frozenset[int] = 1,
+    quote_run: int = 0,
+) -> tuple[int, int] | None:
+    """A secret-like token after filler words such as 'is set to'."""
+    pos = end
+    closings = frozenset(stack or ())
+    while pos < len(text):
+        if text[pos] in "\r\n":
+            return None
+        if text[pos] in " \t,;":
+            pos += 1
+            continue
+        suffix = re.match(r"['’]s?[ \t]+", text[pos:pos + 16])
+        if suffix:
+            pos += suffix.end()
+            continue
+        if _at_enclosing_close(text, pos, closings):
+            return None
+        char = text[pos]
+        escaped_opener = _ESCAPED_QUOTE_OPENER.match(text, pos)
+        if escaped_opener is not None:
+            opener = escaped_opener.group(0)
+            start = pos + len(opener)
+            stop = _quoted_value_end(
+                text, start, opener, closings,
+                line_break_run=line_break_run)
+            inner = text[start:stop]
+            if inner and not _REDACTED_VALUE.fullmatch(text, start, stop):
+                if (_POLICY_MEASURE.match(text, start)
+                        or _PASSWORD_MEASURE.match(text, start)):
+                    return None
+                if (not _PASSWORD_SIGNAL.search(inner)
+                        and _filler_quoted_has_prose(inner)):
+                    return None
+                return start, stop
+            return None
+        if char in "\"'“‘":
+            closer = _QUOTE_PAIRS.get(char, char)
+            if char in closings or closer in closings:
+                return None
+            stop = _quoted_value_end(
+                text, pos + 1, closer, closings,
+                line_break_run=line_break_run)
+            inner = text[pos + 1:stop]
+            if inner and not _REDACTED_VALUE.fullmatch(text, pos + 1, stop):
+                if (_POLICY_MEASURE.match(text, pos + 1)
+                        or _PASSWORD_MEASURE.match(text, pos + 1)):
+                    return None
+                if (not _PASSWORD_SIGNAL.search(inner)
+                        and _filler_quoted_has_prose(inner)):
+                    return None
+                return pos + 1, stop
+            return None
+        if char in "([{":
+            closer = {"(": ")", "[": "]", "{": "}"}[char]
+            depth = 0
+            closed_at = -1
+            for index in range(pos, min(len(text), pos + 256)):
+                if text[index] in "\r\n":
+                    break
+                if _at_enclosing_close(text, index, closings):
+                    break
+                if text[index] == char:
+                    depth += 1
+                elif text[index] == closer:
+                    depth -= 1
+                    if depth == 0:
+                        closed_at = index
+                        break
+            if closed_at == -1:
+                token_end = pos + 1
+                while (token_end < len(text)
+                       and not text[token_end].isspace()
+                       and text[token_end] not in ",;\"'”’]})>"
+                       and not _at_enclosing_close(
+                           text, token_end, closings)):
+                    if text[token_end] == "\\":
+                        run_end = token_end
+                        while run_end < len(text) and text[run_end] == "\\":
+                            run_end += 1
+                        if (run_end < len(text)
+                                and text[run_end] in "\"'”’`"):
+                            break
+                        token_end = run_end
+                        continue
+                    token_end += 1
+                inner = text[pos + 1:token_end]
+                if not inner:
+                    return None
+                if (_POLICY_MEASURE.match(text, pos + 1)
+                        or _PASSWORD_MEASURE.match(text, pos + 1)):
+                    return None
+                if (not _PASSWORD_SIGNAL.search(inner)
+                        and _filler_inner_has_prose(inner)):
+                    return None
+                if char in "[{":
+                    return pos, token_end
+                return pos + 1, token_end
+            index = closed_at
+            inner = text[pos + 1:index]
+            if (not inner
+                    or _REDACTED_VALUE.fullmatch(text, pos, index + 1)
+                    or _REDACTED_VALUE.fullmatch(text, pos + 1, index)):
+                if (char in "[{" and inner
+                        and _REDACTED_VALUE.fullmatch(text, pos, index + 1)):
+                    tail_end = _container_tail_end(
+                        text, index + 1, stack=stack or None,
+                        line_break_run=line_break_run)
+                    if (tail_end > index + 1
+                            and text[index + 1] not in ")]}"
+                            and _marker_span_has_text(
+                                text, index + 1, tail_end)
+                            and (text[index + 1].isalnum()
+                                 or _PASSWORD_SIGNAL.search(
+                                     text, index + 1, tail_end))):
+                        return pos, tail_end
+                return None
+            if (_POLICY_MEASURE.match(text, pos + 1)
+                    or _PASSWORD_MEASURE.match(text, pos + 1)):
+                return None
+            if (not _PASSWORD_SIGNAL.search(inner)
+                    and _filler_inner_has_prose(inner)):
+                return None
+            if char in "[{":
+                tail_end = _container_tail_end(
+                    text, index + 1, stack=stack or None,
+                    line_break_run=line_break_run)
+                return pos, tail_end
+            return pos + 1, index
+        word = re.match(r"[A-Za-z]+", text[pos:pos + 64])
+        if word and word.group(0).lower() in _FILLER_WORDS:
+            pos += word.end()
+            tail = re.match(r"['’]s?", text[pos:pos + 4])
+            if tail:
+                pos += tail.end()
+            continue
+        if (word and word.group(0).islower()
+                and word.group(0).lower() in _LEAD_WORDS
+                and re.match(r"[ \t]+(?:is|was|equals?|been|be)\b",
+                             text[pos + word.end():pos + word.end() + 24])):
+            pos += word.end()
+            continue
+        token_end = pos
+        while (token_end < len(text) and not text[token_end].isspace()
+               and text[token_end] not in ",;\"'”’]})>"
+               and not _at_enclosing_close(text, token_end, closings)):
+            if text[token_end] == "\\":
+                run_end = token_end
+                while run_end < len(text) and text[run_end] == "\\":
+                    run_end += 1
+                if (run_end < len(text) and text[run_end] in "\"'”’`"
+                        and run_end - token_end == quote_run
+                        and quote_run):
+                    token_end = run_end - quote_run
+                    break
+                if quote_run:
+                    token_end = run_end
+                    continue
+                if run_end < len(text) and text[run_end] in "\"'”’`":
+                    break
+                token_end = run_end
+                continue
+            token_end += 1
+        if token_end <= pos:
+            return None
+        if (_POLICY_MEASURE.match(text, pos)
+                or _PASSWORD_MEASURE.match(text, pos)):
+            return None
+        candidate_end = _trim_password_punctuation(text, pos, token_end)
+        candidate = text[pos:candidate_end]
+        if not candidate:
+            return None
+        if _PASSWORD_SIGNAL.search(candidate):
+            return pos, candidate_end
+        if spoken:
+            return None  # ambiguous bare alphabetic words are prose in 'is'
+        if word is None:
+            return None
+        if re.fullmatch(r"[A-Za-z]+[.,!?;:]*", candidate):
+            base = word.group(0)
+            if (base.lower() in _PROSE_VALUE_WORDS
+                    or base.istitle() or base.isupper()):
+                return None
+            return pos, pos + len(base)
+        if re.fullmatch(r"[a-z]+(?:-[a-z]+)+", candidate):
+            if candidate.lower() in _PROSE_VALUE_WORDS:
+                return None
+            return pos, candidate_end
+        return None
+    return None
+
+
+def _password_spans(
+    text: str, pattern: re.Pattern[str], *, quoted: bool,
+) -> Iterable[_RedactionSpan]:
+    # Both passes consume every value, but only emit their own spans. A quote
+    # inside a bare password cannot open a wrapper around a later assignment.
+    stack: list[str] = []
+    stack_runs: list[int] = []
+    cursor = 0
+    positions: dict[str | int, deque[int]] | None = None
+    query_positions: dict[str | int, deque[int]] = defaultdict(deque)
+    container_spans: dict[int, dict[int, tuple[int, bool]]] = {}
+    brace_depth = _BraceDepth(text)
+    validation_budget = 8 * len(text)
+    line_starts = [0]
+    line_starts.extend(i + 1 for i, ch in enumerate(text) if ch == "\n")
+    line_index = 0
+    table_cache: dict[int, bool] = {}
+    quote_map: dict[tuple[str, int], list[int]] = {}
+    for quote_match in _QUOTE_CHARS.finditer(text):
+        qindex = quote_match.start()
+        scan = qindex
+        while scan > 0 and text[scan - 1] == "\\":
+            scan -= 1
+        raw = qindex - scan
+        quote_map.setdefault(
+            (text[qindex], raw if raw % 2 else 0), []).append(qindex)
+    line_breaks = [i for i, ch in enumerate(text) if ch in "\r\n"]
+
+    def table_at(pos: int) -> bool:
+        nonlocal line_index
+        while (line_index + 1 < len(line_starts)
+               and line_starts[line_index + 1] <= pos):
+            line_index += 1
+        cached = table_cache.get(line_index)
+        if cached is not None:
+            return cached
+        line_start = line_starts[line_index]
+        line_end = (line_starts[line_index + 1] - 1
+                    if line_index + 1 < len(line_starts) else len(text))
+        line = text[line_start:line_end]
+        stripped = line.lstrip(" \t")
+        table = (stripped.startswith("|")
+                 or bool(_TABLE_LINE_START.search(line))
+                 or _has_separator_row(line))
+        if not table and line_index > 0:
+            previous = text[line_starts[line_index - 1]:line_start - 1]
+            table = ("|" in previous and "-" in previous
+                     and not (set(previous) - set("|-: \t")))
+        table_cache[line_index] = table
+        return table
+    while match := pattern.search(text, cursor):
+        start = match.end()
+        _advance_quotes(text, cursor, start, stack, stack_runs)
+        quote_run = _enclosing_quote_run(text, match.start(), stack,
+                                         stack_runs, quote_map)
+        cursor = start
+        if match["line"] and ('"' not in stack
+                              or (_preceded_by_escape(text, match.start())
+                                  and r'\"' not in stack
+                                  and _line_escape_run(text, match.start()) <= 2)):
+            continue  # a literal backslash sequence is not JSON whitespace
+        if start == len(text):
+            break
+        # Query values are always bare, even when the first byte is an
+        # apostrophe. Only the URL's own delimiters can end the parameter.
+        query = bool(match["query"])
+        key_quote = match["key_quote"]
+        if "\\t" in match.group(0):
+            sep_end = match.end("sep")
+            before_sep = text[match.start():match.start("sep")]
+            after_sep = text[sep_end:match.end()]
+            if "\\t" in after_sep and "\\t" not in before_sep:
+                probe = match.end()
+                stop = probe
+                while stop < len(text) and not text[stop].isspace() and text[stop] not in ",;":
+                    stop += 1
+                token = text[probe:stop]
+                if not (_PASSWORD_SIGNAL.search(token)
+                        or token.startswith(('"', "'", "`", "“", "‘"))):
+                    continue  # an escaped tab is a line break, not separator spacing
+        if (match["pwd"] == "PWD" and not query
+                and _is_shell_cwd(text, start)):
+            continue  # shell working directory, not a password
+        wrapper_closer = ""
+        if not query:
+            prefix = text[max(0, match.start() - 64):match.start()]
+            if (prefix.rfind("(") > prefix.rfind(")")
+                    and prefix.rfind("(") > max(prefix.rfind("\n"),
+                                               prefix.rfind("\r"))):
+                wrapper_closer = ")"
+            while start < len(text) and text[start] in "(<—–。…>":
+                if text[start] == ">" and _YAML_BLOCK.match(text, start):
+                    break
+                if text[start] == "(":
+                    wrapper_closer = ")"
+                start += 1
+                while start < len(text) and text[start] in " \t":
+                    start += 1
+        if not query and start < len(text) and text[start] in "&!":
+            anchor = _YAML_VALUE_PREFIX.match(text, start)
+            if anchor is not None:
+                start = anchor.end()
+        if start == len(text):
+            break
+        if (not query and match["sep"] in (":", "=")
+                and _YAML_BLOCK.match(text, start) is None):
+            operator = re.match(
+                r"(?:[ \t]*[-–—=*~|<>→]+[ \t]+)+",
+                text[start:start + 32])
+            if operator is not None:
+                after = start + operator.end()
+                if after < len(text) and text[after] not in "\r\n":
+                    start = after
+            annotation_end = _type_annotation_end(text, start)
+            if annotation_end == -1:
+                stop = len(text)
+                if stack:
+                    stop = _enclosing_string_limit(
+                        text, start, closer=stack[-1],
+                        run=stack_runs[-1] if stack_runs else quote_run,
+                        quote_map=quote_map, line_breaks=line_breaks)
+                else:
+                    candidates = [index for index in (
+                        text.find("\n", start), text.find("\r", start))
+                        if index != -1]
+                    if candidates:
+                        stop = min(candidates)
+                if not quoted and stop > start:
+                    yield _RedactionSpan(start, stop)
+                    cursor = stop
+                continue
+            if annotation_end is not None:
+                if annotation_end >= len(text):
+                    continue  # empty typed assignment carries no value
+                start = annotation_end
+            else:
+                fallback_end = _annotation_equals_end(text, start)
+                if fallback_end is not None:
+                    start = fallback_end
+        cursor = max(cursor, start)
+        key_bs = (len(key_quote) - 1 if key_quote and key_quote.startswith("\\")
+                  and key_quote[-1] in "\"'”’" else 0)
+        layers = key_bs.bit_length() if key_bs else 0
+        line_break_run: int | frozenset[int] = quote_run + 1
+        if layers:
+            line_break_run = frozenset(
+                {quote_run + 1} | {1 << k for k in range(1, layers + 1)})
+        field_quote = (key_quote if key_bs else
+                       key_quote[-1] if key_quote and key_quote[-1] in "\"'”’" else '"')
+        opener = ""
+        unicode_closing = ""
+        if query:
+            wrapper = _query_wrapper(text, start, stack, query_positions)
+            if wrapper is not None:
+                start, end, cursor = wrapper
+                if start < end and not _REDACTED_VALUE.fullmatch(text, start, end):
+                    yield _RedactionSpan(start, end)
+                elif (start == end and quoted and cursor < len(text)
+                      and not text[cursor].isspace()
+                      and not _REDACTED_VALUE.match(text, cursor)):
+                    token_end = _bare_value_end(
+                        text, cursor, True, stack, line_break_run)
+                    trimmed = _trim_password_punctuation(text, cursor, token_end)
+                    if trimmed > cursor:
+                        yield _RedactionSpan(cursor, trimmed)
+                        cursor = trimmed
+                continue
+        elif key_bs and text.startswith(key_quote, start):
+            opener = key_quote
+        elif escaped := _ESCAPED_QUOTE_OPENER.match(text, start):
+            opener = escaped.group(0)
+        elif unicode_match := _UNICODE_QUOTE_OPENER.match(text, start):
+            opener = unicode_match.group(0)
+            unicode_closing = (unicode_match.group(1) + "u201"
+                               + ("d" if unicode_match.group(2) == "c" else "9"))
+        else:
+            opener = text[start]
+            if opener == "`":
+                run = _QUOTE_EVENTS.match(text, start)
+                if run:
+                    opener = run[0]  # a code-span fence, not one backtick
+        escaped_opener = (opener.startswith("\\") and len(opener) > 1
+                          and opener[-1] in "\"'”’" and not unicode_closing)
+        if opener and (opener in _QUOTE_PAIRS or opener.startswith("`")
+                       or escaped_opener or unicode_closing):
+            if opener in stack:  # e.g. Mark wrote "my password=" or an empty field
+                following = text[start + len(opener):start + len(opener) + 1]
+                if (not following or following.isspace()
+                        or following in ":;,.!?)]}"):
+                    continue  # the surrounding scanner will close this quote
+            closing = (unicode_closing if unicode_closing
+                       else opener if opener.startswith("`") or escaped_opener
+                       else _QUOTE_PAIRS[opener])
+            start += len(opener)
+            if opener.startswith("``"):
+                if positions is None:
+                    positions = defaultdict(deque)
+                    for event in _QUOTE_EVENTS.finditer(text, start):
+                        positions[_fence_key(event[0])].append(event.start())
+                end = _fence_end(positions, start, opener, stack)
+                if end is None:
+                    fence_stop = start
+                    token_end = (fence_stop if fence_stop >= len(text)
+                                 or text[fence_stop].isspace()
+                                 else _bare_value_end(text, fence_stop, query, stack,
+                                                      line_break_run))
+                    if (token_end > fence_stop
+                            and _PASSWORD_SIGNAL.search(text, fence_stop, token_end)):
+                        if not quoted:
+                            yield _RedactionSpan(fence_stop, token_end)
+                        cursor = token_end
+                        continue
+                    cursor = fence_stop  # unmatched fence, keep scanning for fields
+                    continue
+            else:
+                end = _quoted_value_end(
+                    text, start, closing, frozenset(stack),
+                    line_break_run=line_break_run)
+            cursor = end + len(closing) if text.startswith(closing, end) else end
+            if quoted and start == end and cursor < len(text) and not text[cursor].isspace():
+                token_end = _bare_value_end(text, cursor, False, stack, line_break_run)
+                trimmed = _trim_password_punctuation(text, cursor, token_end)
+                if (trimmed > cursor
+                        and not _REDACTED_VALUE.match(text, cursor)):
+                    yield _RedactionSpan(cursor, trimmed)
+                    cursor = trimmed
+            if (quoted and start < end
+                    and not _REDACTED_VALUE.fullmatch(text, start, end)):
+                marker = _REDACTED_VALUE.match(text, start)
+                if (marker is None or marker[0][10:-1] != "password"
+                        or _marker_span_has_text(text, marker.end(), end)):
+                    yield _RedactionSpan(start, end)
+            continue
+
+        # A YAML block scalar carries its value on the indented lines below.
+        if not query and text[start] in "|>":
+            block_end = _yaml_block_end(
+                text, start, in_string=('"' in stack or r'\"' in stack))
+            if block_end is not None:
+                cursor = block_end
+                if not quoted:
+                    yield _RedactionSpan(start, block_end)
+                continue
+            if _YAML_BLOCK.match(text, start) is not None:
+                continue  # an empty block scalar carries no secret
+
+        # A JSON container is a value of its own kind, like null/true/false:
+        # splitting it at its first delimiter leaves invalid JSON behind.
+        json_field = (
+            not query and not match["spoken"]
+            and key_quote is not None and key_quote[-1] in "\"'"
+            and match["sep"] == ":"
+            and (key_bs > 0 or '"' not in stack)
+            and key_quote not in stack
+            and not _key_is_indexed(text, match.start())
+        )
+        in_json_object = (brace_depth.at(match.start()) > 0
+                          and '"' not in stack)
+        # An existing marker ends at the first punctuation-led tail: the value
+        # is already redacted, so `&key=`/`;field` after it is prose.
+        marker_value = _REDACTED_VALUE.match(text, start) is not None
+        amp_boundary = marker_value or (
+            key_bs == 0 and not (in_json_object and json_field))
+        container_value = not query and text[start] in "[{"
+        if container_value:
+            marker = _REDACTED_VALUE.match(text, start)
+            enclosing_limit = None
+            if stack:
+                enclosing_limit = _enclosing_string_limit(
+                    text, start, closer=stack[-1],
+                    run=stack_runs[-1] if stack_runs else quote_run,
+                    quote_map=quote_map, line_breaks=line_breaks)
+            # Escaped string contents may include closing brackets. Prefer
+            # decoded boundaries, with a raw fallback for quoted prose.
+            views = (layers,) if key_bs else ((1, 0) if '"' in stack else (0, 1))
+            for span_layer in views:
+                spans = container_spans.get(span_layer)
+                if spans is None:
+                    spans = (_escaped_container_spans(text, span_layer) if span_layer
+                             else _raw_container_spans(text))
+                    container_spans[span_layer] = spans
+                info = spans.get(start)
+                if info is not None:
+                    break
+            end, crossed = info if info is not None else (None, False)
+            if (end is not None and enclosing_limit is not None
+                    and end > enclosing_limit and quote_run > 0):
+                end = None
+            if end is None:
+                local = _local_container_end(text, start, quote_run=quote_run,
+                                             limit=enclosing_limit)
+                if local is not None:
+                    end = local[0]
+            if end is not None and crossed:
+                span_len = (end - start) * max(1, span_layer)
+                if span_len <= validation_budget:
+                    validation_budget -= span_len
+                    try:
+                        span_text = (_decode_span(text, start, end, span_layer)
+                                     if span_layer else text[start:end])
+                        try:
+                            json.loads(span_text)
+                        except ValueError:
+                            ast.literal_eval(span_text)
+                    except (ValueError, SyntaxError, RecursionError):
+                        end = None
+            if (end is None and not json_field and not key_bs
+                    and text[start] not in "[{"):
+                cursor = _bare_value_end(text, start, query, stack,
+                                         quote_run + 1)
+                if quoted:
+                    continue
+                end = cursor
+                if text[start] not in "[{":
+                    end = _trim_password_punctuation(text, start, cursor)
+                else:
+                    while end > start and text[end - 1] in ".,;:!?":
+                        end -= 1
+                if end > start:
+                    yield _RedactionSpan(start, end)
+                continue
+            if end is None:
+                # to the end of the line, or of the enclosing string.
+                stop = start
+                in_string = '"' in stack or r'\"' in stack
+                closing = stack[-1] if stack else ""
+                while stop < len(text) and text[stop] not in "\r\n":
+                    if wrapper_closer and text[stop] == wrapper_closer:
+                        probe = stop + 1
+                        while (probe < len(text)
+                               and text[probe] not in "\r\n \t"
+                               and text[probe] != wrapper_closer):
+                            probe += 1
+                        if not (probe < len(text)
+                                and text[probe] == wrapper_closer):
+                            break
+                    if (closing and closing in "'`”’"
+                            and text.startswith(closing, stop)
+                            and not _preceded_by_escape(text, stop)):
+                        break
+                    if closing and set(closing) == {"`"} and text.startswith(closing, stop):
+                        break
+                    if text[stop] == "\\":
+                        run_end = stop
+                        while run_end < len(text) and text[run_end] == "\\":
+                            run_end += 1
+                        run_len = run_end - stop
+                        if (quote_run and run_end < len(text)
+                                and text[run_end] in "\"'”’"
+                                and run_len == quote_run):
+                            break  # closing escaped-string delimiter
+                        if ((in_string or layers > 0)
+                                and _line_break_matches(run_len, line_break_run)
+                                and run_end < len(text)
+                                and text[run_end] in "nrt"
+                                and not _preceded_by_escape(text, stop)):
+                            break  # decoded line break in a JSON string
+                        if (run_end < len(text)
+                                and text[run_end] in "\"'”’"):
+                            stop = run_end + 1
+                        else:
+                            stop = run_end
+                        continue
+                    if (in_string and text[stop] == '"'
+                            and not _preceded_by_escape(text, stop)):
+                        break
+                    stop += 1
+                end = stop
+            else:
+                tail_end = _container_tail_end(
+                    text, end, escaped=key_bs > 0,
+                    amp_boundary=amp_boundary or marker is not None,
+                    json_container=(
+                        False if marker is not None
+                        else (in_json_object or json_field)),
+                    table=table_at(start), braces_boundary=json_field,
+                    stack=stack, quote_run=quote_run,
+                    line_break_run=line_break_run)
+                protected_tail = False
+                if (marker is None and end < len(text)
+                        and text[end] in " \t"):
+                    segment = re.split(r"[,}\"'\r\n]",
+                                       text[end:end + 80], maxsplit=1)[0]
+                    protected_tail = bool(re.search(
+                        r"(?<!\w)[A-Z][A-Za-z0-9]*(?!\w)", segment))
+                if (json_field and tail_end == end
+                        and not protected_tail):
+                    look = end
+                    while look < len(text) and text[look] in " \t":
+                        look += 1
+                    if (look < len(text)
+                            and text[look] not in ",}]:\r\n\\`&;"
+                            and (marker is None
+                                 or _marker_json_continues(
+                                     text, end, braces=in_json_object))):
+                        tail_end = max(
+                            tail_end, _json_value_end(text, end, stack))
+                if tail_end > end:
+                    if (marker is not None
+                            and ((wrapper_closer
+                                  and text[end] == wrapper_closer)
+                                 or (not text[end].isalnum()
+                                     and not _PASSWORD_SIGNAL.search(
+                                         text, end, tail_end)))):
+                        tail_end = end
+                    else:
+                        end = tail_end
+            cursor = max(end, start + 1)
+            if _REDACTED_VALUE.fullmatch(text, start, end):
+                continue
+            if not quoted and start < end:
+                yield _RedactionSpan(start, end, field_quote if json_field else "")
+            continue
+
+        if not quoted and query:
+            marker = _REDACTED_VALUE.match(text, start)
+            if marker is not None and marker[0][10:-1] == "password":
+                scanned = _bare_value_end(text, start, query, stack,
+                                          line_break_run)
+                trimmed = _trim_password_punctuation(text, start, scanned)
+                # An attached token is secret material; after a separator a
+                # bare alphabetic tail is prose (`[REDACTED:password],then`).
+                if (trimmed <= marker.end()
+                        or (not text[marker.end()].isalnum()
+                            and not _PASSWORD_SIGNAL.search(
+                                text, marker.end(), trimmed))):
+                    cursor = max(marker.end(), scanned)
+                    continue
+        json_object_key = (key_quote is not None and '"' not in stack
+                           and _key_after_object_sep(text, match.start(), key_quote)
+                           and brace_depth.at(match.start()) > 0)
+        unclosed_query_container = False
+        query_container_end: int | None = None
+        if (query and text[start] in "[{"
+                and _REDACTED_VALUE.match(text, start) is None):
+            spans = container_spans.get(0)
+            if spans is None:
+                spans = _raw_container_spans(text)
+                container_spans[0] = spans
+            info = spans.get(start)
+            limit = None
+            if stack:
+                limit = _enclosing_string_limit(
+                    text, start, closer=stack[-1],
+                    run=stack_runs[-1] if stack_runs else quote_run,
+                    quote_map=quote_map, line_breaks=line_breaks)
+            if (info is not None and limit is not None
+                    and info[0] is not None and info[0] > limit):
+                info = None
+            if info is None or info[0] is None:
+                local = _local_container_end(
+                    text, start, quote_run=quote_run, limit=limit)
+                if local is not None:
+                    query_container_end = local[0]
+                else:
+                    unclosed_query_container = True
+            elif info[1]:
+                unclosed_query_container = True
+            else:
+                query_container_end = info[0]
+        if unclosed_query_container:
+            cursor = limit if limit is not None else len(text)
+            for delim in "&#\r\n":
+                found = text.find(delim, start, cursor)
+                if found != -1 and found < cursor:
+                    cursor = found
+            pos = start
+            while pos < cursor:
+                if text[pos] not in " \t":
+                    pos += 1
+                    continue
+                probe = pos
+                while probe < cursor and text[probe] in " \t":
+                    probe += 1
+                if probe >= cursor or text[probe] not in "\"'`”’{[:":
+                    cursor = pos
+                    break
+                pos = probe
+        elif query_container_end is not None:
+            # A query value runs to its terminator; the container is one part.
+            bound = limit if limit is not None else len(text)
+            stop = _QUERY_TAIL_STOP.search(text, query_container_end, bound)
+            tail_end = stop.start() if stop is not None else bound
+            if '"' in stack:
+                tail_end = min(
+                    tail_end,
+                    _bare_value_end(text, query_container_end, query, stack,
+                                    line_break_run))
+            if tail_end > query_container_end:
+                tail_end = _trim_password_punctuation(
+                    text, query_container_end, tail_end)
+            cursor = max(query_container_end, tail_end)
+        else:
+            cursor = (_escaped_bare_value_end(text, start, layers)
+                      if key_bs and not json_object_key
+                      and (json_field or _key_is_indexed(text, match.start()))
+                      else _json_value_end(text, start, stack,
+                                           break_ampersand=key_bs > 0)
+                      if json_field and json_object_key
+                      else _bare_value_end(text, start, query, stack,
+                                           line_break_run))
+        if quoted:
+            continue
+        if not query and "[REDACTED:connection_url]" in text[start:cursor]:
+            continue  # preserve the URL receipt already recorded for this value
+        # Preserve trailing punctuation without replaying it as an opener.
+        # An actual enclosing quote is already outside the consumed span.
+        if ((unclosed_query_container or query_container_end is not None)
+                or (text.startswith("${", start) and cursor > start
+                    and text[cursor - 1] == "}")):
+            end = cursor
+        else:
+            end = _trim_password_punctuation(text, start, cursor)
+        for unicode_end in ("u201d", "u2019"):
+            if text[max(start, end - len(unicode_end)):end] == unicode_end:
+                pos = end - len(unicode_end)
+                run = 0
+                while pos > start and text[pos - 1] == "\\":
+                    run += 1
+                    pos -= 1
+                if run:
+                    end = pos
+                break
+        if wrapper_closer:
+            tail = end
+            while tail > start and text[tail - 1] in "!?.:;,":
+                tail -= 1
+            if tail > start and text[tail - 1] == wrapper_closer:
+                end = tail - 1
+        if start == end:
+            continue
+        # A marker's closing bracket is stripped as punctuation. Only spare a
+        # whole marker, never a vendor token followed by a password suffix.
+        marker = _REDACTED_VALUE.match(text, start)
+        if marker is not None and (cursor == marker.end() or end == marker.end()
+                                   or _REDACTED_VALUE.fullmatch(text, start, end + 1)):
+            continue
+        if match["spoken"]:
+            if not (_PASSWORD_SIGNAL.search(text, start, end)
+                    or _REDACTED_VALUE.match(text, start)):
+                base_word = re.match(r"[A-Za-z]+", text[start:end])
+                if (base_word is not None
+                        and base_word.group(0).lower() in _FILLER_WORDS):
+                    candidate = _filler_secret_span(
+                        text, end, spoken=True, stack=stack,
+                        line_break_run=line_break_run, quote_run=quote_run)
+                    if candidate is not None:
+                        yield _RedactionSpan(*candidate)
+                        cursor = max(cursor, candidate[1])
+                continue
+            if _PASSWORD_MEASURE.match(text, start):
+                continue
+        elif not query and text[start:end] in (
+                "null", "true", "false", "None", "True", "False"):
+            continue
+        elif (not query and not _REDACTED_VALUE.match(text, start)
+              and not _key_is_indexed(text, match.start())):
+            if _POLICY_MEASURE.match(text, start):
+                continue
+            whole = text[start:end]
+            simple_word = bool(re.fullmatch(
+                r"[A-Za-z]+(?:['’][A-Za-z]+)?[.,!?;:]*", whole))
+            base_match = re.match(r"[A-Za-z]+", whole)
+            base_token = base_match.group(0) if base_match else ""
+            at_word_end = (end >= len(text)
+                           or text[end].isspace()
+                           or text[end] in ",.!?)]}")
+            if (simple_word and at_word_end
+                    and not _PASSWORD_SIGNAL.search(whole)):
+                if base_token.lower() in _FILLER_WORDS:
+                    candidate = _filler_secret_span(
+                        text, end, stack=stack,
+                        line_break_run=line_break_run, quote_run=quote_run)
+                    if candidate is not None:
+                        yield _RedactionSpan(*candidate)
+                        cursor = max(cursor, candidate[1])
+                    continue
+                lead_end = (_filler_lead_ahead(text, end)
+                            if base_token.islower() else 0)
+                if lead_end:
+                    candidate = _filler_secret_span(
+                        text, lead_end, spoken=False, stack=stack,
+                        line_break_run=line_break_run, quote_run=quote_run)
+                    if (candidate is not None
+                            and _lead_candidate_is_secret(
+                                text, candidate[0], candidate[1])):
+                        yield _RedactionSpan(*candidate)
+                        cursor = max(cursor, candidate[1])
+                        continue
+                    if _lead_has_value(text, lead_end):
+                        continue
+                dosage = re.match(
+                    r"[ \t]*,?[ \t]*(?:\([ \t]*\d+(?:\.\d+)?\s*"
+                    r"(?:mg|mcg|g|ml|units?|tablets?|capsules?)[ \t]*\)"
+                    r"|\d+(?:\.\d+)?\s*"
+                    r"(?:mg|mcg|g|ml|units?|tablets?|capsules?)\b"
+                    r"|BP[ \t]*:?[ \t]*\d+[ \t]*/[ \t]*\d+)",
+                    text[end:end + 40], re.IGNORECASE)
+                if (base_token.istitle() or base_token.isupper()
+                        or base_token.lower() in _PROSE_VALUE_WORDS
+                        or dosage is not None):
+                    continue
+        # A number in a JSON field must become a JSON string. Plain-text
+        # assignments and numbers inside an existing string need no quotes.
+        json_number = json_field and _JSON_NUMBER.fullmatch(text, start, end) is not None
+        yield _RedactionSpan(start, end, field_quote if json_number else "")
+
+
+def _replace_spans(
+    text: str, spans: Iterable[_RedactionSpan], marker: str,
+) -> tuple[str, int]:
+    """Count only actual replacements. A candidate may be prose or an empty field."""
+    parts = []
+    cursor = count = 0
+    for span in spans:
+        wrapped = f'{span.quote}{marker}{span.quote}' if span.quote else marker
+        if text[span.start:span.end] == wrapped:
+            continue  # already identical: an edit, not a replacement
+        parts.extend((text[cursor:span.start], wrapped))
+        cursor, count = span.end, count + 1
+    if not count:
+        return text, 0
+    parts.append(text[cursor:])
+    return "".join(parts), count
+
+
+# A rule either substitutes its whole match or selects the spans to replace.
+_SpanSelector = Callable[[str, re.Pattern[str]], Iterable[_RedactionSpan]]
+
 #: ``(kind, pattern, replacement)`` — ordered, and the ORDER IS LOAD-BEARING.
-_SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+_SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str | _SpanSelector], ...] = (
     # ── Tortoise's OWN minted credentials ───────────────────────────────────
     # FIRST, for the same reason `sk-ant-` precedes the generic `sk-`: these are
     # the narrowest anchors in the table, so they must win the label when a
@@ -1067,6 +3483,48 @@ _SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("tortoise_signup_token",
      re.compile(r"(?i)(?<![A-Za-z0-9])st_[0-9a-f]{64,}(?![0-9a-f])"),
      _REDACTION_VALUE.format(kind="tortoise_signup_token")),
+    # PEM private-key blocks (RSA / EC / OPENSSH / PKCS#8 / encrypted, and the
+    # ssh.com / DH label families — hence the wider label class). The whole
+    # block goes — a body-less key header is not usable provenance.
+    #
+    # ⛔ ONE RULE, NOT TWO, AND THE `|\Z` IS LOAD-BEARING. A header whose END
+    # line is absent (deleted — a one-keystroke bypass — or cut off past the
+    # end of the text) must still be redacted, or the whole control is
+    # bypassable by whoever pastes the key. Splitting that into a second greedy
+    # rule made the FIRST rule fail from every header before the second ran:
+    # O(headers × text) — 40-96 ms on one 5,000-char adversarial turn (#5296).
+    # Folding it into the alternation makes every match consume to its own END
+    # or the end of the text, so the scan resumes after it and the total work is
+    # linear in the text. The cost of the fail-closed branch is over-redaction
+    # (everything from the dangling header onward), which is the safe direction
+    # and is visible in the marker.
+    #
+    # ⛔ THE LABEL CLASS IS BOUNDED ({0,40}) FOR THE SAME REASON — it was
+    # unbounded until cycle 2 measured it (#4911). An unbounded label class in
+    # front of a REQUIRED ``PRIVATE KEY-----`` suffix is quadratic whenever the
+    # suffix is absent: at every ``-----BEGIN `` the class consumes the whole
+    # tail and then backtracks looking for the suffix (measured on
+    # ``("-----BEGIN "*n)``: 0.018 s @11k → 0.242 s @22k → 1.276 s @44k →
+    # 5.752 s @88k — 4.4 s for 88 k chars). Bounding it caps each candidate at
+    # 40 characters, which is linear (0.0024 s for the same 88 k input). Real
+    # PEM labels are short — ``RSA``, ``EC``, ``OPENSSH``, ``DSA``, ``ENCRYPTED``,
+    # ``PRIVATE KEY`` — so 40 is generous; a "label" longer than that is not one
+    # we can recognise anyway.
+    # ⛔ TWO SHAPES THE FIRST CUT MISSED, both real pastes (found in review):
+    # a PGP key block, whose label is `PGP PRIVATE KEY BLOCK` — it does not END
+    # in `PRIVATE KEY`, so the required suffix never matched and the whole block
+    # was stored verbatim; and the LOWERCASE form an OpenSSL config or a
+    # re-encoded PEM uses (`-----begin rsa private key-----`). The optional
+    # `(?: BLOCK)?` and the case-insensitive flag are constant-cost, so the
+    # linearity argument above is unchanged (the bounded `{0,40}` label class,
+    # not the suffix, is what makes it linear).
+    ("private_key",
+     re.compile(r"(?i)-----BEGIN [A-Za-z0-9 ._-]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+                r"[\s\S]*?"
+                r"(?:-----END [A-Za-z0-9 ._-]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)"),
+     _REDACTION_VALUE.format(kind="private_key")),
+    # Match quoted assignments before _SK_TAIL can consume a closing quote.
+    ("password", _PASSWORD_FIELD, partial(_password_spans, quoted=True)),
     # Anthropic — BEFORE the generic `sk-` (see the ordering rule above).
     ("anthropic_api_key",
      re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}" + _SK_TAIL
@@ -1296,46 +3754,6 @@ _SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str], ...] = (
                 r"\s*\.\s*[A-Za-z0-9_-]{10,}+"
                 r"\s*\.\s*[A-Za-z0-9_-]{10,}+"),
      _REDACTION_VALUE.format(kind="jwt")),
-    # PEM private-key blocks (RSA / EC / OPENSSH / PKCS#8 / encrypted, and the
-    # ssh.com / DH label families — hence the wider label class). The whole
-    # block goes — a body-less key header is not usable provenance.
-    #
-    # ⛔ ONE RULE, NOT TWO, AND THE `|\Z` IS LOAD-BEARING. A header whose END
-    # line is absent (deleted — a one-keystroke bypass — or cut off past the
-    # end of the text) must still be redacted, or the whole control is
-    # bypassable by whoever pastes the key. Splitting that into a second greedy
-    # rule made the FIRST rule fail from every header before the second ran:
-    # O(headers × text) — 40-96 ms on one 5,000-char adversarial turn (#5296).
-    # Folding it into the alternation makes every match consume to its own END
-    # or the end of the text, so the scan resumes after it and the total work is
-    # linear in the text. The cost of the fail-closed branch is over-redaction
-    # (everything from the dangling header onward), which is the safe direction
-    # and is visible in the marker.
-    #
-    # ⛔ THE LABEL CLASS IS BOUNDED ({0,40}) FOR THE SAME REASON — it was
-    # unbounded until cycle 2 measured it (#4911). An unbounded label class in
-    # front of a REQUIRED ``PRIVATE KEY-----`` suffix is quadratic whenever the
-    # suffix is absent: at every ``-----BEGIN `` the class consumes the whole
-    # tail and then backtracks looking for the suffix (measured on
-    # ``("-----BEGIN "*n)``: 0.018 s @11k → 0.242 s @22k → 1.276 s @44k →
-    # 5.752 s @88k — 4.4 s for 88 k chars). Bounding it caps each candidate at
-    # 40 characters, which is linear (0.0024 s for the same 88 k input). Real
-    # PEM labels are short — ``RSA``, ``EC``, ``OPENSSH``, ``DSA``, ``ENCRYPTED``,
-    # ``PRIVATE KEY`` — so 40 is generous; a "label" longer than that is not one
-    # we can recognise anyway.
-    # ⛔ TWO SHAPES THE FIRST CUT MISSED, both real pastes (found in review):
-    # a PGP key block, whose label is `PGP PRIVATE KEY BLOCK` — it does not END
-    # in `PRIVATE KEY`, so the required suffix never matched and the whole block
-    # was stored verbatim; and the LOWERCASE form an OpenSSL config or a
-    # re-encoded PEM uses (`-----begin rsa private key-----`). The optional
-    # `(?: BLOCK)?` and the case-insensitive flag are constant-cost, so the
-    # linearity argument above is unchanged (the bounded `{0,40}` label class,
-    # not the suffix, is what makes it linear).
-    ("private_key",
-     re.compile(r"(?i)-----BEGIN [A-Za-z0-9 ._-]{0,40}PRIVATE KEY(?: BLOCK)?-----"
-                r"[\s\S]*?"
-                r"(?:-----END [A-Za-z0-9 ._-]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)"),
-     _REDACTION_VALUE.format(kind="private_key")),
     # `Authorization: Bearer <token>` — the header NAME is KEPT so the record
     # stays diagnostic; only the credential goes.
     ("bearer_token",
@@ -1417,8 +3835,7 @@ _SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str], ...] = (
                 r"|[A-Za-z0-9._\-+/=]*[A-Za-z0-9+/=]{24,})"
                 r"([A-Za-z0-9._\-+/=]{24,})"),
      r"\g<1>" + _REDACTION_VALUE.format(kind="bearer_token")),
-    # ⛔ THE BROADEST ANCHOR IN THE TABLE, SO IT RUNS LAST (#5326). A credential
-    # used AS a connection-URL password (``postgres://user:glpat_…@host``,
+    # A credential used as a URL password (``postgres://user:glpat_…@host``,
     # ``…:eyJ…@host``) must keep ITS OWN label, and this rule must not claim the
     # span first — its placeholder gate then declines the marker the specific
     # rule left, so the label is specific and the span is counted once. Placing
@@ -1427,6 +3844,8 @@ _SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     # absent. Pinned by
     # ``test_a_specific_rule_wins_the_label_inside_a_connection_url``.
     ("connection_url", _CONNECTION_URL_RE, _CONNECTION_URL_REPLACEMENT),
+    # A URL password can itself contain "password=". Scrub userinfo first.
+    ("password", _PASSWORD_FIELD, partial(_password_spans, quoted=False)),
 )
 
 #: Every kind the table can emit — the acceptance surface #4911 requires a test
@@ -1455,8 +3874,9 @@ def redact_secrets(text: str) -> tuple[str, dict[str, int]]:
     batch and once at the write — the same bytes must come out both times
     (#4194).
 
-    ``connection_url`` (#5326) is the one rule whose marker is not the whole
-    match: it replaces the PASSWORD span of ``scheme://user:password@host``, so
+    ``password`` and ``connection_url`` (#5326) preserve their surrounding
+    context and decline existing markers. The URL rule replaces the PASSWORD
+    span of ``scheme://user:password@host``, so
     the scheme, user, host, port, path and query survive and the stored record
     stays diagnostic. Its idempotency is bought the same way — the placeholder
     lookahead declines a password that is already ``[REDACTED:<kind>]``, an
@@ -1465,6 +3885,13 @@ def redact_secrets(text: str) -> tuple[str, dict[str, int]]:
     counts MATCHES, so a callable that returned the match unchanged would still
     be counted and would inflate ``capture_redactions`` on the second pass.
     """
+    return _redact_secrets(text)
+
+
+def _redact_secrets(
+    text: str, *, preserve_password_span: Callable[[str, int, int], bool] | None = None
+) -> tuple[str, dict[str, int]]:
+    """Run the shared rules, optionally deferring structural spans to an artifact parser."""
     if not isinstance(text, str):
         # #5472: the contract is ``tuple[str, dict]``, so the first element is
         # ALWAYS a ``str`` — a non-str argument used to be returned unchanged
@@ -1477,7 +3904,15 @@ def redact_secrets(text: str) -> tuple[str, dict[str, int]]:
     counts: dict[str, int] = {}
     out = text
     for kind, pattern, repl in _SECRET_SHAPES:
-        out, n = pattern.subn(repl, out)
+        if isinstance(repl, str):
+            out, n = pattern.subn(repl, out)
+        else:
+            spans = repl(out, pattern)
+            if kind == "password" and preserve_password_span is not None:
+                spans = (
+                    span for span in spans if not preserve_password_span(out, span.start, span.end)
+                )
+            out, n = _replace_spans(out, spans, _REDACTION_VALUE.format(kind=kind))
         if n:
             counts[kind] = counts.get(kind, 0) + n
     return out, counts

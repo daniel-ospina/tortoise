@@ -40,6 +40,7 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import fnmatch
 import ipaddress
@@ -47,10 +48,11 @@ import json
 import os
 import re
 import shutil
+import sys
 import urllib.parse
 import warnings
 from collections import namedtuple
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 #: The credential env names are ASKED OF THE CLIENT, never re-listed here — see
@@ -1564,7 +1566,7 @@ class Verdict:
     server_code: dict | None = None
     #: Why `server_code` is `None`, in the fixable form the AX rule requires
     #: (#10183) — e.g. a key carrying no graph data scope (`graphs:read` is enough:
-    #: `tortoise_health` is `risk="read"`). Empty when the stamp was measured.
+    #: `tortoise_discover_tools` is `risk="read"`). Empty when the stamp was measured.
     server_code_reason: str = ""
 
     @property
@@ -2992,6 +2994,979 @@ def credentials_present(project_dir: Path | None = None) -> list[str]:
     return found
 
 
+#: Exact console-script basenames for the distribution-unique stdio bridge
+#: entry point declared in ``pyproject.toml`` (#17674). Matched by exact
+#: basename (case-insensitive for `.exe`), never by substring, so lookalikes
+#: like `tortoise-mcp-bridge-old` are never mistaken for the bridge.
+BRIDGE_SCRIPT_NAMES: frozenset[str] = frozenset({
+    "tortoise-mcp-bridge", "tortoise-mcp-bridge.exe",
+})
+
+#: Minimum Python version required by ``tortoise-graph`` (mirrors
+#: ``pyproject.toml`` ``requires-python = ">=3.12"``).
+MIN_PYTHON_VERSION: tuple[int, int] = (3, 12)
+
+
+def _is_bridge_command(command: str) -> bool:
+    """True when `command` is the distribution-unique `tortoise-mcp-bridge` script."""
+    if not command:
+        return False
+    return Path(command).name.lower() in BRIDGE_SCRIPT_NAMES
+
+
+#: CPython short flags that take no argument and preserve `-c` import probing.
+_SAFE_PY_BOOL_FLAGS = frozenset("BEIOPSbdqsuv")
+
+#: CPython short flags that take one value argument (attached or separate).
+_SAFE_PY_VALUE_FLAGS = frozenset("WX")
+
+#: `env(1)` flag that splits shebang arguments without mutating the environment.
+#: Only portable `-S` is accepted: GNU `--split-string` is rejected by BSD/macOS
+#: `/usr/bin/env` (#17674 R4).
+_SAFE_ENV_FLAGS = frozenset({"-S"})
+
+_NO_MODULE_NAMED_RE = re.compile(
+    r"no module named\s+['\"]?([a-zA-Z0-9_.]+)['\"]?", re.IGNORECASE
+)
+
+
+_PROBE_SENTINEL = "__TORTOISE_PROBE__:"
+_ENV_PROBE_SENTINEL = "__TORTOISE_ENV__:"
+_DOTTED_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+
+
+@dataclass(frozen=True)
+class _ShebangLauncher:
+    """Parsed `#!` header for a `tortoise-mcp-bridge` console script (#17674).
+
+    `required_execs` lists every executable the OS/wrapper invokes before
+    reaching Python (in launch order), paired with `allow_path_lookup`:
+    * Direct kernel `#!` paths (`outer` or `#!<python>`) NEVER search PATH
+      (`allow_path_lookup=False`) and MUST be absolute paths on POSIX.
+    * Targets launched through `env` or `sh` search PATH when they contain no
+      path separator (`allow_path_lookup=True`).
+    """
+
+    required_execs: tuple[tuple[str, bool], ...]
+    python_cmd: str
+    python_flags: tuple[str, ...]
+    invokes_bridge_main: bool = False
+
+
+def _has_path_sep(value: str) -> bool:
+    return "/" in value or (os.sep != "/" and os.sep in value)
+
+
+def _has_trailing_sep(value: str) -> bool:
+    return value.endswith("/") or (os.name == "nt" and value.endswith("\\"))
+
+
+def _anchor_raw_str(raw: str, base: Path | None = None) -> str:
+    """Anchor a raw path string without collapsing `..`, resolving symlinks, or stripping trailing `/`."""
+    if os.path.isabs(raw):
+        return raw
+    anchor = str(base) if base is not None else os.getcwd()
+    if not os.path.isabs(anchor):
+        anchor = os.path.join(os.getcwd(), anchor)
+    return os.path.join(anchor, raw)
+
+
+def _invalid_env_reason(entry: dict) -> str | None:
+    """Return why `entry['env']` cannot be passed to a child process, or None when valid.
+
+    Never includes env values in the returned message so secrets cannot leak
+    into diagnostics (#17674 R4).
+    """
+    raw_env = entry.get("env")
+    if not isinstance(raw_env, dict):
+        return None
+    for key, value in raw_env.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        if not key or "=" in key or "\x00" in key:
+            return (f"env variable name {key!r} is illegal "
+                    "(must be non-empty without `=` or NUL)")
+        expanded, _unset = _expand(value)
+        if "\x00" in expanded:
+            return f"env variable `{key}` contains an embedded NUL byte"
+    return None
+
+
+def _effective_child_env(entry: dict) -> dict[str, str]:
+    """Return `os.environ` overlaid with expanded string entries from `entry['env']` (#17674 R3)."""
+    env = dict(os.environ)
+    raw_env = entry.get("env")
+    if isinstance(raw_env, dict):
+        for key, value in raw_env.items():
+            if isinstance(key, str) and isinstance(value, str):
+                expanded, _unset = _expand(value)
+                env[key] = expanded
+    return env
+
+
+#: Maximum `__main__.py` size accepted inside a Windows PE+ZIP console launcher.
+_MAX_EXE_MAIN_BYTES = 1 << 20
+
+
+def _anchor_raw(path: Path, base: Path | None = None) -> Path:
+    """Anchor a path to an absolute path WITHOUT collapsing `..` or resolving symlinks.
+
+    * Anchoring relative paths ONCE to an absolute `base` prevents double-prefixing
+      under a relative `--dir` (`nested/nested/bin/python`, #17674 R4).
+    * Preserving `..` lets the OS kernel follow symlinks before `..` (#17674 R5)
+      and reject nonexistent intermediate directories (`P/missing/../file`) with
+      ENOENT instead of lexically collapsing them away (#17674 R6).
+    * Preserving the raw spelling keeps the exact interpreter `argv[0]` that
+      `execve` passes to CPython for `pyvenv.cfg` detection (#17674 R4/R6).
+    """
+    if path.is_absolute():
+        return path
+    anchor = base if base is not None else Path(os.getcwd())
+    if not anchor.is_absolute():
+        anchor = Path(os.path.join(os.getcwd(), str(anchor)))
+    return Path(os.path.join(str(anchor), str(path)))
+
+
+def _effective_probe_cwd(entry: dict, project_dir: Path | None) -> tuple[Path | None, Path | None]:
+    """Return ``(declared_cwd_path, probe_cwd)`` anchored without collapsing `..` (#17674 R3-R6)."""
+    base_project = _anchor_raw(Path(project_dir)) if project_dir is not None else None
+    raw_cwd = entry.get("cwd")
+    cwd_str = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else ""
+    declared: Path | None = None
+    if cwd_str:
+        declared = _anchor_raw(Path(cwd_str), base_project)
+    if declared is not None and declared.is_dir():
+        return declared, declared
+    return declared, base_project
+
+
+def _resolve_on_path(
+    name: str,
+    *,
+    child_env: dict[str, str] | None = None,
+    probe_cwd: Path | None = None,
+) -> Path | None:
+    """Resolve a bare command name using `child_env['PATH']` anchored to `probe_cwd`.
+
+    Leaves `..` and symlinks uncollapsed so OS `stat`/`open` follows symlinks
+    before `..`, rejects missing intermediate dirs, and preserves venv `argv[0]`
+    (#17674 R4-R6).
+    """
+    if not name:
+        return None
+    path_str = (child_env.get("PATH") if child_env is not None
+                else os.environ.get("PATH")) or ""
+    base_cwd = _anchor_raw(probe_cwd) if probe_cwd is not None else Path(os.getcwd())
+    search_dirs = [
+        _anchor_raw(Path(raw_dir) if raw_dir else Path("."), base_cwd)
+        for raw_dir in path_str.split(os.pathsep)
+    ]
+    if os.name == "nt":
+        found = shutil.which(name, path=os.pathsep.join(str(d) for d in search_dirs))
+        return _anchor_raw(Path(found)) if found else None
+    for search_dir in search_dirs:
+        candidate = Path(os.path.join(str(search_dir), name))
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _exec_missing_reason(
+    exe: str,
+    *,
+    allow_path_lookup: bool,
+    child_env: dict[str, str] | None = None,
+    probe_cwd: Path | None = None,
+) -> str | None:
+    """Return why `exe` cannot be executed by the OS/wrapper, or None when runnable."""
+    if not exe:
+        return "empty executable path"
+    if allow_path_lookup and not _has_path_sep(exe):
+        if _resolve_on_path(exe, child_env=child_env, probe_cwd=probe_cwd) is None:
+            return f"`{exe}` is not on PATH"
+        return None
+    if not allow_path_lookup and not os.path.isabs(exe):
+        return (f"`{exe}` is not an absolute path "
+                "(POSIX `#!` does not search PATH)")
+    # ⛔ Validate the raw string BEFORE `Path(...)`: `Path("/bin/python3/")`
+    # strips trailing `/` so it would falsely pass `exists()`/`is_file()` even
+    # though `execve` raises ENOTDIR (#17674 R7).
+    candidate = _anchor_raw_str(exe, probe_cwd)
+    if _has_trailing_sep(candidate) or not os.path.exists(candidate):
+        return f"`{exe}` does not exist on this machine"
+    if not os.path.isfile(candidate):
+        return f"`{exe}` is not a regular file"
+    if os.name != "nt" and not os.access(candidate, os.X_OK):
+        return f"`{exe}` is not executable (missing execute permission)"
+    return None
+
+
+def _extract_python_flags(tokens: list[str]) -> tuple[str, ...] | None:
+    """Validate interpreter options that can safely precede `-c` during import checks.
+
+    Returns a tuple of flags on success, or ``None`` if any token is an
+    unrecognized/unsafe flag or positional argument (so the caller treats the
+    launcher as unverifiable rather than mis-probing it).
+    """
+    out: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if not tok.startswith("-") or tok in ("-", "--"):
+            return None
+        body = tok[1:]
+        if body[0] in _SAFE_PY_VALUE_FLAGS:
+            if len(body) > 1:
+                out.append(tok)
+                idx += 1
+            elif idx + 1 < len(tokens):
+                out.extend((tok, tokens[idx + 1]))
+                idx += 2
+            else:
+                return None
+            continue
+        if all(ch in _SAFE_PY_BOOL_FLAGS for ch in body):
+            out.append(tok)
+            idx += 1
+            continue
+        return None
+    return tuple(out)
+
+
+def _resolve_stdio_executable(
+    command: str,
+    *,
+    child_env: dict[str, str] | None = None,
+    probe_cwd: Path | None = None,
+) -> Path | None:
+    """Resolve a stdio command string without collapsing `..`, dereferencing symlinks, or stripping trailing `/`."""
+    if not command:
+        return None
+    if _has_path_sep(command):
+        candidate = _anchor_raw_str(command, probe_cwd)
+        if _has_trailing_sep(candidate) or not os.path.isfile(candidate):
+            return None
+        return Path(candidate)
+    return _resolve_on_path(command, child_env=child_env, probe_cwd=probe_cwd)
+
+
+_UV_RELOCATABLE_HEAD_RE = re.compile(
+    r'^"\$\(dirname -- "\$\(realpath -- "\$0"\)"\)"/'
+    r"(?:'([^'/\\\x00]+)'|\"([^\"/\\\x00]+)\"|([^ \t'\"/\\\x00]+))"
+    r"(?:[ \t]+(.+))?$"
+)
+
+_SH_UNQUOTED_META = frozenset("$`*?[~;|&<>()#")
+
+
+def _split_literal_sh_words(text: str) -> list[str] | None:
+    """Split POSIX `/bin/sh` words ONLY when every word is a literal (no expansions).
+
+    * Inside `'...'`: every character is literal (`uv`'s single-quoted paths
+      such as `'/…/uv Project $2026/bin/python'` stay intact).
+    * Inside `"..."`: unescaped `$` and `` ` `` trigger parameter/command
+      expansion in `/bin/sh` (e.g. pip's `"/…/Project $2026/bin/python"`), so
+      return `None` to abstain rather than probing an unexpanded path; POSIX
+      double-quote escapes (`\\$`, `\\"`, `\\\\`, ``\\` ``) resolve literally.
+    * Outside quotes: split on ASCII space/tab only; `\\c` escapes literal `c`,
+      and unescaped shell metacharacters/globs return `None` (#17674 R10).
+    """
+    words: list[str] = []
+    buf: list[str] = []
+    in_word = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in (" ", "\t"):
+            if in_word:
+                words.append("".join(buf))
+                buf = []
+                in_word = False
+            i += 1
+        elif ch == "'":
+            in_word = True
+            end = text.find("'", i + 1)
+            if end < 0:
+                return None
+            buf.append(text[i + 1:end])
+            i = end + 1
+        elif ch == '"':
+            in_word = True
+            i += 1
+            while i < n and text[i] != '"':
+                c = text[i]
+                if c in ("$", "`"):
+                    return None
+                if c == "\\":
+                    if i + 1 >= n:
+                        return None
+                    nxt = text[i + 1]
+                    if nxt in ("$", "`", '"', "\\"):
+                        buf.append(nxt)
+                    else:
+                        buf.append("\\")
+                        buf.append(nxt)
+                    i += 2
+                else:
+                    buf.append(c)
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+        elif ch == "\\":
+            if i + 1 >= n:
+                return None
+            in_word = True
+            buf.append(text[i + 1])
+            i += 2
+        elif ch in _SH_UNQUOTED_META:
+            return None
+        else:
+            in_word = True
+            buf.append(ch)
+            i += 1
+    if in_word:
+        words.append("".join(buf))
+    return words
+
+
+def _parse_pip_exec_wrapper(
+    second_line: bytes,
+    *,
+    script_path: Path | None = None,
+) -> tuple[str, tuple[str, ...], tuple[tuple[str, bool], ...]] | None:
+    """Parse pip/uv's `'''exec' '<python>' [flags...] \"$0\" [\"$@\"]` line-2 wrapper."""
+    if not second_line.endswith(b"\n"):
+        return None
+    raw_line2 = second_line[:-1]
+    if b"\r" in raw_line2 or b"\x00" in raw_line2:
+        return None
+    # ⛔ Strict UTF-8 decoding (matching the first-line `#!` parser): lossy
+    # decoding silently stripped invalid bytes inside `"$0"` (e.g. `0xff`),
+    # letting a broken wrapper pass verification (#17674 R7).
+    try:
+        line2 = raw_line2.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    line2 = line2.strip(" \t")
+    m_prefix = re.match(r"^'''exec'[ \t]+(.+)$", line2)
+    if m_prefix is None:
+        return None
+    # ⛔ Require the shell-expanding double-quoted `"$0"` suffix (optionally
+    # `"$@"`), separated by POSIX shell space/tab whitespace: single-quoted or
+    # unquoted forms pass a literal/split filename, while multiple ASCII spaces
+    # or tabs between `"$0"` and `"$@"` are valid shell syntax (#17674 R5-R7).
+    rest = m_prefix.group(1)
+    m_suffix = re.search(r'[ \t]+"\$0"(?:[ \t]+"\$@")?$', rest)
+    if m_suffix is None:
+        return None
+    head = rest[:m_suffix.start()].rstrip(" \t")
+    if not head:
+        return None
+    # ⛔ Recognize `uv venv --relocatable`'s exact relative launcher form:
+    # `'''exec' "$(dirname -- "$(realpath -- "$0")")"/'python' "$0" "$@"`
+    # resolving the sibling interpreter from the real script directory and
+    # requiring `dirname` + `realpath` on the child's PATH (#17674 R9).
+    m_reloc = _UV_RELOCATABLE_HEAD_RE.fullmatch(head)
+    if m_reloc is not None:
+        if script_path is None:
+            return None
+        py_name = m_reloc.group(1) or m_reloc.group(2) or m_reloc.group(3)
+        if not py_name or not _looks_like_python(py_name):
+            return None
+        extra_str = (m_reloc.group(4) or "").strip(" \t")
+        if extra_str:
+            extra_tokens = _split_literal_sh_words(extra_str)
+            if extra_tokens is None:
+                return None
+            flags = _extract_python_flags(extra_tokens)
+            if flags is None:
+                return None
+        else:
+            flags = ()
+        try:
+            real_dir = script_path.resolve(strict=True).parent
+        except (OSError, RuntimeError):
+            return None
+        if "\n" in str(real_dir):
+            return None
+        return str(real_dir / py_name), flags, (("dirname", True), ("realpath", True))
+    exec_tokens = _split_literal_sh_words(head)
+    if not exec_tokens or not _looks_like_python(exec_tokens[0]):
+        return None
+    flags = _extract_python_flags(exec_tokens[1:])
+    if flags is None:
+        return None
+    return exec_tokens[0], flags, ()
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    """True for `if __name__ == '__main__':` (either operand order)."""
+    if (not isinstance(test, ast.Compare) or len(test.ops) != 1
+            or len(test.comparators) != 1):
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    left, right = test.left, test.comparators[0]
+    return (
+        (isinstance(left, ast.Name) and left.id == "__name__"
+         and isinstance(right, ast.Constant) and right.value == "__main__")
+        or (isinstance(right, ast.Name) and right.id == "__name__"
+            and isinstance(left, ast.Constant) and left.value == "__main__")
+    )
+
+
+def _body_invokes_bridge_main(source: bytes) -> bool:
+    """True when `source` parses as valid Python and invokes `tortoise.mcp_bridge:main`.
+
+    Prevents truncated launchers (e.g. `#!<py>\\n` alone, or a pip `'''exec'`
+    wrapper missing its closing line-3 `' '''`) from being promoted to `OK`
+    during live verification (#17674 R7).
+    """
+    if not source or len(source) > _MAX_EXE_MAIN_BYTES:
+        return False
+    try:
+        tree = ast.parse(source)
+        compile(tree, "<launcher>", "exec")
+    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+        return False
+
+    main_names: set[str] = set()
+    mod_names: set[str] = set()
+    pkg_names: set[str] = set()
+    sys_names: set[str] = set()
+    exit_names: set[str] = set()
+
+    def _clear(name: str) -> None:
+        main_names.discard(name)
+        mod_names.discard(name)
+        pkg_names.discard(name)
+        sys_names.discard(name)
+        exit_names.discard(name)
+
+    def _is_bridge_call(expr: ast.expr) -> bool:
+        if not isinstance(expr, ast.Call) or expr.args or expr.keywords:
+            return False
+        fn = expr.func
+        if isinstance(fn, ast.Name) and fn.id in main_names:
+            return True
+        if (isinstance(fn, ast.Attribute) and fn.attr == "main"
+                and isinstance(fn.value, ast.Name) and fn.value.id in mod_names):
+            return True
+        return (
+            isinstance(fn, ast.Attribute) and fn.attr == "main"
+            and isinstance(fn.value, ast.Attribute)
+            and fn.value.attr == "mcp_bridge"
+            and isinstance(fn.value.value, ast.Name)
+            and fn.value.value.id in pkg_names
+        )
+
+    def _sys_exit_call(expr: ast.expr) -> ast.Call | None:
+        if not isinstance(expr, ast.Call):
+            return None
+        fn = expr.func
+        if isinstance(fn, ast.Name) and fn.id in exit_names:
+            return expr
+        if (isinstance(fn, ast.Attribute) and fn.attr == "exit"
+                and isinstance(fn.value, ast.Name) and fn.value.id in sys_names):
+            return expr
+        return None
+
+    def _scan(stmts: list[ast.stmt]) -> bool | None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    bound = alias.asname or alias.name.split(".", 1)[0]
+                    _clear(bound)
+                    if alias.name == "tortoise.mcp_bridge":
+                        if alias.asname:
+                            mod_names.add(alias.asname)
+                        else:
+                            pkg_names.add("tortoise")
+                    elif alias.name == "sys":
+                        sys_names.add(alias.asname or "sys")
+            elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0:
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        continue
+                    bound = alias.asname or alias.name
+                    _clear(bound)
+                    if stmt.module == "tortoise.mcp_bridge" and alias.name == "main":
+                        main_names.add(bound)
+                    elif stmt.module == "tortoise" and alias.name == "mcp_bridge":
+                        mod_names.add(bound)
+                    elif stmt.module == "sys" and alias.name == "exit":
+                        exit_names.add(bound)
+            elif isinstance(stmt, ast.Expr):
+                if _is_bridge_call(stmt.value):
+                    return True
+                exit_call = _sys_exit_call(stmt.value)
+                if exit_call is not None:
+                    return (
+                        len(exit_call.args) == 1 and not exit_call.keywords
+                        and _is_bridge_call(exit_call.args[0])
+                    )
+            elif isinstance(stmt, ast.Raise):
+                exc = stmt.exc
+                return (
+                    isinstance(exc, ast.Call)
+                    and isinstance(exc.func, ast.Name)
+                    and exc.func.id == "SystemExit"
+                    and len(exc.args) == 1 and not exc.keywords
+                    and _is_bridge_call(exc.args[0])
+                )
+            elif isinstance(stmt, ast.If):
+                if _is_main_guard(stmt.test):
+                    inner = _scan(stmt.body)
+                    if inner is not None:
+                        return inner
+            elif isinstance(stmt, ast.Assign):
+                if _is_bridge_call(stmt.value):
+                    return True
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        _clear(target.id)
+            elif isinstance(stmt, ast.AnnAssign):
+                if stmt.value is not None and _is_bridge_call(stmt.value):
+                    return True
+                if isinstance(stmt.target, ast.Name):
+                    _clear(stmt.target.id)
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                _clear(stmt.name)
+            elif isinstance(stmt, ast.Delete):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        _clear(target.id)
+        return None
+
+    return _scan(tree.body) is True
+
+
+def _ascii_ws_split(text: str) -> list[str]:
+    """Split strictly on POSIX kernel `#!` whitespace (ASCII space/tab), never Unicode whitespace."""
+    return [tok for tok in re.split(r"[ \t]+", text.strip(" \t")) if tok]
+
+
+def _parse_shebang_line(
+    shebang: str,
+    second_line: bytes,
+    *,
+    allow_quoted_interpreter: bool = False,
+    script_path: Path | None = None,
+) -> _ShebangLauncher | None:
+    """Parse a `#!` header into a `_ShebangLauncher`, or None.
+
+    Setuptools/uv console scripts start with `#!<venv>/bin/python3 [flags]`,
+    `#!/usr/bin/env [-S] python3 [flags]`, or pip's `#!/bin/sh` +
+    `'''exec' '<python>' [flags] "$0" "$@"` fallback for paths >127 chars.
+    Capturing the outer `#!` executable, the Python interpreter, PATH-lookup
+    semantics, and interpreter flags lets `classify()` verify every step of
+    the actual launch (#17674).
+    """
+    import shlex
+
+    # ⛔ Kernel `#!` tokenization splits ONLY on ASCII space and tab; ASCII
+    # control chars (`\r`, `\n`, `\v`, `\f`, `\x00`) are never valid separators,
+    # while printable Unicode characters such as U+00A0 (NBSP) are valid inside
+    # real directory names (`My\u00a0Project/bin/python`) and stay literal in
+    # `_ascii_ws_split` so a trailing NBSP on the executable name still fails
+    # `_looks_like_python` (#17674 R4/R8).
+    if any(ord(ch) < 0x20 and ch != "\t" for ch in shebang):
+        return None
+    shebang = shebang.strip(" \t")
+    if not shebang:
+        return None
+    if allow_quoted_interpreter and shebang.startswith('"'):
+        end = shebang.find('"', 1)
+        if end < 0:
+            return None
+        rest = shebang[end + 1:].strip(" \t")
+        tokens = [shebang[1:end], *_ascii_ws_split(rest)] if rest else [shebang[1:end]]
+    else:
+        tokens = _ascii_ws_split(shebang)
+    if not tokens:
+        return None
+    outer = tokens[0]
+    # ⛔ CHECK `sh` WRAPPER BEFORE direct interpreter parsing.
+    if Path(outer).name == "sh":
+        if len(tokens) > 1:
+            return None
+        parsed = _parse_pip_exec_wrapper(second_line, script_path=script_path)
+        if parsed is None:
+            return None
+        py_cmd, flags, helper_execs = parsed
+        return _ShebangLauncher(
+            required_execs=(
+                (outer, False),
+                *helper_execs,
+                (py_cmd, not _has_path_sep(py_cmd)),
+            ),
+            python_cmd=py_cmd,
+            python_flags=flags,
+        )
+    if Path(outer).name == "env":
+        # ⛔ ONLY recognize `-S` / `--split-string` in `env`'s OWN leading option
+        # position (before the command token), never as a trailing Python `-S`
+        # (`#!/usr/bin/env <python> -S` fails single-arg execve on Linux, #17674 R3).
+        has_split = False
+        lead_idx = 1
+        while lead_idx < len(tokens):
+            tok = tokens[lead_idx]
+            if tok == "--":
+                break
+            if tok in _SAFE_ENV_FLAGS:
+                has_split = True
+                lead_idx += 1
+                continue
+            if tok.startswith("-") or "=" in tok:
+                return None
+            break
+        if has_split:
+            try:
+                env_tokens = shlex.split(shebang)
+            except ValueError:
+                return None
+        else:
+            if len(tokens) != 2:
+                return None
+            env_tokens = tokens
+        idx = 1
+        while idx < len(env_tokens):
+            tok = env_tokens[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok in _SAFE_ENV_FLAGS:
+                idx += 1
+                continue
+            if tok.startswith("-") or "=" in tok:
+                return None
+            break
+        if idx >= len(env_tokens):
+            return None
+        target = env_tokens[idx]
+        if Path(target).name == "sh":
+            if idx + 1 < len(env_tokens):
+                return None
+            parsed = _parse_pip_exec_wrapper(second_line, script_path=script_path)
+            if parsed is None:
+                return None
+            py_cmd, flags, helper_execs = parsed
+            return _ShebangLauncher(
+                required_execs=(
+                    (outer, False),
+                    (target, not _has_path_sep(target)),
+                    *helper_execs,
+                    (py_cmd, not _has_path_sep(py_cmd)),
+                ),
+                python_cmd=py_cmd,
+                python_flags=flags,
+            )
+        if not _looks_like_python(target):
+            return None
+        flags = _extract_python_flags(env_tokens[idx + 1:])
+        if flags is None:
+            return None
+        return _ShebangLauncher(
+            required_execs=((outer, False), (target, not _has_path_sep(target))),
+            python_cmd=target,
+            python_flags=flags,
+        )
+    # ⛔ Direct `#!` lines split on the FIRST space in the kernel — a path with
+    # spaces cannot be executed directly via `#!` (pip uses the `#!/bin/sh` +
+    # `'''exec'` wrapper above for that). Never shortcut via `Path(shebang).exists()`.
+    if not _looks_like_python(outer):
+        return None
+    # POSIX kernels pass everything after the interpreter path as ONE single
+    # argument, so multiple space-separated flags on a direct `#!` fail at
+    # launch -> accept at most one option token here (use `env -S` for more).
+    if len(tokens) > 2:
+        return None
+    flags = _extract_python_flags(tokens[1:])
+    if flags is None:
+        return None
+    return _ShebangLauncher(
+        required_execs=((outer, False),),
+        python_cmd=outer,
+        python_flags=flags,
+    )
+
+
+def _pe_rcdata_resources(data: bytes) -> dict[str, bytes]:
+    """Extract named RT_RCDATA resources from a PE image; {} when absent/unreadable.
+
+    uv's Windows console-script trampoline stores `UV_PYTHON_PATH` and the
+    `UV_SCRIPT_DATA` ZIP inside PE resources instead of appending a `#!` line
+    before the ZIP (#17674).
+    """
+    import struct
+
+    def u16(off: int) -> int:
+        return struct.unpack_from("<H", data, off)[0]
+
+    def u32(off: int) -> int:
+        return struct.unpack_from("<I", data, off)[0]
+
+    try:
+        if len(data) < 0x40 or data[:2] != b"MZ":
+            return {}
+        pe = u32(0x3C)
+        if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\x00\x00":
+            return {}
+        num_sections = u16(pe + 6)
+        opt_size = u16(pe + 20)
+        opt = pe + 24
+        if opt + opt_size > len(data):
+            return {}
+        magic = u16(opt)
+        if magic == 0x10B:
+            dd = opt + 96
+        elif magic == 0x20B:
+            dd = opt + 112
+        else:
+            return {}
+        res_rva = u32(dd + 2 * 8)
+        if res_rva == 0:
+            return {}
+        sections = []
+        sec_off = opt + opt_size
+        for idx in range(num_sections):
+            off = sec_off + idx * 40
+            if off + 40 > len(data):
+                return {}
+            vsize = u32(off + 8)
+            va = u32(off + 12)
+            raw_size = u32(off + 16)
+            raw_ptr = u32(off + 20)
+            sections.append((va, max(vsize, raw_size), raw_ptr))
+
+        def rva_to_off(rva: int) -> int | None:
+            for va, size, raw_ptr in sections:
+                if va <= rva < va + size:
+                    file_off = raw_ptr + (rva - va)
+                    if 0 <= file_off < len(data):
+                        return file_off
+            return None
+
+        res_base = rva_to_off(res_rva)
+        if res_base is None:
+            return {}
+
+        def entries(dir_rel: int):
+            base = res_base + dir_rel
+            if base + 16 > len(data):
+                return []
+            total = u16(base + 12) + u16(base + 14)
+            out = []
+            for idx in range(total):
+                entry_off = base + 16 + idx * 8
+                if entry_off + 8 > len(data):
+                    break
+                name_field = u32(entry_off)
+                off_field = u32(entry_off + 4)
+                name = None
+                if name_field & 0x80000000:
+                    name_off = res_base + (name_field & 0x7FFFFFFF)
+                    if name_off + 2 <= len(data):
+                        name_len = u16(name_off)
+                        name_end = name_off + 2 + name_len * 2
+                        if name_end <= len(data):
+                            try:
+                                name = data[name_off + 2:name_end].decode("utf-16le")
+                            except UnicodeDecodeError:
+                                name = None
+                out.append((name, name_field, off_field))
+            return out
+
+        rcdata_dir = None
+        for _name, name_field, off_field in entries(0):
+            if (not (name_field & 0x80000000) and name_field == 10
+                    and (off_field & 0x80000000)):
+                rcdata_dir = off_field & 0x7FFFFFFF
+                break
+        if rcdata_dir is None:
+            return {}
+        resources: dict[str, bytes] = {}
+        for name, _name_field, off_field in entries(rcdata_dir):
+            if not name or not name.startswith("UV_"):
+                continue
+            rel: int | None = off_field
+            for _depth in range(3):
+                if rel is None or not (rel & 0x80000000):
+                    break
+                sub = entries(rel & 0x7FFFFFFF)
+                if not sub:
+                    rel = None
+                    break
+                rel = sub[0][2]
+            if rel is None or rel & 0x80000000:
+                continue
+            de = res_base + rel
+            if de + 16 > len(data):
+                continue
+            data_rva = u32(de)
+            size = u32(de + 4)
+            file_off = rva_to_off(data_rva)
+            if (file_off is None or size > 4 * _MAX_EXE_MAIN_BYTES
+                    or file_off + size > len(data)):
+                continue
+            resources[name] = data[file_off:file_off + size]
+        return resources
+    except (IndexError, ValueError, struct.error):
+        return {}
+
+
+def _embedded_exe_shebang(resolved: Path) -> _ShebangLauncher | None:
+    """Extract the interpreter/body from a pip/distlib or uv Windows `.exe` launcher.
+
+    pip/distlib launchers are a PE (`MZ`) stub + `#!<python>` + ZIP; uv's
+    trampoline stores the Python path and ZIP in PE `RT_RCDATA` resources
+    (#17674 R2/R4/R5/R9).
+    """
+    import io
+    import zipfile
+
+    if resolved.suffix.lower() != ".exe":
+        return None
+    try:
+        with resolved.open("rb") as fh:
+            data = fh.read(8 << 20)
+            if len(data) == 8 << 20 and fh.read(1):
+                return None
+    except OSError:
+        return None
+    if data[:2] != b"MZ":
+        return None
+
+    def zip_main_payload(zf: zipfile.ZipFile) -> bytes | None:
+        infos = zf.infolist()
+        main_info = next((i for i in infos if i.filename == "__main__.py"), None)
+        if main_info is None or main_info.file_size > _MAX_EXE_MAIN_BYTES:
+            return None
+        with zf.open(main_info, "r") as member:
+            payload = member.read(_MAX_EXE_MAIN_BYTES + 1)
+        if (len(payload) > _MAX_EXE_MAIN_BYTES
+                or len(payload) != main_info.file_size):
+            return None
+        return payload
+
+    try:
+        resources = _pe_rcdata_resources(data)
+        if any(k in resources for k in (
+                "UV_TRAMPOLINE_KIND", "UV_PYTHON_PATH", "UV_SCRIPT_DATA")):
+            py_raw = resources.get("UV_PYTHON_PATH")
+            script_data = resources.get("UV_SCRIPT_DATA")
+            kind = resources.get("UV_TRAMPOLINE_KIND", b"")
+            if py_raw is None or script_data is None or kind[:1] != b"\x01":
+                return None
+            try:
+                py_cmd = py_raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+            if (not py_cmd or "\x00" in py_cmd
+                    or not _looks_like_python(py_cmd)):
+                return None
+            with zipfile.ZipFile(io.BytesIO(script_data), "r") as zf:
+                payload = zip_main_payload(zf)
+            if payload is None or not _body_invokes_bridge_main(payload):
+                return None
+            return _ShebangLauncher(
+                required_execs=((py_cmd, False),),
+                python_cmd=py_cmd,
+                python_flags=(),
+                invokes_bridge_main=True,
+            )
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            infos = zf.infolist()
+            payload = zip_main_payload(zf)
+            if payload is None:
+                return None
+            zip_start = min(i.header_offset for i in infos)
+        if zip_start <= 2:
+            return None
+        window_start = max(0, zip_start - 516)
+        prefix = data[window_start:zip_start]
+    except Exception:
+        # Malformed/unsupported launcher archive (bad central directory,
+        # LZMA/deflate payload, PE resource parse) must abstain, never crash.
+        return None
+    if not prefix.endswith(b"\n"):
+        return None
+    line_end = len(prefix) - 1
+    if line_end > 0 and prefix[line_end - 1:line_end] == b"\r":
+        line_end -= 1
+    idx = prefix.rfind(b"#!", 0, line_end)
+    if idx < 0:
+        return None
+    chunk = prefix[idx + 2:line_end]
+    if b"\n" in chunk or b"\r" in chunk or b"\x00" in chunk:
+        return None
+    try:
+        text = chunk.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    launcher = _parse_shebang_line(text, b"", allow_quoted_interpreter=True)
+    if launcher is None:
+        return None
+    return replace(launcher, invokes_bridge_main=_body_invokes_bridge_main(payload))
+
+
+def _shebang_python(
+    command: str,
+    *,
+    child_env: dict[str, str] | None = None,
+    probe_cwd: Path | None = None,
+) -> _ShebangLauncher | None:
+    """Return a `_ShebangLauncher` from a script's `#!` header, or None.
+
+    Reads a POSIX `#!` script (checking that its Python body parses and invokes
+    `tortoise.mcp_bridge:main`), or the shebang + `__main__.py` embedded in a
+    pip/distlib Windows `.exe` launcher (#17674).
+    """
+    resolved = _resolve_stdio_executable(
+        command, child_env=child_env, probe_cwd=probe_cwd
+    )
+    if resolved is None:
+        return None
+    try:
+        with resolved.open("rb") as fh:
+            shebang_limit = 512 if sys.platform == "darwin" else 255
+            first_line = fh.readline(shebang_limit + 1)
+            if first_line.startswith(b"#!"):
+                if (len(first_line) > shebang_limit
+                        or not first_line.endswith(b"\n")):
+                    return None
+                second_line = fh.readline(4096)
+                remaining_budget = max(0, _MAX_EXE_MAIN_BYTES + 1 - len(first_line) - len(second_line))
+                body_bytes: bytes | None = first_line + second_line + fh.read(remaining_budget)
+            else:
+                second_line = b""
+                body_bytes = None
+    except OSError:
+        return None
+    if body_bytes is None:
+        return _embedded_exe_shebang(resolved)
+    raw_first = first_line[2:-1] if first_line.endswith(b"\n") else first_line[2:]
+    # ⛔ POSIX kernels do NOT strip `\r` from `#!` lines (a CRLF shebang fails
+    # execve with ENOENT on `<interp>\r`), and NUL bytes truncate the header.
+    if b"\r" in raw_first or b"\x00" in raw_first:
+        return None
+    # ⛔ On macOS (XNU `exec_shell_imgact`), `#` terminates the physical `#!`
+    # line as a comment, so `#!.../project#1/bin/python` tries to exec
+    # `.../project` and fails with ENOENT (#17674 R9).
+    if sys.platform == "darwin" and b"#" in raw_first:
+        raw_first = raw_first.split(b"#", 1)[0]
+    try:
+        shebang = raw_first.decode("utf-8").strip(" \t")
+    except UnicodeDecodeError:
+        return None
+    launcher = _parse_shebang_line(shebang, second_line, script_path=resolved)
+    if launcher is None:
+        return None
+    return replace(launcher, invokes_bridge_main=_body_invokes_bridge_main(body_bytes))
+
+
 def _looks_like_python(command: str) -> bool:
     """True when `command` is a Python INTERPRETER, so `-c "import …"` means anything.
 
@@ -3003,44 +3978,287 @@ def _looks_like_python(command: str) -> bool:
     return bool(re.fullmatch(r"python(\d+(\.\d+)*)?(\.exe)?", name))
 
 
-def _missing_module(command: str, module: str) -> str:
-    """Why `<command> -m <module>` would fail to import — "" when it would work.
+def _script_mode_preamble(script_dir: Path | None) -> str:
+    """Reproduce CPython's script-mode `sys.path[0]` instead of `-c`'s `""` (cwd).
 
-    A bounded subprocess (`-c "import <module>"`) rather than an import in THIS
-    process: the question is about the interpreter the config names, not about the
-    one running the verifier, and those differ exactly when this matters.
+    When CPython launches a console script `<dir>/tortoise-mcp-bridge`,
+    `sys.path[0]` is `<dir>` (unless `-I`/`-P`/`PYTHONSAFEPATH` suppresses it,
+    in which case `sys.path[0]` is not `""` either). Plain `python -c` puts `""`
+    (the caller's cwd) at `sys.path[0]`, which falsely passed an empty venv run
+    from inside a checkout and falsely failed a good venv when cwd held a local
+    `tortoise.py` (#17674 R1). The subprocess's working directory stays the
+    harness cwd so relative `PYTHONPATH` entries still resolve identically (#17674 R2).
+    """
+    if script_dir is None:
+        return ""
+    return (
+        "import sys as _t_sys\n"
+        "if _t_sys.path and _t_sys.path[0] == '':\n"
+        f"    _t_sys.path[0] = {str(script_dir)!a}\n"
+    )
 
-    ⛔ The DOTTED name is imported, not its top-level package. `import
-    tortoise` passes on an interpreter whose `tortoise` predates `mcp_bridge` —
-    which is the plausible trigger (the entry was made portable precisely
-    because an installed copy can be old), so the top-level form reported
-    `resolves-unprobed` for an interpreter that cannot start the entry at all.
+
+def _missing_module(command: str, module: str, *,
+                    extra_args: tuple[str, ...] = (),
+                    script_dir: Path | None = None,
+                    probe_cwd: Path | None = None,
+                    probe_env: dict[str, str] | None = None,
+                    entry_attr: str | None = None) -> str:
+    """Why `<command> -m <module>` (or console script) would fail to import — "" when ok.
+
+    A bounded subprocess (`-c ...`) rather than an import in THIS process: the
+    question is about the interpreter the config names, not about the one
+    running the verifier, and those differ exactly when this matters.
+
+    Emits a structured sentinel line on stdout when catching an exception so
+    interpreter flags like `-v` (which print cleanup chatter on stderr after
+    the traceback) cannot obscure the real import failure (#17674 R2).
     """
     import subprocess
+
+    if not _DOTTED_IDENT_RE.fullmatch(module):
+        return f"invalid Python module name `{module}`"
+    attr_check = ""
+    if entry_attr is not None:
+        if not entry_attr.isidentifier():
+            return f"invalid entry-point attribute `{entry_attr}`"
+        attr_check = (
+            "    import sys as _t_m_sys\n"
+            f"    _t_mod = _t_m_sys.modules[{json.dumps(module)}]\n"
+            f"    _t_ep = getattr(_t_mod, {json.dumps(entry_attr)}, None)\n"
+            "    if _t_ep is None:\n"
+            f"        raise ImportError(\"cannot import name '{entry_attr}' from '{module}'\")\n"
+            "    if not callable(_t_ep):\n"
+            f"        raise TypeError(\"{module}:{entry_attr} is not callable\")\n"
+        )
+    code = (
+        f"{_script_mode_preamble(script_dir)}"
+        "try:\n"
+        f"    import {module}\n"
+        f"{attr_check}"
+        "except BaseException as _t_exc:\n"
+        "    import json as _t_json\n"
+        f"    print({json.dumps(_PROBE_SENTINEL)} + _t_json.dumps({{\n"
+        "        'type': type(_t_exc).__name__,\n"
+        "        'msg': str(_t_exc),\n"
+        "    }))\n"
+        "    raise SystemExit(1)\n"
+    )
     try:
         proc = subprocess.run(
-            [command, "-c", f"import {module}"],
+            [command, *extra_args, "-c", code],
+            cwd=str(probe_cwd) if probe_cwd is not None else None,
+            env=probe_env,
             capture_output=True, text=True, timeout=20, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return f"the interpreter could not be run ({type(exc).__name__})"
     if proc.returncode == 0:
         return ""
+    for line in reversed((proc.stdout or "").splitlines()):
+        stripped = line.strip()
+        if stripped.startswith(_PROBE_SENTINEL):
+            try:
+                payload = json.loads(stripped[len(_PROBE_SENTINEL):])
+            except ValueError:
+                break
+            if isinstance(payload, dict):
+                exc_type = str(payload.get("type") or "Error")
+                exc_msg = str(payload.get("msg") or "")
+                rendered = f"{exc_type}: {exc_msg}" if exc_msg else exc_type
+                return rendered[:200]
     tail = (proc.stderr or proc.stdout or "").strip().splitlines()
     last = tail[-1] if tail else f"exit {proc.returncode}"
     return last[:200]
 
 
-def _is_missing_module(reported: str) -> bool:
-    """Is this child's failure a MISSING PACKAGE (vs the module refusing to load)?
+def _is_missing_module(reported: str, module_name: str | None = None) -> bool:
+    """Is this child's failure a MISSING TARGET PACKAGE (vs a broken dependency)?
 
-    Only `ModuleNotFoundError` / `No module named` justifies
-    `python-lacks-tortoise` and an "install tortoise" remedy; an import that
-    raises anything else means the package is THERE and broken or misconfigured
-    for this entry (measured: the local stdio server raises on a hosted
-    `TORTOISE_API_KEY`), where "install tortoise" is a wrong-layer remedy.
+    Only `ModuleNotFoundError` / `No module named` for `module_name` itself (or
+    a parent package prefix of `module_name`) justifies `python-lacks-tortoise`
+    and an "install tortoise" remedy. A missing transitive dependency raised
+    INSIDE `tortoise.mcp_bridge` (e.g. `No module named 'httpx'` or
+    `No module named 'fastmcp'`) means `tortoise.mcp_bridge` IS present and
+    failed to load — classifying it as `python-lacks-tortoise` falsely blamed
+    PyPI Tortoise ORM for a dependency error (#17674 R1).
     """
     lowered = reported.lower()
-    return "modulenotfounderror" in lowered or "no module named" in lowered
+    if "modulenotfounderror" not in lowered and "no module named" not in lowered:
+        return False
+    if module_name:
+        match = _NO_MODULE_NAMED_RE.search(reported)
+        if match:
+            missing_name = match.group(1)
+            parts = module_name.split(".")
+            target_prefixes = {
+                ".".join(parts[:i]) for i in range(1, len(parts) + 1)
+            }
+            if missing_name not in target_prefixes:
+                return False
+    return True
+
+
+def _probe_python_environment(
+    command: str,
+    *,
+    extra_args: tuple[str, ...] = (),
+    script_dir: Path | None = None,
+    probe_cwd: Path | None = None,
+    probe_env: dict[str, str] | None = None,
+) -> tuple[tuple[int, int, int] | None, str | None]:
+    """Inspect a Python interpreter that failed `import tortoise.mcp_bridge` (#17674).
+
+    Returns ``(version_tuple, colliding_tortoise_path)``:
+    * ``version_tuple`` is ``(major, minor, micro)`` when ``command`` is a real
+      Python interpreter that answers the probe, else ``None``.
+    * ``colliding_tortoise_path`` is the file path of an importable top-level
+      ``tortoise`` package that lacks the requested submodule (or
+      ``"<namespace>"`` for a namespace package), else ``None``.
+    """
+    import subprocess
+
+    probe_code = (
+        _script_mode_preamble(script_dir)
+        + "import json, sys\n"
+        "v = list(sys.version_info[:3])\n"
+        "path = None\n"
+        "try:\n"
+        "    import tortoise\n"
+        "    path = getattr(tortoise, '__file__', None) or '<namespace>'\n"
+        "except Exception:\n"
+        "    pass\n"
+        f"print({json.dumps(_ENV_PROBE_SENTINEL)} + json.dumps({{'version': v, 'tortoise_file': path}}))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [command, *extra_args, "-c", probe_code],
+            cwd=str(probe_cwd) if probe_cwd is not None else None,
+            env=probe_env,
+            capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, None
+    if proc.returncode != 0:
+        return None, None
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    if not lines:
+        return None, None
+    raw_json = None
+    for ln in reversed(lines):
+        if ln.startswith(_ENV_PROBE_SENTINEL):
+            raw_json = ln[len(_ENV_PROBE_SENTINEL):]
+            break
+    if raw_json is None:
+        raw_json = lines[-1]
+    try:
+        data = json.loads(raw_json)
+    except ValueError:
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    raw_ver = data.get("version")
+    version = (
+        (int(raw_ver[0]), int(raw_ver[1]), int(raw_ver[2]))
+        if isinstance(raw_ver, list) and len(raw_ver) == 3
+        and all(isinstance(n, int) and not isinstance(n, bool) for n in raw_ver)
+        else None
+    )
+    tortoise_file = data.get("tortoise_file")
+    if not isinstance(tortoise_file, str) or not tortoise_file:
+        tortoise_file = None
+    return version, tortoise_file
+
+
+def _check_python_module_import(
+    python_cmd: str, module_name: str, *, harness: str, source: str,
+    transport: str, configs_read: list[str],
+    entry_label: str | None = None,
+    extra_args: tuple[str, ...] = (),
+    script_dir: Path | None = None,
+    probe_cwd: Path | None = None,
+    probe_env: dict[str, str] | None = None,
+    entry_attr: str | None = None,
+) -> Verdict | None:
+    """Verify `<python_cmd> [extra_args] -c "import <module_name>"` and return a Verdict on failure."""
+    if (extra_args or script_dir is not None or probe_cwd is not None
+            or probe_env is not None or entry_attr is not None):
+        missing = _missing_module(
+            python_cmd, module_name,
+            extra_args=extra_args, script_dir=script_dir,
+            probe_cwd=probe_cwd, probe_env=probe_env,
+            entry_attr=entry_attr,
+        )
+    else:
+        missing = _missing_module(python_cmd, module_name)
+    if not missing:
+        return None
+    label = entry_label or f"`{python_cmd} -m {module_name}`"
+    if _is_missing_module(missing, module_name):
+        version, colliding_path = _probe_python_environment(
+            python_cmd, extra_args=extra_args, script_dir=script_dir,
+            probe_cwd=probe_cwd, probe_env=probe_env)
+        notes: list[str] = []
+        if version is not None:
+            ver_str = f"{version[0]}.{version[1]}.{version[2]}"
+            if version[:2] < MIN_PYTHON_VERSION:
+                notes.append(
+                    f"interpreter `{python_cmd}` is Python {ver_str}, "
+                    f"but `tortoise-graph` requires Python >= "
+                    f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]}"
+                )
+            else:
+                notes.append(f"interpreter `{python_cmd}` is Python {ver_str}")
+        if colliding_path == "<namespace>" and "." in module_name:
+            notes.append(
+                f"top-level `import tortoise` resolved to a namespace package "
+                f"without `{module_name}`"
+            )
+        elif colliding_path and "." in module_name:
+            notes.append(
+                f"top-level `import tortoise` resolved to a `tortoise` package "
+                f"at `{colliding_path}` without `{module_name}` (possibly the "
+                f"unrelated PyPI `tortoise` / Tortoise ORM package or an "
+                f"outdated install)"
+            )
+        extra = f"; {'; '.join(notes)}" if notes else ""
+        if module_name == "tortoise.mcp_bridge":
+            fix_msg = (
+                f"install `tortoise-graph` (NOT PyPI `tortoise`) on Python >= "
+                f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                f"(`pip install tortoise-graph`), then use the "
+                f"distribution-unique `tortoise-mcp-bridge` console script "
+                f"(`tortoise onboard --harness {harness}`)")
+        else:
+            fix_msg = (
+                f"install tortoise for `{python_cmd}`, or pin this box's "
+                f"interpreter: `tortoise onboard --harness {harness}` from "
+                f"the environment that has it")
+        return Verdict(
+            status=PYTHON_LACKS_TORTOISE,
+            detail=(f"{label} cannot run: {missing} "
+                    f"— the command exists, so a spawn SUCCEEDS and "
+                    f"the import fails inside the child{extra}"),
+            fix=fix_msg,
+            source=source, transport=transport, configs_read=configs_read)
+    # ⛔ NOT EVERY IMPORT FAILURE IS A MISSING MODULE. `python -c
+    # "import tortoise.mcp_server"` on an interpreter that HAS
+    # tortoise exits non-zero when the module refuses to load at
+    # import time — measured: with `TORTOISE_API_KEY` exported (the
+    # normal hosted install), the LOCAL stdio server raises
+    # `TORTOISE_API_KEY is the hosted/cloud key — it is not used by
+    # local stdio MCP`. Reporting that as `python-lacks-tortoise`
+    # and prescribing "install tortoise" sent the reader to install
+    # a package they already had. The class says the server will not
+    # start; the fix names the child's own cause.
+    return Verdict(
+        status=SERVER_ERROR,
+        detail=(f"{label} fails at import: {missing} "
+                f"— the interpreter HAS tortoise, so this is not a "
+                f"missing package: the module refuses to load"),
+        fix=("fix the cause the child reports above — e.g. a hosted "
+             "`TORTOISE_API_KEY` exported into a LOCAL stdio server's "
+             "environment (unset it for that server), or a broken "
+             "install of this interpreter"),
+        source=source, transport=transport, configs_read=configs_read)
 
 
 def _header_carries_credential(entry: dict) -> bool:
@@ -3811,13 +5029,50 @@ def _classify(harness: str, *, project_dir: Path | None = None
         # remaining expansion is a value the entry can actually be built with.
         raw_cmd = entry.get("command") or ""
         cmd = _expand(raw_cmd)[0] if raw_cmd else raw_cmd
-        if cmd and ("/" in cmd) and not Path(cmd).exists():
+        bad_env = _invalid_env_reason(entry)
+        if bad_env is not None:
             return Verdict(
                 status=COMMAND_MISSING,
-                detail=f"the entry's command `{cmd}` does not exist on this machine",
-                fix=("point the entry at a real interpreter, or re-register it: "
-                     f"`tortoise onboard --harness {harness}`"),
+                detail=(f"the entry's `env` cannot be passed to a child "
+                        f"process: {bad_env}"),
+                fix=(f"fix the invalid `env` entry in {source}, or "
+                     f"re-register it: `tortoise onboard --harness {harness}`"),
                 source=source, transport=transport, configs_read=read)
+        child_env = _effective_child_env(entry)
+        declared_cwd, probe_cwd = _effective_probe_cwd(entry, project_dir)
+        if cmd and _has_path_sep(cmd):
+            # ⛔ Validate the raw anchored string BEFORE `Path(cmd)` so a
+            # trailing `/` (ENOTDIR on POSIX execve) is never stripped (#17674 R7).
+            cmd_raw = _anchor_raw_str(cmd, probe_cwd)
+            fix_msg = (
+                f"install `tortoise-graph` on Python >= "
+                f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                f"(`pip install tortoise-graph`), or re-register it: "
+                f"`tortoise onboard --harness {harness}`"
+                if _is_bridge_command(cmd) else
+                f"point the entry at a real interpreter, or re-register it: "
+                f"`tortoise onboard --harness {harness}`"
+            )
+            if _has_trailing_sep(cmd_raw) or not os.path.exists(cmd_raw):
+                return Verdict(
+                    status=COMMAND_MISSING,
+                    detail=f"the entry's command `{cmd}` does not exist on this machine",
+                    fix=fix_msg,
+                    source=source, transport=transport, configs_read=read)
+            if not os.path.isfile(cmd_raw):
+                return Verdict(
+                    status=COMMAND_MISSING,
+                    detail=f"the entry's command `{cmd}` is not a regular file",
+                    fix=fix_msg,
+                    source=source, transport=transport, configs_read=read)
+            if os.name != "nt" and not os.access(cmd_raw, os.X_OK):
+                return Verdict(
+                    status=COMMAND_MISSING,
+                    detail=(f"the entry's command `{cmd}` is not executable "
+                            f"(missing execute permission)"),
+                    fix=(f"make `{cmd}` executable (`chmod +x`), or reinstall "
+                         f"`tortoise-graph`: `tortoise onboard --harness {harness}`"),
+                    source=source, transport=transport, configs_read=read)
         if not cmd:
             return Verdict(
                 status=COMMAND_MISSING,
@@ -3825,25 +5080,90 @@ def _classify(harness: str, *, project_dir: Path | None = None
                        "`command` (stdio), so it cannot start",
                 fix=f"re-register it: `tortoise onboard --harness {harness}`",
                 source=source, transport=transport, configs_read=read)
-        if not shutil.which(cmd) and "/" not in cmd:
+        if not _has_path_sep(cmd) and _resolve_on_path(
+                cmd, child_env=child_env, probe_cwd=probe_cwd) is None:
+            fix_msg = (
+                f"install `tortoise-graph` on Python >= "
+                f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                f"(`pip install tortoise-graph` or `uv tool install tortoise-graph`) "
+                f"so `{cmd}` is on PATH, then re-verify with `tortoise mcp-status`"
+                if _is_bridge_command(cmd) else
+                f"re-register it: `tortoise onboard --harness {harness}`"
+            )
             return Verdict(
                 status=COMMAND_MISSING,
                 detail=f"the entry's command `{cmd}` is not on PATH",
-                fix=f"re-register it: `tortoise onboard --harness {harness}`",
+                fix=fix_msg,
                 source=source, transport=transport, configs_read=read)
-        raw_cwd = entry.get("cwd")
-        cwd = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else raw_cwd
-        if isinstance(cwd, str) and cwd and not Path(cwd).exists():
+        if declared_cwd is not None and not declared_cwd.is_dir():
+            raw_cwd = entry.get("cwd")
+            cwd_text = _expand(raw_cwd)[0] if isinstance(raw_cwd, str) and raw_cwd else str(declared_cwd)
+            if declared_cwd.exists():
+                cwd_detail = (f"the entry's cwd `{cwd_text}` is not a directory, "
+                              f"so the command cannot be spawned there")
+            else:
+                cwd_detail = (f"the entry's cwd `{cwd_text}` does not exist, so the "
+                              f"command cannot be spawned there")
             return Verdict(
                 status=CWD_MISSING,
-                detail=f"the entry's cwd `{cwd}` does not exist, so the "
-                       f"command cannot be spawned there",
+                detail=cwd_detail,
                 fix=f"re-register it: `tortoise onboard --harness {harness}`",
                 source=_origin_of("cwd") or source, transport=transport,
                 configs_read=read)
+        if _is_bridge_command(cmd):
+            launcher = _shebang_python(
+                cmd, child_env=child_env, probe_cwd=probe_cwd
+            )
+            if launcher is not None:
+                for req_exe, allow_path in launcher.required_execs:
+                    bad_reason = _exec_missing_reason(
+                        req_exe, allow_path_lookup=allow_path,
+                        child_env=child_env, probe_cwd=probe_cwd,
+                    )
+                    if bad_reason is not None:
+                        return Verdict(
+                            status=COMMAND_MISSING,
+                            detail=(f"the bridge script `{cmd}` has an unusable "
+                                    f"shebang executable: {bad_reason}"),
+                            fix=(f"reinstall `tortoise-graph` on Python >= "
+                                 f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                                 f"(`pip install tortoise-graph`), then re-verify with "
+                                 f"`tortoise mcp-status`"),
+                            source=source, transport=transport, configs_read=read)
+                resolved_script = _resolve_stdio_executable(
+                    cmd, child_env=child_env, probe_cwd=probe_cwd
+                )
+                try:
+                    script_dir = (
+                        resolved_script.resolve(strict=True).parent
+                        if resolved_script is not None else None
+                    )
+                except (OSError, RuntimeError):
+                    script_dir = None
+                resolved_py = _resolve_stdio_executable(
+                    launcher.python_cmd, child_env=child_env, probe_cwd=probe_cwd
+                )
+                run_py = (
+                    str(resolved_py) if resolved_py is not None else
+                    _anchor_raw_str(launcher.python_cmd, probe_cwd)
+                    if _has_path_sep(launcher.python_cmd) else launcher.python_cmd
+                )
+                verdict = _check_python_module_import(
+                    run_py, "tortoise.mcp_bridge",
+                    harness=harness, source=source,
+                    transport=transport, configs_read=read,
+                    entry_label=f"`{cmd}` (via `{launcher.python_cmd}`)",
+                    extra_args=launcher.python_flags,
+                    script_dir=script_dir,
+                    probe_cwd=probe_cwd,
+                    probe_env=child_env,
+                    entry_attr="main")
+                if verdict is not None:
+                    return verdict
         args = entry.get("args")
         if isinstance(args, list) and "-m" in args:
-            module = args[args.index("-m") + 1:] if len(args) > args.index("-m") + 1 else []
+            m_idx = args.index("-m")
+            module = args[m_idx + 1:] if len(args) > m_idx + 1 else []
             module_name = module[0] if module and isinstance(module[0], str) else ""
             # ⛔ Only a PYTHON-like command can answer `-c "import x"`. Measured:
             # `{"command": "uv", "args": ["run","python","-m","tortoise.mcp_bridge"]}`
@@ -3852,38 +5172,27 @@ def _classify(harness: str, *, project_dir: Path | None = None
             # and the wrong layer for the reader. A wrapper falls through to
             # `resolves-unprobed`, which is the honest answer.
             if module_name.startswith("tortoise") and _looks_like_python(cmd):
-                missing = _missing_module(cmd, module_name)
-                if missing and _is_missing_module(missing):
-                    return Verdict(
-                        status=PYTHON_LACKS_TORTOISE,
-                        detail=(f"`{cmd} -m {module_name}` cannot run: {missing} "
-                                f"— the command exists, so a spawn SUCCEEDS and "
-                                f"the import fails inside the child"),
-                        fix=(f"install tortoise for `{cmd}`, or pin this box's "
-                             f"interpreter: `tortoise onboard --harness "
-                             f"{harness}` from the environment that has it"),
-                        source=source, transport=transport, configs_read=read)
-                if missing:
-                    # ⛔ NOT EVERY IMPORT FAILURE IS A MISSING MODULE. `python -c
-                    # "import tortoise.mcp_server"` on an interpreter that HAS
-                    # tortoise exits non-zero when the module refuses to load at
-                    # import time — measured: with `TORTOISE_API_KEY` exported (the
-                    # normal hosted install), the LOCAL stdio server raises
-                    # `TORTOISE_API_KEY is the hosted/cloud key — it is not used by
-                    # local stdio MCP`. Reporting that as `python-lacks-tortoise`
-                    # and prescribing "install tortoise" sent the reader to install
-                    # a package they already had. The class says the server will not
-                    # start; the fix names the child's own cause.
-                    return Verdict(
-                        status=SERVER_ERROR,
-                        detail=(f"`{cmd} -m {module_name}` fails at import: {missing} "
-                                f"— the interpreter HAS tortoise, so this is not a "
-                                f"missing package: the module refuses to load"),
-                        fix=("fix the cause the child reports above — e.g. a hosted "
-                             "`TORTOISE_API_KEY` exported into a LOCAL stdio server's "
-                             "environment (unset it for that server), or a broken "
-                             "install of this interpreter"),
-                        source=source, transport=transport, configs_read=read)
+                pre_m = [str(a) for a in args[:m_idx]]
+                py_flags = _extract_python_flags(pre_m) if pre_m else ()
+                if py_flags is not None:
+                    resolved_py = _resolve_stdio_executable(
+                        cmd, child_env=child_env, probe_cwd=probe_cwd
+                    )
+                    run_py = str(resolved_py) if resolved_py is not None else cmd
+                    entry_attr = (
+                        "main" if module_name == "tortoise.mcp_bridge" else None
+                    )
+                    verdict = _check_python_module_import(
+                        run_py, module_name,
+                        harness=harness, source=source,
+                        transport=transport, configs_read=read,
+                        entry_label=f"`{cmd} -m {module_name}`",
+                        extra_args=py_flags,
+                        probe_cwd=probe_cwd,
+                        probe_env=child_env,
+                        entry_attr=entry_attr)
+                    if verdict is not None:
+                        return verdict
         return Verdict(
             status=RESOLVES_UNPROBED,
             detail="stdio entry resolves and would start (NOT probed — run with "
@@ -4096,15 +5405,20 @@ def declared_endpoint(harness: str, *, project_dir: Path | None = None
 def _forwards_over_http(harness: str, project_dir: Path | None = None) -> bool:
     """Does this stdio entry SHIM to an HTTP endpoint (i.e. is it the bridge)?
 
-    The bridge (`python3 -m tortoise.mcp_bridge`) is a stdio→HTTP shim, so a live
-    HTTP call is a fair proof of it. `python3 -m tortoise.mcp_server` is a LOCAL
-    server that speaks stdio only: an HTTP call grades an endpoint it never
-    contacts, which is how a self-hosted entry pointing at a dead port came back
-    green. Identified by the entry's own argv, the one thing the harness spawns.
+    The bridge (`tortoise-mcp-bridge`, or legacy `python3 -m tortoise.mcp_bridge`)
+    is a stdio→HTTP shim, so a live HTTP call is a fair proof of it.
+    `python3 -m tortoise.mcp_server` is a LOCAL server that speaks stdio only:
+    an HTTP call grades an endpoint it never contacts, which is how a
+    self-hosted entry pointing at a dead port came back green. Identified by the
+    entry's own argv, the one thing the harness spawns.
     """
     _source, entry, _read, _status = read_entry(harness, project_dir=project_dir)
     if not entry:
         return False
+    raw_cmd = entry.get("command") or ""
+    cmd = _expand(raw_cmd)[0] if isinstance(raw_cmd, str) and raw_cmd else ""
+    if _is_bridge_command(cmd):
+        return True
     # ⛔ THE PAIR, not a substring of any token. Matching `"tortoise.mcp_bridge" in
     # token` accepted `tortoise.mcp_bridge_old`, `--label=tortoise.mcp_bridge` and a
     # wrapper that merely mentions it — every one of which starts something that is
@@ -4273,26 +5587,15 @@ def probe(*, project_dir: Path | None = None, url: str | None = None,
         **(_server_code_fields(_read_server_code[0])))
 
 
-#: The tool whose payload IS the #9494 stamp. `tortoise_health` is the tool an
-#: agent (and the issue's own acceptance criteria) call first, so asking it is the
-#: cheapest question that can be answered about the PROCESS rather than the
-#: endpoint.
-#:
-#: ⛔ ITS RISK CLASS IS `read`, NOT `admin` — verified in `tool_registry.py`
-#: (`risk="read"`, `writes=False`), so `_enforce_mcp_tool_scope` needs only a graph
-#: data scope (`graphs:read`, which `graphs:write` also satisfies). The first cut of
-#: this comment claimed `admin`/`graphs:write` and the consequence was a remedy that
-#: told a read-only operator to over-provision — a wrong fixable third part is
-#: worse than none, because it is actionable and wrong (#10183).
-_SERVER_CODE_TOOL = "tortoise_health"
+#: The serving process stamps every successful tool reply (#9494). Discover
+#: one v2 tool instead of executing a graph-wide structure check just to read
+#: metadata. Discovery needs only graphs:read, which graphs:write also satisfies.
+_SERVER_CODE_TOOL = "tortoise_discover_tools"
 
 #: The scope the stamp needs, named in the remedy. Read-only is enough.
 _SERVER_CODE_SCOPE = "graphs:read"
 
-#: Bounded so a status command cannot hang on a slow health probe. The tool's own
-#: budget is larger (it probes the graph); this bound exists so `mcp-status` fails
-#: as an abstention instead of hanging when the server is wedged — which is one of
-#: the states this command is run to diagnose.
+#: If the server is wedged, mcp-status must report an unmeasured stamp promptly.
 _SERVER_CODE_TIMEOUT_S = 20.0
 
 
@@ -4319,8 +5622,7 @@ def _stamp_from_payload(payload: object) -> dict | None:
 
     `tortoise_health`'s payload carries `server_code` (#9538) and since #9494 every
     successful tool reply carries the same object in `_meta.tortoise.server_code`.
-    Both are read, payload first: a server that predates the `_meta` arm still
-    answers the payload.
+    The caller checks metadata first and also accepts a stamp in the payload.
 
     All three branches apply the SAME test (a dict carrying ``stale``), because this
     function serves UNKNOWN-SHAPED older servers — the branch that trusted a bare
@@ -4411,9 +5713,12 @@ async def _server_code_from(client) -> dict | str | None:
     command must not be able to green a server it never asked.
     """
     try:
-        result = await client.call_tool(_SERVER_CODE_TOOL, {},
-                                        timeout=_SERVER_CODE_TIMEOUT_S,
-                                        raise_on_error=False)
+        result = await client.call_tool(
+            _SERVER_CODE_TOOL,
+            {"query": "graph_overview"},
+            timeout=_SERVER_CODE_TIMEOUT_S,
+            raise_on_error=False,
+        )
     except Exception as exc:
         # ⛔ THE TIMEOUT ARRIVES AS `MCPError`, NOT AS `TimeoutError` — measured
         # against a real client with `timeout=0.15` on a sleeping tool: fastmcp
@@ -4575,6 +5880,42 @@ def _no_loader_fix(harness: str) -> str:
             f"`tortoise onboard --harness {harness}`")
 
 
+def _unverified_bridge_launcher(harness: str, project_dir: Path | None = None) -> bool:
+    """True when a stdio entry uses a bridge script whose launcher cannot be validated.
+
+    A filename alone (`tortoise-mcp-bridge`) cannot prove an executable binary or
+    opaque script actually starts `tortoise.mcp_bridge` (e.g. a corrupt ELF
+    binary or unrecognized wrapper on PATH). When `_shebang_python` cannot
+    extract a verifiable Python interpreter + safe flags, `check(live=True)`
+    must abstain (`resolves-unprobed`) instead of promoting the entry to `OK`
+    based on an HTTP call the launcher might never make (#17674 R1).
+    """
+    _source, entry, _read, _status = read_entry(harness, project_dir=project_dir)
+    if not entry:
+        return False
+    raw_cmd = entry.get("command") or ""
+    cmd = _expand(raw_cmd)[0] if isinstance(raw_cmd, str) and raw_cmd else ""
+    child_env = _effective_child_env(entry)
+    _declared_cwd, probe_cwd = _effective_probe_cwd(entry, project_dir)
+    if _is_bridge_command(cmd):
+        launcher = _shebang_python(
+            cmd, child_env=child_env, probe_cwd=probe_cwd
+        )
+        return launcher is None or not launcher.invokes_bridge_main
+    args = entry.get("args")
+    if isinstance(args, list) and "-m" in args:
+        m_idx = args.index("-m")
+        module = args[m_idx + 1:] if len(args) > m_idx + 1 else []
+        module_name = module[0] if module and isinstance(module[0], str) else ""
+        if module_name == "tortoise.mcp_bridge":
+            if not _looks_like_python(cmd):
+                return True
+            pre_m = [str(a) for a in args[:m_idx]]
+            if pre_m and _extract_python_flags(pre_m) is None:
+                return True
+    return False
+
+
 def check(harness: str = "pi", *, project_dir: Path | None = None,
           live: bool = False) -> Verdict:
     """Classify statically, then (when ``live``) probe.
@@ -4641,6 +5982,22 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             # `''` for the same file on the LOCAL-STDIO / no-readable-endpoint /
             # unreproducible-credential exits — three of the four probed paths, and
             # local stdio is the ordinary customer shape.
+            loader=static.loader)
+    if static.transport == "stdio" and _unverified_bridge_launcher(harness, project_dir):
+        return Verdict(
+            status=RESOLVES_UNPROBED,
+            detail=("the bridge launcher could not be validated statically "
+                    "(no verifiable Python interpreter shebang or unsupported "
+                    "interpreter flags), so an HTTP probe cannot prove the "
+                    "launcher itself will start — this is an abstention, not a pass"),
+            fix=(f"reinstall `tortoise-graph` on Python >= "
+                 f"{MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} "
+                 f"(`pip install tortoise-graph`) so `tortoise-mcp-bridge` is a "
+                 f"verifiable Python console script, then re-verify"),
+            source=static.source, transport=static.transport,
+            configs_read=static.configs_read,
+            tier=static.tier, tier_source=static.tier_source,
+            tier_origin=static.tier_origin,
             loader=static.loader)
     token, reproducible = _entry_bearer(harness, project_dir)
     if not reproducible:

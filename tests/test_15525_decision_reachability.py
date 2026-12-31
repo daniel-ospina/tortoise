@@ -113,11 +113,20 @@ def sdk(monkeypatch):
             reset_circuit_breakers()
 
 
+def _no_query_embedder(monkeypatch):
+    # Skipping warm-up still uses a model loaded by a write or an earlier test.
+    from tortoise import embed_seam
+    from tortoise.embeddings import EmbeddingModel
+
+    monkeypatch.setattr(embed_seam, "resolve_backing", lambda: embed_seam.BACKING_INPROCESS)
+    monkeypatch.setattr(EmbeddingModel, "await_read_ready_reason", lambda budget: "no_embedder")
+
+
 class TestDecisionReachabilityAndParity:
     """Coarse live-FalkorDB verification for decision reachability and spelling parity."""
 
     @_docker_only
-    def test_default_search_surfaces_both_spellings_mixed_truncation_and_ordering(self, sdk):
+    def test_default_search_surfaces_both_spellings_mixed_truncation_and_ordering(self, sdk, monkeypatch):
         """Both ``decision`` and ``core:decision`` surface with full text, mixed Point + Decision
         truncation counts remain exact, and ``order_by`` (``confidence`` / ``graph``) behaves cleanly.
         """
@@ -127,7 +136,7 @@ class TestDecisionReachabilityAndParity:
             "two hundred and twenty characters so snippet truncation cannot hide the tail end"
         )
         assert len(long_choice) > 220
-        dec_id = sdk.write_question(
+        dec_id = sdk._write_question(
             ["short option", long_choice, "alternate option"],
             ["unrelated supporting note"],
             choice=1,
@@ -158,8 +167,11 @@ class TestDecisionReachabilityAndParity:
         # Mixed Point + Decision with exact truncation total_available and order_by axes
         sdk.create_entity("point", "mixbenchtoken primary point claim one", pointKind="statement")
         sdk.create_entity("point", "mixbenchtoken primary point claim two", pointKind="statement")
-        mix_dec_id = sdk.write_question(["mixbenchtoken decision choice"], ["seed"], choice=0)["decision_id"]
+        mix_dec_id = sdk._write_question(["mixbenchtoken decision choice"], ["seed"], choice=0)["decision_id"]
 
+        # Exact token membership and absence are lexical properties. A dense
+        # nearest-neighbor search can legitimately return the earlier decision.
+        _no_query_embedder(monkeypatch)
         all_mixed = sdk._tortoise_fts_query(query="mixbenchtoken", _include_decisions=True, limit=50)
         assert any(h.get("id") == mix_dec_id for h in all_mixed)
         assert dec_id not in {h.get("id") for h in all_mixed}
@@ -211,7 +223,7 @@ class TestDecisionReachabilityAndParity:
             )[i % 5]
             sdk.create_entity("event", f"satbeacon telemetry distractor {i}", eventKind=ek)
 
-        active_dec_id = sdk.write_question(
+        active_dec_id = sdk._write_question(
             ["satbeacon active architectural choice"], ["satbeacon note"], choice=0,
         )["decision_id"]
         term_dec = sdk.create_entity(
@@ -266,7 +278,7 @@ class TestDecisionReachabilityAndParity:
         """Full-scan event search and ``_get_events`` return identical sets for bare and ``core:``
         spellings (with distractors present), trim whitespace, and keep arbitrary namespaces exact.
         """
-        bare_dec_id = sdk.write_question(["bare decision"], ["seed"], choice=0)["decision_id"]
+        bare_dec_id = sdk._write_question(["bare decision"], ["seed"], choice=0)["decision_id"]
         core_dec = sdk.create_entity("event", "explicit core decision", eventKind="core:decision")["node"]
         core_dec_id = core_dec.get("eventId") or core_dec.get("id")
 
@@ -439,6 +451,8 @@ def test_hermetic_opt_in_rank_merge_degradation_fallback_and_fts_pushdown(monkey
 
     fake_proj.g = _FakeProjGraph()
     calls_degrade: list[tuple[str, tuple | None]] = []
+    monkeypatch.setattr(sdk_mod._embed_seam, "resolve_backing", lambda: "worker")
+    monkeypatch.setattr(sdk_mod._embed_seam, "encode_query", lambda q: [0.1, 0.2])
 
     def _vec_only_chain(g, q, k, qv, strats, entity_type="point", limit=20, expanded_kinds=None, leg_trace=None, **kw):
         calls_degrade.append((entity_type, tuple(expanded_kinds) if expanded_kinds else None))
@@ -495,6 +509,7 @@ def test_hermetic_opt_in_rank_merge_degradation_fallback_and_fts_pushdown(monkey
     assert [r["id"] for r in conf_rows] == ["p_vec", "p_bm25", "d1"]
 
     def _clean_zero_dec_chain(g, q, k, qv, strats, entity_type="point", limit=20, expanded_kinds=None, leg_trace=None, **kw):
+        assert qv is None
         if entity_type == "event":
             if leg_trace is not None:
                 leg_trace.append({"leg": "vector", "ran": False, "degraded": True, "reason": "no_embedder", "count": 0})
@@ -504,16 +519,19 @@ def test_hermetic_opt_in_rank_merge_degradation_fallback_and_fts_pushdown(monkey
             leg_trace.append({"leg": "fts", "ran": True, "degraded": False, "reason": "ok", "count": 1})
         return {"fts": [("p_vec", 0.9)]}
 
-    monkeypatch.setattr(se, "degradation_chain", _clean_zero_dec_chain)
     clean_trunc: dict = {}
-    clean_rows = sdk_inst._tortoise_fts_query(
-        query="architecture", _include_decisions=True, limit=5, _truncation_out=clean_trunc,
-    )
+    with monkeypatch.context() as mp:
+        _no_query_embedder(mp)
+        mp.setattr(se, "degradation_chain", _clean_zero_dec_chain)
+        clean_rows = sdk_inst._tortoise_fts_query(
+            query="architecture", _include_decisions=True, limit=5, _truncation_out=clean_trunc,
+        )
     assert [r["id"] for r in clean_rows] == ["p_vec"]
     assert clean_trunc.get("truncated") is False and clean_trunc.get("_exact") is True
 
     # Benign Event vector/no_embeddings under warm embedder also keeps hybrid healthy and exact
     def _no_embeddings_event_chain(g, q, k, qv, strats, entity_type="point", limit=20, expanded_kinds=None, leg_trace=None, **kw):
+        assert qv == [0.1, 0.2]
         if entity_type == "event":
             if leg_trace is not None:
                 leg_trace.append({"leg": "vector", "ran": True, "degraded": True, "reason": "no_embeddings", "count": 0})
@@ -525,9 +543,7 @@ def test_hermetic_opt_in_rank_merge_degradation_fallback_and_fts_pushdown(monkey
         return {"vector": [("p_vec", 0.9)], "fts": [("p_vec", 0.8)]}
 
     with monkeypatch.context() as mp:
-        mp.setattr(sdk_mod._embed_seam, "resolve_backing", lambda: "worker")
-        mp.setattr(sdk_mod._embed_seam, "encode_query", lambda q: [0.1, 0.2])
-        monkeypatch.setattr(se, "degradation_chain", _no_embeddings_event_chain)
+        mp.setattr(se, "degradation_chain", _no_embeddings_event_chain)
         noemb_stat: dict = {}
         noemb_trunc: dict = {}
         noemb_rows = sdk_inst._tortoise_fts_query(
@@ -549,7 +565,7 @@ def test_hermetic_opt_in_rank_merge_degradation_fallback_and_fts_pushdown(monkey
                 leg_trace.append({"leg": "fts", "ran": True, "degraded": False, "reason": "ok", "count": 1})
             return {"vector": [("p_vec", 0.9)], "fts": [("p_vec", 0.8)]}
 
-        monkeypatch.setattr(se, "degradation_chain", _broken_event_chain)
+        mp.setattr(se, "degradation_chain", _broken_event_chain)
         rstat: dict = {}
         trunc: dict = {}
         trace: list = []

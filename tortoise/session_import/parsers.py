@@ -134,7 +134,7 @@ def _text_from_parts(parts) -> str:
     return " ".join(t for t in out if t).strip()
 
 
-def _walk_codex_records(path: Path, *, role_key: str) -> list[dict]:
+def _walk_codex_records(path: Path, *, role_key: str, pi_capture: bool = False) -> list[dict]:
     """Shared JSONL walk for the JSONL session stores.
 
     ``role_key`` selects where the message role lives (codex: the payload's
@@ -146,7 +146,8 @@ def _walk_codex_records(path: Path, *, role_key: str) -> list[dict]:
     """
     turns: list[dict] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        raw = path.read_text(encoding="utf-8")
+        lines = raw.split("\n") if role_key == "pi" else raw.splitlines()
     except (OSError, UnicodeDecodeError) as e:
         raise ValueError(f"cannot read session file {path}: {e}") from e
     for lineno, line in enumerate(lines, 1):
@@ -161,7 +162,17 @@ def _walk_codex_records(path: Path, *, role_key: str) -> list[dict]:
         role, content = _role_content(rec, role_key)
         if role not in _KEEP_ROLES:
             continue
-        text = _text_from_parts(content)
+        if pi_capture:
+            from tortoise.consent_token import _JS_TRIM_WHITESPACE
+
+            # Match Pi's flattenContent and JS trim before clipping. Trimming
+            # each part changes the length marker on long multipart turns.
+            if isinstance(content, list):
+                content = "\n".join(part["text"] for part in content
+                                    if isinstance(part, dict) and isinstance(part.get("text"), str))
+            text = content.strip(_JS_TRIM_WHITESPACE) if isinstance(content, str) else ""
+        else:
+            text = _text_from_parts(content)
         if not text:
             continue
         turns.append({"role": role, "content": text})
@@ -1083,41 +1094,58 @@ _ANTIGRAVITY_TYPE_ROLES = {
 # own stated memory. Same problem the Hermes arm solves with
 # ``_HERMES_INTERNAL_CONTEXT_RE``; ported, not imported, and pinned by
 # ``tests/test_antigravity_seam.py``.
-_ANTIGRAVITY_ADDITIONAL_METADATA_RE = re.compile(
-    r"<\s*ADDITIONAL_METADATA\s*>[\s\S]*?</\s*ADDITIONAL_METADATA\s*>",
-    re.IGNORECASE)
-_ANTIGRAVITY_USER_SETTINGS_CHANGE_RE = re.compile(
-    r"<\s*USER_SETTINGS_CHANGE\s*>[\s\S]*?</\s*USER_SETTINGS_CHANGE\s*>",
-    re.IGNORECASE)
-_ANTIGRAVITY_USER_REQUEST_ANCHORED_RE = re.compile(
-    r"^\s*<\s*USER_REQUEST\s*>\s*([\s\S]*?)\s*</\s*USER_REQUEST\s*>\s*$",
-    re.IGNORECASE)
+_ANTIGRAVITY_SCAFFOLD_RE = re.compile(
+    r"<\s*(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|t3_code_instructions)\s*>.*?</\s*\1\s*>",
+    re.IGNORECASE | re.DOTALL)
 _ANTIGRAVITY_USER_REQUEST_BODY_RE = re.compile(
     r"<\s*USER_REQUEST\s*>\s*([\s\S]*?)\s*</\s*USER_REQUEST\s*>",
     re.IGNORECASE)
+
+
+def _strip_antigravity_scaffold(text: str) -> str:
+    """Drop known scaffold blocks that sit outside a ``<USER_REQUEST>`` body.
+
+    A user prompt may mention a scaffold tag name itself; stripping inside the
+    request envelope would delete the user's words. A request nested inside a
+    scaffold block is the client's decoy, so stripping that block still drops
+    it.
+    """
+    blocks = list(_ANTIGRAVITY_SCAFFOLD_RE.finditer(text))
+    if not blocks:
+        return text
+    requests = [
+        m for m in _ANTIGRAVITY_USER_REQUEST_BODY_RE.finditer(text)
+        if not any(b.start() <= m.start() and m.end() <= b.end()
+                   for b in blocks)
+    ]
+    pieces: list[str] = []
+    pos = 0
+    for block in blocks:
+        if any(r.start() <= block.start() and block.end() <= r.end()
+               for r in requests):
+            continue
+        pieces.append(text[pos:block.start()])
+        pos = block.end()
+    pieces.append(text[pos:])
+    return "".join(pieces)
 
 
 def _unwrap_antigravity_user_request(text: str) -> str:
     """Return the user's prompt with Antigravity's envelope stripped.
 
     Order is the behaviour:
-      * the two metadata blocks are stripped first, so a ``<USER_REQUEST>``
-        inside them cannot be mistaken for the prompt;
-      * the ANCHORED match then reduces the common case — one envelope around
-        the whole text — to its body. When the whole text is not a single
-        envelope, a literal ``<USER_REQUEST>`` the user typed inside plain
-        prose must survive, so the fallback only extracts bodies when a
-        complete ``<USER_REQUEST>…</USER_REQUEST>`` pair actually exists.
+      * scaffold blocks outside any request are stripped first, so a
+        ``<USER_REQUEST>`` inside one cannot be mistaken for the prompt;
+      * one or more complete ``<USER_REQUEST>…</USER_REQUEST>`` pairs then
+        contribute their bodies, joined in order — adjacent envelopes stay
+        separate instead of leaking tags into the body;
+      * a literal ``<USER_REQUEST>`` the user typed inside plain prose has no
+        complete pair and must survive.
     """
-    text = _ANTIGRAVITY_ADDITIONAL_METADATA_RE.sub("", text)
-    text = _ANTIGRAVITY_USER_SETTINGS_CHANGE_RE.sub("", text)
-    anchored = _ANTIGRAVITY_USER_REQUEST_ANCHORED_RE.match(text)
-    if anchored:
-        return anchored.group(1).strip()
-    if "<USER_REQUEST>" in text.upper():
-        bodies = _ANTIGRAVITY_USER_REQUEST_BODY_RE.findall(text)
-        if bodies:
-            return "\n\n".join(b.strip() for b in bodies if b.strip()).strip()
+    text = _strip_antigravity_scaffold(text)
+    bodies = _ANTIGRAVITY_USER_REQUEST_BODY_RE.findall(text)
+    if bodies:
+        return "\n\n".join(b.strip() for b in bodies if b.strip()).strip()
     return text.strip()
 
 
@@ -1326,6 +1354,34 @@ def parse_gemini(path: str | Path) -> list[dict]:
     messages: dict[str, dict] = {}
     seq = 0
 
+    def _update_content(update: dict) -> None:
+        mid = update.get("id")
+        if isinstance(mid, str) and mid in messages and "content" in update:
+            messages[mid]["content"] = update["content"]
+
+    def _apply_gemini_patch(patch: dict) -> None:
+        # Replay updateMessagesFromHistory in Gemini CLI's recording order.
+        _update_content(patch)
+        updates = patch.get("updates")
+        if isinstance(updates, list):
+            for update in updates:
+                if isinstance(update, dict):
+                    _update_content(update)
+        remove_ids = patch.get("removeIds")
+        if isinstance(remove_ids, list):
+            for mid in remove_ids:
+                if isinstance(mid, str):
+                    messages.pop(mid, None)
+        order_ids = patch.get("orderIds")
+        if isinstance(order_ids, list):
+            # Move listed messages to the end, preserving the unlisted prefix.
+            ordered = {
+                mid: messages[mid] for mid in order_ids if isinstance(mid, str) and mid in messages
+            }
+            for mid in ordered:
+                del messages[mid]
+            messages.update(ordered)
+
     def _put_message(msg: dict) -> None:
         nonlocal seq
         mtype = msg.get("type")
@@ -1371,10 +1427,7 @@ def parse_gemini(path: str | Path) -> list[dict]:
                 else:
                     messages.clear()
             elif isinstance(rec.get("$patch"), dict):
-                patch = rec["$patch"]
-                pid = patch.get("id")
-                if isinstance(pid, str) and pid in messages and "content" in patch:
-                    messages[pid]["content"] = patch["content"]
+                _apply_gemini_patch(rec["$patch"])
             elif isinstance(rec.get("$set"), dict):
                 set_obj = rec["$set"]
                 if isinstance(set_obj.get("messages"), list):
@@ -1473,6 +1526,28 @@ def _json_dict_or_empty(raw) -> dict:
     return {}
 
 
+def _opencode_part_texts(content) -> list[str]:
+    """Visible text from an OpenCode ``content`` array.
+
+    Mirrors ``Message.text`` in ``@opencode/ai``: only ``type == "text"``
+    parts count. ``reasoning`` parts are private chain-of-thought and must
+    never be imported as assistant content.
+    """
+    if isinstance(content, str):
+        text = content.strip()
+        return [text] if text else []
+    if not isinstance(content, list):
+        return []
+    out: list[str] = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            continue
+        text = part.get("text")
+        if isinstance(text, str) and text.strip():
+            out.append(text.strip())
+    return out
+
+
 def parse_opencode(path: str | Path) -> list[dict]:
     """Parse an OpenCode ``opencode.db`` SQLite session into conversation turns.
 
@@ -1535,13 +1610,16 @@ def parse_opencode(path: str | Path) -> list[dict]:
                             turns.append({"role": "user", "content": text})
                     elif mtype == "assistant":
                         mid = str(mrow["id"])
-                        part_texts = parts_by_msg.get(mid, [])
+                        # OpenCode V2 withParts appends inline content after stored rows.
+                        part_texts = parts_by_msg.get(mid, []) + _opencode_part_texts(
+                            mdata.get("content")
+                        )
                         if part_texts:
                             text = "\n".join(part_texts).strip()
                         elif isinstance(mdata.get("text"), str):
                             text = mdata["text"].strip()
                         else:
-                            text = _text_from_parts(mdata.get("content"))
+                            text = ""
                         if text:
                             turns.append({"role": "assistant", "content": text})
             else:
@@ -1575,13 +1653,15 @@ def parse_opencode(path: str | Path) -> list[dict]:
                     if role not in _KEEP_ROLES:
                         continue
                     mid = str(mrow["id"])
-                    part_texts = parts_by_msg.get(mid, [])
+                    part_texts = parts_by_msg.get(mid, []) + _opencode_part_texts(
+                        mdata.get("content")
+                    )
                     if part_texts:
                         text = "\n".join(part_texts).strip()
                     elif isinstance(mdata.get("text"), str):
                         text = mdata["text"].strip()
                     else:
-                        text = _text_from_parts(mdata.get("content"))
+                        text = ""
                     if text:
                         turns.append({"role": role, "content": text})
             return turns

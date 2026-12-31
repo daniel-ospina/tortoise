@@ -14969,13 +14969,6 @@ class FalkorProjection(
                 _REPLAY_SEQ.reset(token)
         if wrote[0]:
             note_live_write_target(self)
-            # #17485 — the cache's own ADMISSION WINDOW: a folded creation
-            # enters it (server-owned; never a node property a caller can edit).
-            if not replay_window_open():
-                with contextlib.suppress(Exception):
-                    from ..projection_eviction import note_event_write
-
-                    note_event_write(event)
         else:
             from tortoise.projection.entities import _live_write_note_fold_skipped
 
@@ -23857,8 +23850,11 @@ class FalkorProjection(
         token = _PRODUCTION_WIPE_CONFIRMATION.set(allow_production_graph)
         try:
             with _replay_write_scope():
-                self.g.query("MATCH (n) DETACH DELETE n",
-                             confirm_destructive=True)
+                if isinstance(self.g, _GuardedGraph):
+                    self.g.query("MATCH (n) DETACH DELETE n",
+                                 confirm_destructive=True)
+                else:
+                    self.g.query("MATCH (n) DETACH DELETE n")
         finally:
             _PRODUCTION_WIPE_CONFIRMATION.reset(token)
 

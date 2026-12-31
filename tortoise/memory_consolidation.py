@@ -11,7 +11,7 @@ Implements the Owner-ratified D3 Option A + Autonomous Foundation architecture:
      - *Near-Duplicate Entity Detector*: detects high-similarity Spine/Execution
        entity pairs (case/token overlap + shared neighbors) and queues high-value
        merge candidates for ``Clarify`` using reversible non-destructive merge
-       semantics (``sdk.approve_merge``) — never silently hard-deleting nodes.
+       semantics (``sdk._approve_merge``) — never silently hard-deleting nodes.
      - *Unlinked High-Signal Claim Promoter*: detects corroborated raw ``:Point``
        claims mentioning a Spine entity without an ``:aboutObject`` /
        ``:aboutSubject`` edge and wires the link citing the consolidation agent
@@ -1800,11 +1800,18 @@ def _apply_clarify_action(
 
         before = merge_state()
         try:
-            res = sdk.approve_merge(cand_id, action="merge", target_id=surv_id)
-            if not isinstance(res, Mapping) or res.get("action") != "merge":
-                raise RuntimeError("merge refused")
-            if res.get("already_reviewed") and res.get("survived_id") != surv_id:
-                raise ValueError("candidate was merged into a different survivor")
+            res = sdk._approve_merge(cand_id, action="merge", target_id=surv_id)
+            if (
+                not isinstance(res, Mapping)
+                or res.get("action") != "merge"
+                or res.get("candidate_type") != "entity"
+            ):
+                raise ValueError("This proposal no longer identifies a pending entity merge")
+            if res.get("already_reviewed"):
+                if res.get("survived_id") != surv_id:
+                    raise ValueError("candidate was merged into a different survivor")
+            elif not res.get("merge_id"):
+                raise ValueError("This proposal no longer identifies a pending entity merge")
         except Exception:
             # Survivor history is saved before the candidate is retired.
             after = merge_state()
@@ -1819,8 +1826,13 @@ def _apply_clarify_action(
         predicate = str(payload.get("predicate") or "addresses")
         if not from_id or not to_id:
             raise ValueError("spine_bridge payload missing from_id or to_id")
-        link(predicate, from_id, to_id, "Object")
-        return {"action": "spine_bridge", "from_id": from_id, "to_id": to_id, "predicate": predicate}
+        res = link(predicate, from_id, to_id, "Object")
+        result: dict[str, Any] = {
+            "action": "spine_bridge", "from_id": from_id, "to_id": to_id, "predicate": predicate,
+        }
+        if isinstance(res, Mapping) and res.get("is_operator"):
+            result["result"] = {"id": res["id"], "is_operator": True}
+        return result
 
     if kind == "link_claim":
         claim_id = str(payload.get("claim_id") or "")

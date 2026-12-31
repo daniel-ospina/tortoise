@@ -72,6 +72,7 @@ import sys
 import time
 import tomllib
 import uuid
+from collections import Counter
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
@@ -622,6 +623,19 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # #17582 — upgrade the lexical RPCs after older steps reinstall legacy overloads.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261228020000_record_lexical_space_prefilter.sql", None),
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261229070000_record_extraction_checkpoints.sql", "public.extraction_checkpoints"),
+    # #17224 — add nullable `surfaced_scores jsonb` column to `memory_injection_events`
+    # for Phase-3 score-band calibration. Re-apply safe (`ADD COLUMN IF NOT EXISTS`
+    # + guarded constraint), creates no table (`creates=None`).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261230183000_record_memory_feedback_scores.sql", None),
+    # #17571 Stage 1 — dedicated append-only `public.outcome_sink_receipts`
+    # table + unified `public.record_table_is_append_only()` trigger function.
+    # Re-apply safe (`IF NOT EXISTS` / `CREATE OR REPLACE` / `DROP POLICY IF
+    # EXISTS` / `REVOKE ALL` before `GRANT`), so `creates=None`.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261231010000_record_outcome_sink_receipts.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
@@ -750,14 +764,28 @@ def wiring():
     """The wiring gate, loaded by path (it is a tool, not an installed module).
 
     Session-scoped: `check()` imports the SDK (the fold's registry lives behind
-    `tortoise/__init__.py`) and the tool memoises it, so the import is paid once.
+    `tortoise/__init__.py`) and Python caches that import, so it is paid once.
+    The `ast.parse` calls made by this one `check()` are recorded for the
+    repeated-analysis regression leg (#17750).
     """
     path = REPO_ROOT / "tools" / "record_wiring_check.py"
     spec = importlib.util.spec_from_file_location("record_wiring_check", path)
     assert spec and spec.loader, f"cannot load {path}"
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    code, report = module.check()
+    calls: list[str] = []
+    real_parse = module.ast.parse
+
+    def counting_parse(source, filename="<unknown>", *args, **kwargs):
+        calls.append(str(filename))
+        return real_parse(source, filename, *args, **kwargs)
+
+    module.ast.parse = counting_parse
+    try:
+        code, report = module.check()
+    finally:
+        module.ast.parse = real_parse
+    module._parse_calls = calls
     return module, code, report
 
 
@@ -995,6 +1023,176 @@ def test_the_declared_gap_is_pinned_and_a_stale_one_fails_the_gate(wiring,
     code, stale_report = check.check()
     assert code == 1, f"a stale exemption was accepted as {stale_report['verdict']}"
     assert any("STALE" in gap for gap in stale_report["gaps"]), stale_report["gaps"]
+
+
+def test_the_wiring_gate_parses_each_package_module_once_per_check(wiring):
+    """One `check()` runs four module rules over 414 files (#17750).
+
+    At base each rule re-read and re-parsed every package module, so one
+    `check()` parsed the tree four times and four checks in the required
+    `test-record-postgres` invocation consumed ~190 s of its 12-minute budget.
+    The shared scan must parse each module once; only the dedicated record-door
+    rules (which read `record_writer.py` directly) and the chokepoint rule (which
+    reads `live_write.py` directly) may add direct reads.
+    """
+    module, code, report = wiring
+    assert (code, report["verdict"]) == (0, "WIRED"), report
+    counts = Counter(module._parse_calls)
+    allowed = {"tortoise/record_writer.py": 3, "tortoise/live_write.py": 2}
+    for path in module._iter_package_modules():
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        assert counts.get(rel, 0) <= allowed.get(rel, 1), (
+            f"{rel}: parsed {counts.get(rel, 0)} times in one check() — repeated "
+            "AST analysis (#17750)")
+    for rel in ("tortoise/sdk.py", "tortoise/hosted_api.py"):
+        assert counts.get(rel) == 1, (
+            f"{rel}: expected one parse per check(), got {counts.get(rel)}")
+
+
+def test_check_reports_each_scan_rule_from_one_package_pass(
+        wiring, tmp_path, monkeypatch):
+    """Every per-module rule's findings must flow through `check()` (#17750).
+
+    Deleting any slice-extend branch of the shared scan must turn this red, not
+    leave the real tree's `WIRED` leg green.
+    """
+    module, _, _ = wiring
+    pkg = tmp_path / "tortoise"
+    pkg.mkdir()
+    (pkg / "bad_position.py").write_text(
+        'from . import record_writer\n'
+        'def f(rec):\n'
+        '    record_writer.write_records([rec], org_id="o", graph_id="g")\n',
+        encoding="utf-8")
+    (pkg / "bad_ordinal.py").write_text(
+        'from . import record_writer\n'
+        'def f(rec):\n'
+        '    record_writer.write_live_record(rec)\n',
+        encoding="utf-8")
+    (pkg / "bad_skip.py").write_text(
+        'from . import record_writer\n'
+        'def f(rec, seq):\n'
+        '    record_writer.write_live_record(rec, seq=seq)\n',
+        encoding="utf-8")
+    (pkg / "bad_replay.py").write_text(
+        'from . import record_projection\n'
+        'def f(rec):\n'
+        '    record_projection.replay([rec], conn=None, org_id="o", graph_id="g")\n',
+        encoding="utf-8")
+    monkeypatch.setattr(module, "PACKAGE", pkg)
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+    code, report = module.check()
+    assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+    problems = "\n".join(report["position_problems"])
+    assert "tortoise/bad_position.py:" in problems, problems
+    assert "write_records(…)" in problems, problems
+    assert "tortoise/bad_ordinal.py:" in problems, problems
+    assert "without `seq=`" in problems, problems
+    assert "tortoise/bad_skip.py:" in problems, problems
+    assert "without `journal_skipped=`" in problems, problems
+    assert "tortoise/bad_replay.py:" in problems, problems
+    assert "calls replay(…)" in problems, problems
+    callers = {caller["module"] for caller in report["production_callers"]}
+    assert {
+        "tortoise/bad_position.py",
+        "tortoise/bad_ordinal.py",
+        "tortoise/bad_skip.py",
+        "tortoise/bad_replay.py",
+    } <= callers, callers
+
+
+def test_check_rereads_the_tree_and_resets_the_scan_scope(
+        wiring, tmp_path, monkeypatch):
+    """No cross-call scan cache and no leaked temp scope into direct calls.
+
+    A valid temp package is WIRED; mutating its door in place flips the next
+    `check()` to NOT WIRED, and mutating the copied chokepoint's cutover decision
+    flips it through the chokepoint prepend. After the temp-package check and
+    monkeypatch undo, a direct rule call must read the real tree, not the temp
+    scope (#17750).
+    """
+    module, _, _ = wiring
+    pkg = tmp_path / "tortoise"
+    pkg.mkdir()
+    for name in ("record_writer.py", "live_write.py"):
+        (pkg / name).write_text(
+            (REPO_ROOT / "tortoise" / name).read_text(encoding="utf-8"),
+            encoding="utf-8")
+    door = pkg / "temp_door.py"
+    (pkg / "stub.py").write_text("def stub():\n    return 1\n",
+                                   encoding="utf-8")
+    good = (
+        "from . import record_writer\n\n"
+        "def door(record, seq, journal_skipped):\n"
+        "    return record_writer.write_live_record(\n"
+        "        record, seq=seq, journal_skipped=journal_skipped)\n")
+    door.write_text(good, encoding="utf-8")
+    parse_calls: list[str] = []
+    real_parse = module.ast.parse
+
+    def counted_check():
+        parse_calls.clear()
+
+        def counting_parse(source, filename="<unknown>", *args, **kwargs):
+            parse_calls.append(str(filename))
+            return real_parse(source, filename, *args, **kwargs)
+
+        module.ast.parse = counting_parse
+        try:
+            return module.check()
+        finally:
+            module.ast.parse = real_parse
+
+    with monkeypatch.context() as scope:
+        scope.setattr(module, "PACKAGE", pkg)
+        scope.setattr(module, "REPO_ROOT", tmp_path)
+        code, report = counted_check()
+        assert (code, report["verdict"]) == (0, "WIRED"), report
+        # A second check on the UNCHANGED package must re-read it: a cross-call
+        # cache (even one keyed by mtime/size/content) would parse the unchanged
+        # files zero times and must fail here.
+        code, report = counted_check()
+        assert (code, report["verdict"]) == (0, "WIRED"), report
+        assert {"tortoise/stub.py", "tortoise/temp_door.py"} <= set(parse_calls), (
+            parse_calls)
+        door.write_text(
+            good.replace(", journal_skipped=journal_skipped", ""),
+            encoding="utf-8")
+        code, report = counted_check()
+        assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+        assert any("journal_skipped" in p for p in report["position_problems"]), (
+            report["position_problems"])
+        door.write_text(good, encoding="utf-8")
+        live = pkg / "live_write.py"
+        source = live.read_text(encoding="utf-8")
+        old = "    journal_skipped = _record_owns_position(durable=durable, tenant=tenant)"
+        assert old in source
+        live.write_text(source.replace(old, "    journal_skipped = False", 1),
+                        encoding="utf-8")
+        code, report = counted_check()
+        assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+        assert any("record_owns_position" in p
+                   for p in report["position_problems"]), report["position_problems"]
+    callers, parse_problems = module.find_production_callers()
+    assert parse_problems == [], parse_problems
+    modules = {caller["module"] for caller in callers}
+    assert "tortoise/sdk.py" in modules, modules
+    assert "tortoise/temp_door.py" not in modules, modules
+
+
+def test_check_reports_an_unparseable_package_module_as_cannot_answer(
+        wiring, tmp_path, monkeypatch):
+    """The shared scan must not swallow a parse failure (#17750)."""
+    module, _, _ = wiring
+    pkg = tmp_path / "tortoise"
+    pkg.mkdir()
+    (pkg / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    monkeypatch.setattr(module, "PACKAGE", pkg)
+    monkeypatch.setattr(module, "REPO_ROOT", tmp_path)
+    code, report = module.check()
+    assert (code, report["verdict"]) == (2, "CANNOT ANSWER"), report
+    assert any("tortoise/broken.py" in p and "could not be parsed" in p
+               for p in report["parse_problems"]), report["parse_problems"]
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -5299,6 +5497,156 @@ def test_session_delivery_folds_on_non_durable_journal_lane(tenant, tmp_path,
             params={"id": "sess-scratch"}).result_set == [[3]]
 
 
+@pytest.mark.parametrize("allocated", [False, True])
+def test_over_cap_decision_from_hosted_mcp(tenant, capture_sdk, monkeypatch, allocated):
+    """#16385: a cold decision without explicit lifecycle status is immediately usable."""
+    from tests.test_13829_cache_cap_at_fold import OVER_CAP, _limits
+    from tortoise import mcp_server as mcp
+    from tortoise.allowance_gate import enforce_allowances
+    from tortoise.mcp_auth import _current_org_id, _transport_mode
+
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ[RECORD_DB_ENV]))
+    if allocated:
+        from tests.test_12894_record_cursor_live import _seed_and_arm
+        with contextlib.closing(_record_replay_db()) as app:
+            _seed_and_arm(app, *tenant, 5)
+        monkeypatch.setenv("TORTOISE_RECORD_ALLOCATE", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record" if allocated else "prefer")
+    monkeypatch.setattr(mcp, "_maybe_onboarding_auto_complete", lambda **kw: None)
+
+    def over_cap(resource="points", *, truth_carried=False):
+        enforce_allowances(_limits(max_graph_storage_mb=77), resource=resource,
+                           meters=OVER_CAP, truth_carried=truth_carried)
+
+    monkeypatch.setattr(mcp, "_enforce_quota", over_cap)
+    sdk, _ = capture_sdk()
+    with contextlib.ExitStack() as stack, use_record_tenant(*tenant), contextlib.closing(sdk):
+        stack.callback(_transport_mode.reset, _transport_mode.set("http"))
+        stack.callback(_current_org_id.reset, _current_org_id.set(tenant[0]))
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: sdk)
+        props = {"eventKind": "decision", "startedAt": "2026-12-29T05:00:00Z"}
+        with monkeypatch.context() as refused:
+            refused.setenv("TORTOISE_RECORD_SERVE", "off")
+            refused.setattr(sdk, "_emit_event", lambda *a, **kw: pytest.fail("unexpected append"))
+            assert mcp.tortoise_create_entity("event", "Off", props=props)["code"] == -32006
+        result = mcp.tortoise_create_entity(type="event", name="Choose", props=props)
+        assert result.get("residency") == "record-only", result
+        eid = result["node"]["id"]
+        assert result["node"]["eventId"] == eid
+        assert not sdk.get_entity(eid, cache_only=True)
+        got = mcp.tortoise_get_entity(id=eid, type="event")
+        assert got.get("id") == eid and got.get("servedFrom") == "record", got
+        assert got["eventKind"] == "decision" and got["startedAt"] == props["startedAt"]
+        option_ids = []
+        for name in ("East", "West"):
+            option = mcp.tortoise_create_entity(
+                type="object", name=name, props={"objectKind": "core:Object", "status": "draft"})
+            oid = option["node"]["id"]
+            option_ids.append(oid)
+            link = mcp.tortoise_link_entities("consideredIn", oid, eid)
+            assert link.get("created"), link
+        menu = sdk._choice_set_read(read="decision", decision=eid)
+        assert "alternatives: 2" in menu.get("receipt", ""), menu
+        ranked = sdk._rank_options(eid)
+        assert {o["option_id"] for o in ranked["options"]} == set(option_ids), ranked
+        selected = mcp.tortoise_link_entities("selectedIn", option_ids[0], eid)
+        assert selected.get("created"), selected
+        assert mcp.tortoise_get_entity(id=eid).get("endedAt")
+        assert sdk._rank_options(eid)["selected"] == [option_ids[0]]
+        profile = sdk.explore_connections(eid, hops=1)
+        assert {o["id"] for o in profile["connected"]["objects"]} == set(option_ids), profile
+        linked = mcp.tortoise_create_entity(
+            "event", "Next decision", props={**props, "aboutObject": option_ids[1]})
+        assert linked.get("residency") == "record-only", linked
+        linked_id = linked["node"]["id"]
+        with contextlib.closing(_record_db()) as check, check.cursor() as cur:
+            cur.execute(
+                "SELECT src_key, rel_type, tgt_key FROM public.relation "
+                "WHERE org_id = %s AND graph_id = %s AND tgt_key = %s",
+                (*tenant, eid))
+            assert set(cur.fetchall()) >= {
+                (option_ids[0], "consideredIn", eid),
+                (option_ids[1], "consideredIn", eid),
+                (option_ids[0], "selectedIn", eid),
+            }
+            cur.execute(
+                "SELECT payload->'aboutLinks' FROM public.journal_event "
+                "WHERE org_id = %s AND graph_id = %s AND event_type = 'EventRecorded' "
+                "AND payload->>'id' = %s", (*tenant, linked_id))
+            assert cur.fetchone()[0] == [
+                {"how": "id", "rel": "aboutObject", "targets": [option_ids[1]]}]
+        assert mcp.tortoise_get_entity(id=linked_id)["id"] == linked_id
+        assert not sdk.get_entity(eid, cache_only=True)
+
+
+        if not allocated:
+            from tortoise.record_writer import RecordWrite, RecordWriteOutcome
+            real_projection = sdk._write_record_projection
+            # A successful journal append alone cannot establish a readable decision.
+            monkeypatch.setattr(sdk, "_write_record_projection", lambda *a, **kw: RecordWrite(
+                RecordWriteOutcome.REFUSED, refusal="write_failed"))
+            failed = mcp.tortoise_create_entity("event", "Refused", props=props)
+            assert failed.get("code") == -32006 and "node" not in failed, failed
+            failed = mcp.tortoise_link_entities("consideredIn", option_ids[0], linked_id)
+            assert not failed.get("created") and "error" in failed, failed
+            # A refused conclusion revision cannot acknowledge selectedIn as applied.
+            def refuse_revise(record, seq, **kw):
+                if record.get("type") == "EntityMutated":
+                    return RecordWrite(RecordWriteOutcome.REFUSED, refusal="write_failed")
+                return real_projection(record, seq, **kw)
+            monkeypatch.setattr(sdk, "_write_record_projection", refuse_revise)
+            failed = mcp.tortoise_link_entities("selectedIn", option_ids[0], linked_id)
+            assert failed.get("code") == -32006 and "node" not in failed, failed
+            assert not mcp.tortoise_get_entity(id=linked_id).get("endedAt")
+
+
+@pytest.mark.parametrize(
+    ("relation", "refused_type"),
+    [
+        ("consideredIn", "DirectEdgeCreated"),
+        ("selectedIn", "DirectEdgeCreated"),
+        ("selectedIn", "EntityMutated"),
+    ],
+)
+def test_cold_decision_refusal(tenant, capture_sdk, monkeypatch, relation, refused_type):
+    """A journal append cannot confirm a cold decision write below the cache cap."""
+    from tests.test_17480_partial_resident_overlay_and_edges import _evict_from_falkor
+    from tortoise.allowance_gate import clear_cache_fold_denial
+    from tortoise.exceptions import WriteNotLandedError
+    from tortoise.record_writer import RecordWrite, RecordWriteOutcome
+
+    clear_cache_fold_denial()
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ[RECORD_DB_ENV]))
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "prefer")
+    monkeypatch.delenv("TORTOISE_RECORD_ALLOCATE", raising=False)
+    sdk, journal = capture_sdk()
+    with use_record_tenant(*tenant), contextlib.closing(sdk):
+        eid = sdk._create_event("Cold decision", "decision")["id"]
+        oid = sdk.create_entity("object", "Option", objectKind="core:Object")["node"]["id"]
+        _evict_from_falkor(sdk, [eid, oid])
+        assert sdk.get_entity(eid)["servedFrom"] == "record"
+        project = sdk._write_record_projection
+
+        def refuse(record, *args, **kwargs):
+            if record["type"] == refused_type:
+                return RecordWrite(RecordWriteOutcome.REFUSED, refusal="write_failed")
+            return project(record, *args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_write_record_projection", refuse)
+        with pytest.raises(WriteNotLandedError) as exc:
+            sdk.link_entities(relation, oid, eid)
+        assert exc.value.record_committed and exc.value.record == refused_type
+        assert json.loads(journal.read_text().splitlines()[-1])["type"] == refused_type
+        assert not sdk.get_entity(eid).get("endedAt")
+        assert sdk._has_edge_in_record(oid, eid, relation) is (refused_type == "EntityMutated")
+
+
 def test_session_retry_across_cutover_and_cursor_read_fault(tenant, tmp_path, monkeypatch):
     """Cutover allocated retries and a transient read_cursor OSError fallback."""
     from tortoise import live_write
@@ -7451,7 +7799,7 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
     # The graph the enqueueing request's own credential resolved, i.e. what
     # `_data_sdk` opened for the write that enqueued these roots.
     promoted = "org_org-a_g_promoted"
-    default_key = hosted_api._dream_key("org-a", None)
+    default_key = hosted_api._dream_key("org-a", promoted)
     bare_key = hosted_api._dream_key("org-a", None)
 
     async def _drive() -> None:
@@ -7483,25 +7831,19 @@ def test_the_dream_drain_opens_the_graph_the_enqueue_resolved(monkeypatch):
                 "the dispatch re-resolved the graph instead of using the one the "
                 f"drain opened: {dispatched!r}")
 
-            # …and with NO tenant carried there is no pair to keep together, so
-            # the pre-fix fail-soft read is unchanged (the pass's records are
-            # refused `no_tenant` either way — nothing can be misfiled).
+            # Even without a record tenant the historical graph must
+            # stay pinned, while record writes still fail closed.
             opened.clear()
             bound.clear()
             dispatched.clear()
-            # The key is deliberately the SAME one (the org-wide key carries no
-            # graph component), so the first arm's carried answers have to go —
-            # dropping them is what a re-created queue does via the worker's own
-            # eviction.
-            hosted_api._DREAM_DRAIN_GRAPHS.pop(bare_key, None)
-            hosted_api._DREAM_RECORD_TENANTS.pop(bare_key, None)
+            assert bare_key != default_key
             hosted_api._enqueue_dream("org-a", ["root-2"], record_tenant=None)
             task = hosted_api._DREAM_TASKS.pop(bare_key, None)
             if task is not None:
                 task.cancel()
-            assert bare_key not in hosted_api._DREAM_DRAIN_GRAPHS
+            assert hosted_api._DREAM_DRAIN_GRAPHS[bare_key] == "org_org-a"
             await hosted_api._dream_worker("org-a", bare_key)
-            assert opened == [("drain_time_read", None)], opened
+            assert opened == [("carried", "org_org-a")], opened
             assert bound == [], bound
         finally:
             for k in (default_key, bare_key):

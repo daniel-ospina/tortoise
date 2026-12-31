@@ -302,11 +302,11 @@ class TestEntityPropsPersisted:
 
     def test_create_object_persists_arbitrary_props(self, sdk):
         obj = sdk._create_object(
-            "Arbitrary Widget", "widget",
+            "Arbitrary Widget", "product",
             tier="premium", custodian="alice", region="us-east-1",
         )
         assert obj.get("name") == "Arbitrary Widget"
-        assert obj.get("objectKind") == "widget"
+        assert obj.get("objectKind") == "product"
         assert obj.get("tier") == "premium"
         assert obj.get("custodian") == "alice"
         assert obj.get("region") == "us-east-1"
@@ -319,7 +319,7 @@ class TestEntityPropsPersisted:
     def test_create_object_nested_props_dict_persists(self, sdk):
         """MCP-style nested props= dict also persists arbitrary props (#228)."""
         obj = sdk._create_object(
-            "Nested Props Widget", "gadget",
+            "Nested Props Widget", "product",
             props={"tier": "free", "custodian": "pm", "env": "staging"},
         )
         assert obj.get("tier") == "free"
@@ -359,7 +359,7 @@ class TestEntityPropsPersisted:
         assert ev.get("sprint") == "S42"
 
     def test_update_entity_persists_arbitrary_props(self, sdk):
-        obj = sdk._create_object("Updatable", "service")
+        obj = sdk._create_object("Updatable", "component")
         obj_id = obj.get("id") or obj.get("eventId")
         updated = sdk.update_knowledge(obj_id, tier="enterprise", sla="99.9")
         assert updated.get("tier") == "enterprise"
@@ -367,7 +367,7 @@ class TestEntityPropsPersisted:
 
     def test_roundtrip_get_entity_returns_arbitrary_props(self, sdk):
         """Props survive full round-trip: create → get_entity."""
-        obj = sdk._create_object("Roundtrip", "test", flavor="spicy", heat=10)
+        obj = sdk._create_object("Roundtrip", "Object", flavor="spicy", heat=10)
         obj_id = obj.get("id") or obj.get("eventId")
         fetched = sdk.get_entity(obj_id)
         assert fetched.get("flavor") == "spicy"
@@ -379,11 +379,11 @@ class TestEntityPropsPersisted:
         Object/Subject MERGE by name, so a second create_object with the same
         name matches the existing node.  #452 fixed _create_entity to return
         the canonical id, so the second call's return is usable."""
-        first = sdk._create_object("Dedup Object 2", "type-a", tag="v1")
+        first = sdk._create_object("Dedup Object 2", "Object", tag="v1")
         first_id = first.get("id") or first.get("eventId")
         # Second create with same name hits the MERGE'd node; extra props
         # are applied via MATCH + SET, so tag gets updated.
-        second = sdk._create_object("Dedup Object 2", "type-a", tag="v2")
+        second = sdk._create_object("Dedup Object 2", "Object", tag="v2")
         # #452: second call must return the canonical id
         assert second["id"] == first_id, "#452: second create must return canonical id"
         fetched = sdk.get_entity(first_id)
@@ -397,16 +397,16 @@ class TestEntityPropsPersisted:
 
     def test_idempotent_create_object_returns_canonical_id(self, sdk):
         """#452: second create_object with same name returns canonical (first) id."""
-        first = sdk._create_object("Canonical Test", "widget")
-        second = sdk._create_object("Canonical Test", "widget")
+        first = sdk._create_object("Canonical Test", "product")
+        second = sdk._create_object("Canonical Test", "product")
         assert second["id"] == first["id"], (
             f"Expected canonical id {first['id']}, got {second['id']}"
         )
 
     def test_idempotent_create_object_id_resolves_via_get_entity(self, sdk):
         """#452: get_entity on second-returned id returns the node, not {}."""
-        first = sdk._create_object("Resolve Test", "widget", color="blue")  # noqa: F841
-        second = sdk._create_object("Resolve Test", "widget", color="red")
+        first = sdk._create_object("Resolve Test", "product", color="blue")  # noqa: F841
+        second = sdk._create_object("Resolve Test", "product", color="red")
         fetched = sdk.get_entity(second["id"])
         assert fetched, f"get_entity({second['id']!r}) returned empty dict"
         assert fetched.get("name") == "Resolve Test"
@@ -414,8 +414,8 @@ class TestEntityPropsPersisted:
 
     def test_idempotent_create_object_id_works_with_update_entity(self, sdk):
         """#452: update_entity on second-returned id persists props."""
-        first = sdk._create_object("Update via second", "widget", tag="v1")
-        second = sdk._create_object("Update via second", "widget", tag="v2")
+        first = sdk._create_object("Update via second", "product", tag="v1")
+        second = sdk._create_object("Update via second", "product", tag="v2")
         updated = sdk.update_knowledge(second["id"], tier="gold")
         assert updated.get("tier") == "gold"
         # verify via canonical id too
@@ -436,10 +436,10 @@ class TestEntityPropsPersisted:
     def test_idempotent_create_subject_with_edges_uses_canonical_id(self, sdk):
         """#452: edge wiring on second create uses canonical node id."""
         owner = sdk._create_subject("owner452", "person")
-        first = sdk._create_object("Edge Test 452", "widget", ownedBy=owner["id"])
+        first = sdk._create_object("Edge Test 452", "product", ownedBy=owner["id"])
         first_id = first["id"]
         # second create wires edges via canonical id
-        second = sdk._create_object("Edge Test 452", "widget", managedBy=owner["id"])
+        second = sdk._create_object("Edge Test 452", "product", managedBy=owner["id"])
         assert second["id"] == first_id
         # verify edge exists (managedBy)
         owned = sdk._get_owned_entities(owner["id"])
@@ -449,7 +449,7 @@ class TestEntityPropsPersisted:
 
     def test_props_none_value_not_stored(self, sdk):
         """None-valued props are skipped (Cypher null sentinel)."""
-        obj = sdk._create_object("None Test", "type", keep="yes", drop=None)
+        obj = sdk._create_object("None Test", "Object", keep="yes", drop=None)
         assert obj.get("keep") == "yes"
         # drop=None must not appear as a node property
         assert "drop" not in obj
@@ -469,7 +469,7 @@ class TestEntityPropsPersisted:
     def test_meta_keys_not_stored_as_props(self, sdk):
         """Control keys (edge-wired / structural) never leak as node props."""
         obj = sdk._create_object(
-            "Control Test", "widget",
+            "Control Test", "product",
             authoredBy="alice", ownedBy="team-x", managedBy="pm",
         )
         assert "authoredBy" not in obj

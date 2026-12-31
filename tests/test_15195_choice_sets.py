@@ -127,9 +127,9 @@ def test_a_set_write_creates_membership_and_the_word_derives_the_charge(lane):
     assert lane.members(me) == sorted(rivals)
     assert len(lane.operators(label="mutuallyExclusive")) == 6
     for op_id in lane.operators(label="mutuallyExclusive"):
-        props = lane.cypher("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction",
+        props = lane.cypher("MATCH (o:Point {id:$id}) RETURN o.op_type, o.direction, o.status",
                            id=op_id)[0]
-        assert props == ["NAND", "<->"]
+        assert props == ["NAND", "<->", "live"]
 
 
 def test_an_append_lands_on_the_same_set_and_reports_the_fold_count(lane):
@@ -1636,6 +1636,50 @@ def test_deleting_a_source_closes_every_set_and_frees_the_key(lane):
 # The fold — §9: rebuild parity · concurrency · ambiguity
 # ══════════════════════════════════════════════════════════════════════════
 
+@pytest.mark.parametrize("change", ["none", "overlap", "edge", "member", "source"])
+def test_choice_batch_rebuild_respects_carrier_lifetime(lane, change):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = lane.sdk
+    source, member, extra = map(lane.product, ("Oak", "Gamma", "Pine"))
+    item = {"source": source, "word": "hasMember", "members": [member]}
+    # Keep another carrier alive across an edge-only deletion so the set
+    # remains addressable without minting a second set for the same word.
+    original = {"choice_sets": [dict(item, members=[member, extra]) if change != "none" else item]}
+    other = {"choice_sets": [item]}
+    first = sdk.write_knowledge_batch(original)["batch_id"]
+    assert sdk.write_knowledge_batch(original)["batch_id"] == first
+    if change == "edge":
+        sdk._delete_structural_edge(source, member, "hasMember")
+    elif change in ("member", "source"):
+        key = source if change == "source" else member
+        assert sdk.delete_knowledge(key)
+        replacement = sdk.create_entity("object", "Replacement", _server_id=key,
+                                        objectKind="product-strategy:product")
+        assert replacement["node"]["id"] == key
+    if change != "none":
+        second = sdk.write_knowledge_batch(other)["batch_id"]
+        assert second != first
+
+    before = (lane.events / "events.jsonl").read_bytes()
+    sdk._get_proj().rebuild_all(str(lane.events), confirm_destructive=True)
+    tokens = lane.cypher(
+        "MATCH (:Object {id:$s})-[r:hasMember]->(:Object {id:$m}) RETURN r.carrierTokens",
+        s=source, m=member)
+    assert len(tokens) == 1
+    assert len(tokens[0][0]) == (2 if change == "overlap" else 1)
+    assert "carrierToken" not in json.dumps(sdk.explore_connections(source), default=str)
+    if change != "none":
+        assert sdk.write_knowledge_batch(other)["batch_id"] == second
+    if change in ("none", "overlap"):
+        assert sdk.write_knowledge_batch(original)["batch_id"] == first
+    else:
+        with pytest.raises(BundleValidationError) as exc:
+            sdk.write_knowledge_batch(original)
+        assert "resolve unambiguously" in str(exc.value.violations)
+    assert (lane.events / "events.jsonl").read_bytes() == before
+
+
 def test_a_rebuild_reproduces_membership_liveness_and_charge(lane):
     """§9 `rebuild parity`: after `rebuild_all` a set's membership, liveness and
     charge are identical — including a set the journal saw retire then re-add."""
@@ -1909,7 +1953,10 @@ def test_link_entities_refuses_hasMember_and_names_the_one_writer(lane):
     message = str(excinfo.value)
     assert "Refused" in message, message                      # 1. that it refused
     assert "no set record" in message, message                # 2. what failed
-    assert "tortoise_choices" in message, message             # 3. what to do
+    assert 'tortoise_admin_tool(name="manage_choices"' in message, message
+    assert '"operation": "add"' in message, message
+    assert 'tortoise_read_tool(name="graph_overview"' in message, message
+    assert '"section": "choices"' in message, message
     # …and nothing was written: the refusal is not a partial write.
     assert lane.members(me) == []
 
@@ -2062,6 +2109,27 @@ class TestAtomicKindPairPreflight:
         assert lane.operators() == ops_before
         assert sorted(lane.set_records()) == records_before
         assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+    def test_product_has_part_accepts_components_interfaces_and_workflows(self, lane):
+        suite = lane.product("Suite")
+        component = lane.sdk.create_entity(
+            "object", "Auth", objectKind="product-strategy:component")["node"]["id"]
+        interface = lane.sdk.create_entity(
+            "object", "Auth API", objectKind="product-strategy:interface")["node"]["id"]
+        workflow = lane.sdk.create_entity(
+            "object", "CI", objectKind="core:workflow")["node"]["id"]
+        market = lane.market("SMB")
+
+        accepted = lane.write(
+            operation="add", word="hasPart", source=suite,
+            members=[component, interface, workflow])
+        assert accepted["ok"], accepted
+        assert sorted(lane.members(suite)) == sorted([component, interface, workflow])
+
+        refused = lane.write(
+            operation="add", word="hasPart", source=suite, members=[market])
+        assert not refused["ok"], refused
+        assert cs.REFUSAL_KIND_PAIR in _receipt(refused), refused
 
     def test_product_bundles_accept_multiple_suites_and_shared_features(self, lane):
         suite_a = lane.product("Suite A")
@@ -2417,8 +2485,9 @@ class TestAtomicKindPairPreflight:
         proj = lane.sdk._get_proj()
         suite = lane.sdk.create_entity(
             "object", "Suite", objectKind="product-strategy:product")["node"]["id"]
-        core_prod = lane.sdk.create_entity(
-            "object", "Legacy", objectKind="core:Product")["node"]["id"]
+        core_prod = lane.sdk.create_entity("object", "Legacy")["node"]["id"]
+        proj.g.query("MATCH (n:Object {id:$id}) SET n.objectKind='core:Product'",
+                     params={"id": core_prod})
         market = lane.sdk.create_entity(
             "object", "SMB Market", objectKind="product-strategy:market")["node"]["id"]
 

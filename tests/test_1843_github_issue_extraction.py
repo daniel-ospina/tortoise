@@ -126,18 +126,20 @@ def impact_sdk(tmp_path, monkeypatch):
     monkeypatch.setenv("TORTOISE_VET", "0")
     monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
     monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
-    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "impact.db"))
-    reg = TortoiseSDK(str(tmp_path / "impact.db"), namespace="registry")
-    try:
-        reg._get_registry().query(
-            "CREATE (t:Team {id:$id, name:$id, tier:'free', max_users:1, "
-            "max_graphs:1, max_api_keys:2, max_points:10000})",
-            params={"id": ORG})
-    finally:
-        reg.close()
-    sdk = TortoiseSDK(str(tmp_path / "impact.db"))
-    yield sdk, ORG
-    sdk.close()
+    with patched_tortoise_sdk(str(tmp_path / "impact.db")):
+        reg = TortoiseSDK(str(tmp_path / "impact.db"), namespace="registry")
+        try:
+            reg._get_registry().query(
+                "CREATE (t:Team {id:$id, name:$id, tier:'free', max_users:1, "
+                "max_graphs:1, max_api_keys:2, max_points:10000})",
+                params={"id": ORG})
+        finally:
+            reg.close()
+        sdk = TortoiseSDK(str(tmp_path / "impact.db"))
+        try:
+            yield sdk, ORG
+        finally:
+            sdk.close()
 
 
 def _issue(number=1, *, state="open", title="Crash in parser",
@@ -196,7 +198,8 @@ def test_extract_issue_document_mode_full_map_and_idempotent(
     assert calls[0]["extract_mode"] == "document", calls[0]
     assert calls[0]["source_url"] == issue["html_url"], calls[0]
     assert calls[0]["conversation"][0]["source_id"] == issue["html_url"], calls[0]
-    assert calls[0]["token_budget"] == 5_000_000, calls[0]
+    # The operator grant cannot replenish a one-off starter budget.
+    assert calls[0]["token_budget"] == 500_000, calls[0]
     assert callable(calls[0]["on_usage"])
 
     proj = sdk._get_proj()
@@ -362,15 +365,13 @@ def test_settings_window_enabled_and_estimator(impact_sdk, monkeypatch):
     assert est_after["estimated_ingest_tokens"] == 0, est_after
 
 
-def test_pricing_included_ingest_tokens_maps_to_extraction_allowance(tmp_path):
-    from tortoise import pricing
+def test_pricing_included_ingest_tokens_maps_to_extraction_allowance(tmp_path, monkeypatch):
+    from tortoise import document_budget
+    from tortoise.allowance_gate import MeterReading
     from tortoise.document_budget import remaining_document_tokens
     from tortoise.quota import resolve_org_limits
 
-    assert pricing.extraction_limits("solo") == {"max_extraction_tokens": 2_500_000}
-    assert pricing.extraction_limits("pro") == {"max_extraction_tokens": 3_500_000}
-    assert pricing.extraction_limits("team") == {"max_extraction_tokens": 20_000_000}
-    assert pricing.extraction_limits("free") == {}
+    monkeypatch.delenv("TORTOISE_ARM_PAID_EXTRACTION_CAP", raising=False)
     with patched_tortoise_sdk(str(tmp_path / "pricing.db")):
         reg = TortoiseSDK(db_path=str(tmp_path / "pricing.db"),
                           namespace="registry")
@@ -384,15 +385,23 @@ def test_pricing_included_ingest_tokens_maps_to_extraction_allowance(tmp_path):
             reg.close()
         solo_limits = resolve_org_limits("org-impact-solo")
         free_limits = resolve_org_limits("org-impact-free")
-        # The allowance feeds the extraction budget but does NOT arm the
-        # sessions capture gate (paying customers are never refused on the
-        # consumption meter).
         assert "max_extraction_tokens" not in solo_limits
         assert remaining_document_tokens(
             "org-impact-solo", solo_limits) == 2_500_000
-        assert "max_extraction_tokens" not in free_limits
-        assert remaining_document_tokens(
-            "org-impact-free", free_limits) == 0
+        assert free_limits["max_extraction_tokens"] == 500_000
+
+        # Earlier cycles still count against the one-off starter grant.
+        def starter_spend(org_id, *, lifetime=False, check_drops=False):
+            assert lifetime == check_drops
+            return MeterReading(used=400_000 if lifetime else 5_000)
+
+        monkeypatch.setattr(document_budget, "_extraction_tokens", starter_spend)
+        monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+        assert remaining_document_tokens("org-impact-free", free_limits) == 0
+        for grant, expected in [(60_000, 55_000), (250_000, 100_000)]:
+            monkeypatch.setenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+                               json.dumps({"org-impact-free": grant}))
+            assert remaining_document_tokens("org-impact-free", free_limits) == expected
 
 
 # ── 3. Shared capture_extraction metering + graceful budget halt ──────────

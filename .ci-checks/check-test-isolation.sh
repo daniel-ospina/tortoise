@@ -28,3 +28,6 @@ if [ "$VIOLATIONS" -gt 0 ]; then
   exit 1
 fi
 echo "✅ No module-level URI captures."
+
+echo "== check: declared TORTOISE_DB_URI mutations =="
+python3 -I -S tests/test_uri_env_mutations_declared.py

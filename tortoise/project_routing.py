@@ -39,11 +39,8 @@ ALLOWED_KEYS = frozenset({"org", "write_graph", "read_graphs"})
 #: decide graph injection; ``tortoise.tool_registry`` re-exports this same
 #: object as its ``GRAPH_ARGUMENT_EXCLUDED``.
 GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
-    "tortoise_list_graphs",
-    "tortoise_graph_set_recording",
-    "tortoise_manage_sources",
-    "tortoise_onboarding_session_recording",
-    "tortoise_onboarding_github_index",
+    "configure_workspace_source",
+    "list_workspace_sources",
 })
 
 #: Tools whose registry risk tier requires graphs:write (the served write set,
@@ -51,30 +48,12 @@ GRAPH_ARGUMENT_EXCLUDED: frozenset[str] = frozenset({
 #: tests/test_17318_wave3_oauth_cli_bridge.py). The bridge uses this to pick
 #: `write_graph` for writes and `read_graphs` for reads when injecting `graph`.
 GRAPH_WRITE_TOOL_NAMES: frozenset[str] = frozenset({
-    "tortoise_adjust_relationship", "tortoise_annotate_operator",
-    "tortoise_approve_merge", "tortoise_assess_source", "tortoise_checkpoint",
-    "tortoise_choices", "tortoise_create_document", "tortoise_create_edge",
-    "tortoise_create_entity", "tortoise_create_event", "tortoise_create_object",
-    "tortoise_create_operator", "tortoise_create_point", "tortoise_create_source",
-    "tortoise_create_subject", "tortoise_delete", "tortoise_delete_entity",
-    "tortoise_delete_knowledge", "tortoise_delete_point", "tortoise_diary_write",
-    "tortoise_dream", "tortoise_file_decision", "tortoise_file_human_approval",
-    "tortoise_get_source_reliability", "tortoise_graph_set_recording",
-    "tortoise_index_files", "tortoise_index_sessions",
-    "tortoise_index_sources_from_directory", "tortoise_ingest_corpus",
-    "tortoise_ingest_knowledge", "tortoise_invalidate", "tortoise_link_entities",
-    "tortoise_manage_source_trust", "tortoise_manage_sources",
-    "tortoise_mine_conversations", "tortoise_mine_knowledge_from_directory",
-    "tortoise_mine_knowledge_from_session", "tortoise_mitigate_operator",
-    "tortoise_onboarding_github_index", "tortoise_onboarding_session_recording",
-    "tortoise_operator_action", "tortoise_promote_point",
-    "tortoise_record_decision", "tortoise_refresh_confidence",
-    "tortoise_register_source", "tortoise_retract_point",
-    "tortoise_session_capture", "tortoise_set_point_baseline",
-    "tortoise_set_source_tier", "tortoise_supersede",
-    "tortoise_supersede_knowledge", "tortoise_update",
-    "tortoise_update_entity", "tortoise_update_knowledge",
-    "tortoise_update_point", "tortoise_write_question",
+    "tortoise_ingest", "tortoise_write_tool", "tortoise_admin_tool",
+    "create_entity", "link_entities", "link_evidence", "link_provenance",
+    "annotate_evidence", "update_entity", "retract_entity", "supersede_entity",
+    "delete_entity", "manage_choices", "adjust_relevance", "conclude_decision",
+    "register_source", "capture_session", "configure_workspace_source",
+    "set_source_trust", "commit_subgraph",
 })
 
 _MAX_GIT_FILE_BYTES = 8192

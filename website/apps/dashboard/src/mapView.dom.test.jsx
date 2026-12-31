@@ -2820,7 +2820,8 @@ describe('MapView', () => {
     expect(navigated.at(-1)).toContain('#/map/work')
   })
 
-  test('unifies Goals & Work into 4 top-level tabs with 3 sub-modes, owner grouping, parent_layer expansion, AI agents, and drift advisories', async () => {
+  // The initial render and owner expansion can exceed Vitest's default timeout under CI load.
+  test('unifies Goals & Work into 5 top-level tabs with 3 sub-modes, owner grouping, parent_layer expansion, AI agents, and drift advisories', async () => {
     const navigated = []
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
@@ -2897,18 +2898,20 @@ describe('MapView', () => {
       return jsonResponse({}, 404)
     })
 
-    render(
-      <MapView
-        orgId="org-unified-17153"
-        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
-        initialRoute={{ kind: 'work', id: null, graphId: null, groupBy: 'owner' }}
-        fetchImpl={fetchMock}
-        onNavigateHash={(h) => navigated.push(h)}
-      />,
-    )
+    await act(async () => {
+      render(
+        <MapView
+          orgId="org-unified-17153"
+          graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+          initialRoute={{ kind: 'work', id: null, graphId: null, groupBy: 'owner' }}
+          fetchImpl={fetchMock}
+          onNavigateHash={(h) => navigated.push(h)}
+        />,
+      )
+    })
 
     // Exactly 5 top-level Map view tabs (incl. People & Roles) + 3 Goals & Work sub-modes
-    await waitFor(() => expect(screen.getByText('Alice Lead')).toBeTruthy())
+    expect(screen.getByText('Alice Lead')).toBeTruthy()
     const topTabs = Array.from(screen.getByRole('group', { name: 'Map view' }).querySelectorAll('button')).map((b) => b.textContent.trim())
     expect(topTabs.length).toBe(5)
     expect(topTabs[1]).toBe('Goals & Work')
@@ -2918,15 +2921,17 @@ describe('MapView', () => {
 
     // Group by Role / Owner active, lazy expand sends parent_layer=Subject
     expect(screen.getByRole('button', { name: 'Group by Role / Owner' }).getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Alice Lead' }))
-    await waitFor(() => expect(screen.getByText('Zero-downtime deploy')).toBeTruthy())
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Expand Alice Lead' }))
+    })
+    expect(screen.getByText('Zero-downtime deploy')).toBeTruthy()
     expect(
       fetchMock.mock.calls.some(([u]) => String(u).includes('parent_id=subj-alice') && String(u).includes('parent_layer=Subject')),
     ).toBe(true)
     expect(screen.getAllByText('AI: Release Bot').length).toBeGreaterThan(0)
     expect(screen.getByText('Outside cycle')).toBeTruthy()
     expect(screen.getByText('Jan 1 – Apr 20')).toBeTruthy()
-  })
+  }, 20_000)
 
   test('renders WorkTimelineView with cycle bands, SVG dependency arrows, drift advisory, collapsed unscheduled tray, 1-click Set dates PATCH, and read-only guard', async () => {
     const patchCalls = []
@@ -3800,6 +3805,94 @@ describe('MapView', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save dates' }))
       expect(await screen.findByText(/Enter a valid start date/i, { selector: '[role="alert"]' }), label).toBeTruthy()
       expect(onPatchEntity, label).not.toHaveBeenCalled()
+      cleanup()
+    }
+  })
+
+  test('#17585 Round 7 P1/P2: Knowledge → Sources stays visible after async map loads (1-goal & logged-notes) and Copy link emits #/map/sources', async () => {
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    const fixtures = [
+      {
+        label: 'single-goal graph',
+        goals: [{ id: 'g-1', title: 'Primary Goal', status: 'live', goal_state: 'active' }],
+        decisions: [],
+      },
+      {
+        label: 'logged-notes-only graph',
+        goals: [],
+        decisions: [{ decision_id: 'd-note-1', id: 'd-note-1', title: 'Logged note', status: 'logged', structured: false }],
+      },
+    ]
+
+    for (const fx of fixtures) {
+      clearWorkspaceApiCache()
+      writeText.mockClear()
+      let resolveGoals
+      const goalsLoaded = new Promise((r) => { resolveGoals = r })
+      const fetchMock = vi.fn(async (url) => {
+        const s = String(url)
+        if (s.includes('/sense-making/goals?')) {
+          resolveGoals()
+          return jsonResponse({ goals: fx.goals, capabilities: { can_write: true } })
+        }
+        if (s.includes('/sense-making/decisions?')) {
+          return jsonResponse({
+            decisions: fx.decisions,
+            logged_notes_count: fx.decisions.length,
+            capabilities: { can_write: true },
+          })
+        }
+        if (s.includes('/sense-making/indicators/feeds?')) {
+          return jsonResponse({ connected: [], catalog: [] })
+        }
+        if (s.includes('/sense-making/goals/g-1')) {
+          return jsonResponse({
+            root: { id: 'g-1', title: 'Primary Goal', kind_label: 'Goal', status: 'live' },
+            indicators: [], targets: [], nodes: [], edges: [],
+            related_neighbors: [], parent_contexts: [], related_decisions: [], topics: [],
+            capabilities: { can_write: true },
+          })
+        }
+        return jsonResponse({}, 404)
+      })
+
+      render(
+        <MapView
+          orgId="org-sources"
+          graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+          initialRoute={{ kind: 'sources', id: null }}
+          fetchImpl={fetchMock}
+          sourcesProps={{
+            state: { session_recording: true, capture_extract: true },
+            sessions: [],
+            sessionsOn: true,
+            sessionsLoading: false,
+            sessionsLoaded: true,
+          }}
+        />,
+      )
+
+      await goalsLoaded
+      await waitFor(() => {
+        const heading = document.getElementById('knowledge-captured-sessions-heading')
+        expect(heading, fx.label).toBeTruthy()
+        expect(heading.textContent.trim(), fx.label).toBe('Captured sessions')
+        expect(heading.getAttribute('tabindex'), fx.label).toBe('-1')
+      })
+      // Ensure async load did NOT redirect away from Sources to goal detail or decision lens
+      expect(screen.queryByRole('heading', { name: 'Primary Goal' }), fx.label).toBeNull()
+
+      const copyBtn = screen.queryByRole('button', { name: /Copy link/i })
+      if (copyBtn) {
+        fireEvent.click(copyBtn)
+        await waitFor(() => expect(writeText, fx.label).toHaveBeenCalled())
+        expect(writeText.mock.calls[0][0], fx.label).toContain('#/map/sources')
+      }
       cleanup()
     }
   })

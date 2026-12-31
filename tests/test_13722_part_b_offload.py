@@ -260,9 +260,13 @@ def test_invitee_member_progress_arming_off_loop(client, monkeypatch):
 
 def test_supabase_admin_create_user_off_loop(client, monkeypatch):
     loop = _loop_thread(client)
+    from tests.fake_control_plane import FakeControlPlane
     monkeypatch.setenv("SUPABASE_URL", "https://offload.supabase.co")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc-offload")
     monkeypatch.setenv("TORTOISE_SIGNUP_EMAIL_CONFIRM", "true")
+    # #17903: the email signup records its acquisition row through the
+    # control-plane seam; keep it in-memory.
+    monkeypatch.setattr(sc, "get_control_plane", lambda: FakeControlPlane())
     ha._register_buckets.clear()
 
     async def _noop_audit(*args, **kwargs):

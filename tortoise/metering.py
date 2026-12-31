@@ -141,6 +141,7 @@ for quota-gated tools (the ``_QUOTA_GATED`` set). Stdio/selfhost mode
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import math
 import os
@@ -1244,8 +1245,81 @@ def get_ask_usage(org_id: str) -> dict:
         return _zero_view(period.label, period)
 
 
-def get_capture_usage(org_id: str) -> dict:
-    """Extraction TOKEN usage for *org_id* in its current window (#4051, #5331).
+def report_extraction_read_fault(org_id: str, error: BaseException) -> None:
+    """Disclose a refused extraction without counting a dropped increment.
+
+    Use the durable incident store independent of the failing control plane.
+    The raw capture can still be stored. Only the extraction was not served.
+    """
+    try:
+        from tortoise.operator_alert import EXTRACTION_METER_READ_FAULT_KIND, alert_operator
+
+        # Incident titles can be published. Preserve per-org deduplication
+        # without putting an internal identifier in the title or body.
+        subject = hashlib.sha256(org_id.encode()).hexdigest()[:24]
+        alert_operator(EXTRACTION_METER_READ_FAULT_KIND, subject, {
+            "dimension": "capture_extraction", "served": False,
+            "drop_class": "extraction_meter_read_fault",
+            "error_type": type(error).__name__,
+        })
+    except Exception:
+        _logger.warning("Could not dispatch extraction meter fault", exc_info=True)
+
+
+def _capture_increment_missing(org_id: str, period: MeteringPeriod) -> bool:
+    """Is any capture increment unconfirmed in this window? (#10776)
+
+    One counter per lane/class. Its count spans all windows, but the latest
+    observation suffices for existence in the current half-open window.
+    A past incident must not keep extraction paused after renewal.
+    """
+    for row in get_unmetered_increments(org_id):
+        # Batch ingestion charges this same ledger. Its window failures
+        # have their own swallow site, while writer failures share a lane.
+        if row["lane"] not in ("capture_ledger", "batch_ingest"):
+            continue
+        observed = _anchor_instant(row["last_observed_at"])
+        if observed is None or row["increments"] <= 0:
+            raise ValueError("Unreadable capture drop counter")
+        if period.start <= observed < period.end:
+            return True
+    return False
+
+
+def _allowance_month(period: MeteringPeriod, now: datetime | None = None) -> MeteringPeriod:
+    """Split long invoices on UTC monthly anniversaries of the original anchor.
+
+    Clamp each anniversary independently so Jan 31 → Feb 28 → Mar 31.
+    Never grant a fresh allowance beyond the last confirmed invoice boundary.
+    """
+    from calendar import monthrange
+
+    anchor = period.start
+    now = now or datetime.now(UTC)
+    start = anchor
+    index = 1
+    # An annual renewal can restore a Feb 29 anchor after a Feb 28 start.
+    # Its final day belongs to month twelve, never a thirteenth allowance.
+    while index < 12:
+        year, month = divmod(anchor.month - 1 + index, 12)
+        year += anchor.year
+        month += 1
+        boundary = anchor.replace(year=year, month=month,
+                                  day=min(anchor.day, monthrange(year, month)[1]))
+        if boundary >= period.end or boundary > now:
+            return MeteringPeriod(start, min(period.end, boundary))
+        start = boundary
+        index += 1
+    return MeteringPeriod(start, period.end)
+
+
+def get_capture_usage(org_id: str, *, lifetime: bool = False,
+                      check_drops: bool = False) -> dict:
+    """Extraction TOKEN usage for *org_id* (#4051, #5331).
+
+    By default this is the current window. A one-off starter budget sums all
+    windows. The period fields still identify the current accounting window,
+    where check_drops detects an incomplete ledger even if a row exists.
 
     The READ side of the ``capture_extraction`` dimension. ``record_capture_usage``
     has written ``capture_tokens_in``/``capture_tokens_out`` since #5045, and
@@ -1277,6 +1351,7 @@ def get_capture_usage(org_id: str) -> dict:
     a zero there is not evidence of a free capture. So a zero IS a reading. It is
     ``False`` only when the ledger could not be read at all —
     ``"absent"`` (no row for the window: nobody has captured yet),
+    ``"unmetered_increment"`` (a current-window write is unconfirmed),
     ``"read_error"`` (the store refused the query) or
     ``"period_error"`` (the billing window itself was unresolvable). The reason
     TRAVELS rather than being flattened into the number, because the two halves
@@ -1326,39 +1401,56 @@ def get_capture_usage(org_id: str) -> dict:
         )
         return _view(_display_period_label(), unmeasured_reason="period_error")
     try:
+        if check_drops and _capture_increment_missing(org_id, period):
+            return _view(period.label, period, unmeasured_reason="unmetered_increment")
         if _supabase_mode():
             from tortoise.supabase_control import (  # noqa: I001
                 get_control_plane, metering_get_capture_usage,
             )
-            row = metering_get_capture_usage(get_control_plane(), org_id,
-                                             period.start_iso)
-            return _view(period.label, period,
-                         measured=bool(row.get("measured")),
-                         unmeasured_reason=row.get("unmeasured_reason"),
-                         capture_calls=int(row.get("capture_calls") or 0),
-                         capture_tokens_in=int(row.get("capture_tokens_in") or 0),
-                         capture_tokens_out=int(row.get("capture_tokens_out") or 0),
-                         capture_tokens_total=int(row.get("capture_tokens_in") or 0)
-                         + int(row.get("capture_tokens_out") or 0),
-                         capture_cost_usd=float(row.get("capture_cost_usd") or 0.0))
+            from tortoise.credit_ledger import paid_allowance, paid_cap_armed
+
+            cp = get_control_plane()
+            if (paid_cap_armed() and period.end - period.start > timedelta(days=31)
+                    and paid_allowance(org_id) is not None):
+                period = _allowance_month(period)
+                row = cp.rpc_value("credit_month_usage", {
+                    "p_org": org_id, "p_start": period.start_iso})
+            else:
+                row = metering_get_capture_usage(
+                    cp, org_id, None if lifetime else period.start_iso)
+            return _view(period.label, period, **row,
+                         capture_tokens_total=row["capture_tokens_in"]
+                         + row["capture_tokens_out"])
         sdk = _reg_sdk()
         reg = sdk._get_registry()
+        match = "MATCH (m:MeteringRecord {org_id: $tid}) "
+        params = {"tid": org_id}
+        if not lifetime:
+            match += "WHERE m.period_start = $pstart "
+            params["pstart"] = period.start_iso
         rows = reg.query(
-            "MATCH (m:MeteringRecord {org_id: $tid, period_start: $pstart}) "
-            "RETURN m.capture_calls, m.capture_tokens_in, "
+            match + "RETURN m.capture_calls, m.capture_tokens_in, "
             "m.capture_tokens_out, m.capture_cost_usd",
-            params={"tid": org_id, "pstart": period.start_iso},
+            params=params,
         ).result_set
         if not rows:
             return _view(period.label, period)
-        tin = int(rows[0][1] or 0)
-        tout = int(rows[0][2] or 0)
+        # Shared registry rows created by another meter have no capture
+        # properties until the first extraction. Only those nulls mean zero.
+        tin = tout = 0
+        for calls, incoming, outgoing, _ in rows:
+            if calls is None and incoming is None and outgoing is None:
+                continue
+            if any(type(n) is not int or n < 0 for n in (incoming, outgoing)):
+                raise ValueError("Unreadable capture token counter")
+            tin += incoming
+            tout += outgoing
         return _view(
             period.label, period, measured=True, unmeasured_reason=None,
-            capture_calls=int(rows[0][0] or 0),
+            capture_calls=sum(int(r[0] or 0) for r in rows),
             capture_tokens_in=tin, capture_tokens_out=tout,
             capture_tokens_total=tin + tout,
-            capture_cost_usd=float(rows[0][3] or 0.0))
+            capture_cost_usd=sum(float(r[3] or 0.0) for r in rows))
     except Exception as e:
         _logger.warning(
             "capture usage query failed (no reading): team=%s period=%s "
@@ -2021,12 +2113,32 @@ def _record_capture_usage_locked(org_id: str, period: MeteringPeriod,
             from tortoise.supabase_control import (  # noqa: I001
                 get_control_plane, metering_increment_capture_cost,
             )
-            metering_increment_capture_cost(get_control_plane(), org_id,
-                                            period.start_iso, period.end_iso,
-                                            calls=calls,
-                                            tokens_in=tokens_in,
-                                            tokens_out=tokens_out,
-                                            cost_usd=cost_usd)
+            from uuid import uuid4
+
+            from tortoise.credit_ledger import paid_allowance, paid_cap_armed
+
+            cp = get_control_plane()
+            included = paid_allowance(org_id) if paid_cap_armed() else None
+            if included is not None:
+                # One id per metering call (including a real re-extraction).
+                # The receipt dedupes only a replay that reuses this same id:
+                # `ControlPlane.rpc` posts once and never retries, and no call
+                # site retries `record_capture_usage`, so nothing replays it
+                # today — a durable retry must thread a stable id in here.
+                cp.rpc("credit_meter_capture", {
+                    "p_org": org_id, "p_period": period.start_iso,
+                    "p_end": period.end_iso, "p_calls": calls,
+                    "p_input": tokens_in, "p_output": tokens_out,
+                    "p_cost": cost_usd, "p_included": included,
+                    "p_attempt": str(uuid4()),
+                    "p_month": (_allowance_month(period).start_iso
+                                if period.end - period.start > timedelta(days=31) else None),
+                })
+            else:
+                metering_increment_capture_cost(cp, org_id,
+                                                period.start_iso, period.end_iso,
+                                                calls=calls, tokens_in=tokens_in,
+                                                tokens_out=tokens_out, cost_usd=cost_usd)
             return {"period": period.label,
                     "period_start": period.start_iso,
                     "period_end": period.end_iso,

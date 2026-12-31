@@ -45,7 +45,7 @@ For Tortoise Cloud, set `TORTOISE_MCP_URL=https://api.premiselabs.co/mcp/` and `
 ```bash
 tortoise-client status               # connectivity + tool-count probe
 tortoise-client list-tools           # list active MCP tools exposed by the server
-tortoise-client call tortoise_search_knowledge '{"mode": "full_text", "kind": "statement"}'
+tortoise-client call tortoise_search '{"mode": "full_text", "kind": "statement"}'
 ```
 
 ## Python API
@@ -53,12 +53,13 @@ tortoise-client call tortoise_search_knowledge '{"mode": "full_text", "kind": "s
 ```python
 from tortoise_client import status, available, list_tools, call_tool
 
-status()      # {"status": "ok", "url": ..., "tools": 29}
+status()      # {"status": "ok", "url": ..., "tools": 8}
 available()   # True when the server is reachable
-tools = list_tools()  # ["tortoise_create_entity", "tortoise_search_knowledge", ...]
+tools = list_tools()  # ["tortoise_search", "tortoise_get", ...]
 result = call_tool(
-    "tortoise_create_entity",
-    {"type": "point", "name": "X is Y", "props": {"pointKind": "statement"}},
+    "tortoise_admin_tool",
+    {"name": "create_entity", "arguments": {
+        "type": "point", "name": "X is Y", "props": {"pointKind": "statement"}}},
 )
 ```
 
@@ -86,7 +87,7 @@ An endpoint counts as configured when either `TORTOISE_MCP_URL` is set or a cred
 | Module | Purpose |
 |---|---|
 | `tortoise/mcp_client.py` | Network driver (`status`, `available`, `list_tools`, `call_tool`) with per-request Bearer resolution (`MCPKeyEmptyError` if credentials are missing) |
-| `tortoise/mcp_bridge.py` | Stdio ↔ Streamable-HTTP bridge (`python3 -m tortoise.mcp_bridge`) that resolves credentials from the live environment or credential store on every request instead of freezing a static header at process start |
+| `tortoise/mcp_bridge.py` | Stdio ↔ Streamable-HTTP bridge (`tortoise-mcp-bridge`) that resolves credentials from the live environment or credential store on every request instead of freezing a static header at process start |
 | `tortoise/config.py` | Shared configuration constants and environment variable names |
 | `tortoise/exceptions.py` | Shared error types across the client/server boundary |
 | `tortoise/status_vocabulary.py` | Canonical four-term status vocabulary (`available`, `empty`, `degraded`, `unconfigured`) |

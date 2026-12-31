@@ -89,6 +89,7 @@ from tortoise.hosted_backup import (
     encrypt_backup,
 )
 from tortoise.projection import FalkorProjection
+from tortoise.sdk import TortoiseSDK
 
 # Tests opt out of the IP rate limiter; rate-limit tests re-enable it.
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
@@ -160,7 +161,7 @@ def sb_client(monkeypatch):
         # _patch_tortoise_sdk_init/_restore_sdk_init — whose restore did NOT
         # close anchors; the helper adds the deterministic close). The
         # module-scoped _embedded_local_file_lane autouse (TORTOISE_DB_URI
-        # pop) + session-scoped _SEED_PROJS hold are untouched.
+        # pop) keeps the seeder and the app on this same file.
         with patched_tortoise_sdk(db_path), verdict_client(app) as tc:
             yield tc, fake, db_path
 
@@ -209,12 +210,9 @@ def _seed_team(fake, *, role: str = "owner", deleted_at: str | None = None,
     fake.seed("api_keys", [_key_row()])
 
 
-# #1612: hold seeded projections alive — _seed_live_graph creates a
-# FalkorProjection whose server is GC'd with close-on-GC + SHUTDOWN NOSAVE
-# (#1475) when it goes out of scope, losing the seeded writes before a later
-# _counts read re-opens the DB (assert [] == ['old-0'] flake). Same pattern
-# as _REG_SDKS / _SEED_SDKS elsewhere. Closed at session end.
-_SEED_PROJS: list = []
+# Keep the seed alive through the request and fresh reads. Otherwise GC can
+# shut down the embedded server without saving the seeded writes (#1612).
+_SEED_SDKS: list[TortoiseSDK] = []
 
 
 class SeedVisibilityError(RuntimeError):
@@ -240,13 +238,12 @@ def _seed_server_identity(proj) -> str:
             f"pid={getattr(client, 'pid', None)!r}")
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _close_seed_projs():
-    """Close held seeded projections at session end (see _SEED_PROJS)."""
+@pytest.fixture(autouse=True)
+def _close_seed_sdks():
     yield
-    while _SEED_PROJS:
+    while _SEED_SDKS:
         try:  # noqa: SIM105
-            _SEED_PROJS.pop().close()
+            _SEED_SDKS.pop().close()
         except Exception:
             pass
 
@@ -260,18 +257,16 @@ def _seed_live_graph(db_path: str, n_points: int = 1, *,
     precondition surface later as `assert [] == ['old-0']` on the import
     assertion (which reads as data loss).
     """
-    proj = FalkorProjection(db_path, graph_name=graph_name)
-    _SEED_PROJS.append(proj)  # #1612: hold so the server (and writes) survive
-    try:
-        g = proj.g
-        for i in range(n_points):
-            g.query(
-                "CREATE (p:Point {id:$id, content:$c, pointKind:'claim'})",
-                params={"id": f"old-{i}", "c": f"old content {i}"},
-            )
-    finally:
-        # keep the projection + its server alive until session end (#1612)
-        pass
+    # A raw projection can start the daemon before the app's first SDK open.
+    # Open through the SDK so the busy probe recognizes same-process reuse.
+    sdk = TortoiseSDK(db_path, graph_name=graph_name)
+    _SEED_SDKS.append(sdk)
+    proj = sdk._get_proj()
+    for i in range(n_points):
+        proj.g.query(
+            "CREATE (p:Point {id:$id, content:$c, pointKind:'claim'})",
+            params={"id": f"old-{i}", "c": f"old content {i}"},
+        )
 
     # #3505: verify the seed is visible through the SAME read path the
     # assertions use (a fresh opener), while the seeder's projection is still

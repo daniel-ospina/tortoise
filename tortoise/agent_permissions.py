@@ -30,7 +30,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 logger = logging.getLogger("tortoise.agent_permissions")
@@ -441,10 +441,12 @@ def default_consent_actions(*, restricted: bool = False) -> dict[str, bool]:
 
 
 def agent_id_for(*, kind: str, org_id: str, user_id: str,
-                 credential_id: str) -> str:
-    """Deterministic opaque id for a connected agent credential."""
-    raw = f"{kind}:{org_id}:{user_id}:{credential_id}"
-    return "agt_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+                 subject_id: str) -> str:
+    """Deterministic opaque id for a connected agent (public DB IDs only)."""
+    fingerprint_input = f"{kind}:{org_id}:{user_id}:{subject_id}"
+    return "agt_" + hashlib.sha256(
+        fingerprint_input.encode("utf-8"), usedforsecurity=False,
+    ).hexdigest()[:24]
 
 
 # ── Control-plane helpers (Supabase seam; drift-safe) ─────────────────────
@@ -453,13 +455,20 @@ class IncompletePaginationError(RuntimeError):
     """Raised when a paginated control-plane walk does not reach completion."""
 
 
+_AGENT_DRIFT_PG_CODES = frozenset({"42703", "42P01", "PGRST204", "PGRST205"})
+
+
 def _schema_drift(exc: Exception) -> bool:
     if isinstance(exc, IncompletePaginationError):
         return False
-    from tortoise.supabase_control import _is_schema_drift_error
-    return (_is_schema_drift_error(exc)
-            or getattr(exc, "pg_code", None) in ("42P01", "PGRST205")
-            or "PGRST205" in str(exc))
+    pg_code = getattr(exc, "pg_code", None)
+    if pg_code is not None:
+        return pg_code in _AGENT_DRIFT_PG_CODES
+    from tortoise.supabase_control import _PGRST_CODE_RE, _is_schema_drift_error
+    found_pgrst = _PGRST_CODE_RE.findall(str(exc))
+    if found_pgrst:
+        return any(code in _AGENT_DRIFT_PG_CODES for code in found_pgrst)
+    return _is_schema_drift_error(exc)
 
 
 def _safe_query(cp, table: str, **kwargs: Any) -> list[dict]:
@@ -761,7 +770,7 @@ def apply_space_ceiling(scope: dict, live: dict | None, selected: dict | None) -
         if gid in spaces:
             result["graphs"][gid] = [a for a in actions if any(
                 a in r["actions"] for r in spaces[gid].values())]
-    if spaces:
+    if spaces or (live is not None and selected == {} and not result["graphs"]):
         result["spaces"] = spaces
     return result
 
@@ -771,6 +780,9 @@ def bind_space_items(cp, org: dict, caps: dict) -> None:
 
     Graph reads need an explicit ID set in addition to the SQL Space filter.
     Keep item IDs on the request principal, never in the persisted grant.
+    Pushes the selected Space filter to PostgreSQL via bounded ``query_by_ids``
+    chunks and propagates :class:`IncompletePaginationError` (fail closed)
+    instead of silently discarding truncated walks.
     """
     selected = org["agent_graph_scope"].get("spaces")
     if not selected:
@@ -780,17 +792,19 @@ def bind_space_items(cp, org: dict, caps: dict) -> None:
         namespace = caps["graph_namespaces"].get(gid)
         if not namespace:
             continue
-        try:
-            rows, complete = cp.query_all(
-                "org_item_scopes", select=["item_id", "scope_id"], cursor="item_id",
-                filters=[("org_id", "eq", org["org_id"]), ("graph_namespace", "eq", namespace)])
-        except Exception as exc:
-            if _schema_drift(exc):
-                continue
-            raise
-        if complete:
-            items[gid] = {row["item_id"]: row["scope_id"] for row in rows
-                          if row.get("scope_id") in spaces and row.get("item_id")}
+        space_ids = sorted(spaces)
+        if not space_ids:
+            items[gid] = {}
+            continue
+        rows = _safe_query_by_ids(
+            cp, "org_item_scopes", "scope_id", space_ids,
+            select=["item_id", "scope_id"],
+            filters=[("org_id", "eq", org["org_id"]),
+                     ("graph_namespace", "eq", namespace)],
+            cursor="item_id",
+        )
+        items[gid] = {row["item_id"]: row["scope_id"] for row in rows
+                      if row.get("scope_id") in spaces and row.get("item_id")}
     org["agent_space_items"] = items
 
 
@@ -865,6 +879,19 @@ def user_capabilities(cp, user_id: str, org_id: str) -> dict | None:
         "graph_ids": graph_ids,
         "spaces": spaces,
         "graph_namespaces": {g["graph_id"]: g["namespace"] for g in graph_rows},
+        "active_graph_ids": [g["graph_id"] for g in graph_rows],
+        "active_graphs": [
+            {
+                "graph_id": g["graph_id"],
+                "name": g["name"],
+                "kind": g["kind"],
+                "status": "active",
+            }
+            for g in graph_rows
+            if not g.get("restricted")
+            and (graph_ids is None or g["graph_id"] in graph_ids)
+        ],
+        "has_restricted_graphs": bool(restricted_ids),
         # Full human access (including restricted graphs) for display-only
         # consumers such as the consent preview; agent grants use graph_ids.
         "accessible_graph_ids": (None if enforced is None
@@ -907,11 +934,19 @@ def upsert_agent_grant(
     label: str = "",
     status: str = "active",
     now: str | None = None,
+    preserve_label_on_update: bool = False,
 ) -> dict:
     """Create or update a connected-agent grant row. Returns the row shape."""
     normalized_caps = list(normalize_actions(capabilities))
     normalized_scope = normalize_graph_scope(graph_scope)
+    existing = cp.query("agent_grants", select=["agent_id", "updated_at", "label"],
+                        filters=[("agent_id", "eq", agent_id)])
     stamp = now or _utcnow()
+    if existing and existing[0].get("updated_at") == stamp:
+        # Guarantee a strictly distinct OCC version stamp even when two updates
+        # fall within the same clock tick.
+        parsed_stamp = _parse_ts(stamp) or datetime.now(UTC)
+        stamp = (parsed_stamp + timedelta(microseconds=1)).isoformat()
     row = {
         "agent_id": agent_id,
         "org_id": org_id,
@@ -926,12 +961,18 @@ def upsert_agent_grant(
         "updated_at": stamp,
         "revoked_at": stamp if status == "revoked" else None,
     }
-    existing = _safe_query(cp, "agent_grants",
-                           filters=[("agent_id", "eq", agent_id)])
     if existing:
-        _safe_patch(cp, "agent_grants",
-                    filters=[("agent_id", "eq", agent_id)],
-                    values=row)
+        patch_body = dict(row)
+        if preserve_label_on_update:
+            patch_body.pop("label", None)
+            row["label"] = existing[0].get("label") or row["label"]
+        patched = cp.query("agent_grants", method="PATCH",
+                           select=["agent_id"],
+                           filters=[("agent_id", "eq", agent_id)],
+                           json_body=patch_body)
+        if not patched:
+            raise RuntimeError(
+                f"agent_grants PATCH matched 0 rows for {agent_id!r}")
     else:
         row["created_at"] = stamp
         row["last_used_at"] = None
@@ -975,7 +1016,8 @@ def stamp_agent_principal(
 
 
 def _derived_key_graph_scope(
-    cp, org: dict, agent_actions: frozenset[str]
+    cp, org: dict, agent_actions: frozenset[str], *,
+    org_graph_ids: Iterable[str] | None = None,
 ) -> dict:
     """Best-effort graph matrix derived from an API key's legacy scope fields."""
     gid = org.get("graph_id")
@@ -990,8 +1032,12 @@ def _derived_key_graph_scope(
             per[gid] = primary
         if "read" in agent_actions:
             if mode == "all":
-                for row in list_org_graphs(cp, org.get("org_id") or ""):
-                    gid_ = row.get("graph_id")
+                all_gids = (
+                    list(org_graph_ids)
+                    if org_graph_ids is not None
+                    else [row.get("graph_id") for row in list_org_graphs(cp, org.get("org_id") or "")]
+                )
+                for gid_ in all_gids:
                     if isinstance(gid_, str) and gid_ and gid_ != gid:
                         per.setdefault(gid_, ["read"])
             elif mode == "selected":
@@ -1007,8 +1053,11 @@ def _derived_key_graph_scope(
     if mode == "all" and not read_ids:
         return {"mode": "all"}
     if non_read_all:
-        org_graphs = [g["graph_id"] for g in list_org_graphs(
-            cp, org.get("org_id") or "")]
+        org_graphs = (
+            [gid_ for gid_ in org_graph_ids if isinstance(gid_, str) and gid_]
+            if org_graph_ids is not None
+            else [g["graph_id"] for g in list_org_graphs(cp, org.get("org_id") or "")]
+        )
         if not org_graphs:
             # No graph listing available: only the explicit read set is named
             # (never widen reads to graphs we could not enumerate).
@@ -1078,14 +1127,14 @@ def apply_api_key_agent_ceiling(
             return None
         agent_id = grant.get("agent_id") or agent_id_for(
             kind="api_key", org_id=org_id, user_id=user_id,
-            credential_id=key_id or "")
+            subject_id=key_id or "")
     else:
         paused = False
         agent_actions = key_actions
         agent_scope = key_scope
         agent_id = agent_id_for(
             kind="api_key", org_id=org_id, user_id=user_id,
-            credential_id=key_id or "")
+            subject_id=key_id or "")
     effective = (frozenset() if paused
                  else intersect_actions(caps["actions"], agent_actions))
     eff_scope = effective_graph_scope(
@@ -1147,7 +1196,7 @@ def carry_api_key_grant(cp, *, org_id: str, old_key_id: str,
         return None
     new_agent_id = agent_id_for(
         kind="api_key", org_id=org_id,
-        user_id=grant.get("user_id") or "", credential_id=new_key_id)
+        user_id=grant.get("user_id") or "", subject_id=new_key_id)
     caps = list(normalize_actions(grant.get("capabilities") or []))
     scope = normalize_graph_scope(grant.get("graph_scope"))
     stamp = _utcnow()
@@ -1338,7 +1387,11 @@ def _oauth_agent_entries(
             select=["id", "client_id", "user_id", "org_id", "scope",
                     "expires_at", "revoked_at", "created_at"],
             filters=token_filters)
-    refresh_rows = _safe_query_all(
+    # `oauth_refresh_tokens` was created in the same migration (0016) as
+    # `oauth_access_tokens`; never swallow read errors (including PGRST204 /
+    # HTTP 400) as schema drift, or a refresh-token outage would look like zero
+    # refresh tokens during listing or mutation preflight.
+    refresh_rows = _query_all(
         cp, "oauth_refresh_tokens",
         select=["id", "client_id", "user_id", "org_id", "scope",
                 "expires_at", "revoked_at", "created_at"],
@@ -1385,7 +1438,7 @@ def _oauth_agent_entries(
         if not grp["live"] and status != "paused" and not include_inactive:
             continue
         agent_id = (grant or {}).get("agent_id") or agent_id_for(
-            kind="oauth", org_id=oid, user_id=user_id, credential_id=cid)
+            kind="oauth", org_id=oid, user_id=user_id, subject_id=cid)
         if target_agent_id is not None and agent_id != target_agent_id:
             continue
         kept.append((oid, cid, grp, grant, status, agent_id))
@@ -1427,10 +1480,41 @@ def _oauth_agent_entries(
     return out
 
 
+def compute_api_key_ceiling(
+    cp, key_row: Mapping | None, org_id: str, *,
+    org_graph_ids: Iterable[str] | None = None,
+) -> dict:
+    """Compute a personal API key's immutable capability and graph ceiling."""
+    row = key_row or {}
+    k_scopes = row.get("scopes")
+    k_legacy = (row.get("delegation_depth") is None and not k_scopes)
+    key_actions = actions_from_api_scopes(k_scopes, legacy_full_access=k_legacy)
+    raw_gid = row.get("graph_id")
+    bound_gid = (raw_gid if isinstance(raw_gid, str) and raw_gid and raw_gid != "default"
+                 else None)
+    key_graph_ceiling = _derived_key_graph_scope(
+        cp,
+        {
+            "org_id": org_id,
+            "graph_id": bound_gid,
+            "read_scope_mode": row.get("read_scope_mode") or "legacy",
+            "read_graph_ids": row.get("read_graph_ids") or [],
+        },
+        key_actions,
+        org_graph_ids=org_graph_ids,
+    )
+    return {
+        "actions": key_actions,
+        "bound_gid": bound_gid,
+        "graph_scope": key_graph_ceiling,
+    }
+
+
 def _api_key_agent_entries(
     cp, user_id: str, now: datetime, *, include_inactive: bool,
     target_agent_id: str | None = None,
     org_cache: dict[str, str] | None = None,
+    key_ceilings_out: dict[str, dict] | None = None,
 ) -> list[dict]:
     try:
         rows = _query_all(
@@ -1480,7 +1564,7 @@ def _api_key_agent_entries(
                 continue
         agent_id = (grant or {}).get("agent_id") or agent_id_for(
             kind="api_key", org_id=oid, user_id=user_id,
-            credential_id=key_id)
+            subject_id=key_id)
         if target_agent_id is not None and agent_id != target_agent_id:
             continue
         kept.append((row, key_id, oid, grant, status, agent_id))
@@ -1490,6 +1574,9 @@ def _api_key_agent_entries(
                               cache=org_cache)
     out: list[dict] = []
     for row, key_id, oid, grant, status, agent_id in kept:
+        key_ceiling = compute_api_key_ceiling(cp, row, oid)
+        if key_ceilings_out is not None:
+            key_ceilings_out[agent_id] = key_ceiling
         if grant:
             try:
                 caps = list(normalize_actions(grant.get("capabilities") or []))
@@ -1497,11 +1584,8 @@ def _api_key_agent_entries(
             except ValueError:
                 caps, gscope = [], empty_graph_scope()
         else:
-            caps = sorted(actions_from_api_scopes(
-                row.get("scopes"),
-                legacy_full_access=(row.get("delegation_depth") is None
-                                    and not row.get("scopes"))))
-            gscope = _derived_key_graph_scope_display(cp, row)
+            caps = [a for a in ACTIONS if a in key_ceiling["actions"]]
+            gscope = key_ceiling["graph_scope"]
         out.append({
             "agent_id": agent_id,
             "kind": "api_key",
@@ -1522,18 +1606,197 @@ def _api_key_agent_entries(
     return out
 
 
+def _serialize_allowed_spaces(
+    spaces: dict | None,
+    *,
+    allowed_actions: set[str] | frozenset[str] | None = None,
+    allowed_graph_ids: set[str] | frozenset[str] | None = None,
+    allowed_graph_actions: Mapping[str, list[str]] | None = None,
+) -> dict | None:
+    """Serialize live user Space grants for `/v1/me/agents` (non-restricted only)."""
+    if spaces is None:
+        return None
+    out: dict[str, dict[str, dict]] = {}
+    for gid, s_map in spaces.items():
+        if not isinstance(gid, str) or not gid or not isinstance(s_map, Mapping):
+            continue
+        if allowed_graph_ids is not None and gid not in allowed_graph_ids:
+            continue
+        graph_act_limit = (set(allowed_graph_actions.get(gid, ()))
+                           if allowed_graph_actions is not None else None)
+        if graph_act_limit is not None and not graph_act_limit:
+            continue
+        allowed_for_gid: dict[str, dict] = {}
+        for sid, row in s_map.items():
+            if not isinstance(sid, str) or not sid or not isinstance(row, Mapping):
+                continue
+            if row.get("restricted"):
+                continue
+            acts = [
+                a for a in ACTIONS
+                if a in (row.get("actions") or ())
+                and (allowed_actions is None or a in allowed_actions)
+                and (graph_act_limit is None or a in graph_act_limit)
+            ]
+            if not acts:
+                continue
+            allowed_for_gid[sid] = {
+                "name": row.get("name") or sid,
+                "actions": acts,
+                "allow_raw_sources": bool("read" in acts and row.get("allow_raw_sources")),
+            }
+        if allowed_for_gid:
+            out[gid] = allowed_for_gid
+    return out
+
+
+def attach_user_ceiling_fields(
+    entry: dict,
+    caps_info: dict | None,
+    *,
+    key_ceiling: Mapping | None = None,
+) -> dict:
+    """Attach the effective owning-human (∩ personal API key) ceiling to an agent view."""
+    if caps_info is None:
+        entry["space_enforcement_enabled"] = False
+        entry["allowed_spaces"] = None
+        entry["allowed_graph_ids"] = []
+        entry["allowed_actions"] = []
+        entry["allowed_graph_actions"] = {}
+        entry["allow_all_graphs"] = False
+        entry["all_graphs_equivalent_ids"] = None
+        entry["available_graphs"] = []
+        return entry
+    user_actions = set(caps_info.get("actions") or ())
+    key_actions = (set(key_ceiling["actions"])
+                   if isinstance(key_ceiling, Mapping) and key_ceiling.get("actions") is not None
+                   else None)
+    eff_actions_set = (user_actions & key_actions) if key_actions is not None else user_actions
+    eff_actions = [a for a in ACTIONS if a in eff_actions_set]
+
+    bound_gid = key_ceiling.get("bound_gid") if isinstance(key_ceiling, Mapping) else None
+    key_scope = key_ceiling.get("graph_scope") if isinstance(key_ceiling, Mapping) else None
+    key_selected = bool(
+        bound_gid is not None
+        or (isinstance(key_scope, Mapping) and key_scope.get("mode") == "selected")
+    )
+    raw_active_gids = caps_info.get("active_graph_ids")
+    active_gid_set = (
+        {
+            gid for gid in raw_active_gids
+            if isinstance(gid, str) and gid and gid != "default"
+        }
+        if isinstance(raw_active_gids, (list, tuple, set, frozenset))
+        else None
+    )
+    user_gids = caps_info.get("graph_ids")
+    if key_selected:
+        raw_kgraphs = (key_scope or {}).get("graphs") or {}
+        eff_graph_actions: dict[str, list[str]] | None = {}
+        for gid, k_acts in raw_kgraphs.items():
+            if not isinstance(gid, str) or not gid:
+                continue
+            if active_gid_set is not None and gid not in active_gid_set:
+                continue
+            if user_gids is not None and gid not in user_gids:
+                continue
+            g_acts = [a for a in ACTIONS if a in eff_actions_set and a in (k_acts or ())]
+            if g_acts:
+                eff_graph_actions[gid] = g_acts
+        eff_graph_ids: list[str] | None = sorted(eff_graph_actions.keys())
+        allow_all_graphs = False
+    else:
+        eff_graph_actions = None
+        eff_graph_ids = sorted(user_gids) if user_gids is not None else None
+        allow_all_graphs = True
+
+    spaces = caps_info.get("spaces")
+    serialized_spaces = _serialize_allowed_spaces(
+        spaces,
+        allowed_actions=eff_actions_set,
+        allowed_graph_ids=set(eff_graph_ids) if eff_graph_ids is not None else None,
+        allowed_graph_actions=eff_graph_actions,
+    )
+    if serialized_spaces is not None:
+        space_gids = set(serialized_spaces.keys())
+        if eff_graph_ids is not None:
+            eff_graph_ids = sorted(g for g in eff_graph_ids if g in space_gids)
+        else:
+            eff_graph_ids = sorted(space_gids)
+        if eff_graph_actions is not None:
+            eff_graph_actions = {
+                g: acts for g, acts in eff_graph_actions.items() if g in space_gids
+            }
+
+    has_restricted = bool(caps_info.get("has_restricted_graphs"))
+    if (allow_all_graphs
+            and spaces is None
+            and not has_restricted
+            and active_gid_set is not None):
+        collapse_set = set(active_gid_set)
+        if eff_graph_ids is not None:
+            collapse_set &= set(eff_graph_ids)
+        collapse_ids: list[str] | None = (
+            sorted(collapse_set) if collapse_set else None
+        )
+    else:
+        collapse_ids = None
+
+    raw_active_graphs = caps_info.get("active_graphs")
+    if isinstance(raw_active_graphs, list):
+        available_graphs: list[dict] | None = [
+            {
+                "graph_id": g["graph_id"],
+                "name": g.get("name") or g["graph_id"],
+                "kind": g.get("kind") or "custom",
+                "status": "active",
+            }
+            for g in raw_active_graphs
+            if isinstance(g, Mapping)
+            and isinstance(g.get("graph_id"), str)
+            and g["graph_id"]
+            and g["graph_id"] != "default"
+        ]
+    else:
+        available_graphs = None
+
+    entry["space_enforcement_enabled"] = spaces is not None
+    entry["allowed_spaces"] = serialized_spaces
+    entry["allowed_graph_ids"] = eff_graph_ids
+    entry["allowed_actions"] = eff_actions
+    entry["allowed_graph_actions"] = eff_graph_actions
+    entry["allow_all_graphs"] = allow_all_graphs
+    entry["all_graphs_equivalent_ids"] = collapse_ids
+    entry["available_graphs"] = available_graphs
+    return entry
+
+
 def list_connected_agents(cp, user_id: str, *, include_inactive: bool = False) -> list[dict]:
     """The authenticated user's connected agents (OAuth grants + personal keys)."""
     if not isinstance(user_id, str) or not user_id:
         return []
     now = datetime.now(UTC)
     org_cache: dict[str, str] = {}
+    key_ceilings: dict[str, dict] = {}
     agents = (_oauth_agent_entries(cp, user_id, now,
                                    include_inactive=include_inactive,
                                    org_cache=org_cache)
               + _api_key_agent_entries(cp, user_id, now,
                                        include_inactive=include_inactive,
-                                       org_cache=org_cache))
+                                       org_cache=org_cache,
+                                       key_ceilings_out=key_ceilings))
+    caps_cache: dict[str, dict | None] = {}
+    for entry in agents:
+        oid = entry.get("org_id")
+        if not oid:
+            continue
+        if oid not in caps_cache:
+            caps_cache[oid] = user_capabilities(cp, user_id, oid)
+        attach_user_ceiling_fields(
+            entry,
+            caps_cache[oid],
+            key_ceiling=key_ceilings.get(entry.get("agent_id") or ""),
+        )
     agents.sort(key=lambda a: (a["org_id"], a["kind"], a["agent_id"]))
     return agents
 

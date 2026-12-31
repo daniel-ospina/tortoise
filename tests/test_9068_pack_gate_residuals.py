@@ -5,9 +5,10 @@ pack set**. At this branch's base that property is enforced at the doors
 declared in `_DOORS` below and no others — stated as doors rather than as a
 cardinality, because a count is the part that goes stale:
 
-* the SDK point door (`sdk.create_point`) and the SDK entity funnel
-  (`sdk._create_entity`, which `create_object`/`create_subject`/`create_event`/
-  `create_document`/`create_source`/`create_entity` all relay through);
+* the SDK point checks (`_create_point` and `_create_point_locked`), the
+  entity funnel (`_create_entity`), the locked source write (`_create_source_locked`)
+  and the inline source check in `create_entity`;
+* the hosted sense-making write handler (`sense_making_routes._run_write`);
 * the two UPDATE doors (`sdk.update_point`, `sdk._update_entity`, #9070);
 * the second writers of an already-mined property — `sdk.link_source_to_entity`
   (its `sourceKind` keyword) and `sdk.ingest_corpus` (its `eventKind` keyword);
@@ -527,7 +528,12 @@ _DOORS: frozenset[str] = frozenset({
     "tortoise/hosted_api.py:create_object",
     "tortoise/hosted_api.py:create_subject",
     "tortoise/mining.py:ConversationMiner._emit_event",
+    "tortoise/sdk.py:TortoiseSDK._validate_object_create_kind",
     "tortoise/sdk.py:TortoiseSDK._apply_and_journal",
+    "tortoise/sense_making_routes.py:_run_write",
+    "tortoise/sdk.py:TortoiseSDK.create_entity",
+    "tortoise/sdk.py:TortoiseSDK._create_point_locked",
+    "tortoise/sdk.py:TortoiseSDK._create_source_locked",
     "tortoise/sdk.py:TortoiseSDK._create_entity",
     "tortoise/sdk.py:TortoiseSDK._doc_write",
     "tortoise/sdk.py:TortoiseSDK._journal_event_raw_write",
@@ -1080,9 +1086,9 @@ def test_the_data_leg_keeps_existing_vocabulary_writable(
     sdk = dev_only_sdk
     sdk._get_proj().g.query(
         "CREATE (n:Object {id:'o-existing', name:'ExistingProbe', "
-        "objectKind:'marketing:product'})")
+        "objectKind:'marketing:campaign'})")
 
-    created = sdk._create_object("WritableProbe", objectKind="marketing:product")
+    created = sdk._create_object("WritableProbe", objectKind="marketing:campaign")
 
     assert created and created.get("id"), (
         "the data leg must keep the graph able to write the vocabulary its own "

@@ -77,6 +77,7 @@ from pathlib import Path
 
 import pytest
 
+from tortoise.exceptions import BundleValidationError
 from tortoise.kind_layers import (
     ENTITY_LAYERS,
     KIND_PROP,
@@ -88,7 +89,7 @@ from tortoise.kind_layers import (
     section_of,
     undeclared_on,
 )
-from tortoise.sdk import TortoiseSDK, _kind_layer_note
+from tortoise.sdk import InvalidObjectKind, TortoiseSDK, _kind_layer_note
 from tortoise.value_extractor import _clear_kind_spec_cache, compile_kind_index_spec
 
 TEST_GRAPH = "tortoise_test_9964_kind_layer"
@@ -224,7 +225,7 @@ def test_a_vocabulary_only_kind_stays_on_the_door_the_caller_chose(sdk):
     p = sdk._create_point("statement", "A claim", authoredBy=r["id"])
     # The chain is not an EP surface: the posterior gate is opted out, exactly as
     # `_check_confidence_provenance` (mcp_server) does the same for the live door.
-    assert sdk.check_confidence(p["id"], include_provenance=True,
+    assert sdk._check_confidence(p["id"], include_provenance=True,
         require_calibration=False)['provenance']["subject"] is not None
 
 
@@ -486,10 +487,19 @@ def test_an_entity_kind_on_the_event_door_names_the_entity_door(sdk):
 def test_a_declared_kind_on_its_own_layer_is_silent(sdk):
     point = sdk._create_point("statement", "a plain claim")
     assert _layer_notes(point) == [], point.get("advisories")
-    # a pack DOCUMENT kind is in the classifier's `objects` section — the same
-    # declaration says the object door is its layer, so no warning either.
-    obj = sdk._create_object("Runbook", objectKind="dev:runbook")
+    obj = sdk._create_object("Workflow", objectKind="core:workflow")
     assert _layer_notes(obj) == [], obj.get("advisories")
+
+
+def test_document_genre_is_writable_on_the_document_door(sdk):
+    with pytest.raises(InvalidObjectKind, match="dev:runbook"):
+        sdk._create_object("Runbook", objectKind="dev:runbook")
+    doc = sdk._create_document("Runbook", "dev:runbook")
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (s:Source {id:$id}) RETURN s.documentKind",
+        params={"id": doc["id"]},
+    ).result_set
+    assert rows == [["dev:runbook"]]
 
 
 def test_undeclared_nil_and_absent_kinds_are_silent(sdk):
@@ -626,26 +636,21 @@ def test_an_unhashable_status_is_refused_not_a_crash_in_the_routing_guard(sdk):
 
 
 def test_two_disagreeing_spellings_never_drop_the_caller_s_kind(sdk):
-    """Two spellings of ONE property disagreeing must be REPORTED, not resolved.
+    """Two spellings of ONE property disagreeing is REFUSED, not resolved.
 
     The fold persists `objectKind` and `object_kind` onto the same property, and
-    both route to `subject`. Re-routing had to pick ONE of the two values the
-    caller gave, and the survivor was `named[-1]` — i.e. `_KIND_PROP_SPELLINGS`'s
-    dict-iteration order, not the caller's canonical spelling (measured:
+    re-routing had to pick ONE of the two values the caller gave (measured:
     `create_object("Q4", objectKind="core:organization", object_kind="core:team")`
     stored `subjectKind='core:team'` and dropped `core:organization` silently).
-    This module's contract is "no prop is ever rewritten to fit", so an
-    ambiguous write keeps its layer, keeps BOTH spellings, and is reported.
+    An ambiguous write is now refused before any node is written, rather than
+    guessing which kind the caller meant.
     """
-    r = sdk._create_object("Q4", objectKind="core:organization",
+    with pytest.raises(InvalidObjectKind, match="give different types"):
+        sdk._create_object("Q4", objectKind="core:organization",
                           object_kind="core:team")
-    assert r.get("id")
-    labels, object_kind, subject_kind, _pk, _ek = _node(sdk, r["id"])
-    assert labels == ["Object"], r
-    assert object_kind == "core:organization", "the caller's kind was dropped"
-    assert subject_kind is None, r
-    assert [n["code"] for n in _layer_notes(r)] == ["kind_other_layer"], \
-        r.get("advisories")
+    assert _graph(sdk).query(
+        "MATCH (n) WHERE n.name = 'Q4' RETURN count(n)").result_set == [[0]], (
+        "the refused create left a node behind")
     # Agreement is still routed — the ambiguity is the disagreement, not the
     # second spelling (the #5475 lesson: a snake-cased kind cannot escape).
     ok = sdk._create_object("Q5", objectKind="core:organization",
@@ -827,13 +832,9 @@ def test_ingest_dedup_predicts_the_door_not_an_idealised_door(sdk):
     re-ingest, forever (#9964 review P2). The mirror is the same defect on the
     other door — ``subjectKind=" core:skill "`` writes an ``:Object``.
 
-    ⛔ The two CONTROL shapes carry the other half of the finding, and they are
-    why the repair is positional rather than a blanket "strip every kind prop":
-    the snake spelling and a NESTED ``props`` kind are normalised by NO door on
-    this head (the strip happens before ``create_entity`` folds again), so their
-    writes stay ``:Object``. A probe that stripped the FOLD's output would
-    predict ``:Subject`` for them and re-open the same void in the opposite
-    direction — the controls red that fix.
+    Shapes no door normalises (snake ``object_kind``, nested ``props``) naming a
+    Subject kind on an Object item are now refused at the create door, not
+    written on either layer.
     """
     cases = (
         # (shape, raw item WITHOUT the name, the label the WRITE lands on)
@@ -841,12 +842,6 @@ def test_ingest_dedup_predicts_the_door_not_an_idealised_door(sdk):
          {"type": "object", "objectKind": " core:team "}, "Subject"),
         ("top-level camel object kind, subject door",
          {"type": "subject", "subjectKind": " core:skill "}, "Object"),
-        # CONTROLS — normalised by no door, so the write stays on the door's
-        # own entity layer and the probe must NOT strip them.
-        ("snake spelling (no alias normalises it)",
-         {"type": "object", "object_kind": " core:team "}, "Object"),
-        ("nested props (strip happens before create_entity folds)",
-         {"type": "object", "props": {"objectKind": " core:team "}}, "Object"),
     )
     for i, (shape, raw, landed) in enumerate(cases):
         name = f"Ingest Door Normalised {i}"
@@ -873,6 +868,20 @@ def test_ingest_dedup_predicts_the_door_not_an_idealised_door(sdk):
             "MATCH (n {name:$n}) RETURN count(n)",
             params={"n": name}).result_set[0][0] == 1, (
             f"{shape}: a second identical ingest minted a twin: {second}")
+
+    # Shapes no door normalises are no longer routed onto the Object layer when
+    # they name a Subject kind: the create policy refuses them before writing.
+    for i, raw in enumerate((
+        {"type": "object", "object_kind": " core:team "},
+        {"type": "object", "props": {"objectKind": " core:team "}},
+    )):
+        name = f"Ingest Refused {i}"
+        with pytest.raises(BundleValidationError, match=r"Object creation refused.*core:team") as exc:
+            sdk._ingest({"entities": [dict(raw, name=name)]})
+        assert [(v["section"], v["index"]) for v in exc.value.violations] == [("entities", 0)]
+        assert _graph(sdk).query(
+            "MATCH (n {name:$n}) RETURN count(n)",
+            params={"n": name}).result_set[0][0] == 0
 
 
 def test_the_dedup_hit_keeps_the_layer_advisory(sdk):

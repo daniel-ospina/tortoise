@@ -249,7 +249,7 @@ _DECLARATION_DECORATORS = (*_LIVE_LANE_NAMES, *_APPLY_FIRST_LANE_NAMES)
 #: apply-first, and the lane's own pin requires each declared door to append its
 #: record and to be genuinely apply-first.
 _APPLY_FIRST_DOORS = {
-    "approve_merge",         # SET reviewed flags, then PointRevised/… records
+    "_approve_merge",         # SET reviewed flags, then PointRevised/… records
     # ⛔ #12948 renamed the public `assess_source` to `_assess_source` (the container
     # `manage_source_trust` is the door now). The census keys on the FUNCTION name, so
     # the entry moves with the rename — leaving `assess_source` here made the set name a
@@ -310,6 +310,15 @@ _MIXED_ARM_DOORS: set[str] = set()
 #: fold. Measured on #9124; this is the "19 writers that journal nothing" class
 #: in the issue's landing path, at the count the source actually holds.
 _NO_JOURNAL = {
+    # Legacy id-less targets cannot be recorded via EntityLinked. The
+    # caller's scope is checked separately in _CALLER_DECLARED.
+    "_wire_idless_event_objects",
+    # Cache helpers whose enclosing operation owns the record. Keep them
+    # visible to the arming gate, including the deferred update callback.
+    "merge_session",
+    "_apply_update_to_cache",
+    "_exec_fenced_event_graph_update",
+    "_reconcile_pg_event_to_graph",
     # ⛔ #9206/#9349 — `capture_session` LEFT this set, and the reason is the
     # history this list keeps: #9206 put it here after excluding
     # `_journal_write_failure_warning` (a receipt-warning STRING BUILDER) as a
@@ -361,6 +370,9 @@ _NO_JOURNAL = {
     # because the compensation lane adds the org predicate; both are mutations.
     "_registry_stamp_revoked",
     "_stamp_authored_word",
+    # Dirty timestamps on non-Point factor participants are derived cache
+    # state. This helper only applies _mark_dirty's id-anchored SET.
+    "_epistemic_write_sweep",
     "_sweep_dirty_roots",
     "_touch_inherited_at",
     "_write_props",
@@ -383,6 +395,25 @@ _NO_JOURNAL = {
 #: entry below was checked by hand: the resolvable part of each statement is a
 #: `MATCH … RETURN` read with no write keyword in it.
 _UNRESOLVED = {
+    # Dynamic labels, visibility predicates and caller-provided statements.
+    # These remain unproven for enforcement, even on ro_query handles.
+    "goal_view",
+    "_source_visibility_aliases",
+    "_source_dissent_report",
+    "_family_supersession_window",
+    "_scoped_search_rows",
+    "_read_entity_props_primary_first",
+    "_event_prov_maps",
+    "_summarize_structure",
+    "_find_live_binary_operator",
+    "_rank_options",
+    "_verified_capture_source",
+    "_provenance",
+    "_read",
+    "_resolve_event_about_entities",
+    "_analytic_coord_events_snapshot",
+    "_get_events",
+    "_read_captured_session",
     "_assert_lifecycle_guard",
     # #13035: the goal-ending guard's STORED half. `_stored_goal_ending_view`
     # issues ONE statement — `MATCH (n:<label> {id:$id}) OPTIONAL MATCH
@@ -633,7 +664,8 @@ _UNRESOLVED = {
     # #11935 L4: `_stamp_counts` interpolates `live._live_only('n.status')`
     # into its population query, so the census cannot unfold the statement and
     # counts it as unresolved. Checked by hand: the only handle reach is that
-    # ONE `MATCH (n:Point) WHERE … RETURN count(n), sum(…)` read — no
+    # population aggregate, optionally UNION ALL with MATCH/RETURN reads
+    # of the dirty and retired roots for the same health snapshot. No
     # SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and it appends no
     # record. It is the cheap O(points) population probe two surfaces share
     # (`coverage_pct`, and `_propagation_counts` via `stamp_pair`).
@@ -1011,6 +1043,21 @@ def enumerate_handle_surface(source: str, filename: str = "<src>") -> dict:
             return
 
         fact = facts[current]
+        # Both supersession paths commit before the join. Credit only
+        # subsequent statements, and only if the failed plan exits.
+        if (fact["name"] == "_supersede_point" and isinstance(node, ast.If)
+                and ast.unparse(node.test) == "_reconciliation is not None"
+                and isinstance(node.body[0], ast.If)
+                and ast.unparse(node.body[0].test)
+                == "not _reconciliation.commit(self, proj, _direct_rows)"
+                and isinstance(node.body[0].body[-1], ast.Return)
+                and any(isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call)
+                        and ast.unparse(stmt.value.func) == "self._emit_event"
+                        and stmt.value.args and isinstance(stmt.value.args[0], ast.Constant)
+                        and stmt.value.args[0].value == "PointSuperseded"
+                        for stmt in node.orelse)):
+            fact["appends"].append((node.end_lineno, cond))
+
         # `g = proj.g` / `raw = getattr(graph, "g", None)` — event_store, the
         # onboarding funnel and the three read-side modules all bind the handle
         # to a LOCAL, so a receiver-name check alone would miss their writers.
@@ -4324,14 +4371,15 @@ _DECLARED_DOOR_NESTED_INVENTORIED = {
     # network instead of leaving it believing the old content. Reviewed line:
     # the nested write is the same re-derivable EP marking the sibling doors
     # above carry (ep_dirty flags + the graph-wide epoch, no journal record).
-    "_update_entity": {"_mark_dirty"},
+    # The session merge and fenced event update share their callers' records.
+    "_write_session_and_turns": {"merge_session"},
+    "_update_entity": {"_mark_dirty", "_exec_fenced_event_graph_update"},
     # Declared doors that reach NO inventoried helper — listed explicitly so a
     # future nested no-journal call reds HERE rather than being absorbed by an
     # unpinned door (a door absent from this dict is not measured at all).
     "_delete_entity": set(),
     "_materialize_session_source": set(),
     "_write_capture_turns": set(),
-    "_write_session_and_turns": set(),
     "_stamp_capture_attempt_state": set(),
     "_stamp_entity_link_counters": set(),
     "invalidate_messages": set(),
@@ -4858,6 +4906,7 @@ def test_a_duplicate_writer_definition_reds_the_gates(monkeypatch):
 #: collision the census keys away — and all three are methods of
 #: `FalkorProjection`, whose module defines plenty of other helpers.
 _CALLER_DECLARED = {
+    ("tortoise/sdk.py", "TortoiseSDK._wire_idless_event_objects"),
     ("tortoise/projection/__init__.py", "FalkorProjection._rebuild_all_replay"),
     ("tortoise/projection/__init__.py", "FalkorProjection._ensure_indexes_declared"),
     ("tortoise/projection/__init__.py", "FalkorProjection._project_record_view"),
@@ -5037,7 +5086,9 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # census test but leaves the flip gate permanently unproven. ⛔ The verb is
     # `ro_query`, which this entry PINS — the read used the graph-creating `query` until
     # #15520's de-conflicted head, and it is §17.1's own subject that a READ must not
-    # reach the write handle.
+    # reach the write handle. TWO `ro_query` reads since #17487: the
+    # `name_key_space_same_entity` candidate filter for the unaddressable id-less
+    # holder, then the chain read; both are MATCH…RETURN, no write arm.
     ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"),
     # #15700 Rung 2 — the CLAIM-candidate window an authored write folds onto.
     # Its ONLY handle reach is one `ro_query` (the vendor's READ verb):
@@ -5058,6 +5109,10 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # `_create_structural_edge_with_denial`). Each issues `ro_query` MATCH…RETURN
     # statements only, with no SET/CREATE/MERGE/DELETE/REMOVE and no record emit.
     ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"),
+    # Bundle address resolution only returns matched labels and ids. The
+    # two factor probes return live operator and plain-edge participant ids.
+    ("tortoise/sdk.py", "_BundleLandings.probe"),
+    ("tortoise/sdk.py", "TortoiseSDK._nonpoint_affectable_ids"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"),
@@ -5081,6 +5136,8 @@ _PROVEN_READS: set[tuple[str, str]] = {
 #: static gate that stops looking. Pin the statements, so the verdict has an
 #: extent.
 _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("tortoise/sdk.py", "_BundleLandings.probe"): ("query",),
+    ("tortoise/sdk.py", "TortoiseSDK._nonpoint_affectable_ids"): ("query", "query"),
     # one `g.query`, resolving to `MATCH (n:Point) {where} … RETURN …`
     ("tortoise/sdk.py", "TortoiseSDK._calibrate_summary"): ("query",),
     # one `g.query`, resolving to `MATCH (n:{label}) WHERE … RETURN n.id [LIMIT n]`
@@ -5124,18 +5181,17 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     # back into a literal is the #2901 defect class the shared predicate exists to stop, so
     # the CODE is not the thing to change here; the systemic resolver work is #9387.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"): ("query",),
-    # ONE `ro_query`, resolving to the selectedIn/`aboutObject` chain read that
-    # serves the belief timeline (#15147 S7). Measured with the module's own
-    # enumerator on this head: `writes == [(29977, 'ro_query', '<unresolved>', 0)]`,
-    # `_is_unresolved_only` True.
-    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query",),
+    # TWO `ro_query` reads (#15147 S7, #17487): the `name_key_space_same_entity`
+    # candidate filter for the unaddressable id-less holder, then the
+    # selectedIn/`aboutObject` chain read. Both are MATCH…RETURN, no write arm.
+    ("tortoise/sdk.py", "TortoiseSDK._belief_timeline"): ("ro_query", "ro_query"),
     # ONE, and it is the claim-candidate window's only handle reach (#15700
     # Rung 2). The verb is `ro_query` for the same reason `_belief_timeline`'s
     # is: a READ must not reach the write handle (§17.1's own subject).
     ("tortoise/sdk.py", "TortoiseSDK._claim_candidate_rows"): ("ro_query",),
     # #16385 Slice 1 read-only probes (all `ro_query` MATCH…RETURN):
     ("tortoise/sdk.py", "TortoiseSDK._probe_operator_endpoints"): ("ro_query",),
-    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"): ("ro_query", "ro_query"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"): ("ro_query",),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"): ("ro_query",),
     ("tortoise/sdk.py", "TortoiseSDK._direct_edge_creation_batch"): ("ro_query",),
@@ -5143,7 +5199,14 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
 }
 
 
-def test_every_proven_read_names_a_real_census_entry():
+@pytest.fixture(scope="module")
+def handle_population():
+    # The negative probes change only the registers. Re-parsing the entire
+    # package for each verdict can exhaust the per-test budget under CI load.
+    return _modules_reaching_the_handle()
+
+
+def test_every_proven_read_names_a_real_census_entry(handle_population):
     """A `_PROVEN_READS` entry must be a key the census actually emits.
 
     Both consumers index the register with the SCOPE-QUALIFIED key, so an entry
@@ -5159,7 +5222,7 @@ def test_every_proven_read_names_a_real_census_entry():
     census classifies anything, so the new statement would inherit the old
     verdict and pass both static gates silently.
     """
-    surfaces = dict(_modules_reaching_the_handle())
+    surfaces = dict(handle_population)
     offenders = []
     for rel, key in sorted(_PROVEN_READS):
         fact = surfaces.get(rel, {}).get(key)
@@ -5203,7 +5266,7 @@ def _is_unresolved_only(fact) -> bool:
     return all(write[2] == "<unresolved>" for write in fact["writes"])
 
 
-def test_arming_the_guard_requires_a_fully_declared_surface():
+def test_arming_the_guard_requires_a_fully_declared_surface(handle_population):
     """`_HANDLE_GUARD_ENFORCES = True` is only allowed once nothing is left.
 
     This is the owner's decision made executable (#9124, option B): the guard is
@@ -5230,7 +5293,7 @@ def test_arming_the_guard_requires_a_fully_declared_surface():
     otherwise a broken enumerator would make the armed check pass over an empty
     set, which is the rubber stamp this whole suite exists to prevent.
     """
-    population = _modules_reaching_the_handle()
+    population = handle_population
     provable: dict[str, list[str]] = {}
     unproven: dict[str, list[str]] = {}
     seen_sdk: set[str] = set()
@@ -5387,7 +5450,7 @@ class C:
     assert _call_is_inside_a_scope(fns["decorated"], "_callee") is True
 
 
-def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
+def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch, handle_population):
     """The register pins the VERDICT, not just the key form.
 
     A provable write blessed as a "proven read" would be skipped by BOTH gates,
@@ -5400,7 +5463,7 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     # Captured BEFORE any patch: the real register the extent clauses probe.
     real_register = set(_PROVEN_READS)
     real_statements = dict(_PROVEN_READ_STATEMENTS)
-    surfaces = dict(_modules_reaching_the_handle())
+    surfaces = dict(handle_population)
     sdk = surfaces["tortoise/sdk.py"]
     # A REAL key, so the entry reaches the VERDICT clause rather than the
     # "no such entry" clause: a DECLARED door is a provable write, not an
@@ -5410,13 +5473,13 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     monkeypatch.setattr(f"{__name__}._PROVEN_READS",
                         {("tortoise/sdk.py", declared[0])})
     with pytest.raises(AssertionError, match="is not an UNPROVEN, undeclared"):
-        test_every_proven_read_names_a_real_census_entry()
+        test_every_proven_read_names_a_real_census_entry(handle_population)
     # ...and the FORM clause still refuses a bare name.
     monkeypatch.setattr(
         f"{__name__}._PROVEN_READS",
         {("tortoise/sdk.py", declared[0].split(".")[-1])})
     with pytest.raises(AssertionError, match="names no census entry"):
-        test_every_proven_read_names_a_real_census_entry()
+        test_every_proven_read_names_a_real_census_entry(handle_population)
 
     # ── the EXTENT clauses, on the REAL register (non-empty since #9261) ──
     assert real_register, (
@@ -5430,13 +5493,13 @@ def test_a_proven_read_entry_must_be_unproven_and_undeclared(monkeypatch):
     grown[first] = grown[first] + ("query",)
     monkeypatch.setattr(f"{__name__}._PROVEN_READ_STATEMENTS", grown)
     with pytest.raises(AssertionError, match="read-only verdict no longer covers"):
-        test_every_proven_read_names_a_real_census_entry()
+        test_every_proven_read_names_a_real_census_entry(handle_population)
     # A registered name with NO pinned extent is refused the other way round.
     monkeypatch.setattr(
         f"{__name__}._PROVEN_READ_STATEMENTS",
         {key: value for key, value in real_statements.items() if key != first})
     with pytest.raises(AssertionError, match="every proven read must pin its statements"):
-        test_every_proven_read_names_a_real_census_entry()
+        test_every_proven_read_names_a_real_census_entry(handle_population)
 
 
 def test_the_append_exclusions_append_nothing():

@@ -7447,7 +7447,7 @@ def _cmd_inject(args) -> int:
             status_str = "restricting" if resolved.repo_restricted else "present (no stricter bounds)"
             print(f"  repo settings:  {resolved.repo_settings_path} ({status_str})")
         print(f"  user settings:  {resolved.user_settings_path or f'{default_settings_path()} (defaults)'}")
-        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Data sources")
+        print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Integrations")
         print("  verify live:    tortoise inject verify")
         return 0
 
@@ -8005,7 +8005,7 @@ def _cmd_install_antigravity(args) -> int:
     print(
         "Antigravity reads the entry and the hooks when a conversation "
         "starts. Restart Antigravity (or open a new conversation), then call "
-        "tortoise_graph_overview(section=\"health\") (Antigravity lazy-loads "
+        "tortoise_read_tool(name=\"graph_overview\", ...) (Antigravity lazy-loads "
         "MCP tools: use call_mcp_tool with ServerName \"tortoise\"). If the "
         "first connection opens Tortoise's sign-in page, sign in, pick the "
         "Organization you are onboarding, then Authorize. View MCP servers in "
@@ -8806,7 +8806,7 @@ def _install_capture_seam(args, install_capture) -> int:
             "not available in cloud agents'. LOCAL desktop-editor sessions "
             "are the surface this install serves; for cloud-agent sessions "
             "use the MCP pull surface (`tortoise_search` / "
-            "`tortoise_recall`). Cursor also fires "
+            "`tortoise_read_tool(name='find_knowledge_gaps', ...)`). Cursor also fires "
             "`sessionStart`/`sessionEnd` on Self-Hosted Machines workers — "
             "project hooks, plus team and enterprise-managed hooks on "
             "Enterprise — none of which this installer writes.")
@@ -9235,8 +9235,8 @@ def _cmd_record(args) -> int:
         print("The MCP connection was not touched. Automatic memory injection "
               "was not touched (disable separately with `tortoise inject off`)."
               + " To stop capture for the WHOLE Organization instead, turn off "
-              "Agent session recording in Settings → Data sources."
-              + " If Settings → Data sources still shows a session this machine "
+              "Agent session recording in Settings → Integrations."
+              + " If Settings → Integrations still shows a session this machine "
               "filed, that row keeps showing the last session the server saw — "
               "this verb made no API call, so nothing you ran here clears it; the "
               "Organization's recording switch (or deleting those sessions) is "
@@ -10448,6 +10448,16 @@ def _install_read_hook_impl(args) -> int:
               "Hermes the tortoise_* tools. If it needed OAuth, Hermes asks you "
               "to authorize on first connect (`hermes mcp login tortoise`).")
         return 0
+
+    # Check every directory the real install would create before reporting a dry run.
+    if not uninstall and harness in {"gemini", "opencode"}:
+        parents = (root / ".opencode", target.parent) if harness == "opencode" else (target.parent,)
+        for parent in parents:
+            if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                print(f"Install failed: {parent} is not a directory, so {target} "
+                      "cannot be created. Move the file aside or point --dir at "
+                      "another project.", file=_sys.stderr)
+                return 1
 
     # ── opencode: OpenCode V2 native plugin directory (`.opencode/plugins/
     #    tortoise/`), verified against anomalyco/opencode@v2.6.7. Ownership is
@@ -11869,14 +11879,17 @@ def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
                 PENDING,
                 UNEXTRACTED,
                 confirm_capture,
+                extraction_mode,
             )
             from tortoise.session_verify import session_detail
 
             _route_headers = _destination_headers(org_id, graph_id)
+            _matched: dict = {}
             verdict = confirm_capture(
                 session_detail, api_url, api_key,
                 str(payload.get("session_id") or ""), turns,
-                headers=_route_headers or None)
+                headers=_route_headers or None,
+                on_match=_matched.update)
             if verdict in (FILED, PENDING, UNEXTRACTED):
                 # The spool's contract is TURN DURABILITY, so a confirmed
                 # capture terminalises on any of these three verdicts —
@@ -11896,8 +11909,7 @@ def _session_post(api_key: str, api_url: str, *, org_id: str | None = None,
                 # recorded a priced saved-backlog entry for work already done.
                 body: dict = {"confirmed": verdict}
                 if verdict == UNEXTRACTED:
-                    from tortoise.sdk import _CAPTURE_NO_PROVIDER_MODE
-                    body["extraction_mode"] = _CAPTURE_NO_PROVIDER_MODE
+                    body["extraction_mode"] = extraction_mode(_matched)
                 elif verdict == PENDING:
                     # ⛔ The WIRE SPELLING comes from `capture_spool`'s one
                     # definition (#12362): this body is read back by the drain
@@ -12013,6 +12025,7 @@ def _spool_transcript(args, api_url: str | None = None,
     ``rc != 0`` means nothing usable was spooled (and the reason is on stderr).
     """
     import sys as _sys  # noqa: I001
+    import time as _time
     from pathlib import Path
     from tortoise.capture_spool import (
         Snapshot,
@@ -12046,16 +12059,42 @@ def _spool_transcript(args, api_url: str | None = None,
             # destination, so a later configured snapshot can bind it.
             _destination = None
     transcript_path = Path(args.file)
+    harness = getattr(args, "harness", None) or "claude"
+    _parser_harness = {"desktop": "claude-desktop"}.get(harness, harness)
+    # Derive the spool session key before reading/parsing so a transcript-read
+    # failure breadcrumb and the later recovered spool entry always share one
+    # stable identity, even when the hook omitted `conversationId`.
+    session_id = (session_id_or_absent(getattr(args, "session_id", None))
+                  or _local_session_id(transcript_path))
+    from tortoise.session_import import (
+        PARSERS as _IMPORT_PARSERS,
+    )
+    from tortoise.session_import import (
+        parse_transcript as _parse_harness_transcript,
+    )
+    _use_import_parser = (
+        _parser_harness in _IMPORT_PARSERS
+        and _parser_harness not in ("hermes", "opencode")
+    )
     # NO `transcript_path.exists()` pre-check: `Path.exists()` RAISES
     # `PermissionError` when a parent directory lacks traverse permission (the
     # same class as the spool-ROOT bug), so the guard below was unreachable and
     # the CLI exited 1 with a traceback and no record. The read classifies it:
     # ENOENT is "not found", every other failure is a recorded loss.
+    _transcript_observed_at_ns = _time.time_ns()
     try:
         text = transcript_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         print(f"Transcript file not found: {args.file}", file=_sys.stderr)
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"transcript file not found: {args.file}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
     except (OSError, UnicodeDecodeError) as exc:
         # `session spool` documents "always exits 0" because it is the per-turn
         # mechanism of record: an unreadable or non-UTF-8 transcript must not
@@ -12064,17 +12103,48 @@ def _spool_transcript(args, api_url: str | None = None,
         print(f"Transcript unreadable: {args.file} ({exc})", file=_sys.stderr)
         from tortoise.capture_spool import record_discard
         record_discard(spool_dir(), {
-            "session_id": _local_session_id(transcript_path),
+            "session_id": session_id,
             "reason": "transcript_unreadable",
             "detail": f"{args.file}: {exc}",
         })
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"transcript unreadable: {args.file} ({exc})",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
 
-    turns = _parse_transcript(text)
+    turns = []
+    if _use_import_parser:
+        try:
+            turns = _parse_harness_transcript(str(transcript_path), _parser_harness)
+        except ValueError as exc:
+            print(f"Transcript parse failed: {exc}", file=_sys.stderr)
+            _record_capture_error(
+                _parser_harness,
+                f"parse failed: {exc}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+            return {"rc": 1, "transcript_failure_handled": _use_import_parser}
+    if not turns:
+        turns = _parse_transcript(text)
 
     if not turns:
         print("No conversation turns found in transcript.", file=_sys.stderr)
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"no conversation turns parsed from {transcript_path.name}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
 
     # #3963: align the CLI leg with the server's legal window. The Pi leg caps
     # at the same bounds; without this a long Claude transcript POSTs >500 turns
@@ -12103,7 +12173,15 @@ def _spool_transcript(args, api_url: str | None = None,
     turns = conversational
     if not turns:
         print("No user/assistant turns found in transcript.", file=_sys.stderr)
-        return {"rc": 1}
+        if _use_import_parser:
+            _record_capture_error(
+                _parser_harness,
+                f"no conversation turns parsed from {transcript_path.name}",
+                session_id=session_id,
+                phase="transcript",
+                observed_at_ns=_transcript_observed_at_ns,
+            )
+        return {"rc": 1, "transcript_failure_handled": _use_import_parser}
     turns, dropped = window_turns(turns)
     if dropped:
         print(f"windowed: dropped {dropped} oldest turn(s) past the {MAX_SESSION_TURNS}-turn cap",
@@ -12115,7 +12193,6 @@ def _spool_transcript(args, api_url: str | None = None,
     # form now derives a CONTENT-ADDRESSED id (#3963) instead of letting the
     # server mint a random one — so a replay of the same transcript is
     # idempotent even without the hook's metadata.
-    harness = getattr(args, "harness", None) or "claude"
     # Without an explicit `--session-id`, derive one anchored to the TRANSCRIPT
     # PATH — NOT to the content (#3963 review P2). A content-addressed id changes
     # on every snapshot of a growing conversation, so the per-turn spool created
@@ -12133,15 +12210,10 @@ def _spool_transcript(args, api_url: str | None = None,
     # spool key while the server files them as separate sessions. A blank is
     # therefore ABSENT, exactly as an absent one is, and takes the path-anchored
     # id: the entry keeps ONE stable key across snapshots.
-    session_id = (session_id_or_absent(getattr(args, "session_id", None))
-                  or _local_session_id(transcript_path))
-
     # #2681: derive machine_id + forward model when provided. Derive-only
     # sha256 of hostname\0username — never-throw, memoized per process.
     machine_id = sanitize_attribution_field(derive_machine_id(), max_length=256) or ""
     model = sanitize_attribution_field(getattr(args, "model", None), max_length=128) or None
-
-    import time as _time
 
     root = spool_dir()
     written = write_spool_entry(root, Snapshot(
@@ -12170,6 +12242,33 @@ def _spool_transcript(args, api_url: str | None = None,
         client_captured_at=_time.time(),
         client_captured_at_source="cli_observed",
     ))
+    if _use_import_parser:
+        from tortoise.capture_spool import (
+            _entry_is_filed,
+            _terminal_marker,
+            content_digest,
+            read_spool_meta,
+        )
+        _meta = read_spool_meta(root, session_id)
+        _cur_key = _meta.get("capture_key") if isinstance(_meta, dict) else None
+        _turns_digest = content_digest(turns)
+        if (
+            isinstance(_meta, dict)
+            and _meta.get("content_digest") == _turns_digest
+            and not _meta.get("pending_digest")
+            and _terminal_marker(_meta) is None
+            and isinstance(_cur_key, str)
+            and _cur_key
+        ):
+            _mark_transcript_failure_recovered(
+                _parser_harness,
+                session_id,
+                _cur_key,
+                already_filed=_entry_is_filed(_meta),
+                observed_at_ns=_transcript_observed_at_ns,
+                spool_root=root,
+                expected_digest=_turns_digest,
+            )
     return {
         "rc": 0,
         "root": root,
@@ -12228,6 +12327,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
         read_spool_meta,
         refusal_label,
     )
+    from tortoise.env_truthy import env_flag
+
     if not capture_consent_enabled():
         # Durable + one-time: a stale copied hook discards this stderr
         # (`2>/dev/null`), so the same notice is also written to
@@ -12243,6 +12344,11 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
+        if prep.get("transcript_failure_handled") and env_flag(
+            "TORTOISE_ANTIGRAVITY_STOP_WORKER", default=False
+        ):
+            # Private hook status: the CLI recorded or superseded this failure.
+            return 3
         return prep["rc"]
     root = prep["root"]
     session_id = prep["session_id"]
@@ -12455,14 +12561,10 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     # unbound and either side's hunk adopted verbatim would raise NameError.
     # The success line keeps `server_session` (the server-assigned id) rather
     # than the locally-derived `session_id`.
-    from tortoise.sdk import (
-        _CAPTURE_EXTRACTION_DISABLED_MODE,
-        _CAPTURE_NO_PROVIDER_MODE,
-    )
-    _capture_mode = body.get("extraction_mode")
-    if _capture_mode in (_CAPTURE_NO_PROVIDER_MODE,
-                         _CAPTURE_EXTRACTION_DISABLED_MODE):
-        print(f"  Extraction: {_capture_mode} — the turns were STORED but no "
+    _capture_mode = _deferral_reason(body)
+    if _capture_mode:
+        from tortoise.capture_backlog import _display_reason
+        print(f"  Extraction: {_display_reason(_capture_mode)} — the turns were STORED but no "
               "memory points were extracted", file=_sys.stderr)
         # #4197: this is a STORE-ONLY capture of a transcript the machine still
         # has — record it in the saved-backlog ledger so the user can later be
@@ -12484,9 +12586,7 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
             harness=_record_harness,
             file_path=_durable_file,
             turns=turns,
-            reason=(_CAPTURE_NO_PROVIDER_MODE
-                    if _capture_mode == _CAPTURE_NO_PROVIDER_MODE
-                    else _CAPTURE_EXTRACTION_DISABLED_MODE))
+            reason=_capture_mode)
     elif not outcome_unrecorded(body):
         # #4197: extraction ran for this session — if it had been deferred
         # before, its backlog entry is now retired. No offer here (see
@@ -12550,7 +12650,8 @@ def _cmd_session_drain_best_effort(args) -> int:
         try:
             return _cmd_session_drain(api_key, api_url,
                                       getattr(args, "exclude_session_id", None),
-                                      getattr(args, "retry_terminal", False))
+                                      getattr(args, "retry_terminal", False),
+                                      min_idle_seconds=getattr(args, "min_idle_seconds", None))
         finally:
             _PENDING_DRAIN_CONFIG = None
     except Exception as e:
@@ -12783,12 +12884,8 @@ def _record_drain_deferrals(root, summary) -> None:
     spool entry filed on ANY 2xx, so a body carrying extraction errors would
     otherwise leave the stored turns invisible to the offer forever.
 
-    The spool keeps the turns but NOT the transcript path, so the entry is
-    recorded without one: the offer still enumerates and prices it, and
-    ``--process`` reports it as skipped with the remedy (re-run the import with
-    the transcript) instead of pretending the backlog is empty. A later record
-    that DOES know the path (a ``session capture`` of the same id) fills it in —
-    ``record_not_processed`` never erases a recorded path.
+    Pi snapshots include a local transcript path for re-import. Older
+    entries and other harnesses may only have turns for pricing.
 
     Every write goes through :func:`_record_backlog_deferral`, the single writer
     for this ledger: a second, hand-rolled record shape here is how the probe
@@ -12797,6 +12894,7 @@ def _record_drain_deferrals(root, summary) -> None:
     Never raises: the drain's contract is exit 0, and losing the offer must
     never cost the filing that already succeeded.
     """
+    _reconcile_pi_backlog(root)
     try:
         from tortoise import capture_backlog
         from tortoise.capture_spool import read_spool_meta, read_spool_turns
@@ -12816,11 +12914,14 @@ def _record_drain_deferrals(root, summary) -> None:
                 # NOT by this writer.
                 continue
             _meta = read_spool_meta(root, sid) or {}
+            if _pi_transcript(_meta):
+                # Only the guarded filing knows whether this POST still
+                # matches the current turns. Its receipt was reconciled above.
+                continue
             _turns = read_spool_turns(root, sid)
             _record_backlog_deferral(
                 session_id=sid,
                 harness=_meta.get("harness"),
-                # The spool holds the turns, not the path they came from.
                 file_path=None,
                 turns=len(_turns) or int(_meta.get("turns_count") or 0),
                 estimate=capture_backlog.estimate_units(_turns),
@@ -12834,7 +12935,8 @@ def _record_drain_deferrals(root, summary) -> None:
 def _cmd_session_drain(api_key: str | None, api_url: str | None,
                        exclude_session_id: str | None = None,
                        retry_terminal: bool = False,
-                       *, config: dict | None = None) -> int:
+                       *, config: dict | None = None,
+                       min_idle_seconds: float | None = None) -> int:
     """Replay every spooled session that has not been filed (#3963).
 
     This is the "next opportunity" the SessionStart hook wires in: an
@@ -12893,11 +12995,14 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
         return 0
 
     root = spool_dir()
+    retry_ids: set[str] = set()
     if retry_terminal:
         # #7708 follow-up: the ONE supported exit from `terminal_failure`. The
         # entry is KEPT either way — this only removes the "do not retry" mark
         # and re-arms the window so THIS drain attempts it.
-        cleared = reset_terminal_entries(root)
+        cleared_list: list[str] = []
+        cleared = reset_terminal_entries(root, cleared_ids=cleared_list)
+        retry_ids = set(cleared_list)
         print(f"spool drain: cleared terminal state on {cleared} "
               f"entr{'y' if cleared == 1 else 'ies'} — retrying",
               file=_sys.stderr)
@@ -12927,9 +13032,14 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             _dest_cache[key] = post_fn
         return post_fn
 
+    # `--retry-terminal` promises to retry NOW (#17757 review), but ONLY the
+    # entries whose terminal marker it cleared may bypass the idle floor: a
+    # live Antigravity session must still be held by its 900s window.
     summary = flush_spool(
         root, _session_post(api_key or "", api_url or ""),
         exclude_session_id=exclude_session_id,
+        min_idle_seconds=min_idle_seconds,
+        bypass_idle_session_ids=retry_ids or None,
         destination_resolver=_destination_resolver)
     # #14350 (D1): the two states that are NOT a failure of any entry, printed
     # even when nothing else happened — a pass that refused to run, and a pass the
@@ -13050,7 +13160,7 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
         print(f"spool refusal: {r['session_id']} — {r['detail']}",
               file=_sys.stderr)
     if summary.attempted or summary.discarded or summary.probe_refusals \
-            or summary.held_by_backoff or summary.terminal \
+            or summary.held_by_backoff or summary.held_back or summary.terminal \
             or summary.held_unresolved_destination or summary.held_unresolved_credential:
         print(
             f"spool drain: filed {summary.filed}, deferred {summary.deferred} "
@@ -13061,7 +13171,8 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
             f"({refusal_code_list(summary.refusal_codes)}), "
             f"skipped {summary.skipped} "
             f"({summary.held_by_backoff} waiting on backoff), "
-            f"held back {summary.held_back}, "
+            f"held back {summary.held_back} "
+            f"({summary.idle_held} idle-debounced), "
             f"probe refusals {len(summary.probe_refusals)}, "
             f"terminal {summary.terminal} (kept, not retried; re-file with "
             f"'tortoise session drain --retry-terminal'), "
@@ -13775,8 +13886,78 @@ def _hook_run_json(harness: str, layout, root) -> dict | None:
     return out
 
 
+_TRANSCRIPT_OBSERVED_MAX_SESSIONS = 64
+
+
+def _transcript_observed_file(crumb_path: Path, harness: str) -> Path:
+    """Dot-prefixed per-harness sidecar holding latest successful transcript
+    ``observed_at_ns`` per session (invisible to ``*.json`` breadcrumb globs)."""
+    return crumb_path.parent / f".{harness}.observed"
+
+
+def _read_transcript_ok_ns_locked(
+    crumb_path: Path,
+    harness: str,
+    session_id: str,
+) -> int | None:
+    """Read a session's latest successful transcript timestamp under lock."""
+    import json as _json
+    obs_path = _transcript_observed_file(crumb_path, harness)
+    try:
+        data = _json.loads(obs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    val = data.get(session_id)
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
+def _record_transcript_ok_ns_locked(
+    crumb_path: Path,
+    harness: str,
+    session_id: str,
+    observed_at_ns: int,
+) -> None:
+    """Atomically advance a session's successful transcript watermark under lock."""
+    import contextlib
+    import json as _json
+    import os as _os
+    import threading as _threading
+    obs_path = _transcript_observed_file(crumb_path, harness)
+    try:
+        raw = _json.loads(obs_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    cleaned: dict[str, int] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool):
+                cleaned[k] = v
+    prev = cleaned.get(session_id)
+    if prev is None or observed_at_ns > prev:
+        cleaned[session_id] = observed_at_ns
+    if len(cleaned) > _TRANSCRIPT_OBSERVED_MAX_SESSIONS:
+        newest = sorted(cleaned.items(), key=lambda kv: kv[1], reverse=True)
+        cleaned = dict(newest[:_TRANSCRIPT_OBSERVED_MAX_SESSIONS])
+    obs_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = obs_path.with_name(
+        f".{obs_path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+    )
+    try:
+        tmp.write_text(_json.dumps(cleaned, sort_keys=True), encoding="utf-8")
+        _os.replace(tmp, obs_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 def _record_capture_error(harness: str, detail: str,
-                          session_id: str | None = None) -> None:
+                          session_id: str | None = None,
+                          *, phase: str | None = None,
+                          observed_at_ns: int | None = None) -> None:
     """Write the local capture-failure breadcrumb. Best-effort only — a
     breadcrumb write must never break the capture path it observes.
 
@@ -13789,8 +13970,16 @@ def _record_capture_error(harness: str, detail: str,
     slot split is what keeps both facts on disk.  The slot comes from the ONE
     derivation (:func:`hook_install.breadcrumb_file`).
     """
+    import contextlib
     import json as _json
+    import os as _os
+    import threading as _threading
     import time
+    incoming_ns = (
+        observed_at_ns
+        if isinstance(observed_at_ns, int) and not isinstance(observed_at_ns, bool)
+        else time.time_ns()
+    )
     try:
         # INSIDE the guard on purpose: the derivation is FALLIBLE by contract
         # (`Path.home()` raises RuntimeError for `$HOME=~`/`~/x`), and this
@@ -13800,9 +13989,8 @@ def _record_capture_error(harness: str, detail: str,
     except (OSError, RuntimeError):
         return
     try:
-        from tortoise.hook_install import KIND_CAPTURE_FAILURE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_json.dumps({
+        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_lock
+        payload = {
             "harness": harness,
             "detail": detail,
             "kind": KIND_CAPTURE_FAILURE,
@@ -13813,19 +14001,187 @@ def _record_capture_error(harness: str, detail: str,
             # record (#4714 review).
             "session_id": session_id,
             "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }, indent=2), encoding="utf-8")
-    except OSError:
+            "recorded_at_ns": incoming_ns,
+        }
+        if phase is not None:
+            payload["phase"] = phase
+        with breadcrumb_lock(harness):
+            try:
+                existing = _json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                existing = None
+            if isinstance(existing, dict):
+                existing_ns = existing.get("recorded_at_ns")
+                if (
+                    isinstance(existing_ns, int)
+                    and not isinstance(existing_ns, bool)
+                    and existing_ns > incoming_ns
+                ):
+                    return
+            if phase == "transcript" and isinstance(session_id, str) and session_id:
+                ok_ns = _read_transcript_ok_ns_locked(path, harness, session_id)
+                if ok_ns is not None and ok_ns > incoming_ns:
+                    return
+            tmp = path.with_name(
+                f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+            )
+            try:
+                tmp.write_text(_json.dumps(payload, indent=2), encoding="utf-8")
+                _os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+    except (OSError, RuntimeError):
         pass
 
 
-def _clear_capture_error(harness: str) -> None:
-    """Remove the failure breadcrumb after a 2xx receipt lands."""
+def _mark_transcript_failure_recovered(
+    harness: str,
+    session_id: str,
+    capture_key: str,
+    *,
+    already_filed: bool,
+    observed_at_ns: int | None = None,
+    spool_root=None,
+    expected_digest: str | None = None,
+) -> None:
+    """Bind a recovered spool snapshot to a matching transcript-phase failure.
+
+    A drain of an OLDER snapshot for the same session must not erase a newer
+    transcript-read/parse failure breadcrumb. Once a later valid snapshot lands
+    in the spool, either unlink (if that exact snapshot is already filed) or
+    stamp ``recovered_capture_key`` so only draining that key clears it. All
+    checks and mutations run under :func:`hook_install.breadcrumb_lock`, and
+    when ``spool_root`` is supplied the entry's live filed state is re-read
+    inside the lock so a drain completing right before recovery cannot leave
+    a permanent breadcrumb behind.
+    """
     import contextlib
+    import json as _json
+    import os as _os
+    import threading as _threading
+    if not harness or not session_id or not capture_key:
+        return
+    has_obs_ns = isinstance(observed_at_ns, int) and not isinstance(observed_at_ns, bool)
+    try:
+        path = _capture_error_file(harness)
+        if not path.exists() and not has_obs_ns:
+            return
+    except (OSError, RuntimeError):
+        return
+    try:
+        from tortoise.hook_install import KIND_CAPTURE_FAILURE, breadcrumb_lock
+        with breadcrumb_lock(harness):
+            if has_obs_ns:
+                _record_transcript_ok_ns_locked(
+                    path, harness, session_id, observed_at_ns
+                )
+            if not path.exists():
+                return
+            record = _json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(record, dict):
+                return
+            if record.get("kind") != KIND_CAPTURE_FAILURE:
+                return
+            if record.get("phase") != "transcript":
+                return
+            if record.get("session_id") != session_id:
+                return
+            rec_ns = record.get("recorded_at_ns")
+            if (
+                observed_at_ns is not None
+                and isinstance(rec_ns, int)
+                and not isinstance(rec_ns, bool)
+                and rec_ns > observed_at_ns
+            ):
+                return
+            is_filed = already_filed
+            if spool_root is not None:
+                from tortoise.capture_spool import (
+                    _entry_is_filed,
+                    _terminal_marker,
+                    read_spool_meta,
+                )
+                live_meta = read_spool_meta(spool_root, session_id)
+                if (
+                    not isinstance(live_meta, dict)
+                    or live_meta.get("pending_digest")
+                    or _terminal_marker(live_meta) is not None
+                    or live_meta.get("capture_key") != capture_key
+                    or (
+                        expected_digest is not None
+                        and live_meta.get("content_digest") != expected_digest
+                    )
+                ):
+                    return
+                is_filed = _entry_is_filed(live_meta)
+            if is_filed:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                return
+            record["recovered_capture_key"] = capture_key
+            tmp = path.with_name(
+                f".{path.name}.{_os.getpid()}.{_threading.get_ident()}.tmp"
+            )
+            try:
+                tmp.write_text(_json.dumps(record, indent=2), encoding="utf-8")
+                _os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+    except (OSError, RuntimeError, ValueError):
+        return
+
+
+def _clear_capture_error(
+    harness: str,
+    session_id: str | None = None,
+    *,
+    observed_at_ns: int | None = None,
+) -> None:
+    """Remove the failure breadcrumb after a 2xx receipt lands.
+
+    A ``phase="transcript"`` breadcrumb is preserved unless the successful
+    operation matches the failing ``session_id`` and did not observe a
+    snapshot older than the breadcrumb's ``recorded_at_ns``.
+    """
+    import contextlib
+    import json as _json
     # RuntimeError as well as OSError: the derivation raises it for
     # `$HOME=~`/`~/x` (see `_record_capture_error`), and clearing a breadcrumb
     # that was never writable is not a reason to fail a successful import.
-    with contextlib.suppress(OSError, RuntimeError):
-        _capture_error_file(harness).unlink()
+    try:
+        path = _capture_error_file(harness)
+        if not path.exists():
+            return
+        from tortoise.hook_install import breadcrumb_lock
+        with breadcrumb_lock(harness):
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return
+            except UnicodeDecodeError:
+                record = None
+            else:
+                try:
+                    record = _json.loads(raw)
+                except ValueError:
+                    record = None
+            if isinstance(record, dict) and record.get("phase") == "transcript":
+                if not session_id or record.get("session_id") != session_id:
+                    return
+                rec_ns = record.get("recorded_at_ns")
+                if (
+                    observed_at_ns is not None
+                    and isinstance(rec_ns, int)
+                    and not isinstance(rec_ns, bool)
+                    and rec_ns > observed_at_ns
+                ):
+                    return
+            with contextlib.suppress(OSError):
+                path.unlink()
+    except (OSError, RuntimeError, UnicodeDecodeError):
+        return
 
 
 # ── The saved-backlog offer and its action (#4197) ─────────────────────────
@@ -13976,6 +14332,23 @@ def _degraded_extraction(body) -> str | None:
     return None
 
 
+def _credit_pause_remedy(body) -> str:
+    """The action a credit pause asks for, from the server's own reason.
+
+    A meter-read fault is not a spending cap: recommending capacity there would
+    send the user to a purchase that cannot lift a fail-closed read error.
+    """
+    reason = body.get("credit_pause_reason") if isinstance(body, dict) else None
+    if reason == "cap":
+        return ("You've reached the overage cap you set for processing. Nothing new is "
+                "extracted from your data sources. It resumes at the start of the next "
+                "billing cycle, or you can raise your spending cap and add credits to resume now.")
+    if reason == "balance":
+        return ("Nothing new is extracted from your data sources. It resumes at the start "
+                "of the next billing cycle, or you can add credits to resume now.")
+    return "Re-run this import when processing is available."
+
+
 def _deferral_reason(body) -> str | None:
     """WHY a 2xx stored the session without extracting — ``None`` if no KNOWN reason.
 
@@ -13987,7 +14360,7 @@ def _deferral_reason(body) -> str | None:
 
     THE single definition of "this capture still needs a re-attempt", used by all
     three writers (`sessions import`, `session capture`, `session drain`) so they
-    cannot disagree about one response body.  FOUR shapes qualify, and the first
+    cannot disagree about one response body. The first shape below
     is not an extraction MODE at all:
 
     * a `replayed` receipt carrying an upgrade-refused warning.  The prior
@@ -13997,32 +14370,42 @@ def _deferral_reason(body) -> str | None:
       state (`tortoise/sdk.py`).  Reading `replayed` as proof of extraction is
       how the drain silently dropped the sessions this backfill exists to
       recover.
-    * the two store-only modes (keyless #4188 / extraction-disabled #4258);
+    * store-only modes (keyless, extraction disabled, or processing paused);
+    * the storage-deferred mode (#17656) — graph writes deferred at the
+      ``graph_storage`` hard stop, retry when storage is available;
     * a DEGRADED 2xx (see :func:`_degraded_extraction`).
     """
     from tortoise.sdk import (
         _CAPTURE_EXTRACTION_DISABLED_MODE,
         _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
+        _CAPTURE_PAUSED_REPLAY_WARNING,
+        SESSION_DEFERRED_LANE,
     )
 
     if not isinstance(body, dict):
         return None
     _warns = body.get("warnings") or []
+    if (_CAPTURE_PAUSED_REPLAY_WARNING in _warns
+            or body.get("extraction_mode") == _CAPTURE_EXTRACTOR_LANE_PAUSED):
+        return _CAPTURE_EXTRACTOR_LANE_PAUSED
     if _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: extraction disabled"
     if _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns:
         return "upgrade refused: no provider key"
     _mode = body.get("extraction_mode")
-    if _mode in (_CAPTURE_NO_PROVIDER_MODE, _CAPTURE_EXTRACTION_DISABLED_MODE):
+    if _mode in ("credit-paused", "m2-retry-deferred", _CAPTURE_NO_PROVIDER_MODE,
+                 _CAPTURE_EXTRACTION_DISABLED_MODE, SESSION_DEFERRED_LANE):
         return _mode
     return _degraded_extraction(body)
 
 
 def _record_backlog_deferral(*, session_id: str, harness: str | None,
                              file_path, turns, reason: str,
-                             estimate=None) -> None:
+                             estimate=None, destination=None, turn_digest=None,
+                             import_key=None, import_source=None, observed_path=...) -> bool:
     """Record ONE deferral in the saved-backlog ledger.
 
     The single writer for every deferral site, so the probe filter and the
@@ -14045,7 +14428,7 @@ def _record_backlog_deferral(*, session_id: str, harness: str | None,
     from tortoise.capture_spool import is_probe_session_id
 
     if is_probe_session_id(session_id):
-        return
+        return False
     if estimate is None:
         estimate = capture_backlog.estimate_units(turns)
     if isinstance(turns, int):
@@ -14053,11 +14436,120 @@ def _record_backlog_deferral(*, session_id: str, harness: str | None,
     else:
         turn_count = (len(turns) if hasattr(turns, "__len__")
                       else int(turns or 0))
-    capture_backlog.record_not_processed(
-        session_id=session_id, harness=harness,
-        file=str(file_path) if file_path else None,
-        turns=turn_count, estimate=estimate, reason=reason,
-        recorded_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    # Spool reconciliation already holds the lock and supplies no import key.
+    lock = capture_backlog.pi_receipt_lock() if import_key else contextlib.nullcontext()
+    try:
+        with lock:
+            return capture_backlog.record_not_processed(
+                session_id=session_id, harness=harness, destination=destination, turn_digest=turn_digest,
+                import_key=import_key, import_source=import_source,
+                observed_path=observed_path,
+                file=str(file_path) if file_path else None,
+                turns=turn_count, estimate=estimate, reason=reason,
+                recorded_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    except OSError:
+        return False
+
+
+def _pi_transcript(meta: dict) -> str | None:
+    path = meta.get("transcript_path")
+    if meta.get("harness") == "pi" and isinstance(path, str) and Path(path).is_absolute():
+        return path
+    return None
+
+
+def _pi_backlog_destination(meta: dict) -> dict | None:
+    """Keep the spool's routing constraint, never a credential or arbitrary meta."""
+    from tortoise.capture_spool import _meta_destination
+
+    dest = _meta_destination(meta) if _pi_transcript(meta) else None
+    if dest and meta.get("credential_fingerprint"):
+        dest["credential_fingerprint"] = meta["credential_fingerprint"]
+    return dest
+
+
+def _pi_filing(meta: dict) -> dict:
+    """Resolve replay warnings with the SDK vocabulary before deduplication.
+
+    An unrelated warning is not a new deferral and must not undo --forget.
+    Only a recognized refusal advances the key of an earlier store-only POST.
+    """
+    receipt = dict(meta["backlog_receipt"])
+    candidates = receipt.pop("warning_keys", {})
+    for warning, key in reversed(candidates.items()):
+        if _deferral_reason({"warnings": [warning]}):
+            return {**meta, "backlog_key": key, "backlog_receipt": {"warnings": [warning]}}
+    return {**meta, "backlog_receipt": receipt}
+
+
+def _reconcile_pi_backlog(root=None) -> None:
+    """Consume Pi's local receipt only after the ledger write lands (#17470).
+
+    A filed entry is skipped by the drain, so the CLI and doctor must also
+    pick it up directly. Never repair the spool on a read, nor write a stale
+    snapshot over a session that grew while we priced it.
+    """
+    from tortoise import capture_backlog
+    from tortoise import capture_spool as spool
+
+    try:
+        root = root or spool.spool_dir()
+        metas, _ = spool.list_spool_metas(root, repair=False)
+    except Exception:
+        return
+    for meta in metas:
+        receipt = meta.get("backlog_receipt")
+        if not isinstance(receipt, dict) or not (path := _pi_transcript(meta)):
+            continue
+        sid = meta["session_id"]
+        # One malformed entry or unavailable ledger must not block its peers.
+        with contextlib.suppress(Exception), capture_backlog.pi_receipt_lock():
+            if spool.read_spool_meta(root, sid) != meta:
+                continue
+            filing = _pi_filing(meta)
+            receipt = filing["backlog_receipt"]
+            # Older writers carried receipts across snapshot changes. Rebuild
+            # the key from the actual destination and the claimed digest,
+            # then verify the turn log against that digest before pricing.
+            dest = _pi_backlog_destination(meta)
+            digest = meta.get("content_digest")
+            if (not dest or not digest
+                    or filing.get("backlog_key") != spool._key_for_digest(sid, digest, dest)):
+                continue
+            if capture_backlog.pi_receipt_absorbed(filing):
+                continue
+            prior = capture_backlog.pi_record(sid)
+            if prior.get("destination") and prior["destination"] != dest:
+                continue
+            key = capture_backlog.pi_import_key(sid, dest, digest)
+            # A parked manual import may replace the spool with unrelated
+            # turns. Only a live Pi capture can advance the original window.
+            prior_key = capture_backlog.pi_record_key(prior)
+            if meta.get("manual_import") and prior:
+                if prior_key and prior_key != key:
+                    continue
+                if not prior_key and not capture_backlog.legacy_pi_matches(
+                        prior, (Path(path), meta.get("import_turns", meta.get("turns_count")))):
+                    continue
+            if prior.get("status") != capture_backlog.STATUS_PROCESSED:
+                if receipt.get("confirmed") == "filed" or _import_completed(sid, key):
+                    # A live filing can supersede an older snapshot. Retire
+                    # only the row we observed before checking its successor.
+                    if prior and not capture_backlog.mark_processed(
+                            sid, import_keys={prior_key or key}, receipt_locked=True):
+                        continue
+                elif reason := _deferral_reason(receipt):
+                    turns = spool.read_spool_turns(root, sid)
+                    if not turns or spool.content_digest(turns) != meta.get("content_digest"):
+                        continue
+                    if not _record_backlog_deferral(
+                            session_id=sid, harness="pi", file_path=path, turns=turns,
+                            reason=reason, destination=dest, turn_digest=meta["content_digest"]):
+                        continue
+                else:
+                    continue
+            if spool.read_spool_meta(root, sid) == meta:
+                capture_backlog.absorb_pi_receipt(filing)
 
 
 def _capture_deferral_target(args, harness: str | None) -> tuple:
@@ -14079,6 +14571,8 @@ def _capture_deferral_target(args, harness: str | None) -> tuple:
 
 def _flush_backlog_offer(*, session_id: str,
                          server_session_id: str | None = None,
+                         import_keys: set[str] | None = None,
+                         import_source: tuple[Path, int] | None = None,
                          offer: bool = True) -> None:
     """Retire the extracted session's backlog entry, then offer what remains.
 
@@ -14103,10 +14597,13 @@ def _flush_backlog_offer(*, session_id: str,
     import time
 
     from tortoise import capture_backlog
+    if offer:
+        _reconcile_pi_backlog()
     _stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for _sid in {session_id, server_session_id}:
         if _sid:
-            capture_backlog.mark_processed(_sid, processed_at=_stamp)
+            capture_backlog.mark_processed(_sid, processed_at=_stamp, import_keys=import_keys,
+                                           import_source=import_source)
     if offer:
         _print_backlog_offer()
 
@@ -14129,16 +14626,31 @@ def _cmd_sessions_backlog(args) -> int:
     from tortoise import capture_backlog
 
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    _reconcile_pi_backlog()
     state = capture_backlog.summary()
 
     if getattr(args, "forget", None):
-        # The deliberate way OUT of a record nothing can act on. A `session
-        # drain` deferral is recorded with NO transcript path (the spool keeps
-        # the turns, not the path), so `--process` can only skip it — and a
-        # record that inflates the pending count, the price and the `doctor`
-        # row while no command can clear it is a surface that cannot converge.
-        if not capture_backlog.forget(args.forget):
-            print(f"No saved-backlog record for {args.forget}.", file=sys.stderr)
+        from tortoise.capture_spool import PRIOR_META_ABSENT, _read_prior_meta, spool_dir
+
+        try:
+            with capture_backlog.pi_receipt_lock():
+                # The spool and ledger are independent atomic writes. Never announce
+                # a successful forget if the receipt could not be consumed.
+                known = state["not_processed"] + state["processed"]
+                if any(r.get("session_id") == args.forget and r.get("harness") == "pi" for r in known):
+                    meta, status = _read_prior_meta(spool_dir(), args.forget)
+                    filing = _pi_filing(meta) if meta and meta.get("backlog_receipt") else None
+                    if ((meta is None and status != PRIOR_META_ABSENT)
+                            or (filing and not capture_backlog.pi_receipt_absorbed(filing)
+                                and not capture_backlog.absorb_pi_receipt(filing))):
+                        print(f"Could not acknowledge the Pi capture receipt for {args.forget}. "
+                              "Check the local spool and ledger and retry.", file=sys.stderr)
+                        return 1
+                if not capture_backlog.forget(args.forget):
+                    print(f"No saved-backlog record for {args.forget}.", file=sys.stderr)
+                    return 1
+        except (OSError, TypeError, ValueError, AttributeError) as exc:
+            print(f"Could not update the saved backlog: {exc}", file=sys.stderr)
             return 1
         print(f"Dropped the saved-backlog record for {args.forget}.")
         return 0
@@ -14205,10 +14717,60 @@ def _import_receipt_for(session_id: str) -> Path:
     return receipt_dir / f"{session_id}.json"
 
 
+def _pi_imports(receipt: dict) -> dict[str, bool]:
+    """Each scope has either an acknowledgment (False) or extraction proof (True)."""
+    imports = receipt.get("pi_imports")
+    return imports if isinstance(imports, dict) else {}
+
+
+def _import_completed(session_id: str, key: str | None, *, require_extraction: bool = True) -> bool:
+    """A legacy unscoped receipt cannot prove extraction for a frozen Pi filing."""
+    from tortoise import capture_backlog
+
+    path = _import_receipt_for(session_id)
+    if key is None:
+        # Preserve reconciliation for legacy unscoped ledger/receipt pairs.
+        # A modern ID-only acknowledgment is never extraction evidence.
+        return path.exists() and "pi_imports" not in (capture_backlog._read_json(path) or {})
+    extracted = _pi_imports(capture_backlog._read_json(path) or {}).get(key)
+    return extracted is True or (not require_extraction and extracted is False)
+
+
 #: The command that drops a record nothing can act on — named in the messages
 #: that report such a record, so the way out is discoverable where the dead end
 #: is reported rather than only in `--help`.
 _FORGET_HINT = "tortoise sessions backlog --forget <session-id>"
+
+
+def _retire_from_import_receipt(record: dict, key: str | None, stamp: str) -> bool:
+    """Retire only the offer for which the import receipt was checked."""
+    from tortoise import capture_backlog
+
+    sid = record["session_id"]
+    if key is not None:
+        return capture_backlog.mark_processed(sid, processed_at=stamp, import_keys={key})
+
+    # Legacy receipts lack a scoped key. A Pi pickup can replace the row
+    # after the initial receipt check, so re-read both under the same lock
+    # that protects pickup and keep it through the ledger write.
+    try:
+        with capture_backlog.pi_receipt_lock():
+            if capture_backlog.pi_record(sid) != record:
+                return False
+            proof = capture_backlog._read_json(_import_receipt_for(sid))
+            if not proof or "pi_imports" in proof:
+                return False
+            if record.get("harness") == "pi":
+                for field in ("session_id", "harness", "destination", "turn_digest"):
+                    if field in proof and proof[field] != record.get(field):
+                        return False
+                if "turns" in proof and record.get("turns") and proof["turns"] != record["turns"]:
+                    return False
+                if "file" in proof and Path(proof["file"]).absolute() != Path(record["file"]).absolute():
+                    return False
+            return capture_backlog.mark_processed(sid, processed_at=stamp, receipt_locked=True)
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
@@ -14303,7 +14865,8 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
         # receipt check BEFORE the POST, be counted failed, and leave
         # `--process` exiting 1 and `doctor` warning forever, with no command
         # able to clear it.
-        if _import_receipt_for(session_id).exists():
+        import_key = capture_backlog.pi_record_key(record)
+        if _import_completed(session_id, import_key):
             _stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             # Check the write, do not assume it: `mark_processed` returns
             # False when the record cannot be read or the write does not land
@@ -14313,7 +14876,7 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
             # "N processed, 0 still not-processed" and exits 0. The sibling
             # re-capture path below reads the verdict BACK from the ledger for
             # the same reason, so the two halves of one loop must agree.
-            if capture_backlog.mark_processed(session_id, processed_at=_stamp):
+            if _retire_from_import_receipt(record, import_key, _stamp):
                 processed += 1
                 print(f"  [{index}/{total}] {session_id}: extracted ✓ "
                       "(reconciled from its import receipt)")
@@ -14324,6 +14887,9 @@ def _process_saved_backlog(state: dict, *, decided_at: str) -> int:
             continue
         rc = _cmd_sessions_import(_argparse.Namespace(
             file=record.get("file"),
+            _backlog_destination=record.get("destination"),
+            _backlog_digest=record.get("turn_digest"),
+            _backlog_turns=record.get("turns"),
             # The ledger may carry a harness the parsers spell differently
             # (`claude` for the Claude Code hook). Without this a backlog entry
             # written by the hook could never be processed — `parse_transcript`
@@ -14459,8 +15025,15 @@ def _cmd_sessions_import(args) -> int:
         print(f"Session file not found: {args.file}", file=_sys.stderr)
         _record_capture_error(harness, f"session file not found: {args.file}")
         return 1
+    expected = getattr(args, "_backlog_digest", None)
+    _import_read_at_ns = time.time_ns()
     try:
-        turns = parse_transcript(str(file_path), harness)
+        if harness == "pi":
+            from tortoise.session_import.parsers import _walk_codex_records
+
+            turns = _walk_codex_records(file_path, role_key="pi", pi_capture=True)
+        else:
+            turns = parse_transcript(str(file_path), harness)
     except ValueError as e:
         print(f"parse failed: {e}", file=_sys.stderr)
         _record_capture_error(harness, f"parse failed: {e}")
@@ -14478,6 +15051,24 @@ def _cmd_sessions_import(args) -> int:
     # would otherwise clear the Pydantic boundary and still write no receipt.
     # Keep the MOST RECENT turns and REPORT the truncation (never a silent drop).
     parsed_total = len(turns)
+    # Check legacy Pi counts before capping. A 501st turn shifts the
+    # entire priced 500-turn window without changing its final length.
+    saved_count = getattr(args, "_backlog_turns", None)
+    if harness == "pi" and not expected and saved_count:
+        # Legacy rows stored the WINDOWED count, so an oversized transcript has
+        # no digest that proves its window is still the one that was priced.
+        # Refusing is the only honest verdict; name the exit that does clear
+        # the entry, because no file state can ever match its count again.
+        if parsed_total > MAX_TURNS:
+            print(f"The Pi transcript is longer than the priced {MAX_TURNS}-turn "
+                  "window and this saved entry has no digest to verify it. Import "
+                  f"it explicitly, then clear the old entry with {_FORGET_HINT}.",
+                  file=_sys.stderr)
+            return 1
+        if parsed_total != saved_count:
+            print("The Pi transcript has changed. Review it before importing "
+                  "it explicitly.", file=_sys.stderr)
+            return 1
     turns, dropped_turns = window_turns(turns)
     if dropped_turns:
         print(
@@ -14486,6 +15077,18 @@ def _cmd_sessions_import(args) -> int:
             f"conversation limit).",
             file=_sys.stderr,
         )
+
+    if harness == "pi":
+        from tortoise.capture_spool import content_digest
+        from tortoise.sdk import _capture_turn_window
+
+        # Price and transmit the same window. Never upload a replacement
+        # transcript or a new project's appended turns under a saved route.
+        turns = _capture_turn_window(turns)
+        if expected and content_digest(turns) != expected:
+            print("The Pi transcript has changed. Review it before importing "
+                  "it explicitly.", file=_sys.stderr)
+            return 1
 
     if harness in ("hermes", "opencode"):
         # #2121/#2124: multi-session SQLite stores mutate as the harness runs,
@@ -14519,7 +15122,7 @@ def _cmd_sessions_import(args) -> int:
 
     # Local receipt — 2xx-only (a failed POST must never look imported).
     receipt = _import_receipt_for(session_id)
-    if receipt.exists():
+    if harness != "pi" and receipt.exists():
         print(f"Already imported: {session_id} (receipt present) — skipping.")
         return 0
 
@@ -14557,7 +15160,197 @@ def _cmd_sessions_import(args) -> int:
                               session_id=session_id)
         return 1
 
-    _destination_import = _capture_destination_for(_routing_import, config=_config)
+    _destination_import = _capture_destination_for(_routing_import, api_url, config=_config)
+    frozen = getattr(args, "_backlog_destination", None)
+    if frozen is not None:
+        from tortoise.capture_spool import destination_key, key_fingerprint
+
+        # The backlog is machine-wide. A later --process from another project
+        # must not send this Pi transcript to its current graph or credential.
+        fp = frozen.get("credential_fingerprint") if isinstance(frozen, dict) else None
+        if (not _destination_import
+                or destination_key(frozen) != destination_key(_destination_import)
+                or _destination_headers_for(frozen) != _destination_headers_for(_destination_import)
+                or (fp and fp != key_fingerprint(api_key))):
+            print(f"Cannot re-capture {session_id} here. Run sessions backlog "
+                  "--process with the original project and credentials.", file=_sys.stderr)
+            return 1
+
+    pi_scope = {}
+    pi_key = None
+    pi_keys = set()
+    pi_source = None
+    pi_recovery = False
+    if harness == "pi":
+        from tortoise import capture_backlog
+        from tortoise.capture_spool import (
+            key_fingerprint,
+            outcome_unrecorded,
+            read_spool_meta,
+            read_spool_turns,
+            spool_dir,
+        )
+
+        if not _destination_import:
+            print("Cannot identify the Pi import destination.", file=_sys.stderr)
+            return 1
+        dest = dict(_destination_import)
+        if not dest.get("org_id") or dest.get("org_asserted") is False:
+            dest["credential_fingerprint"] = key_fingerprint(api_key)
+        pi_dests = [dest]
+        digest = content_digest(turns)
+        pi_key = capture_backlog.pi_import_key(session_id, dest, digest)
+        # Legacy rows identify the source by the count main recorded — the
+        # parsed total, so a grown transcript never retires an offer it cannot
+        # prove. The digest and price describe only the window uploaded.
+        pi_source = (file_path.absolute(), parsed_total)
+        pi_scope = {"destination": dest, "turn_digest": digest, "import_key": pi_key,
+                    "import_source": pi_source}
+        pi_keys.add(pi_key)
+        # Pi lets the first credential adopt an org-less filing captured
+        # before configuration. Its key cannot match another bound credential.
+        if not dest.get("org_id"):
+            unbound = {**dest, "credential_fingerprint": None}
+            pi_dests.append(unbound)
+            pi_keys.add(capture_backlog.pi_import_key(session_id, unbound, digest))
+        pending = receipt.parent / "pi-pending" / pi_key
+        # A manual retry may precede the first backlog read. Inspect the
+        # original filing without consuming it or creating a priced row.
+        meta = read_spool_meta(spool_dir(), session_id) or {}
+        spool_dest = _pi_backlog_destination(meta)
+        deferred = (isinstance(meta.get("backlog_receipt"), dict)
+                    and _deferral_reason(_pi_filing(meta)["backlog_receipt"]))
+        spool_matches = (spool_dest and meta.get("content_digest") == digest
+                         and capture_backlog.pi_import_key(session_id, spool_dest, digest) in pi_keys)
+        spool_pending = spool_matches and (outcome_unrecorded(meta) or deferred)
+        record = capture_backlog.pi_record(session_id)
+        spool_turns = None
+        if (isinstance(meta.get("backlog_receipt"), dict)
+                and spool_dest and meta.get("content_digest")):
+            spool_turns = read_spool_turns(spool_dir(), session_id)
+            if spool_turns and content_digest(spool_turns) != meta.get("content_digest"):
+                spool_turns = None
+        # A successful extraction can cover an earlier prefix. A moved
+        # file must reproduce the exact window for --process to accept it.
+        pi_path_keys = pi_keys.copy()
+        # Compare against the source observed BEFORE the POST. A newer
+        # retry may move the file and complete pickup while we wait.
+        pi_spool_path = _pi_transcript(meta) if spool_matches else None
+        pi_prior_source = (_pi_transcript(meta), meta.get("import_turns"),
+                           meta.get("content_digest"))
+        pi_offer_path = (record.get("file") if capture_backlog.pi_record_key(record) in pi_path_keys
+                         else pi_spool_path)
+        for candidate in pi_dests:
+            covered = capture_backlog.pi_covered_key(session_id, record, candidate, turns)
+            if covered:
+                pi_keys.add(covered)
+            if spool_turns:
+                filing_record = {
+                    "session_id": session_id,
+                    "status": capture_backlog.STATUS_NOT_PROCESSED,
+                    "destination": spool_dest,
+                    "turn_digest": meta["content_digest"],
+                    "turns": len(spool_turns),
+                }
+                covered = capture_backlog.pi_covered_key(
+                    session_id, filing_record, candidate, turns)
+                if covered:
+                    pi_keys.add(covered)
+        pi_recovery = (getattr(args, "_suppress_backlog_offer", False) or pending.exists()
+                       or spool_pending or capture_backlog.pi_pending(session_id, pi_keys, pi_source))
+        if _import_completed(session_id, pi_key, require_extraction=pi_recovery):
+            if pi_recovery:
+                # Legacy rows lack a frozen key. Only here, after resolving
+                # their file and route, can we verify a scoped extraction
+                # receipt and retry a missed ledger write without a POST.
+                capture_backlog.mark_processed(session_id, import_keys=pi_keys, import_source=pi_source)
+            print(f"Already imported: {session_id} (receipt present) — skipping.")
+            return 0
+
+    def _pending_pi_import(message: str = "") -> int:
+        # Persist only the scope hash. Unknown intake must not create a
+        # priced deferral or let a later ID-only response count as success.
+        try:
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            pending.touch()
+        except OSError as exc:
+            print(f"Could not record pending Pi extraction: {exc}", file=_sys.stderr)
+            return 1
+        if message:
+            _refresh_pi_path(spool_dir())
+            print(message, file=_sys.stderr)
+        return 0
+
+    def _collect_pi_filing(root) -> bool:
+        # The ledger and spool each have one slot per session. A failed
+        # pickup must leave the older filing available for the next read.
+        current = read_spool_meta(root, session_id) or {}
+        if not _pi_transcript(current) or not isinstance(current.get("backlog_receipt"), dict):
+            return True
+        filing = _pi_filing(current)
+        if not _deferral_reason(filing["backlog_receipt"]):
+            return True
+        _reconcile_pi_backlog(root)
+        return capture_backlog.pi_receipt_absorbed(filing)
+
+    def _refresh_pi_path(root) -> None:
+        # If the drain hasn't filed yet, there is no ledger path to update.
+        if spool_matches:
+            from tortoise.capture_spool import _refresh_pi_source
+
+            with contextlib.suppress(OSError):
+                _refresh_pi_source(root, meta, str(file_path.absolute()), parsed_total)
+        # Pick up a filed receipt first. An unrelated parked receipt need
+        # not be absorbed to refresh an exact match in the ledger.
+        _collect_pi_filing(root)
+        with contextlib.suppress(OSError):
+            capture_backlog.refresh_pi_path(session_id, pi_path_keys, file_path.absolute(),
+                                            observed_path=pi_offer_path)
+
+    def _defer_import(reason: str) -> int:
+        if pi_key and not _collect_pi_filing(spool_dir()):
+            return _pending_pi_import()
+        extra = {"observed_path": pi_offer_path} if pi_key else {}
+        saved = _record_backlog_deferral(
+            session_id=session_id, harness=harness, turns=turns, reason=reason,
+            file_path=file_path.absolute() if pi_key else file_path, **pi_scope, **extra)
+        if pi_key and spool_matches:
+            # The ledger now names this source; keep the matching spool entry
+            # from restoring the stale path on the next reconcile/drain.
+            from tortoise.capture_spool import _refresh_pi_source
+
+            with contextlib.suppress(OSError):
+                _refresh_pi_source(spool_dir(), meta, str(file_path.absolute()), parsed_total)
+        # The ledger has one slot per session. Keep a second destination
+        # retryable even after the original offer is processed.
+        return _pending_pi_import() if pi_key and not saved else 0
+
+    def _write_import_receipt(server_id, *, extracted: bool, confirmed: bool = False):
+        record = {
+            "session_id": server_id, "harness": harness, "file": str(file_path),
+            "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "turns": len(turns),
+        }
+        if confirmed:
+            record["confirmed_after_refusal"] = True
+        if not pi_key:
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text(_json.dumps(record, indent=2), encoding="utf-8")
+            return
+        # A later import to B must not erase A's proof before pickup.
+        with capture_backlog.pi_receipt_lock():
+            previous = capture_backlog._read_json(receipt) or {}
+            imports = _pi_imports(previous)
+            if extracted:
+                imports.update(dict.fromkeys(pi_keys, True))
+            else:
+                imports.setdefault(pi_key, False)
+            record["pi_imports"] = imports
+            if not capture_backlog._write_json(receipt, record):
+                raise OSError(f"Could not save Pi import receipt for {session_id}")
+        if extracted:
+            with contextlib.suppress(OSError):
+                pending.unlink(missing_ok=True)
 
     def _spool_if_retryable(status: int | None, detail: str) -> None:
         """Park the turns in the DURABLE SPOOL unless the refusal is TERMINAL.
@@ -14621,9 +15414,18 @@ def _cmd_sessions_import(args) -> int:
                             "content": _clip_capture_turn_content(t["content"])}
                            for t in turns]
             root = spool_dir()
+            if pi_key:
+                _pending_pi_import()
+                if not _collect_pi_filing(root):
+                    print("Kept an earlier Pi filing in the spool. Re-run this "
+                          "import to retry the new transcript.", file=_sys.stderr)
+                    return
             spooled = write_spool_entry(root, Snapshot(
                 session_id=session_id,
                 turns=spool_turns,
+                import_transcript_path=str(file_path.absolute()) if pi_key else None,
+                import_turns=parsed_total if pi_key else None,
+                import_prior_source=pi_prior_source if pi_key else None,
                 source=file_path.stem,
                 machine_id=sanitize_attribution_field(
                     derive_machine_id(), max_length=256) or "",
@@ -14645,6 +15447,8 @@ def _cmd_sessions_import(args) -> int:
             meta = read_spool_meta(root, session_id) or {}
             already_filed = bool(meta.get("filed_key")) and \
                 meta.get("filed_key") == meta.get("capture_key")
+            if pi_key and already_filed:
+                _refresh_pi_path(root)
             if _terminal_marker(meta) is not None:
                 # #7708: a previous permanent refusal is terminal and the entry
                 # is KEPT but never retried, so telling the operator to run a
@@ -14744,15 +15548,7 @@ def _cmd_sessions_import(args) -> int:
                                session_id, turns,
                                headers=_imp_headers or None) != FILED:
                 return False
-            receipt.parent.mkdir(parents=True, exist_ok=True)
-            receipt.write_text(_json.dumps({
-                "session_id": session_id,
-                "harness": harness, "file": str(file_path),
-                "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                             time.gmtime()),
-                "turns": len(turns),
-                "confirmed_after_refusal": True,
-            }, indent=2), encoding="utf-8")
+            _write_import_receipt(session_id, extracted=True, confirmed=True)
             # `_clear_breadcrumb_for`, not `_clear_capture_error`: it checks
             # `kind == capture-failure` and matches the session id, so this can
             # never erase an unrelated record (the shared-spool sibling of that
@@ -14767,7 +15563,7 @@ def _cmd_sessions_import(args) -> int:
             # fact committed), and leaving the entry pending would offer the
             # user a session that is already extracted.
             _flush_backlog_offer(
-                session_id=session_id,
+                session_id=session_id, import_keys=pi_keys, import_source=pi_source,
                 offer=not getattr(args, "_suppress_backlog_offer", False))
             return True
         except Exception as exc:
@@ -14858,6 +15654,10 @@ def _cmd_sessions_import(args) -> int:
     # failure surface for a capture whose turn mutation already happened, so it
     # is reported below and then deferred (no receipt) rather than treated as a
     # completed import.
+    if harness == "pi" and (outcome_unrecorded(result) or result.get("status") == "accepted"):
+        # Hosted intake may only have queued the Pi replay. A receipt now
+        # would prevent any retry if the queued extraction fails.
+        return _pending_pi_import("Pi import accepted, extraction outcome still unknown.")
     _degraded_body = _degraded_extraction(result)
     if result.get("errors") or result.get("warnings") or _degraded_body:
         print("import warnings: " + str(
@@ -14879,10 +15679,21 @@ def _cmd_sessions_import(args) -> int:
         _CAPTURE_EXTRACTION_DISABLED_MODE,
         _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
         _CAPTURE_EXTRACTION_DISABLED_WARNING,
+        _CAPTURE_EXTRACTOR_LANE_PAUSED,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
         _CAPTURE_NO_PROVIDER_MODE,
+        SESSION_DEFERRED_LANE,
     )
-    _clear_capture_error(harness)
+    _clear_capture_error(
+        harness, session_id=session_id, observed_at_ns=_import_read_at_ns
+    )
+    from tortoise.capture_spool import outcome_unrecorded
+    if outcome_unrecorded(result):
+        print("import deferred: outcome not recorded yet — the turns are STORED; "
+              "the server has not recorded whether extraction ran. No saved-"
+              "backlog deferral or import receipt was written; re-run this "
+              "import later.", file=_sys.stderr)
+        return 0
     _capture_mode = result.get("extraction_mode")
     _warns = result.get("warnings") or []
     # #4258/#4188: a store-only 2xx is DEFERRED in TWO shapes — the store-only
@@ -14907,10 +15718,7 @@ def _cmd_sessions_import(args) -> int:
               f"({result.get('errors') or result.get('extraction_mode')}) — "
               "turns stored, extraction skipped; re-run this import to "
               "re-attempt extraction.", file=_sys.stderr)
-        _record_backlog_deferral(
-            session_id=session_id, harness=harness, file_path=file_path,
-            turns=turns, reason=_degraded)
-        return 0
+        return _defer_import(_degraded)
     # THE single predicate, and the SINGLE recorded reason: the `_why` below is
     # the human-readable remedy, but the message the offer/report renders is the
     # ledger's `reason` field, so that field must be the value `capture` and
@@ -14929,7 +15737,20 @@ def _cmd_sessions_import(args) -> int:
         _keyless = (
             _capture_mode == _CAPTURE_NO_PROVIDER_MODE
             or _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING in _warns)
-        if _setting_off and _keyless:
+        _storage_deferred = _capture_mode == SESSION_DEFERRED_LANE
+        if _reason == _CAPTURE_EXTRACTOR_LANE_PAUSED:
+            _why = "processing is paused"
+            _remedy = "Re-run this import when processing is available."
+        elif _storage_deferred:
+            _why = ("extraction deferred because graph storage is over its "
+                    "hard stop")
+            _remedy = "re-run this import once graph storage is available."
+        elif _capture_mode in ("credit-paused", "m2-retry-deferred"):
+            from tortoise.capture_backlog import _display_reason
+            _why = _display_reason(_capture_mode)
+            _remedy = (_credit_pause_remedy(result) if _capture_mode == "credit-paused"
+                       else "Re-run this import when processing is available.")
+        elif _setting_off and _keyless:
             _why = ("no LLM provider key, and extraction into memory is "
                     "turned OFF for this team (capture_extract)")
             _remedy = ("re-run this import once a key is configured and "
@@ -14951,27 +15772,27 @@ def _cmd_sessions_import(args) -> int:
         # the SAVED-BACKLOG ledger, so the machine can enumerate its own
         # backlog, price it, and report the user's choice (#4197).
         # Best-effort: losing the offer must never cost the capture.
-        _record_backlog_deferral(
-            session_id=session_id, harness=harness, file_path=file_path,
-            turns=turns, reason=_reason)
-        return 0
-    receipt.parent.mkdir(parents=True, exist_ok=True)
-    receipt.write_text(_json.dumps({
-        "session_id": result.get("session_id", session_id),
-        "harness": harness, "file": str(file_path),
-        "imported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "turns": len(turns),
-    }, indent=2), encoding="utf-8")
-    # #4197: extraction ran for a session that may have been deferred before —
-    # retire its backlog entry, and OFFER the remaining backlog (recommended)
-    # at exactly the point the provider key just proved it works. The offer is
-    # silent when the backlog is empty, so an ordinary import is unchanged.
-    # (Every deferring shape — store-only and degraded — returned above, so
-    # reaching this receipt means extraction actually ran.)
-    _flush_backlog_offer(
-        session_id=session_id,
-        server_session_id=result.get("session_id", session_id),
-        offer=not getattr(args, "_suppress_backlog_offer", False))
+        return _defer_import(_reason)
+    if harness == "pi":
+        from tortoise.session_confirm import session_extracted
+
+        # A replay may only confirm storage after a queued attempt. Keep
+        # the legacy ID-only explicit-import response contract, but never
+        # retire a backlog item or a replay without extraction evidence.
+        extracted = bool(session_extracted(result) or result.get("confirmed") == "filed")
+        if not extracted and (pi_recovery or _capture_mode == "replayed" or "extracted" in result):
+            return _pending_pi_import("Pi turns stored, extraction still unconfirmed.")
+    else:
+        extracted = True
+    _write_import_receipt(result.get("session_id", session_id), extracted=extracted)
+    # A first legacy import can be acknowledged without extraction proof.
+    # It cannot retire a Pi deferral that appeared during the POST.
+    if extracted:
+        _flush_backlog_offer(
+            session_id=session_id,
+            server_session_id=result.get("session_id", session_id),
+            import_keys=pi_keys, import_source=pi_source,
+            offer=not getattr(args, "_suppress_backlog_offer", False))
     print(f"Imported session {result.get('session_id', session_id)} "
           f"({len(turns)} turns, harness={harness})")
     return 0
@@ -16962,8 +17783,8 @@ def _onboard_ready_lines() -> list[str]:
     return [
         "",
         "Tortoise is ready. Agents can now:",
-        "  • Query the graph via tortoise_search_knowledge()",
-        "  • File decisions with tortoise_write_question() or claims with tortoise_create_entity()",
+        "  • Query the graph via tortoise_search()",
+        "  • File decisions/claims via tortoise_admin_tool(name=\"create_entity\", ...)",
         f"  • Auto-capture via {_pi_capture_extension_name()} extension",
         "",
         "Next: tortoise serve    — start MCP server for agents",
@@ -18171,15 +18992,15 @@ def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) 
         print('  `{"volunteer": {"display": true}}` in '
               "~/.pi/agent/tortoise-config.json).")
         print(f"  {_PI_RESTART_GUIDANCE}")
-        print("  Call tortoise_graph_overview() or the Tortoise MCP tools when you want to")
+        print("  Call tortoise_read_tool(name=\"graph_overview\") or the Tortoise MCP tools when you want to")
         print("  query the graph yourself.")
         if mcp_http_url:
             _pi_hosted = {
                 "mcpServers": {
                     "tortoise": {
                         "type": "stdio",
-                        "command": "python3",
-                        "args": ["-m", "tortoise.mcp_bridge"],
+                        "command": "tortoise-mcp-bridge",
+                        "args": [],
                         "env": {"TORTOISE_MCP_URL": mcp_http_url},
                         "lazy": False,
                         "timeoutMs": 60000,
@@ -18232,8 +19053,8 @@ def _print_harness_instructions(harness: str, *, hosted_url: str | None = None) 
             print("  Add tortoise MCP to your .mcp.json (type: stdio is required):")
             print("    " + _json.dumps(_harness_stdio_config("cursor"), indent=4).replace("\n", "\n    "))
         print("  Create .cursor/rules/tortoise.mdc with agent instructions:")
-        print("    When working on issues, call tortoise_search_knowledge() to find")
-        print("    related context. File decisions with tortoise_create_entity().")
+        print("    When working on issues, call tortoise_search() to find")
+        print("    related context. File decisions via tortoise_admin_tool(name=\"create_entity\", ...).")
 
 
 def _default_memory_filter(role: str) -> dict:
@@ -18496,7 +19317,7 @@ def _cmd_index_github(args):
           f"{unreadable} unreadable, {errors} errors")
     if indexed > 0:
         print(f"  Log: {log_path}")
-        print(f"  Graph: query with tortoise_search_knowledge()")  # noqa: F541
+        print(f"  Graph: query with tortoise_search()")  # noqa: F541
 
     # Cleanup (only if we cloned)
     if tmpdir:
@@ -20221,6 +21042,7 @@ def _cmd_doctor(args):
     # so a clean environment's doctor output is byte-identical.
     try:
         from tortoise import capture_backlog
+        _reconcile_pi_backlog()
         _backlog_state = capture_backlog.summary()
         _backlog_rec = capture_backlog.recommendation(_backlog_state)
         if _backlog_rec:
@@ -20611,7 +21433,7 @@ def _cmd_list_sources(args) -> int:
 
     try:
         # #11609: `list_sources` retired into `list_knowledge(kind='source')`.
-        sources = sdk.list_knowledge(kind="source")
+        sources = sdk._list_knowledge(kind="source")
         if not sources:
             print("No sources found.")
             return 0
@@ -20843,7 +21665,7 @@ def _cmd_index_directory(args) -> int:
         else:
             sdk = TortoiseSDK(db_path=target)
         sdk._proj = _projection_for(target)
-        report = sdk.index_sources_from_directory(
+        report = sdk._index_sources_from_directory(
             corpus_dir,
             extract_metadata=bool(args.metadata),
             corpus_name=args.corpus_name,
@@ -22554,6 +23376,13 @@ def main(argv: list[str] | None = None) -> int:
              "#7708) on every spooled entry and retry it now. The supported "
              "exit for a capture stranded by a refusal a fix has since made "
              "fileable; the transcript is always kept)")
+    session_drain.add_argument(
+        "--min-idle-seconds", type=float, default=None,
+        help="Hold back entries updated more recently than this many seconds "
+             "during an untargeted drain so active multi-turn sessions settle "
+             "before extraction (#17757). Omit to use the harness default "
+             "(Antigravity 900s); 0 disables the idle hold so the drain files "
+             "immediately")
     # #3963: the CHEAP per-turn capture. The Claude Code `UserPromptSubmit` hook
     # calls this: spool the transcript locally, no network. Filing is deferred
     # to the drain (SessionStart) or the final flush (session capture).
@@ -22823,7 +23652,7 @@ def main(argv: list[str] | None = None) -> int:
     rec = sp.add_parser(
         "record",
         help="Start or stop recording Tortoise sessions on THIS machine "
-             "(the Organization-wide switch is Settings → Data sources)")
+             "(the Organization-wide switch is Settings → Integrations)")
     rec.add_argument(
         "state", choices=["on", "off"],
         help="on = install the recorder for this harness; off = remove it")

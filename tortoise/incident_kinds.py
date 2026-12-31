@@ -238,6 +238,7 @@ KIND_RESTORE_DRILL_FAILED = "RESTORE_DRILL_FAILED"
 
 # App-owned, non-backup alert-plane kinds (#3820 / #3981 / #3873 / #4456 / #4872).
 KIND_ANALYTICS_SINK_DEGRADED = "ANALYTICS_SINK_DEGRADED"
+KIND_EXTRACTION_METER_READ_FAULT = "EXTRACTION_METER_READ_FAULT"
 KIND_UNMETERED_INCREMENT = "UNMETERED_INCREMENT"
 #: #13102: an ARMED allowance dimension had NO USABLE READING (never measured, a
 #: read fault, an unageable row, or a reading past the staleness bound), so the
@@ -378,8 +379,8 @@ SPECS: dict[str, KindSpec] = {
     # sweep guards: no single probe owns recovery.
     KIND_SIZE_GUARD_ABORT: _spec(
         WRITER_UNSPECIFIED,
-        meaning="team graph over the node limit; the dump was aborted "
-                "(re-baseline resolves it)"),
+        meaning="graph staging exceeded disk space or the JSON byte budget (re-baseline resolves it)",
+    ),
     KIND_DATA_LOSS_CANDIDATE: _spec(
         WRITER_UNSPECIFIED,
         meaning="a team's node count dropped past the loss guard "
@@ -428,6 +429,9 @@ SPECS: dict[str, KindSpec] = {
     # app alert-plane kinds.
     KIND_ANALYTICS_SINK_DEGRADED: _spec(
         WRITER_UNSPECIFIED, meaning="the analytics_events write sink degraded"),
+    KIND_EXTRACTION_METER_READ_FAULT: _spec(
+        WRITER_UNSPECIFIED, manual_close=True,
+        meaning="extraction paused because usage could not be measured (#10776)"),
     KIND_UNMETERED_INCREMENT: _spec(
         WRITER_UNSPECIFIED, manual_close=True,
         meaning="a metering increment was dropped; request served (#3981)"),

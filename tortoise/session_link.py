@@ -334,12 +334,19 @@ ENTITY_LINKED_TRIPLES = frozenset({
 
 
 def _validate_entity_link(edge_type: str, source_label: str,
-                          target_label: str, fn_name: str) -> None:
-    """Validate the frozen about* vocabulary + ONTOLOGY §3.2 triple.
+                          target_label: str, fn_name: str) -> tuple[str, str, str]:
+    """Return the validated ONTOLOGY §3.2 triple as plain strings.
 
-    Shared by ``link_entity`` and ``unlink_entity`` so the live writer and its
-    retraction cannot drift about which predicates/labels/triples are legal.
+    Resolve base content before membership checks so Cypher and the journal
+    use exactly the values that passed validation, even for str subclasses.
     """
+    if not (isinstance(edge_type, str) and isinstance(source_label, str)
+            and isinstance(target_label, str)):
+        raise ValueError(
+            f"{fn_name}: edge_type, source_label and target_label must be strings")
+    edge_type = str.__str__(edge_type)
+    source_label = str.__str__(source_label)
+    target_label = str.__str__(target_label)
     if edge_type not in ENTITY_LINKED_RELS:
         raise ValueError(
             f"{fn_name}: edge_type {edge_type!r} is not a known about* "
@@ -357,6 +364,7 @@ def _validate_entity_link(edge_type: str, source_label: str,
             f"{fn_name}: ({source_label})-[:{edge_type}]->({target_label}) "
             "is not a permitted ONTOLOGY §3.2 combination "
             f"({sorted(ENTITY_LINKED_TRIPLES)})")
+    return edge_type, source_label, target_label
 
 
 def link_entity(proj, source_label: str, source_id: str, target_id: str,
@@ -390,7 +398,8 @@ def link_entity(proj, source_label: str, source_id: str, target_id: str,
     check would admit ``(Session)-[:aboutSubject]->(Subject)``, which the
     table forbids.
     """
-    _validate_entity_link(edge_type, source_label, target_label, "link_entity")
+    edge_type, source_label, target_label = _validate_entity_link(
+        edge_type, source_label, target_label, "link_entity")
     # #1370/#3722: fail-closed, SHARED coercion. A bool/NaN/±inf/overflow/
     # out-of-range value becomes None, so it is never bound as a Cypher param
     # and never enters the journaled record.
@@ -444,7 +453,7 @@ def unlink_entity(proj, source_label: str, source_id: str, target_id: str,
     removed emit an ``EntityLinked`` record carrying ``op="unlink"`` so the
     replay fold reproduces the removal instead of resurrecting the link.
     """
-    _validate_entity_link(
+    edge_type, source_label, target_label = _validate_entity_link(
         edge_type, source_label, target_label, "unlink_entity")
     rows = proj.g.query(
         f"MATCH (s:{source_label} {{id:$sid}})-[r:{edge_type}]->"
@@ -463,10 +472,10 @@ def unlink_entity(proj, source_label: str, source_id: str, target_id: str,
 
 def emit_entity_linked(sdk, *, source_label: str, source_id: str,
                        target_id: str, target_label: str, edge_type: str,
-                       confidence: Any = None, op: str | None = None) -> None:
+                       confidence: Any = None, op: str | None = None) -> bool | None:
     """Emit the JSONL-only ``EntityLinked`` record (the durable carrier the
-    rebuild fold consumes). Best-effort: ``_emit_event`` never raises and a
-    journal-less SDK no-ops.
+    rebuild fold consumes). Return the SDK's commit signal so journal-first
+    callers can distinguish a failed write (False) from no journal (None).
 
     Shared by ``link_entity`` (a CREATED edge) and the binder's
     already-present path (#1370 F7: a legacy ``about_entities`` edge written
@@ -475,9 +484,11 @@ def emit_entity_linked(sdk, *, source_label: str, source_id: str,
     """
     if sdk is None:
         return
+    edge_type, source_label, target_label = _validate_entity_link(
+        edge_type, source_label, target_label, "emit_entity_linked")
     conf = coerce_confidence(confidence)
     try:
-        sdk._emit_event(
+        return sdk._emit_event(
             "EntityLinked", id=source_id, source_id=source_id,
             source_label=source_label, target_label=target_label,
             target_id=target_id, edge_type=edge_type,
@@ -494,6 +505,7 @@ def emit_entity_linked(sdk, *, source_label: str, source_id: str,
             "session_link: EntityLinked journal emit failed for "
             "%s:%s -[:%s]-> %s:%s", source_label, source_id, edge_type,
             target_label, target_id, exc_info=True)
+        return False
 
 
 def _link(proj, source_label: str, source_id: str, target_id: str,

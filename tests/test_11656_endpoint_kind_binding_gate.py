@@ -7,6 +7,7 @@ real-world `requirement --hasPart--> workflow` reversal regression.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -91,6 +92,87 @@ def sdk(tmp_path):
 
 def _obj(sdk: TortoiseSDK, name: str, kind: str) -> str:
     return sdk._create_object(name=name, objectKind=kind)["id"]
+
+
+@pytest.mark.parametrize("kind", ["product-strategy:component", "component"])
+def test_object_create_stores_the_current_kind_used_by_links(sdk, tmp_path, kind):
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    node = sdk.create_entity("object", "Billing engine", objectKind=kind)["node"]
+    concept_id = resolve_kind_concept_id(kind, table="object")
+    assert node["objectKind"] == kind
+    assert concept_id and node["kindConceptId"] == concept_id
+    assert sdk._endpoint_kind_map([node["id"]]) == {node["id"]: ("Object", kind)}
+    journal = tmp_path / "logs" / "events.jsonl"
+    records = [json.loads(line) for line in journal.read_text().splitlines()]
+    created = next(event for event in records
+                   if event.get("type") == "ObjectRegistered" and event["id"] == node["id"])
+    assert created["_skos_inferred"] == ["kind"]
+
+
+def test_question_rechecks_option_kind_after_vocabulary_change(sdk, monkeypatch):
+    from tortoise import decide_wiring
+    from tortoise.sdk import InvalidObjectKind
+    from tortoise.skos_kind_resolver import CORE_OBJECT_TYPES_SCHEME
+    from tortoise.skos_type_seeder import ConceptSeedSpec, _concept_seed_event
+
+    kind = ConceptSeedSpec(scheme_slug=CORE_OBJECT_TYPES_SCHEME,
+                           slug="core:proposalForTest", pref_label="Proposal")
+    monkeypatch.setattr(decide_wiring, "DEFAULT_OPTION_KIND", kind.slug)
+    with pytest.raises(InvalidObjectKind):
+        sdk._write_question(["Alpha", "Beta"], [])
+
+    sdk._apply_and_journal(sdk._get_proj(), _concept_seed_event(kind))
+    ids = sdk._write_question(["Alpha", "Beta"], [])["option_ids"]
+    assert len(ids) == 2
+    assert sdk._endpoint_kind_map(ids) == {i: ("Object", kind.slug) for i in ids}
+
+
+def test_object_create_uses_the_declared_concept_for_bare_issue(sdk):
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    node = sdk.create_entity("object", "A tracked issue", objectKind="issue")["node"]
+    assert node["objectKind"] == "issue"
+    assert node["kindConceptId"] == resolve_kind_concept_id("dev:issue", table="object")
+
+
+def test_object_create_treats_blank_snake_case_kind_as_omitted(sdk):
+    node = sdk.create_entity("object", "Untyped object", object_kind=" ")["node"]
+    assert node["objectKind"] == "other"
+
+
+@pytest.mark.parametrize("kind", ["product-strategy:architecture", "core:decision"])
+def test_object_create_refuses_retired_and_undeclared_kinds(sdk, kind):
+    with pytest.raises(ValueError, match="Object creation refused") as refused:
+        sdk.create_entity("object", "Untyped candidate", props={"object_kind": kind})
+    assert kind in str(refused.value)
+    if kind == "product-strategy:architecture":
+        assert "product-strategy:component" in str(refused.value)
+        assert "product-strategy:interface" in str(refused.value)
+        assert "unit of functionality" in str(refused.value)
+    assert not sdk._get_proj().g.ro_query(
+        "MATCH (n:Object {name: 'Untyped candidate'}) RETURN n.id"
+    ).result_set
+
+
+def test_object_create_refuses_conflicting_type_fields(sdk):
+    with pytest.raises(ValueError, match="give different types"):
+        sdk.create_entity("object", "Ambiguous item", objectKind="core:workflow",
+                          object_kind="product-strategy:architecture")
+
+
+def test_object_create_refuses_a_type_id_for_a_different_kind(sdk):
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    with pytest.raises(ValueError, match="supplied type ID"):
+        sdk.create_entity("object", "Wrong type ID", objectKind="core:workflow",
+                          kindConceptId=resolve_kind_concept_id("core:goal", table="object"))
+
+
+def test_name_based_routing_cannot_replace_a_retired_object_kind(sdk):
+    with pytest.raises(ValueError, match="product-strategy:architecture"):
+        sdk.create_entity("object", "issue:sample/repo#42",
+                          objectKind="product-strategy:architecture")
 
 
 def _subj(sdk: TortoiseSDK, name: str, kind: str = "naturalPerson") -> str:
@@ -1164,6 +1246,86 @@ def test_r3_p2_1_ingest_partial_absorb_enforces_kind_pair(sdk):
         params={"eid": epic},
     ).result_set
     assert rows[0][0] == 0
+
+
+def test_narrative_relations_require_declared_directed_pairs():
+    reg = _load_shipped_registry()
+    product = "product-strategy:product"
+    for predicate, rejected, accepted in (
+        ("serves", ("core:workflow", product), ("product-strategy:component", product)),
+        ("addresses", ("core:workflow", "core:standard"), ("core:standard", "core:workflow")),
+        ("addresses", ("pm:issue", "core:standard"), ("core:standard", "pm:issue")),
+        ("managedBy", ("core:tool", "core:tool"), ("core:tool", "core:team")),
+    ):
+        for (src, dst), expected in ((rejected, "mismatch"), (accepted, "ok")):
+            verdict = kind_pair_verdict(predicate=predicate, from_kind=src,
+                                        to_kind=dst, registry=reg)
+            assert verdict.verdict == expected, verdict
+
+
+def test_17676_product_has_part_declares_composition_and_alias_pairs():
+    reg = _load_shipped_registry()
+    accepted = (
+        ("product-strategy:product", "product-strategy:component"),
+        ("product-strategy:product", "product-strategy:interface"),
+        ("product-strategy:product", "product-strategy:architecture"),
+        ("product-strategy:product", "core:workflow"),
+    )
+    for from_kind, to_kind in accepted:
+        v = kind_pair_verdict(
+            predicate="hasPart",
+            from_kind=from_kind,
+            to_kind=to_kind,
+            registry=reg,
+        )
+        assert v.verdict == "ok", (from_kind, to_kind, v)
+        allowed = allowed_relations_for_pair(from_kind, to_kind, registry=reg)
+        assert "hasPart" in {r["predicate"] for r in allowed}, allowed
+
+    undeclared = kind_pair_verdict(
+        predicate="hasPart",
+        from_kind="product-strategy:product",
+        to_kind="product-strategy:market",
+        registry=reg,
+    )
+    assert undeclared.verdict == "mismatch"
+    reversed_pair = kind_pair_verdict(
+        predicate="hasPart",
+        from_kind="product-strategy:component",
+        to_kind="product-strategy:product",
+        registry=reg,
+    )
+    assert reversed_pair.verdict == "mismatch" and reversed_pair.reversed is True
+
+
+def test_17676_link_and_choice_set_accept_product_parts_and_refuse_undeclared(sdk):
+    product = _obj(sdk, "Suite", "product-strategy:product")
+    # Existing architecture rows remain linkable after retirement from creation.
+    legacy = "obj-17676-legacy-module"
+    sdk._get_proj()._upsert_object({
+        "id": legacy, "name": "Legacy Module", "object_kind": "product-strategy:architecture",
+    })
+    parts = [
+        _obj(sdk, "Auth", "product-strategy:component"),
+        _obj(sdk, "Auth API", "product-strategy:interface"),
+        legacy,
+        _obj(sdk, "CI", "core:workflow"),
+    ]
+    market = _obj(sdk, "SMB", "product-strategy:market")
+
+    for part in parts:
+        sdk.link_entities("hasPart", product, part)
+    with pytest.raises(KindPairViolationError):
+        sdk.link_entities("hasPart", product, market)
+
+    result = sdk._choice_set_write(
+        operation="add", word="hasPart", source=product, members=parts,
+    )
+    assert result["ok"], result
+    refused = sdk._choice_set_write(
+        operation="add", word="hasPart", source=product, members=[market],
+    )
+    assert not refused["ok"] and "kind pair not permitted" in refused["receipt"], refused
 
 
 def test_r3_p3_case_insensitive_enforcement_and_weak_closure_cache():

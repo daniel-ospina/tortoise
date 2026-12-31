@@ -325,6 +325,8 @@ def test_the_plan_consumes_only_the_typed_record():
         # `realises`/`produces` or None), carried so the one-fact-one-edge
         # guard can recognise a pack verb whose `semantics` names the meaning.
         "meaning",
+        "semantics",
+        "direction_basis",
     }
 
 

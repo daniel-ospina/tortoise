@@ -89,7 +89,7 @@ def test_five_layer_tagging_record_projection_and_cross_entity_search(tmp_path: 
     sdk, log_dir = _make_sdk(tmp_path, "five_layers")
     try:
         pt = sdk._create_point("statement", "Enterprise deals require SOC2", tags=["Enterprise Pricing"])
-        obj = sdk.create_entity("object", "Acme Corp", objectKind="company", tags=["Enterprise Pricing"])["node"]
+        obj = sdk.create_entity("object", "Enterprise Pricing Plan", objectKind="core:plan", tags=["Enterprise Pricing"])["node"]
         subj = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson", tags=["Enterprise Pricing"])["node"]
         evt = sdk.create_entity("event", "Q4 Pricing Review", eventKind="decision", tags=["Enterprise Pricing"])["node"]
         src = sdk.register_source("https://example.test/pricing", "document", tags=["Enterprise Pricing"])
@@ -1129,7 +1129,7 @@ def test_live_tag_writes_journal_concepts_before_entities_and_replay_zero_duplic
             assert arm_edges == live_edges, f"{arm_name} diverged on TAGGED edges: {arm_edges} vs {live_edges}"
 
         # [P1] create_entity(..., tags=["alpha"]) resolves/journals ConceptCreated ONCE.
-        obj = sdk.create_entity("object", "Alpha Obj", objectKind="concept", tags=["alpha"])["node"]
+        obj = sdk.create_entity("object", "Alpha Obj", tags=["alpha"])["node"]
         after_events = list(read_for_replay(EventLog(str(events_path))))
         alpha_created = [
             ev for ev in after_events
@@ -1556,7 +1556,7 @@ def test_mode_tag_all_records_per_label_ledger_and_usage(tmp_path, monkeypatch):
     sdk = TortoiseSDK(db_path=str(tmp_path / "g"), event_log_path=str(tmp_path / "events.jsonl"))
     try:
         pt = sdk._create_point("statement", "Claim row", tags=["cross-layer"])
-        obj = sdk.create_entity("object", "Obj row", objectKind="concept", tags=["cross-layer"])["node"]
+        obj = sdk.create_entity("object", "Obj row", tags=["cross-layer"])["node"]
         subj = sdk.create_entity("subject", "Subj row", subjectKind="person", tags=["cross-layer"])["node"]
         ev = sdk.create_entity("event", "Ev row", eventKind="note", tags=["cross-layer"], session_id="s-x")["node"]
         src = sdk.register_source("https://example.org/x", sourceKind="web", tags=["cross-layer"])

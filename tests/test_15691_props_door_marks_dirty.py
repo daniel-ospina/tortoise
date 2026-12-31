@@ -213,7 +213,7 @@ def test_entity_with_no_dependent_claim_marks_nothing(sdk):
     a dirty root (`_mark_dirty` is `:Point`-anchored: a non-Point id persists
     nothing and is kept as a delete zombie, the #2422 never-clearable class)."""
     _belief_chain(sdk)  # a belief network EXISTS; it is simply not about this
-    obj = sdk._create_object("unrelated-widget", objectKind="core:product")
+    obj = sdk._create_object("unrelated-widget", objectKind="product-strategy:product")
     _clean_slate(sdk)
     epoch_before = sdk._ep_epoch()
 

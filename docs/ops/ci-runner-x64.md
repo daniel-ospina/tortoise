@@ -34,10 +34,10 @@ and **0** advertise `ubuntu-24.04`, so on a static tree the block would show
 counted — an offline runner cannot be handed a job). ⛔ On THIS tree that block refuses instead —
 `exit 4` and NO row — because one job has no static label set at all (see *Verify it*); it counted
 93 / 13 before it stripped whole-line comments. Both rows count only jobs whose `runs-on` names
-a single `ubuntu-*` label, so EIGHT jobs
+a single `ubuntu-*` label, so NINE jobs
 here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
 `ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
-(`closes-coherence.yml`, `redis-guard.yml`), the two #14733 selfhost pins (`publish-selfhost.yml`), the #13946 partial-close guard's `guard` (departure 6 below), and `record-backup.yml`'s `record-backup` (departure 7 below) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
+(`closes-coherence.yml`, `redis-guard.yml`), the two #14733 selfhost pins (`publish-selfhost.yml`), the #13946 partial-close guard's `guard` (departure 6 below), `record-backup.yml`'s `record-backup` (departure 7 below), and `memory-feedback-retention.yml`'s `purge` (departure 8 below) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
 sequence, and a `group:`/`labels:` mapping) and refuses with `exit 4` rather than guess on an
 expression it cannot resolve to a static label set — including when the expression is only ONE
 member of a list that otherwise parses, since a parsed sibling must not answer for an unparsed
@@ -54,20 +54,20 @@ The architecture labels are **derived by GitHub from the host at registration** 
 set by hand: the ARM64 VMs register `self-hosted, Linux, ARM64, self-hosted-arm64, ubuntu-latest`,
 and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`. So:
 
-- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly seven jobs in the default tree name
+- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly eight jobs in the default tree name
   one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, the two #13596 housekeeping pins
-  `closes-coherence` + `redis-guard`, the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below — `partial-close-guard.yml`'s `guard` — departure 6 below — and `record-backup.yml`'s `record-backup` — departure 7 below), and nothing else in the tree is class-sensitive today.
+  `closes-coherence` + `redis-guard`, the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below — `partial-close-guard.yml`'s `guard` — departure 6 below — `record-backup.yml`'s `record-backup` — departure 7 below — and `memory-feedback-retention.yml`'s `purge` — departure 8 below), and nothing else in the tree is class-sensitive today.
   They are NOT unroutable: labels match cumulatively and a custom label routes on its own (that is
   how `ubuntu-latest` reaches the pool, next bullet), so a bare `runs-on: self-hosted-x64` DOES
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
   POOL-ONLY label: `self-hosted`, and equally the bare custom `self-hosted-x64` above, since no
-  GitHub-hosted runner carries either. The `test-slow` pin's
-  header in `.github/workflows/python-ci.yml:2196` is "Do NOT change it back to `ubuntu-latest`, and
-  never to `self-hosted`", and the reason is recorded at `:2140-2170` — a `self-hosted` pin removes
+  GitHub-hosted runner carries either. The `test-slow` job in
+  `.github/workflows/python-ci.yml` uses `ubuntu-24.04`. Its runner policy rules out both
+  `ubuntu-latest` and `self-hosted`. A `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
-  **Seven departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
-  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, the #14733 selfhost pair does it because it is arch-coupled end to end, the #13946 partial-close guard's `guard` job does it because it must run inside the runner pool, and the #11193 `record-backup` job does it for IPv6 reachability of the Supabase direct host (all carry `OVERRIDES:` + outage-wait exposure).
+  **Eight departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
+  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, the #14733 selfhost pair does it because it is arch-coupled end to end, the #13946 partial-close guard's `guard` job does it because it must run inside the runner pool, the #11193 `record-backup` job does it for IPv6 reachability of the Supabase direct host, and the #17224 `memory-feedback-retention` `purge` job does the same (all carry `OVERRIDES:` + outage-wait exposure).
 - `ubuntu-latest` is a **custom label** on the pool. `scripts/ci_runner_gate.sh:289`
   (`fallback_on`) attaches it, `:292` (`fallback_off`) detaches it.
 - The ARM64-ness is an accident of the first runner's hardware (OrbStack VMs on an
@@ -332,7 +332,7 @@ surface, reported green.
 
 ⛔ **On THIS tree that read refuses — `exit 4`, and ZERO `<label> = <n> of <m>` rows — and that is
 the instrument working, not a broken check.** The no-verdict arms run BEFORE any per-label verdict,
-so `.github/workflows/python-ci.yml:727`'s `runs-on: ${{ fromJSON(matrix.runner) }}` (#10186 — the
+so `.github/workflows/python-ci.yml:728`'s `runs-on: ${{ fromJSON(matrix.runner) }}` (#10186 — the
 selector emits the per-row label array) makes the whole block no-verdict here: it prints
 `⛔ label-coverage could not read 1 runs-on: block(s) as a STATIC label set`, then exits `4`. The
 inventory above is therefore a HAND measurement, never this read's transcript, and a `--status && …`
@@ -1104,8 +1104,8 @@ Why it was taken: `ubuntu-latest` is answered by **0 of the pool's 12 runners** 
 2026-11-01T16:41Z, `actions/runners`), so every `ubuntu-latest` job is served only by GitHub-hosted,
 and job queue waits in run `41320964047` were 15.3, 17.8, 19.0, 25.5, 33.7, 34.5, 37.6 and 39.0
 **minutes** while 10 of 12 pool runners sat idle. The required legs cannot absorb that fix: a
-`self-hosted` pin on them removes the GitHub-hosted half of the race, which the refusal recorded at
-`python-ci.yml:2196` and above forbids.
+`self-hosted` pin on them removes the GitHub-hosted half of the race, which the `test-slow` job in
+`python-ci.yml` explicitly rules out.
 
 The residual recorded there is a WAIT, which is only one of its two modes — both measured on this
 job itself:
@@ -1360,6 +1360,21 @@ PR code runs on the pool.
 **What it costs:** a WAIT with no hosted half. The workflow is manual-dispatch only and produces no
 PR check, so while the x64 pool is down or the labels are detached the backup/restore drill simply
 does not run; the recovery is to dispatch again when the pool is back, not a hosted fallback.
+`tests/test_fork_pr_pool_guard.py` records this pin in `LITERAL_POOL_JOBS`.
+
+### Residual: the #17224 memory-feedback retention purge is POOL-ONLY — departure 8
+
+**OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `memory-feedback-retention.yml`'s
+`purge` job reads `runs-on: [self-hosted, self-hosted-x64]` (#17224), because it connects via
+`TORTOISE_RECORD_BACKUP_DSN` to the same IPv6-only Supabase direct host
+(`db.<ref>.supabase.co:5432`) and GitHub-hosted `ubuntu-latest` lacks outbound IPv6 (runs
+`51898533115`, `52058512692`, and `52226464786` all failed with `Network is unreachable`). The
+workflow is `schedule` / `workflow_dispatch`-only — no `pull_request` event reaches it, so no fork
+PR code runs on the pool.
+
+**What it costs:** a WAIT with no hosted half. The retention window is 180 days on a daily cadence
+and produces no PR check, so a pool outage delays cleanup by at most a day without risking any
+merge gate; recovery is the next scheduled tick or manual dispatch.
 `tests/test_fork_pr_pool_guard.py` records this pin in `LITERAL_POOL_JOBS`.
 
 ## A runner can be `active (running)` and OFFLINE — the zero-byte `.runner` (CONFIG-LOST)

@@ -216,6 +216,7 @@ from urllib.parse import unquote, urlsplit
 
 from . import derived_embedding as _derived_embedding
 from . import postgres_bytes, record_projection, status_vocabulary
+from ._record_errors import _RetryableAnalyticTxError
 from .config import LOOPBACK_HOSTS
 from .env_truthy import env_flag
 
@@ -2877,6 +2878,7 @@ class RecordWriter:
         position: bool = True,
         allocate: bool = False,
         carried_positions: bool = False,
+        live_write: bool = False,
         defer_seed_mark: bool = True,
         statement_timeout_ms: int | None = None,
         lock_timeout_ms: int | None = None,
@@ -3214,6 +3216,8 @@ class RecordWriter:
                 if (statement_timeout_ms is not None
                         and _seed_savepoint_supported(target)):
                     replay_kwargs["adaptive_turn_batches"] = True
+                if live_write:
+                    replay_kwargs["live_write"] = True
                 _pre_replay_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
                 if _pre_replay_guard is not None:
                     _pre_replay_guard(target, org_id, graph_id, records)
@@ -3261,14 +3265,22 @@ class RecordWriter:
             # every read borrow; see `_park_connection`). What bounds the parked
             # transaction, and with it the AccessShareLock an INTRANS handle would
             # otherwise hold indefinitely, is
-            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side.
+            # IDLE_IN_TRANSACTION_TIMEOUT_SECONDS on the server side. A retryable
+            # turn write is different: an abort between batches can leave earlier
+            # row locks live. Discard that backend before the whole-write retry
+            # so another journal writer need not wait for a pool borrow (#17162).
             # An INJECTED connection is never touched — it is the caller's.
             if opened is not None:
                 # A close failure must not mask the cause — the write failure is
                 # what the caller has to report, and a close that raised would
                 # replace it with a less informative error.
                 with contextlib.suppress(Exception):
-                    opened.close()
+                    if (any(r.get("type") == record_projection.TURNS_RECORD_TYPE
+                            for r in records)
+                            and _retryable_cause(exc) is not None):
+                        discard_connection(opened)
+                    else:
+                        opened.close()
             raise RecordWriteError(
                 f"the record write failed after {len(records)} journal "
                 f"record(s) were materialized from position {first_seq} "
@@ -3335,6 +3347,7 @@ class RecordWriter:
             first_seq=watermark_first,
             n_records=len(records),
             position=position,
+            recovery_deadline=getattr(report, "_turn_recovery_deadline", None),
         )
 
         return RecordWrite(
@@ -3359,6 +3372,7 @@ def _measure_written_bytes(
     first_seq: int,
     n_records: int,
     position: bool,
+    recovery_deadline: float | None = None,
 ) -> postgres_bytes.WrittenRows | None:
     """Measure the STORED bytes of the rows this write just created (#12762).
 
@@ -3404,11 +3418,16 @@ def _measure_written_bytes(
     if not position or n_records <= 0:
         return None
     try:
+        options = {}
+        if recovery_deadline is not None:
+            options["prepare"] = lambda cur: record_projection._prepare_turn_meter(
+                cur, recovery_deadline)
         return postgres_bytes.measure_written_rows(
             conn,
             org_id=org_id,
             graph_id=graph_id,
             seqs=range(first_seq, first_seq + n_records),
+            **options,
         )
     except Exception:  # never fail a write for a meter
         _logger.debug(
@@ -3456,6 +3475,7 @@ def write_records(
     allocate: bool = False,
     writer: RecordWriter | None = None,
     carried_positions: bool = False,
+    live_write: bool = False,
     defer_seed_mark: bool = True,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
@@ -3476,7 +3496,7 @@ def write_records(
     return (writer or RecordWriter()).write(
         records, org_id=org_id, graph_id=graph_id, first_seq=first_seq,
         conn=conn, position=position, allocate=allocate,
-        carried_positions=carried_positions,
+        carried_positions=carried_positions, live_write=live_write,
         defer_seed_mark=defer_seed_mark,
         statement_timeout_ms=statement_timeout_ms,
         lock_timeout_ms=lock_timeout_ms,
@@ -5429,22 +5449,6 @@ def _close_skos_seed_savepoint(
     return ok
 
 
-class _RetryableAnalyticTxError(RuntimeError):
-    """A retryable PG error occurred on a borrowed analytic transaction.
-
-    Propagated to the transaction owner so it rolls back the aborted
-    transaction and retries the whole fenced unit on a fresh transaction
-    instead of issuing statements on an aborted connection (SQLSTATE 25P02).
-    """
-
-    def __init__(self, reason: str, cause: Exception) -> None:
-        super().__init__(
-            f"retryable error on borrowed analytic transaction ({reason}): {cause}"
-        )
-        self.reason = reason
-        self.cause = cause
-
-
 def _retryable_cause(exc: BaseException | None, depth: int = 4) -> str | None:
     """The RETRYABLE abort buried in this failure, or ``None`` (#14860).
 
@@ -5571,7 +5575,7 @@ def _write_records_with_retry(
             try:
                 write = write_records(
                     [record], org_id=org_id, graph_id=graph_id,
-                    defer_seed_mark=defer_seed_mark,
+                    defer_seed_mark=defer_seed_mark, live_write=True,
                     statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
                     lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
                     position=position, first_seq=first_seq, allocate=allocate)

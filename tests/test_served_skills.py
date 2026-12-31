@@ -27,8 +27,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: I001
+import yaml
 
 from tests._legacy_mechanisms import legacy_nand_operator
+from tortoise.mcp_auth import HTTP_ALLOWED
 from tortoise.sdk import TortoiseSDK
 from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
 from tests._embedded import skip_if_no_falkor
@@ -55,34 +57,61 @@ SHIPPED_CORE = ("how-to-use-tortoise", "tortoise-decide")
 # and `tortoise-onboarding` — now name only live advertised MCP tools (#16653).
 KNOWN_STALE_TOOL_NAMES: dict[str, set[str]] = {}
 
-# A `tortoise_` token followed by at least one name character. The bare
-# `tortoise_*` wildcard used in prose does not match (the `*` is not a name
-# character), which is what keeps the sweep from flagging the wildcard itself.
-_TOOL_TOKEN = re.compile(r"\btortoise_[a-z_]+")
+# Markdown underscores can flank a tool, but internal underscores separate
+# name components. A wildcard or an infix in foo_tortoise_bar is not a call.
+_TOOL_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(_*)(tortoise_[A-Za-z0-9_-]*[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)"
+)
 
-# ⛔ THE `allowed-tools:` FRONTMATTER GRANT IS A SECOND SPELLING, AND THE TOKEN
-# PATTERN ABOVE CANNOT SEE IT. Formally the grant is a namespaced name
-# (`mcp__<server>__<tool>`), and `\btortoise_` does not match at either boundary:
-# every `tortoise` in `mcp__tortoise__tortoise_query` is preceded by `_`, which is
-# a WORD character, so `\b` never fires. Measured: `_TOOL_TOKEN.findall(
-# "mcp__tortoise__tortoise_query")` returns `[]` while the bare name returns
-# `['tortoise_query']` — so before this second pattern existed, restoring a
-# retired grant to a served skill's frontmatter left the whole suite green (the
-# removed `tortoise-file-finding` ratchet row said the frontmatter was "the worse
-# half of the row", and it was the half nothing graded).
-# ⛔ THE SERVER SEGMENT IS BOUND TO `tortoise`, NOT TO ANY `mcp__…__…` NAME. A
-# served skill may legitimately grant another server's tool (say
-# `mcp__github__create_issue`), and a pattern that captured any namespaced tail
-# would feed `create_issue` to a ratchet whose `live` set holds only tortoise tool
-# names — a FALSE RED with no legal repair, since the map must never grow for
-# this repo's own text. So only grants addressed to the tortoise MCP server feed
-# the ratchet, in every namespace form the harnesses actually emit:
-# `mcp__tortoise__<tool>`, `mcp__tortoise-<suffix>__<tool>` and
-# `mcp__plugin_<plugin>_tortoise__<tool>` (the plugin and server segments may be
-# KEBAB-case — this repo publishes `tortoise-graph` and `premise-labs` — so `-` is
-# in both char classes; a rename to a kebab plugin id must not put a retired name
-# out of the graded position).
-_GRANT_TOKEN = re.compile(r"mcp__(?:plugin_[a-z0-9_-]+_)?tortoise(?:[-_][a-z0-9_]+)?__([a-z0-9_]+)")
+# A hyphen in a server alias can look like a bare-name boundary. Exclude
+# all namespaces from prose and grade only Tortoise grants. A single
+# underscore can join server components, while a double one starts the tool.
+# ⛔ THE SERVER ALIAS GRAMMAR IS SHARED BY BOTH PASSES. `_NAMESPACED_TOKEN`
+# strips every `mcp__<server>__<name>` before the bare scan; only the names
+# `_TORTOISE_SERVER` accepts are then graded as grants. If that grammar were
+# narrower than the strip (it once was: lowercase `tortoise` only, no dot or
+# attached suffix, no plugin capitalisation), a namespaced instruction naming
+# a local-only or unknown tool would be stripped from bare mentions and
+# invisible to the grant check — the same false pass the whole ratchet exists
+# to catch. So the alias may be case-variant, carry a separator suffix
+# (`-prod-us`, `_Prod`, `.prod`) or digits (`tortoise2`), and may sit in the
+# plugin namespace (`plugin_<plugin>_tortoise`). Foreign servers
+# (`mcp__github__…`, `mcp__other-tortoise_dev__…`) stay ungraded because their
+# server segment does not start with a tortoise alias.
+_GRANT_NAME = r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"
+_NAMESPACED_TOKEN = re.compile(rf"mcp__[\w.-]+__{_GRANT_NAME}")
+_TORTOISE_SERVER = r"(?:plugin_(?:(?!__)[A-Za-z0-9_.-])+_)?tortoise(?:(?!__)[A-Za-z0-9_.-])*"
+_GRANT_TOKEN = re.compile(
+    rf"(_*)mcp__{_TORTOISE_SERVER}__({_GRANT_NAME})",
+    re.IGNORECASE,
+)
+
+
+def _trim_emphasis(leading: str, name: str) -> str:
+    """Strip only as many trailing underscores as there were leading ones."""
+    if not leading:
+        return name
+    trailing = len(name) - len(name.rstrip("_"))
+    return name[: len(name) - min(len(leading), trailing)]
+
+
+def _tool_mentions(text):
+    # The orchestrator's submit_brief parameter is neither a call nor a grant.
+    text = text.replace("`tortoise_decision_id=<decision_id>`", "")
+    text = text.replace("passing `tortoise_decision_id`", "")
+    text = _NAMESPACED_TOKEN.sub(" ", text)
+    return [_trim_emphasis(leading, name) for leading, name in _TOOL_TOKEN.findall(text)]
+
+
+def _grant_mentions(text: str) -> list[str]:
+    return [_trim_emphasis(leading, name) for leading, name in _GRANT_TOKEN.findall(text)]
+
+
+def test_submit_brief_parameter_does_not_hide_tool_calls():
+    assert _tool_mentions(
+        "passing `tortoise_decision_id` or `tortoise_decision_id=<decision_id>` "
+        "then tortoise_decision_id() and tortoise_query()"
+    ) == ["tortoise_decision_id", "tortoise_query"]
 
 
 def _served_skill_dirs() -> list[str]:
@@ -132,6 +161,13 @@ def test_1652_the_two_skills_are_served():
             f"{SERVED}/<name>/SKILL.md")
 
 
+@pytest.mark.parametrize("name", SHIPPED_CORE)
+def test_reusable_skill_frontmatter_parses_in_both_distributions(name):
+    for root in (SERVED, os.path.join(REPO_ROOT, "plugins", "tortoise", "skills")):
+        raw, _ = _frontmatter(_read(os.path.join(root, name, "SKILL.md")))
+        assert yaml.safe_load(raw)["name"] == name
+
+
 def test_1652_served_frontmatter_is_lint_clean():
     """Indicator 1 — 0 skill-lint failures. Mirrors the agent-infra skill
     lint's P0 structural rules for the two files this issue adds: frontmatter
@@ -152,6 +188,162 @@ def test_1652_served_frontmatter_is_lint_clean():
                 seen.add(m.group(1))
 
 
+# Only a line-leading label immediately before a single bare tool can opt
+# that occurrence into stdio. Headings, other calls and grants stay hosted.
+# A label may be a list item, quote, table cell, or wrapped in markdown
+# emphasis/backticks (`**stdio-only**:`, `_stdio-only_:`, `` `stdio-only` ``).
+_LOCAL_CALL = re.compile(
+    r"^[ \t]*(?:[>|][ \t]*)?(?:(?:[-*+]|\d+\.)[ \t]+)?[*_`]{0,3}"
+    r"(?:stdio(?:/operator[- ]surface)?|operator[- ]surface|self-hosted)[- ]only"
+    r"[*_`]{0,3}:[*_`]{0,3}[ \t]*(?:(?:call|use)[ \t]+)?`?" + _TOOL_TOKEN.pattern,
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _unadvertised_tools(text: str, live: set[str]) -> set[str]:
+    """#15832 — every name must exist, and hosted instructions require HTTP access."""
+    grants = set(_grant_mentions(text))
+    unknown = (set(_tool_mentions(text)) | grants) - live
+    hosted = set(_tool_mentions(_LOCAL_CALL.sub("", text))) | grants
+    return unknown | (hosted - HTTP_ALLOWED)
+
+
+def test_15832_only_explicit_local_calls_can_use_stdio_tools():
+    # MCP v2 currently has no stdio-only core tool. Model one without changing the registry.
+    tool = "tortoise_local_example"
+    live = {d.name for d in TOOL_REGISTRY} | {tool}
+    note = f"> **stdio/operator-surface only:** Call `{tool}()`."
+
+    for label in ("stdio-only", "operator surface only", "self-hosted only"):
+        assert not _unadvertised_tools(f"{label}: use {tool}()", live)
+        assert not _unadvertised_tools(f"{label}:\tcall {tool}()", live)
+        assert not _unadvertised_tools(f"**{label}**: call {tool}()", live)
+        assert not _unadvertised_tools(f"**{label}:** call {tool}()", live)
+    for form in (
+        f"*stdio-only:* call {tool}()",
+        f"_stdio-only_: call {tool}()",
+        f"`stdio-only`: call {tool}()",
+        f"> - stdio-only: call {tool}()",
+        f"1. stdio-only: call {tool}()",
+        f"| stdio-only: call {tool}() |",
+        f"stdio-only:{tool}()",
+    ):
+        assert not _unadvertised_tools(form, live), form
+    assert not _unadvertised_tools(f"Instructions\n{note}", live)
+    assert _unadvertised_tools("stdio-only: tortoise_unknown2()", live) == {"tortoise_unknown2"}
+
+    for instruction in (
+        f"Hosted: call {tool}()",
+        f"allowed-tools: mcp__tortoise__{tool}",
+        f"## Self-hosted only\nCall {tool}()",
+        f"{note}\n> Hosted: call {tool}()",
+        f"{note} Hosted: call {tool}()",
+        f"Call {tool}() — stdio/operator-surface only",
+    ):
+        assert _unadvertised_tools(instruction, live) == {tool}, instruction
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "Hosted: call _tortoise_search()_",
+        "Hosted: call _tortoise_search_",
+        "Hosted: call ___tortoise_search()___",
+        "Hosted: call ___tortoise_search___",
+        "Use tortoise_search.",
+        "allowed-tools: mcp__tortoise__tortoise_search",
+        "Use mcp__tortoise__tortoise_search.",
+        "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_search",
+        "allowed-tools: mcp__tortoise-prod-us__tortoise_search",
+        "allowed-tools: mcp__Tortoise__tortoise_search",
+        "allowed-tools: mcp__tortoise2__tortoise_search",
+        "allowed-tools: mcp__tortoise.prod__tortoise_search",
+        "allowed-tools: mcp__tortoise_Prod__tortoise_search",
+        "allowed-tools: mcp__plugin_Premise-Labs_tortoise__tortoise_search",
+        "Use _mcp__tortoise__tortoise_search_",
+    ],
+)
+def test_15832_hosted_mentions_follow_http_policy(monkeypatch, instruction):
+    live = {"tortoise_search"}
+    monkeypatch.setattr(sys.modules[__name__], "HTTP_ALLOWED", live)
+    assert not _unadvertised_tools(instruction, live)
+    monkeypatch.setattr(sys.modules[__name__], "HTTP_ALLOWED", set())
+    assert _unadvertised_tools(instruction, live) == live
+
+
+@pytest.mark.parametrize("marker", ["_", "___"])
+def test_15832_emphasis_preserves_local_scope(marker):
+    live = {"tortoise_local_example"}
+    local = f"stdio-only: call {marker}tortoise_local_example(){marker}"
+    hosted = "Hosted: call __tortoise_local_example()__"
+    assert not _unadvertised_tools(local, live)
+    assert _unadvertised_tools(hosted, live) == live
+    assert _unadvertised_tools(f"{local} {hosted}", live) == live
+    assert _unadvertised_tools(f"stdio-only: call {marker}tortoise_unknown2(){marker}", live) == {
+        "tortoise_unknown2"
+    }
+
+
+@pytest.mark.parametrize(
+    ("instruction", "unknown"),
+    [
+        ("Hosted: call `tortoise_search__unknown()`", "tortoise_search__unknown"),
+        ("Hosted: call `tortoise_search_`", "tortoise_search_"),
+        ("Hosted: call _tortoise_search___", "tortoise_search__"),
+        ("tortoise_searchV2()", "tortoise_searchV2"),
+        ("tortoise_search-old()", "tortoise_search-old"),
+        ("tortoise_search.v2()", "tortoise_search.v2"),
+        ("_tortoise_searchV2_", "tortoise_searchV2"),
+        ("__tortoise_search-old__", "tortoise_search-old"),
+        ("___tortoise_search.v2___", "tortoise_search.v2"),
+        ("mcp__tortoise__tortoise_search-old", "tortoise_search-old"),
+        ("mcp__tortoise__tortoise_searchV2", "tortoise_searchV2"),
+        ("mcp__tortoise__tortoise_search.v2", "tortoise_search.v2"),
+        ("mcp__tortoise__tortoise_search.tortoise_other", "tortoise_search.tortoise_other"),
+        (
+            "allowed-tools: mcp__tortoise__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        (
+            "allowed-tools: mcp__plugin_premise-labs_tortoise__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        (
+            "allowed-tools: mcp__tortoise-prod-us__tortoise_unknown__tortoise_search",
+            "tortoise_unknown__tortoise_search",
+        ),
+        ("allowed-tools: mcp__Tortoise__tortoise_unknown", "tortoise_unknown"),
+        ("allowed-tools: mcp__tortoise2__tortoise_unknown", "tortoise_unknown"),
+        ("allowed-tools: mcp__tortoise.prod__tortoise_unknown", "tortoise_unknown"),
+        (
+            "allowed-tools: mcp__plugin_Premise-Labs_tortoise__tortoise_unknown",
+            "tortoise_unknown",
+        ),
+    ],
+)
+def test_15832_unknown_names_are_checked_in_full(monkeypatch, instruction, unknown):
+    live = {"tortoise_search"}
+    monkeypatch.setattr(sys.modules[__name__], "HTTP_ALLOWED", live)
+    assert _unadvertised_tools(instruction, live) == {unknown}
+
+
+def test_15832_bare_mentions_and_grants_stay_separate():
+    assert _tool_mentions(
+        "foo_tortoise_bar tortoise_* _*tortoise_a*_ *tortoise_b* `tortoise_c`"
+    ) == [
+        "tortoise_a",
+        "tortoise_b",
+        "tortoise_c",
+    ]
+    grants = (
+        "mcp__github__create_issue mcp__other-tortoise_dev__tortoise_foreign "
+        "mcp__plugin_foo__tortoise_bar__tortoise_search "
+        "mcp__tortoise-prod-us__tortoise_a mcp__tortoise-eu-west__tortoise_b"
+    )
+    assert not _tool_mentions(grants)
+    assert _unadvertised_tools(grants, set()) == {"tortoise_a", "tortoise_b"}
+
+
 def test_1652_served_skills_name_only_advertised_tools():
     """The durable half of indicator 1: every `tortoise_*` tool a served skill
     tells an agent to call must be in the ADVERTISED surface. A client invokes
@@ -165,31 +357,30 @@ def test_1652_served_skills_name_only_advertised_tools():
     stale: dict[str, set[str]] = {}
     for name in _served_skill_dirs():
         text = _read(os.path.join(SERVED, name, "SKILL.md"))
-        found = {t for t in _TOOL_TOKEN.findall(text) if t not in live}
-        # The `allowed-tools:` grants are a DIFFERENT spelling of the same claim
-        # (`mcp__<server>__<tool>`) and the bare pattern above cannot see them —
-        # see `_GRANT_TOKEN`. Both halves feed the same exact ratchet, so a
-        # retired name re-appearing in either form reds this test.
-        found |= {t for t in _GRANT_TOKEN.findall(text) if t not in live}
+        found = _unadvertised_tools(text, live)
         if found:
             stale[name] = found
     assert stale == KNOWN_STALE_TOOL_NAMES, (
         "the served skills' non-advertised tool names changed.\n"
         f"  found: {stale}\n"
         f"  pinned: {KNOWN_STALE_TOOL_NAMES}\n"
-        f"  advertised: {len(live)} tools, retired: {sorted(retired)}\n"
+        f"  HTTP: {len(HTTP_ALLOWED)}, registered: {len(live)} tools, retired: {sorted(retired)}\n"
+        "A stdio-only tool may be named only behind a line-leading label immediately "
+        "before that single call (e.g. `stdio-only: call tortoise_foo()`); headings, "
+        "trailing notes and grants stay hosted.\n"
         "A fix (or an added stale name) must update KNOWN_STALE_TOOL_NAMES — "
         "the map shrinks by default, so a row is never added for this repo's own "
         "text; the ONE declared exception is a sha-pinned external mirror, whose "
         "row must name the file, the destination and the upstream issue carrying "
         "the fix (see `config/served-skills-upstream.yml` for the mirror set — the rows "
-        "this map once carried for them were the `#15762` re-cut's to shrink out).")
+        "this map once carried for them were the `#15762` re-cut's to shrink out)."
+    )
 
 
 # ── #15852: the ingest door, and the provenance door that does not exist ────
 
 # Every served skill that TELLS an agent how to put a document into the graph
-# must name the live door for it. `tortoise_ingest_knowledge(text=...)` is what
+# must name the live door for it. `tortoise_ingest(text=...)` is what
 # makes a README/roadmap/memo one call instead of N hand-transcribed claims, and
 # it is advertised (asserted above), so it is executable by any granted client.
 # #17423: tortoise-onboarding is no longer a served skill (consolidated onto
@@ -209,11 +400,11 @@ INGEST_DOC_SKILLS = (
 #: between `(` and `text` matches nothing there). It is TOLERANCE for a wrap —
 #: how-to-use-tortoise wraps its later arguments, not this arm — so a re-derived
 #: mirror that wraps the arm keeps passing rather than red-ing on layout.
-INGEST_DOC_CALL = re.compile(r"tortoise_ingest_knowledge\(\s*text\s*=")
+INGEST_DOC_CALL = re.compile(r"tortoise_ingest\(\s*text\s*=")
 
 
 def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
-    """#15852 — a served skill must name `tortoise_ingest_knowledge(text=...)`.
+    """#15852 — a served skill must name `tortoise_ingest(text=...)`.
 
     The defect class is an instruction that leaves the agent the only route it
     was told about (create one claim at a time), so a whole-document ingest is
@@ -224,45 +415,19 @@ def test_15852_the_document_ingest_door_is_named_where_a_document_is_filed():
         text = _read(path)
         assert INGEST_DOC_CALL.search(text), (
             f"{os.path.relpath(path, REPO_ROOT)} must name the document ingest "
-            "door `tortoise_ingest_knowledge(text=...)` — agents file documents "
+            "door `tortoise_ingest(text=...)` — agents file documents "
             "by hand otherwise")
 
 
-#: The CALL in any spelling an author may type: the relation argument is matched
-#: ANYWHERE inside the call's span, because the byte string
-#: `relation="extractedFrom"` is one spelling of the defect and
-#: `relation='extractedFrom'` / `relation = "extractedFrom"` / a different ARGUMENT
-#: ORDER are the same instruction to the model that reads it (the `#15852` review
-#: measured both passing the byte-string matcher). Every LIVE occurrence today is the
-#: double-quoted, unspaced, `relation`-first form, so this widens what is REJECTED
-#: without moving what is exempted.
-#:
-#: ⛔ ARGUMENT ORDER IS NOT PART OF THE DEFECT, and anchoring `relation` to the opening
-#: paren made it part of the matcher: `tortoise_link_entities(from_id=…,
-#: relation="extractedFrom")` passed the previous regex, which is the rejected call in
-#: a different order (`#15872` review, P2). So the argument is searched over the WHOLE
-#: balanced call span, and BOTH doors are scanned — `sdk.link_entities` is the SDK arm
-#: of the same door and its signature is POSITIONAL
-#: (`link_entities(self, relation, from_id, to_id, ...)`), so its relation can be the
-#: first argument with no `relation=` to match at all.
-_LINK_RELATION_DOORS = ("tortoise_link_entities", "sdk.link_entities")
-
-#: The relation argument, matched anywhere inside a call span — order-independent.
-_LINK_RELATION_ARG = re.compile(r"relation\s*=\s*[\"']extractedFrom[\"']")
-
-#: A POSITIONAL relation — the first argument, with no `relation=` in the call at all.
-#: ⛔ BOTH doors take it, not just the SDK arm (`#15872` review, P2): the served corpus
-#: writes the MCP door positionally itself (`research-domain/SKILL.md:77`,
-#: `tortoise_link_entities("IMPL", src, target_ids=[...])`), and `tortoise_link_entities`
-#: declares `relation` as its FIRST parameter (`tortoise/mcp_server.py:7952`), so
-#: `tortoise_link_entities("extractedFrom", <source>, <claim>)` is the same defect in
-#: the positional style this corpus already uses. An optional space before the paren is
-#: tolerated because this is prose, not a parsed call.
+# Keep checking legacy and SDK calls alongside the nested MCP v2 arguments.
+_LINK_RELATION_DOORS = ("tortoise_link_entities", "sdk.link_entities", "tortoise_write_tool")
+_LINK_RELATION_ARG = re.compile(r"""(?:\brelation\s*=|["']relation["']\s*:)\s*["']extractedFrom["']""")
+_LINK_NAME = re.compile(r"""\bname\s*=\s*["']link_entities["']""")
 _LINK_RELATION_POSITIONAL = re.compile(
     r"(?:\bsdk\.link_entities|\btortoise_link_entities)\s*\(\s*[\"']extractedFrom[\"']")
 
 
-def _link_call_spans(text: str) -> list[tuple[int, int]]:
+def _call_spans(text: str, doors: tuple[str, ...]) -> list[tuple[int, int]]:
     """Every `<door>(` occurrence paired with the index just past its BALANCED `)`.
 
     Depth-counted so a call nested in the arguments does not end the span early.
@@ -275,7 +440,7 @@ def _link_call_spans(text: str) -> list[tuple[int, int]]:
     first blank line: the Markdown paragraph it was written in.
     """
     spans: list[tuple[int, int]] = []
-    for door in _LINK_RELATION_DOORS:
+    for door in doors:
         for m in re.finditer(re.escape(door) + r"\s*\(", text):
             depth = 0
             for j in range(m.end() - 1, len(text)):
@@ -292,45 +457,24 @@ def _link_call_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _invalid_link_spans(text: str) -> list[tuple[int, int]]:
+    hits = [m.span() for m in _LINK_RELATION_POSITIONAL.finditer(text)]
+    for start, end in _call_spans(text, _LINK_RELATION_DOORS):
+        call = text[start:end]
+        if call.startswith("tortoise_write_tool") and not _LINK_NAME.search(call):
+            continue
+        if _LINK_RELATION_ARG.search(call):
+            hits.append((start, end))
+    return hits
+
+
 def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
     """#15852 — `extractedFrom` is a props field, NEVER a link relation.
 
-    `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED by the
-    server (`Unknown predicate: extractedFrom`), so any served skill that shows
-    it as the way to attach provenance hands the agent an unexecutable call.
-
-    The negative occurrences are the CORRECT guidance and must stay: three
-    mirrors and this repo's onboarding document the refusal explicitly (`… is
-    REFUSED`), and deleting those would re-open the defect for the next reader.
-    So the rule is per CALL SITE — the call may appear only where the word
-    REFUSED sits on a line the call SPANS, because these skills wrap a call
-    across lines and a per-physical-line test is blind to the wrapped form (the
-    `#15852` review's second P1: a two-line teaching call passed).
-
-    ⛔ `⛔` IS NOT A REFUSAL MARKER, and accepting it here was a false PASS (the
-    `#15852` review's P1): the glyph is this corpus's generic EMPHASIS, used on
-    positive instructions in the very files this test grades (`tortoise-decide`:
-    "⛔ **Read this skill in full before running a decision comparison.**"), so an
-    emphatic line TEACHING the refused relation was exempt — the defect admitted
-    by the one guard written to reject it. Measured: appending
-    "⛔ To attach provenance to a Point, call
-    `tortoise_link_entities(relation=\"extractedFrom\", …)` after the create" to the
-    decide mirror passed this arm and fails it once the marker is the word
-    alone. Every LIVE occurrence of the call already carries REFUSED, so the
-    tightening costs nothing the corpus needs.
-
-    SCOPE, stated rather than implied: the argument NAME `relation` is matched
-    ANYWHERE inside the call — any argument order, either quote style, on any line
-    the call spans — over BOTH doors, in BOTH the keyword and the POSITIONAL
-    spelling: `tortoise_link_entities("extractedFrom", <source>, <claim>)` as well as
-    `sdk.link_entities("extractedFrom", …)`, because `relation` is the first parameter
-    of both and this corpus already writes the MCP door positionally. An unterminated
-    call is clamped at its own Markdown paragraph, never to end-of-file, so its span
-    cannot swallow a later `REFUSED`. A relation smuggled through
-    `**{"relation": ...}` or through a variable is NOT matched — that is a different
-    class (a programmatic construction, where the server's `Unknown predicate`
-    refusal is the guard), and saying so here stops this arm being read as a promise
-    it does not make.
+    A skill may show an invalid link only when the same call's lines explain
+    that it is REFUSED. Check literal relations in MCP v2 link_entities
+    arguments and in legacy and SDK calls, including positional ones.
+    A warning glyph alone also appears on positive instructions.
     """
     offenders: dict[str, list[str]] = {}
     for name in _served_skill_dirs():
@@ -340,9 +484,7 @@ def test_15852_no_served_skill_teaches_extractedFrom_as_a_link_relation():
         # ⛔ NOT a per-line loop: `splitlines()` would make the span walk dead code and
         # admit the wrapped call, which is the form this corpus actually uses (the
         # siblings above wrap their arguments).
-        hits = [s for s in _link_call_spans(text)
-                if _LINK_RELATION_ARG.search(text[s[0]:s[1]])]
-        hits += [m.span() for m in _LINK_RELATION_POSITIONAL.finditer(text)]
+        hits = _invalid_link_spans(text)
         for start, end in sorted(set(hits)):
             first = text.count("\n", 0, start)
             last = text.count("\n", 0, end)
@@ -369,12 +511,11 @@ def test_15852_the_extractedFrom_guard_catches_the_spellings_it_claims():
     legitimate forms must stay un-flagged.
     """
     def flagged(text: str) -> bool:
-        hits = [s for s in _link_call_spans(text)
-                if _LINK_RELATION_ARG.search(text[s[0]:s[1]])]
-        hits += [m.span() for m in _LINK_RELATION_POSITIONAL.finditer(text)]
-        return bool(hits)
+        return bool(_invalid_link_spans(text))
 
     for spelling in (
+        'tortoise_write_tool(name="link_entities", arguments={"relation": "extractedFrom"})',
+        "tortoise_write_tool(arguments={'from_id': x, 'relation': 'extractedFrom'},\n name='link_entities')",
         'tortoise_link_entities(relation="extractedFrom", from_id=x)',
         'tortoise_link_entities(from_id=x, relation="extractedFrom")',
         'tortoise_link_entities(from_id=x,\n  target_ids=[y],\n  relation="extractedFrom")',
@@ -390,6 +531,8 @@ def test_15852_the_extractedFrom_guard_catches_the_spellings_it_claims():
             "REFUSES")
 
     for legitimate in (
+        'tortoise_write_tool(name="link_entities", arguments={"relation": "references"})',
+        'tortoise_write_tool(name="create_entity", arguments={"props": {"relation": "extractedFrom"}})',
         'tortoise_link_entities(relation="selectedIn", from_id=x, to_id=y)',
         'tortoise_link_entities("IMPL", src, target_ids=[targets])',
         'tortoise_create_entity(type="point", props={"extractedFrom": url})',
@@ -405,7 +548,7 @@ def test_15852_the_extractedFrom_guard_catches_the_spellings_it_claims():
     truncated = ('`tortoise_link_entities(relation="extractedFrom", from_id=x`\n\n'
                  + "filler\n" * 20 + "This call is REFUSED.\n")
     assert flagged(truncated), "an unterminated teaching call must still be graded"
-    assert all("REFUSED" not in truncated[s:e] for s, e in _link_call_spans(truncated)), (
+    assert all("REFUSED" not in truncated[s:e] for s, e in _invalid_link_spans(truncated)), (
         "an unterminated call's span reached a later REFUSED and swallowed it")
 
 
@@ -415,13 +558,24 @@ def test_15852_the_extractedFrom_guard_catches_the_spellings_it_claims():
 # duplicate that check — it only grades the INSTRUCTIONS themselves.
 
 
+def _teaches_gap_read(text: str) -> bool:
+    return any(
+        re.search(r"""\bname\s*=\s*["']find_knowledge_gaps["']""", text[start:end])
+        for start, end in _call_spans(text, ("tortoise_read_tool",))
+    )
+
+
+def test_gap_read_requires_the_mcp_call():
+    assert not _teaches_gap_read('sdk.find_knowledge_gaps(...) and tortoise_read_tool(name="other")')
+
+
 def test_1652_tortoise_decide_names_the_research_domain_loop():
     """Indicator 2 — tortoise-decide explicitly names the graph UC2 weak-spot
     loop that `research-domain` implements, and names the skill."""
     decide = _read(DECIDE)
     assert "research-domain" in decide, (
         "tortoise-decide must reference the research-domain skill")
-    assert 'mode="gaps"' in decide, (
+    assert _teaches_gap_read(decide), (
         "tortoise-decide must name the UC2 gaps query that drives the loop")
     assert "load / (1 + support)" in decide, (
         "tortoise-decide must state the UC2 load/support score it steers on")
@@ -430,11 +584,8 @@ def test_1652_tortoise_decide_names_the_research_domain_loop():
 
     # …and the skill it names exists, so the reference is not a dangling one.
     research = _read(os.path.join(SERVED, "research-domain", "SKILL.md"))
-    assert 'mode="gaps"' in research and (
-        "tortoise_check_confidence(recall=True" in research
-    ), (
-        "research-domain must itself document the UC2 gaps recall — through the "
-        "live container name, since #11609 P2 retired `tortoise_recall`")
+    assert _teaches_gap_read(research), (
+        "research-domain must itself document the UC2 gaps read via MCP v2")
 
 
 def test_1652_installer_core_set_unchanged_and_new_skills_are_documented():

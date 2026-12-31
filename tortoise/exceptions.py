@@ -624,13 +624,21 @@ class WriteNotLandedError(RuntimeError):
     it" when a blind re-issue appends a SECOND delete record for one intent.
     The two doors state their own arms; every other door shares one message per
     condition.
+
+    A refused menu edge carries ``edge=(relation, from_id, to_id)``. Its
+    default ``record`` label, ``EdgeAdded``, describes the attempted operation.
+    A false creation result can precede event emission, so this label does
+    not identify a stored ``DirectEdgeCreated`` event or imply that earlier
+    writes in the call were rolled back.
     """
 
     def __init__(self, point_id: str, graph: str | None = None,
                  detail: str = "", *, record_committed: bool = False,
                  operation: str = "create_point",
                  record: str | None = None,
-                 destroy_verified: bool = False) -> None:
+                 destroy_verified: bool = False,
+                 edge: tuple[str, str, str] | None = None) -> None:
+        self.edge = edge
         self.point_id = point_id
         self.graph = graph
         self.operation = operation
@@ -640,7 +648,8 @@ class WriteNotLandedError(RuntimeError):
         # name a record this door never writes. A caller that omits `record`
         # must still get the true noun.
         self.record = record or (
-            "EntityMutated op=delete" if operation == "delete_point"
+            "EdgeAdded" if edge is not None
+            else "EntityMutated op=delete" if operation == "delete_point"
             else "PointRevised" if operation == "update_point"
             else "PointAdded")
         if record_committed and destroy_verified:
@@ -864,6 +873,19 @@ class WriteNotLandedError(RuntimeError):
                 "the Point is back (an issue while the node is absent returns "
                 "`False` and records nothing). Do not treat this call as a "
                 "completed delete."
+            )
+        elif edge is not None:
+            relation, from_id, to_id = edge
+            _headline = f"the {relation!r} edge {from_id!r} -> {to_id!r} did NOT confirm{_where}"
+            _cause = detail or (
+                f"edge creation for {relation!r} ({from_id!r} -> {to_id!r}) returned created=False"
+            )
+            _detail_is_cause = bool(detail)
+            _contract = (
+                "Earlier writes in this call (such as the decision node, earlier options, "
+                "or prior links) may already have committed; do NOT blindly re-issue the "
+                "whole operation (that can create duplicate entities). Inspect existing "
+                "graph/record state and repair only the missing link(s) before retrying."
             )
         else:
             _headline = f"the Point {point_id!r} was not committed{_where}"

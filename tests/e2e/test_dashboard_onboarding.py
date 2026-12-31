@@ -760,7 +760,7 @@ def _expect_left_wizard(page: Page) -> None:
     expect(page.locator(".wizard-prompt-card")).to_have_count(0, timeout=15_000)
     expect(page.get_by_text("You're all set")).to_have_count(0, timeout=15_000)
     expect(page.locator(".harness-family")).to_have_count(0, timeout=15_000)
-    expect(page.locator("[data-tab=keys]")).to_be_visible(timeout=15_000)
+    expect(page.locator('[data-tab="access"]')).to_be_visible(timeout=15_000)
     page.wait_for_timeout(400)  # bounded: one settle tick after the mount
 
 
@@ -956,7 +956,7 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     done.get_by_role("button", name="Which assumption should we test next?").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text("which assumption about our product")
     done.get_by_role("button", name="Import repository docs and decisions").click()
-    expect(done.locator(".wizard-prompt-text")).to_contain_text("tortoise_ingest_knowledge")
+    expect(done.locator(".wizard-prompt-text")).to_contain_text("tortoise_ingest")
     done.get_by_role("button", name="Should we build or buy?").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "build a capability in-house or adopt an existing tool", timeout=5_000)
@@ -1970,11 +1970,12 @@ def test_account_switch_keeps_the_address_but_not_local_setup(page: Page, signou
     page.goto(DASHBOARD_URL + "#settings-memory-heading", wait_until="domcontentloaded")
     expect(page.locator("#settings-memory-heading")).to_be_focused(timeout=10_000)
     expect(page).to_have_url(re.compile(r"#settings-memory-heading$"))
-    keys = page.get_by_role("heading", name="API Keys", exact=True)
+    keys = page.get_by_role("heading", name="Agents & Keys", exact=True)
     setup = page.get_by_role("button", name="Setup", exact=True)
-    page.locator('button[data-tab="keys"]').click()
+    page.locator('button[data-tab="access"]').click()
+    page.locator('[data-access-subtab="agents"]').click()
     expect(keys).to_be_visible()
-    expect(page).to_have_url(re.compile(r"#/keys$"))
+    expect(page).to_have_url(re.compile(r"#/access/agents$"))
 
     def open_instructions(*, delayed=None):
         setup.click()
@@ -2041,7 +2042,7 @@ def test_account_switch_keeps_the_address_but_not_local_setup(page: Page, signou
         expect(page.get_by_text("Checking your session…", exact=True)).to_be_visible()
         expect(local).to_have_count(0)
         expect(create).to_have_count(0)
-        expect(page).to_have_url(re.compile(r"#/keys$"))
+        expect(page).to_have_url(re.compile(r"#/access/agents$"))
     else:
         older = focus()
         respond(focus(), 200, "setup-a")
@@ -2066,7 +2067,7 @@ def test_account_switch_keeps_the_address_but_not_local_setup(page: Page, signou
     for pending in held:
         respond(pending, 200, "setup-b")
     expect(keys).to_be_visible(timeout=10_000)
-    expect(page).to_have_url(re.compile(r"#/keys$"))
+    expect(page).to_have_url(re.compile(r"#/access/agents$"))
     menu = page.get_by_role("button", name=re.compile("^Account menu"))
     menu.click()
     expect(page.get_by_role("group", name="Account identity")).to_contain_text("setup-b@example.test")
@@ -2123,7 +2124,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     verify = page.get_by_role("region", name="the verify prompt for Antigravity")
     expect(verify).to_contain_text("org_" + projection["org_id"])
     text = verify.inner_text()
-    assert text.index('section="graphs"') < text.index("stop without writing") < text.index("tortoise_create_entity")
+    assert text.index('section": "graphs"') < text.index("stop without writing") < text.index("tortoise_admin_tool")
     local.check()
     expect(recording).to_be_visible()
     expect(recheck).to_be_visible()
@@ -2134,7 +2135,8 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
 
     # The Keys tab has its own 402 state. Reopen setup with that state intact.
     page.get_by_role("button", name="Open my dashboard").click()
-    page.locator('[data-tab="keys"]').click()
+    page.locator('[data-tab="access"]').click()
+    page.locator('[data-access-subtab="agents"]').click()
     page.get_by_role("button", name="+ New key").click()
     page.get_by_label("New key name").fill("test key")
     page.get_by_role("button", name="Create key", exact=True).click()

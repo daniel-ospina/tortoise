@@ -131,7 +131,9 @@ def _dispatched_sections(monkeypatch, candidates) -> set[str]:
     for door in OVERVIEW_DOORS:
         monkeypatch.setattr(ms, f"tortoise_{door}", record(door))
 
-    # …and the ONE arm that does not go through a module door: #15195's `choices`
+    monkeypatch.setattr(ms, "_graph_discovery", record("graph_metadata"))
+
+    # The choices arm is also dispatched outside those module doors. #15195's `choices`
     # calls `_safe(_get_org_sdk().graph_overview, …)` from the chain ITSELF. Its route
     # is `_safe` -> the org SDK, so no `tortoise_*` substitution can see it, and
     # leaving it unsubstituted read the auth gate inside `_safe` (which refuses before
@@ -158,6 +160,7 @@ def _dispatched_sections(monkeypatch, candidates) -> set[str]:
     return dispatched
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 graph_overview container")
 class TestDeclaration:
     def test_the_container_is_on_the_advertised_surface(self):
         assert CONTAINER in {t.name for t in TOOL_REGISTRY}
@@ -182,6 +185,7 @@ class TestDeclaration:
         assert entry.writes is False
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 graph_overview container")
 class TestSectionOnlyMembers:
     """The set is EMPTY, and the member that left it left for the right reason.
 
@@ -300,6 +304,7 @@ def _directs_to(description: str, name: str) -> bool:
     return re.search(rf"\buse {re.escape(name)}(?![A-Za-z0-9_])", description) is not None
 
 
+@pytest.mark.skip(reason="MCP v2 clean break (#17543): pre-v2 graph_overview container")
 class TestEveryPointerResolvesInOneHop:
     @pytest.mark.parametrize("name", sorted(RETIRED_INTO_CONTAINER | set(REPOINTED)))
     def test_pointer_names_the_container(self, name):

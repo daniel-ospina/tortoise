@@ -553,6 +553,42 @@ def test_eval_track4_structural_contradiction_forms_and_clean_baseline(drift_env
         sdk.close()
 
 
+def test_signals_stay_with_the_requested_entity_and_visible_sources(drift_env):
+    """#17754: even a caller who sees both neighborhoods must get only one."""
+    from tortoise.projection_eviction import _graph_query
+
+    _, _, seed_sdk, _ = drift_env
+    with contextlib.closing(seed_sdk()) as sdk:
+        proj = sdk._get_proj()
+        fetch = canonical_drift.fetch_entity_signals
+        observed = "2025-01-01T00:00:00+00:00"
+        url = "https://signals.example.test/target"
+        _graph_query(
+            proj.g,
+            "CREATE (o:Object {id:'obj'})<-[:aboutObject]-(p:Point {id:'claim'}), "
+            "(p)-[:extractedFrom]->(:Source {id:'evidence', credibilityTier:'T1', sourceDate:$ts}), "
+            "(o)<-[:aboutObject]-(:Point {id:'private'}), "
+            "(o)<-[:aboutObject]-(:Point {id:'old', status:'retracted'}), "
+            "(:Event {id:'primary', eventId:'event'})<-[:aboutEvent]-(:Point {id:'other'}), "
+            "(:Source {id:'doc', url:$url})-[:mentions]->(:Point {id:'mentioned'})",
+            {"ts": observed, "url": url},
+        )
+
+        signals = {s["id"]: s for s in fetch(proj, "obj")}
+        assert set(signals) == {"claim", "private"}
+        assert signals["claim"]["credibility_tier"] == "T1"
+        assert signals["claim"]["observed_at"] == observed
+        assert [s["id"] for s in fetch(proj, "event")] == ["other"]
+        assert [s["id"] for s in fetch(proj, url)] == ["mentioned"]
+        assert fetch(proj, "missing") == []
+
+        visible = _StaticVisibility({"obj", "claim", "old", "other", "mentioned"})
+        [claim] = fetch(proj, "obj", visibility=visible)
+        assert claim["id"] == "claim"
+        assert claim["credibility_tier"] is None
+        assert claim["observed_at"] is None
+
+
 def test_eval_track4_provenance_source_clock_prevents_backfill_refresh(drift_env):
     """A late-backfilled Point/Event created after sync must be dated by its
     evidence clock (own or caller-visible provenance :Source.sourceDate), not
@@ -1097,7 +1133,7 @@ def test_eval_track4_drawer_drift_deep_link_and_zero_new_mcp_tools(tmp_path, mon
     try:
         ent_id = _create_canonical(
             sdk, "Deep Link Target", system="External Tracker", external_id="EXT-555",
-            object_kind="core:Product",
+            object_kind="product-strategy:product",
         )["id"]
         sig_id = _attach_source_signal(
             sdk, ent_id, slug="deeplink-sig", text="Contradiction for deep link",
@@ -1147,7 +1183,7 @@ def test_eval_track4_drawer_drift_deep_link_and_zero_new_mcp_tools(tmp_path, mon
         # Goals/work-routed canonical entity carries canonicalDrift too
         goal_id = _create_canonical(
             sdk, "Deep Link Goal", system="External Tracker", external_id="EXT-556",
-            object_kind="core:Goal",
+            object_kind="core:goal",
         )["id"]
         _attach_source_signal(
             sdk, goal_id, slug="deeplink-goal-sig", text="Goal contradiction",
@@ -1252,3 +1288,54 @@ def test_eval_track4_canonical_system_registry_is_provider_agnostic():
     assert binding is not None
     assert binding["external_id"] == "X-1"
     assert binding["system_name"] == "External Tracker"
+
+
+def test_drift_actions_and_existing_sync_log_original_signal(drift_env, monkeypatch):
+    import json
+
+    from tests.test_reconciliation_feedback import pending, submit
+
+    client, _, seed, _ = drift_env
+    sdk = seed()
+    try:
+        eid = _create_canonical(sdk, "Writeback Target", system="External Tracker", external_id="GH-700")["id"]
+        _attach_source_signal(
+            sdk, eid, slug="wb-signal", text="Account said the deal slipped", tier="T1", observed_at=_days_ago(1)
+        )
+        monkeypatch.setattr(
+            sm_routes, "_resolve_write_authority", lambda _: _ScopedWritebackPolicy({eid})
+        )
+        (item,) = pending(client, "drift")
+        for action in ("snooze", "dismiss"):
+            res = submit(client, item, action)
+            assert not pending(client, "drift")
+            submit(client, item, "undo", undo_id=res["undo_id"])
+            assert pending(client, "drift")
+        for action in ("snooze", "restore", "dismiss", "restore"):
+            response = client.post(f"/v1/sense-making/drift/{eid}/{action}", json={})
+            assert response.status_code == 200, response.text
+        for snoozed in (True, False):
+            response = client.post(f"/v1/sense-making/drift/{eid}/snooze", json={"snoozed": snoozed})
+            assert response.status_code == 200, response.text
+        rows = sdk._get_proj().g.ro_query(
+            "MATCH (f:ReconciliationFeedback) WHERE f.undone IS NOT NULL RETURN f.snapshot"
+        ).result_set
+        assert len(rows) == 5
+        for (raw,) in rows:
+            label = json.loads(raw)
+            assert label["pair_ids"] == item["pair_ids"]
+            assert label["features"]["signal_count"] == 1
+        sync = client.post(f"/v1/sense-making/drift/{eid}/writeback", json={})
+        assert sync.status_code == 200, sync.text
+        assert sync.json()["writeback"]["dry_run"]
+        assert "undo_id" not in sync.json()
+        (row,) = (
+            sdk._get_proj()
+            .g.ro_query("MATCH (f:ReconciliationFeedback {verdict:'sync'}) RETURN f.snapshot")
+            .result_set
+        )
+        snapshot = json.loads(row[0])
+        assert snapshot["pair_ids"] == item["pair_ids"]
+        assert snapshot["features"]["signal_count"] == 1
+    finally:
+        sdk.close()

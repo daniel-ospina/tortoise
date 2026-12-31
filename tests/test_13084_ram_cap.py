@@ -247,6 +247,9 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/hosted_api.py", "create_point", "points"),
     ("tortoise/hosted_api.py", "create_api_key", "api_keys"),
     ("tortoise/hosted_api.py", "rotate_api_key", "api_keys"),
+    # #16645: the POST document upload handler gates `points` before writing;
+    # already red on the base, declared here so the guard tracks it.
+    ("tortoise/hosted_api.py", "ingest_document_upload", "points"),
     # #10133: the CAPTURE door's gate chain — the vacuous `sessions` proxy was
     # replaced by `_check_capture_limits_off_loop` -> `_check_capture_limits`
     # -> `quota.enforce_capture_limits` (checks `max_points` presence +
@@ -282,11 +285,13 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     # its caller's resource, so `None` like the other seams.
     ("tortoise/mcp_server.py", "_gated_body", None),
     ("tortoise/mcp_server.py", "tortoise_onboarding_demo_create", None),
-    # the gate itself: the one production call (shared by `enforce_org_limit`
-    # and `enforce_capture_limits`, #10133), plus the observed-only report
+    # the gate itself: the production calls (`enforce_org_limit`,
+    # `enforce_capture_limits` #10133, and the pre-extraction ledger check
+    # #10776/#10949), plus the observed-only report
     ("tortoise/quota.py", "_enforce_ruled_allowances", None),
     ("tortoise/quota.py", "enforce_org_limit", None),
     ("tortoise/quota.py", "enforce_capture_limits", "sessions"),
+    ("tortoise/quota.py", "check_extraction_allowance", "sessions"),
     ("tortoise/quota.py", "org_quota_state", None),
     # #1843: issue impact analysis is a WRITE door — it mints non-episodic
     # :Point nodes from document-mode extraction, gated on the points quota.

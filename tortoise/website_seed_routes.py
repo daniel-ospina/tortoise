@@ -59,8 +59,17 @@ def _effective_seed_limits(org_id: str, limits: dict[str, Any]) -> dict[str, Any
     from tortoise.allowance_gate import ALLOWANCE_KEYS
 
     key = ALLOWANCE_KEYS["capture_extraction"]
-    if key in limits:
+    starter = limits.get("_extraction_is_monthly") is False
+    if key in limits and not starter:
         return limits
+    if not starter and "_extraction_token_allowance" in limits:
+        from tortoise.quota import extraction_overage_available
+
+        if extraction_overage_available(org_id):
+            # The armed ledger owns both the included allowance and paid
+            # overage; injecting the onboarding default here would cap a paying
+            # org at 120k tokens and bypass the wallet.
+            return limits
     raw_grants = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "")
     if raw_grants.strip():
         try:
@@ -79,7 +88,8 @@ def _effective_seed_limits(org_id: str, limits: dict[str, Any]) -> dict[str, Any
             budget = 0
         else:
             budget = parsed if 0 <= parsed <= _MAX_ONBOARDING_TOKEN_BUDGET else 0
-    return {**limits, key: budget}
+    # Keep the onboarding grant separate from the shared lifetime ceiling.
+    return {**limits, ("_document_token_grant" if starter else key): budget}
 
 _SAFE_ERROR_MESSAGES = {
     "invalid_url": "Enter a full public website URL.",

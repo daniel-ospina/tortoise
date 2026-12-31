@@ -349,7 +349,7 @@ class TestResolveEntityId:
         p = sdk._create_point("statement", "A claim", authoredBy=subj["id"])
         # The chain is not an EP surface: the posterior gate is opted out, exactly as
         # `_check_confidence_provenance` (mcp_server) does the same for the live door.
-        out = sdk.check_confidence(p["id"], include_provenance=True,
+        out = sdk._check_confidence(p["id"], include_provenance=True,
             require_calibration=False)['provenance']
         assert out["subject"] is not None
         assert out["subject"]["name"] == "pi-agent"
@@ -359,7 +359,7 @@ class TestResolveEntityId:
         sdk._create_subject("El Dato Team", "team")
         p = sdk._create_point("statement", "B claim",
                              authoredBy="el dato team")
-        out = sdk.check_confidence(p["id"], include_provenance=True,
+        out = sdk._check_confidence(p["id"], include_provenance=True,
             require_calibration=False)['provenance']
         assert out["subject"] is not None
         assert out["subject"]["name"] == "El Dato Team"
@@ -371,7 +371,7 @@ class TestResolveEntityId:
         _create_subject_rows(sdk, "dup", ["sub-a", "sub-b"])
         p = sdk._create_point("statement", "C claim", authoredBy="DUP")
         with pytest.raises(AmbiguousEntityName):
-            sdk.check_confidence(p["id"], include_provenance=True,
+            sdk._check_confidence(p["id"], include_provenance=True,
                 require_calibration=False)['provenance']
 
     def test_provenance_terminal_author_refused_and_recorded(self, sdk_factory):
@@ -385,7 +385,7 @@ class TestResolveEntityId:
             "status:'retracted'})")
         p = sdk._create_point("statement", "D claim",
                              authoredBy="ghost-author")
-        out = sdk.check_confidence(p["id"], include_provenance=True,
+        out = sdk._check_confidence(p["id"], include_provenance=True,
             require_calibration=False)['provenance']
         assert out["subject"] is None
         assert [e.shape for e in non_folded_entries()] == ["no-live-holder"]
@@ -439,8 +439,8 @@ class TestFileHumanApproval:
     def test_single_live_name_resolves(self, sdk_factory):
         sdk = sdk_factory()
         sdk._create_subject("approver-x", "analyst")
-        obj = sdk._create_object("artifact-x", "thing")
-        result = sdk.record_decision(
+        obj = sdk._create_object("artifact-x")
+        result = sdk._record_decision(
             approver_id="approver-x", artifact_id="artifact-x",
             point_ids=[self._claim(sdk)["id"]])
         assert result["event_id"]
@@ -463,7 +463,7 @@ class TestFileHumanApproval:
         sdk = sdk_factory()
         sdk._create_subject("approver-d", "analyst")
         doc = sdk._create_document("artifact-doc", "artifact")
-        result = sdk.record_decision(
+        result = sdk._record_decision(
             approver_id="approver-d", artifact_id=doc["id"],
             point_ids=[self._claim(sdk)["id"]])
         assert result["event_id"]
@@ -483,9 +483,9 @@ class TestFileHumanApproval:
                      "subjectKind:'person', status:'live'})")
         proj.g.query("CREATE (n:Source {id:'src-1', url:'alice', "
                      "status:'live'})")
-        obj = sdk._create_object("artifact-w", "thing")
+        obj = sdk._create_object("artifact-w")
         with pytest.raises(AmbiguousEntityName):
-            sdk.record_decision(
+            sdk._record_decision(
                 approver_id="alice", artifact_id=obj["id"],
                 point_ids=[self._claim(sdk)["id"]])
         assert [e.shape for e in non_folded_entries()] == ["endpoint-collision"]
@@ -497,9 +497,9 @@ class TestFileHumanApproval:
         proj = sdk._get_proj()
         proj.g.query("CREATE (s:Subject {id:'X', name:'n1', status:'live'})")
         proj.g.query("CREATE (s:Subject {id:'X', name:'n2', status:'live'})")
-        obj = sdk._create_object("artifact-q", "thing")
+        obj = sdk._create_object("artifact-q")
         with pytest.raises(AmbiguousEntityName):
-            sdk.record_decision(
+            sdk._record_decision(
                 approver_id="n1", artifact_id=obj["id"],
                 point_ids=[self._claim(sdk)["id"]])
 
@@ -508,7 +508,7 @@ class TestFileHumanApproval:
         _create_subject_rows(sdk, "approver-dup", ["sub-a", "sub-b"])
         doc = sdk._create_document("artifact-y", "artifact")
         with pytest.raises(AmbiguousEntityName):
-            sdk.record_decision(
+            sdk._record_decision(
                 approver_id="approver-dup", artifact_id=doc["id"],
                 point_ids=[self._claim(sdk)["id"]])
 
@@ -517,7 +517,7 @@ class TestFileHumanApproval:
         sdk._create_subject("approver-z", "analyst")
         _create_object_rows(sdk, "artifact-dup", ["obj-a", "obj-b"])
         with pytest.raises(AmbiguousEntityName):
-            sdk.record_decision(
+            sdk._record_decision(
                 approver_id="approver-z", artifact_id="artifact-dup",
                 point_ids=[self._claim(sdk)["id"]])
 
@@ -746,6 +746,39 @@ class TestThe12120NameKeySpaceHelper:
         finally:
             sdk.close()
 
+    def test_a_stale_canonical_collider_is_dropped_by_the_row_filter(
+            self, sdk_factory):
+        """#17487: the clause alone matches a stale canonical; the reader filter
+        drops the different entity in both directions."""
+        from tortoise.entity_identity import (
+            name_key_space_same_entity,
+            name_space_row_ok,
+        )
+
+        sdk = sdk_factory()
+        try:
+            g = sdk._get_proj().g
+            g.query(
+                "CREATE (a:Object {id:'legacy-cpp', name:'C++', "
+                "canonical_name:'c', objectKind:'other', status:'live'}) "
+                "CREATE (b:Object {id:'c-lang', name:'C', "
+                "canonical_name:'c', objectKind:'other', status:'live'})")
+
+            def holders(name):
+                clause, params = name_key_space_same_entity("o", name)
+                rows = g.query(
+                    f"MATCH (o:Object) WHERE {clause} "
+                    "RETURN o.name, o.canonical_name, o.aliases",
+                    params=params).result_set
+                return sorted(
+                    r[0] for r in rows
+                    if r and name_space_row_ok(r[0], r[1], r[2], name))
+
+            assert holders("C") == ["C"]
+            assert holders("c++") == ["C++"]
+        finally:
+            sdk.close()
+
 
 class TestThe12244ANonStringHolderIsNotAnswered:
     """A NON-STRING holder id is not answered, so it cannot name a STRING TWIN.
@@ -965,6 +998,11 @@ _FSTRING_LABEL = re.compile(
 #      (the deletion is the load-bearing part: the census then enforces the
 #      writer's space at these sites), not widened.
 _ALLOWED_OPERATOR = {
+    'tortoise/entity_resolver.py': {
+        # Main-red allowlist: the #3633 operator-form identity read in
+        # origin/main's resolver — owned by S3 identity/resolver.
+        'rows = graph.query( f"MATCH (n:{label}) " "WHERE n.id IS NOT NULL " f"AND {_terminal_entity_predicate(label)} " "AND (n.canonical_name = $k OR " f" {legacy_clause}" " (typeof(n.aliases) = \'List\' AND $k IN n.aliases)) " "RETURN n.id, n.name, n.canonical_name, " " (typeof(n.aliases) = \'List\' AND $k IN n.aliases), " " n.aliases, n.aliasSources", params=params, ).result_set': 1,
+    },
     'tortoise/assembly.py': {
         # B: route-then-refuse NAME arm (a candidate set, refusal per ref).
         'name_rows = proj.g.query( "MATCH (o:Object) " "WHERE o.name IN $names " f"{status_filter}" "RETURN o.id, o.name", params={"names": names}).result_set': 1,
@@ -1041,12 +1079,12 @@ _ALLOWED_OPERATOR = {
         '_s_exact = f"({_s_exact}) AND s.name = $exact"': 1,
         '_o_exact = f"({_o_exact}) AND o.name = $exact"': 1,
         # B: #17209 (main-red allowlist; root commit #17379/#17198): bundle
-        # endpoint identity CANDIDATE ENUMERATION. The read returns every live
-        # carrier matching the bundle's spelling space; callers resolve only a
-        # single holder and mint a fresh entity otherwise — never a silent pick.
+        # endpoint identity CANDIDATE ENUMERATION. Replay checks isClosed and
+        # pipelineSlot in declaration order because earlier updates can close
+        # or reopen a matching carrier. Only a unique live holder resolves.
         # Both label arms are the same disposition and count (1 each).
-        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Object) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR (n.status <> \'archived\' AND n.status <> \'deprecated\' AND n.status <> \'outdated\' AND n.status <> \'retracted\' AND n.status <> \'superseded\')) " " AND coalesce(n.outdated, false) = false " " AND coalesce(n.isClosed, false) = false " " AND coalesce(n.pipelineSlot, \'\') <> \'terminal\' " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources", params={"spellings": sp_list, "folded": fd_list}, ).result_set': 1,
-        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Subject) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR (n.status <> \'archived\' AND n.status <> \'deprecated\' AND n.status <> \'outdated\' AND n.status <> \'retracted\' AND n.status <> \'superseded\')) " " AND coalesce(n.outdated, false) = false " " AND coalesce(n.isClosed, false) = false " " AND coalesce(n.pipelineSlot, \'\') <> \'terminal\' " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources", params={"spellings": sp_list, "folded": fd_list}, ).result_set': 1,
+        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Object) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR n.canonical_name IN $legacy " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR NOT (n.status IN $ended)) " " AND coalesce(n.outdated, false) = false " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources, n.isClosed, n.pipelineSlot", params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list, "ended": ended_statuses}, ).result_set': 1,
+        'raw_ent_rows = proj.g.ro_query( "MATCH (n:Subject) " "WHERE (n.name IN $spellings " " OR n.canonical_name IN $spellings " " OR n.canonical_name IN $legacy " " OR (typeof(n.aliases) = \'List\' AND any(a IN n.aliases WHERE a IN $folded))) " " AND (n.status IS NULL OR NOT (n.status IN $ended)) " " AND coalesce(n.outdated, false) = false " "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from, " "n.aliasSources, n.isClosed, n.pipelineSlot", params={"spellings": sp_list, "folded": fd_list, "legacy": lg_list, "ended": ended_statuses}, ).result_set': 1,
     },
     # #12120 review round 3: ONE new operator-form read, in each of the three
     # `aboutObject` attachment sites — an exactness NARROWING, never an identity
@@ -1481,7 +1519,7 @@ class TestThe12120BlankNameBlindSpot:
         sdk = sdk_factory()
         try:
             g = sdk._get_proj().g
-            made = sdk._create_object("   ", "document")
+            made = sdk._create_object("   ")
             assert made and made.get("name") == "   ", made
             # read back BY ID: the point of the test is that equality cannot.
             row = g.query("MATCH (o:Object {id:$id}) RETURN o.name, size(o.name)",

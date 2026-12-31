@@ -59,7 +59,7 @@ BASELINE_DOC = ROOT / "docs" / "product" / "sdk-surface-baseline.md"
 #: by any two lists of the same length, and the whole point is that this number is the
 #: owner's ruling and not a coincidence of the file.
 # 40 -> 42 on 2026-12-22: owner ruling (#16915) added SDK-only rows 41-42.
-APPROVED_COUNT = 42
+APPROVED_COUNT = 37
 
 
 def _declaration() -> dict:
@@ -252,7 +252,7 @@ def test_the_gate_is_GREEN_on_todays_surface_and_still_names_a_synthesized_gap()
     # privatised in one pass, so the surplus set empties rather than moving. `absent` stays 0
     # (a surplus departure is not an approved name), and the approved 40 does not move.
     # 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
-    assert len(live) == 41, "the live surface moved — update this premise (it pins today's state)"
+    assert len(live) == 36, "the live surface moved — update this premise (it pins today's state)"
 
     # ⛔ 0 is the DELIVERABLE of this epic, not an accident: the live class is now exactly the
     # declaration. These two literals going UP again means surplus came back (or an approved
@@ -596,7 +596,11 @@ def test_loading_the_declaration_by_path_does_not_shadow_star_import():
     surface.load_declaration()  # the supported way to read it
     assert "__all__" not in vars(tortoise)
     # And the trap is real, not hypothetical — it is why the loader avoids the dotted name.
-    importlib.import_module("tortoise.__all__")
-    with pytest.raises(TypeError):
-        exec("from tortoise import *", {})  # proving the trap exists
-    delattr(tortoise, "__all__")
+    try:
+        importlib.import_module("tortoise.__all__")
+        with pytest.raises(TypeError):
+            exec("from tortoise import *", {})  # proving the trap exists
+    finally:
+        if "__all__" in vars(tortoise):
+            delattr(tortoise, "__all__")
+        sys.modules.pop("tortoise.__all__", None)

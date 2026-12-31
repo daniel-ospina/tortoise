@@ -413,7 +413,7 @@ def test_index_path_document_link_records_the_version_read(tmp_path):
     (corpus / "spec.md").write_text("---\ntitle: Spec\n---\nBody text about the spec.")
     sdk = TortoiseSDK(_tmp("test.db"))
     try:
-        sdk.index_sources_from_directory(str(corpus), extract_metadata=False)
+        sdk._index_sources_from_directory(str(corpus), extract_metadata=False)
         proj = sdk._get_proj()
         rows = proj.g.query(
             "MATCH (a:Source)-[r:references]->(b:Source) "
@@ -463,50 +463,40 @@ def test_document_call_sites_express_derivation_not_containment():
         "tortoise/hosted_api.py",
         "tortoise/sdk.py",
     )
+    def scoped_sites(node, scope=None):
+        # A same-named local in a different function cannot supply this
+        # writer's label, even when both functions are in the same class.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = node
+        if isinstance(node, (ast.Assign, ast.Call)):
+            yield scope, node
+        for child in ast.iter_child_nodes(node):
+            yield from scoped_sites(child, scope)
+
     literal_labels: list[tuple[str, int, str]] = []
     for rel in files:
         tree = ast.parse((root / rel).read_text(encoding="utf-8"))
-        # ⛔ #12901 FINAL batch: there are TWO methods that make a derivation link
-        # at a document call site — the PROJECTION's `link_source_to_entity`
-        # (`proj.link_source_to_entity(...)`, unchanged) and the SDK's, which the
-        # batch PRIVATISED to `_link_source_to_entity` (`sdk._link_source_to_entity(
-        # url, doc_id, "Document")` in `hosted_api`). Matching only the public
-        # spelling dropped that site from the population — the count went 3 -> 2
-        # while the site was still there — which is the "re-point this pin" arm of
-        # the assertion below firing exactly as intended.
-        calls = [n for n in ast.walk(tree)
-                 if isinstance(n, ast.Call)
-                 and isinstance(n.func, ast.Attribute)
-                 and n.func.attr in ("link_source_to_entity",
-                                     "_link_source_to_entity")]
-        # The label VARIABLES that reach a document call site's third argument.
-        # The conditional-assignment arm below must be scoped to these: a bare
-        # `label = A if c else B` is not a document call site, and matching every
-        # such assignment picks up writers that pass their label somewhere else
-        # entirely (``hosted_api``'s name-refusal probe passes it to
-        # ``refuse_ambiguous_create``, where neither ``Subject`` nor ``Object`` is
-        # a derivation label and neither should be — #9876).
-        call_label_names = {
-            arg.id for n in calls if len(n.args) >= 3
-            for arg in (n.args[2],) if isinstance(arg, ast.Name)}
-        for node in ast.walk(tree):
-            if (
-                node in calls
-                and len(node.args) >= 3
-                and isinstance(node.args[2], ast.Constant)
-                and isinstance(node.args[2].value, str)
-            ):
-                literal_labels.append((rel, node.lineno, node.args[2].value))
-            # the doc classifier of the ingest path picks its label conditionally
-            if (
-                isinstance(node, ast.Assign)
-                and isinstance(node.value, ast.IfExp)
-                and isinstance(node.value.orelse, ast.Constant)
-                and isinstance(node.value.orelse.value, str)
-                and any(isinstance(t, ast.Name) and t.id in call_label_names
-                        for t in node.targets)
-            ):
-                literal_labels.append((rel, node.lineno, node.value.orelse.value))
+        call_label_names = set()
+        conditional_labels = []
+        for scope, node in scoped_sites(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("link_source_to_entity", "_link_source_to_entity")
+                    and len(node.args) >= 3):
+                label = node.args[2]
+                if isinstance(label, ast.Constant) and isinstance(label.value, str):
+                    literal_labels.append((rel, node.lineno, label.value))
+                elif isinstance(label, ast.Name):
+                    call_label_names.add((scope, label.id))
+            # The ingest classifier chooses the document label in its else arm.
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.IfExp):
+                fallback = node.value.orelse
+                if isinstance(fallback, ast.Constant) and isinstance(fallback.value, str):
+                    conditional_labels.append((scope, node, fallback.value))
+
+        for scope, assignment, value in conditional_labels:
+            if any(isinstance(t, ast.Name) and (scope, t.id) in call_label_names
+                   for t in assignment.targets):
+                literal_labels.append((rel, assignment.lineno, value))
 
     non_derivation = [t for t in literal_labels if t[2] not in _DERIVATION_REFERENCES_LABELS]
     assert not non_derivation, (

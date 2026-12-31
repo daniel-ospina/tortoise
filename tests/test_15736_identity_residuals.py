@@ -65,7 +65,7 @@ def test_rename_and_rebuild_invariance(sdk_env):
     proj = sdk._get_proj()
 
     subj_id = sdk._create_subject("Original Subj", "org")["id"]
-    obj_id = sdk._create_object("Original Obj", "document")["id"]
+    obj_id = sdk._create_object("Original Obj")["id"]
     ev_id = sdk._create_event("Original Event", "decision")["id"]
     src_res = sdk.register_source(
         "https://example.test/v1/doc", "document", title="Doc v1",
@@ -92,7 +92,8 @@ def test_rename_and_rebuild_invariance(sdk_env):
     assert proj.create_about_edge(p_old, doc_id, "aboutDocument")
 
     # Supersede p_old -> p_new: DirectEdgeRepoint must emit canonical id keys
-    sdk._supersede_point(p_old, p_new)
+    # (#16672: bypass 3-band probabilistic gate to test direct lock-in & edge transfer).
+    sdk._supersede_point(p_old, p_new, _bypass_probabilistic_gate=True)
 
     # Rename Subject, Object, Event, and Point targets AFTER supersede
     sdk.update_knowledge(subj_id, name="Renamed Subj")
@@ -208,7 +209,7 @@ def test_12047_fa_approve_merge_survives_alias_reregistration(sdk_env):
     sdk, _, _ = sdk_env
     acme_id = sdk.create_entity("subject", "Acme Holdings", props={"subjectKind": "org"})["node"]["id"]
     team_id = sdk.create_entity("subject", "the team", props={"subjectKind": "org"})["node"]["id"]
-    merged = sdk.approve_merge(team_id, action="merge", target_id=acme_id)
+    merged = sdk._approve_merge(team_id, action="merge", target_id=acme_id)
     assert merged["survived_id"] == acme_id
 
     api = EventAPI(sdk._get_event_log(), initiated_by="user", projection=sdk._get_proj())

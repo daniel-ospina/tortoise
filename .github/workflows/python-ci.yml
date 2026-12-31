@@ -963,6 +963,9 @@ jobs:
         # this suite's `node --test` passes no `--experimental-strip-types` flag).
         with:
           node-version: '22'
+      - name: Install PGlite for record replay and connector tests
+        working-directory: supabase/tests/pglite
+        run: npm ci --ignore-scripts --no-audit --no-fund
       # ─────────── Dependency caches: read the big half, bound the write (#11063)
       #
       # THE DEFECT THIS SHAPE FIXES. Run 42000057137, job `test (d)` 127165076497
@@ -1112,6 +1115,21 @@ jobs:
         env:
           PIP_CACHE_HIT: ${{ steps.pip-cache.outputs.cache-hit }}
           UV_CACHE_HIT: ${{ steps.uv-cache.outputs.cache-hit }}
+      # #17695: the runner hit 0 MB free during pytest with 3.7 GB of uv
+      # cache that shrank to 964 MB after the suite. Reclaim stale entries
+      # after sync, before collection and tmp_path need the space.
+      - name: Prune the uv cache before pytest (#11063)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          if command -v uv >/dev/null 2>&1; then
+            du -sh ~/.cache/uv 2>/dev/null || true
+            UV_LOCK_TIMEOUT=10 uv cache prune
+            du -sh ~/.cache/uv 2>/dev/null || true
+          else
+            echo "uv is not on PATH — skipping the prune; the save's own bound still applies"
+          fi
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
         # #1005: leaky runners accumulate redislite tempdirs from every failed
         # embedded-redis run — discover() then skips its stale-socket walk
@@ -2063,21 +2081,6 @@ jobs:
       # MISS. Neither can red this leg, and neither withholds a required check —
       # which is the whole defect (#11063/#5219). 1 + 7 = 8 m is what arm 2 has
       # room for (SUM 50.64 -> 58.64, x 1.5 = 87.96 against the 90 m cap; re-derive, #11290). The cache-LOCK wait is bounded to 10 s INLINE (`UV_LOCK_TIMEOUT`), because `uv`'s default is 300 s — longer than this step may live, so the 1 m bound would be inert.
-      - name: Prune the uv cache before saving it (#11063)
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          # `uv` is installed by `Install package + test extras`; on a leg that
-          # failed before that step it is absent, and a prune that cannot run is
-          # not an error — the save below is bounded on its own.
-          if command -v uv >/dev/null 2>&1; then
-            du -sh ~/.cache/uv 2>/dev/null || true
-            UV_LOCK_TIMEOUT=10 uv cache prune
-            du -sh ~/.cache/uv 2>/dev/null || true
-          else
-            echo "uv is not on PATH — skipping the prune; the save's own bound still applies"
-          fi
       - name: Save uv dependency cache (#11063, BOUNDED)
         # `cache-hit` is `'true'` ONLY on an exact primary-key match (`'false'` on a
         # `restore-keys` match, unset on a full miss — `restoreImpl.ts`), so
@@ -5233,17 +5236,9 @@ jobs:
           # absence. Placed BEFORE the capstone for the reason every other entry
           # is: D10's policy drill re-applies the tenancy migration last.
           #
-          # #12894: BOTH cursor files. The `_live` one needs the DSN; the
-          # DB-FREE one is listed here for the ONE thing it cannot have on any
-          # other lane — `_fake_error`'s tie between the SQLSTATEs this suite
-          # names and the DRIVER's own registry (`psycopg2.errors.lookup`).
-          # `psycopg2-binary` is the optional `[postgres]` extra, so on the fast
-          # pool that ORACLE is skipped by absence of the driver (the
-          # classification and counter assertions run regardless — the exact
-          # split is in `_fake_error`'s docstring); THIS job installs
-          # `.[test,postgres]`, so the oracle executes here. Without this line
-          # it would run in no CI lane at all, which is the `#9551` "the leg
-          # that would catch it never ran" defect one layer down.
+          # #12894: The live cursor tests need the DSN. The DB-free tests
+          # check SQLSTATEs against psycopg2.errors.lookup here and in the
+          # fast pool, which also installs the driver for record replay.
           # #7879: the epic's own acceptance line — *"a live write's dense read
           # reports the record, not the graph"* — had NO falsifier. Its WRITE half
           # is pinned by `test_9078_…` (capture) and its READ half by the DB-free
@@ -5290,6 +5285,8 @@ jobs:
             tests/test_17218_record_document_version_22p02.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
+            tests/test_17523_identity_admission.py \
+            tests/test_17795_decision_connections.py \
             tests/test_16614_lexical_rls_rpc.py \
             tests/test_14000_postgres_bm25.py \
             tests/test_16656_lifecycle_events_rls_rpc.py \
@@ -5311,7 +5308,12 @@ jobs:
             tests/test_16228_direct_edge_endpoint_types.py \
             tests/test_17507_cold_structural_edges.py \
             tests/test_17511_cold_endpoint_doors.py \
+            tests/test_17645_scheduler_postgres.py \
+            tests/test_17666_connected_agent_pg_concurrency.py \
+            tests/test_17703_oauth_signup_pg.py \
             tests/test_memory_injection_feedback_17224.py \
+            tests/test_17664_cold_exact_relevance.py::test_point_space_sql_projection \
+            tests/test_17571_outcome_receipts_migration.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit.xml" -o junit_family=xunit1 \
@@ -5410,7 +5412,8 @@ jobs:
             tests/test_13337_cache_graph_declaration.py \
             tests/test_12949_reconcile_defaults.py \
             tests/test_record_reconcile_trigger.py::test_complete_never_creates_a_missing_graph \
-            tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction \
+            tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction tests/test_17844_mcp_get.py \
+            tests/test_17702_empty_graph_guidance.py::test_record_only_point_controls_offer \
             tests/test_record_serve_live.py::test_event_eviction_requires_one_consistent_identity \
             tests/test_record_serve_live.py::test_event_search_pages_over_current_matches \
             tests/test_record_serve_live.py::test_kind_search_preserves_matches_across_eviction \
@@ -5419,6 +5422,7 @@ jobs:
             tests/test_record_serve_live.py::test_source_trust_replays_on_the_provenance_source_only \
             tests/test_record_serve_live.py::test_keyword_evidence_and_current_answer_survive_eviction \
             tests/test_record_serve_live.py::test_keyword_windows_and_corrections_follow_the_selected_point \
+            tests/test_17671_scoped_cold_alias_filter.py::test_postgres_blank_space_never_grants_quote \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit-13337.xml" -o junit_family=xunit1 \
             2>&1 | tee "$SCRATCH/pytest-13337.log"

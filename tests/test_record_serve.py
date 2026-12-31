@@ -170,12 +170,20 @@ def _cache(props):
 
 def test_the_registry_serves_the_anchored_surface_and_nothing_else():
     assert set(rs.served_reads()) == {
-        rs.READ_POINT_BY_ID, rs.READ_NODE_BY_KEY, rs.READ_ENTITY_UNION_BY_ID}
+        rs.READ_POINT_BY_ID,
+        rs.READ_NODE_BY_KEY,
+        rs.READ_ENTITY_UNION_BY_ID,
+        "auto-detect-by-id",
+    }
     # The exclusions are part of the decision, not an omission.
     assert set(rs.not_served_reads()) == {
-        "anchored-neighbours", "anchored-ep-scalars", "auto-detect-by-id",
-        "entity-accessor", "internal-accessor", "selfhost-endpoint",
-        "session-accessor", "whole-graph",
+        "anchored-neighbours",
+        "anchored-ep-scalars",
+        "entity-accessor",
+        "internal-accessor",
+        "selfhost-endpoint",
+        "session-accessor",
+        "whole-graph",
     }
 
 
@@ -196,6 +204,7 @@ def test_the_registry_serves_the_anchored_surface_and_nothing_else():
 #: a TEMPLATE over labels, so no concrete label appears in its `cypher`.
 MULTI_COORDINATE_READS: dict[str, str] = {
     rs.READ_ENTITY_UNION_BY_ID: "union",
+    "auto-detect-by-id": "union",
     rs.READ_NODE_BY_KEY: "<Label>",
 }
 

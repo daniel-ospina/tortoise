@@ -63,12 +63,17 @@ def default_url() -> str:
     configured = (os.environ.get("TORTOISE_MCP_URL") or "").strip()
     return configured or DEFAULT_MCP_URL
 
-#: The interpreter a written entry names. `python3` (PATH), NOT
-#: `sys.executable`: a config that is COMMITTED carries this value to every
-#: machine that clones the repo, and an absolute path into the installer's own
-#: virtualenv dangles everywhere else — #9475's lesson, one layer up. A box whose
-#: `python3` cannot import tortoise is caught by `mcp_selfcheck`'s
-#: `python-lacks-tortoise` class rather than by a silent spawn failure.
+#: The default command a written entry names (#17674): the distribution-unique
+#: console script installed alongside `tortoise` by `tortoise-graph` (Python >= 3.12).
+#: Like `python3` before it, this is a bare command on PATH — never an absolute
+#: virtualenv path (#9475) — so committed configs stay portable across machines,
+#: while its generated `#!` shebang pins the Python >= 3.12 environment where
+#: `tortoise-graph` was installed and avoids colliding with the unrelated PyPI
+#: `tortoise` (Tortoise ORM) package on a system `python3`.
+DEFAULT_BRIDGE_COMMAND = "tortoise-mcp-bridge"
+
+#: Legacy fallback interpreter name kept for callers that pass `--python` or
+#: inspect the pre-#17674 default. Prefer `DEFAULT_BRIDGE_COMMAND`.
 DEFAULT_PYTHON = "python3"
 
 #: Which instruction file each harness reads. Verified per harness in the
@@ -483,12 +488,19 @@ def bridge_entry(*, url: str | None = None,
                  loader: str | None = None) -> dict:
     """The harness entry for the bridge: no credential, no `${VAR}`, nothing stale.
 
-    `python` defaults to `python3` on PATH, NOT to the installer's own
-    interpreter: the entry is written into a config that may be COMMITTED, and an
-    absolute path into one machine's virtualenv dangles on every other (#9475).
-    A box whose `python3` cannot import tortoise is reported as its own class by
-    `mcp_selfcheck`, so the portability choice never becomes a silent spawn
-    failure.
+    By default (`python is None`) this emits the distribution-unique console
+    script `tortoise-mcp-bridge` on PATH (#17674) with an explicit empty `args`
+    list — NOT an absolute virtualenv path (#9475) and NOT bare `python3 -m
+    tortoise.mcp_bridge` (which collides with the unrelated PyPI `tortoise` ORM
+    package or resolves Python < 3.12 on systems where `python3` is not the
+    `tortoise-graph` environment). Setting `"args": []` explicitly ensures a
+    repo-level entry overrides any legacy `args: ["-m", "tortoise.mcp_bridge"]`
+    inherited from a machine-level base layer under per-field merging.
+
+    Passing an explicit Python interpreter via `python=` (e.g. `"python3.12"`)
+    preserves the compatibility form `{"command": python, "args": ["-m",
+    "tortoise.mcp_bridge"]}`. Passing `tortoise-mcp-bridge` (or a path ending
+    in `tortoise-mcp-bridge`) emits `"args": []`.
 
     ⛔ **THE ENTRY IS EXPLICITLY EAGER ON A TIERED HARNESS, AND THAT KEY IS THE
     WHOLE FIX (#14897).** An entry that OMITS `lazy` does not mean "eager" — it
@@ -518,10 +530,14 @@ def bridge_entry(*, url: str | None = None,
     entry is FOR; omitted means the tiered `mcp-client` shape, which is what every
     pre-#14904 caller wrote.
     """
+    command = python or DEFAULT_BRIDGE_COMMAND
+    args = [] if mcp_selfcheck._is_bridge_command(command) else [
+        "-m", "tortoise.mcp_bridge"
+    ]
     entry = {
         "type": "stdio",
-        "command": python or DEFAULT_PYTHON,
-        "args": ["-m", "tortoise.mcp_bridge"],
+        "command": command,
+        "args": args,
         "env": {"TORTOISE_MCP_URL": url or default_url()},
     }
     builtin = loader == "pi-builtin"
@@ -865,7 +881,7 @@ def _toml_table(entry: dict) -> str:
     args = ", ".join(json.dumps(str(a)) for a in entry.get("args") or [])
     lines = [
         "[mcp_servers.tortoise]",
-        f"command = {json.dumps(str(entry.get('command', DEFAULT_PYTHON)))}",
+        f"command = {json.dumps(str(entry.get('command', DEFAULT_BRIDGE_COMMAND)))}",
         f"args = [{args}]",
     ]
     env = entry.get("env") or {}
@@ -1955,6 +1971,7 @@ def remove_instructions(harness: str, project_dir: Path, *,
 
 def onboard(harness: str = "pi", *, project_dir: Path | None = None,
             url: str | None = None, api_key: str | None = None,
+            python: str | None = None,
             dry_run: bool = False,
             verify_only: bool = False, live: bool = True,
             hooks: bool = True, instructions: bool = True,
@@ -2006,7 +2023,8 @@ def onboard(harness: str = "pi", *, project_dir: Path | None = None,
             out.actions.append(f"credentials: saved API key to {cred_path} (0600)")
 
     # 1 · the entry
-    cfg = write_config(harness, project_dir, url=url, dry_run=dry_run, scope=scope)
+    cfg = write_config(harness, project_dir, url=url, dry_run=dry_run,
+                       python=python, scope=scope)
     _absorb(out, cfg)
 
     # 2 · the seam (capture + per-turn recall hooks — what makes recall automatic

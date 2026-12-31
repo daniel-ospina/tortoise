@@ -56,6 +56,7 @@ import contextlib
 import json
 import logging
 import threading
+import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -164,7 +165,7 @@ JOURNAL_TYPES: tuple[str, ...] = (SET_CREATED, MEMBER_ADDED, MEMBER_RETIRED)
 #: them from the JSONL record, so the two cannot disagree about the shape.
 JOURNAL_FIELDS: dict[str, tuple[str, ...]] = {
     SET_CREATED: ("source", "word", "charge"),
-    MEMBER_ADDED: ("member", "operator_ids"),
+    MEMBER_ADDED: ("member", "operator_ids", "choiceBinding"),
     MEMBER_RETIRED: ("member",),
 }
 
@@ -398,6 +399,95 @@ def read_journal(proj, *, conn=None, cur=None) -> list[JournalRow]:
         out.append(JournalRow(seq=int(seq or 0), event_id=str(event_id or ""),
                               type=str(type_), payload=payload))
     return out
+
+
+def _batch_bindings(rows: Iterable[JournalRow], batch_id: str) -> dict[int, dict]:
+    """Keep the first committed binding per canonical item, independent of
+    later membership snapshots, including retirements and other batches.
+    """
+    bindings = {}
+    for row in rows:
+        binding = row.payload.get("choiceBinding")
+        if row.type == MEMBER_ADDED and binding and binding["batch"] == batch_id:
+            bindings.setdefault(binding["index"], binding)
+    return bindings
+
+
+_CARRIER_MATCH = (
+    "MATCH (s)-[r:hasMember]->(m) WHERE coalesce(s.id, s.eventId) = $source "
+    "AND coalesce(m.id, m.eventId) IN $members "
+)
+
+
+def _partial_period(proj) -> str | None:
+    """Identify one uninterrupted period of partial PostgreSQL cache coverage."""
+    from .residency import DECLARATION_META_KEY
+
+    rows = proj.g.ro_query(
+        "MATCH (n:Meta {key:$key}) WHERE n.coverage = 'partial' RETURN n.partial_since",
+        params={"key": DECLARATION_META_KEY},
+    ).result_set
+    return rows[0][0] if len(rows) == 1 else None
+
+
+def _bound_nodes(sdk, proj, binding: dict, fresh: dict[int, NodeInfo]) -> list[NodeInfo]:
+    """Replay stable IDs only. Unkeyed Events belong to the current delivery."""
+    endpoints = binding["endpoints"]
+    token = binding.get("carrierToken")
+    # A legacy binding cannot prove that its original edge survived.
+    if not token:
+        return []
+    if {i for i, endpoint in enumerate(endpoints) if endpoint is None} != fresh.keys():
+        return []
+    keys = [endpoint[0] for endpoint in endpoints if endpoint is not None]
+    keys.extend(binding[key] for key in ("carrierSource", "carrierMember") if key in binding)
+    resident: set[str] = set()
+    nodes = read_nodes(proj, keys, resident=resident)
+    result = []
+    for i, endpoint in enumerate(endpoints):
+        if endpoint is None:
+            result.append(fresh[i])
+            continue
+        key, label, created_at = endpoint
+        node = nodes.get(key)
+        if (not node or node.id != key or label not in node.labels or not _currency(node)[0]
+                or node.props.get("createdAt") != created_at):
+            return []
+        result.append(node)
+    # Deletion severs the original carrier even if the ID is recycled.
+    # A fresh source cannot witness the first delivery's stable members.
+    source = binding["carrierSource"] if 0 in fresh else result[0].id
+    members = {endpoint[0] for endpoint in endpoints[1:] if endpoint is not None}
+    if not members and 0 not in fresh:
+        members.add(binding["carrierMember"])
+    # Only this binding's skipped projections can explain a missing token
+    # between resident endpoints. Older bindings have no such exemption.
+    unprojected = set(binding.get("unprojectedMembers") or ())
+    hot = members & resident if source in resident else set()
+    if hot & unprojected:
+        # PostgreSQL keeps the immutable binding across cache rebuilds.
+        # Once coverage is complete, only the projected token counts.
+        if sdk._pg_record_scope() is not None:
+            period = _partial_period(proj)
+            partial = bool(period) and period == binding.get("partialPeriod")
+        else:
+            partial = sdk._has_skipped_cache_writes()
+        if partial:
+            hot -= unprojected
+    if hot:
+        rows = proj.g.ro_query(
+            _CARRIER_MATCH + "AND $token IN coalesce(r.carrierTokens, []) "
+            "RETURN DISTINCT coalesce(m.id, m.eventId)",
+            params={"source": source, "members": list(hot), "token": token},
+        ).result_set
+        if {row[0] for row in rows} != hot:
+            return []
+    for member in members - hot:
+        if source not in nodes or member not in nodes or not sdk._has_edge_in_record(
+                source, member, "hasMember", carrier_token=token,
+                endpoint_labels=(_epistemic_label(nodes[source]), _epistemic_label(nodes[member]))):
+            return []
+    return result
 
 
 def _emit_journal(sdk, kind: str, set_id: str, **fields) -> None:
@@ -762,7 +852,8 @@ def _record_anchors(proj, kind: str) -> list[tuple[str, dict]]:
     return out
 
 
-def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
+def read_nodes(proj, ids: Iterable[str], *,
+               resident: set[str] | None = None) -> dict[str, NodeInfo]:
     """``{id: NodeInfo}`` for every id that resolves to an epistemic node.
 
     ID-ANCHORED per label (``live.epistemic_label_queries``), not a label-less
@@ -812,6 +903,8 @@ def read_nodes(proj, ids: Iterable[str]) -> dict[str, NodeInfo]:
                         aliases.append(str(value))
             for alias in aliases:
                 out.setdefault(alias, info)
+    if resident is not None:
+        resident.update(out)
     missing = [i for i in wanted if i not in out]
     if missing:
         for alias, info in _record_nodes_for_ids(proj, missing).items():
@@ -1326,6 +1419,17 @@ def _priced_pairs_of_operator(proj, op_ids: Iterable[str]) -> dict[str, list[tup
             tuple(p) for p in TortoiseEP._factor_pairs(
                 str(op_type or ""), ordered, bool(fwd and bwd))
         ]
+    # Eviction can leave just one input in the cache. The same record
+    # overlay used by EP holds both inputs in slot order, including for
+    # newly committed operators whose first membership snapshot is due.
+    missing = [oid for oid in wanted if not out.get(oid)]
+    provider = getattr(proj, "_record_overlay_provider", None)
+    if missing and callable(provider):
+        operators = (provider(missing) or {}).get("operators", {})
+        for oid in missing:
+            edges = operators.get(oid, {}).get("edges", ())
+            if len(edges) == 2:
+                out[oid] = [(edges[0]["tgt"], edges[1]["tgt"])]
     return out
 
 
@@ -1364,6 +1468,36 @@ def _epistemic_label(node: NodeInfo | None) -> str | None:
     return None
 
 
+def _claim_pair_refusal(pair, charge, nodes, classes=None):
+    """Use stored provenance when present, including on dedup hits. Mint
+    tokens and cold record-only Points have only the planned node to consult.
+    """
+    from . import claim_class as _claim_class
+
+    a, b = pair
+    if classes is None:
+        classes = {}
+    for key in pair:
+        node = (nodes or {}).get(key)
+        if key not in classes and node and "Point" in node.labels:
+            classes[key] = {_claim_class.normalize(node.props.get(_claim_class.PROP))}
+    # #2351 — a DERIVED claim may not be coupled to an ASSERTED one on a flowing
+    # leg. Asked with the actual direction this writer uses (`<-` for coherence /
+    # hasPart so asserted -> derived is permitted; `<->` for mutuallyExclusive).
+    if _claim_class.direction_blocks_create(
+            _word_direction("", charge), classes.get(a), classes.get(b)):
+        return (
+            _refusal(
+                REFUSAL_DERIVED_OVER_ASSERTED,
+                f"one end of {[a, b]} is a derived claim and the other an "
+                f"asserted one, on a flowing leg (#2351)",
+                "couple it to an object or an asserted claim instead — a derived "
+                "claim cannot bear a set coupling"),
+            "a derived claim cannot be coupled to an asserted one (#2351)",
+        )
+    return None
+
+
 def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
                   own_operator_ids: set[str],
                   sets: dict[str, SetState],
@@ -1391,7 +1525,6 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
     coupled to an asserted one (#2351)``). Deriving the reason from the refusal's
     body produced a sentence where the design pins a phrase.
     """
-    from . import claim_class as _claim_class
     from .enforcement import emit_violation
     from .kind_pair_binding import (
         extract_kind_from_props,
@@ -1402,7 +1535,10 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
     from .sdk import _mechanism_pair_conflicts, is_constraint_provenance_label
 
     a, b = pair
-    findings = _mechanism_pair_conflicts(proj, [(a, b)], charge)
+    # A Phase-1 mint token has no stored edges. Keep it in the
+    # in-memory kind checks, but never query the graph with a local ref.
+    stored = [key for key in pair if isinstance(key, str)]
+    findings = _mechanism_pair_conflicts(proj, [(a, b)], charge) if len(stored) == 2 else []
     for kind, other, shared, operator_id in findings:
         if kind == "operator" and operator_id in own_operator_ids:
             # This set's own operator: the same mechanism on the same pair is
@@ -1439,21 +1575,9 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
                 repair),
             reason,
         )
-    # #2351 — a DERIVED claim may not be coupled to an ASSERTED one on a flowing
-    # leg. Asked with the actual direction this writer uses (`<-` for coherence /
-    # hasPart so asserted -> derived is permitted; `<->` for mutuallyExclusive).
-    classes = _claim_classes(proj, (a, b))
-    if _claim_class.direction_blocks_create(
-            _word_direction("", charge), classes.get(a), classes.get(b)):
-        return (
-            _refusal(
-                REFUSAL_DERIVED_OVER_ASSERTED,
-                f"one end of {[a, b]} is a derived claim and the other an "
-                f"asserted one, on a flowing leg (#2351)",
-                "couple it to an object or an asserted claim instead — a derived "
-                "claim cannot bear a set coupling"),
-            "a derived claim cannot be coupled to an asserted one (#2351)",
-        )
+    refusal = _claim_pair_refusal(pair, charge, nodes, _claim_classes(proj, stored))
+    if refusal:
+        return refusal
     # #11656 / #15195 — mirror `sdk._create_operator`'s endpoint-kind binding
     # gate BEFORE any journal row or `hasMember` edge is written. Uses full
     # namespaced kinds from `extract_kind_from_props`, never `NodeInfo.kind`.
@@ -1530,7 +1654,7 @@ def _word_direction(word: str, charge: str) -> str:
 
 
 def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
-                          word: str) -> str | None:
+                          word: str, *, promote_source: bool = True) -> str | None:
     """Create one 2-input operator for a priced pair; ``None`` if it did not land.
 
     The label is the SET'S WORD (§6.1): a declared predicate raises no
@@ -1541,7 +1665,7 @@ def _create_pair_operator(sdk, pair: tuple[str, str], charge: str,
     keeps deletion scoped to the set that created each operator.
     """
     created = sdk._create_operator(
-        charge, pair[0], [pair[1]], label=word,
+        charge, pair[0], [pair[1]], label=word, promote_source=promote_source,
         direction=_word_direction(word, charge))
     if not created:
         return None
@@ -1735,38 +1859,40 @@ def _member_edge_preexists(sdk, proj, source: str, member: str) -> bool:
 
 
 def _write_member_edges(sdk, proj, state: SetState, members: list[str], *,
-                        readd: set[str] | frozenset[str] = frozenset()
+                        binding: dict | None = None, replay: bool = False,
                         ) -> list[str]:
-    """Write the bare ``hasMember`` carrier edges before any journal records."""
+    """Write and stamp the requested carriers before publishing a binding."""
     written: list[str] = []
+    carrier_token = binding["carrierToken"] if binding else None
+    unprojected: list[str] = []
     try:
         for member in members:
             was_live = member in state.live
-            if was_live and member not in readd:
+            if was_live and (not carrier_token or replay):
                 continue
-            if not was_live:
-                _preexisting = _member_edge_preexists(
-                    sdk, proj, state.source, member)
-                _created = proj.create_edge(state.source, member, "hasMember")
-                if not _created:
-                    # #17511: an evicted/cold endpoint makes the cache MERGE miss;
-                    # fall through to the SDK's record-first structural-edge path
-                    # so the carrier edge and its DirectEdgeCreated still land.
-                    _fallback = getattr(
-                        sdk, "_create_structural_edge_with_denial", None)
-                    if callable(_fallback):
-                        _created = bool(
-                            _fallback(state.source, member, "hasMember"))
-                if not _created:
-                    raise RuntimeError(
-                        f"hasMember edge {state.source}->{member} did not land "
-                        "in the cache or the truth store")
-                if not _preexisting:
-                    written.append(member)
+            _preexisting = _member_edge_preexists(sdk, proj, state.source, member)
+            # Each new binding journals its token even on a shared edge.
+            # Retries must never restore a lost token to an existing edge.
+            token = carrier_token if not replay or not _preexisting else None
+            projected: list[bool] = []
+            if not sdk._create_structural_edge_with_denial(
+                    state.source, member, "hasMember", carrier_token=token,
+                    projected_sink=projected if token else None):
+                raise RuntimeError(
+                    f"hasMember edge {state.source}->{member} did not land "
+                    "in the cache or the truth store")
+            if not _preexisting:
+                written.append(member)
+            if projected == [False]:
+                unprojected.append(member)
     except BaseException:
         if written:
             _rollback_member_edges(sdk, proj, state.source, written)
         raise
+    if binding and not replay and unprojected:
+        binding["unprojectedMembers"] = sorted(unprojected)
+        if sdk._pg_record_scope() is not None:
+            binding["partialPeriod"] = _partial_period(proj)
     return written
 
 
@@ -1778,12 +1904,11 @@ def _write_membership(sdk, proj, state: SetState, members: list[str], *,
                       ) -> tuple[int, int, list[str]]:
     """Write the edges + journal rows for these members.
 
-    Returns ``(added, already_present, newly_added_member_ids)``. The bare
-    ``hasMember`` edge is the CARRIER: one per member, no properties, appending is
-    adding one edge and there is no arity to widen (§6).
+    Returns ``(added, already_present, newly_added_member_ids)``. Each member
+    has one carrier edge, shared across batch bindings.
     """
     if not edges_written:
-        _write_member_edges(sdk, proj, state, members, readd=readd)
+        _write_member_edges(sdk, proj, state, members)
     added: list[str] = []
     already = 0
     for member in members:
@@ -1826,12 +1951,13 @@ def _mint_missing_pairs(
     charge: str,
     word: str,
     pairs: Iterable[tuple[str, str]],
+    *, promote_source: bool = True,
 ) -> tuple[int, list[str]]:
     """Mint each missing pair operator, rolling back partial mints on failure."""
     created: list[str] = []
     try:
         for pair in pairs:
-            op_id = _create_pair_operator(sdk, pair, charge, word)
+            op_id = _create_pair_operator(sdk, pair, charge, word, promote_source=promote_source)
             if op_id:
                 created.append(op_id)
     except BaseException:
@@ -1844,7 +1970,8 @@ def _mint_missing_pairs(
 def _record_snapshots(sdk, proj, state: SetState,
                       members: Iterable[str] | None = None,
                       extra_ops: Iterable[str] = (),
-                      exclude_ops: Iterable[str] = ()) -> None:
+                      exclude_ops: Iterable[str] = (),
+                      binding: dict | None = None) -> None:
     """Re-record ``memberAdded`` for these members with their CURRENT ids.
 
     §6.4: a write that creates ZERO new pairs still re-records the unmodified
@@ -1866,11 +1993,14 @@ def _record_snapshots(sdk, proj, state: SetState,
     ]
     snapshots = _snapshot_members(proj, state.source, list(state.live),
                                   state.charge, owned)
+    # One existing snapshot carries the whole request, preserving member
+    # order and duplicates without adding a journal row.
     for member in live:
         ids = snapshots.get(member, [])
         state.live[member] = ids
         _emit_journal(sdk, MEMBER_ADDED, state.set_id, member=member,
-                      operator_ids=ids)
+                      operator_ids=ids, **({"choiceBinding": binding} if binding else {}))
+        binding = None
 
 
 def set_write(sdk, **kwargs) -> dict:
@@ -1910,7 +2040,9 @@ def _with_echo(result: dict, echo: dict) -> dict:
 def _set_write(sdk, *, operation: str = "add", word: str | None = None,
               source: str | None = None, members: list[str] | None = None,
               retire: list[str] | None = None,
-              set_id: str | None = None) -> dict:
+              set_id: str | None = None, promote_source: bool = True,
+              batch_key: tuple[str, int] | None = None,
+              fresh_positions: tuple[int, ...] = ()) -> dict:
     """The ``set`` verb (§6). One function, so the MCP layer can call it later.
 
     Returns ``{"ok": bool, "receipt": str}``. A refusal is a VALUE, not an
@@ -2074,6 +2206,7 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
                 f"own member (a self-pair)",
                 "drop it from the list")}
         resolved.append(member_id)
+    requested = resolved
     resolved = list(dict.fromkeys(resolved))
     if not resolved:
         # A write that resolves NO members writes NOTHING: no setCreated row, no
@@ -2089,8 +2222,33 @@ def _set_write(sdk, *, operation: str = "add", word: str | None = None,
     if operation == "merge":
         return _with_echo(_merge(sdk, proj, source_id, word, charge, resolved,
                                  retire, candidates, sets, unresolved), _echo)
+    binding = None
+    replay = False
+    if batch_key:
+        batch_id, index = batch_key
+        if source_node is None or any(key not in member_kinds for key in requested):
+            return {"ok": False, "receipt": "source and members must resolve unambiguously"}
+        nodes = [source_node, *(member_kinds[key] for key in requested)]
+        endpoints = [
+            None if i in fresh_positions else [
+                node.id, _epistemic_label(node), node.props.get("createdAt")]
+            for i, node in enumerate(nodes)
+        ]
+        binding = _batch_bindings(rows, batch_id).get(index)
+        replay = binding is not None
+        if (unresolved or source_id != source or requested != members
+                or (binding is not None and binding["endpoints"] != endpoints)):
+            return {"ok": False, "receipt": "source and members must resolve unambiguously"}
+        if binding is None:
+            binding = {"batch": batch_id, "index": index, "endpoints": endpoints,
+                       "carrierToken": uuid.uuid4().hex}
+            if endpoints[0] is None:
+                binding["carrierSource"] = source_id
+            elif not any(endpoints[1:]):
+                binding["carrierMember"] = requested[0]
     return _with_echo(_add(sdk, proj, source_id, word, charge, resolved,
-                           candidates, sets, unresolved), _echo)
+                           candidates, sets, unresolved, promote_source=promote_source,
+                           binding=binding, replay=replay), _echo)
 
 
 def _unknown_set(addressed: str, word: str | None) -> str:
@@ -2158,7 +2316,7 @@ def _member_kind_refusal(bucket: str, word: str, source_node: NodeInfo | None,
         return None
     if source_node is None or source_node.kind != "product":
         return None
-    shown = ", ".join(sorted(i for i, m in members.items() if m.kind == "feature"))
+    shown = ", ".join(sorted(m.id for m in members.values() if m.kind == "feature"))
     return _refusal(
         REFUSAL_WORD_NOT_PERMITTED,
         f"the members {shown} are this product's own features, and such pairs "
@@ -2190,9 +2348,23 @@ def _coopetition_notice(proj, sets: dict[str, SetState], source: str,
     return out
 
 
+def _pairs_to_add(proj, charge: str, source_id: str, members: Iterable[str],
+                  nodes: dict[str, NodeInfo], own: set[str]) -> list[tuple[str, str]]:
+    """Use the same projection in batch validation and the membership writer."""
+    if not _priceable(nodes.get(source_id)):
+        return []
+    eligible = [m for m in members if _priceable(nodes.get(m))]
+    desired = _pairs_for_charge(charge, source_id, eligible)
+    priced = _priced_pairs_of_operator(proj, own)
+    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    return _missing_pairs(desired, have)
+
+
 def _add(sdk, proj, source_id: str, word: str, charge: str,
          resolved: list[str], candidates: list[SetState],
-         sets: dict[str, SetState], unresolved: list[str]) -> dict:
+         sets: dict[str, SetState], unresolved: list[str], *,
+         promote_source: bool = True, binding: dict | None = None,
+         replay: bool = False) -> dict:
     """``add`` — mint or reuse, then expand (§6.1, §6.3)."""
     from .projection import _cache_write_authorized
 
@@ -2201,16 +2373,10 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
                       charge=charge) if minting else candidates[0])
 
     # ── the pre-flight, over EXACTLY the pairs this write will create ──────
-    new_members = [m for m in resolved if m not in state.live]
-    nodes = read_nodes(proj, list(state.live) + new_members + [source_id])
-    priceable = [m for m in list(state.live) + new_members
-                 if _priceable(nodes.get(m))]
-    desired = ([] if not _priceable(nodes.get(source_id)) else
-               _pairs_for_charge(charge, source_id, priceable))
-    priced = _priced_pairs_of_operator(proj, state.inventory)
-    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    members = list(dict.fromkeys([*state.live, *resolved]))
+    nodes = read_nodes(proj, [*members, source_id])
     own = set(state.inventory)
-    missing_pairs = _missing_pairs(desired, have)
+    missing_pairs = _pairs_to_add(proj, charge, source_id, members, nodes, own)
     for pair in missing_pairs:
         refusal = _pair_refusal(
             sdk, proj, pair, charge, own, sets, word=word, nodes=nodes)
@@ -2223,7 +2389,7 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
     skipped: list[tuple[int, str]] = []
     with _cache_write_authorized(WRITE_LANE):
         couplings, created_ops = _mint_missing_pairs(
-            sdk, charge, word, missing_pairs)
+            sdk, charge, word, missing_pairs, promote_source=promote_source)
         _new_edges: list[str] = []
         _committed_members: list[str] = []
         _membership_committed = False
@@ -2234,7 +2400,8 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             owned = list(dict.fromkeys(list(state.inventory) + list(created_ops)))
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
-            _new_edges = _write_member_edges(sdk, proj, state, resolved)
+            _new_edges = _write_member_edges(
+                sdk, proj, state, resolved, binding=binding, replay=replay)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
                               word=word, charge=charge)
@@ -2247,7 +2414,9 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
             # newly added member's `member↔member` pairs are incident to members that
             # are not in `resolved`, and their snapshots must name them or a later
             # retirement leaves an operator with a deleted input (§6.4).
-            _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+            if not replay or added or created_ops:
+                _record_snapshots(sdk, proj, state, extra_ops=created_ops,
+                                  binding=None if replay else binding)
         except BaseException:
             if not _membership_committed and _new_edges:
                 committed = set(_committed_members)
@@ -2409,8 +2578,7 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
             ]
             snapshots = _snapshot_members(
                 proj, state.source, post_live, state.charge, owned)
-            _new_edges = _write_member_edges(
-                sdk, proj, state, resolved, readd=readded)
+            _new_edges = _write_member_edges(sdk, proj, state, resolved)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id,
                               source=source_id, word=word, charge=charge)

@@ -1231,10 +1231,8 @@ def test_contentless_resolved_subjects_legacy_fallback(sdk, monkeypatch):
     """P1-1: both halves RESOLVE but the subjects have no points/events
     (nothing for the assembled block to say) -> fired=False, legacy runs —
     the ONE reader call is never burned on an empty fired block."""
-    sdk.create_entity("object", "alpha", objectKind="core:furniture",
-                      is_episodic=True)
-    sdk.create_entity("object", "beta", objectKind="core:furniture",
-                      is_episodic=True)
+    sdk.create_entity("object", "alpha", is_episodic=True)
+    sdk.create_entity("object", "beta", is_episodic=True)
     q = "which came first - the alpha or the beta?"
     off = _ask(sdk, monkeypatch, q, flag_on=False)
     on = _ask(sdk, monkeypatch, q, flag_on=True)

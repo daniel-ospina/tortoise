@@ -31,7 +31,6 @@ from typing import Any
 from tortoise.allowance_gate import (
     ABSENT,
     ALLOWANCE_KEYS,
-    MeterUnavailable,
     _extraction_tokens,
 )
 
@@ -67,34 +66,77 @@ def remaining_document_tokens(org_id: str, limits: dict) -> int:
     an unreadable map, a non-positive/non-int cap, or an unmeasured metering
     reading other than a brand-new org's ``absent`` zero.
 
+    Starter teams must have both lifetime headroom and a per-window grant
+    for GitHub processing or website onboarding (#16034, #16989).
+
     A present ``max_extraction_tokens: None`` is ALSO fail-closed (``0``), not
     unlimited: unlike the generic quota caps where present-``None`` means
     UNLIMITED, document extraction may not run with no usable token budget
     (owner decision on #16034, 2026-12-12: *"No silent unlimited jobs"*).
     """
     key = ALLOWANCE_KEYS["capture_extraction"]
-    if key in limits:
-        cap = limits[key]
-    elif "_extraction_token_allowance" in limits:
-        # #1843: tier's monthly Ingest-token allowance resolved for the
-        # extraction budget without arming the sessions capture gate.
-        cap = limits["_extraction_token_allowance"]
-    else:
-        raw = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "{")
+    starter = limits.get("_extraction_is_monthly") is False
+    cap = limits.get(key, limits.get("_extraction_token_allowance"))
+    if not starter and (key in limits or "_extraction_token_allowance" in limits):
+        if key not in limits and "_extraction_token_allowance" in limits:
+            paid = _paid_remaining(org_id, cap, limits)
+            if paid is not None:
+                return paid
+        return _remaining(org_id, cap, check_drops=key in limits)
+
+    raw = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "")
+    grants: object = {}
+    if raw.strip():
         try:
             grants = json.loads(raw)
         except (TypeError, ValueError):
             return 0
-        if not isinstance(grants, dict):
+    if not isinstance(grants, dict):
+        return 0
+    grant = grants.get(org_id, limits.get("_document_token_grant"))
+    granted = _remaining(org_id, grant)
+    if not starter or not granted:
+        return granted
+    return min(granted, _remaining(org_id, cap, lifetime=True))
+
+
+def _paid_remaining(org_id: str, cap: object, limits: dict) -> int | None:
+    from tortoise.credit_ledger import extraction_budget, paid_cap_armed
+    from tortoise.pricing import has_overage
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if not (paid_cap_armed() and is_supabase_enabled()
+            and has_overage(limits.get("tier"))):
+        return None
+    try:
+        reading = _extraction_tokens(org_id, keep_absent_period=True,
+                                     check_drops=True)
+        if reading is ABSENT:
+            return cap
+        if reading is None:
             return 0
-        cap = grants.get(org_id)
-    if type(cap) is not int or cap <= 0:
+        used = getattr(reading, "used", None)
+        if (
+            isinstance(used, bool)
+            or not isinstance(used, (int, float))
+            or not math.isfinite(used)
+            or used < 0
+        ):
+            return 0
+        return extraction_budget(org_id, cap, reading)
+    except Exception:
         return 0
 
-    try:
-        reading = _extraction_tokens(org_id)
-    except MeterUnavailable:
+
+def _remaining(org_id: str, cap: object, *, lifetime: bool = False,
+               check_drops: bool = False) -> int:
+    if type(cap) is not int or cap <= 0:
         return 0
+    try:
+        if lifetime or check_drops:
+            reading = _extraction_tokens(org_id, lifetime=lifetime, check_drops=True)
+        else:
+            reading = _extraction_tokens(org_id)
     except Exception:
         return 0
     if reading is ABSENT:

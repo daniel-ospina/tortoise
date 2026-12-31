@@ -783,7 +783,7 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "journal_event.node_key",
     "journal_event.node_label",
     # ── node_identity ───────────────────────────────────────────────
-    "node_identity.created_at",
+    # created_at is covered by the writer's live and replay SQL expressions.
     "node_identity.key_property",
     # ── object ──────────────────────────────────────────────────────
     "object.canonical_name",
@@ -917,6 +917,14 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "concept.node_label",          # database DEFAULT 'Concept'
     "concept.created_at",          # database DEFAULT now()
     "concept.embedding_vec",       # GENERATED ALWAYS AS (record_embedding_vector(embedding)) STORED
+    # Session leases and progress are written by extraction_checkpoint.Store,
+    # outside the journal fold, just like the capture intake queue below.
+    "extraction_checkpoints.org_id",
+    "extraction_checkpoints.graph_id",
+    "extraction_checkpoints.session_key",
+    "extraction_checkpoints.owner_token",
+    "extraction_checkpoints.expires_at",
+    "extraction_checkpoints.progress",
     # ── capture_intake (#14712) ─────────────────────────────────────
     # The durable capture-intake queue row, written by a SECOND writer of record
     # columns (`capture_intake.RecordIntakeStore`) rather than by the
@@ -957,6 +965,7 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "memory_injection_events.turn_index",
     "memory_injection_events.surface",
     "memory_injection_events.surfaced_ids",
+    "memory_injection_events.surfaced_scores",
     "memory_injection_events.strategy",
     "memory_injection_events.latency_ms",
     "memory_injection_events.degraded_reason",
@@ -971,6 +980,21 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "memory_feedback_judgements.entity_id",
     "memory_feedback_judgements.confidence",
     "memory_feedback_judgements.created_at",
+    # ── outcome_sink_receipts (#17571 Stage 1) ──────────────────────
+    # Dedicated append-only table for talking-point outcome receipts (Option
+    # B-tx), written by direct SQL in the hosted outcome-sink driver (Stage 2)
+    # rather than by the journal->record fold, so the replay corpus never binds
+    # values to these columns (same class as capture_intake and memory_feedback).
+    "outcome_sink_receipts.org_id",
+    "outcome_sink_receipts.graph_id",
+    "outcome_sink_receipts.receipt_id",
+    "outcome_sink_receipts.metrics_window",
+    "outcome_sink_receipts.event_id",
+    "outcome_sink_receipts.schema_version",
+    "outcome_sink_receipts.payload_json",
+    "outcome_sink_receipts.cache_fold_disclosure",
+    "outcome_sink_receipts.commit_attempt_id",
+    "outcome_sink_receipts.created_at",
 })
 
 

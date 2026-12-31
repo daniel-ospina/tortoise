@@ -821,7 +821,40 @@ const suites = [
   // completion, per-tenant isolation, fencing and health/lag metrics, driven
   // against the REAL SQL RPCs. NOTE: this list is EXPLICIT, not a glob — add
   // the entry in the same commit as the file.
-  '20261228000001_connector_sync_jobs.sql',  // #2639
+  '20261229060000_connector_sync_jobs.sql',  // #2639
+  '20261229070000_record_extraction_checkpoints.sql',  // #16215
+  // #17642 (#16956) — durable memory-consolidation schedule + fenced expiring
+  // per-graph claims: argument validation, graph listing/identity revalidation,
+  // first-claim due, live-lease refusal, expired-lease takeover, stale-token
+  // completion refusal, next-due/coalescing, outcome vs applied recording and
+  // service_role-only grants. NOTE: this list is EXPLICIT, not a glob — add the
+  // entry in the same commit as the file.
+  '20261229000000_memory_consolidation_schedule.sql',  // #17642
+  // #17644 (#16956) — accountable overdue flag: refusals (not scheduled,
+  // identity, live lease, observed-in-window), durable owner/count and the
+  // once-per-window throttle. NOTE: this list is EXPLICIT, not a glob.
+  '20261229010000_memory_consolidation_overdue.sql',  // #17644
+  // #17643/#17645 — durable fair-progress cursor: argument validation, first
+  // insert, CAS advance, stale-expected cursor_moved refusal, unchanged no-op
+  // and service_role-only grants + RLS. NOTE: this list is EXPLICIT, not a glob.
+  '20261229020000_memory_consolidation_sweep_cursor.sql',  // #17643
+  // #17644/#17645 — durable eligibility anchor for the overdue clock: first
+  // anchor insert, repeat preserves first_seen_at, namespace identity refusal
+  // and service_role-only grants + RLS. NOTE: this list is EXPLICIT, not a glob.
+  '20261229030000_memory_consolidation_eligibility.sql',  // #17644
+  // #17666 — atomic connected-agent grant PATCH/DELETE RPC and POST-body
+  // OAuth client batch lookup RPC (least-privilege grants, field-scoped
+  // ON CONFLICT preserving label/last_used_at/paused, atomic rollback on
+  // missing/revoked api_key or oauth token, revoked-grant non-resurrection,
+  // and 1,926-char CIMD URL lookup without client_secret_hash exposure).
+  '20261229040000_connected_agent_rpcs.sql',  // #17666
+  // #17700 — append-only redeem_oauth_code update clamping minted token scopes
+  // against concurrently narrowed agent_grants (and burning on zero overlap).
+  // NOTE: this list is EXPLICIT, not a glob.
+  '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
+  '20261229071703_oauth_signup_receipts.sql',  // #17703
+  '20261229080000_org_credit_ledger.sql',  // #14245
+  '20261231000000_signup_acquisition.sql',  // #17903
   // #4492 — the Postgres storage footprint + per-org analytics row growth,
   // driven against the REAL SQL functions. NOTE: this list is EXPLICIT, not a
   // glob — a suite file that is not named here never runs, and "the suite
@@ -853,6 +886,21 @@ if (missingSuites.length > 0) {
   console.error(`✗ the explicit \`suites\` list names files that do not exist under ${TESTS_DIR}:`);
   for (const s of missingSuites) console.error(`    ${s}`);
   console.error('  (the list is EXPLICIT, not a glob — one stale name disables this suite AND every later one)');
+  process.exit(1);
+}
+
+const listedSuites = new Set(suites);
+const unregisteredSuites = readdirSync(TESTS_DIR)
+  .filter((f) => f.endsWith('.sql') && !listedSuites.has(f))
+  .sort();
+if (unregisteredSuites.length > 0) {
+  console.error(`✗ SQL files under ${TESTS_DIR} missing from the explicit suites list:`);
+  for (const s of unregisteredSuites) console.error(`    ${s}`);
+  process.exit(1);
+}
+if (listedSuites.size !== suites.length) {
+  const duplicate = suites.find((s, i) => suites.indexOf(s) !== i);
+  console.error(`✗ Duplicate SQL suite: ${duplicate}`);
   process.exit(1);
 }
 

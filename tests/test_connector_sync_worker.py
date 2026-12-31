@@ -2,7 +2,7 @@
 
 Covers the full queue lifecycle against the control-plane double AND (when the
 PGlite package is installed) the real SQL RPCs migrated by
-``supabase/migrations/20261228000001_connector_sync_jobs.sql``:
+``supabase/migrations/20261229060000_connector_sync_jobs.sql``:
 
 1. enqueue -> SKIP LOCKED claim -> poll -> draft admission with provenance ->
    atomic cursor completion -> health/lag telemetry;
@@ -19,7 +19,7 @@ PGlite package is installed) the real SQL RPCs migrated by
    points landed with provenance and draft status).
 
 The SQL-level RPC assertions live in
-``supabase/tests/20261228000001_connector_sync_jobs.sql`` (schema-drill CI).
+``supabase/tests/20261229060000_connector_sync_jobs.sql`` (schema-drill CI).
 """
 from __future__ import annotations
 

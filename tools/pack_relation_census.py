@@ -621,7 +621,8 @@ def _mint_endpoint(sdk, kind_ref: str | None, cache: dict,
     therefore passes a non-empty `slot` for the second side of such a row, which
     mints that side its own node (keyed `kind#slot`).
     """
-    label = (kind_ref or "Object").split(":", 1)[-1]
+    from tortoise.kind_layers import declared_layers, routing_layers
+
     # ⛔ Keyed on the NAMESPACED kind, not the bare label. `dev:issue` and
     # `pm:issue` are different declared kinds that merely share a label, and a
     # label-keyed cache handed both the same node — so a row declaring
@@ -637,11 +638,19 @@ def _mint_endpoint(sdk, kind_ref: str | None, cache: dict,
         return cache[key]
     slug = kind.lower().replace(":", "-")
     name = f"census-probe-{slug}" + (f"-{slot}" if slot else "")
-    if label.lower() == "subject":
+    layers = routing_layers(kind) or declared_layers(kind)
+    if kind.casefold() == "subject":
         node_id = sdk.create_entity("subject", name)["node"]["id"]
+    elif layers == {"subject"}:
+        node_id = sdk.create_entity("subject", name, subjectKind=kind)["node"]["id"]
+    elif layers == {"event"}:
+        node_id = sdk.create_entity("event", name, eventKind=kind)["node"]["id"]
+    elif layers == {"point"}:
+        node_id = sdk.create_entity("point", name, pointKind=kind,
+                                    credibility="low")["node"]["id"]
     else:
         node_id = sdk.create_entity(
-            "object", name, objectKind=label)["node"]["id"]
+            "object", name, objectKind=kind)["node"]["id"]
     cache[key] = node_id
     if minted is not None:
         minted.append(node_id)

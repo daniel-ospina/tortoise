@@ -637,6 +637,24 @@ async def test_stored_session_harness_owns_and_closes_its_data_sdk(
 # Part 3 — #3670: an agent-credentialed REST write files harness-connected
 # ═══════════════════════════════════════════════════════════════════
 
+class _PointSdk:
+    """Shared point-write double for both onboarding graph openers."""
+
+    _dirty_roots: tuple = ()
+    _bind_write_refresh_sink = ha.TortoiseSDK._bind_write_refresh_sink
+
+    def _create_point(self, **kw):
+        return {"id": "p-truth", "content": kw["content"]}
+
+    def _get_proj(self):
+        return _PointProj()
+
+
+class _PointProj:
+    def create_about_edge(self, *a, **k):
+        return None
+
+
 def _stub_create_point_path(monkeypatch, *, opener=None, listed=None):
     """Stub the ``create_point`` handler's collaborators for the auto-file.
 
@@ -726,20 +744,7 @@ def _stub_create_point_path(monkeypatch, *, opener=None, listed=None):
 
     monkeypatch.setattr(ha._os, "write_completed_step", _writer)
 
-    class _Proj:
-        def create_about_edge(self, *a, **k):
-            return None
-
-    class _Sdk:
-        _dirty_roots: tuple = ()
-
-        def _create_point(self, **kw):
-            return {"id": "p-truth", "content": kw["content"]}
-
-        def _get_proj(self):
-            return _Proj()
-
-    monkeypatch.setattr(ha, "_data_sdk", lambda org: _Sdk())
+    monkeypatch.setattr(ha, "_data_sdk", lambda org: _PointSdk())
     return steps, opens, written
 
 
@@ -888,19 +893,6 @@ def _stub_mintable_org_graph(monkeypatch, *, listed=(), org_id: str = "org-truth
 
     monkeypatch.setattr(ha, "_async_audit", _noop)
     monkeypatch.setattr(ha, "_abuse_record_points", _noop)
-
-    class _PointProj:
-        def create_about_edge(self, *a, **k):
-            return None
-
-    class _PointSdk:
-        _dirty_roots: tuple = ()
-
-        def _create_point(self, **kw):
-            return {"id": "p-truth", "content": kw["content"]}
-
-        def _get_proj(self):
-            return _PointProj()
 
     monkeypatch.setattr(ha, "_data_sdk", lambda org: _PointSdk())
     return steps, written, state, opens

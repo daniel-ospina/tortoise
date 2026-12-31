@@ -424,7 +424,9 @@ RECORD_CLAIM_SEED_TIMEOUT_MS = 500
 RECORD_CLAIM_SEED_LIMIT = 24
 
 
-def _record_claim_seed_target(sdk: Any) -> tuple[Any, str] | None:
+def _record_claim_seed_target(sdk: Any, *, strict: bool = False) -> tuple[Any, str] | None:
+    """Resolve ``(scope, dsn)`` for the record-side claim seed, or ``None``."""
+    _ = strict
     from .record_writer import record_dsn
 
     dsn = record_dsn()
@@ -471,20 +473,27 @@ def _distinct_record_leg(
 def record_claim_seeds(
     sdk: Any, *, content: str, limit: int = RECORD_CLAIM_SEED_LIMIT,
     embedding: Sequence[float] | None = None, exclude_ids: Iterable[str] = (),
+    strict: bool = False,
 ) -> RecordClaimSeeds:
     """Fuse answered retrieval legs, preserving failures even on zero hits."""
     try:
-        target = _record_claim_seed_target(sdk)
+        target = (
+            _record_claim_seed_target(sdk, strict=True)
+            if strict
+            else _record_claim_seed_target(sdk)
+        )
     except Exception:
+        if strict:
+            raise
         return RecordClaimSeeds("failed", {}, ("configuration",))
     if target is None:
         return RecordClaimSeeds("unconfigured", {})
     text = str(content or "").strip()
-    if not text or limit <= 0:
+    if not text or int(limit) <= 0:
         return RecordClaimSeeds("ok", {})
     scope, dsn = target
     excluded = set(exclude_ids)
-    cap = 2 * limit + len(excluded)
+    cap = 2 * int(limit) + len(excluded)
     ranked: list[tuple[list[str], bool]] = []
     failed: list[str] = []
     try:
@@ -495,6 +504,8 @@ def record_claim_seeds(
             timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
         ), cap, excluded))
     except Exception:
+        if strict:
+            raise
         failed.append("fts")
     try:
         from . import embeddings, record_vector
@@ -511,8 +522,9 @@ def record_claim_seeds(
                 timeout_ms=RECORD_CLAIM_SEED_TIMEOUT_MS,
             ), cap, excluded))
     except Exception:
+        if strict:
+            raise
         failed.append("vector")
-
     fused: dict[str, float] = {}
     full_leg = False
     for ranking, truncated in ranked:
@@ -531,11 +543,16 @@ def record_claim_seeds(
 def record_claim_seed_ids(
     sdk: Any, *, content: str, limit: int = RECORD_CLAIM_SEED_LIMIT,
     embedding: Sequence[float] | None = None, exclude_ids: Iterable[str] = (),
+    strict: bool = False,
 ) -> list[str]:
     """Compatibility adapter for callers that only consume IDs."""
     return record_claim_seeds(
-        sdk, content=content, limit=limit, embedding=embedding, exclude_ids=exclude_ids,
+        sdk, content=content, limit=limit, embedding=embedding,
+        exclude_ids=exclude_ids, strict=strict,
     ).ids
+
+
+_ORIGINAL_RECORD_CLAIM_SEED_IDS = record_claim_seed_ids
 
 
 def _authored_band_fold_refused(
@@ -1013,7 +1030,7 @@ def _supersede_decision(record: DecisionRecord, *, mode: CallerMode,
             "claim, because an authored write never retires a live belief on a "
             "dedup guess.",
             prior_id=str(record.prior_id or ""),
-            remedy={"tool": "tortoise_supersede_knowledge",
+            remedy={"tool": "tortoise_admin_tool",
                     "prior_id": str(record.prior_id or "")}),))
 
 

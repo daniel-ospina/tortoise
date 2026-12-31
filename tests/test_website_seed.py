@@ -57,6 +57,9 @@ def _transport(routes):
     return get
 
 
+_DEFAULT_RESOLUTION_ANSWER = sdk_mod._V2SessionMock._resolution_answer
+
+
 class _WebsiteMockModel:
     document_mode = True
     provider = "mock"
@@ -66,6 +69,8 @@ class _WebsiteMockModel:
     def complete(self, *, system: str, user: str, max_tokens: int | None = None) -> str:
         self.last_prompt_tokens = max(1, (len(system) + len(user)) // 4)
         self.last_completion_tokens = 1
+        if "NEW ENTITY NAMES:" in user:
+            return _DEFAULT_RESOLUTION_ANSWER(user)
         return json.dumps({
             "entities": [
                 {"name": "Acme Tools", "kind": "product-strategy:product",
@@ -564,6 +569,8 @@ def _model_with(entities: list[dict], points: list[dict] | None = None):
         def complete(self, *, system, user, max_tokens=None):
             self.last_prompt_tokens = max(1, (len(system) + len(user)) // 4)
             self.last_completion_tokens = 1
+            if "NEW ENTITY NAMES:" in user:
+                return _DEFAULT_RESOLUTION_ANSWER(user)
             return json.dumps({
                 "entities": entities,
                 "events": [],

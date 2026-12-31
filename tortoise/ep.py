@@ -1937,6 +1937,28 @@ class TortoiseEP:
         fwd, bwd = direction_flows(direction)
         return fwd and bwd
 
+    @staticmethod
+    def _canonical_factor_key(factor: tuple) -> tuple:
+        """A storage-order-independent sort key for one factor (#16404).
+
+        The scenario's arithmetic is float and its factor order is permuted by
+        a seeded shuffle, so the SAME decision must hand the shuffle the SAME
+        input list whichever store answered: a FalkorDB scan order and a
+        record-hydrated overlay order are not comparable, and summing messages
+        in two different orders moved the posterior by ~4e-9 (#16404's parity
+        arm measured exactly that on a mixed resident/overlay boundary).
+
+        Every element is a type-tagged repr — the same trick `scope_key` uses
+        (see its comment) — so a mixed-type id (`1` vs `"1"`) cannot collide
+        and leave the tie to fall back on the store's own order, and two keys
+        that compare equal are the same row twice.
+        """
+        op_id, op_type, input_ids, weight, label, direction = factor
+        def tag(value):
+            return f"{type(value).__name__}:{value!r}"
+        return (tag(op_id), tuple(tag(i) for i in input_ids), tag(op_type),
+                float(weight), tag(label), tag(direction))
+
     def _prepare_factors(self, factors: list[tuple]) -> tuple[list, list]:
         """Clear disabled factors before any neighbour reads a cached message.
 
@@ -4357,6 +4379,7 @@ class TortoiseEP:
     def scenario(self, scope, *, max_iter: int | None = None,
                  tol: float | None = None, seed: int = 0,
                  _overlay: dict | None = None,
+                 _visible_ids: frozenset[str] | None = None,
                  _evidence: dict[str, tuple[float, float]] | None = None) -> dict:
         """Compute EP over a caller-supplied scope WITHOUT persisting anything.
 
@@ -4516,9 +4539,10 @@ class TortoiseEP:
                 _overlay = _provider(interior)
         if _overlay is not None:
             work._scenario_overlay = _overlay
-        return work._scenario_compute(interior, seed=seed)
+        return work._scenario_compute(interior, seed=seed, visible_ids=_visible_ids)
 
-    def _scenario_compute(self, interior: list[str], *, seed: int) -> dict:
+    def _scenario_compute(self, interior: list[str], *, seed: int,
+                          visible_ids: frozenset[str] | None = None) -> dict:
         """The scenario body — runs ONLY on the throwaway sibling.
 
         Private on purpose: it mutates this instance's batch caches, which is
@@ -4565,6 +4589,14 @@ class TortoiseEP:
             interior_set, include_draft=True, skipped=skipped,
             present_labels=getattr(self, "_participant_labels", None),
         )
+        if visible_ids is not None:
+            # The boundary is derived after the caller chose the interior.
+            # A hidden factor or modifier invalidates the entire overlay.
+            involved = interior_set | {node for op, _, inputs, *_ in factors
+                                       for node in (op, *inputs)}
+            if (not involved.issubset(visible_ids) or
+                    claims_with_hidden_incident_edges(self.g, list(involved), visible_ids)):
+                raise ValueError("Incomplete visibility for scenario")
         participants: set[str] = set()
         for _op_id, _op_type, inputs, *_rest in factors:
             # `|=` rather than `participants.update(inputs)`: `tools/sdk_privatise.py
@@ -4615,6 +4647,14 @@ class TortoiseEP:
             self._scenario_touched: set[str] = set()
             # Clear disabled slots in this private cache before clamping writes.
             regular_factors, me_factors = self._prepare_factors(factors)
+            # #16404: canonical order BEFORE the seeded shuffle. The shuffle's
+            # permutation has to be a function of the seed alone; when it also
+            # inherited the store's row order, the same decision ranked ~4e-9
+            # apart on the record-hydrated arm and its FalkorDB twin — the
+            # float sum moved because the message order did.
+            regular_factors = sorted(regular_factors,
+                                     key=self._canonical_factor_key)
+            me_factors = sorted(me_factors, key=self._canonical_factor_key)
             # Clamp: the boundary keeps the belief the graph already commits.
             # `_load_cache` hydrates `ep_alpha/ep_beta` AND piggybacks the
             # posterior-first committed belief into `_committed_cache`, saving

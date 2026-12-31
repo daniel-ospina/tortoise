@@ -381,6 +381,42 @@ def test_enforced_slo_breach_degrades_timeout(client, monkeypatch):
     assert r.json()["pointers"] == [] and r.json()["block"] == ""
 
 
+def test_expired_route_budget_degrades_before_retrieval(client, monkeypatch):
+    """When the route's 8xSLO ceiling is already spent before the pipeline
+    starts, the worker receives a 0 s deadline and degrades immediately."""
+    import concurrent.futures
+
+    import tortoise.hosted_api as ha_mod
+    import tortoise.volunteer as volunteer_mod
+
+    # ceiling 0.192 s < the 0.2 s margin, so no budget remains at worker start.
+    monkeypatch.setattr(volunteer_mod, "SLO_MS", 24)
+
+    class _InlineWorker:
+        def submit(self, fn):
+            fut = concurrent.futures.Future()
+            try:
+                fut.set_result(fn())
+            except Exception as exc:
+                fut.set_exception(exc)
+            return fut
+
+    monkeypatch.setattr(
+        ha_mod._monitoring, "daemon_worker", lambda *a, **k: _InlineWorker())
+    seen: list[float | None] = []
+
+    def _capture(self, window, *a, **k):
+        seen.append(volunteer_mod._remaining_budget_ms())
+        return volunteer_mod.degraded_response(volunteer_mod.DEGRADED_TIMEOUT)
+
+    monkeypatch.setattr(ha_mod.TortoiseSDK, "_volunteer_context", _capture)
+    r = client.post("/v1/context", json={"window": _window(
+        "What did Alice decide?")})
+    assert r.status_code == 200
+    assert seen == [0.0]
+    assert r.json()["degraded_reason"] == "timeout"
+
+
 def test_hard_ceiling_never_hangs_caller(client, monkeypatch):
     import time
 
@@ -520,8 +556,13 @@ class _RealAuthLane:
 
 
 @pytest.fixture
-def real_auth(tmp_path):
+def real_auth(tmp_path, monkeypatch):
+    from tests._http_fixtures import quiet_boot_sweeps
+
     lane = _RealAuthLane(tmp_path)
+    # The boot retention worker can outlive TestClient and reopen a mirrored
+    # Team's graph after provision_test_user has deleted it.
+    monkeypatch.setattr(lane.ha_mod, "_run_boot_sweeps", quiet_boot_sweeps)
     yield lane
     lane.close()
 

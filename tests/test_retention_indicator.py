@@ -1224,7 +1224,9 @@ class TestRetentionReadsDoNotShareTheDefaultExecutor:
         real = ha._run_off_loop
 
         async def _spy(executor, fn, /, *args, **kwargs):
-            seen.append(executor)
+            # The endpoint also dispatches an audit write on its own executor.
+            if fn in (ri.read_team_starts, ri.read_org_activity):
+                seen.append((fn, executor))
             return await real(executor, fn, *args, **kwargs)
 
         monkeypatch.setattr(ha, "_run_off_loop", _spy)
@@ -1236,8 +1238,11 @@ class TestRetentionReadsDoNotShareTheDefaultExecutor:
                           headers=internal_key)
         assert resp.status_code == 200, resp.text
         # 1 fleet read + one read per org; every one on the dedicated pool.
-        assert len(seen) == 3
-        assert all(e is ha._RETENTION_EXECUTOR for e in seen)
+        assert seen == [
+            (ri.read_team_starts, ha._RETENTION_EXECUTOR),
+            (ri.read_org_activity, ha._RETENTION_EXECUTOR),
+            (ri.read_org_activity, ha._RETENTION_EXECUTOR),
+        ]
         assert ha._RETENTION_EXECUTOR is not ha._SCORECARD_EXECUTOR
 
     def test_the_worker_count_clamp_is_pinned_by_explicit_inputs(self):

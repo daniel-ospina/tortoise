@@ -1456,6 +1456,30 @@ def test_the_cutover_rule_is_ARMED_inside_check(wiring_mod, monkeypatch):
         f"position_problems={report.get('position_problems')!r})")
 
 
+def test_check_collects_every_position_rule(wiring_mod, monkeypatch):
+    """Every position rule must still be consulted by `check()` (#17750)."""
+    rules = (
+        "live_door_writes_the_journals_position",
+        "retry_wrapper_forwards_the_seam_flags",
+        "live_call_sites_pass_the_ordinal",
+        "production_callers_defer_the_position",
+        "the_door_reads_the_allocate_flag",
+        "live_call_sites_forward_the_journal_skip",
+    )
+    for name in rules:
+        monkeypatch.setattr(wiring_mod, name,
+                            lambda name=name: [f"PROBE:{name}"])
+    monkeypatch.setattr(
+        wiring_mod, "find_production_callers",
+        lambda: ([{"module": "tortoise/sdk.py",
+                   "calls": ["write_live_record"]}], []))
+    code, report = wiring_mod.check()
+    assert (code, report["verdict"]) == (1, "NOT WIRED"), report
+    for name in rules:
+        assert f"PROBE:{name}" in report["position_problems"], (
+            name, report["position_problems"])
+
+
 # ── 5. the live legs: the issue's ACCEPTANCE, on a real Postgres ──────────
 
 #: The DSN gate. A skip here is visible on the `test-record-postgres` job, whose
@@ -1568,6 +1592,289 @@ def _journal(path: Path):
     from tortoise.log import EventLog
 
     return EventLog(path)
+
+
+@pytestmark_live
+@pytest.mark.parametrize(("setting", "milliseconds"), [
+    ("0", 0), ("125ms", 125), ("1500ms", 1500), ("5s", 5000),
+    ("1min", 60_000), ("1h", 3_600_000), ("1d", 86_400_000),
+])
+def test_turn_probe_timeout_units(setting, milliseconds):
+    from tortoise import record_projection
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    dsn = os.environ["TEST_RECORD_DB_URI"]
+    with contextlib.closing(psycopg2.connect(dsn)) as conn, conn.cursor() as cur:
+        cur.execute("SELECT set_config('statement_timeout', %s, true)", (setting,))
+        assert record_projection._tighten_turn_timeout(cur, 250) == str(milliseconds)
+        cur.execute("SHOW statement_timeout")
+        assert cur.fetchone() == ("125ms" if setting == "125ms" else "250ms",)
+
+
+@pytestmark_live
+@pytest.mark.parametrize(("stall", "seconds"), [
+    (None, 0.2), ("read", 0.2), ("probe", 0.2), (None, 2.0),
+])
+def test_recovery_meter_restores_caller_timeout(monkeypatch, record_schema, stall, seconds):
+    import time
+
+    from tortoise import postgres_bytes, record_projection
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    budgets = {}
+    cancelled = []
+
+    class MeterCursor(psycopg2.extensions.cursor):
+        def execute(self, sql, params=None):
+            if sql == record_projection._TURN_LOCK_WAITER_SQL:
+                step = "probe"
+            elif sql.startswith(f"SELECT public.{postgres_bytes.ROWS_RPC}("):
+                step = "read"
+            else:
+                return super().execute(sql, params)
+            super().execute("SELECT setting::int FROM pg_settings "
+                            "WHERE name = 'statement_timeout'")
+            budgets[step] = self.fetchone()[0]
+            if step == "probe" and stall is None:
+                time.sleep(0.05)  # charge elapsed probe time to the read
+            if stall == step:
+                sql = "SELECT pg_sleep(0.5)" if step == "probe" else sql + " FROM pg_sleep(0.5)"
+            try:
+                return super().execute(sql, params)
+            except psycopg2.errors.QueryCanceled:
+                cancelled.append(step)
+                raise
+
+    with _graph(monkeypatch, record_schema) as live:
+        dsn = os.environ[rw.RECORD_DSN_ENV]
+        with contextlib.closing(psycopg2.connect(dsn, cursor_factory=MeterCursor)) as conn:
+            cur = record_projection.scope_connection(conn, live.org)
+            cur.execute("SET LOCAL statement_timeout = '5s'")
+            measured = rw._measure_written_bytes(
+                conn, org_id=live.org, graph_id=live.graph, first_seq=1, n_records=1,
+                position=True, recovery_deadline=time.monotonic() + seconds)
+            assert (measured is None) == (stall is not None)
+            assert cancelled == ([stall] if stall else [])
+            assert list(budgets) == (["probe"] if stall == "probe" else ["probe", "read"])
+            if seconds == 2.0:
+                assert list(budgets.values()) == [250, 250]
+            else:
+                assert all(0 < ms <= 200 for ms in budgets.values())
+            if stall is None and seconds == 0.2:
+                assert budgets["read"] <= budgets["probe"] - 45
+            cur.execute("SHOW statement_timeout")
+            assert cur.fetchone() == ("5s",)
+
+
+@pytestmark_live
+def test_recovery_meter_leaves_tiny_budget_transaction_usable(
+        monkeypatch, record_schema):
+    """A near-expired recovery budget must not bound the meter's savepoint cleanup."""
+    import time
+
+    from tortoise import record_projection
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    with _graph(monkeypatch, record_schema) as live:
+        dsn = os.environ[rw.RECORD_DSN_ENV]
+        with contextlib.closing(psycopg2.connect(dsn)) as conn:
+            cur = record_projection.scope_connection(conn, live.org)
+            cur.execute("SET LOCAL statement_timeout = '5s'")
+            measured = rw._measure_written_bytes(
+                conn, org_id=live.org, graph_id=live.graph, first_seq=1, n_records=1,
+                position=True, recovery_deadline=time.monotonic() + 0.005)
+            assert measured is None
+            cur.execute("SHOW statement_timeout")
+            assert cur.fetchone() == ("5s",)
+            cur.execute("SELECT 1")
+            assert cur.fetchone() == (1,)
+
+
+@pytestmark_live
+@pytest.mark.parametrize("timeout_ms", [800, 9000])
+def test_first_singleton_retry_respects_both_timeouts(monkeypatch, record_schema, timeout_ms):
+    """#17162 — measure the server setting on the actual first retry."""
+    from tests.test_13722_turn_record_batching import _carrier
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    budgets = []
+
+    class SlowInsert(psycopg2.extensions.cursor):
+        def execute(self, sql, params=None):
+            if sql.startswith("INSERT INTO public.point "):
+                super().execute("SELECT setting::int FROM pg_settings "
+                                "WHERE name = 'statement_timeout'")
+                budgets.append(self.fetchone()[0])
+                delay = timeout_ms / 1000 + 0.4 if len(budgets) == 1 else 8.2
+                sql = sql.replace("%s", f"(SELECT %s FROM pg_sleep({delay}))", 1)
+            return super().execute(sql, params)
+
+    with _graph(monkeypatch, record_schema) as live:
+        dsn = os.environ[rw.RECORD_DSN_ENV]
+        with contextlib.closing(psycopg2.connect(dsn, cursor_factory=SlowInsert)) as conn:
+            with pytest.raises(rw.RecordWriteError) as caught:
+                rw.RecordWriter(dsn=dsn).write(
+                    [_carrier(1)], conn=conn, org_id=live.org, graph_id=live.graph,
+                    position=False, statement_timeout_ms=timeout_ms)
+            assert rw._retryable_cause(caught.value) == "query_cancelled"
+            assert not conn.closed
+            conn.rollback()
+    assert budgets[0] == timeout_ms
+    if timeout_ms == 800:
+        assert budgets[1:] == [800]
+    else:
+        assert 0 < budgets[1] <= 6000
+
+
+@pytestmark_live
+@pytest.mark.parametrize(("competitor", "count", "stall"), [
+    ("PointRevised", 5, None), ("TurnsRecorded", 5, None), ("PointRevised", 6, None),
+    ("PointRevised", 446, None), ("TurnsRecorded", 446, None),
+    pytest.param("PointRevised", 5, "meter", id="late-writer-during-meter"),
+    pytest.param("PointRevised", 5, "settings", id="locked-pg-settings"),
+    pytest.param("PointRevised", 5, "initial", id="stalled-initial-probe"),
+    pytest.param("PointRevised", 5, "replay", id="stalled-replay-probe"),
+])
+def test_singleton_timeout_releases_earlier_turn_locks(
+        monkeypatch, record_schema, tmp_path, competitor, count, stall):
+    """#17162 — a second 5s attempt under the same locks starves a live writer."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tests.test_13722_turn_record_batching import _carrier
+    from tortoise import postgres_bytes, record_projection
+
+    psycopg2 = pytest.importorskip("psycopg2")
+    carrier = _carrier(count)
+    carrier["ts"] = RECORD["ts"]
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1] * 384
+    if count == 6:
+        carrier["turns"][4]["content"] = "x" * 32_001  # force 4, 1, 1
+    late = count == 446
+    start = 76 if late else 0
+    first, last = carrier["turns"][start]["id"], carrier["turns"][-1]["id"]
+    seed = dict(carrier, id="seed", turns=carrier["turns"][start:start + 4])
+    carrier["turns"][start] = dict(carrier["turns"][start], content="updated")
+    other = (dict(type=competitor, id=first, reviewed=True, ts=RECORD["ts"])
+             if competitor == "PointRevised" else
+             dict(carrier, id="overlap", turns=[seed["turns"][0],
+                  dict(seed["turns"][1], id="other-turn")]))
+
+    # Delay the singleton(s) on the server. Keep production statement,
+    # lock and retry budgets and the real pool, allocator and journal intact.
+    locked = threading.Event()
+    delays = {carrier["turns"][4]["id"]: iter((5.3, 3.9))}
+    if count == 6:
+        # Even a fast retry would strand the waiter behind the next insert.
+        delays = {carrier["turns"][4]["id"]: iter((5.3, 0.2)), last: iter((3.9,))}
+    if late:
+        # 4 -> 2 -> 1 at t80. Start the competitor at t120, about one second
+        # into the slow singleton tail, after both initial probes missed it.
+        delays = {carrier["turns"][80]["id"]: iter((5.2, 5.2, 5.2, 0))}
+    slow_meter = stall == "meter"
+    if stall == "replay":
+        delays = {last: iter((5.3, 4.1))}
+    if slow_meter:
+        delays = {first: iter((2.0,)), last: iter((5.4, 1.2))}
+    worker = threading.local()
+    meter_reads = []
+    probes = []
+
+    class SlowTail(psycopg2.extensions.cursor):
+        def execute(self, sql, params=None):
+            metered = slow_meter and getattr(worker, "carrier", False)
+            if (stall in ("initial", "replay", "settings")
+                    and sql == record_projection._TURN_LOCK_WAITER_SQL):
+                super().execute("SHOW statement_timeout")
+                probes.append(self.fetchone()[0])
+                if len(probes) == {"initial": 1, "replay": 3}.get(stall):
+                    super().execute("SELECT pg_sleep(3.9)")
+            if metered and sql == record_projection.ALLOCATION_SQL:
+                sql = sql.replace("CROSS JOIN allocated",
+                                  "CROSS JOIN allocated CROSS JOIN pg_sleep(4.2)")
+            if metered and sql.startswith(f"SELECT public.{postgres_bytes.ROWS_RPC}("):
+                meter_reads.append(sql)
+                sql += " FROM pg_sleep(4.55)"
+            if sql.startswith("INSERT INTO public.point "):
+                delay = 0.025 if late else 0
+                if late and carrier["turns"][120]["id"] in params:
+                    locked.set()
+                for key, waits in delays.items():
+                    if key in params:
+                        delay = next(waits, 0)
+                        if stall == "replay":
+                            if delay == 4.1:  # arrive after the two initial samples
+                                locked.set()
+                        elif not late and not slow_meter:
+                            locked.set()
+                            if stall == "settings" and delay == 5.3:
+                                super().execute("SELECT pg_sleep(0.6)")
+                            if stall == "initial" and delay == 5.3:
+                                super().execute("SELECT pg_sleep(1)")
+                if delay:
+                    sql = sql.replace("%s", f"(SELECT %s FROM pg_sleep({delay}))", 1)
+            try:
+                return super().execute(sql, params)
+            except psycopg2.errors.QueryCanceled:
+                if metered:
+                    locked.set()
+                raise
+
+    cursor = rw._PooledConnection.cursor
+
+    def slow_cursor(self, *args, **kwargs):
+        kwargs.setdefault("cursor_factory", SlowTail)
+        return cursor(self, *args, **kwargs)
+
+    with _graph(monkeypatch, record_schema) as live:
+        log = _journal(tmp_path / "events.jsonl")
+        tenant = (live.org, live.graph)
+
+        def write(event):
+            worker.carrier = event is carrier
+            return live_write.write(event, log=log, tenant=tenant)
+
+        session = dict(type="SessionRecorded", id=carrier["sessionId"],
+                       turn_count=count, ts=RECORD["ts"])
+        assert write(session).applied and write(seed).applied
+        monkeypatch.setattr(rw._PooledConnection, "cursor", slow_cursor)
+        with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as pool:
+            if stall == "settings":
+                # An unbounded settings read spends another 2.5s lock wait
+                # after the 5s cancellation, exhausting the revision's retries.
+                blocker = stack.enter_context(contextlib.closing(
+                    psycopg2.connect(os.environ["TEST_RECORD_DB_URI"])))
+                with blocker.cursor() as cur:
+                    cur.execute("LOCK TABLE pg_catalog.pg_settings IN ACCESS EXCLUSIVE MODE")
+            recovering = pool.submit(write, carrier)
+            assert locked.wait(30 if late else 10)
+            if slow_meter:
+                time.sleep(1.52)  # arrive during allocation, after the point retry
+            concurrent = write(other)
+            recovered = recovering.result(timeout=30)
+        for result in (concurrent, recovered):
+            assert result.applied and not result.appended, result
+        if stall in ("initial", "replay", "settings"):
+            assert probes == ["250ms"] * (3 if stall == "replay" else 1)
+        if slow_meter:
+            assert not meter_reads, "the revision was waiting before measurement"
+        assert _counter_and_rows(live.admin, *tenant) == ((4, "active"), [1, 2, 3, 4])
+        with live.admin.cursor() as cur:
+            cur.execute("SELECT event_type, payload FROM public.journal_event WHERE org_id = %s "
+                        "AND graph_id = %s ORDER BY seq", tenant)
+            ordered = (carrier, other) if slow_meter else (other, carrier)
+            assert cur.fetchall() == [
+                (event["type"], {k: v for k, v in event.items() if k not in ("type", "ts")})
+                for event in (session, seed, *ordered)
+            ]
+            cur.execute("SELECT node_key, content, reviewed FROM public.point "
+                        "WHERE org_id = %s AND graph_id = %s", tenant)
+            points = {key: (content, reviewed) for key, content, reviewed in cur}
+        assert points[first] == ("updated", True if competitor == "PointRevised" else None)
+        assert last in points
+        if competitor == "TurnsRecorded":
+            assert "other-turn" in points
 
 
 @pytestmark_live

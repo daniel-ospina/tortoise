@@ -108,16 +108,21 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 REPORT_NAME = "WORKTREE-REPORT.md"
+TMP_PREFIX = ".worktree-report.tmp."
 STATE_DIR = ".worktree-report"
 STATE_NAME = "state.json"
 LOGS_DIR = "logs"
@@ -230,7 +235,11 @@ def files_changed(wt: Path, base: str) -> list[tuple[str, str]]:
 
 
 def _is_own_artifact(path: str) -> bool:
-    return path in (REPORT_NAME, STATE_DIR) or path.startswith(f"{STATE_DIR}/")
+    return (
+        path in (REPORT_NAME, STATE_DIR)
+        or path.startswith(f"{STATE_DIR}/")
+        or Path(path).name.startswith(TMP_PREFIX)
+    )
 
 
 
@@ -302,20 +311,88 @@ def load_state(wt: Path) -> dict[str, Any] | None:
     return state
 
 
-def save_state(wt: Path, state: dict[str, Any]) -> None:
-    path = _state_path(wt)
+@contextmanager
+def _state_lock(wt: Path) -> Iterator[None]:
+    # Lock a stable inode: replacing state.json must not let a second writer in.
+    path = _state_path(wt).with_suffix(".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
-def resolve_state(wt: Path, issue: str | None) -> dict[str, Any]:
+def _atomic_write(path: Path, text: str) -> None:
+    # mkstemp creates 0o600, and os.replace would make that the published file's mode
+    # — narrowing an artifact Path.write_text left readable (#7957 H2). Create the temp
+    # with 0o666 so the kernel applies the umask, and keep an existing file's mode.
+    try:
+        existing_mode: int | None = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        existing_mode = None
+    fd = -1
+    tmp = Path()
+    for seq in range(8):
+        tmp = path.parent / f"{TMP_PREFIX}{path.name}.{os.getpid()}.{seq}"
+        try:
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+            break
+        except FileExistsError:
+            continue
+    if fd < 0:
+        raise FileExistsError(f"could not create a unique temp beside {path}")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        try:
+            if existing_mode is not None:
+                os.fchmod(f.fileno(), existing_mode)
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+class _GitContext(NamedTuple):
+    head: str
+    branch: str
+    base: str
+    changed_files: list[tuple[str, str]]
+
+
+def _collect_git_context(wt: Path, state: dict[str, Any] | None) -> _GitContext:
+    base = (state.get("base_sha") or "") if state is not None else _base_sha(wt)
+    branch = state["branch"] if state is not None else _branch(wt)
+    return _GitContext(_head(wt), branch, base, files_changed(wt, base))
+
+
+@contextmanager
+def _report_update(
+    wt: Path, *, force: bool = False
+) -> Iterator[tuple[dict[str, Any] | None, _GitContext]]:
+    # The unlocked read only selects the diff base. Always edit the latest locked
+    # state, retrying Git outside the lock if a concurrent reset changed the base.
+    while True:
+        snapshot = None if force else load_state(wt)
+        git_ctx = _collect_git_context(wt, snapshot)
+        with _state_lock(wt):
+            state = None if force else load_state(wt)
+            if (state is None) != (snapshot is None):
+                continue
+            if state is not None and (state.get("base_sha") or "") != git_ctx.base:
+                continue
+            yield state, git_ctx
+            return
+
+
+def resolve_state(
+    wt: Path, issue: str | None, state: dict[str, Any] | None, git_ctx: _GitContext
+) -> dict[str, Any]:
     """Load the recorded state, or start one — never silently discarding a READABLE state.
 
     A missing state is the normal first run. An UNREADABLE one (truncated JSON, a
     version this tool does not know) is replaced, but LOUDLY: the suites it held are
     gone, and a lane must not be able to believe it re-ran everything when it did not.
     """
-    state = load_state(wt)
     if state is not None:
         if issue and not state.get("issue"):
             state["issue"] = issue
@@ -326,16 +403,16 @@ def resolve_state(wt: Path, issue: str | None) -> dict[str, Any]:
             f"{STATE_VERSION}) — starting a fresh record; any suite it held is gone",
             file=sys.stderr,
         )
-    return new_state(wt, issue)
+    return new_state(wt, issue, git_ctx)
 
 
-def new_state(wt: Path, issue: str | None) -> dict[str, Any]:
+def new_state(wt: Path, issue: str | None, git_ctx: _GitContext) -> dict[str, Any]:
     return {
         "version": STATE_VERSION,
         "issue": issue or "",
         "worktree": str(wt),
-        "branch": _branch(wt),
-        "base_sha": _base_sha(wt),
+        "branch": git_ctx.branch,
+        "base_sha": git_ctx.base,
         "started_at": _now(),
         "suites": [],
         # ⛔ EARLIER RUNS OF A RE-RUN COMMAND LIVE HERE, NEVER IN `suites` (#4157).
@@ -381,8 +458,8 @@ def _verdict_line(state: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
-def render(wt: Path, state: dict[str, Any]) -> str:
-    head = _head(wt)
+def render(wt: Path, state: dict[str, Any], git_ctx: _GitContext) -> str:
+    head = git_ctx.head
     out: list[str] = []
     out.append(f"# WORKTREE-REPORT — `{state['branch']}`")
     out.append("")
@@ -405,7 +482,7 @@ def render(wt: Path, state: dict[str, Any]) -> str:
     out.append("")
     out.append("## Files changed")
     out.append("")
-    rows = files_changed(wt, state.get("base_sha") or "")
+    rows = git_ctx.changed_files
     if rows:
         out.append("| status | path |")
         out.append("|---|---|")
@@ -518,13 +595,13 @@ def report_digest(body: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-def write_report(wt: Path, state: dict[str, Any]) -> Path:
+def write_report(wt: Path, state: dict[str, Any], git_ctx: _GitContext) -> Path:
     """Render the report and record which head it describes (the checker's staleness signal)."""
-    state["head_at_write"] = _head(wt)
-    body = render(wt, state)
+    state["head_at_write"] = git_ctx.head
+    body = render(wt, state, git_ctx)
     path = wt / REPORT_NAME
-    path.write_text(f"{body}<!-- report-digest: {report_digest(body)} -->\n", encoding="utf-8")
-    save_state(wt, state)
+    _atomic_write(_state_path(wt), json.dumps(state, indent=2, sort_keys=True) + "\n")
+    _atomic_write(path, f"{body}<!-- report-digest: {report_digest(body)} -->\n")
     return path
 
 
@@ -533,21 +610,15 @@ def write_report(wt: Path, state: dict[str, Any]) -> Path:
 
 def cmd_init(args: argparse.Namespace) -> int:
     wt = worktree_root(_target(args))
-    existing = load_state(wt)
-    if existing and not args.force:
-        # Idempotent: re-running `init` must never discard a suite already recorded
-        # (a lane re-entering after a context compaction is the common case).
-        state = existing
+    with _report_update(wt, force=args.force) as (existing, git_ctx):
+        state = existing or new_state(wt, args.issue, git_ctx)
         if args.issue and not state.get("issue"):
             state["issue"] = args.issue
-            save_state(wt, state)
-        path = write_report(wt, state)
+        path = write_report(wt, state, git_ctx)
+    if existing:
         print(f"worktree_report: kept existing state, re-rendered {path}")
         print(f"worktree_report: {len(state['suites'])} suite(s) already recorded")
         return 0
-    state = new_state(wt, args.issue)
-    save_state(wt, state)
-    path = write_report(wt, state)
     print(f"worktree_report: wrote skeleton {path}")
     print(
         "worktree_report: run each suite THROUGH this tool "
@@ -571,7 +642,6 @@ def _kill_process_group(pid: int) -> None:
     between the timeout and this call, which is the outcome we want.
     """
     import contextlib
-    import os
     import signal
 
     # `pid` IS the group id when the leader is already gone: `start_new_session=True`
@@ -594,7 +664,6 @@ def _await_group_gone(pid: int, timeout_s: float = 60.0) -> bool:
     proceeds and the log is simply what survives).
     """
     import contextlib
-    import os
     import signal
 
     deadline = time.monotonic() + timeout_s
@@ -609,12 +678,9 @@ def _await_group_gone(pid: int, timeout_s: float = 60.0) -> bool:
     return False
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    wt = worktree_root(_target(args))
-    state = resolve_state(wt, args.issue)
-    save_state(wt, state)
-    first_nonzero = 0
-    for command in args.cmd:
+def _register_suite(wt: Path, args: argparse.Namespace, command: str) -> tuple[int, str]:
+    with _report_update(wt) as (existing, git_ctx):
+        state = resolve_state(wt, args.issue, existing, git_ctx)
         # ⛔ NEXT number from the MAXIMUM already used, never from the COUNT. A lane
         # that loses a suite entry (an interrupted `run`, a state repaired by hand)
         # leaves a GAP in `n` — this repo's own #10474 lane held 1,2,3,4,6,7 — and
@@ -631,11 +697,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         # row is appended, so the state carries ONE current row per command and the gate's
         # per-suite staleness arm (`suites[*].finished_at`) sees the head's evidence, not the
         # pre-head row the lane has since re-run.
-        _supersede_prior_runs(state, command, number)
         slug = _slug(command)
-        log_rel = f"{STATE_DIR}/{LOGS_DIR}/{number:02d}-{slug}.log"
-        log_path = wt / log_rel
-        log_path.parent.mkdir(parents=True, exist_ok=True)
+        logs = wt / STATE_DIR / LOGS_DIR
+        logs.mkdir(parents=True, exist_ok=True)
+        # A force-init can reset numbering while an old command still owns its log.
+        while True:
+            log_path = logs / f"{number:02d}-{slug}.log"
+            try:
+                log_path.touch(exist_ok=False)
+                break
+            except FileExistsError:
+                number += 1
+        log_rel = str(log_path.relative_to(wt))
+        _supersede_prior_runs(state, command, number)
         entry: dict[str, Any] = {
             "n": number,
             "label": (args.name if args.name and len(args.cmd) == 1 else slug),
@@ -649,11 +723,19 @@ def cmd_run(args: argparse.Namespace) -> int:
             "finished_at": None,
         }
         state["suites"].append(entry)
-        save_state(wt, state)
         # ⛔ Rendered BEFORE the child starts: this is the line that makes a lane
         # killed at the silence threshold recoverable — the command and the worktree
         # are on disk even though the suite (and the reply) never finished.
-        write_report(wt, state)
+        write_report(wt, state, git_ctx)
+        return number, log_rel
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    wt = worktree_root(_target(args))
+    first_nonzero = 0
+    for command in args.cmd:
+        number, log_rel = _register_suite(wt, args, command)
+        log_path = wt / log_rel
         started = time.monotonic()
         with log_path.open("w", encoding="utf-8") as handle:
             # ⛔ `shell=True` on purpose: the command IS the artifact, and it is the
@@ -699,18 +781,22 @@ def cmd_run(args: argparse.Namespace) -> int:
                 handle.flush()
                 exit_code = 124
         text = log_path.read_text(encoding="utf-8", errors="replace")
-        entry.update(
-            {
-                "exit": exit_code,
-                "counts": parse_counts(text),
-                "duration_s": round(time.monotonic() - started, 1),
-                "log_sha256": _sha256(log_path),
-                "finished_at": _now(),
-            }
-        )
-        save_state(wt, state)
-        write_report(wt, state)
-        counts = entry["counts"]
+        counts = parse_counts(text)
+        result = {
+            "exit": exit_code,
+            "counts": counts,
+            "duration_s": round(time.monotonic() - started, 1),
+            "log_sha256": _sha256(log_path),
+            "finished_at": _now(),
+        }
+        with _report_update(wt) as (state, git_ctx):
+            # An identical command may have retired this row, or init --force discarded it.
+            if state is not None:
+                for entry in state["suites"] + state["superseded_suites"]:
+                    if entry.get("n") == number and entry.get("log") == log_rel:
+                        entry.update(result)
+                        write_report(wt, state, git_ctx)
+                        break
         summary = "no counts parsed (not a pytest-shaped suite)" if counts is None else ", ".join(
             f"{counts[key]} {key}" for key in _TOTAL_KEYS if counts.get(key)
         ) or "no tests"
@@ -722,25 +808,24 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_note(args: argparse.Namespace) -> int:
     wt = worktree_root(_target(args))
-    state = resolve_state(wt, args.issue)
-    for item in args.not_done:
-        state["not_done"].append(item)
-    save_state(wt, state)
-    path = write_report(wt, state)
+    with _report_update(wt) as (existing, git_ctx):
+        state = resolve_state(wt, args.issue, existing, git_ctx)
+        state["not_done"].extend(args.not_done)
+        path = write_report(wt, state, git_ctx)
     print(f"worktree_report: recorded {len(args.not_done)} note(s) in {path}")
     return 0
 
 
 def cmd_write(args: argparse.Namespace) -> int:
     wt = worktree_root(_target(args))
-    state = load_state(wt)
-    if state is None:
-        print(
-            "worktree_report: no state at "
-            f"{_state_path(wt)} — run `init` first (a hand-written report is refused by `check`)"
-        )
-        return 2
-    path = write_report(wt, state)
+    with _report_update(wt) as (state, git_ctx):
+        if state is None:
+            print(
+                "worktree_report: no state at "
+                f"{_state_path(wt)} — run `init` first (a hand-written report is refused by `check`)"
+            )
+            return 2
+        path = write_report(wt, state, git_ctx)
     print(f"worktree_report: re-rendered {path}")
     return 0
 

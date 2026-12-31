@@ -13,10 +13,9 @@ tier boundary, no overage and no retention window. Every allowance value is the
 owner's, and since ``#13084`` **one dimension is ARMED on every live path**:
 ``graph_storage``, at the tier's hot-window number, resolved from the artifact
 (``product/pricing.json``) by ``quota.resolve_org_limits`` — solo 75 MB, pro
-100 MB, team 600 MB (Option B, 2026-12-18). The other two dimensions remain
-UNCONFIGURED (``postgres_storage`` is BLOCKED on scheduling
-``postgres_residency_snapshot()``; ``capture_extraction`` has no resolved
-allowance), and ``free``/``anon`` are **deliberately unarmed**
+100 MB, team 600 MB (Option B, 2026-12-18). Extraction is armed for starter accounts and
+staged for monthly plans. Postgres storage remains blocked. For graph storage
+only, Free and anonymous accounts are deliberately unarmed
 — a RECORDED DEPARTURE from the artifact, which carries ``0`` for them **by
 decision** (``billing.storage._included_amounts_status``: *"Free/anon are the
 exception: hot capacity 0 is **stated by the decision record**"*;
@@ -190,16 +189,9 @@ unarmed DSN, a scratch journal, no tenant, an open breaker — the graph IS thei
 only durable copy, ``truth_carried`` is not claimed, and the refusal is
 unchanged. That is the two-armed rule #13829 states, applied to this door.
 
-⚠️ **BOUNDARY 3 — a failed meter WRITE looks like an empty window.**
-``record_capture_usage`` swallows a write failure (the capture is served, #3981)
-and records ``drop_class="increment_write_unconfirmed"``; no ledger row is
-created, so ``get_capture_usage`` answers ``"absent"`` — which this dimension
-admits as a real zero. During such an outage the allowance reads a genuine zero
-and the tenant keeps spending, i.e. the write-side mirror of the read fault this
-module refuses on. ``get_unmetered_increments`` cannot close it as-is (it is
-org-CUMULATIVE with no window, so gating on it would refuse forever after one past
-drop); closing it needs a WINDOW-scoped drop counter, which is a follow-up tracked
-by #10776 and declared here rather than left to be discovered.
+**BOUNDARY 3 — extraction.** An unconfirmed capture increment in this
+billing window makes the ledger unreliable even when the row is absent.
+Read faults pause extraction with a separate served=False incident.
 
 ⚠️ **BOUNDARY 4 — WHERE the carry runs (no lock, its own lane).** The fill above
 is a network read, so it must not be submitted to a pool (or a LOCK) that
@@ -233,16 +225,8 @@ inheriting whichever pool or lock the rest of its work uses is how
 review round 12 (a PostgREST read on the graph pool) and round 13 (the same
 read inside the commit lock) both happened.
 
-⚠️ **RESIDUAL, named rather than hidden:** the ``sessions`` allowance door is
-``quota.enforce_capture_limits`` in ``hosted_api._capture_session_impl`` (#10133;
-it replaced ``_check_org_limit(org, "sessions")``), and it runs unconditionally —
-including the store-only lanes (keyless #3892 and
-extraction-disabled #4258, both CLOSED) and replays, which make no provider call and cannot
-move the token meter. So an exhausted token allowance would also refuse a
-zero-token capture on that one door. Narrowing it needs the check moved into the
-branch that actually extracts, which is a change INSIDE that handler and a
-follow-up (tracked by #10776, with #3892/#4258 above now closed); it is stated here
-so the boundary is a known one rather than a surprise at arming time.
+Only a fresh capture or eligible retry with extraction enabled and a
+provider can spend tokens. Every capture still checks storage (#13134).
 """
 from __future__ import annotations
 
@@ -250,6 +234,8 @@ import contextlib
 import logging
 import math
 import os
+import sys
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
@@ -478,6 +464,9 @@ class MeterReading:
     #: could not attribute (the durable ledger meter cannot — it stores one
     #: org-wide gauge).
     per_graph_mb: Mapping[str, float] | None = None
+    period_end: str | None = None
+    period_start: str | None = None
+    period_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -638,10 +627,8 @@ class MeterUnavailable(RuntimeError):
     that the fault is OURS (an unresolvable metering window, a store error), which
     a refusal must not present to the tenant as their usage. It is still a
     REFUSAL (fail closed, #686), and it is LOGGED AT ERROR with the org and the
-    reason: the durable disclosure needs its own ``served=False`` surface and
-    drop class on #10776 — reusing the swallow-site reporter would assert the
-    opposite of what happened — and that is a follow-up, not something this gate
-    may fake.
+    reason. Hosted capture reports the denied extraction separately from
+    a dropped increment on a served extraction (#10776).
 
     ⛔ ``reason`` IS A MESSAGE-FREE TOKEN (#13102 P0-1), because the operator
     incident's body is durable and create-once: a free-text sentence would freeze
@@ -1196,53 +1183,38 @@ def _describe_fault(reason: str) -> str:
     ``report_unmetered_increment`` is the swallow-site reporter: its text asserts
     "the request was served" and it hard-codes ``DROP_CLASS_WINDOW_UNRESOLVABLE``,
     so reusing it here would assert the opposite of a refusal and file the wrong
-    class. The durable ``served=False`` surface + class is tracked by #10776
-    (#4779, its original home, is CLOSED).
+    class. The hosted extraction decision owns the durable disclosure.
     """
     return f"the {reason} fault is on our side"
 
 
-def _extraction_tokens(org_id: str) -> MeterReading | None:
-    """Extraction tokens consumed in the org's current window (#5331 unit 3).
-
-    The figure is ``capture_tokens_in + capture_tokens_out``: the allowance is on
-    LLM consumption for extraction, and one limit cannot name a side. A recorded
-    ZERO is a reading (#5045: an extraction that reported no provider usage), so
-    only ``measured is False`` — no ledger row, or a read/window failure — is NO
-    READING.
-    """
+def _extraction_tokens(org_id: str, *, lifetime=False, check_drops=False,
+                       keep_absent_period: bool = False):
+    """Only a confirmed absence is zero. A broken ledger cannot grant capacity."""
     from .metering import get_capture_usage
 
-    usage = get_capture_usage(org_id)
-    if not usage.get("measured"):
+    usage = (get_capture_usage(org_id, lifetime=lifetime, check_drops=check_drops)
+             if lifetime or check_drops else get_capture_usage(org_id))
+    if usage.get("measured") is not True:
         reason = usage.get("unmeasured_reason")
-        if reason != "absent":
-            # ⛔ DEFAULT-DENY. Only the ONE reason that is CERTAIN (no ledger row
-            # yet for a cumulative flow) may pass as a zero; every other reason —
-            # including one this gate has never heard of, e.g. a future
-            # "degraded"/"schema_error" — is an unmeasurable figure and refuses.
-            # Folding an unknown reason into "absent" would silently disarm a
-            # configured allowance the day `get_capture_usage` grows a reason.
-            # ⚠️ OUR fault, not the tenant's: the ledger or the billing window
-            # failed. The gate still REFUSES (#686 fail-closed), the refusal
-            # names the fault, and it is logged at ERROR for the operator (the
-            # durable #10776 surface is a follow-up) —
-            # ``metering._current_period``'s own docstring records the opposing
-            # ruling ("refusing a paying org over our own bookkeeping fault is
-            # exactly the #3981 ruling forbids"), and this is the reconciliation:
-            # refuse and name it, leaving the logging to `_reading` (which KNOWS
-            # whether this path refuses or serves). Choosing "serve instead" needs a ruling
-            # (a cap that serves past our fault is a cap that can be evaded during
-            # an outage), so it is not taken here.
-            raise MeterUnavailable(
-                f"{_describe_fault(reason)} (capture usage could not be read), "
-                f"not on the tenant's")
-        return ABSENT
+        if usage.get("measured") is False and reason == "absent":
+            if keep_absent_period:
+                # Funding and display need the renewed month before its first call.
+                return MeterReading(used=0, period_start=usage.get("period_start"),
+                                    period_label=usage.get("period"))
+            return ABSENT
+        raise MeterUnavailable(
+            f"{_describe_fault(reason)} (capture usage could not be read), "
+            "not on the tenant's")
+    total = usage.get("capture_tokens_total")
+    if (type(total) not in (int, float) or total < 0
+            or total > sys.float_info.max or not math.isfinite(total)):
+        raise MeterUnavailable("invalid capture token total", reason="invalid_total")
     return MeterReading(
-        used=float(usage.get("capture_tokens_total") or 0),
-        measured_at=None,
-        estimated=False,
+        used=float(total), period_end=usage.get("period_end"),
         note="tokens in + out, as reported by the extraction provider",
+        period_start=usage.get("period_start"),
+        period_label=usage.get("period"),
     )
 
 
@@ -1737,6 +1709,8 @@ def carry_allowance_keys(target: dict, source: Mapping[str, Any],
     for key in (ALLOWANCE_KEYS.values() if keys is None else keys):
         if key in source:
             target[key] = source[key]
+            if key == "max_extraction_tokens" and "_extraction_is_monthly" in source:
+                target["_extraction_is_monthly"] = source["_extraction_is_monthly"]
     return target
 
 
@@ -1912,11 +1886,57 @@ def unarmed_served_counts() -> dict[tuple[str, str], int]:
     return dict(_SERVED_UNMEASURED)
 
 
+_ORG_GRAPH_STORAGE_HEADROOM: dict[str, tuple[float, float, float, float, float]] = {}
+_ORG_HEADROOM_LOCK = threading.Lock()
+
+
+def _remember_graph_storage_headroom(
+    org_id: str, allowance: float, warn_at: float, refuse_at: float, used: float,
+) -> None:
+    with _ORG_HEADROOM_LOCK:
+        _ORG_GRAPH_STORAGE_HEADROOM.pop(org_id, None)
+        _ORG_GRAPH_STORAGE_HEADROOM[org_id] = (allowance, warn_at, refuse_at, used, time.monotonic())
+        if len(_ORG_GRAPH_STORAGE_HEADROOM) > _SIGNAL_CAPACITY:
+            del _ORG_GRAPH_STORAGE_HEADROOM[next(iter(_ORG_GRAPH_STORAGE_HEADROOM))]
+
+
+def record_org_graph_storage_usage(org_id: str, used_mb: float) -> None:
+    """Refresh usage for an org whose thresholds have been evaluated."""
+    if not math.isfinite(used_mb) or used_mb < 0:
+        return
+    with _ORG_HEADROOM_LOCK:
+        entry = _ORG_GRAPH_STORAGE_HEADROOM.pop(org_id, None)
+        if entry is not None:
+            _ORG_GRAPH_STORAGE_HEADROOM[org_id] = (*entry[:3], used_mb, time.monotonic())
+
+
+def peek_org_graph_storage_headroom(org_id: str) -> tuple[float, float, float, float] | None:
+    """Read the last graph-storage thresholds and usage from process memory."""
+    if not _ORG_HEADROOM_LOCK.acquire(blocking=False):
+        return None
+    try:
+        entry = _ORG_GRAPH_STORAGE_HEADROOM.get(org_id)
+        return entry[:4] if entry is not None else None
+    finally:
+        _ORG_HEADROOM_LOCK.release()
+
+
+def _bg_eviction_in_flight(org_id: str) -> bool:
+    try:
+        from .projection_eviction import is_bg_eviction_in_flight
+
+        return is_bg_eviction_in_flight(org_id)
+    except Exception:
+        return False
+
+
 def reset_signal_state_for_tests() -> None:
     """Clear the throttle and the counters (test seam)."""
     global _PROJECTION_ATTACH_WARNING_EMITTED
     _SERVED_UNMEASURED.clear()
     _LAST_SIGNAL.clear()
+    with _ORG_HEADROOM_LOCK:
+        _ORG_GRAPH_STORAGE_HEADROOM.clear()
     # ⛔ THE ATTACH-FAILURE LATCH IS PROCESS-WIDE STATE TOO (review cycle 7, P3):
     # leaving it set makes "one warning per process" untestable — the assertion
     # would depend on whether an earlier test in the same process happened to
@@ -2855,13 +2875,18 @@ def _enforce_each_dimension(
         used = _finite_used(reading, dim, org_id)
         band = dim.cap_band
         refuse_at = _hard_stop(dim, allowance, reading)
+        warn_at = allowance * band.warn_at
+        if dim.dimension == "graph_storage":
+            _remember_graph_storage_headroom(org_id, allowance, warn_at, refuse_at, used)
         # ── #13989: MAKE ROOM BEFORE REFUSING (and re-read to prove it) ─────
         # The projection is a DERIVED cache, so being over its budget is not a
         # reason to refuse a write — it is a reason to move the coldest usage off
         # it. One bounded pass; then the gate RE-READS the meter and decides on the
         # fresh figure, so a hook that did not actually free anything cannot serves
         # the write by claiming it did.
-        if used >= refuse_at and dim.evictable_by_policy and make_room is not None:
+        if (used >= refuse_at and dim.evictable_by_policy and make_room is not None
+                and not (dim.derived_layer and truth_carried
+                         and _bg_eviction_in_flight(org_id))):
             moved_note = _make_room(
                 dim=dim, org_id=org_id, allowance=allowance,
                 refuse_at=refuse_at, used=used, make_room=make_room)
@@ -2896,7 +2921,8 @@ def _enforce_each_dimension(
                         "the write is served" if new_used < new_stop else
                         "STILL over, enforcing on the fresh figure")
                     reading, used, refuse_at = refreshed, new_used, new_stop
-        warn_at = allowance * band.warn_at
+                    if dim.dimension == "graph_storage":
+                        _remember_graph_storage_headroom(org_id, allowance, warn_at, refuse_at, used)
         if band.refuse_at != 1.0 and warn_at <= used < refuse_at:
             # AN ESTIMATE WARNS BEFORE IT REFUSES (see ``CapBand``). The write
             # still proceeds and reads are untouched.

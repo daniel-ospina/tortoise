@@ -1936,6 +1936,8 @@ class EpBreakdown:
     # #2490 fold decides the state NAME.
     measured: bool = False
     baseline: bool = False
+    ep_dirty: bool = False
+    stale_unresolved: bool = False
 
     def __post_init__(self):
         if self.evidence is None:
@@ -2692,7 +2694,9 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
                  residency: str | None = None,
                  residency_source: str | None = None,
                  residency_declaration_read: str | None = None,
-                 shortfall: dict | None = None) -> dict:
+                 shortfall: dict | None = None,
+                 error_type: str | None = None,
+                 detail: str | None = None) -> dict:
     entry = {"leg": leg, "ran": ran, "degraded": degraded,
              "reason": reason, "count": count}
     if mechanism is not None:
@@ -2738,6 +2742,10 @@ def _trace_entry(leg: str, *, ran: bool, degraded: bool,
         # nothing to report. The vocabulary above is complete only where a
         # decision exists.
         entry["residencyDeclaration"] = residency_declaration_read
+    if error_type is not None:
+        entry["error_type"] = error_type
+    if detail is not None:
+        entry["detail"] = detail
     return entry
 
 
@@ -2882,6 +2890,25 @@ VECTOR_SHORTFALL_KEY = "shortfall"
 #: was a leg the cap could not bound — and is still a leg whose own store work
 #: outlives the read, holding a door slot the read has stopped waiting for.
 VECTOR_LEG_BUDGET_MS = 500
+RECORD_TEXT_LEG_BUDGET_MS = 1500
+RECORD_TEXT_LEG_BUDGET_ENV = "TORTOISE_RECORD_TEXT_LEG_BUDGET_MS"
+
+
+def record_text_leg_budget_ms() -> int:
+    """Read the current record lexical budget within the supported bounds."""
+    try:
+        from .record_serve import RECORD_STATEMENT_TIMEOUT_MS
+    except ImportError:
+        RECORD_STATEMENT_TIMEOUT_MS = 15_000
+
+    try:
+        budget = int(os.environ.get(RECORD_TEXT_LEG_BUDGET_ENV, ""))
+    except ValueError:
+        budget = RECORD_TEXT_LEG_BUDGET_MS
+    if budget <= 0:
+        budget = RECORD_TEXT_LEG_BUDGET_MS
+    return min(RECORD_STATEMENT_TIMEOUT_MS, max(VECTOR_LEG_BUDGET_MS, budget))
+
 
 
 def remaining_read_ms(started_at: float, read_budget_ms: int) -> int:
@@ -3299,6 +3326,12 @@ def _id_expr(alias: str, entity_type: str, id_field: str) -> str:
     """
     if entity_type == "event":
         return f"coalesce({alias}.eventId, {alias}.id)"
+    if entity_type in ("source", "document") and id_field == "id":
+        # IDs from the record are strings. A graph-only stub has no ID
+        # property, so use its graph node number in a disjoint key space.
+        # Offset zero so even the first node has a truthy key. These local
+        # keys never leave the search or enter the record or read ledger.
+        return f"coalesce({alias}.id, -1 - id({alias}))"
     return f"{alias}.{id_field}"
 
 
@@ -3492,6 +3525,7 @@ def run_fts_query(
     pg_text: Callable[..., list[tuple[str, float]]] | None = None,
     kinds: Sequence[str] | None = None,
     kind_concept_ids: Sequence[str] | None = None,
+    physical_sources: bool = False,
 ) -> list[tuple[str, float]]:
     """Run full-text search via FalkorDB FTS index.
 
@@ -3692,24 +3726,37 @@ def run_fts_query(
         _why_from = getattr(pg_text, "residency_source", None)
         _why_read = getattr(pg_text, "residency_declaration_read", None)
         verifying = False
+        wait_ms = timeout_ms
+        _record_started = time.monotonic()
+        record_share = timeout_ms
+        if _reserve_graph:
+            record_share = (timeout_ms * 4 // 5 if timeout_ms >= 1000
+                            else timeout_ms * 2 // 3)
+
+        def _read_record():
+            from .record_lexical import record_read_deadline
+
+            token = record_read_deadline.set(_started + record_share / 1000.0)
+            try:
+                return pg_text(entity_type, query, int(limit), excluded_statuses,
+                               keep_numeric=keep_numeric, expansion_terms=expansion_terms)
+            finally:
+                record_read_deadline.reset(token)
+
         try:
             if _reserve_graph:
                 # #15546: statement_timeout cannot bound connection setup or
-                # the whole transaction. Leave a third of the shared deadline
+                # the whole transaction. Reserve part of the shared deadline
                 # for graph FTS. Only the tenant-bound read may outlive this
                 # wait. The worker never writes to the trace or uses the graph.
                 pending: dict = {}
                 with _leg_executor(1, pending) as pool:
-                    future = pool.submit(pg_text, entity_type, query, int(limit),
-                                         excluded_statuses, keep_numeric=keep_numeric,
-                                         expansion_terms=expansion_terms)
+                    future = pool.submit(contextvars.copy_context().run, _read_record)
                     pending[future] = "record_text"
-                    wait_ms = remaining_read_ms(_started, timeout_ms * 2 // 3)
+                    wait_ms = remaining_read_ms(_started, record_share)
                     rows = future.result(timeout=wait_ms / 1000)
             else:
-                rows = pg_text(entity_type, query, int(limit), excluded_statuses,
-                               keep_numeric=keep_numeric,
-                               expansion_terms=expansion_terms)
+                rows = _read_record()
             # A completed record read can nominate rows whose kind has
             # since changed in the graph. Check those on the calling
             # thread, never in the record worker that may outlive us.
@@ -3720,9 +3767,17 @@ def run_fts_query(
             _drain_pg_text_trace()
         except Exception as e:  # noqa: BLE001, RUF100 — the graph may still answer
             _drain_pg_text_trace()
-            logger.info(
-                "record lexical leg did not answer (%s) — falling back to "
-                "the graph", scrub_error_for_log(e, query))
+            err_type = type(e).__name__
+            raw_detail = scrub_error_for_log(e, query).removeprefix(f"{err_type}: ").strip()
+            if not raw_detail:
+                raw_detail = (f"timed out after {wait_ms}ms" if isinstance(e, TimeoutError)
+                              else "no exception message")
+            logger.warning(
+                "record lexical leg did not answer: error_type=%s elapsed_ms=%d "
+                "wait_ms=%d timeout_ms=%d detail=%s — falling back to the graph",
+                err_type, int((time.monotonic() - _record_started) * 1000),
+                wait_ms, timeout_ms, raw_detail,
+            )
             if leg_trace is not None:
                 leg_trace.append(_trace_entry(
                     # A failed resident check leaves actual matches unresolved,
@@ -3731,7 +3786,8 @@ def run_fts_query(
                     reason="record_text_declined", count=0,
                     declined=True, provenance="record_lexical", residency=_why,
                     residency_source=_why_from,
-                    residency_declaration_read=_why_read))
+                    residency_declaration_read=_why_read,
+                    error_type=err_type, detail=raw_detail))
             return None
         if leg_trace is not None:
             leg_trace.append(_trace_entry(
@@ -3778,7 +3834,7 @@ def run_fts_query(
     # population: `coalesce(id, '')` is a constant for all-id-less rows, so
     # their relative order is still engine row order. Evidence on #3019.
     if entity_type in ("source", "document"):
-        id_field = "url"
+        id_field = "id" if physical_sources else "url"
     elif entity_type == "event":
         id_field = "eventId"
     else:
@@ -4107,11 +4163,28 @@ def clamp_lexical_fusion_weight(weights: dict[str, float] | None) -> dict[str, f
 BM25_ENTITY_TYPES = ("point", "document", "source")
 
 
+def _source_url_window(ranked, urls, limit):
+    """Return all physical votes for the first distinct URLs and the set of those URLs."""
+    selected = set()
+    kept = []
+    for row in ranked:
+        url = urls[row[0]]
+        if url in selected or limit is None or len(selected) < limit:
+            selected.add(url)
+            kept.append(row)
+    return kept, selected
+
+
 def run_bm25_query(
     graph, query: str, entity_type: str = "point", limit: int = 20,
     timeout_ms: int = 500, excluded_statuses: tuple | None = None,
     leg_trace: list[dict] | None = None, keep_numeric: bool = False,
     corpus_cap: int = DEFAULT_BM25_CORPUS_CAP, meter: bool = True,
+    physical_sources: bool = False,
+    *,
+    source_window_out: set[str] | None = None,
+    source_kinds: Sequence[str] | None = None,
+    source_kind_concept_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, float]]:
     """The in-process Okapi BM25 lexical leg (#8488).
 
@@ -4122,6 +4195,10 @@ def run_bm25_query(
     holding the RARE term of a query earns exactly what each document holding
     only a ubiquitous one earns, and a 30x repetition scores the same as a
     single occurrence.
+
+    For physical Source and Document hits, ``limit`` counts URLs. The
+    optional ``source_window_out`` captures the URLs selected at ranking
+    time so a later graph change cannot erase evidence of saturation.
 
     The indexed text is the SAME fields each served label's own FTS index is
     declared on (``tortoise.sparse``; see ``BM25_ENTITY_TYPES`` for the
@@ -4286,9 +4363,12 @@ def run_bm25_query(
             # Points and leaves this arm byte-identical.
             return index_text(row[1], row[2])
 
-    id_field = "url" if entity_type in ("source", "document") else "id"
-
-    where = [f"n.{id_field} IS NOT NULL"]
+    physical_sources = physical_sources and entity_type in ("source", "document")
+    id_field = "url" if not physical_sources and entity_type in ("source", "document") else "id"
+    key_expr = _id_expr("n", entity_type, id_field) if physical_sources else f"n.{id_field}"
+    where = [f"{key_expr} IS NOT NULL"]
+    if physical_sources:
+        where.append("n.url IS NOT NULL AND n.url <> ''")
     if label in _STATUS_FILTERED_LABELS:
         _vocab, _flag = _status_vocab_for(label)
         if excluded_statuses != ():
@@ -4300,6 +4380,11 @@ def run_bm25_query(
     elif entity_type == "source":
         where.append("n.documentKind IS NULL")
     params: dict[str, Any] = {"cap": int(corpus_cap) + 1}
+    if entity_type == "source" and (source_kinds or source_kind_concept_ids):
+        # A rejected sibling must affect neither BM25 statistics nor the URL window.
+        where.append("(n.sourceKind IN $kinds OR n.kindConceptId IN $kind_concept_ids)")
+        params["kinds"] = list(source_kinds or ())
+        params["kind_concept_ids"] = list(source_kind_concept_ids or ())
     if label == "Point":
         # #16965 / #3998: only the Point family is graded — a hybrid
         # (:Point:Source / :Point:CustomPrivate) must not match or occupy a
@@ -4326,16 +4411,17 @@ def run_bm25_query(
         # and ``_corpus_text`` above joins it for the Point family ONLY. The
         # other families keep their pre-#11682 text; that residual is named on
         # the branch itself (see the ⚠️ beside ``index_text(row[1], row[2])``).
+        url_column = ", n.url" if physical_sources else ""
         cypher = (
             f"MATCH (n:{label}) WHERE {' AND '.join(where)} "
-            f"RETURN n.{id_field}, coalesce(n.content, n._searchText, ''), "
+            f"RETURN {key_expr}, coalesce(n.content, n._searchText, ''), "
             "n.search_keys, coalesce(n.quote, ''), "
             f"{recency_key_expr('n')}, "
-            # #15708: appended LAST on purpose — the recency column stays at a
+            # #15708: appended after recency so that column stays at a
             # fixed index for every family the leg serves, and only the Point
             # family's `_corpus_text` reads this one (NULL elsewhere, which
             # `index_text` skips).
-            "coalesce(n._aliasText, '') "
+            f"coalesce(n._aliasText, ''){url_column} "
             f"ORDER BY {recency_tie_clause('n', id_field)} LIMIT $cap"
         )
         rows = graph.query(
@@ -4385,9 +4471,15 @@ def run_bm25_query(
             row[0]: ("" if len(row) <= 4 or row[4] is None else str(row[4]))
             for row in rows if row[0]
         }
+        # The bounded corpus can contain multiple owners of one URL. Rank
+        # all of them before spending the caller's URL budget.
         ranked = bm25_rank(
-            query, docs, limit=limit, keep_numeric=keep_numeric,
-            recency=recency)
+            query, docs, limit=None if physical_sources else limit,
+            keep_numeric=keep_numeric, recency=recency)
+        if physical_sources:
+            ranked, window = _source_url_window(ranked, {row[0]: row[6] for row in rows}, limit)
+            if source_window_out is not None:
+                source_window_out.update(window)
         _breaker_record("bm25", True)
         _record(ran=True, degraded=False,
                 reason=("ok" if ranked else "empty_results"),
@@ -4454,6 +4546,7 @@ def run_vector_query(
     pg_vector: Callable[[str, Sequence[float], int, tuple | None],
                         list[tuple[str, float, Any]] | None] | None = None,
     vector_indexed_labels: frozenset[str] | set[str] | None = None,
+    physical_sources: bool = False,
 ) -> list[tuple[str, float]]:
     """Run vector similarity search via FalkorDB vector index.
 
@@ -4763,7 +4856,7 @@ def run_vector_query(
     # #448: three-way id_field — source→url (canonical key, #149),
     # event→eventId, else→id. D10: a document Source resolves by url too.
     if entity_type in ("source", "document"):
-        id_field = "url"
+        id_field = "id" if physical_sources else "url"
     elif entity_type == "event":
         id_field = "eventId"
     else:
@@ -5785,6 +5878,7 @@ def run_structural_query(
     context: str | None = None,
     kinds: Sequence[str] | None = None,
     kind_concept_ids: Sequence[str] | None = None,
+    physical_sources: bool = False,
 ) -> list[tuple[str, float]]:
     """Run structural/kind query via range indexes.
 
@@ -5861,7 +5955,7 @@ def run_structural_query(
         # (a bare DESC sorted the NULL as the LARGEST value). Their order INSIDE
         # that tail is still engine row order. See the same note where the key is
         # first resolved (the FTS leg's id_field block).
-        id_field = "url"
+        id_field = "id" if physical_sources else "url"
     elif entity_type == "event":
         id_field = "eventId"
     else:
@@ -6221,7 +6315,9 @@ def rrf_fusion(
     # wall-clock/timing dependent. ``(-score, id)`` makes the fused order a pure
     # function of the leg CONTENTS, so the same (graph, query, params) always
     # truncates to the same top-k.
-    return dict(sorted(scores.items(), key=lambda x: (-x[1], x[0])))
+    # Graph-local stub keys are integers. Preserve string ID ordering
+    # and keep mixed-key ties comparable without changing any scores.
+    return dict(sorted(scores.items(), key=lambda x: (-x[1], isinstance(x[0], int), x[0])))
 
 
 # ── Degradation chain ────────────────────────────────────────────────────────
@@ -6399,6 +6495,7 @@ def degradation_chain(
     #: record text searcher takes the caller's tokeniser policy as keyword-only
     #: arguments since `#15597`.
     pg_text: Callable[..., list[tuple[str, float]]] | None = None,
+    physical_sources: bool = False,
 ) -> dict[str, list[tuple[str, float]]]:
     """Run retrieval strategies in parallel with per-strategy degradation.
 
@@ -6529,12 +6626,25 @@ def degradation_chain(
     with _leg_executor(3, futures, abandonment) as executor:
         # Submit all enabled strategies in parallel
         runner_timeout = int(elevated_timeout_ms or VECTOR_LEG_BUDGET_MS)
-        # R3 (#1542) D4: the per-strategy private list is passed ONLY when
-        # tracing is active — a default (leg_trace=None) caller sees
-        # byte-identical submit kwargs (the bench fakes in
-        # tests/bench/test_degradation_chain.py pin this).
+        # Operator label search returns from the graph-only branch of
+        # run_fts_query before a supplied record reader can ever run.
+        if entity_type == "operator":
+            pg_text = None
+        fts_timeout = runner_timeout
+        if pg_text is not None and strategies.get("fts") and query and elevated_timeout_ms is None:
+            fts_timeout = record_text_leg_budget_ms()
+        # Keep the record verdict even without a public trace. Otherwise
+        # a stalled graph fallback would look like a stalled record RPC.
+        if pg_text is not None and not trace_active:
+            private["fts"] = []
+
         def _runner_kwargs(name: str) -> dict:
-            return ({"leg_trace": private.get(name)} if trace_active else {})
+            kwargs = {"leg_trace": private[name]} if name in private else {}
+            # Public standalone legs retain their URL keys. The SDK fuses
+            # physical Source IDs so a score can never cross sibling nodes.
+            if physical_sources:
+                kwargs["physical_sources"] = True
+            return kwargs
 
         # #1391: the caller's exclusion applies uniformly (best-match AND
         # full-scan). Full-scan completeness callers (the #1353 supersede-
@@ -6544,6 +6654,8 @@ def degradation_chain(
         # the retrieval binder AS WELL as the graph-ops one, or the leg half of
         # the retrieval figure would be permanently, silently zero. Both binders
         # are identity when their context is unarmed.
+        fts_future = None
+        started_at = time.monotonic()
         if strategies.get("fts") and query:
             _fts_kwargs = _runner_kwargs("fts")
             if expanded_kinds is not None and entity_type == "event":
@@ -6557,14 +6669,15 @@ def degradation_chain(
                 # resolved: the tenant scope was captured on the request thread by
                 # ``record_lexical.searcher()``, and this worker cannot read it.
                 _fts_kwargs["pg_text"] = pg_text
-            futures[executor.submit(
+            fts_future = executor.submit(
                 bind_metering_context(_retrieval_metering.bind_worker_context(
                     _abandonable("fts", run_fts_query))), graph, query,
                 entity_type=entity_type, limit=limit,
-                timeout_ms=runner_timeout, excluded_statuses=excluded_statuses,
+                timeout_ms=fts_timeout, excluded_statuses=excluded_statuses,
                 keep_numeric=keep_numeric,
                 **_fts_kwargs,
-            )] = "fts"
+            )
+            futures[fts_future] = "fts"
 
         if strategies.get("vector") and query_vec:
             # #4028: merge the floor kwarg ONLY when one is supplied — the
@@ -6613,84 +6726,82 @@ def degradation_chain(
                 **_struct_kwargs,
             )] = "structural"
 
-        # Collect results with 500ms total timeout across all strategies.
-        # as_completed(timeout=0.5) raises TimeoutError if any future
-        # hasn't completed within 500ms from the start of iteration.
-        # #316: elevated_timeout_ms threads the benchmark cap into the
-        # deadline too (default-off — production callers keep 0.5s).
-        deadline = (elevated_timeout_ms or VECTOR_LEG_BUDGET_MS) / 1000.0
         timed_out: set[str] = set()
+
+        def _collect(future) -> None:
+            # #8450: a raising worker must never discard another leg's rows.
+            name = futures[future]
+            try:
+                rows = future.result()
+            except Exception as e:
+                logger.warning(
+                    "%s strategy raised — degraded, other legs continue: %s", name, e)
+                return
+            if rows:
+                results[name] = rows
+            else:
+                logger.info("%s strategy returned no results — degraded", name)
+
+        def _seal_at_cap(group, cap_ms: int) -> None:
+            # #6851: rescan once at this group's deadline. Only workers still
+            # running at the rescan lose their rows and breaker outcomes.
+            _seal_uncollected(group, results, timed_out, abandonment)
+            if timed_out.intersection(group.values()):
+                logger.warning(
+                    "%s (collected %d/%d, cancelling remaining)",
+                    format_cap_error(
+                        "timeout_ms", cap_ms,
+                        hint="narrow the query/kind/scope, lower limit, or raise "
+                             "the read budget"),
+                    len(results), len(futures),
+                )
+
+        # Only the record leg may spend the extra time. Seal the shorter
+        # legs before waiting again so none can re-enter the result set.
+        split = fts_timeout > runner_timeout and fts_future is not None and len(futures) > 1
+        deadline_ms = runner_timeout if split else max(runner_timeout, fts_timeout)
+        deadline = deadline_ms / 1000.0
         try:
             for future in concurrent.futures.as_completed(futures, timeout=deadline):
-                strategy_name = futures[future]
-                # #8450 (lane L4, #5096): PER-FUTURE, never the loop's outer
-                # handler. `future.result()` used to run unguarded here, so a
-                # RAISING worker escaped into the `except Exception` below —
-                # which only logs — and every future `as_completed` had not yet
-                # yielded was ABANDONED with its rows, while that leg's own
-                # private trace still said ``reason="ok"``. The docstring's
-                # contract is per-strategy ("one strategy down, others
-                # continue"); the TimeoutError arm below already re-reads its
-                # own stragglers for exactly this reason, and this is the same
-                # salvage for a leg that raised instead of timing out.
-                try:
-                    strategy_results = future.result()  # already done — no timeout needed
-                except Exception as e:  # a leg's failure is not the read's
-                    logger.warning(
-                        "%s strategy raised — degraded, other legs continue: %s",
-                        strategy_name, e,
-                    )
-                    continue
-                if strategy_results:
-                    results[strategy_name] = strategy_results
-                else:
-                    logger.info("%s strategy returned no results — degraded", strategy_name)
+                _collect(future)
+                if future is fts_future:
+                    fts_future = None
         except concurrent.futures.TimeoutError:
-            logger.warning(
-                "%s (collected %d/%d, cancelling remaining)",
-                format_cap_error(
-                    "timeout_ms", runner_timeout,
-                    hint="narrow the query/kind/scope, lower limit, or raise "
-                         "the read budget"),
-                len(results), len(futures),
-            )
-            # R3 (#1542) D4 (#6851): THE CAP BOUNDS THE WAIT, NOT THE
-            # COLLECTION. A future is discarded only if it is STILL not done
-            # HERE. One that finished after the deadline but before this
-            # rescan runs is COLLECTED, exactly like a leg that finished on
-            # time, and its private-list entries are merged normally — it is
-            # NOT recorded as ``timeout``. (The pre-#6851 wording claimed such
-            # a future was "discarded AND self-recorded as timeout"; this loop
-            # has never done that, and that claim is what let #6842 read the
-            # cap as a deterministic boundary.) The read stays non-blocking:
-            # result(timeout=0) on a done future, cancel() on the rest, never
-            # a join — so a worker still running here is not waited for, and
-            # its late private-list entries are discarded (timed_out skip
-            # below). Note cancel() cannot stop a thread that has already
-            # started, so a cancelled worker runs to completion regardless —
-            # and #10893 is what that used to cost the caller: a plain
-            # ``ThreadPoolExecutor.__exit__`` joins every worker, so the read
-            # paid a straggler's own latency and threw its rows away. The
-            # executor for this block is :func:`_leg_executor`, which declines
-            # that join for exactly the futures still running here. The cap
-            # therefore bounds the READ's wall clock and not merely its
-            # patience (#11691's own rule, one level up: the fallback is
-            # bounded by the read rather than by itself).
-            _seal_uncollected(futures, results, timed_out, abandonment)
+            if split:
+                _seal_at_cap({f: n for f, n in futures.items() if n != "fts"}, runner_timeout)
+            else:
+                _seal_at_cap(futures, deadline_ms)
+                fts_future = None
         except Exception as e:
-            # #8450: now the LAST RESORT only — a leg that raises is absorbed
-            # per-future above, so reaching here means the COLLECTOR itself
-            # failed (e.g. ``as_completed``), which does bound the whole call.
-            # ⛔ #10893: the SAME rescan runs here. It used to be the
-            # ``__exit__`` join that incidentally guaranteed every leg had
-            # finished by this point, so a leg left running was silently
-            # ABSENT from the trace — and then absent from ``floored_legs``,
-            # which the search surface reads as a leg FAILURE (the #4028
-            # TF-IDF leak). Without the join that absence is reachable, so this
-            # arm seals its own unfinished legs as ``timeout`` instead: #8450's
-            # "never absent" rule now holds on both arms.
+            # #10893: collector failure must also account for unfinished legs.
             logger.warning("Strategy execution failed: %s — degraded", e)
             _seal_uncollected(futures, results, timed_out, abandonment)
+            fts_future = None
+
+        if fts_future is not None:
+            if fts_future.done():
+                _collect(fts_future)
+            else:
+                remaining = {fts_future: "fts"}
+                rem_s = max(0.0, fts_timeout / 1000.0 - (time.monotonic() - started_at))
+                try:
+                    for future in concurrent.futures.as_completed(remaining, timeout=rem_s):
+                        _collect(future)
+                except concurrent.futures.TimeoutError:
+                    _seal_at_cap(remaining, fts_timeout)
+                except Exception as e:
+                    logger.warning("FTS collection failed (timeout_ms=%d): %s — degraded",
+                                   fts_timeout, e)
+                    _seal_uncollected(remaining, results, timed_out, abandonment)
+
+        record_entries = []
+        if "fts" in timed_out and pg_text is not None:
+            record_entries = [e for e in list(private["fts"])
+                              if e.get("provenance") == "record_lexical"]
+            if not record_entries:
+                logger.warning(
+                    "record lexical leg exceeded collector deadline: timeout_ms=%d",
+                    fts_timeout)
 
         # R3 (#1542) D4: merge the private lists in FIXED order (fts, vector,
         # structural) — as_completed yields in COMPLETION order, so the merge
@@ -6700,6 +6811,17 @@ def degradation_chain(
         if trace_active and leg_trace is not None:
             for strategy_name in ("fts", "vector", "structural"):
                 if strategy_name in timed_out:
+                    if strategy_name == "fts" and pg_text is not None:
+                        if record_entries:
+                            leg_trace.extend(record_entries)
+                        else:
+                            leg_trace.append(_trace_entry(
+                                "fts", ran=True, degraded=True, reason="record_text_declined",
+                                count=0, declined=True, provenance="record_lexical",
+                                residency=getattr(pg_text, "residency_reason", None),
+                                residency_source=getattr(pg_text, "residency_source", None),
+                                residency_declaration_read=getattr(pg_text, "residency_declaration_read", None),
+                                error_type="TimeoutError", detail=f"collector deadline after {fts_timeout}ms"))
                     leg_trace.append(_trace_entry(
                         strategy_name, ran=True, degraded=True,
                         reason="timeout", count=0))
@@ -6998,7 +7120,7 @@ def _recency_factors(entries: list[tuple[str, Any]]) -> dict[str, float]:
     # last = oldest → 0.0 (the rank-based percentile, newest-first). Docs
     # on the SAME date form a rank group and SHARE the group's highest
     # factor (deterministic tie-break — same date ⇒ same recency).
-    ordered = sorted(dated, key=lambda t: (t[1], t[0]), reverse=True)
+    ordered = sorted(dated, key=lambda t: (t[1], isinstance(t[0], int), t[0]), reverse=True)
     n = len(ordered)
     i = 0
     while i < n:
@@ -7608,7 +7730,7 @@ def annotate_ep_batch(
             "  coalesce(n.isClosed, false), n.pipelineSlot, "
             # ONTOLOGY v3.47 P16: opposing-evidence conflict rides the tail
             # (index 17), appended so pre-v3.47 row shapes keep 0..16 intact.
-            "  n.ep_conflict "
+            "  n.ep_conflict, n.ep_dirty, n.stale_unresolved "
         )
         cypher += _point_signal_return(columns, snapshots)
         rows = graph.query(cypher, params={"ids": query_ids}).result_set
@@ -7731,6 +7853,8 @@ def annotate_ep_batch(
                 # "no evidence" and "a measured coin flip" the same number.
                 confidence_mean=value,
                 ep_state=state,
+                ep_dirty=bool(row[18]) if len(row) > 18 else False,
+                stale_unresolved=bool(row[19]) if len(row) > 19 else False,
                 evidence=EpEvidence(impl_count=impl, nand_count=nand, total=total),
                 contention=contention,
                 variance=variance_out,

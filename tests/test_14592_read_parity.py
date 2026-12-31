@@ -107,6 +107,18 @@ def _sdk(ha):
     return ha._make_sdk(namespace=_ORG)
 
 
+def _seed_historical_object(ha, oid, name, kind):
+    """Seed a stored row whose off-vocabulary kind the create door now refuses."""
+    sdk = _sdk(ha)
+    try:
+        sdk._get_proj()._upsert_object({
+            "id": oid, "name": name,
+            "objectKind": kind, "object_kind": kind,
+        })
+    finally:
+        sdk.close()
+
+
 def _scoped_key() -> dict:
     """A key holding a data-unrelated scope and NO ``graphs:read``.
 
@@ -121,7 +133,7 @@ def _scoped_key() -> dict:
 
 def test_objects_list_reads_back_what_the_write_door_created(tmp_path):
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        for name, kind in (("ACME", "organisation"), ("GROW", "goal")):
+        for name, kind in (("ACME", "goal"), ("GROW", "core:goal")):
             r = client.post("/v1/objects", json={"name": name, "objectKind": kind})
             assert r.status_code == 200, r.text
         r = client.get("/v1/objects")
@@ -139,8 +151,11 @@ def test_objects_list_filters_on_the_kind_the_write_door_writes(tmp_path):
     """`objectKind` is the write door's own property; a filter on any other name
     would answer an empty page for a graph full of the thing asked for."""
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
-        client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
+        other = client.post(
+            "/v1/objects", json={"name": "ACME", "objectKind": "core:plan"})
+        assert other.status_code == 200, other.text
+        grown = client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
+        assert grown.status_code == 200, grown.text
         r = client.get("/v1/objects", params={"kind": "goal"})
         assert r.status_code == 200, r.text
         body = r.json()
@@ -321,7 +336,7 @@ def test_sources_list_imposes_a_TOTAL_order_the_callee_does_not_guarantee(
         return [dict(rows[0]), *[dict(r) for r in ties]]
 
     with _graph(str(tmp_path / "g.db")) as _ha, _rest_client() as client:
-        monkeypatch.setattr(TortoiseSDK, "list_knowledge", _callee)
+        monkeypatch.setattr(TortoiseSDK, "_list_knowledge", _callee)
         body = client.get("/v1/sources", params={"limit": 50}).json()
         assert [r["url"] for r in body["sources"]] == [
             "https://example.test/mm",
@@ -482,8 +497,8 @@ def test_layer_lists_still_read_an_off_vocabulary_kind_the_graph_carries(tmp_pat
 
     assert declared_layers("organisation") == frozenset()
     assert declared_layers("person") == frozenset()
-    with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
+        _seed_historical_object(ha, "obj-14592-acme", "ACME", "organisation")
         client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
         r = client.get("/v1/objects", params={"kind": "organisation"})
         assert r.status_code == 200, r.text
@@ -501,7 +516,9 @@ def test_layer_lists_admit_a_declared_kind_this_graph_does_not_carry(tmp_path):
     (``product-strategy:customer``, #16414) on a graph with zero rows of those kinds.
     """
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
+        other = client.post(
+            "/v1/objects", json={"name": "ACME", "objectKind": "core:plan"})
+        assert other.status_code == 200, other.text
         r = client.get("/v1/objects", params={"kind": "goal"})
         assert r.status_code == 200, r.text
         assert r.json()["objects"] == [], r.json()
@@ -532,7 +549,7 @@ def test_layer_lists_refuse_an_invented_NAMESPACE_but_read_a_carried_one(tmp_pat
     …and a namespaced kind the graph really holds is still readable (the
     fail-closed fix must not become a false block): both directions in one test.
     """
-    with _graph(str(tmp_path / "g.db")), _rest_client() as client:
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
         client.post("/v1/objects", json={"name": "ACME", "objectKind": "goal"})
         for route, kind in (("/v1/objects", "zzz:goal"),
                             ("/v1/subjects", "zzz:team"),
@@ -541,8 +558,8 @@ def test_layer_lists_refuse_an_invented_NAMESPACE_but_read_a_carried_one(tmp_pat
             r = client.get(route, params={"kind": kind})
             assert r.status_code == 400, (route, kind, r.text)
             assert "kind must be one of " in r.json()["detail"], r.json()
-        # A row the write door ACCEPTED under that spelling makes it readable.
-        client.post("/v1/objects", json={"name": "NS", "objectKind": "zzz:goal"})
+        # A row the graph CARRIES under that spelling makes it readable.
+        _seed_historical_object(ha, "obj-14592-ns", "NS", "zzz:goal")
         ok = client.get("/v1/objects", params={"kind": "zzz:goal"})
         assert ok.status_code == 200, ok.text
         assert [o["name"] for o in ok.json()["objects"]] == ["NS"], ok.json()
@@ -562,7 +579,7 @@ def test_layer_lists_treat_the_two_spellings_of_one_kind_as_one_kind(tmp_path):
     ⛔ An ARBITRARY namespace is a different vocabulary item and stays exact:
     `zzz:goal` must not pull in the bare `goal` rows.
     """
-    with _graph(str(tmp_path / "g.db")), _rest_client() as client:
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
         # ⛔ BEFORE any write: the BARE spelling must be admitted on an EMPTY
         # graph. This is the discriminating assertion — with a row present the
         # `carried` arm admits the spelling on its own, so the rest of this test
@@ -577,7 +594,7 @@ def test_layer_lists_treat_the_two_spellings_of_one_kind_as_one_kind(tmp_path):
         client.post("/v1/subjects", json={"name": "Ops", "subjectKind": "team"})
         client.post("/v1/subjects", json={"name": "QA", "subjectKind": "core:team"})
         client.post("/v1/objects", json={"name": "ACME", "objectKind": "goal"})
-        client.post("/v1/objects", json={"name": "NS", "objectKind": "zzz:goal"})
+        _seed_historical_object(ha, "obj-14592-ns2", "NS", "zzz:goal")
 
         # The bare spelling is admitted (not a 400) and finds BOTH rows.
         for kind in ("team", "core:team"):
@@ -588,7 +605,7 @@ def test_layer_lists_treat_the_two_spellings_of_one_kind_as_one_kind(tmp_path):
         # ⛔ The CARRIED arm answers the equivalence too: a graph holding the
         # BARE off-vocabulary spelling must admit its `core:` form (the filter
         # would answer correctly for either, so refusing one is a pure over-block).
-        client.post("/v1/objects", json={"name": "BARE", "objectKind": "organisation"})
+        _seed_historical_object(ha, "obj-14592-bare", "BARE", "organisation")
         for kind in ("organisation", "core:organisation"):
             r = client.get("/v1/objects", params={"kind": kind})
             assert r.status_code == 200, (kind, r.text)
@@ -653,7 +670,7 @@ def test_sources_list_is_the_mcp_doors_own_population(tmp_path):
         try:
             sdk._create_point("statement", "extracted", extractedFrom=(
                 "https://example.test/doc-14592"))
-            expected = sdk.list_knowledge(kind="source")
+            expected = sdk._list_knowledge(kind="source")
         finally:
             sdk.close()
         body = client.get("/v1/sources").json()
@@ -2003,24 +2020,26 @@ def test_relations_reports_a_self_loop_once(tmp_path):
 
 def test_relations_reports_which_pack_declared_the_predicate(tmp_path):
     """`declaredBy` is THREE-valued: a pack-declared verb names its packs, a
-    structural one is `[]` — and a registry that could not be read is `null`,
+    verb absent from the registry is `[]` — and a registry that could not be read is `null`,
     never an empty list claiming nothing declares it."""
     with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
-        a = client.post("/v1/objects", json={"name": "ALPHA", "objectKind": "goal"}).json()
-        b = client.post("/v1/objects", json={"name": "BETA", "objectKind": "goal"}).json()
+        a = client.post("/v1/objects", json={"name": "ALPHA", "objectKind": "dev:bug"}).json()
+        b = client.post("/v1/objects", json={"name": "BETA", "objectKind": "dev:incident"}).json()
         sdk = _sdk(ha)
         try:
             # A DOMAIN verb rides the operator path as the Layer-3 label
             # (ONTOLOGY §8 / #7852) — it is `causes`, declared by the dev pack.
             sdk.link_entities("IMPL", a["id"], b["id"], label="causes")
-            sdk._create_edge("related", a["id"], b["id"])
+            url = "https://example.test/incident-report"
+            sdk._create_source(url, "web")
+            sdk._create_edge("references", a["id"], url)
         finally:
             sdk.close()
         body = client.get(f"/v1/entities/{a['id']}/relations").json()
         by_pred = {r["predicate"]: r for r in body["relations"]}
         assert by_pred["causes"]["declaredBy"] == ["dev"], by_pred
         assert by_pred["causes"]["mechanism"] == "IMPL", by_pred
-        assert by_pred["related"]["declaredBy"] == [], by_pred
+        assert by_pred["references"]["declaredBy"] == [], by_pred
         assert body["declarationsReadable"] is True, body
 
 
@@ -2898,12 +2917,12 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
                 type="object", name="Widget", objectKind="product")
             obj_id = obj["node"]["id"]
             assert sdk._create_edge(
-                "ownedBy", subj["id"], obj_id)["created"] is True
+                "related", subj["id"], obj_id)["created"] is True
             point = sdk._create_point(
                 "statement", "a claim with a documented author",
                 authoredBy=subj["id"])
 
-            out = sdk.check_confidence(
+            out = sdk._check_confidence(
                 point["id"], include_provenance=True,
                 # The seed has one evidence point and no calibration run; this
                 # row grades the PROVENANCE arm, not the calibration governor.
@@ -2914,7 +2933,7 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
     delegation = out["provenance"]["delegation"]
     by_via = {d["via"]: d for d in delegation}
     # The fixture really reached BOTH neighbours, so neither assertion is vacuous.
-    assert set(by_via) == {"references", "ownedBy"}, delegation
+    assert set(by_via) == {"references", "related"}, delegation
     assert "text" not in by_via["references"]["props"], by_via["references"]
     assert secret not in repr(out), (
         "the :Source body rode the SDK provenance chain (#14630)")
@@ -2926,9 +2945,9 @@ def test_the_CALLEE_delegation_arm_filters_so_every_door_inherits_it(tmp_path):
     # Object marker and never a `:Source` prop, so `filter_source_props` drops it
     # — meaning `filter_source_props(r[2])` (the label decision dropped) or
     # `label_set_publishable → False` both red here.
-    assert by_via["ownedBy"]["props"].get("objectKind") == "product", \
-        by_via["ownedBy"]
-    assert by_via["ownedBy"]["props"].get("name") == "Widget", by_via["ownedBy"]
+    assert by_via["related"]["props"].get("objectKind") == "product", \
+        by_via["related"]
+    assert by_via["related"]["props"].get("name") == "Widget", by_via["related"]
 
 
 def test_the_CALLEE_point_arm_withholds_a_hybrid_sources_payload_too(tmp_path):

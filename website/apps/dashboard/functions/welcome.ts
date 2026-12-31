@@ -36,9 +36,154 @@ import {
   json,
   readCookie,
   redirect,
+  safeNext,
 } from "./_shared/auth/session";
 import { appOrigin } from "./_shared/auth/csrf";
 import { RELAXED_CSP } from "./_shared/security-headers";
+
+/** One CSP stamp for every response this Function renders or serves. */
+function welcomeHeaders(initial?: HeadersInit): Headers {
+  const headers = new Headers(initial);
+  headers.set("Content-Security-Policy", RELAXED_CSP);
+  headers.set("Cache-Control", "no-store");
+  return headers;
+}
+
+/** Serve welcome.html (the #3501 reset panel). */
+async function serveWelcomePage(env: Env, url: URL): Promise<Response> {
+  if (!env.ASSETS) return json({ error: "assets unavailable" }, { status: 503 });
+  const page = await env.ASSETS.fetch(new URL("/welcome.html", url.origin).toString());
+  return new Response(page.body, {
+    status: page.status,
+    headers: welcomeHeaders(page.headers),
+  });
+}
+
+/** Escape a server-validated same-origin path for an inline JS string literal. */
+function jsString(value: string): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/**
+ * #17903 post-OAuth landing. Rendered only for a signed-in visitor whose
+ * OAuth flow asked for the conversion hop (welcome.html must not navigate —
+ * pinned by test_signup_form_safety). Consumes the one-time server marker,
+ * queues the consent-gated X signup conversion (GTM loads only on consent,
+ * #736), then forwards to the server-validated target.
+ */
+function oauthConversionPage(target: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Signing you in — Tortoise</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="/favicon.ico?v=62885cadb6d1" sizes="32x32 48x48">
+<link rel="icon" type="image/png" href="/favicon.png?v=49f77b817262" sizes="256x256">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=d528e4e4021a">
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:#060b14; color:#cbd5e1; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .card { text-align:center; padding:2rem; }
+  .brand { font-family:Georgia,serif; font-size:1.3rem; margin-bottom:1rem; }
+  .brand span { color:#06b6d4; }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="brand">tortoise<span>·</span></div>
+  <p>Finishing sign-in…</p>
+</main>
+<script src="/consent.js" defer></script>
+<script>
+(function () {
+  var target = ${jsString(target)};
+  var redirected = false;
+  var conversionPushed = false;
+  function finish() {
+    if (redirected) return;
+    redirected = true;
+    window.location.replace(target);
+  }
+  function pixelReady() {
+    // The consent-gated GTM container (consent.js) loads gtm.js async, which
+    // loads the X pixel (uwt.js); uwt.js installs twq.exe. Navigating before
+    // that aborts the pending beacon, so wait for it — bounded, so a blocked
+    // or absent tag can never strand the sign-in.
+    try {
+      return !!(window.twq && typeof window.twq.exe === "function");
+    } catch (e) { return false; }
+  }
+  function navigateAfterBeacon() {
+    var deadline = Date.now() + 2500;
+    function poll() {
+      if (pixelReady() || Date.now() >= deadline) { finish(); return; }
+      setTimeout(poll, 100);
+    }
+    poll();
+  }
+  function boot() {
+    // Never strand the sign-in on a stalled telemetry request. This guard is
+    // cleared once the fetch settles so the consented beacon wait below gets
+    // its own bounded window instead of being capped here.
+    var fetchGuard = setTimeout(finish, 2000);
+    fetch("/api/v1/onboarding/x-conversion", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: "{}",
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          return { ok: res.ok, data: data };
+        });
+      })
+      .then(function (r) {
+        if (r.ok && r.data && r.data.fired && r.data.conversion_id) {
+          try {
+            window.dataLayer = window.dataLayer || [];
+            window.dataLayer.push({
+              event: "x_signup",
+              email: r.data.email || "",
+              conversion_id: r.data.conversion_id,
+            });
+            conversionPushed = true;
+          } catch (e) { /* dataLayer push is best-effort */ }
+        }
+      })
+      .catch(function () { /* never strand the sign-in on telemetry */ })
+      .then(function () {
+        clearTimeout(fetchGuard);
+        var granted = false;
+        try {
+          granted = (typeof window.consentState === "function") &&
+            window.consentState() === "granted";
+        } catch (e) { granted = false; }
+        if (granted && conversionPushed) navigateAfterBeacon();
+        else finish();
+      });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>`;
+}
+
+function oauthConversionResponse(target: string): Response {
+  return new Response(oauthConversionPage(target), {
+    status: 200,
+    headers: welcomeHeaders({ "Content-Type": "text/html; charset=utf-8" }),
+  });
+}
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const url = new URL(request.url);
@@ -78,7 +223,6 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   // Recovery landing: the reset panel is the only case that renders. It is a
   // form; it posts to /auth/update-password, which is where the write happens.
   if (url.searchParams.get("reset") !== null) {
-    if (!env.ASSETS) return json({ error: "assets unavailable" }, { status: 503 });
     // Fetch the ASSET BY NAME, never by re-requesting this URL.
     //
     // `ASSETS.fetch` runs the static-asset router, and that layer DOES apply
@@ -99,10 +243,21 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     // consent loader), so it takes the relaxed policy. Stamped explicitly:
     // the ASSETS response is returned through THIS Function, and `_headers`
     // does not apply to Function responses (#3525).
-    const panel = await env.ASSETS.fetch(new URL("/welcome.html", url.origin).toString());
-    const panelHeaders = new Headers(panel.headers);
-    panelHeaders.set("Content-Security-Policy", RELAXED_CSP);
-    return new Response(panel.body, { status: panel.status, headers: panelHeaders });
+    return serveWelcomePage(env, url);
+  }
+
+  // #17903: OAuth sign-ins land here first so the one-time X signup
+  // conversion can fire on a page that loads the consent-gated GTM container
+  // (the signed-in SPA never loads consent.js, #7633). The page consumes the
+  // server-side marker once and forwards to the validated `next` target.
+  if (url.searchParams.get("oauth") === "1") {
+    const rawNext = url.searchParams.get("next");
+    const safe = rawNext ? safeNext(rawNext, url.origin) : null;
+    if (rawNext && safe === null) {
+      return redirect(appOrigin(env));
+    }
+    const target = safe ? `${appOrigin(env)}${safe}` : appOrigin(env);
+    return oauthConversionResponse(target);
   }
 
   // Otherwise: straight to the app. A claim in flight (the `tt_claim_pending`

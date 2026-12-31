@@ -84,6 +84,7 @@ import {
 import { ensureSchemaTokenColumns } from "../_shared/auth/token";
 import { guardStateChangingRequest } from "../_shared/auth/csrf";
 import { fetchUserProfile, signInWithPassword } from "../_shared/auth/supabase";
+import { emptyUtm, sanitizeUtm } from "../_shared/auth/utm";
 
 /** The hosted API origin is configuration, never a literal (topology as config). */
 interface SignupEnv extends Env {
@@ -178,16 +179,30 @@ export const onRequestPost: PagesFunction<SignupEnv> = async ({ request, env }) 
   if (csrf) return csrf;
 
   // --- input validation FIRST: a malformed request must not reach the API ----
-  let body: { email?: unknown; password?: unknown; "cf-turnstile-response"?: unknown };
+  let body: {
+    email?: unknown;
+    password?: unknown;
+    "cf-turnstile-response"?: unknown;
+    utm?: unknown;
+  };
   try {
     body = (await request.json()) as {
       email?: unknown;
       password?: unknown;
       "cf-turnstile-response"?: unknown;
+      utm?: unknown;
     };
   } catch {
     return json({ error: "invalid_request" }, { status: 400 });
   }
+
+  // #17903: the bounded acquisition UTMs from the /auth page. Sanitized here
+  // (allowlist + 256-char bound) and re-validated by the upstream API.
+  const acquisition = sanitizeUtm(
+    body.utm && typeof body.utm === "object" && !Array.isArray(body.utm)
+      ? (body.utm as Record<string, unknown>)
+      : null,
+  );
 
   const email = typeof body.email === "string" ? body.email.trim() : "";
   const password = typeof body.password === "string" ? body.password : "";
@@ -242,6 +257,7 @@ export const onRequestPost: PagesFunction<SignupEnv> = async ({ request, env }) 
         email,
         password,
         ...(turnstile ? { "cf-turnstile-response": turnstile } : {}),
+        ...(emptyUtm(acquisition) ? {} : { utm: acquisition }),
       }),
       redirect: "manual",
     });

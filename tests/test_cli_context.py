@@ -1605,7 +1605,7 @@ class TestCliSecurityAndIndex:
 
         # #11609: `list_sources` answers through `list_knowledge(kind='source')`.
         with mock.patch.object(TortoiseSDK, "__init__", return_value=None), \
-             mock.patch.object(TortoiseSDK, "list_knowledge", return_value=[]), \
+             mock.patch.object(TortoiseSDK, "_list_knowledge", return_value=[]), \
              mock.patch("tortoise.projection.FalkorProjection") as FP:
             rc = m._cmd_list_sources(mock.Mock(cmd="list-sources"))
 

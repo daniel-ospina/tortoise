@@ -1426,17 +1426,24 @@ def _install_home_scoped(harness: str, home: Path, *,
     ``capability == "inject"`` scripts are refreshed if already installed on
     disk but never newly introduced (#15816).
     """
-    layout = hook_install.get_layout(harness)
-    root = target_root if target_root is not None else hook_install.default_root(layout, home)
+    base_layout = hook_install.get_layout(harness)
+    root = target_root if target_root is not None else hook_install.default_root(base_layout, home)
+    # #17734: a legacy Antigravity install (generation 1–3) predates turn
+    # recall. Its script order puts the turn script before the SessionStart
+    # marker and makes the turn script required, so no install path can strand
+    # the legacy marker without the hook that migration owes the install.
+    layout = hook_install._upgrade_layout(harness, root)
     hooks_dir = layout.hooks_root(root)
     settings_path = layout.settings_path(root)
     assert settings_path is not None  # every HOME-scoped layout declares one
 
-    # Filter inject-only scripts when introduce_read_seam=False and absent.
+    # Filter inject-only scripts when introduce_read_seam=False and absent —
+    # except one the layout marks required (the legacy Antigravity migration).
     active_specs = [
         spec for spec in layout.scripts
         if introduce_read_seam
         or spec.capability != "inject"
+        or not spec.optional_on_upgrade
         or (hooks_dir / spec.name).exists()
     ]
 

@@ -210,6 +210,16 @@ CREATE TABLE IF NOT EXISTS audit_events (
 );
 """
 
+_INSERT_EVENT = """INSERT INTO audit_events
+(id, org_id, actor_user_id, operation,
+ resource_type, resource_id, ip_address,
+ user_agent, detail, created_at)
+VALUES (%(id)s, %(org_id)s, %(actor_user_id)s,
+        %(operation)s, %(resource_type)s,
+        %(resource_id)s, %(ip_address)s,
+        %(user_agent)s, %(detail)s::jsonb, %(created_at)s)
+ON CONFLICT (id) DO NOTHING"""
+
 
 class AuditLogger:
     """Append-only audit event logger with optional Postgres backend.
@@ -363,12 +373,15 @@ class AuditLogger:
         ip_address: str | None = None,
         user_agent: str | None = None,
         detail: dict | None = None,
+        event_id: str | None = None,
     ) -> None:
         """Append an audit event.
 
         ``detail`` is a free-form JSONB payload (20260813000004 added the
         column; org_claim stores provider/email/user_id — 0002 has no
-        provider/email columns).
+        provider/email columns). When ``event_id`` is supplied (e.g. a ULID
+        already written transactionally inside a DB RPC), ``ON CONFLICT (id)
+        DO NOTHING`` guarantees at-most-once storage in Postgres.
 
         Tries Postgres first. On failure, writes to JSONL fallback.
         On any successful Postgres write, replays accumulated fallback entries.
@@ -376,7 +389,7 @@ class AuditLogger:
         from tortoise.ids import ulid
 
         event = {
-            "id": ulid(),
+            "id": event_id or ulid(),
             "org_id": org_id,
             "actor_user_id": actor_user_id,
             "operation": operation,
@@ -431,6 +444,13 @@ class AuditLogger:
             return False
 
         try:
+            from tortoise.record_writer import postgres_tls_refusal
+
+            refusal = postgres_tls_refusal(self._dsn, ambient=True)
+            if refusal is not None:
+                _logger.warning("TORTOISE_AUDIT_DSN refused: %s", refusal)
+                return False
+
             if self._conn is not None:
                 try:  # noqa: SIM105
                     self._conn.close()
@@ -464,18 +484,7 @@ class AuditLogger:
 
         try:
             with self._conn.cursor() as cur:
-                cur.execute(
-                    """INSERT INTO audit_events
-                       (id, org_id, actor_user_id, operation,
-                        resource_type, resource_id, ip_address,
-                        user_agent, detail, created_at)
-                       VALUES (%(id)s, %(org_id)s, %(actor_user_id)s,
-                               %(operation)s, %(resource_type)s,
-                               %(resource_id)s, %(ip_address)s,
-                               %(user_agent)s, %(detail)s::jsonb, %(created_at)s)
-                       ON CONFLICT (id) DO NOTHING""",
-                    event,
-                )
+                cur.execute(_INSERT_EVENT, event)
             return True
         except Exception as e:
             _logger.warning("AuditLogger: Postgres INSERT failed: %s", e)
@@ -593,18 +602,8 @@ class AuditLogger:
             for event in events:
                 try:
                     with self._conn.cursor() as cur:
-                        cur.execute(
-                            """INSERT INTO audit_events
-                               (id, org_id, actor_user_id, operation,
-                                resource_type, resource_id, ip_address,
-                                user_agent, created_at)
-                               VALUES (%(id)s, %(org_id)s, %(actor_user_id)s,
-                                       %(operation)s, %(resource_type)s,
-                                       %(resource_id)s, %(ip_address)s,
-                                       %(user_agent)s, %(created_at)s)
-                               ON CONFLICT (id) DO NOTHING""",
-                            event,
-                        )
+                        # Older fallback records may predate the optional detail field.
+                        cur.execute(_INSERT_EVENT, {"detail": None, **event})
                 except Exception as e:
                     _logger.warning("AuditLogger: replay insert failed: %s", e)
                     failed.append(event)

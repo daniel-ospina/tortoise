@@ -388,6 +388,11 @@ def test_sessions_import_defers_on_extraction_disabled(tmp_path, monkeypatch, ca
     err = capsys.readouterr().err.lower()
     assert "deferred" in err and "turned off" in err
 
+    assert _run(_pi_turns_file(tmp_path, 4), "processing-paused") == 0
+    assert list((tmp_path / "receipts").glob("*.json")) == []
+    err = capsys.readouterr().err.lower()
+    assert "processing is paused" in err and "provider key" not in err
+
     # control: a keyed extraction 2xx DOES write the receipt
     assert _run(_pi_turns_file(tmp_path, 2), "llm:mock") == 0
     assert len(list((tmp_path / "receipts").glob("*.json"))) == 1, (
@@ -456,6 +461,7 @@ def test_sessions_import_defers_on_upgrade_refused_replay(tmp_path, monkeypatch,
     from tortoise.sdk import (
         _CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING,
         _CAPTURE_KEYLESS_UPGRADE_REFUSED_WARNING,
+        _CAPTURE_PAUSED_REPLAY_WARNING,
     )
 
     monkeypatch.setenv("TORTOISE_API_KEY", "tt_test")
@@ -493,6 +499,8 @@ def test_sessions_import_defers_on_upgrade_refused_replay(tmp_path, monkeypatch,
             assert _cmd_sessions_import(args) == 0
         capsys.readouterr()
 
+    _run(_CAPTURE_PAUSED_REPLAY_WARNING)
+    assert list((tmp_path / "receipts").glob("*.json")) == []
     # the setting-disabled variant (new in #4258) …
     _run(_CAPTURE_EXTRACTION_DISABLED_UPGRADE_REFUSED_WARNING)
     assert list((tmp_path / "receipts").glob("*.json")) == [], (

@@ -67,7 +67,13 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-from .cache_evictor import Candidate, EvictionDeadlineExceeded, evict_selected
+from .cache_evictor import (
+    Candidate,
+    EvictionDeadlineExceeded,
+    RecordHold,
+    RecordProbe,
+    evict_selected,
+)
 from .read_ledger import KEY_FIELDS, LedgerFold, fold
 
 _logger = logging.getLogger(__name__)
@@ -560,12 +566,14 @@ def in_write_grace(created_at: Any, now: datetime | None = None, *,
     """
     if grace_s is None or grace_s <= 0:
         return False
-    when = _parse_stamp(created_at)
+    when = created_at if isinstance(created_at, datetime) else _parse_stamp(created_at)
     if when is None:
         return False
     reference = now or datetime.now(UTC)
     if reference.tzinfo is None:
         reference = reference.replace(tzinfo=UTC)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
     age_s = (reference - when).total_seconds()
     if age_s < 0:
         # Clock skew (or a caller-supplied future stamp) is tolerated only up to
@@ -576,117 +584,8 @@ def in_write_grace(created_at: Any, now: datetime | None = None, *,
     return age_s < grace_s
 
 
-#: #17485 — THE CACHE'S OWN ADMISSION WINDOW: the keys written through this
-#: process inside the grace window. ⛔ It is a SERVER-OWNED record, never a node
-#: property: `createdAt`/`ingestedAt` are caller-writable through the update
-#: doors, so a node stamp could be refreshed every window and the node pinned for
-#: ever. Bounded in size and pruned by age (window-local cache state, the same
-#: notion W-TinyLFU's admission window keeps).
-_ADMISSION_LOCK = threading.Lock()
-_ADMISSION_RECENT: dict[tuple[str, str], float] = {}
-ADMISSION_MAX_KEYS = 50_000
-
-
 def note_recent_write(label: Any, key: Any) -> None:
-    """Admit *key* of *label* to the write-admission window (first write only).
-
-    A re-touch of a key already known does NOT extend its admission clock: the
-    window is the CREATION probation (#17485), so re-mentioning an aged node
-    (a capture, an indexer, a re-registration) cannot keep it un-evictable.
-    """
-    if not isinstance(key, str) or not key:
-        return
-    family = _family(label)
-    if not family:
-        return
-    now = time.monotonic()
-    with _ADMISSION_LOCK:
-        existing = _ADMISSION_RECENT.get((family, key))
-        if existing is not None and (now - existing) < max(
-                write_grace_seconds(), 1.0):
-            # Still inside its window: a re-touch does not extend the clock.
-            return
-        if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
-            # Drop entries that are already outside the configured window, then
-            # the OLDEST down to 90% — never `clear()`, which under a write burst
-            # would wipe keys admitted milliseconds ago and make the active
-            # session evictable (the #17485 defect the window exists to stop).
-            cutoff = now - max(write_grace_seconds(), 1.0)
-            for stale in [k for k, t in _ADMISSION_RECENT.items()
-                          if t < cutoff]:
-                _ADMISSION_RECENT.pop(stale, None)
-            if len(_ADMISSION_RECENT) >= ADMISSION_MAX_KEYS:
-                target = int(ADMISSION_MAX_KEYS * 0.9) or 1
-                oldest = sorted(_ADMISSION_RECENT, key=_ADMISSION_RECENT.get)
-                for stale in oldest[:len(_ADMISSION_RECENT) - target]:
-                    _ADMISSION_RECENT.pop(stale, None)
-        _ADMISSION_RECENT[(family, key)] = now
-
-
-#: creation event type -> (eviction label family, key extractor name)
-_CREATION_EVENT_LABELS: Mapping[str, tuple[str, str]] = {
-    "PointAdded": ("Point", "id"),
-    "OperatorAdded": ("Point", "id"),
-    # ⛔ ObjectRegistered / SubjectAdded are NOT here: the SDK re-emits them on a
-    # re-mention of an existing entity, so admission for those labels is emitted
-    # by the write door only when `resolve_or_mint` actually MINTED (see
-    # `create_entity`), never on a touch.
-    "EventRecorded": ("Event", "id"),
-    "SourceCreated": ("Source", "id"),
-    "DocumentCreated": ("Source", "id"),
-}
-
-
-def note_event_write(event: Mapping[str, Any]) -> None:
-    """Feed the admission window from a folded creation event (#17485).
-
-    Called from the projection's write funnel, so the window is server-owned:
-    no node property and no caller payload can extend it.
-    """
-    if not isinstance(event, Mapping):
-        return
-    mapped = _CREATION_EVENT_LABELS.get(str(event.get("type") or ""))
-    if mapped is None:
-        return
-    label, how = mapped
-    point = event.get("point")
-    key: Any = None
-    if isinstance(point, Mapping):
-        key = point.get("id") or (point.get("url") if how == "url" else None)
-    if not key:
-        key = event.get("id") or event.get("eventId")
-    if not key and how == "url":
-        key = event.get("url")
-    if isinstance(key, str) and key:
-        note_recent_write(label, key)
-
-
-def recent_write_keys(window_s: float, *, now: float | None = None) -> set[
-        tuple[str, str]]:
-    """The ``(family, key)`` pairs inside the admission window right now."""
-    if window_s is None or window_s <= 0:
-        return set()
-    reference = time.monotonic() if now is None else float(now)
-    cutoff = reference - float(window_s)
-    with _ADMISSION_LOCK:
-        # Expired entries are FORGOTTEN here, so a node that is evicted and
-        # later re-created (same stable identity) can be admitted again.
-        for key in [k for k, t in _ADMISSION_RECENT.items() if t < cutoff]:
-            _ADMISSION_RECENT.pop(key, None)
-        return set(_ADMISSION_RECENT)
-
-
-def reset_write_admission_for_tests() -> None:
-    """Clear the admission window (tests only)."""
-    with _ADMISSION_LOCK:
-        _ADMISSION_RECENT.clear()
-
-
-def backdate_write_admission_for_tests(seconds: float) -> None:
-    """Age every admission entry by *seconds* (tests only)."""
-    with _ADMISSION_LOCK:
-        for _key in _ADMISSION_RECENT:
-            _ADMISSION_RECENT[_key] -= float(seconds)
+    """Compatibility hook for SDK writers. Admission is now entirely record-owned."""
 
 
 def rank(folded: LedgerFold, *, now: datetime | None = None,
@@ -743,7 +642,6 @@ def rank(folded: LedgerFold, *, now: datetime | None = None,
             altitude_booster=alt_boost,
             classified=classified,
             last_read_at=row.last_read_at,
-            first_written_at=row.first_written_at,
             read_count=int(row.read_count or 0),
         ))
     scored.sort(key=lambda c: c.sort_key)
@@ -760,21 +658,13 @@ Protected = Callable[[ScoredKey], bool]
 def select(ranked: Sequence[ScoredKey], *, batch: int,
            protected: Protected | None = None,
            attempted: Iterable[tuple[str, str]] = (),
-           hot_floor: float = 0.0,
-           write_grace_s: float = 0.0,
-           now: datetime | None = None) -> list[ScoredKey]:
+           hot_floor: float = 0.0) -> list[ScoredKey]:
     """The next ``batch`` candidates from a ranked list — cold-first.
 
     ⛔ ``hot_floor`` IS THE "NEVER EVICT WHAT THE WORKING SET NEEDS" GATE, and it
     is the reason this function is not a slice. A key whose heat is GREATER than
     the floor is still being searched, so it is not a candidate however the
     ranking came out; it stays resident and the loop takes the next one.
-
-    ⛔ ``write_grace_s`` IS THE ADMISSION WINDOW (#17485), not a ranking input: a
-    key created inside the last ``write_grace_s`` seconds is held for that long so
-    a node written in the active session is not evicted before anything has had a
-    chance to read it. It does not alter the order among eligible keys, and it
-    expires — see :func:`in_write_grace`.
 
     ⚠️ ``0.0`` — the default — means what it says and it is worth spelling out,
     because the natural reading is the opposite: every key that has EVER been
@@ -794,10 +684,6 @@ def select(ranked: Sequence[ScoredKey], *, batch: int,
             continue
         if item.heat > hot_floor:
             # Still in the working set. Not a candidate; not an error.
-            continue
-        if write_grace_s > 0 and in_write_grace(
-                item.first_written_at, now, grace_s=write_grace_s):
-            # Just created — inside the bounded admission window.
             continue
         if protected is not None and protected(item):
             continue
@@ -823,8 +709,7 @@ class MakeRoomReport:
     skipped_unclassified: int = 0
     #: #17485 — ranked keys held by the bounded write-admission window.
     grace_held: int = 0
-    #: #17485 — candidates the selector chose in this pass (0 = none outside
-    #: the window, which is the only case the scan cursor may skip the page).
+    #: Candidates selected before the locked record and admission checks.
     selected: int = 0
     passes: int = 0
     compacted_fulltext_labels: list[str] = field(default_factory=list)
@@ -1050,8 +935,12 @@ DEFAULT_BG_COOLDOWN_S = 300.0
 #: wait bound, so they get enough runway to absorb cold control-plane/record
 #: round trips and actually drain multi-MB overages back to low water.
 BG_EVICTION_TIME_BUDGET_ENV = "TORTOISE_BG_EVICTION_TIME_BUDGET_S"
-DEFAULT_BG_TIME_BUDGET_S = 30.0
-DEFAULT_BG_PASSES = 20
+DEFAULT_BG_TIME_BUDGET_S = 60.0
+DEFAULT_BG_BATCH = 1000
+BG_SCAN_LIMIT = 25_000
+BG_OVER_STOP_COOLDOWN_S = 5.0
+BG_MAX_EPISODE_ROUNDS = 10
+DEFAULT_BG_PASSES = 60
 
 #: ⛔ The narrow escape from the fail-closed ranking: a deployment that has never
 #: observed a serve may still order candidates by the class booster alone (every
@@ -1192,12 +1081,19 @@ def _graph_metadata_write_scope(reason: str = "graph-metadata"):
     return _scope(reason)
 
 
+DEFAULT_FTS_COMPACT_COOLDOWN_S = 1800.0
+_FTS_COMPACT_LOCK = threading.Lock()
+_FTS_COMPACT_AT: dict[tuple[str, str], tuple[float, int]] = {}
+_FTS_COMPACT_IN_FLIGHT: set[tuple[str, str]] = set()
+
+
 def _compact_bloated_fulltext_indexes(
     graph: Any,
     *,
-    min_offset_vecs_bytes: int = 16_000_000,
-    min_doc_churn_ratio: float = 20.0,
+    min_offset_vecs_bytes: int = 4_000_000,
+    min_doc_churn_ratio: float = 2.0,
     before_mutate: Callable[[], None] | None = None,
+    deadline: float | None = None,
 ) -> list[str]:
     """Drop and recreate bloated declared FULLTEXT indexes in-place (#16971).
 
@@ -1245,6 +1141,7 @@ def _compact_bloated_fulltext_indexes(
 
     candidates: list[tuple[str, list[str], int, int, int]] = []
     seen_labels: set[str] = set()
+    total_offset_vecs = 0
     for row in rows:
         if (
             not isinstance(row, Sequence)
@@ -1277,64 +1174,81 @@ def _compact_bloated_fulltext_indexes(
         offset_vecs_size = _info_int(info, "offsetVecsSize")
         max_doc_id = _info_int(info, "maxDocId")
         num_docs = _info_int(info, "numDocuments")
-        if offset_vecs_size is None or max_doc_id is None or num_docs is None:
-            continue
-        if (
-            offset_vecs_size < min_offset_vecs_bytes
-            or max_doc_id < max(num_docs, 1) * min_doc_churn_ratio
-        ):
+        if offset_vecs_size is None or offset_vecs_size < 0:
             continue
         seen_labels.add(label)
-        candidates.append((label, declared_fts[label], offset_vecs_size, max_doc_id, num_docs))
+        total_offset_vecs += offset_vecs_size
+        if max_doc_id is not None and num_docs is not None:
+            candidates.append((label, declared_fts[label], offset_vecs_size, max_doc_id, num_docs))
 
-    if not candidates:
-        return []
-    if before_mutate is not None:
-        before_mutate()
-
+    graph_name = str(getattr(graph, "name", "") or id(graph))
     compacted: list[str] = []
-    with _graph_metadata_write_scope("fts-bloat-compaction"):
-        for label, fields, offset_vecs_size, max_doc_id, num_docs in candidates:
-            t0 = time.monotonic()
-            dropped = False
-            for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
-                try:
-                    _graph_query(graph, f"CALL {drop_proc}('{label}')")
-                    dropped = True
-                    break
-                except Exception as exc:
-                    if _drop_refusal is not None and _drop_refusal(str(exc)) == "index":
-                        break
-                    continue
-            if not dropped:
-                _logger.warning(
-                    "projection eviction: could not drop bloated %s FULLTEXT index "
-                    "(offsetVecsSize=%d, maxDocId=%d, numDocuments=%d)",
-                    label, offset_vecs_size, max_doc_id, num_docs,
-                )
+    for label, fields, offset_vecs_size, max_doc_id, num_docs in candidates:
+        aggregate_bloat = total_offset_vecs >= 16_000_000 and offset_vecs_size >= 2_000_000
+        if ((offset_vecs_size < min_offset_vecs_bytes and not aggregate_bloat)
+                or max_doc_id < max(num_docs, 1) * min_doc_churn_ratio):
+            continue
+        key = (graph_name, label)
+        t0 = time.monotonic()
+        with _FTS_COMPACT_LOCK:
+            last = _FTS_COMPACT_AT.get(key)
+            if key in _FTS_COMPACT_IN_FLIGHT or (
+                    last is not None and t0 - last[0] < DEFAULT_FTS_COMPACT_COOLDOWN_S
+                    and max_doc_id < 1.5 * last[1]):
                 continue
+            _FTS_COMPACT_IN_FLIGHT.add(key)
+        try:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if before_mutate is not None:
+                before_mutate()
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            with _graph_metadata_write_scope("fts-bloat-compaction"):
+                dropped = False
+                for drop_proc in ("db.idx.fulltext.drop", "db.idx.fulltext.dropIndex"):
+                    try:
+                        _graph_query(graph, f"CALL {drop_proc}('{label}')")
+                        dropped = True
+                        break
+                    except Exception as exc:
+                        if _drop_refusal is not None and _drop_refusal(str(exc)) == "index":
+                            break
+                        continue
+                if not dropped:
+                    _logger.warning(
+                        "projection eviction: could not drop bloated %s FULLTEXT index "
+                        "(offsetVecsSize=%d, maxDocId=%d, numDocuments=%d)",
+                        label, offset_vecs_size, max_doc_id, num_docs,
+                    )
+                    continue
 
-            fields_expr = ", ".join(f"n.{f}" for f in fields)
-            fields_sql = ", ".join(f"'{f}'" for f in fields)
-            create_forms = (
-                f"CREATE FULLTEXT INDEX FOR (n:{label}) ON ({fields_expr})",
-                f"CALL db.idx.fulltext.createNodeIndex('{label}', {fields_sql})",
-            )
-            recreated = False
-            create_errors: list[str] = []
-            for stmt in create_forms:
-                try:
-                    _graph_query(graph, stmt)
-                    recreated = True
-                    break
-                except Exception as exc:
-                    if "already" in str(exc).lower():
+                fields_expr = ", ".join(f"n.{f}" for f in fields)
+                fields_sql = ", ".join(f"'{f}'" for f in fields)
+                create_forms = (
+                    f"CREATE FULLTEXT INDEX FOR (n:{label}) ON ({fields_expr})",
+                    f"CALL db.idx.fulltext.createNodeIndex('{label}', {fields_sql})",
+                )
+                recreated = False
+                create_errors: list[str] = []
+                for stmt in create_forms:
+                    try:
+                        _graph_query(graph, stmt)
                         recreated = True
                         break
-                    create_errors.append(str(exc))
+                    except Exception as exc:
+                        if "already" in str(exc).lower():
+                            recreated = True
+                            break
+                        create_errors.append(str(exc))
             if recreated:
                 elapsed_s = time.monotonic() - t0
-                _logger.info(
+                with _FTS_COMPACT_LOCK:
+                    _FTS_COMPACT_AT.pop(key, None)
+                    _FTS_COMPACT_AT[key] = (time.monotonic(), max_doc_id)
+                    if len(_FTS_COMPACT_AT) > 4096:
+                        del _FTS_COMPACT_AT[next(iter(_FTS_COMPACT_AT))]
+                _logger.warning(
                     "projection eviction: compacted bloated %s FULLTEXT index "
                     "(offsetVecsSize=%d, maxDocId=%d, numDocuments=%d, elapsed=%.3fs)",
                     label, offset_vecs_size, max_doc_id, num_docs, elapsed_s,
@@ -1345,6 +1259,9 @@ def _compact_bloated_fulltext_indexes(
                     "projection eviction: dropped bloated %s FULLTEXT index but recreate failed (%s)",
                     label, "; ".join(create_errors),
                 )
+        finally:
+            with _FTS_COMPACT_LOCK:
+                _FTS_COMPACT_IN_FLIGHT.discard(key)
     return compacted
 
 
@@ -1417,29 +1334,13 @@ DEFAULT_BATCH = 250
 #: The default number of measure→select→delete passes. A bound, not a target: a
 #: pass that has not converged in this many rounds is a diagnosis for the operator.
 DEFAULT_PASSES = 4
-#: Minimum number of consecutive non-shrinking passes that each REMOVED nodes
-#: before the loop may call it a plateau. This is a FLOOR, not the whole window:
-#: ⚠️ `GRAPH.MEMORY USAGE` reports `total_graph_sz_mb` as a whole integer MB
-#: (docs.falkordb.com/commands/graph.memory), so a pass that frees less than
-#: `PLATEAU_QUANTIZATION_MB` cannot move the meter at all and a flat reading is
-#: not evidence that reclamation stopped. The guard therefore also accumulates
-#: the nodes removed across the stalled streak and only stops once that work is
-#: expected to cover the quantization step (`stalled_removed *
-#: PLATEAU_BYTES_PER_NODE >= PLATEAU_QUANTIZATION_MB * 1 MiB`). An observed shrink
-#: resets the streak (even on a held-all pass: asynchronous index GC is real
-#: reclamation). A pass that removed NOTHING on a flat meter is neutral: it
-#: neither increments nor resets the streak — only a deleting pass on a flat
-#: meter extends it.
-PLATEAU_STALL_PASSES = 2
-#: The whole-MB resolution of `GRAPH.MEMORY USAGE`'s `total_graph_sz_mb` field.
-PLATEAU_QUANTIZATION_MB = 1.0
-#: Estimated bytes reclaimed per evicted `Point`, measured on `live-v4` in
-#: #16406: ~87 MiB of Point attributes over 63,647 Points ≈ 1433 B/node (passes
-#: deleted 186–232 nodes ≈ 0.26–0.33 MiB — well under the 1 MB step, which is
-#: why a fixed 2-pass window (~0.5–0.65 MiB) still aborted falsely). At this
-#: estimate the threshold is 732 nodes, so even the measured 186-node low end
-#: reaches it by pass 4 (744 nodes) within `DEFAULT_PASSES`; a 200-node pass
-#: needs 4 stalled passes, and a 250-node (`DEFAULT_BATCH`) pass needs 3.
+#: Require four consecutive flat deleting passes and enough removed nodes to
+#: account for 4 MiB. GRAPH.MEMORY USAGE reports whole MB, and asynchronous
+#: index reclamation can hold the total flat across several batches. A shrink
+#: resets the streak. A flat pass with no deletions leaves it unchanged.
+PLATEAU_STALL_PASSES = 4
+PLATEAU_QUANTIZATION_MB = 4.0
+#: Estimated Point bytes on live-v4 (#16406), about 87 MiB across 63,647 nodes.
 PLATEAU_BYTES_PER_NODE = 1433
 
 
@@ -1448,7 +1349,7 @@ def make_room(
     *,
     target_mb: float,
     measure: Callable[[], Any],
-    record_probe: Callable[[Candidate], bool],
+    record_probe: RecordProbe,
     protected: Protected | None = None,
     pinned: Callable[[Candidate], bool] | None = None,
     folded: LedgerFold | None = None,
@@ -1458,12 +1359,12 @@ def make_room(
     batch: int = DEFAULT_BATCH,
     max_passes: int = DEFAULT_PASSES,
     hot_floor: float = 0.0,
-    write_grace_s: float = 0.0,
     key_prop: str | None = None,
     time_budget_s: float | None = None,
     before_delete: Callable[[], None] | None = None,
     deletion_deadline: float | None = None,
     request_refresh: Callable[[], None] | None = None,
+    upfront_compact_over_stop: bool = False,
     dry_run: bool = True,
 ) -> MakeRoomReport:
     """Evict cold keys until the projection measures at or under *target_mb*.
@@ -1558,16 +1459,6 @@ def make_room(
     #: comment claimed the selector declined them, which it never did (review P2).
     report.skipped_unclassified = sum(
         1 for c in ranked_keys if not c.classified and c.heat > hot_floor)
-    # #17485: the admission window is applied by `select` (below) and counted
-    # here so a pass that found only just-created keys says so instead of
-    # blaming the pass bound.
-    grace_now = now or datetime.now(UTC)
-    report.grace_held = (
-        sum(1 for c in ranked_keys
-            if c.heat <= hot_floor
-            and in_write_grace(c.first_written_at, grace_now, grace_s=write_grace_s))
-        if write_grace_s > 0 else 0)
-
     attempted: set[tuple[str, str]] = set()
     prev_mb = report.before_mb
     stalled_passes = 0
@@ -1575,6 +1466,9 @@ def make_room(
     unverified_delete = False
     partial_declared = False
     compacted_fts = False
+    attempted_upfront_compaction = False
+
+    compaction_deadline = min(deadline, deletion_deadline) if deletion_deadline is not None else deadline
 
     def prepare_partial() -> None:
         nonlocal partial_declared
@@ -1583,22 +1477,40 @@ def make_room(
             partial_declared = True
 
     try:
+        if upfront_compact_over_stop and not dry_run and time.monotonic() < compaction_deadline:
+            attempted_upfront_compaction = True
+            compacted = _compact_bloated_fulltext_indexes(
+                raw_graph, before_mutate=before_delete, deadline=compaction_deadline)
+            if compacted:
+                compacted_fts = True
+                report.compacted_fulltext_labels.extend(compacted)
+                if request_refresh is not None:
+                    request_refresh()
+                current = measure()
+                after_ok = bool(getattr(current, "ok", False))
+                if not after_ok:
+                    report.reason = "re-measurement failed after upfront FTS compaction"
+                    return report
+                prev_mb = current.total_mb
+                report.after_mb = prev_mb
+                if prev_mb is not None and prev_mb <= target_mb:
+                    return report
+
         for pass_no in range(1, max_passes + 1):
             # ⛔ THE WALL-TIME BOUND IS CHECKED BETWEEN PASSES, and pass 1 always runs
             # (it is the pass whose measurement the caller is waiting for).
-            if pass_no > 1 and time.monotonic() >= deadline:
+            if (pass_no > 1 or attempted_upfront_compaction) and time.monotonic() >= deadline:
                 report.reason = (
                     f"wall-time budget ({budget_s:g}s) exhausted after "
                     f"{pass_no - 1} pass(es); {report.removed} node(s) removed")
                 break
             chosen = select(ranked_keys, batch=batch, protected=protected,
-                            attempted=attempted, hot_floor=hot_floor,
-                            write_grace_s=write_grace_s, now=grace_now)
+                            attempted=attempted, hot_floor=hot_floor)
             if not chosen:
                 if report.grace_held:
                     report.reason = (
                         f"no evictable candidates outside the "
-                        f"{write_grace_s:g}s write-admission window "
+                        "write-admission window "
                         f"({report.grace_held} just-created key(s) held)")
                 else:
                     report.reason = (
@@ -1634,20 +1546,26 @@ def make_room(
                             raise EvictionDeadlineExceeded(
                                 "projection eviction deadline expired")
                         verdicts = prefetch_fn(batch_candidates)
+                        grace = sum(
+                            answer is RecordHold.WRITE_GRACE for answer in verdicts.values())
+                        report.grace_held += grace
                         servable_pairs = [
                             (item, cand)
                             for item, cand in zip(group, batch_candidates, strict=True)
                             if verdicts.get((cand.population, cand.key)) is True
                         ]
                         held_prefetched = len(group) - len(servable_pairs)
-                        if not servable_pairs:
-                            report.examined += held_prefetched
+                        if grace:
+                            report.errors.append(
+                                f"pass {pass_no} [{prop}]: HELD — {grace} in write-admission window")
+                        if held_prefetched > grace:
                             report.errors.append(
                                 f"pass {pass_no} [{prop}]: HELD — "
-                                f"{held_prefetched} held "
-                                "(the record cannot serve them) — "
-                                "nothing was removed"
+                                f"{held_prefetched - grace} held "
+                                "(the record cannot serve them)"
                             )
+                        if not servable_pairs:
+                            report.examined += held_prefetched
                             continue
                         group = [item for item, _ in servable_pairs]
                         batch_candidates = [cand for _, cand in servable_pairs]
@@ -1673,6 +1591,7 @@ def make_room(
                     )
                     removed = len(getattr(outcome, "deleted", ()) or ())
                     report.removed += removed
+                    report.grace_held += len(outcome.skipped_write_grace)
                     deferred = getattr(outcome, "deferred", 0)
                     report.examined += held_prefetched + len(group) - deferred
                     if getattr(outcome, "delete_unverified", False):
@@ -1756,13 +1675,11 @@ def make_room(
                 if (
                     not dry_run
                     and not compacted_fts
-                    and time.monotonic() < deadline
-                    and (deletion_deadline is None
-                         or time.monotonic() < deletion_deadline)
+                    and time.monotonic() < compaction_deadline
                 ):
                     compacted_fts = True
                     compacted = _compact_bloated_fulltext_indexes(
-                        raw_graph, before_mutate=before_delete)
+                        raw_graph, before_mutate=before_delete, deadline=compaction_deadline)
                     if compacted:
                         report.compacted_fulltext_labels.extend(compacted)
                         if request_refresh is not None:
@@ -1839,6 +1756,8 @@ def make_room(
     # problem that does not exist.
     if after_ok and report.after_mb is not None and report.after_mb <= target_mb:
         report.reason = None
+    elif report.reason is None and report.grace_held == report.examined > 0:
+        report.reason = f"{report.grace_held} key(s) held in the write-admission window"
     elif report.reason is None:
         report.reason = (
             "still over target after the pass bound "
@@ -2165,6 +2084,25 @@ def _scan_label(
     return entries, scanned, exhausted
 
 
+_USAGE_WARNING_LOCK = threading.Lock()
+_USAGE_WARNING_AT: dict[tuple[str | None, str, str], float] = {}
+
+
+def _warn_rank_refusal(graph: Any, tenant: str | None, reason: str,
+                       message: str, *args: Any) -> None:
+    key = (tenant, str(getattr(graph, "name", "")), reason)
+    now = time.monotonic()
+    with _USAGE_WARNING_LOCK:
+        last = _USAGE_WARNING_AT.get(key)
+        if last is not None and now - last < 300:
+            return
+        _USAGE_WARNING_AT.pop(key, None)
+        _USAGE_WARNING_AT[key] = now
+        if len(_USAGE_WARNING_AT) > 4096:
+            del _USAGE_WARNING_AT[next(iter(_USAGE_WARNING_AT))]
+    _logger.warning(message, *args)
+
+
 def rank_from_usage_signal(
     graph: Any,
     reading: Any,
@@ -2177,7 +2115,6 @@ def rank_from_usage_signal(
     scan_deadline: float | None = None,
     scan_offsets: dict[str, int] | None = None,
     registry: Any = None,
-    write_grace_s: float = 0.0,
 ) -> list[ScoredKey]:
     """Rank the RESIDENT keys of *graph* by the sanctioned usage signal.
 
@@ -2244,13 +2181,14 @@ def rank_from_usage_signal(
         or int(getattr(reading, "pruned_undated", 0) or 0) > 0
     )
     if hard_block:
-        _logger.info(
+        reason = getattr(reading, "refusal_reason", lambda: "unorderable")()
+        _warn_rank_refusal(graph, tenant, str(reason),
             "projection eviction: the usage signal is not orderable (%s) — "
             "refusing to rank",
-            getattr(reading, "refusal_reason", lambda: "unorderable")())
+            reason)
         return []
     if not getattr(reading, "orderable", True) and not _allow_unobserved():
-        _logger.info(
+        _warn_rank_refusal(graph, tenant, "unobserved",
                 "projection eviction: no serve has been observed, so the usage "
                 "signal has no opinion — refusing to rank (set %s=1 to order "
                 "the never-served mass by the class booster alone)",
@@ -2269,7 +2207,7 @@ def rank_from_usage_signal(
         # pass deletes an arbitrary alphabetical slice of the graph — including
         # nodes served a second ago. `orderable` cannot see this: it only knows
         # the stream has ONE partition, not which one (`#15822` review cycle 2).
-        _logger.warning(
+        _warn_rank_refusal(graph, tenant, "unattributed",
             "projection eviction: the usage stream carries %d entries but none "
             "is filed under tenant %r — refusing to rank (an unattributable "
             "counter would score every key as never-served)",
@@ -2284,11 +2222,6 @@ def rank_from_usage_signal(
     scored: list[ScoredKey] = []
     remaining = int(scan_limit)
     offsets = {} if scan_offsets is None else scan_offsets.copy()
-    # #17485 — the admission window comes from the server-owned registry, never
-    # from a node property (which the update doors let a caller rewrite).
-    grace_pairs = recent_write_keys(write_grace_s)
-    grace_stamp = ((now or datetime.now(UTC)).isoformat()
-                   if grace_pairs else None)
     altitude_registry = registry
     altitude_registry_resolved = registry is not None
     scan_stop = scan_deadline if scan_deadline is not None else deadline
@@ -2366,10 +2299,6 @@ def rank_from_usage_signal(
                     # is the ranking contract's (a recency stamp), not a claim
                     # about which artifact produced it.
                     last_read_at=last,
-                    # #17485: in the server-owned admission window -> a fresh
-                    # stamp, so `in_write_grace` holds it. Never the score.
-                    first_written_at=(grace_stamp
-                                      if (family, key) in grace_pairs else None),
                     read_count=int(getattr(entry, "serve_count", 0) or 0),
                 ))
             if expired:
@@ -2540,6 +2469,14 @@ def _build_owned_background_sdk(target: tuple) -> Any:
     return fresh
 
 
+_BG_ROUND_OUTCOME = threading.local()
+
+
+def is_bg_eviction_in_flight(org_id: str) -> bool:
+    with _BG_COOLDOWN_LOCK:
+        return org_id in _BG_IN_FLIGHT
+
+
 def _run_org_bounded_pass(sdk: Any, *, org_id: str, allowance_mb: float,
                           stop_mb: float, graph_id: str | None = None,
                           dimension: Any = None,
@@ -2550,6 +2487,9 @@ def _run_org_bounded_pass(sdk: Any, *, org_id: str, allowance_mb: float,
     use: it constructs `build_production_make_room` and invokes its hook with a
     low-water target as the allowance and the stop as `refuse_at`.
     """
+    outcome = getattr(_BG_ROUND_OUTCOME, "round", None)
+    if outcome is not None:
+        outcome["observed"] = True
     try:
         if _stats_out is not None:
             _stats_out["observed"] = 1
@@ -2558,14 +2498,22 @@ def _run_org_bounded_pass(sdk: Any, *, org_id: str, allowance_mb: float,
         hook = build_production_make_room(
             sdk, org_id=str(org_id), graph_id=graph_id,
             time_budget_s=bg_budget, max_passes=DEFAULT_BG_PASSES,
-            respect_cooldown=False, _stats_out=_stats_out)
+            respect_cooldown=False, batch_size=DEFAULT_BG_BATCH,
+            scan_limit=BG_SCAN_LIMIT, _stats_out=_stats_out)
         return bool(hook(dimension, str(org_id), float(allowance_mb),
                          float(stop_mb)))
     except Exception:
+        if outcome is not None:
+            outcome["failed"] = True
         _logger.warning(
             "projection eviction: bounded production pass failed for %s",
             org_id, exc_info=True)
         return False
+
+
+def _drain_stalled(reason: str | None) -> bool:
+    reason = (reason or "").lower()
+    return "plateau" in reason or "no evictable" in reason or reason.startswith("all ")
 
 
 def _background_eviction_task(
@@ -2584,9 +2532,24 @@ def _background_eviction_task(
             if getattr(sdk, "_t_closed", False):
                 return
             active_sdk = sdk
-        _run_org_bounded_pass(
-            active_sdk, org_id=org_id, allowance_mb=low_water,
-            stop_mb=stop_mb, graph_id=graph_id)
+        for round_no in range(BG_MAX_EPISODE_ROUNDS):
+            outcome: dict[str, Any] = {}
+            _BG_ROUND_OUTCOME.round = outcome
+            try:
+                _run_org_bounded_pass(
+                    active_sdk, org_id=org_id, allowance_mb=low_water,
+                    stop_mb=stop_mb, graph_id=graph_id)
+            finally:
+                del _BG_ROUND_OUTCOME.round
+            after_mb = outcome.get("after_mb")
+            if (not outcome.get("observed") or outcome.get("failed")
+                    or outcome.get("delete_unverified") or after_mb is None
+                    or not math.isfinite(after_mb) or after_mb <= low_water
+                    or not (outcome.get("removed") or outcome.get("compacted_fulltext_labels"))
+                    or _drain_stalled(outcome.get("reason"))):
+                break
+            if round_no + 1 < BG_MAX_EPISODE_ROUNDS:
+                time.sleep(0.5)
     except Exception:
         _logger.warning(
             "projection eviction: background pass failed for %s",
@@ -2651,7 +2614,11 @@ def schedule_background_eviction(
             return False
         if _eviction_low_water_mb(allowance, stop) is None:
             return False
-        cooldown = _env_seconds(BG_EVICTION_COOLDOWN_ENV, DEFAULT_BG_COOLDOWN_S)
+        cooldown = (
+            _env_seconds("TORTOISE_BG_OVER_STOP_COOLDOWN_S", BG_OVER_STOP_COOLDOWN_S)
+            if used >= stop else
+            _env_seconds(BG_EVICTION_COOLDOWN_ENV, DEFAULT_BG_COOLDOWN_S)
+        )
         now = time.monotonic()
         # Resolve ambient/carried tenant state and the request SDK's transport
         # facts SYNCHRONOUSLY, before the request that owns `sdk` closes it.
@@ -2949,12 +2916,17 @@ def reset_production_state_for_tests() -> None:
         _EVICTION_LAST_ATTEMPT.clear()
         _NEXT_GRAPH.clear()
         _NEXT_CANDIDATE.clear()
+    with _FTS_COMPACT_LOCK:
+        _FTS_COMPACT_AT.clear()
+        _FTS_COMPACT_IN_FLIGHT.clear()
+    with _USAGE_WARNING_LOCK:
+        _USAGE_WARNING_AT.clear()
     reset_background_state_for_tests()
 
 
 @dataclass(frozen=True)
 class _RecordProbe:
-    read: Callable[[Candidate], bool]
+    read: RecordProbe
     verify: Callable[[], None]
 
 
@@ -3008,9 +2980,10 @@ def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None
         return (props is not None and props.get(key_prop_for(label)) == key
                 and (label != "Event" or props.get("eventId") in (None, key)))
 
-    prefetched: dict[tuple[str, str], bool] = {}
+    grace_s = write_grace_seconds()
+    prefetched: dict[tuple[str, str], bool | RecordHold] = {}
 
-    def prefetch(candidates: Sequence[Candidate]) -> dict[tuple[str, str], bool]:
+    def prefetch(candidates: Sequence[Candidate]) -> dict[tuple[str, str], bool | RecordHold]:
         """Batch-probe ONE eviction batch via ``read_nodes_batch`` (#16061).
 
         Replaces N+1 per-node Postgres round trips (~96 ms/node = 24 s/batch)
@@ -3030,30 +3003,30 @@ def _open_record_probe(org_id: str, graph_id: str, deadline: float | None = None
         try:
             with scope_connection(conn, org_id) as cur:
                 for lbl, keys in by_label.items():
+                    births: dict[str, datetime] = {}
                     rows = record_serve.read_nodes_batch(
                         conn, org_id=org_id, graph_id=graph_id,
                         label=lbl, keys=keys, cur=cur,
-                        fold_lifecycle=False,
+                        fold_lifecycle=False, identity_births=births,
                     )
                     for k in keys:
-                        prefetched[(lbl, k)] = _is_servable(lbl, k, rows.get(k))
+                        answer: bool | RecordHold = _is_servable(lbl, k, rows.get(k))
+                        if answer and in_write_grace(births[k], started, grace_s=grace_s):
+                            answer = RecordHold.WRITE_GRACE
+                        prefetched[(lbl, k)] = answer
         except Exception:
             prefetched.clear()
             raise
         return dict(prefetched)
 
-    def probe(candidate: Candidate) -> bool:
+    def probe(candidate: Candidate) -> bool | RecordHold:
         label, key = candidate.population, candidate.key
         if label not in EVICTABLE_LABELS or not key:
             return False
         cached = prefetched.get((label, key))
         if cached is not None:
             return cached
-        # A miss holds one key. An error can abort the lock transaction and
-        # must invalidate the whole pending batch, including earlier successes.
-        props = record_serve.read_node(
-            conn, org_id=org_id, graph_id=graph_id, label=label, key=key)
-        return _is_servable(label, key, props)
+        return prefetch([candidate])[(label, key)]
 
     probe.prefetch = prefetch  # type: ignore[attr-defined]
     return _RecordProbe(probe, verify), close
@@ -3110,6 +3083,8 @@ def build_production_make_room(
     target_headroom: float = PRODUCTION_TARGET_HEADROOM,
     time_budget_s: float | None = None,
     max_passes: int | None = None,
+    batch_size: int | None = None,
+    scan_limit: int | None = None,
     respect_cooldown: bool = True,
     _stats_out: dict[str, int] | None = None,
 ):
@@ -3268,11 +3243,15 @@ def build_production_make_room(
                 refuse_at=refuse_at, target_headroom=headroom,
                 time_budget_s=budget_override,
                 max_passes=passes_override,
+                batch_size=batch_size, scan_limit=scan_limit,
                 request_refresh=request_refresh,
                 _stats_out=_stats_out,
             )
             return refresh_needed
         except Exception:
+            outcome = getattr(_BG_ROUND_OUTCOME, "round", None)
+            if outcome is not None:
+                outcome["failed"] = True
             # An eviction fault must never become the refusal a tenant sees.
             _logger.warning(
                 "projection eviction: the production pass failed for %s/%s "
@@ -3297,9 +3276,12 @@ def _run_production_pass(
     target_headroom: float,
     time_budget_s: float | None = None,
     max_passes: int | None = None,
+    batch_size: int | None = None,
+    scan_limit: int | None = None,
     request_refresh: Callable[[], None],
     _stats_out: dict[str, int] | None = None,
 ) -> None:
+    from .allowance_gate import record_org_graph_storage_usage
     from .graph_storage import (
         invalidate_live_storage_cache,
         measure_org_live_storage,
@@ -3348,6 +3330,13 @@ def _run_production_pass(
         return
 
     bindings: dict[str, str] = {}
+    outcome = getattr(_BG_ROUND_OUTCOME, "round", None)
+
+    def note_measurement(used_mb: float) -> None:
+        with contextlib.suppress(Exception):
+            record_org_graph_storage_usage(org_id, used_mb)
+        if outcome is not None:
+            outcome["after_mb"] = used_mb
 
     def validate_population(measured: Mapping[str, float]) -> bool:
         # The sweep may degrade to a default-only list on a custom graph
@@ -3367,6 +3356,7 @@ def _run_production_pass(
             org_id, sdk=sdk, validate_refresh=validate_population)
         if combined is None or not combined.ok:
             raise ProjectionPolicyError("incomplete org storage reading")
+        note_measurement(combined.total_mb)
         if combined.total_mb < stop_mb:
             request_refresh()
         return sizes
@@ -3405,9 +3395,10 @@ def _run_production_pass(
         scan_deadline = scan_now + remaining_budget * SCAN_BUDGET_FRACTION
         rank_deadline = scan_now + remaining_budget * RANK_BUDGET_FRACTION
         ranked = rank_from_usage_signal(
-            handle, usage, tenant=org_id, scan_limit=5000 // len(names),
+            handle, usage, tenant=org_id,
+            scan_limit=(5000 if scan_limit is None else scan_limit) // max(1, len(names)),
             deadline=rank_deadline, scan_deadline=scan_deadline,
-            scan_offsets=next_pages, write_grace_s=write_grace_seconds())
+            scan_offsets=next_pages)
         if not ranked:
             # A successful page may contain only malformed keys. A refused
             # ranking or a failed scan publishes no new offsets.
@@ -3416,7 +3407,8 @@ def _run_production_pass(
                     _NEXT_CANDIDATE[key] = (0, next_pages)
                 else:
                     _NEXT_CANDIDATE.pop(key, None)
-            continue
+            if sum(sizes.values()) < stop_mb:
+                continue
         if time.monotonic() >= deadline:
             _logger.warning("projection eviction: time budget was spent before the pass")
             break
@@ -3449,8 +3441,10 @@ def _run_production_pass(
 
             def measure_candidate(name=name, others=other_mb):
                 reading = measure_graph_storage(proj.db, name)
-                if reading.ok and others + reading.total_mb < stop_mb:
-                    request_refresh()
+                if reading.ok:
+                    note_measurement(others + reading.total_mb)
+                    if others + reading.total_mb < stop_mb:
+                        request_refresh()
                 return reading
 
             try:
@@ -3460,10 +3454,8 @@ def _run_production_pass(
                     record_probe=probe.read, before_delete=probe.verify,
                     deletion_deadline=deadline, pinned=pins.gate(), request_refresh=request_refresh,
                     ranked=cold[offset:], tenant=org_id, hot_floor=PRODUCTION_HOT_FLOOR,
-                    # #17485: a node written in the active session is held for
-                    # the bounded admission window instead of leaving seconds
-                    # after it was created.
-                    write_grace_s=write_grace_seconds(),
+                    batch=DEFAULT_BATCH if batch_size is None else batch_size,
+                    upfront_compact_over_stop=other_mb + sizes[name] >= stop_mb,
                     max_passes=passes, time_budget_s=max(0.0, deadline - time.monotonic()),
                     dry_run=False)
             finally:
@@ -3471,27 +3463,45 @@ def _run_production_pass(
             if _stats_out is not None:
                 _stats_out["removed"] = (
                     _stats_out.get("removed", 0) + int(report.removed))
-            _logger.info("projection eviction %s/%s: %s", org_id, name, report.as_dict())
+            if report.after_mb is not None:
+                note_measurement(other_mb + report.after_mb)
+            reason = (report.reason or "").lower()
+            refused = any(word in reason for word in ("refus", "fail", "error", "unmeasurable"))
+            if outcome is not None:
+                outcome["removed"] = outcome.get("removed", 0) + report.removed
+                outcome.setdefault("compacted_fulltext_labels", []).extend(
+                    report.compacted_fulltext_labels)
+                # Exhausting one scan window can leave cold keys on later pages.
+                if not _drain_stalled(outcome.get("reason")):
+                    outcome["reason"] = (
+                        None if report.removed and any(next_pages.values())
+                        and reason.startswith("no evictable candidates left")
+                        else report.reason
+                    )
+                outcome["delete_unverified"] = report.delete_unverified
+                outcome["failed"] = outcome.get("failed", False) or report.after_mb is None or refused
+            log = _logger.warning if (
+                report.removed or report.compacted_fulltext_labels or report.delete_unverified
+                or refused or "plateau" in reason
+            ) else _logger.info
+            # Omit org_id from clear-text logs (CodeQL py/clear-text-logging-sensitive-data;
+            # mirrors tortoise/quota.py). Graph name identifies the swept tenant graph.
+            log("projection eviction %s: %s", name, report.as_dict())
             if report.delete_unverified or report.after_mb is None:
                 break
             # A held prefix must not hide either the tail of the current
-            # ranking or later pages of a dense label. Restart after deletion
-            # because the scan positions may have shifted.
+            # ranking or later pages of a dense label.
+            if not ranked:
+                continue
             _NEXT_CANDIDATE.pop(key, None)
-            if not report.removed:
-                if report.grace_held and not report.selected:
-                    # #17485 — every cold candidate in this scan window is inside
-                    # the write-admission window. Advance the resident-scan cursor
-                    # so an aged cold key on a later page stays reachable instead
-                    # of the grace pinning the drain for its whole window.
-                    if any(next_pages.values()):
-                        _NEXT_CANDIDATE[key] = (0, next_pages)
-                else:
-                    end = offset + report.examined
-                    if end < len(cold):
-                        _NEXT_CANDIDATE[key] = (end, pages)
-                    elif any(next_pages.values()):
-                        _NEXT_CANDIDATE[key] = (0, next_pages)
+            if report.removed and report.examined > report.removed and any(next_pages.values()):
+                _NEXT_CANDIDATE[key] = (0, next_pages)
+            elif not report.removed:
+                end = offset + report.examined
+                if end < len(cold):
+                    _NEXT_CANDIDATE[key] = (end, pages)
+                elif any(next_pages.values()):
+                    _NEXT_CANDIDATE[key] = (0, next_pages)
             if report.after_mb <= target and sizes[name] >= excess:
                 return
         finally:

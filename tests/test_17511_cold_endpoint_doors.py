@@ -25,12 +25,17 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+from pathlib import Path
 
 import pytest
 
 from tortoise import choice_sets, record_serve
 from tortoise import record_projection as rp
-from tortoise.allowance_gate import clear_cache_fold_denial
+from tortoise.allowance_gate import (
+    CacheFoldDenial,
+    cache_fold_denial_scope,
+    clear_cache_fold_denial,
+)
 from tortoise.projection import _live_write_scope
 from tortoise.sdk import TortoiseSDK
 
@@ -443,13 +448,13 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
     sdk = journal_sdk
     decision = sdk._create_event("cold choice decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Option A cold", objectKind="core:concept", status="draft"
+        "object", "Option A cold", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Option B cold", objectKind="core:concept", status="draft"
+        "object", "Option B cold", objectKind="core:Object", status="draft"
     )["node"]["id"]
     opt_c = sdk.create_entity(
-        "object", "Option C hot", objectKind="core:concept", status="draft"
+        "object", "Option C hot", objectKind="core:Object", status="draft"
     )["node"]["id"]
 
     created = sdk._choice_set_write(
@@ -465,11 +470,11 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
         "name": "cold choice decision",
     }
     store.nodes[("Object", opt_a)] = {
-        "id": opt_a, "name": "Option A cold", "objectKind": "core:concept",
+        "id": opt_a, "name": "Option A cold", "objectKind": "core:Object",
         "status": "draft",
     }
     store.nodes[("Object", opt_b)] = {
-        "id": opt_b, "name": "Option B cold", "objectKind": "core:concept",
+        "id": opt_b, "name": "Option B cold", "objectKind": "core:Object",
         "status": "draft",
     }
     store.has_member[decision] = {opt_a, opt_b}
@@ -527,20 +532,250 @@ def test_cold_choice_set_add_and_browse_use_record_fallback(
     assert set_id in overview["receipt"], overview["receipt"]
 
 
+@pytest.mark.parametrize("word", ["hasMember", "mutuallyExclusive", "hasPart"])
+@pytest.mark.parametrize("evict", ["member", "source", "after"])
+def test_cold_choice_batch_retry(journal_sdk, word, evict):
+    sdk = journal_sdk
+    kind = "core:WorkItem" if word == "hasPart" else "core:Object"
+    source, member = [sdk.create_entity("object", name, objectKind=kind)["node"]["id"]
+                      for name in ("Oak", "Gamma")]
+    bundle = {"choice_sets": [{"source": source, "word": word, "members": [member]}]}
+    if evict == "after":
+        first = sdk.write_knowledge_batch(bundle)
+    _evict_from_falkor(sdk, [source if evict == "source" else member])
+    sdk._mark_cache_skipped_write()
+    if evict != "after":
+        first = sdk.write_knowledge_batch(bundle)
+    before = _journal_events(sdk)
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+    assert _journal_events(sdk) == before
+    assert sdk._create_structural_edge_with_denial(source, member, "hasMember")
+    before = _journal_events(sdk)
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+    sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+    assert _journal_events(sdk) == before
+
+
+_DENIAL = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+
+
+def _choice_snapshot(sdk):
+    graph = sdk._get_proj().g
+    nodes = graph.ro_query("MATCH (n) RETURN id(n), properties(n) ORDER BY id(n)")
+    edges = graph.ro_query(
+        "MATCH (a)-[r]->(b) RETURN id(r), id(a), id(b), type(r), properties(r) ORDER BY id(r)")
+    return _journal_events(sdk), nodes.result_set, edges.result_set
+
+
+def _recycle_cached_object(sdk, b):
+    graph = sdk._get_proj().g
+    with _live_write_scope("test_recycle_member"):
+        props = graph.ro_query("MATCH (b:Object {id:$id}) RETURN properties(b)",
+                               params={"id": b}).result_set[0][0]
+        graph.query("MATCH (b:Object {id:$id}) DETACH DELETE b", params={"id": b})
+        graph.query("CREATE (b:Object) SET b = $props", params={"props": props})
+
+
+@pytest.mark.parametrize("rebuild,unrelated", [(False, True), (True, False), (True, True)])
+def test_unrelated_denial_cannot_revive_replaced_member(journal_sdk, rebuild, unrelated):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    a, b, c, d = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
+                  for name in ("Oak", "Pine", "Maple", "Birch")]
+    original = {"entities": [{"type": "event", "ref": "u", "name": "Fresh",
+                              "eventKind": "occurrence"}],
+                "choice_sets": [{"source": a, "word": "hasMember", "members": [b, "u"]}]}
+    with cache_fold_denial_scope(_DENIAL if rebuild else None):
+        sdk.write_knowledge_batch(original)
+    if rebuild:
+        sdk._get_proj().rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    if unrelated:
+        with cache_fold_denial_scope(_DENIAL):
+            sdk.write_knowledge_batch({"choice_sets": [
+                {"source": c, "word": "hasMember", "members": [d]}]})
+    _recycle_cached_object(sdk, b)
+    before = _choice_snapshot(sdk)
+    with pytest.raises(BundleValidationError):
+        sdk.write_knowledge_batch(original)
+    assert _choice_snapshot(sdk) == before
+
+
+@pytest.mark.parametrize("case", ["hot_first", "denied_first", "plain", "replaced"])
+def test_choice_projection_is_per_binding(journal_sdk, case):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    a, b, c = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
+               for name in ("Oak", "Pine", "Maple")]
+    one = {"choice_sets": [{"source": a, "word": "hasMember", "members": [b]}]}
+    both = {"choice_sets": [{"source": a, "word": "hasMember", "members": [b, c]}]}
+    if case == "hot_first":
+        sdk.write_knowledge_batch(one)
+    denied = both if case == "hot_first" else one
+    with cache_fold_denial_scope(_DENIAL):
+        first = sdk.write_knowledge_batch(denied)
+    graph = sdk._get_proj().g
+    if case == "replaced":
+        birth = graph.ro_query("MATCH (n:Object {id:$id}) RETURN n.createdAt",
+                               params={"id": b}).result_set[0][0]
+        assert sdk.delete_knowledge(b)
+        new = sdk.create_entity("object", "Replacement", _server_id=b, createdAt=birth,
+                                objectKind="core:Object")
+        assert new["node"]["createdAt"] == birth
+    if case == "plain":
+        assert sdk.manage_choices(operation="add", source=a, word="hasMember", members=[b, c])["ok"]
+        # A live member may be a no-op for manage_choices. Exercise an
+        # explicit plain edge upsert as well.
+        assert sdk._create_structural_edge_with_denial(a, b, "hasMember")
+    elif case != "hot_first":
+        sdk.write_knowledge_batch(both)
+    assert graph.ro_query("MATCH (:Object {id:$a})-[r:hasMember]->(:Object {id:$b}) RETURN count(r)",
+                          params={"a": a, "b": b}).result_set == [[1]]
+    before = _choice_snapshot(sdk)
+    if case == "replaced":
+        with pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch(denied)
+    else:
+        assert sdk.write_knowledge_batch(denied)["batch_id"] == first["batch_id"]
+    assert _choice_snapshot(sdk) == before
+    for expand in (False, True):
+        profile = sdk.explore_connections(a, hops=2, include_content=expand)
+        assert "unprojectedMembers" not in json.dumps(profile, default=str)
+
+    if case != "replaced":
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+        before = _choice_snapshot(sdk)
+        assert sdk.write_knowledge_batch(denied)["batch_id"] == first["batch_id"]
+        assert _choice_snapshot(sdk) == before
+        proj.rebuild(sdk._get_event_log(), confirm_destructive=True)
+        before = _choice_snapshot(sdk)
+        with pytest.raises(BundleValidationError):
+            sdk.write_knowledge_batch(denied)
+        assert _choice_snapshot(sdk) == before
+
+
+def test_denied_fresh_member_keeps_original_carrier(journal_sdk):
+    sdk = journal_sdk
+    source = sdk.create_entity("object", "Oak", objectKind="core:Object")["node"]["id"]
+    bundle = {"entities": [{"type": "event", "ref": "u", "name": "Fresh",
+                            "eventKind": "occurrence"}],
+              "choice_sets": [{"source": source, "word": "hasMember", "members": ["u"]}]}
+    with cache_fold_denial_scope(_DENIAL):
+        first = sdk.write_knowledge_batch(bundle)
+    binding = next(row["choiceBinding"] for row in _journal_events(sdk) if "choiceBinding" in row)
+    assert binding["unprojectedMembers"] == [binding["carrierMember"]] == [first["ids"]["refs"]["u"]]
+    second = sdk.write_knowledge_batch(bundle)
+    assert second["batch_id"] == first["batch_id"]
+    assert second["ids"]["refs"]["u"] != first["ids"]["refs"]["u"]
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_resident_choice_carrier_requires_cache_or_skipped_write(journal_sdk, denied):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    source, member = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
+                      for name in ("Oak", "Gamma")]
+    bundle = {"choice_sets": [{"source": source, "word": "hasMember", "members": [member]}]}
+    with cache_fold_denial_scope(_DENIAL if denied else None):
+        first = sdk.write_knowledge_batch(bundle)
+    graph = sdk._get_proj().g
+    with _live_write_scope("test_resident_carrier"):
+        if not denied:
+            graph.query("MATCH ()-[r:hasMember]->() DELETE r")
+        assert graph.ro_query("MATCH (:Object)-[r:hasMember]->() RETURN count(r)").result_set == [[0]]
+        assert graph.ro_query("MATCH (o:Object) RETURN count(o)").result_set == [[2]]
+        before = _journal_events(sdk)
+        if denied:
+            assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+        else:
+            with pytest.raises(BundleValidationError):
+                sdk.write_knowledge_batch(bundle)
+            # A new quota verdict cannot explain a previously deleted edge.
+            with cache_fold_denial_scope(_DENIAL), pytest.raises(BundleValidationError):
+                sdk.write_knowledge_batch(bundle)
+        assert _journal_events(sdk) == before
+
+
+@pytest.mark.parametrize("as_source", [True, False])
+def test_legacy_event_choice_carrier(journal_sdk, as_source):
+    sdk = journal_sdk
+    graph = sdk._get_proj().g
+    event = sdk._create_event("Meeting", "meeting")["id"]
+    obj = sdk.create_entity("object", "Oak", objectKind="core:Object")["node"]["id"]
+    with _live_write_scope("test_legacy_event"):
+        graph.query("MATCH (e:Event) SET e.eventId=$key REMOVE e.id", params={"key": event})
+    source, member = (event, obj) if as_source else (obj, event)
+    bundle = {"choice_sets": [{"source": source, "word": "hasMember", "members": [member]}]}
+    first = sdk.write_knowledge_batch(bundle)
+    before = _journal_events(sdk)
+    token, = [e["carrierToken"] for e in before if e.get("carrierToken")]
+    assert sdk.write_knowledge_batch(bundle)["batch_id"] == first["batch_id"]
+    assert _journal_events(sdk) == before
+    assert sdk._create_structural_edge_with_denial(source, member, "hasMember", carrier_token=token)
+    assert graph.ro_query(
+        "MATCH (s)-[r:hasMember]->(m) RETURN coalesce(s.id,s.eventId), "
+        "coalesce(m.id,m.eventId), r.carrierTokens").result_set == [[source, member, [token]]]
+
+
+@pytest.mark.parametrize("deleted", ["edge", "member", "source", "same_birth"])
+def test_cold_choice_replay_rejects_replaced_carrier(journal_sdk, deleted):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = journal_sdk
+    source, member, extra = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
+                             for name in ("Oak", "Gamma", "Pine")]
+    item = {"source": source, "word": "hasMember", "members": [member]}
+    # Keep another carrier alive across an edge-only deletion so the set
+    # remains addressable without minting a second set for the same word.
+    original = {"choice_sets": [dict(item, members=[member, extra])]}
+    other = {"choice_sets": [item]}
+    sdk.write_knowledge_batch(original)
+    key = source if deleted == "source" else member
+    if deleted == "edge":
+        sdk._delete_structural_edge(source, member, "hasMember")
+    else:
+        birth = sdk._get_proj().g.ro_query(
+            "MATCH (n:Object {id:$key}) RETURN n.createdAt", params={"key": key}).result_set[0][0]
+        _evict_from_falkor(sdk, [key])
+        sdk._mark_cache_skipped_write()
+        assert sdk.delete_knowledge(key)
+        replacement = sdk.create_entity("object", "Replacement", _server_id=key,
+                                        objectKind="core:Object",
+                                        **({"createdAt": birth} if deleted == "same_birth" else {}))
+        if deleted == "same_birth":
+            assert birth and replacement["node"]["createdAt"] == birth
+        assert replacement["node"]["id"] == key
+    _evict_from_falkor(sdk, [key])
+    sdk._mark_cache_skipped_write()
+    second = sdk.write_knowledge_batch(other)
+
+    before = _choice_snapshot(sdk)
+    assert sdk.write_knowledge_batch(other)["batch_id"] == second["batch_id"]
+    assert _choice_snapshot(sdk) == before
+    with pytest.raises(BundleValidationError) as exc:
+        sdk.write_knowledge_batch(original)
+    assert "resolve unambiguously" in str(exc.value.violations)
+    assert _choice_snapshot(sdk) == before
+
+
 def test_cold_choice_set_jsonl_fallback(journal_sdk):
     """Journal-only cold choice sets resolve via the JSONL truth snapshot."""
     sdk = journal_sdk
     decision = sdk._create_event("jsonl cold decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "JSONL Option A", objectKind="core:concept",
+        "object", "JSONL Option A", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "JSONL Option B", objectKind="core:concept",
+        "object", "JSONL Option B", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     opt_c = sdk.create_entity(
-        "object", "JSONL Option C", objectKind="core:concept",
+        "object", "JSONL Option C", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     created = sdk._choice_set_write(
@@ -596,7 +831,7 @@ def test_cold_membership_edge_failure_emits_no_journal(
     sdk = journal_sdk
     decision = sdk._create_event("cold failure decision", "decision")["id"]
     opt = sdk.create_entity(
-        "object", "Cold failure option", objectKind="core:concept",
+        "object", "Cold failure option", objectKind="core:Object",
         status="draft",
     )["node"]["id"]
     pg_nodes = {
@@ -606,7 +841,7 @@ def test_cold_membership_edge_failure_emits_no_journal(
         },
         ("Object", opt): {
             "id": opt, "name": "Cold failure option",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
     }
 
@@ -649,10 +884,10 @@ def test_preexisting_member_edge_not_deleted_by_rollback(
     sdk = journal_sdk
     decision = sdk._create_event("cold preexisting decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Preexisting A", objectKind="core:concept", status="draft",
+        "object", "Preexisting A", objectKind="core:Object", status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Preexisting B", objectKind="core:concept", status="draft",
+        "object", "Preexisting B", objectKind="core:Object", status="draft",
     )["node"]["id"]
     pg_nodes = {
         ("Event", decision): {
@@ -661,11 +896,11 @@ def test_preexisting_member_edge_not_deleted_by_rollback(
         },
         ("Object", opt_a): {
             "id": opt_a, "name": "Preexisting A",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
         ("Object", opt_b): {
             "id": opt_b, "name": "Preexisting B",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
     }
 
@@ -738,10 +973,10 @@ def test_partial_member_edges_roll_back_before_journal(
     sdk = journal_sdk
     decision = sdk._create_event("cold partial decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Partial A", objectKind="core:concept", status="draft",
+        "object", "Partial A", objectKind="core:Object", status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Partial B", objectKind="core:concept", status="draft",
+        "object", "Partial B", objectKind="core:Object", status="draft",
     )["node"]["id"]
     pg_nodes = {
         ("Event", decision): {
@@ -750,11 +985,11 @@ def test_partial_member_edges_roll_back_before_journal(
         },
         ("Object", opt_a): {
             "id": opt_a, "name": "Partial A",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
         ("Object", opt_b): {
             "id": opt_b, "name": "Partial B",
-            "objectKind": "core:concept", "status": "draft",
+            "objectKind": "core:Object", "status": "draft",
         },
     }
 
@@ -819,10 +1054,10 @@ def test_member_journal_failure_keeps_committed_carrier_and_retry_succeeds(
     sdk = journal_sdk
     decision = sdk._create_event("journal failure decision", "decision")["id"]
     opt_a = sdk.create_entity(
-        "object", "Journal A", objectKind="core:concept", status="draft",
+        "object", "Journal A", objectKind="core:Object", status="draft",
     )["node"]["id"]
     opt_b = sdk.create_entity(
-        "object", "Journal B", objectKind="core:concept", status="draft",
+        "object", "Journal B", objectKind="core:Object", status="draft",
     )["node"]["id"]
 
     real_emit = choice_sets._emit_journal
@@ -912,6 +1147,7 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
 
     monkeypatch.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(dsn))
     monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record")
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "mirror")
     clear_cache_fold_denial()
     events = tmp_path / "events"
     events.mkdir()
@@ -940,15 +1176,15 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
                 params={"url": src_url},
             ).result_set[0][0]
             opt_a = sdk.create_entity(
-                "object", "PG Option A", objectKind="core:concept",
+                "object", "PG Option A", objectKind="core:Object",
                 status="draft",
             )["node"]["id"]
             opt_b = sdk.create_entity(
-                "object", "PG Option B", objectKind="core:concept",
+                "object", "PG Option B", objectKind="core:Object",
                 status="draft",
             )["node"]["id"]
             opt_c = sdk.create_entity(
-                "object", "PG Option C", objectKind="core:concept",
+                "object", "PG Option C", objectKind="core:Object",
                 status="draft",
             )["node"]["id"]
             created = sdk._choice_set_write(
@@ -995,6 +1231,57 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
                 members=["PG Option A"],
             )
             assert anchor_set["ok"], anchor_set
+
+            # Two batches can independently bind the same cold relation.
+            item = {"source": anchor, "word": "hasMember", "members": [opt_b]}
+            one = {"choice_sets": [item]}
+            both = {"choice_sets": [dict(item, members=[opt_b, opt_c])]}
+            first = sdk.write_knowledge_batch(one)
+            second = sdk.write_knowledge_batch(both)
+            assert sdk._create_structural_edge_with_denial(anchor, opt_b, "hasMember")
+            before = _journal_events(sdk)
+            assert sdk.write_knowledge_batch(one)["batch_id"] == first["batch_id"]
+            assert sdk.write_knowledge_batch(both)["batch_id"] == second["batch_id"]
+            assert _journal_events(sdk) == before
+
+            # Record-backed GraphEvents keep the original skip metadata.
+            # A complete projection must nevertheless require the resident token.
+            from tortoise.cache_projection import read_record_view
+            from tortoise.exceptions import BundleValidationError
+            from tortoise.residency import declare_residency, read_declaration
+
+            monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "record_read")
+            src, dst = [sdk.create_entity("object", name, objectKind="core:Object")["node"]["id"]
+                        for name in ("Record Oak", "Record Pine")]
+            denied = {"choice_sets": [{"source": src, "word": "hasMember", "members": [dst]}]}
+            with cache_fold_denial_scope(_DENIAL):
+                receipt = sdk.write_knowledge_batch(denied)
+            proj = sdk._get_proj()
+            # A second eviction revises coverage without completing the cache.
+            assert read_declaration(proj.g).partial
+            with _live_write_scope("test_partial_redeclaration"):
+                declare_residency(proj.g, read_declaration(proj.g))
+            before = _choice_snapshot(sdk)
+            assert sdk.write_knowledge_batch(denied)["batch_id"] == receipt["batch_id"]
+            assert _choice_snapshot(sdk) == before
+            with closing(psycopg2.connect(_app_role_dsn(dsn))) as app:
+                view = read_record_view(app, org_id=tenant[0], graph_id=tenant[1])
+                proj.rebuild_from_record(view, confirm_destructive=True)
+            assert not read_declaration(proj.g).partial
+            before = _choice_snapshot(sdk)
+            assert sdk.write_knowledge_batch(denied)["batch_id"] == receipt["batch_id"]
+            assert _choice_snapshot(sdk) == before
+            _recycle_cached_object(sdk, dst)
+            for unrelated in (False, True):
+                if unrelated:
+                    with cache_fold_denial_scope(_DENIAL):
+                        sdk.write_knowledge_batch({"choice_sets": [
+                            {"source": opt_a, "word": "hasMember", "members": [opt_c]}]})
+                    assert read_declaration(proj.g).partial
+                before = _choice_snapshot(sdk)
+                with pytest.raises(BundleValidationError):
+                    sdk.write_knowledge_batch(denied)
+                assert _choice_snapshot(sdk) == before
 
         with closing(psycopg2.connect(dsn)) as check, check.cursor() as cur:
             cur.execute(
@@ -1052,6 +1339,20 @@ def test_postgres_record_cold_doors_round_trip(tmp_path, monkeypatch):
             assert ("hasMember", evt, opt_b) in rels, rels
             assert ("hasMember", evt, opt_c) in rels, rels
             assert ("hasMember", anchor, opt_a) in rels, rels
+            # Exercise a nonempty plain props tail too. An empty tail is
+            # already contained by every object and hides a NULL append.
+            plain, = rp._relation_upsert_statement(
+                *tenant, rp.RelationUpsert(attrs=("note",)),
+                {"src": anchor, "tgt": opt_b, "edge_type": "hasMember",
+                 "source_label": "Subject", "target_label": "Object", "note": "plain"},
+                {"relation": frozenset()}, {})
+            cur.execute(plain.sql, plain.params)
+            cur.execute(
+                "SELECT props FROM public.relation WHERE org_id=%s AND graph_id=%s "
+                "AND src_key=%s AND tgt_key=%s AND rel_type='hasMember'",
+                (*tenant, anchor, opt_b))
+            props = cur.fetchone()[0]
+            assert props["note"] == "plain" and len(set(props["carrierTokens"])) == 2
     finally:
         sdk.close()
         clear_cache_fold_denial()

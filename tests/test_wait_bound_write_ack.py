@@ -37,12 +37,16 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+from concurrent.futures import Future
 
 import pytest
 
 from tortoise import mcp_auth as ma
 from tortoise import mcp_server as ms
+from tortoise import monitoring
 from tortoise.mcp_auth import ERR_TIMEOUT
+from tortoise.mcp_v2 import DEFERRED_TOOLS, REMOVED_TOOL_MESSAGES
 
 
 def _error(result) -> dict:
@@ -87,7 +91,7 @@ def test_a_breached_write_never_reads_as_a_plain_failure():
     carried only ``retry_after``, so a caller had no field to read and the
     refusal *was* a failure claim by construction.
     """
-    err = _error(ms._wait_bound_refusal_result("tortoise_create_point"))
+    err = _error(ms._wait_bound_refusal_result("register_source"))
     assert err["data"]["committed"] == "unknown", (
         "a breached write must not be presentable as a plain failure — the "
         "dispatch is ABANDONED, not cancelled, so it can still commit")
@@ -106,7 +110,7 @@ def test_a_breached_write_does_not_reuse_the_neutral_read_message():
     prose there made the fleet's verdict contract miss every refused write, i.e.
     turn a busy-host refusal into a false red charged to the product.
     """
-    write = ms._wait_bound_refusal_result("tortoise_create_point")
+    write = ms._wait_bound_refusal_result("register_source")
     read = ms._wait_bound_refusal_result("tortoise_search")
     assert _text(write) == ma._TRANSPORT_WAIT_BOUND_WRITE_MESSAGE
     assert _text(read) == ma._TRANSPORT_WAIT_BOUND_MESSAGE
@@ -136,7 +140,7 @@ def test_a_write_refusal_is_still_recognised_by_the_fleet_verdict_contract():
         def __init__(self, text):
             self.text = text
 
-    for name in ("tortoise_create_point", "tortoise_search"):
+    for name in ("register_source", "tortoise_search"):
         result = ms._wait_bound_refusal_result(name)
         frame = {"jsonrpc": "2.0", "id": 1, "result": {
             "isError": True,
@@ -172,7 +176,7 @@ def test_a_breached_write_ships_a_retry_rule_not_a_fabricated_recipe():
     strength of a read-back. Shipping one would have been worse than shipping
     nothing: it would instruct the duplicate this change exists to prevent.
     """
-    err = _error(ms._wait_bound_refusal_result("tortoise_create_operator"))
+    err = _error(ms._wait_bound_refusal_result("link_entities"))
     assert "verify" not in err["data"], (
         "a generic read-back recipe is unsound across the write surface — see "
         "the measured failure modes in this test's docstring")
@@ -188,46 +192,20 @@ def test_a_breached_write_ships_a_retry_rule_not_a_fabricated_recipe():
     assert "search" not in err["data"]["retry_rule"]
     assert "duplicate" not in err["data"]["retry_rule"]
 
-    safe = _error(ms._wait_bound_refusal_result("tortoise_create_point"))["data"]
+    safe = _error(ms._wait_bound_refusal_result("register_source"))["data"]
     assert safe["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_SAFE
     assert "converges" in safe["retry_rule"]
 
 
 def test_retry_safe_is_derived_from_the_registry_not_a_second_list():
-    """The retry-safety verdict is the registry's, not a second hand-kept list.
-
-    #10849's measured asymmetry, now machine-readable at the call site:
-    ``create_point`` dedups on ``(pointKind, content_hash)`` and ``ingest``
-    reaches that same fold for its points, so a props-free repeat CONVERGES;
-    ``create_operator`` has no dedup at all, so a repeat DUPLICATES the edge.
-    (NOT because of ``batch_id`` — that is a STAMP written after the fact
-    (``_stamp_batch_id``), never a dedup key, which is exactly why ingest's
-    ``entities`` leg had to be handled separately.)
-
-    (The FAIL-CLOSED half — an unresolvable name is never advertised as safe —
-    is pinned separately in ``test_an_unresolvable_write_name_still_fails_closed``;
-    this test covers the three resolvable declarations.)
-    """
-    def safe(name):
-        return _error(ms._wait_bound_refusal_result(name))["data"]["retry_safe"]
-
-    assert safe("tortoise_create_point") is True, (
-        "create_point is idempotent (dedup=True, content-hash identity), so a "
-        "SEQUENTIAL repeat converges — refusing to retry it costs a caller a write "
-        "that would have converged")
-    # ⛔ `tortoise_ingest` LEFT THE WRITE SET IN #14919 (ARCHIVED — its destination is
-    # `POST /v1/graphs/{graph_id}/ingest`), so the refusal envelope above no longer
-    # carries a `retry_safe` key for it at all: `_wait_bound_refusal_result` only
-    # decorates a name in `WRITE_TOOL_NAMES`. What the seam must still do for the
-    # name is the FAIL-CLOSED half, and that is what is asserted here — an archived
-    # or unknown name is never advertised as safe to repeat.
-    assert ms._write_retry_safety("tortoise_ingest", {"bundle": {}}) is False, (
-        "an unresolvable name must never be advertised as repeat-safe — that is the "
-        "fail-closed rule, and it is the whole reason this seam reads the registry "
-        "instead of a hand-kept list")
-    assert safe("tortoise_create_operator") is False, (
-        "create_operator has NO dedup — a retry writes a second IMPL/NAND and "
-        "double-counts the claim's EP weight (#10849)")
+    """Direct and dispatched writes share the deferred tool's retry promise."""
+    for name, safe in (("register_source", True), ("link_entities", False)):
+        assert ms._deferred_tool(name).annotations.idempotent_hint is safe
+        assert _error(ms._wait_bound_refusal_result(name))["data"]["retry_safe"] is safe
+        args = {"name": name, "arguments": {}}
+        result = ms._wait_bound_refusal_result("tortoise_write_tool", args)
+        assert _error(result)["data"]["retry_safe"] is safe
+    assert ms._write_retry_safety("tortoise_ingest", {"text": "x"}) is False
 
 
 def test_a_PROPS_PAYLOAD_defeats_the_dedup_fold_so_it_is_never_called_safe():
@@ -250,40 +228,14 @@ def test_a_PROPS_PAYLOAD_defeats_the_dedup_fold_so_it_is_never_called_safe():
     call, and everything else gets UNSAFE. Over-blocking costs a legitimate
     retry; under-blocking duplicates a write, which is the entire defect.
     """
-    def safe(tool, args):
-        return _error(ms._wait_bound_refusal_result(tool, args))["data"]["retry_safe"]
-
-    assert safe("tortoise_create_point", {"content": "X"}) is True, (
-        "the props-free control really does converge")
-    # `op_type` and `confidence` do NOT diverge on their own — they are here to
-    # pin the rule "any props payload ⇒ not provable", which is the sound one.
-    for props in ({"is_operator": True}, {"op_type": "NAND"},
-                  {"props": {"is_operator": True}},
-                  {"confidence": 0.9}):
-        assert safe("tortoise_create_point",
-                    {"content": "X", "props": props}) is False, (
-            f"props={props} makes convergence unprovable")
-    # The nested spelling is the same channel one fold deeper — the outer dict is
-    # non-empty, so it is a payload either way. (Measured under `dedup=True`, this
-    # spelling also returns two DIFFERENT ids on calls 1 and 2; the verdict below
-    # is false because convergence is not PROVABLE, which is the claim, and it
-    # does not rest on that measurement.)
-    assert safe("tortoise_create_point",
-                {"content": "X", "props": {"props": {"is_operator": True}}}) is False
-    # ⛔ And `props` is not the only argument the handler folds into the props
-    # dict: `authoredBy` / `credibility` are merged into it before the write, so a
-    # call carrying neither `props` NOR a folded sibling is the only props-free
-    # shape. Measured:
-    # `create_point(content=x, authoredBy="me", dedup=True)` twice returns the
-    # same id but the second lands on the dedup-hit UPDATE leg, emits
-    # `PointRevised` and bumps `updatedAt` — so the repeat is visible to a reader
-    # even though it converged, and "repeating it converges" is the wrong promise.
-    for sibling in ({"authoredBy": "me"}, {"credibility": 0.8},
-                    {"credibility": 0}, {"credibility": 0.0}):
-        assert safe("tortoise_create_point", {"content": "X", **sibling}) is False, (
-            f"{sibling} is folded into props by the handler — note `credibility=0`"
-            " is a real tier (T0), and `0 == False` in Python, so a truthiness test"
-            " reads it as absent while the handler folds it (`0 is not None`)")
+    # The v2 create door accepts multiple entity types and a free-form props
+    # object. It cannot make a general convergence promise, even for a Point.
+    for props in ({}, {"is_operator": True}, {"props": {"is_operator": True}},
+                  {"authoredBy": "me"}, {"credibility": 0}, {"credibility": 0.8}):
+        args = {"type": "point", "name": "X", "props": props}
+        assert _error(ms._wait_bound_refusal_result("create_entity", args))["data"]["retry_safe"] is False
+        # Pin the old handler's fold predicate separately from the wire contract.
+        assert ms._arguments_disable_convergence("tortoise_create_point", {"props": props}) is bool(props)
 
 
 def test_the_sibling_fold_probe_answers_a_real_bool_not_the_raw_value():
@@ -334,7 +286,7 @@ def test_a_STATE_conditional_writer_is_never_called_safe():
     strength twice).
     """
     data = _error(ms._wait_bound_refusal_result(
-        "tortoise_mitigate_operator", {"target": "x", "reason": "r", "strength": 0.8}))["data"]
+        "adjust_relevance", {"id": "x", "reason": "r", "magnitude": 0.8}))["data"]
     assert data["committed"] == "unknown"
     assert data["retry_safe"] is False
     assert data["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_UNSAFE
@@ -379,35 +331,15 @@ def test_the_unsafe_rule_speaks_about_the_CALL_never_the_operation():
 
 
 def test_the_verdict_is_per_CALL_not_per_name():
-    """`create_point(dedup=False)` must NOT ship "repeating it converges".
-
-    `tortoise_create_point` is idempotent BECAUSE of its `dedup` argument, which
-    the caller controls: `dedup=False` mints a second Point with identical
-    content instead of folding onto the existing one (its own docs say so, and
-    `sdk.py` gates the whole dedup branch on `if dedup:`). A name-only verdict
-    would therefore hand `retry_safe: true` to the exact duplicate this contract
-    exists to prevent — on the exact tool #10849 measured.
-    """
-    def data(**args):
-        return _error(ms._wait_bound_refusal_result("tortoise_create_point",
-                                                    args))["data"]
-
-    assert data()["retry_safe"] is True, "an absent dedup keeps the tool default"
-    assert data(dedup=True)["retry_safe"] is True
-    assert data(dedup=False)["retry_safe"] is False, (
-        "dedup=False diverges — a retry writes a second Point")
-    assert data(dedup=False)["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_UNSAFE
-    # ⛔ The STRING spellings reach the handler as `False`: `dedup` is declared
-    # `{"type": "boolean"}` in the served schema and FastMCP coerces before the
-    # handler runs — `"false"`/`"False"`/`"0"`/`"no"` all arrive as `False`
-    # (measured; the same coercion `tests/test_10084_graph_disclosure.py` pins
-    # for `dry_run`). The refusal reads the RAW pre-validation dict, so it must
-    # fail closed on a non-bool rather than trust Python truthiness — a
-    # truthiness test would call `"false"` converging and license a duplicate.
-    for spelling in ("false", "False", "0", "no"):
-        assert data(dedup=spelling)["retry_safe"] is False, (
-            f"dedup={spelling!r} reaches the handler as False and mints a "
-            f"second Point — it must not be advertised as safe to retry")
+    """Only a valid key on a handler that honors it can make a link replay-safe."""
+    for key in (None, "", "  ", "x" * 10000, "same-write"):
+        args = {"name": "link_entities", "arguments": {"idempotency_key": key}}
+        data = _error(ms._wait_bound_refusal_result("tortoise_write_tool", args))["data"]
+        assert data["retry_safe"] is (key == "same-write")
+        args["name"] = "create_entity"
+        assert ms._write_retry_safety("tortoise_admin_tool", args) is False
+    for value in (False, "false", "False", "0", "no"):
+        assert ms._arguments_disable_convergence("tortoise_create_point", {"dedup": value})
 
 
 def test_a_preview_writes_nothing_and_says_so():
@@ -419,13 +351,13 @@ def test_a_preview_writes_nothing_and_says_so():
     preview of a destructive operation.
     """
     data = _error(ms._wait_bound_refusal_result(
-        "tortoise_delete_point", {"dry_run": True}))["data"]
+        "delete_entity", {"dry_run": True, "confirmation": "tok"}))["data"]
     assert data["committed"] == "none"
     assert data["retry_safe"] is True
     assert data["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_PREVIEW
     # ...and the same tool WITHOUT dry_run is a real mutation.
     real = _error(ms._wait_bound_refusal_result(
-        "tortoise_delete_point", {}))["data"]
+        "delete_entity", {"confirmation": "tok"}))["data"]
     assert real["committed"] == "unknown"
     assert real["retry_safe"] is False
 
@@ -441,21 +373,21 @@ def test_a_forged_dry_run_prop_cannot_claim_a_preview():
     outside the write set carries no `committed` key at all (its refusal is
     `{"retry_after": 10}` plus the neutral message), so the `props` case alone
     could pass under a gate-deleted implementation — `props` is simply not read
-    either way. `tortoise_create_point` DOES declare nothing for `dry_run` and IS
+    either way. `create_entity` declares no parameter for `dry_run` and IS
     in the write set, so a real top-level `dry_run=True` there is the case that
     separates "gated on the declared parameter" from "reads the raw dict".
     """
     forged = _error(ms._wait_bound_refusal_result(
-        "tortoise_create_point", {"props": {"dry_run": True}}))["data"]
+        "create_entity", {"props": {"dry_run": True}}))["data"]
     assert forged["committed"] == "unknown"
     # ...and the reader does not see `props` at all, so the payload-echo vector
     # belongs to the payload reader, not here. Pinned by asserting the gate's
     # actual rule: a non-dry_run tool stays write-ambiguous even when the spelling
     # is a real boolean at the TOP level (which no pydantic coercion can rescue).
     top_level = _error(ms._wait_bound_refusal_result(
-        "tortoise_create_point", {"dry_run": True}))["data"]
+        "create_entity", {"dry_run": True}))["data"]
     assert top_level["committed"] == "unknown", (
-        "`tortoise_create_point` does not declare `dry_run`, so a top-level "
+        "`create_entity` does not declare `dry_run`, so a top-level "
         "`dry_run=True` must not be read as a preview")
 
 
@@ -474,13 +406,10 @@ def test_a_COERCED_true_is_a_preview_and_a_coerced_false_is_not():
     toward "nothing was written"; leaving them unread can only fall through to
     the conservative write arm.
     """
-    # ⛔ `tortoise_backfill_v25` was the subject and is ARCHIVED in #11609 batch 1,
-    # so `_wait_bound_refusal_result` no longer builds a `committed` payload for the
-    # name. `tortoise_supersede` declares `dry_run` and is a live served write, so
-    # the coercion table is exercised by the same code path on a live subject.
+    # Include a confirmation so the independent preview arm cannot mask a failure.
     def committed(v):
         return _error(ms._wait_bound_refusal_result(
-            "tortoise_supersede", {"dry_run": v}))["data"]["committed"]
+            "delete_entity", {"dry_run": v, "confirmation": "tok"}))["data"]["committed"]
 
     for truthy in (True, "true", "TRUE", "1", 1, 1.0, "yes", "on"):
         assert committed(truthy) == "none", f"{truthy!r} coerces to True -> preview"
@@ -503,7 +432,7 @@ def test_a_no_dispatch_arm_claims_nothing_was_sent():
     re-send — i.e. it silently dropped the write.
     """
     result = ms._wait_bound_refusal_result(
-        "tortoise_create_operator", {}, dispatched=False)
+        "link_entities", {}, dispatched=False)
     data = _error(result)["data"]
     # ...and the SERVED PROSE has to match the payload on this arm too: the
     # dispatched-write message says the write "may still complete", which is
@@ -515,48 +444,27 @@ def test_a_no_dispatch_arm_claims_nothing_was_sent():
     assert data["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_NOT_SENT
     # the same tool, actually dispatched, is a real mutation
     real = _error(ms._wait_bound_refusal_result(
-        "tortoise_create_operator", {}))["data"]
+        "link_entities", {}))["data"]
     assert real["committed"] == "unknown" and real["retry_safe"] is False
 
 
 def test_the_two_call_delete_preview_counts_as_a_preview():
-    """`tortoise_delete_knowledge`'s FIRST call writes nothing, and it is the most
-    destructive tool on the surface.
-
-    Its own contract: with no `confirmation` it "CHANGES NOTHING: it reports …
-    and returns a short-lived confirmation token bound to this id"
-    (`_preview_delete`; the token is signed and persists nothing). Reading only
-    `dry_run` reported that call as a possible mutation and told the caller not
-    to re-send — which is the one call the delete cannot proceed without.
-
-    ⛔ THE PIN IS ON THE ADVERTISED DOOR (#11609 P7 review, P1). This arm used to
-    spell `tortoise_delete`, the name the P7 batch RETIRED forward into
-    `tortoise_delete_knowledge` — and the guard it was pinning keyed on that same
-    LITERAL, so the pin stayed green while the live door fell straight through it
-    and told its preview caller "do NOT re-send it". Both spellings are asserted
-    (the retired shim answers the same protocol), and the population is DERIVED
-    from the handlers' signatures, so a rename can neither empty it nor move this
-    pin off the door it protects.
-    """
-    for name in ("tortoise_delete_knowledge", "tortoise_delete"):
-        first = _error(ms._wait_bound_refusal_result(name, {"id": "x"}))["data"]
-        assert first["committed"] == "none", name
-        assert first["retry_safe"] is True, name
-        assert first["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_PREVIEW, name
-        # ...a CONFIRMED call is a real deletion.
-        done = _error(ms._wait_bound_refusal_result(
-            name, {"id": "x", "confirmation": "tok"}))["data"]
-        assert done["committed"] == "unknown", name
-        assert done["retry_safe"] is False, name
-    # The DERIVATION half: every member really declares the parameter it was read
-    # from, and the live spelling is a member. A literal-based implementation can
-    # satisfy neither — it goes stale on a rename and it names tools by hand.
+    """Both forms of a delete must distinguish preview from confirmation."""
+    for token in (None, "tok"):
+        args = {"id": "x"}
+        if token:
+            args["confirmation"] = token
+        for name, params in (("delete_entity", args),
+                             ("tortoise_admin_tool", {"name": "delete_entity", "arguments": args})):
+            data = _error(ms._wait_bound_refusal_result(name, params))["data"]
+            assert data["committed"] == ("unknown" if token else "none")
+            assert data["retry_safe"] is (token is None)
+            assert data["retry_rule"] == (ms._WAIT_BOUND_RETRY_RULE_UNSAFE if token
+                                          else ms._WAIT_BOUND_RETRY_RULE_PREVIEW)
     members = ms._confirmation_tool_names()
-    assert "tortoise_delete_knowledge" in members
-    assert "tortoise_delete" in members
+    assert "delete_entity" in members
     for declared in members:
-        assert "confirmation" in inspect.signature(
-            getattr(ms, declared)).parameters, declared
+        assert "confirmation" in inspect.signature(DEFERRED_TOOLS[declared].handler).parameters
 
 
 def test_create_document_is_not_advertised_as_repeatable():
@@ -567,7 +475,7 @@ def test_create_document_is_not_advertised_as_repeatable():
     description ("keyed by url") rather than the code — the same false
     retry-safety claim this branch corrected for `create_operator`.
     """
-    data = _error(ms._wait_bound_refusal_result("tortoise_create_document"))["data"]
+    data = _error(ms._wait_bound_refusal_result("create_entity", {"type": "document", "name": "doc"}))["data"]
     assert data["retry_safe"] is False
     assert data["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_UNSAFE
 
@@ -587,56 +495,14 @@ def test_the_write_message_names_both_homes_of_the_payload():
 
 
 def test_an_ingest_bundle_with_append_only_entities_is_not_repeatable():
-    """POINTS converge in `ingest`; `entities` of type document/event do NOT.
-
-    ⛔ Still true, and now true of the REST route (`POST /v1/graphs/{graph_id}/ingest`)
-    rather than of the MCP door, which #14919 ARCHIVED. The route does NOT advertise
-    retry-safety: it de-dups on the content hash and answers
-    `409 INGEST_PARTIAL_COMMIT` with the `batch_id` if a failure lands between its two
-    write phases (`tests/test_14919_rest_ingest.py`). The seam below still answers the
-    question for the name, and its answer must never be "retry is safe".
-
-    The SDK shape-validates the entity leg but DEDUPS nothing on it: "Document
-    records are append-only — never deduped", same for `event`
-    (`docs/INGEST_CONTRACT.md` row 1 `append_only_items`). So a retry mints a
-    NEW `:Source` for a document — and a new `:Event` occurrence for an event,
-    which can also gain a NEW operator where the bundle wires one to it (a
-    document cannot: a `:Source` is refused as a connection endpoint — the ERRORS
-    table's row 6, `Endpoint typing`).
-    `batch_id` is a STAMP, not a dedup key, so it does not save it.
-
-    The verdict that follows from those facts is NOT "read the bundle and decide"
-    — that was the first attempt, and it lost three rounds running, each time to a
-    spelling it did not enumerate. The bundle's key space is open-ended, so the
-    seam reports "not provable" (UNSAFE) for every ingest call. The cases below
-    are kept as the record of WHY: each is a concrete input that a bundle-reading
-    predicate had to grow a branch for.
-    """
-    # ⛔ THE SEAM IS ASKED DIRECTLY (`_write_retry_safety`), not through the refusal
-    # envelope. The envelope only decorates a name in `WRITE_TOOL_NAMES`, and #14919
-    # ARCHIVED `tortoise_ingest`, so the refusal now answers the plain non-write shape
-    # for it. The seam itself still has to answer the QUESTION — "can this call's
-    # retry be advertised as converging?" — and for an open-ended bundle the answer
-    # must never be yes. What each case below records is unchanged: every one is an
-    # input a bundle-reading predicate had to grow a branch for.
+    """V2 ingest is a live write with no unconditional replay guarantee."""
     def data(bundle):
-        return {"retry_safe": ms._write_retry_safety(
-            "tortoise_ingest", {"bundle": bundle})}
+        return _error(ms._wait_bound_refusal_result("tortoise_ingest", {"bundle": bundle}))["data"]
 
-    # ⛔ WHAT THESE CASES CAN AND CANNOT PROVE (#15164 review, P2 — measured VACUOUS).
-    # `#14919` ARCHIVED `tortoise_ingest`, so `get_tool_by_name()` resolves NO entry for
-    # it and `_write_retry_safety` returns at its `entry is None` fail-closed default
-    # (`mcp_server.py:1503-1505`) BEFORE it ever consults the arguments. Every case below
-    # is therefore true for the REGISTRY reason, not because a bundle was read: they would
-    # also hold with the argument arms deleted. The historical record above still explains
-    # why no bundle-reading predicate was ever viable, so the cases are kept — but the
-    # DISCRIMINATION is pinned where it now lives. If the name is ever re-registered, the
-    # question returns with the bundle arm that refused it, and this trips instead of the
-    # cases passing quietly.
-    from tortoise.tool_registry import RETIRED_TOOL_REGISTRY, TOOL_REGISTRY
-    assert not any(e.name == "tortoise_ingest" for e in (*TOOL_REGISTRY, *RETIRED_TOOL_REGISTRY)), (
-        "tortoise_ingest is resolvable again — the bundle cases below become LIVE, and the "
-        "argument arm that refused an open-ended bundle must be restored with the name")
+    for params in ({"text": "hello"}, {"url": "https://example.org"}):
+        result = _error(ms._wait_bound_refusal_result("tortoise_ingest", params))
+        assert result["data"]["committed"] == "unknown"
+        assert result["data"]["retry_safe"] is False
 
     # ⛔ Even the innocent-looking points-only bundle reports UNSAFE, and that is
     # the RESOLUTION rather than an oversight: three review rounds each closed ONE
@@ -714,7 +580,7 @@ def test_an_argument_that_LOOKS_read_only_is_not_taken_at_face_value():
     no argument predicate can see.
     """
     listing = _error(ms._wait_bound_refusal_result(
-        "tortoise_manage_sources", {"action": "list"}))["data"]
+        "configure_workspace_source", {"action": "list"}))["data"]
     assert listing["committed"] == "unknown"
     assert listing["retry_safe"] is False
     assert listing["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_UNSAFE
@@ -755,38 +621,12 @@ def test_a_tool_whose_DECLARED_default_is_the_preview_is_recognised(monkeypatch)
     assert real["committed"] == "unknown"
 
 
-def test_approve_merge_is_not_advertised_as_repeatable():
-    """Its dedup branch appends an event with no already-reviewed guard.
-
-    The TEMPORAL branch is guarded ("re-approving with the SAME action is a
-    no-op — no duplicate event"); the DEDUP branch falls through to
-    `_emit_event("DedupeRecorded"|"DedupeRejected", …)`, which writes a journal
-    line AND a graph event record — so a retry is visible twice to `poll_events`.
-    """
-    data = _error(ms._wait_bound_refusal_result("tortoise_approve_merge"))["data"]
-    assert data["retry_safe"] is False
-    assert data["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_UNSAFE
-
-
-def test_a_getter_that_RE_STORES_a_clock_dependent_value_is_not_repeatable():
-    """`tortoise_get_source_reliability` looks like a getter and is not one.
-
-    It refreshes a cache on the Source node, and the value it refreshes is
-    CLOCK-dependent — `mean = alpha / (alpha + beta)` over a recency-decayed
-    prior whose `now` defaults to the wall clock — so a repeat past the cache
-    interval re-derives and RE-STORES a different float (measured: 0.65087406 →
-    0.65087345 at +1 h → 0.65043060 at +30 d). An earlier revision of this PR
-    declared it repeatable on "a repeat converges on the same value", which that
-    measurement falsifies.
-
-    It is the same property this repo already uses to keep the `maintenance`
-    tier non-idempotent — `tortoise_compute_confidence`'s own note is "call 2
-    starts from the value call 1 stored (0.693315 -> 0.693320), so repeated calls
-    DO have an additional effect". So the `write` tier default stands: a repeat is
-    a real write, and the refusal says so.
-    """
-    assert _error(ms._wait_bound_refusal_result(
-        "tortoise_get_source_reliability"))["data"]["retry_safe"] is False
+@pytest.mark.parametrize("name", ["tortoise_approve_merge", "tortoise_get_source_reliability"])
+def test_removed_writes_cannot_claim_to_be_repeatable(name):
+    assert name in REMOVED_TOOL_MESSAGES
+    assert name not in ms.WRITE_TOOL_NAMES
+    assert ms._write_retry_safety(name) is False
+    assert "retry_safe" not in _error(ms._wait_bound_refusal_result(name))["data"]
 
 
 def test_an_unresolvable_write_name_still_fails_closed():
@@ -812,7 +652,7 @@ def test_the_refusal_envelope_is_unchanged_so_the_verdict_contract_still_reads_i
     or moves ``retry_after`` turns a busy-host refusal into a genuine product
     failure in every caller's eyes — including the fleet's own lanes.
     """
-    for name in ("tortoise_create_point", "tortoise_search"):
+    for name in ("register_source", "tortoise_search"):
         result = ms._wait_bound_refusal_result(name)
         assert result.is_error is True
         assert result.meta == {ms._WAIT_BOUND_META_KEY: True}
@@ -858,13 +698,94 @@ def test_a_wrap_envelope_tool_keeps_the_write_contract_when_the_payload_is_rehom
     ``committed``/``retry_safe``/``retry_rule`` on exactly the tools most likely to
     be written to, and every other test in this file would still pass.
     """
-    result = ms._wait_bound_refusal_result("tortoise_create_point")
-    repaired = ms._schema_error_result(result, "tortoise_create_point",
+    result = ms._wait_bound_refusal_result("register_source")
+    repaired = ms._schema_error_result(result, "register_source",
                                        {"properties": {"result": {"type": "object"}}})
     err = _error(repaired)
     assert err["data"]["committed"] == "unknown"
     assert err["data"]["retry_safe"] is True
     assert err["data"]["retry_rule"] == ms._WAIT_BOUND_RETRY_RULE_SAFE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "arguments", "delivery", "committed", "safe"), [
+    ("create_entity", {"type": "object", "name": "late"}, "running", "unknown", False),
+    ("link_entities", {"relation": "IMPL", "from_id": "a", "to_id": "b"},
+     "running", "unknown", False),
+    ("link_entities", {"relation": "IMPL", "from_id": "a", "to_id": "b",
+                                "idempotency_key": "same-write"}, "cold", "unknown", True),
+    ("register_source", {"url": "https://example.org", "sourceKind": "document"},
+     "running", "unknown", True),
+    ("delete_entity", {"id": "preview"}, "running", "none", True),
+    ("create_entity", {"type": "object", "name": "full"}, "backlog", "none", True),
+    ("create_entity", {"type": "object", "name": "queued"}, "cancelled", "none", True),
+    ("create_entity", {"type": "object", "name": "done"}, "no-future", "unknown", False),
+])
+async def test_interactive_lane_write_outcome(monkeypatch, name, arguments, delivery,
+                                              committed, safe):
+    """#17675: the tool response precedes completion of the abandoned worker."""
+    tier = "write" if DEFERRED_TOOLS[name].risk == "write" else "admin"
+    arguments = {"name": name, "arguments": arguments}
+    name = f"tortoise_{tier}_tool"
+    refused = delivery in {"backlog", "cancelled"}
+    expired = delivery != "backlog"
+    pending = Future() if delivery in {"running", "cold"} else None
+    attempts = []
+
+    async def expire(fn, *, op, pool, timeout):
+        assert pool == "write" and op == f"mcp.write.{name}"
+        attempts.append(fn)
+        raise monitoring.ControlPlaneOffloadError(
+            delivery, refused=refused, bound_expired=expired, in_flight=pending)
+
+    monkeypatch.setattr(monitoring, "run_control_plane_call", expire)
+    monkeypatch.setattr(monitoring, "reawait_control_plane_call", expire)
+    monkeypatch.setattr(ma, "_cold_setup_ran_during", lambda *a: delivery == "cold")
+    monkeypatch.setattr(ms, "_emit_mcp_tool_call_telemetry", lambda *a, **kw: None)
+
+    def outcomes():
+        return monitoring.wait_bound_outcome_counts()["by_tool"].get(name, {})
+
+    before = outcomes()
+    breaches = monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+    token = ma._transport_mode.set("http")
+    try:
+        result = await ms.mcp.call_tool(name, arguments)
+    finally:
+        ma._transport_mode.reset(token)
+    assert result.is_error
+    payload = json.loads(_text(result))
+    assert payload == result.structured_content
+    assert payload["code"] == "graph_unavailable"
+    assert payload["retryable"] is refused
+    assert payload["committed"] == committed
+    assert payload["retry_safe"] is safe
+    transport = _error(ms._wait_bound_refusal_result(name, arguments, dispatched=not refused))
+    assert payload["retry_rule"] == transport["data"]["retry_rule"]
+    assert payload["retry_after"] == transport["data"]["retry_after"]
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == breaches + int(expired)
+    assert outcomes() == before
+    assert attempts[1:] == ([pending] if delivery == "cold" else [])
+    if pending is not None:
+        if delivery == "cold":
+            pending.set_result(ms._SafeError({"error": "late failure"}))
+            outcome = "failed"
+        else:
+            pending.set_result({"ok": True})
+            outcome = "landed"
+        assert outcomes()[outcome] == before.get(outcome, 0) + 1
+
+
+def test_interactive_lane_completion_during_breach_accounting(monkeypatch):
+    """A future can finish after salvage was ruled out but before callback registration."""
+    pending = Future()
+    name = "tortoise_admin_tool"
+    before = monitoring.wait_bound_outcome_counts()["by_tool"].get(name, {})
+    monkeypatch.setattr(ms, "_record_mcp_lane_wait_breach",
+                        lambda: pending.set_result({"ok": True}))
+    assert ms._salvage_or_track_write_timeout(pending, name) == (False, None)
+    after = monitoring.wait_bound_outcome_counts()["by_tool"][name]
+    assert after["landed"] == before.get("landed", 0) + 1
 
 
 # ── end to end through the real seam, with a real write tool name ──────────
@@ -874,7 +795,7 @@ def test_a_wrap_envelope_tool_keeps_the_write_contract_when_the_payload_is_rehom
 def slow_dispatch(monkeypatch):
     """A dispatch that OUTLIVES the bound, under a registered WRITE tool name.
 
-    The seam is driven directly with ``tortoise_create_point`` rather than a
+    The seam is driven directly with ``tortoise_write_tool`` rather than a
     registered probe tool: the defect is a property of the write SURFACE (which
     names are in ``WRITE_TOOL_NAMES``), so a synthetic name would test the
     branch without testing the classification.
@@ -909,7 +830,7 @@ async def test_the_seam_returns_the_write_contract_and_still_abandons(slow_dispa
     consequence, which is what this change does.
     """
     result = await ms._await_under_mcp_wait_bound(
-        "tortoise_create_point", {}, version=None)
+        "tortoise_write_tool", {"name": "register_source", "arguments": {}}, version=None)
 
     err = _error(result)
     assert err["code"] == ERR_TIMEOUT
@@ -921,6 +842,6 @@ async def test_the_seam_returns_the_write_contract_and_still_abandons(slow_dispa
         if slow_dispatch:
             break
         await asyncio.sleep(0.02)
-    assert slow_dispatch == ["tortoise_create_point"], (
+    assert slow_dispatch == ["tortoise_write_tool"], (
         "the breached dispatch was cancelled, not abandoned — an abandoned "
         "write is exactly why the refusal cannot claim failure")
