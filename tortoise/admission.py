@@ -113,6 +113,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .spine_kind_hygiene import apply_spine_kind_hygiene
+from .subject_binding import _entry_fields, _normalize_kind, _role_entries
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,7 @@ UNGROUNDED_ENTITY = "ungrounded_entity"
 UNGROUNDED_QUOTE = "ungrounded_quote"
 STANDALONE_MINUTIAE = "standalone_minutiae"
 CLAIM_SHAPED_ENTITY = "claim_shaped_entity"
+SESSION_PLACEHOLDER = "session_placeholder"
 
 #: Which TABLE a row lives in — never a kind. See the module docstring.
 LAYER_LABELS: frozenset[str] = frozenset({
@@ -858,6 +860,69 @@ _CLAIM_NAME_ABBREV: frozenset[str] = frozenset({
 })
 
 
+# Broader article and role filters drop real entities such as "the owner".
+_SESSION_PLACEHOLDERS = frozenset({
+    "the user", "the main session", "parent agent", "background worker", "swarm",
+})
+
+# A duration can define a metric's window or report its value. Classify the
+# syntax around the value independently of the vocabulary of metric names.
+_QUANTITY = r"[+-]?\d+(?:\.\d+)?"
+_DURATION_UNIT = r"(?:ms|us|ns|s|sec|seconds?|minutes?|hours?|days?|weeks?|months?|years?)"
+_RATE_UNIT = r"(?:%|/\s*\d+)"
+_READING_UNIT = rf"(?:{_RATE_UNIT}|{_DURATION_UNIT})"
+_COMPARISON = (
+    r"(?:[<>]=?|[≤≥]|\b(?:under|over|above|below|(?:no )?(?:less|more|greater|fewer) than|"
+    r"at (?:least|most))\b)"
+)
+_TRAILING_DURATION = re.compile(rf"(?<!\w){_QUANTITY}\s*{_DURATION_UNIT}$")
+_TRAILING_RATE = re.compile(rf"(?<!\w){_QUANTITY}\s*{_RATE_UNIT}$")
+_WINDOW_QUALIFIER = re.compile(
+    r"\b(?:with|by|for|per|every|at|of|in|over|under|within|after|before|since|"
+    r"between|above|below|than)\b"
+)
+
+
+def _is_indicator_reading(norm: str, index: RawSourceIndex) -> bool:
+    if re.search(rf"(?<![<>])[=:]\s*{_QUANTITY}(?:\s*{_READING_UNIT})?$", norm):
+        return True
+    if re.fullmatch(
+        rf"{_QUANTITY}(?:\s*{_READING_UNIT})?"
+        rf"|(?:the )?(?:last|past|next)\s+{_QUANTITY}\s+{_DURATION_UNIT}"
+        rf"|{_COMPARISON}\s*{_QUANTITY}\s*{_READING_UNIT}",
+        norm,
+    ):
+        return True
+
+    # Match trailing rate/ratio readings only; embedded numeric qualifiers in
+    # compound KPI names (e.g. "24/7 on-call coverage") and mid-string
+    # temporal tails are outside this syntactic gate.
+    rate = _TRAILING_RATE.search(norm)
+    if rate:
+        prefix = norm[: rate.start()].strip()
+        if any(c.isalpha() for c in prefix) and not re.search(rf"{_COMPARISON}$", prefix):
+            return True
+
+    duration = _TRAILING_DURATION.search(norm)
+    if not duration:
+        return False
+    label = norm[: duration.start()].strip()
+    if not label:
+        return True
+    if _WINDOW_QUALIFIER.search(label) or re.search(_COMPARISON, label):
+        return False
+    if re.search(r"\b(?:target|slo|sla)\b", label):
+        return False
+    # Ground an omitted qualifier to the same mention.
+    return not (
+        norm not in index["doc"]
+        and re.search(
+            rf"\b{re.escape(label)} (?:{_WINDOW_QUALIFIER.pattern}|{_COMPARISON}) {re.escape(duration.group())}\b",
+            index["doc"],
+        )
+    )
+
+
 def is_claim_shaped_entity_name(name: object) -> bool:
     """True when an entity NAME is a clause / descriptive claim, not a name (#14691).
 
@@ -1501,7 +1566,7 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         # #15710 additive buckets — each a distinct failure, never flattened
         # into `demoted`'s total without its own name.
         "ungrounded_entity": 0, "minutiae_entity": 0,
-        "claim_shaped_entity": 0,
+        "claim_shaped_entity": 0, "session_placeholder": 0,
         "bare_kind_echo": 0, "bare_ticket_ref": 0,
         "code_symbol_no_declared_kind": 0, "reclassified_code_symbol": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
@@ -1512,6 +1577,19 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         "ungrounded_event_quote": 0,
         "transcript_in_prompt": True,
     }
+
+
+def _mentions_entity(item: Mapping, name: str, kind: str) -> bool:
+    """Collect evidence before the writer prunes slots for demoted entities."""
+    if any(str(n).strip().casefold() == name for n in item.get("about_entities") or ()):
+        return True
+    # An event-role slot names Event content, never an entity.
+    for role in ("subject", "object"):
+        for ref in _role_entries(item.get("slots"), role):
+            ref_name, ref_kind, _ = _entry_fields(ref)
+            if kind and ref_name.casefold() == name and _normalize_kind(ref_kind) == kind:
+                return True
+    return False
 
 
 def _demoted_entity(
@@ -1527,15 +1605,14 @@ def _demoted_entity(
     so a reader never has to re-run the check to know which.
     """
     name = str(entity.get("name") or "").strip()
+    kind = _normalize_kind(entity.get("kind"))
     quote = ""
     supports: list[dict] = []
     for section in ("points", "events"):
         for item in embed_list.get(section) or ():
             if not isinstance(item, Mapping):
                 continue
-            mentions = {str(n).strip().casefold()
-                        for n in (item.get("about_entities") or ())}
-            if name.casefold() not in mentions:
+            if not _mentions_entity(item, name.casefold(), kind):
                 continue
             content = str(item.get("content") or "").strip()
             if not quote:
@@ -1810,8 +1887,7 @@ def admission_test(
                 stats["ungrounded_entity"] += 1
                 continue
             if is_minutiae_entity(name):
-                demoted_entities.append((entity, STANDALONE_MINUTIAE,
-                                         "bare operational telemetry"))
+                demoted_entities.append((entity, STANDALONE_MINUTIAE, "bare operational telemetry"))
                 stats["minutiae_entity"] += 1
                 continue
             # The claim-shape gate lives inside the grounding block so the
@@ -1830,7 +1906,22 @@ def admission_test(
             else:
                 _is_pack_kind = (_full_kind not in _core_kinds
                                  and _local_kind not in _core_kinds)
-            if not _is_pack_kind and is_claim_shaped_entity_name(name):
+            if (not _is_pack_kind and (source or "").startswith("session:")
+                    and " ".join(str(name).casefold().split()) in _SESSION_PLACEHOLDERS):
+                from tortoise.kind_layers import declares_subject
+
+                if declares_subject(entity.get("kind")):
+                    demoted_entities.append((entity, SESSION_PLACEHOLDER,
+                                             "generic session participant"))
+                    stats["session_placeholder"] += 1
+                    continue
+            if not _is_pack_kind and (
+                is_claim_shaped_entity_name(name)
+                or (
+                    _local_kind == "indicator"
+                    and _is_indicator_reading(_norm_grounding_text(name), index)
+                )
+            ):
                 demoted_entities.append((entity, CLAIM_SHAPED_ENTITY,
                                          "claim-shaped entity name"))
                 stats["claim_shaped_entity"] += 1

@@ -554,7 +554,7 @@ class TestMcpToolSweepStripActor:
                                         props={"actor_user_id": "evil",
                                                "initiated_by": "spoof"})
             assert "error" not in s, s
-            o = tortoise_create_object("sweep-obj", "core:metric",
+            o = tortoise_create_object("sweep-obj", "core:indicator",
                                        props={"actor_user_id": "evil",
                                               "agent_id": "spoof"})
             assert "error" not in o, o

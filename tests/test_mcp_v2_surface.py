@@ -305,7 +305,7 @@ def test_deferred_author_decide_history_workspace(seeded, monkeypatch):
     _, opt = door.call("tortoise_admin_tool", {
         "name": "create_entity",
         "arguments": {"type": "object", "name": "opt v2",
-                      "props": {"objectKind": "core:thing"}},
+                      "props": {"objectKind": "core:Object"}},
     })
     oid = (opt.get("node") or opt)["id"]
     _, concl = door.call("tortoise_write_tool", {

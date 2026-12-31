@@ -94,7 +94,7 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
         # axis (`isClosed` / `pipelineSlot='terminal'`), so a second topic
         # link to it is correctly excluded by the canonical liveness predicate.
         camel_target = sdk.create_entity(
-            "object", "CAMEL", objectKind="core:product")
+            "object", "CAMEL", objectKind="core:Object")
         camel_target_id = camel_target["node"]["id"]
         ev_camel = sdk.create_entity(
             "event", "camel", eventKind="occurrence",
@@ -119,19 +119,19 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             "subject", "Compliance Team", subjectKind="core:team")
         sub_id = sub["node"]["id"]
         o_exact = sdk.create_entity(
-            "object", "Exact Target", objectKind="core:product")
+            "object", "Exact Target", objectKind="core:Object")
         exact_id = o_exact["node"]["id"]
         o_fold = sdk.create_entity(
-            "object", "Folded Target", objectKind="core:product")
+            "object", "Folded Target", objectKind="core:Object")
         fold_id = o_fold["node"]["id"]
         o_by_id = sdk.create_entity(
-            "object", "Id Target", objectKind="core:product")
+            "object", "Id Target", objectKind="core:Object")
         by_id_id = o_by_id["node"]["id"]
         survivor = sdk.create_entity(
-            "object", "Survivor Co", objectKind="core:product")
+            "object", "Survivor Co", objectKind="core:Object")
         survivor_id = survivor["node"]["id"]
         candidate = sdk.create_entity(
-            "object", "Varient Co", objectKind="core:product")
+            "object", "Varient Co", objectKind="core:Object")
         candidate_id = candidate["node"]["id"]
         apply_entity_merge(
             sdk, candidate_id=candidate_id, survivor_id=survivor_id,
@@ -176,7 +176,7 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
         # #1370-D1 F5 + F6 parity: Subject name skips even a legacy same-named
         # Object and blocks folded Object fallback, while exact Object wins.
         sdk.create_entity("subject", "Alpha Guild", subjectKind="core:team")
-        sdk.create_entity("object", "Alpha Guild", objectKind="core:product")
+        sdk.create_entity("object", "Alpha Guild", objectKind="core:Object")
         ev_f5_exact = sdk.create_entity(
             "event", "f5-exact", eventKind="occurrence",
             about_entities=["Alpha Guild"])
@@ -184,7 +184,7 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
             "F5 exact Subject match must drop both aboutSubject and legacy Object")
 
         sdk.create_entity("subject", "Beta Squad", subjectKind="core:team")
-        sdk.create_entity("object", "BETA SQUAD", objectKind="core:product")
+        sdk.create_entity("object", "BETA SQUAD", objectKind="core:Object")
         ev_f5_fold = sdk.create_entity(
             "event", "f5-fold", eventKind="occurrence",
             about_entities=["beta squad"])
@@ -193,7 +193,7 @@ def test_direct_create_event_about_entities_and_status_fold(tmp_path) -> None:
 
         sdk.create_entity("subject", "The Team", subjectKind="core:team")
         o_team = sdk.create_entity(
-            "object", "the team", objectKind="core:product")
+            "object", "the team", objectKind="core:Object")
         team_id = o_team["node"]["id"]
         ev_f6 = sdk.create_entity(
             "event", "f6", eventKind="occurrence",
@@ -216,23 +216,23 @@ def test_terminal_position_axis_and_idless_and_record_only_branches(
         proj = sdk._get_proj()
         g = proj.g
         dead_obj = sdk.create_entity(
-            "object", "Dead Co", objectKind="core:product",
+            "object", "Dead Co", objectKind="core:Object",
             status="superseded")
         closed_obj = sdk.create_entity(
-            "object", "Closed Co", objectKind="core:product")
+            "object", "Closed Co", objectKind="core:Object")
         proj.g._query(
             "MATCH (o:Object {id:$id}) SET o.isClosed = true",
             params={"id": closed_obj["node"]["id"]})
         slotted_obj = sdk.create_entity(
-            "object", "Slotted Co", objectKind="core:product")
+            "object", "Slotted Co", objectKind="core:Object")
         proj.g._query(
             "MATCH (o:Object {id:$id}) SET o.pipelineSlot = 'terminal'",
             params={"id": slotted_obj["node"]["id"]})
         dead_surv = sdk.create_entity(
-            "object", "Dead Survivor", objectKind="core:product")
+            "object", "Dead Survivor", objectKind="core:Object")
         sdk.update_knowledge(dead_surv["node"]["id"], status="deprecated")
         live_cand = sdk.create_entity(
-            "object", "Live Carrier", objectKind="core:product")
+            "object", "Live Carrier", objectKind="core:Object")
         apply_entity_merge(
             sdk, candidate_id=live_cand["node"]["id"],
             survivor_id=dead_surv["node"]["id"],
@@ -281,29 +281,29 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
         g = sdk._get_proj().g
         sdk.create_entity("subject", "Denied Co", subjectKind="core:organization")
         denied_obj = sdk.create_entity(
-            "object", "Denied Obj", objectKind="core:product")
+            "object", "Denied Obj", objectKind="core:Object")
         rec_surv = sdk.create_entity(
-            "object", "Rec Survivor", objectKind="core:product")
+            "object", "Rec Survivor", objectKind="core:Object")
         rec_surv_id = rec_surv["node"]["id"]
         rec_cand = sdk.create_entity(
-            "object", "Rec Variant", objectKind="core:product")
+            "object", "Rec Variant", objectKind="core:Object")
         rec_cand_id = rec_cand["node"]["id"]
         apply_entity_merge(
             sdk, candidate_id=rec_cand_id, survivor_id=rec_surv_id,
             method="fuzzy", similarity=0.9)
         rec_dead_surv = sdk.create_entity(
-            "object", "Rec Dead Surv", objectKind="core:product")
+            "object", "Rec Dead Surv", objectKind="core:Object")
         sdk.update_knowledge(rec_dead_surv["node"]["id"], status="deprecated")
         rec_dead_cand = sdk.create_entity(
-            "object", "Rec Dead Cand", objectKind="core:product")
+            "object", "Rec Dead Cand", objectKind="core:Object")
         rec_dead_cand_id = rec_dead_cand["node"]["id"]
         apply_entity_merge(
             sdk, candidate_id=rec_dead_cand_id,
             survivor_id=rec_dead_surv["node"]["id"],
             method="fuzzy", similarity=0.9)
-        sdk.create_entity("object", "Stale F5", objectKind="core:product")
+        sdk.create_entity("object", "Stale F5", objectKind="core:Object")
         stale_end_obj = sdk.create_entity(
-            "object", "Stale Ended", objectKind="core:product")
+            "object", "Stale Ended", objectKind="core:Object")
         denial = CacheFoldDenial(
             dimension="derived_layer", used=200, limit=100, allowance=100,
             estimated=False, detail="over cap")
@@ -315,19 +315,19 @@ def test_record_only_scope_denial_journals_about_entities(tmp_path) -> None:
                 "subject", "Dup Subj", subjectKind="core:team",
                 _server_id="dup-subj-2")
             sdk.create_entity(
-                "object", "Dup Subj", objectKind="core:product")
+                "object", "Dup Subj", objectKind="core:Object")
             sdk.create_entity(
-                "object", "Shared Rec Obj", objectKind="core:product",
+                "object", "Shared Rec Obj", objectKind="core:Object",
                 _server_id="dup-obj-1")
             sdk.create_entity(
-                "object", "Shared Rec Obj", objectKind="core:product",
+                "object", "Shared Rec Obj", objectKind="core:Object",
                 _server_id="dup-obj-2")
             sdk.create_entity(
                 "subject", "Stale F5", subjectKind="core:team")
             sdk.update_knowledge(
                 stale_end_obj["node"]["id"], status="deprecated")
             rec_only_obj = sdk.create_entity(
-                "object", "Record Only Obj", objectKind="core:product")
+                "object", "Record Only Obj", objectKind="core:Object")
             rec_only_id = rec_only_obj["node"]["id"]
             ev = sdk.create_entity(
                 "event", "denied", eventKind="decision", status="live",
@@ -427,8 +427,8 @@ def test_extract_session_v2_decision_topic_only_no_actor_or_selection(
     payload = {
         "entities": [
             {"name": "Acme Corp", "kind": "core:organization"},
-            {"name": "Option Alpha", "kind": "core:product"},
-            {"name": "Option Beta", "kind": "core:product"},
+            {"name": "Option Alpha", "kind": "core:WorkItem"},
+            {"name": "Option Beta", "kind": "core:WorkItem"},
         ],
         "events": [
             {"id": "ev_decision", "eventKind": "decision",
@@ -476,8 +476,8 @@ def test_journal_replay_and_record_projection_parity(tmp_path) -> None:
         proj = sdk._get_proj()
         g = proj.g
         sdk.create_entity("subject", "Acme Corp", subjectKind="core:organization")
-        alpha = sdk.create_entity("object", "Option Alpha", objectKind="core:product")
-        beta = sdk.create_entity("object", "Option Beta", objectKind="core:product")
+        alpha = sdk.create_entity("object", "Option Alpha", objectKind="core:WorkItem")
+        beta = sdk.create_entity("object", "Option Beta", objectKind="core:WorkItem")
         ev = sdk.create_entity(
             "event", "decision", eventKind="decision",
             about_entities=["Acme Corp", "Option Alpha", "Option Beta"])

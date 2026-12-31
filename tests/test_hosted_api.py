@@ -2298,6 +2298,16 @@ class TestTeamInfo:
         r = client.post("/v1/objects", json={"objectKind": "project"})
         assert r.status_code == 422
 
+    def test_create_object_refuses_retired_kind_with_definitions(self, client):
+        response = client.post("/v1/objects", json={
+            "name": "Unspecified design", "objectKind": "product-strategy:architecture",
+        })
+        assert response.status_code == 422, response.text
+        message = response.json()["detail"]
+        assert "product-strategy:architecture" in message
+        assert "product-strategy:component" in message
+        assert "product-strategy:interface" in message
+
     def test_create_subject_blank_kind_does_not_reset_the_named_kind(self, client):
         """#9572 review P2: the SECOND spelling of "no kind named" — blank.
 
@@ -2521,7 +2531,7 @@ class TestPackApprovalGateOnKindWrites5475:
         gate — the approval set is the catalog union, so the write is
         admitted exactly as it was before #5475."""
         r = client.post("/v1/objects",
-                        json={"name": "pre-records", "objectKind": "marketing:contentBrief"})
+                        json={"name": "pre-records", "objectKind": "marketing:campaign"})
         assert r.status_code == 200, r.text
 
     def test_historical_data_namespace_stays_writable(self, client):

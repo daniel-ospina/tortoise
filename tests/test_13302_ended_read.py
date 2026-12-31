@@ -333,10 +333,10 @@ def test_a_cancelled_plan_is_discoverable_and_a_live_plan_is_not_never_happened(
     """Q5. The plan is found by its STATE, and a live plan is not in the population."""
     from tortoise import pipeline
 
-    pipeline.seed_pipeline(sdk._get_proj().g, "core:testplan", PLAN_PIPELINE)
-    cancelled = sdk._create_object("Thursday partner call", objectKind="core:testplan")
-    pipeline.advance_stage(sdk, cancelled["id"], "core:testplan", "cancelled")
-    live = sdk._create_object("Launch event", objectKind="core:testplan")
+    pipeline.seed_pipeline(sdk._get_proj().g, "core:plan", PLAN_PIPELINE)
+    cancelled = sdk._create_object("Thursday partner call", objectKind="core:plan")
+    pipeline.advance_stage(sdk, cancelled["id"], "core:plan", "cancelled")
+    live = sdk._create_object("Launch event", objectKind="core:plan")
 
     rows = {r["id"]: r for r in _ended(sdk, entity_type="object")}
 
@@ -364,10 +364,10 @@ def test_a_plan_that_happened_carries_its_occurrence(sdk):
     """
     from tortoise import pipeline
 
-    pipeline.seed_pipeline(sdk._get_proj().g, "core:testplan", PLAN_PIPELINE)
-    held = sdk._create_object("Launch event", objectKind="core:testplan")
+    pipeline.seed_pipeline(sdk._get_proj().g, "core:plan", PLAN_PIPELINE)
+    held = sdk._create_object("Launch event", objectKind="core:plan")
     sdk._create_event("Launch event held", "occurrence", aboutObject=held["id"])
-    pipeline.advance_stage(sdk, held["id"], "core:testplan", "held")
+    pipeline.advance_stage(sdk, held["id"], "core:plan", "held")
 
     row = {r["id"]: r for r in _ended(sdk, entity_type="object")}[held["id"]]
     assert row["stage"]["outcome"] == "completed"
@@ -425,8 +425,8 @@ def test_a_superseded_object_names_its_successor_by_NAME_not_by_id(sdk):
     unioning it with `allSuccessorIds` mixes a name with ids. The two facts are two
     keys, and this test fails if they are ever collapsed.
     """
-    new = sdk._create_object("Onboarding flow v2", objectKind="process")
-    old = sdk._create_object("Onboarding flow", objectKind="process")
+    new = sdk._create_object("Onboarding flow v2", objectKind="core:workflow")
+    old = sdk._create_object("Onboarding flow", objectKind="core:workflow")
     sdk.supersede_knowledge(old["id"], new["id"])
 
     row = {r["id"]: r for r in _ended(sdk, entity_type="object")}[old["id"]]
@@ -464,7 +464,7 @@ def test_a_record_carrying_BOTH_successor_facts_serves_both(sdk):
 
 @_docker_only
 def test_a_deprecated_record_says_nothing_replaced_it(sdk):
-    gone = sdk._create_object("Old onboarding flow", objectKind="process")
+    gone = sdk._create_object("Old onboarding flow", objectKind="core:workflow")
     sdk.update_knowledge(gone["id"], status="deprecated")
 
     row = {r["id"]: r for r in _ended(sdk, entity_type="object")}[gone["id"]]
@@ -536,7 +536,7 @@ def test_the_snake_successor_spelling_is_read_too(sdk):
     was no case exercising it, so dropping the snake half from `_SUCCESSOR_PROPS`
     left every row green and the documented reason unpinned.
     """
-    gone = sdk._create_object("Old onboarding flow", objectKind="process")
+    gone = sdk._create_object("Old onboarding flow", objectKind="core:workflow")
     sdk.update_knowledge(gone["id"], status="deprecated")
     # ⛔ WRITTEN DIRECTLY, not through `update_knowledge`: since #12914 the revise
     # door REFUSES a snake-only carrier (`_successor_named_by` requires the CAMEL
@@ -575,7 +575,7 @@ def test_a_record_ended_only_by_the_position_axis_is_returned(sdk):
     A read that selected on a status list would miss it, which is the defect the
     shared predicate exists to prevent: this test fails for any second vocabulary.
     """
-    closed = sdk._create_object("Closed by marker only", objectKind="process",
+    closed = sdk._create_object("Closed by marker only", objectKind="core:workflow",
                               isClosed=True)
 
     rows = {r["id"]: r for r in _ended(sdk, entity_type="object")}
@@ -587,7 +587,7 @@ def test_a_record_ended_only_by_the_position_axis_is_returned(sdk):
 @_docker_only
 def test_a_word_the_model_does_not_treat_as_an_ending_is_not_returned(sdk):
     """The population is "ended", not "has a status"."""
-    live = sdk._create_object("Still current", objectKind="process", status="live")
+    live = sdk._create_object("Still current", objectKind="core:workflow", status="live")
     draft = sdk._create_point(kind="statement", content="a draft claim", status="draft")
 
     assert live["id"] not in _ids(_ended(sdk, entity_type="object"))
@@ -786,14 +786,14 @@ def test_a_direct_caller_naming_one_kind_is_narrowed_not_given_the_family(sdk):
     from tortoise import pipeline
     from tortoise.ended import enumerate_ended
 
-    pipeline.seed_pipeline(sdk._get_proj().g, "core:testplan", PLAN_PIPELINE)
-    plan = sdk._create_object("Thursday partner call", objectKind="core:testplan")
-    pipeline.advance_stage(sdk, plan["id"], "core:testplan", "cancelled")
-    other = sdk._create_object("Old onboarding flow", objectKind="process")
+    pipeline.seed_pipeline(sdk._get_proj().g, "core:plan", PLAN_PIPELINE)
+    plan = sdk._create_object("Thursday partner call", objectKind="core:plan")
+    pipeline.advance_stage(sdk, plan["id"], "core:plan", "cancelled")
+    other = sdk._create_object("Old onboarding flow", objectKind="core:workflow")
     sdk.update_knowledge(other["id"], status="deprecated")
 
     rows = {r["id"]: r for r in enumerate_ended(
-        sdk._get_proj().g, entity_type="object", kind="core:testplan")}
+        sdk._get_proj().g, entity_type="object", kind="core:plan")}
 
     assert plan["id"] in rows
     assert other["id"] not in rows, (

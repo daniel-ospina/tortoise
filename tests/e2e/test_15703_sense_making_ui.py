@@ -179,13 +179,13 @@ def e2e_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[dic
     sdk.link_entities("refutes", zero_opt_claim, zero_opt_dec, operator=True, direction="->")
 
     # Seed realistic Object/Subject business-model topology for Unified Search & Model View
-    svc_api = sdk.create_entity("object", "Checkout API", objectKind="dev:service")["node"]["id"]
-    db_orders = sdk.create_entity("object", "Orders DB", objectKind="dev:dataStore")["node"]["id"]
+    svc_api = sdk.create_entity("object", "Checkout API", objectKind="dev:api")["node"]["id"]
+    db_orders = sdk.create_entity("object", "Orders DB", objectKind="dev:database")["node"]["id"]
     team_plat = sdk.create_entity("subject", "Platform Engineering", subjectKind="core:Team")["node"]["id"]
     arch_dec = sdk.create_entity("event", "Adopt circuit breaker for Checkout API", eventKind="decision")["node"]["id"]
     sdk.link_entities("dependsOn", svc_api, db_orders)
     sdk.link_entities("ownedBy", svc_api, team_plat)
-    sdk.link_entities("addresses", svc_api, root_goal, direction="->")
+    sdk.link_entities("related", svc_api, root_goal)
     sdk.link_entities("consideredIn", svc_api, arch_dec)
 
     # Seed planning cycle, dated work with non-blocking drift advisory, dependency arrow & unscheduled item (#17153)
@@ -429,7 +429,8 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         expect(page.get_by_role("heading", name="Zero-downtime releases v2").first).to_be_visible(timeout=10_000)
 
         # Open Related on canvas, inspect Related card, promote to composer, and open History
-        page.get_by_role("button", name="Related (1)").click()
+        page.get_by_role("button", name="Related (2)").click()
+        expect(page.get_by_role("article", name="Checkout API")).to_be_visible()
         expect(page.get_by_role("article", name="Legacy runbook")).to_be_visible()
         page.get_by_role("article", name="Legacy runbook").click()
         page.get_by_role("button", name="Promote").click()
@@ -560,7 +561,8 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         # Switch to Data Model tab -> renders unpopulated conceptual schema map
         page.get_by_role("button", name="Data Model", exact=True).click()
         expect(page.get_by_label("Data Model reference map")).to_be_visible(timeout=15_000)
-        expect(page.get_by_role("article", name="Service")).to_be_visible()
+        expect(page.get_by_role("article", name="API", exact=True)).to_be_visible()
+        expect(page.get_by_role("article", name="Database", exact=True)).to_be_visible()
         expect(page.get_by_role("article", name="Team")).to_be_visible()
         bp_toolbar = page.locator(".sm-map-toolbar").bounding_box()
         assert bp_toolbar and bp_toolbar["height"] < 68, f"Toolbar wrapped on Data Model view: {bp_toolbar}"

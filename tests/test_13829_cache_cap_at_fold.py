@@ -1958,7 +1958,7 @@ def test_slice1_over_cap_doors_commit_to_record_and_skip_falkordb(
     # Seed baseline Subject + Object while under cap so record_decision has
     # pre-existing approver & artifact nodes (also exercises mixed hot + cold).
     approver = sdk._create_subject("Approver Alice", subjectKind="core:person")
-    artifact = sdk._create_object("RFC-16385", objectKind="core:document")
+    artifact = sdk._create_object("RFC-16385")
 
     def _over_cap_gate(resource="points", *, truth_carried=False):
         clear_cache_fold_denial()
@@ -2167,7 +2167,7 @@ def test_slice1_journal_less_doors_fail_closed_with_quota_exceeded(tmp_path):
         p2 = sdk._create_point("statement", "Claim 2")["id"]
         op_id = sdk._create_operator("IMPL", p1, [p2])["id"]
         approver = sdk._create_subject("Approver", subjectKind="core:person")["id"]
-        artifact = sdk._create_object("Artifact", objectKind="core:document")["id"]
+        artifact = sdk._create_object("Artifact")["id"]
 
         def _arm_denial():
             enforce_allowances(armed, resource="points", meters=OVER_CAP,
@@ -2242,7 +2242,7 @@ def test_slice1_replay_reconstructs_operators_edges_mitigations_and_decisions(
 
     # Seed baseline Subject + Object under cap (also journaled)
     approver = sdk._create_subject("Approver Bob", subjectKind="core:person")["id"]
-    artifact = sdk._create_object("Plan-16385", objectKind="core:document")["id"]
+    artifact = sdk._create_object("Plan-16385")["id"]
 
     def _arm():
         enforce_allowances(armed, resource="points", meters=OVER_CAP,

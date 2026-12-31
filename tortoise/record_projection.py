@@ -587,6 +587,10 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     "20261227015000_record_drop_legacy_float32_hnsw.sql",
     "20261228020000_record_lexical_space_prefilter.sql",
     "20261229070000_record_extraction_checkpoints.sql",
+    # #17224 — Phase-3 calibration telemetry: nullable compact `surfaced_scores`
+    # jsonb column on `public.memory_injection_events` (whitelisted numeric /
+    # closed-enum retrieval scores per surfaced ref, zero prose).
+    "20261230183000_record_memory_feedback_scores.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -2295,7 +2299,7 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     ),
     "SessionRecorded": Mutation(
         NodeSnapshot(Node("session", "Session", "id"), path=None, key_from="id"),
-        note="four records per capture, merged onto one row — see the "
+        note="partial capture and commit records merge onto one row — see the "
              "first-writer-wins / last-writer-wins split below. #9599: a BLANK "
              "session id is NOT refused here, deliberately — the RECORD keeps "
              "what the client sent (it is the faithful carrier, and a Postgres "
@@ -2311,8 +2315,8 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
     # ── §9.1's narrative carrier (#9555, R7) ─────────────────────────────────
     NARRATIVE_RECORD_TYPE: Mutation(
         NoRecordEffect(
-            "#9555/R7 — the §9.1 narrative's own carrier, emitted by the layer-1 "
-            "commit path (`hosted_api._execute_commit_writes`) so the narrative "
+            "#9555/R7 — the §9.1 narrative's own carrier, emitted by hosted "
+            "capture and commit so the narrative "
             "and the raw turn text have a home in the record instead of only a "
             "field on whichever row happened to hold them. It materialises NO "
             "node on purpose: §9.1 places the narrative 'not in the graph, not a "
@@ -5619,6 +5623,10 @@ def _upsert_statement(
                     "THEN event.event_status ELSE EXCLUDED.event_status END"
                 )
             return f"{column} = CASE WHEN {_ev_stale_sql} THEN event.{column} ELSE EXCLUDED.{column} END"
+        if node.table == "session" and column in (
+                "commit_count", "draft_count", "value_nodes_created"):
+            # A delayed snapshot of cumulative commit totals cannot undo a later commit.
+            return f"{column} = GREATEST(session.{column}, EXCLUDED.{column})"
         if node.table == "session" and column == "actor_user_id":
             # A later commit can update a session without changing who created it.
             return "actor_user_id = COALESCE(session.actor_user_id, EXCLUDED.actor_user_id)"
@@ -6314,6 +6322,14 @@ def _bind_session_journal_time(
     ))
 
 
+def _existing_session_sql(org_id: str, graph_id: str, session_id: str) -> _SqlExpr:
+    return _SqlExpr(
+        "EXISTS (SELECT 1 FROM public.session s "
+        "WHERE s.org_id = %s AND s.graph_id = %s AND s.node_key = %s)",
+        (org_id, graph_id, session_id),
+    )
+
+
 def _session_binding_plan(
     org_id: str, graph_id: str, record: Mapping[str, Any],
     position: int | _SourceAllocation | None,
@@ -6336,6 +6352,11 @@ def _session_binding_plan(
     allow = _session_allow_new_sql(
         org_id, graph_id, record, session_id, digest, position,
     )
+    if kind == "recorded" and record.get("recovery_terminal") is True:
+        # Recovery writes the outcome of an existing Session. A delete ordered
+        # ahead of that outcome takes precedence in both record and graph replay.
+        existing = _existing_session_sql(org_id, graph_id, session_id)
+        allow = _SqlExpr(f"({allow.sql}) AND {existing.sql}", (*allow.params, *existing.params))
     statements: list[Statement] = []
     gate = _SqlExpr("current_setting('app.session_apply', true) = '1'")
     if numbered:
@@ -11656,6 +11677,9 @@ def _narrative_statements(
     # rebuilds them carries that text.
     if not values:
         return []
+    if record.get("type") == NARRATIVE_RECORD_TYPE and record.get("recovery_terminal") is True:
+        # A delete ordered before the recovery carrier must also win for the narrative.
+        gate = _existing_session_sql(org_id, graph_id, session_id)
     return [_narrative_upsert_statement(org_id, graph_id, session_id, values,
                                         resets, gate)]
 

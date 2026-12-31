@@ -147,7 +147,7 @@ class TestTheDefectIsGone:
         """The claim the issue makes, measured on a real graph: no second node."""
         sdk = sdk_factory()
         sdk.create_entity("object", "Acme Corporation",
-                          objectKind="core:organisation", is_episodic=False)
+                          is_episodic=False)
         proj = sdk._get_proj()
 
         def objects() -> dict[str, str]:

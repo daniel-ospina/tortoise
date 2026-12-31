@@ -4085,28 +4085,30 @@ def test_capture_last_error_recording_runs_off_the_event_loop(
     """#13722: the per-capture last-error onboarding write is off the event loop."""
     import tortoise.hosted_api as ha_mod
 
-    seen: list[tuple[str, str, bool]] = []
-    real_write = ha_mod._update_onboarding_state
+    key = "session_capture_last_error_claude"
+    ha_mod._record_capture_last_error(TEST_ORG_ID, "claude", "prior failure")
+    seen = []
+    real_write = ha_mod._cas_write_onboarding_state
 
-    def _record(org_id, _echo=True, **fields):
+    def _record(org_id, state, expected_version):
         try:
             asyncio.get_running_loop()
             on_loop = True
         except RuntimeError:
             on_loop = False
-        for key, value in fields.items():
-            if key.startswith("session_capture_last_error"):
-                seen.append((threading.current_thread().name,
-                             "set" if value else "clear", on_loop))
-        return real_write(org_id, _echo=_echo, **fields)
+        applied = real_write(org_id, state, expected_version)
+        if applied and org_id == TEST_ORG_ID and state.get(key) != "prior failure":
+            seen.append(("set" if state.get(key) else "clear", on_loop,
+                         threading.current_thread().name))
+        return applied
 
-    monkeypatch.setattr(ha_mod, "_update_onboarding_state", _record)
+    monkeypatch.setattr(ha_mod, "_cas_write_onboarding_state", _record)
     # 1) successful capture -> the report half clears last-error off the loop.
     ok = client.post("/v1/sessions",
                      json={"conversation": _CONV, "harness": "claude"})
     assert ok.status_code == 200, ok.text[:300]
     deadline = time.monotonic() + 20.0
-    while (not any(kind == "clear" for _name, kind, _on_loop in seen)
+    while (not any(kind == "clear" for kind, _on_loop, _name in seen)
            and time.monotonic() < deadline):
         time.sleep(0.05)
     # 2) refused capture -> capture_session records last-error off the loop.
@@ -4119,15 +4121,14 @@ def test_capture_last_error_recording_runs_off_the_event_loop(
         json={"conversation": _CONV, "harness": "claude",
               "session_id": "s-13722-last-error"})
     assert refused.status_code == 402, refused.text[:300]
-    kinds = {kind for _name, kind, _on_loop in seen}
+    kinds = {kind for kind, _on_loop, _name in seen}
     assert kinds == {"clear", "set"}, seen
-    assert all(not on_loop for _name, _kind, on_loop in seen), seen
-    # #17817: the last-error write rides the dedicated REFUSAL lane (never the
-    # capture-write burst lane, which a capture burst parks for the whole
-    # stall); #13722's contract is unchanged — a dedicated capture pool, never
-    # the event loop.
-    assert all(
-        name.startswith(("tortoise-capture-write", "tortoise-capture-refusal"))
-        for name, _kind, _on_loop in seen), seen
+    assert all(not on_loop for _kind, on_loop, _name in seen), seen
+    lanes = {kind: name for kind, _on_loop, name in seen}
+    # #17742 moved the success clear onto the onboarding-write lane; #17817
+    # moved the refusal last-error write onto the dedicated refusal lane.
+    assert lanes["clear"].startswith("tortoise-onboarding-write"), seen
+    assert lanes["set"].startswith(
+        ("tortoise-capture-refusal", "tortoise-capture-write")), seen
     assert ha_mod._get_onboarding_state(TEST_ORG_ID).get(
         "session_capture_last_error_claude") == "quota boom"

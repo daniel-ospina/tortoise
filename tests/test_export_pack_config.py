@@ -257,7 +257,14 @@ class TestForeignKindsGuard:
         here would mask the foreign kind and wrongly pass.)"""
         from tortoise.hosted_api import _check_foreign_kinds
         from tortoise.hosted_backup import dump_graph
-        sdk._create_object("Contract 1", objectKind="tenant-ops:contract")
+        # A pre-v1.1 artifact predates both PackManifest and the current-kind
+        # create policy; seed the historical row directly.
+        sdk._get_proj()._upsert_object({
+            "id": "obj-foreign-contract",
+            "name": "Contract 1",
+            "objectKind": "tenant-ops:contract",
+            "object_kind": "tenant-ops:contract",
+        })
         dump = dump_graph(sdk._get_proj().g, graph_name="t")
         dump.pop("pack_config", None)  # pre-v1.1 artifact (no pack_config)
         with pytest.raises(ValueError, match="predates pack-config"):

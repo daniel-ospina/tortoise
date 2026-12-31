@@ -107,6 +107,18 @@ def _sdk(ha):
     return ha._make_sdk(namespace=_ORG)
 
 
+def _seed_historical_object(ha, oid, name, kind):
+    """Seed a stored row whose off-vocabulary kind the create door now refuses."""
+    sdk = _sdk(ha)
+    try:
+        sdk._get_proj()._upsert_object({
+            "id": oid, "name": name,
+            "objectKind": kind, "object_kind": kind,
+        })
+    finally:
+        sdk.close()
+
+
 def _scoped_key() -> dict:
     """A key holding a data-unrelated scope and NO ``graphs:read``.
 
@@ -121,7 +133,7 @@ def _scoped_key() -> dict:
 
 def test_objects_list_reads_back_what_the_write_door_created(tmp_path):
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        for name, kind in (("ACME", "organisation"), ("GROW", "goal")):
+        for name, kind in (("ACME", "goal"), ("GROW", "core:goal")):
             r = client.post("/v1/objects", json={"name": name, "objectKind": kind})
             assert r.status_code == 200, r.text
         r = client.get("/v1/objects")
@@ -139,8 +151,11 @@ def test_objects_list_filters_on_the_kind_the_write_door_writes(tmp_path):
     """`objectKind` is the write door's own property; a filter on any other name
     would answer an empty page for a graph full of the thing asked for."""
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
-        client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
+        other = client.post(
+            "/v1/objects", json={"name": "ACME", "objectKind": "core:plan"})
+        assert other.status_code == 200, other.text
+        grown = client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
+        assert grown.status_code == 200, grown.text
         r = client.get("/v1/objects", params={"kind": "goal"})
         assert r.status_code == 200, r.text
         body = r.json()
@@ -482,8 +497,8 @@ def test_layer_lists_still_read_an_off_vocabulary_kind_the_graph_carries(tmp_pat
 
     assert declared_layers("organisation") == frozenset()
     assert declared_layers("person") == frozenset()
-    with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
+        _seed_historical_object(ha, "obj-14592-acme", "ACME", "organisation")
         client.post("/v1/objects", json={"name": "GROW", "objectKind": "goal"})
         r = client.get("/v1/objects", params={"kind": "organisation"})
         assert r.status_code == 200, r.text
@@ -501,7 +516,9 @@ def test_layer_lists_admit_a_declared_kind_this_graph_does_not_carry(tmp_path):
     (``product-strategy:customer``, #16414) on a graph with zero rows of those kinds.
     """
     with _graph(str(tmp_path / "g.db")), _rest_client() as client:
-        client.post("/v1/objects", json={"name": "ACME", "objectKind": "organisation"})
+        other = client.post(
+            "/v1/objects", json={"name": "ACME", "objectKind": "core:plan"})
+        assert other.status_code == 200, other.text
         r = client.get("/v1/objects", params={"kind": "goal"})
         assert r.status_code == 200, r.text
         assert r.json()["objects"] == [], r.json()
@@ -532,7 +549,7 @@ def test_layer_lists_refuse_an_invented_NAMESPACE_but_read_a_carried_one(tmp_pat
     …and a namespaced kind the graph really holds is still readable (the
     fail-closed fix must not become a false block): both directions in one test.
     """
-    with _graph(str(tmp_path / "g.db")), _rest_client() as client:
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
         client.post("/v1/objects", json={"name": "ACME", "objectKind": "goal"})
         for route, kind in (("/v1/objects", "zzz:goal"),
                             ("/v1/subjects", "zzz:team"),
@@ -541,8 +558,8 @@ def test_layer_lists_refuse_an_invented_NAMESPACE_but_read_a_carried_one(tmp_pat
             r = client.get(route, params={"kind": kind})
             assert r.status_code == 400, (route, kind, r.text)
             assert "kind must be one of " in r.json()["detail"], r.json()
-        # A row the write door ACCEPTED under that spelling makes it readable.
-        client.post("/v1/objects", json={"name": "NS", "objectKind": "zzz:goal"})
+        # A row the graph CARRIES under that spelling makes it readable.
+        _seed_historical_object(ha, "obj-14592-ns", "NS", "zzz:goal")
         ok = client.get("/v1/objects", params={"kind": "zzz:goal"})
         assert ok.status_code == 200, ok.text
         assert [o["name"] for o in ok.json()["objects"]] == ["NS"], ok.json()
@@ -562,7 +579,7 @@ def test_layer_lists_treat_the_two_spellings_of_one_kind_as_one_kind(tmp_path):
     ⛔ An ARBITRARY namespace is a different vocabulary item and stays exact:
     `zzz:goal` must not pull in the bare `goal` rows.
     """
-    with _graph(str(tmp_path / "g.db")), _rest_client() as client:
+    with _graph(str(tmp_path / "g.db")) as ha, _rest_client() as client:
         # ⛔ BEFORE any write: the BARE spelling must be admitted on an EMPTY
         # graph. This is the discriminating assertion — with a row present the
         # `carried` arm admits the spelling on its own, so the rest of this test
@@ -577,7 +594,7 @@ def test_layer_lists_treat_the_two_spellings_of_one_kind_as_one_kind(tmp_path):
         client.post("/v1/subjects", json={"name": "Ops", "subjectKind": "team"})
         client.post("/v1/subjects", json={"name": "QA", "subjectKind": "core:team"})
         client.post("/v1/objects", json={"name": "ACME", "objectKind": "goal"})
-        client.post("/v1/objects", json={"name": "NS", "objectKind": "zzz:goal"})
+        _seed_historical_object(ha, "obj-14592-ns2", "NS", "zzz:goal")
 
         # The bare spelling is admitted (not a 400) and finds BOTH rows.
         for kind in ("team", "core:team"):
@@ -588,7 +605,7 @@ def test_layer_lists_treat_the_two_spellings_of_one_kind_as_one_kind(tmp_path):
         # ⛔ The CARRIED arm answers the equivalence too: a graph holding the
         # BARE off-vocabulary spelling must admit its `core:` form (the filter
         # would answer correctly for either, so refusing one is a pure over-block).
-        client.post("/v1/objects", json={"name": "BARE", "objectKind": "organisation"})
+        _seed_historical_object(ha, "obj-14592-bare", "BARE", "organisation")
         for kind in ("organisation", "core:organisation"):
             r = client.get("/v1/objects", params={"kind": kind})
             assert r.status_code == 200, (kind, r.text)

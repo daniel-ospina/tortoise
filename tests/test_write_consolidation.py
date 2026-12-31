@@ -99,8 +99,8 @@ class TestCreateEntity:
     def test_type_case_insensitive(self, sdk):
         node = sdk.create_entity("SUBJECT", "Case Team", subjectKind="team")["node"]
         assert node.get("subjectKind") == "team"
-        node2 = sdk.create_entity(" Object ", "Trim", objectKind="service")["node"]
-        assert node2.get("objectKind") == "service"
+        node2 = sdk.create_entity(" Object ", "Trim", objectKind="component")["node"]
+        assert node2.get("objectKind") == "component"
 
     def test_unknown_type_raises(self, sdk):
         with pytest.raises(ValueError, match="unknown type"):
@@ -125,7 +125,7 @@ class TestCreateEntity:
         exactly like the legacy create_event — extracted from props, stored as
         edges, NOT as string properties."""
         subj = sdk.create_entity("subject", "CS Team", subjectKind="team")["node"]
-        obj = sdk.create_entity("object", "Onboarding", objectKind="flow")["node"]
+        obj = sdk.create_entity("object", "Onboarding", objectKind="workflow")["node"]
         point = _make_point(sdk, content="customers churn in 30 days")
         doc = sdk.create_entity("document", "Q3 Report", documentKind="report")["node"]
         ev = sdk.create_entity(
@@ -154,8 +154,8 @@ class TestCreateEntity:
     def test_nested_props_coercion(self, sdk):
         """MCP-style props={'...'} dict is flattened (#218 convention)."""
         node = sdk.create_entity("object", "Coerced", props={
-            "objectKind": "service", "tier": "gold"})["node"]
-        assert node.get("objectKind") == "service"
+            "objectKind": "component", "tier": "gold"})["node"]
+        assert node.get("objectKind") == "component"
         assert node.get("tier") == "gold"
 
 
@@ -180,7 +180,7 @@ class TestUpdate:
         assert r2["version"] == 2
 
     def test_update_plain_entity_sets_props(self, sdk):
-        obj = sdk.create_entity("object", "Plain Entity", objectKind="service")["node"]
+        obj = sdk.create_entity("object", "Plain Entity", objectKind="component")["node"]
         r = sdk._update(obj["id"], tier="enterprise", sla="99.9")
         assert r.get("tier") == "enterprise"
         assert r.get("sla") == "99.9"
@@ -216,7 +216,7 @@ class TestUpdate:
         assert [r["id"] for r in sdk._query_points_by_tag("gamma")] == [p["id"]]
 
     def test_update_entity_via_legacy_alias(self, sdk):
-        obj = sdk.create_entity("object", "Alias Entity", objectKind="service")["node"]
+        obj = sdk.create_entity("object", "Alias Entity", objectKind="component")["node"]
         r = sdk.update_knowledge(obj["id"], tier="pro")
         assert r.get("tier") == "pro"
 
@@ -231,7 +231,7 @@ class TestDelete:
         assert sdk._delete(p["id"]) is False  # idempotent False on re-delete
 
     def test_delete_entity(self, sdk):
-        obj = sdk.create_entity("object", "Doomed Entity", objectKind="service")["node"]
+        obj = sdk.create_entity("object", "Doomed Entity", objectKind="component")["node"]
         assert sdk._delete(obj["id"]) is True
         assert sdk.get_entity(obj["id"]) == {}
 
@@ -311,7 +311,7 @@ class TestSupersede:
 class TestCreateEdge:
     def test_typed_structural_edge(self, sdk):
         p = _make_point(sdk, content="produces claim")
-        obj = sdk.create_entity("object", "Output", objectKind="artifact")["node"]
+        obj = sdk.create_entity("object", "Output", objectKind="Object")["node"]
         r = sdk._create_edge("produces", p["id"], obj["id"])
         assert r["created"] is True
         assert r["edge"] == {"relation": "produces", "from": p["id"], "to": obj["id"]}
@@ -324,8 +324,8 @@ class TestCreateEdge:
         assert _about_targets(sdk, p["id"], "aboutSubject") == [subj["id"]]
 
     def test_related_and_depends_on(self, sdk):
-        o1 = sdk.create_entity("object", "R1", objectKind="service")["node"]
-        o2 = sdk.create_entity("object", "R2", objectKind="service")["node"]
+        o1 = sdk.create_entity("object", "R1", objectKind="component")["node"]
+        o2 = sdk.create_entity("object", "R2", objectKind="component")["node"]
         assert sdk._create_edge("related", o1["id"], o2["id"])["created"] is True
         assert sdk._create_edge("dependsOn", o1["id"], o2["id"])["created"] is True
 
@@ -337,7 +337,7 @@ class TestCreateEdge:
     def test_operator_less_by_default(self, sdk):
         """Reification rule (v3.5 §8): structural edges carry NO operator."""
         p = _make_point(sdk, content="reify claim")
-        obj = sdk.create_entity("object", "Reify", objectKind="artifact")["node"]
+        obj = sdk.create_entity("object", "Reify", objectKind="Object")["node"]
         sdk._create_edge("uses", p["id"], obj["id"])
         ops = sdk._get_proj().g.query(
             "MATCH (n:Point {is_operator:true}) RETURN count(n)"
@@ -449,7 +449,7 @@ class TestNudges:
         assert len(set(candidates)) == len(candidates)  # no dupes
 
     def test_nudges_empty_when_no_candidates(self, sdk):
-        r = sdk.create_entity("object", "lonely object", objectKind="service")
+        r = sdk.create_entity("object", "lonely object", objectKind="component")
         assert r["nudges"] == []
 
     def test_nudges_not_enforced(self, sdk):
@@ -478,7 +478,7 @@ class TestEventAboutEdgesSemanticProxy:
         subj = sdk.create_entity("subject", "Customer Success Team",
                                  subjectKind="team")["node"]
         obj = sdk.create_entity("object", "Onboarding Flow",
-                                objectKind="flow")["node"]
+                                objectKind="workflow")["node"]
         point = _make_point(sdk, content="New customers churn within the first 30 days")
         doc = sdk.create_entity("document", "Q3 Onboarding Report",
                                 documentKind="report")["node"]
@@ -486,7 +486,7 @@ class TestEventAboutEdgesSemanticProxy:
         decoy_subj = sdk.create_entity("subject", "Legal Team",
                                        subjectKind="team")["node"]
         decoy_obj = sdk.create_entity("object", "Billing System",
-                                      objectKind="service")["node"]
+                                      objectKind="component")["node"]
 
         ev = sdk.create_entity(
             "event", "customer churn review", eventKind="meeting",
@@ -518,8 +518,8 @@ class TestEventAboutEdgesSemanticProxy:
     def test_about_name_resolution_picks_right_object(self, sdk):
         """Name resolution (legacy _create_about_edges) must resolve to the
         semantically right entity — not a decoy sharing tokens."""
-        sdk.create_entity("object", "Onboarding Flow", objectKind="flow")
-        sdk.create_entity("object", "Onboarding Billing", objectKind="service")
+        sdk.create_entity("object", "Onboarding Flow", objectKind="workflow")
+        sdk.create_entity("object", "Onboarding Billing", objectKind="component")
         ev = sdk.create_entity("event", "flow demo", eventKind="demo",
                                aboutObject="Onboarding Flow")["node"]
         targets = sdk._get_proj().g.query(
@@ -560,12 +560,23 @@ def _transport_context():
 
 @pytest.mark.timeout(600)  # Epic #1647 (PR #1684 CI-fix): MCP _get_sdk connect + the reaper kill-wait under CI load exceed the default 300s (2× observed). The handlers themselves run in <2s locally — the timeout is CI-contention headroom.
 class TestMcpHandlers:
+    def test_tortoise_create_entity_refuses_retired_object_kind(self):
+        from tortoise.mcp_server import tortoise_create_entity
+
+        result = tortoise_create_entity("object", "Unspecified design", props={
+            "objectKind": "product-strategy:architecture",
+        })
+        assert "node" not in result
+        assert "Choose objectKind by its definition" in result["error"]
+        assert "product-strategy:component" in result["error"]
+        assert "product-strategy:interface" in result["error"]
+
     def test_tortoise_create_entity_and_update_and_delete(self):
         from tortoise.mcp_server import (  # noqa: I001
             tortoise_create_entity, tortoise_delete, tortoise_update,
         )
         r = tortoise_create_entity("object", "Mcp Entity",
-                                   props={"objectKind": "service"})
+                                   props={"objectKind": "component"})
         assert "error" not in r, r
         assert "node" in r and "nudges" in r
         nid = r["node"]["id"]
@@ -622,7 +633,7 @@ class TestMcpHandlers:
         if "error" in p:
             pytest.skip("FalkorDB not available")
         obj = tortoise_create_entity("object", "Mcp Edge Object",
-                                     props={"objectKind": "artifact"})
+                                     props={"objectKind": "Object"})
         if "error" in obj:
             pytest.skip("FalkorDB not available")
         r = tortoise_create_edge(p["id"], obj["node"]["id"], "uses")

@@ -3136,7 +3136,7 @@ def _blank_unextractable_marked_turns(
 
 def _capture_turn_window(
     conversation: list[dict], cap: int = _CAPTURE_TURN_CAP,
-    *, clip_content: bool = True,
+    *, clip_content: bool = True, clip_role: bool = True,
 ) -> list[dict]:
     """Clip each turn's content to the stored-window cap, MARKED (#1532 D1).
 
@@ -3179,13 +3179,19 @@ def _capture_turn_window(
         # is the SAME normalization every consumer already applies to this value
         # (None -> "unknown", any non-str -> ``str()``), so coercing before the cap
         # changes no downstream output and makes the bound total.
-        t["role"] = _normalize_turn_role(t.get("role"))[:cap]
+        role = _normalize_turn_role(t.get("role"))
+        # Recovery (``clip_role=False``) re-extracts already-stored turns whose
+        # role grew past the cap only because redaction markup replaced a
+        # credential; clipping there would cut a stored role the writer kept.
+        # The coercion still runs, so a non-string role cannot unbounded-scan.
+        t["role"] = role[:cap] if clip_role else role
         out.append(t)
     return out
 
 
 def _capture_extraction_window(
-    conversation: list[dict], cap: int = _CAPTURE_TURN_CAP) -> list[dict]:
+    conversation: list[dict], cap: int = _CAPTURE_TURN_CAP, *,
+    clip_content: bool = True, clip_role: bool = True) -> list[dict]:
     """The SHARED extraction view of a capture conversation (#6246).
 
     ``_capture_turn_window`` is the STORED view: it clips (marking the cut,
@@ -3210,12 +3216,18 @@ def _capture_extraction_window(
     anchors quotes to those indices, so shortening the list would renumber
     every later turn.
     """
-    windowed = _capture_turn_window(conversation, cap)
+    windowed = _capture_turn_window(
+        conversation, cap, clip_content=clip_content, clip_role=clip_role)
     out: list[dict] = []
     for turn, win in zip(conversation, windowed, strict=True):
         raw = turn.get("content")
         content = raw if isinstance(raw, str) else ("" if raw is None else str(raw))
-        if len(content) > cap and not _extractable_sentences(win["content"]):
+        # Recovery feeds stored (already windowed) turns: a stored body can
+        # exceed cap only because redaction markup grew it, so detect a clipped
+        # turn by its marker instead of re-clipping / blanking on length.
+        clipped = ((len(content) > cap) if clip_content
+                   else bool(_split_truncation_marker(win["content"])[1]))
+        if clipped and not _extractable_sentences(win["content"]):
             win = {**win, "content": ""}
         out.append(win)
     return out
@@ -6149,7 +6161,9 @@ def _source_search_text(*, title: str | None = None,
 
 
 def _session_extraction_estimate(conversation: list[dict], *,
-                                 extractor: str | None = None) -> int:
+                                 extractor: str | None = None,
+                                 clip_content: bool = True,
+                                 clip_role: bool = True) -> int:
     """Pre-write fail-closed estimate of NEW non-episodic nodes a capture
     will produce. v2 (default, mirrors commit_session's TORTOISE_EXTRACTOR
     selection): 3 x sentence-cap — points + operators (<= points via Layer-1
@@ -6165,7 +6179,8 @@ def _session_extraction_estimate(conversation: list[dict], *,
     # otherwise a raw caller would count sentences the extractor never receives.
     # A no-op on the already-windowed input production passes.
     _transcript, est = _session_llm_transcript(  # est = sents*2
-        _capture_turn_window(conversation))
+        _capture_turn_window(conversation, clip_content=clip_content,
+                             clip_role=clip_role))
     return est // 2 * factor
 
 
@@ -15598,6 +15613,10 @@ class InvertedSupersedeWindow(ValueError):
         self.predecessor_valid_from = predecessor_valid_from
 
 
+class InvalidObjectKind(ValueError):
+    """A create request needs the caller to choose a current Object type."""
+
+
 class UnapprovedKindNamespace(ValueError):
     """#5475 — a kind write refused because it names a pack the graph lacks.
 
@@ -18701,6 +18720,7 @@ class _PreparedEntity:
     payload: dict | None = None
     role_holder: str | None = None
     holder_id: str | None = None
+    resolved_object_kind_id: str | None = None
     about: dict | None = None
 
 
@@ -32046,6 +32066,9 @@ class TortoiseSDK:
         model_override: object = None,
         token_budget: int | None = None,
         on_usage=None,
+        narrative_sink: list[str] | None = None,
+        clip_content: bool = True,
+        clip_role: bool = True,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -32357,7 +32380,9 @@ class TortoiseSDK:
         # budget default; explicit `piece_chars` keeps the legacy char bound)
         # receives documents >5,000 chars intact.
         conversation = _capture_turn_window(
-            conversation, clip_content=(extract_mode != "document"))
+            conversation,
+            clip_content=(extract_mode != "document" and clip_content),
+            clip_role=clip_role)
         # #4897: the v2 lane's turn view must not admit a cut turn whose only
         # content is the marker — the transcript lane already skips those.
         conversation = _blank_unextractable_marked_turns(conversation)
@@ -32415,6 +32440,11 @@ class TortoiseSDK:
                 "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
+        # The commit payload truncates S1 at 4,000 characters. Check the full
+        # text before releasing it to hosted capture, including the omitted tail.
+        story = None
+        if narrative_sink is not None and extract_mode == "session":
+            story = out.get("story_arc", payload.get("story_arc"))
         # Check the complete extraction before writing any of its entities
         # or points. A model can produce sensitive text absent from the input.
         proposed_points = payload.get("points") or []
@@ -32426,6 +32456,8 @@ class TortoiseSDK:
                 k: v for k, v in payload.items()
                 if k != "points" and v is not None and v != "" and v != [] and v != {}
             }
+            if isinstance(story, str) and story.strip() and story != payload.get("story_arc"):
+                _non_point["session_narrative"] = story
             if _non_point:
                 _ep.check_ep_write(
                     _json.dumps(_non_point, ensure_ascii=False, sort_keys=True, default=str)
@@ -32470,7 +32502,7 @@ class TortoiseSDK:
         # topical entities (the pinned Session-link contract: the Session's
         # aboutObject set is the resolved reference targets, nothing else).
         from .session_link import link_entity
-        from .subject_binding import bind_point_subjects, is_subject_kind
+        from .subject_binding import BOUND, bind_event_slots, bind_point_subjects, is_subject_kind
         # #1370 / #4934: kind→label routing at the WRITE seam. The extractor's
         # declared §5 Subject kinds must become `:Subject` nodes — otherwise
         # the Subject layer is unreachable (no aboutSubject target exists) and
@@ -33258,10 +33290,9 @@ class TortoiseSDK:
                     try:
                         _sb_outcomes = bind_point_subjects(
                             proj, self, point_id=pid, slots=pt.get("slots"))
-                        from .subject_binding import BOUND as _SB_BOUND
                         for _outcome in _sb_outcomes or ():
                             if (isinstance(_outcome, dict)
-                                    and _outcome.get("outcome") == _SB_BOUND
+                                    and _outcome.get("outcome") == BOUND
                                     and _outcome.get("target_id")):
                                 _sb_role = _outcome.get("role")
                                 if _sb_role in ("subject", "object"):
@@ -33733,6 +33764,22 @@ class TortoiseSDK:
                         (str(_written_ev_id), _ev_kind_written))
                 if source_key and _written_ev_id:
                     _record_write_link(source_key, _written_ev_id, "references")
+                if _written_ev_id and ev.get("slots"):
+                    # Slots are topics only. Feeding them to about_entities would
+                    # also drive the pack lifecycle fold.
+                    try:
+                        with _live_write_scope("create_entity"):
+                            outcomes = bind_event_slots(
+                                proj, self, event_id=_written_ev_id, slots=ev["slots"],
+                                from_record=(self._pg_record_scope() is not None
+                                             or self._has_unprojected_jsonl_writes()))
+                        for outcome in outcomes:
+                            if outcome["outcome"] == BOUND:
+                                _record_write_link(
+                                    _written_ev_id, outcome["target_id"],
+                                    "aboutSubject" if outcome["role"] == "subject" else "aboutObject")
+                    except Exception as exc:  # noqa: BLE001, RUF100
+                        warnings.append(f"Event topic binding failed for {_written_ev_id}: {exc}")
                 if event_props["about_entities"] and _written_ev_id:
                     try:
                         _eq = (
@@ -34045,6 +34092,8 @@ class TortoiseSDK:
                 warnings.append(
                     f"{type(_fp_exc).__name__}: document fingerprint not "
                     "recorded — the next identical ingest will re-extract")
+        if narrative_sink is not None and isinstance(story, str) and story.strip():
+            narrative_sink.append(story)
         return extracted, meta
 
     @_declares_apply_first_write_lane("_materialize_session_source")
@@ -34054,6 +34103,9 @@ class TortoiseSDK:
         event_id: str | None,
         now: str,
         conversation: list[dict[str, str]] | None = None,
+        *,
+        clip_content: bool = True,
+        clip_role: bool = True,
     ) -> None:
         """Materialize the typed session Source (#1352).
 
@@ -34164,7 +34216,8 @@ class TortoiseSDK:
         # ``_CAPTURE_EXECUTOR``; #4911 cycle 1). A redacted body is never fed
         # back through the window.
         redacted, _ = _redact_turn_contents(
-            _capture_turn_window(conversation or []))
+            _capture_turn_window(conversation or [], clip_content=clip_content,
+                                 clip_role=clip_role))
         transcript, _ = _session_llm_transcript(redacted)
         summary, topics = _session_source_metadata(transcript)
         content_hash = (
@@ -35485,9 +35538,7 @@ class TortoiseSDK:
                 # decisions onto one ordering key (`decision_lifecycle`).
                 _stamp = _now_iso()
                 if _cache_denial is not None or not _ev_resident:
-                    _sel_sink: list | None = (
-                        [] if _cache_denial is not None and self._pg_record_scope() is not None
-                        else None)
+                    _sel_sink: list | None = [] if self._pg_record_scope() is not None else None
                     _sel_committed = self._journal_entity_mutation(
                         "Event", to_id, "revise", _record_sink=_sel_sink,
                         state={"endedAt": _stamp, "status": "live"})
@@ -35499,6 +35550,16 @@ class TortoiseSDK:
                     if _sel_committed is not True or not _record_sink_confirmed(_sel_sink):
                         if _cache_denial is not None:
                             _raise_cache_fold_quota_exceeded(_cache_denial)
+                        if _sel_committed is True:
+                            from .exceptions import WriteNotLandedError
+
+                            raise WriteNotLandedError(
+                                to_id,
+                                getattr(_proj_sel, "graph_name", None),
+                                operation="link_entities(selectedIn)",
+                                record="EntityMutated",
+                                record_committed=True,
+                            )
                         from .live_write import raise_write_not_landed
                         raise_write_not_landed(
                             to_id, getattr(_proj_sel, "graph_name", None), [],
@@ -80337,6 +80398,7 @@ class TortoiseSDK:
                        _release_entity_lock=None,
                        _provenance_source_url: str | None = None,
                        _provenance_source_kind: str | None = None,
+                       _resolved_object_kind_id: str | None = None,
                        _notify_ep_committed: bool = False,
                        _event_rejected_out: list[bool] | None = None) -> dict | tuple[dict, object]:
         """Generic entity creation. Applies to graph via projection
@@ -80462,7 +80524,7 @@ class TortoiseSDK:
         if label == "Object" and "objectKind" in props:
             event["object_kind"] = props["objectKind"]
             if "kindConceptId" not in event:
-                _kcid = self._resolve_sdk_kind_concept_id(
+                _kcid = _resolved_object_kind_id or self._resolve_sdk_kind_concept_id(
                     props["objectKind"], table="object",
                 )
                 if _kcid:
@@ -80820,6 +80882,8 @@ class TortoiseSDK:
                     raise_write_not_landed(
                         id_val, getattr(proj, "graph_name", None), _ce_ws,
                         operation=f"create_{label.lower()}")
+                # On the append path a refused fold leaves a replayable EventRecorded
+                # line even though the caller receives QuotaExceededError (#17771).
                 if _ce_committed is not True or not _record_sink_confirmed(_decision_sink):
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
                 if _notify_ep_committed:
@@ -81769,6 +81833,106 @@ class TortoiseSDK:
             return set(known_kinds(_bucket))
         except Exception:  # noqa: BLE001, RUF100 — a refusal must never fail on this
             return set()
+
+    def _validate_object_create_kind(
+        self, props: dict, *, installed_provider: Callable[[], frozenset[str] | None] | None = None,
+    ) -> str | None:
+        """Require a current Object kind before resolving or writing the entity."""
+        from difflib import get_close_matches
+
+        from .skos_kind_resolver import (
+            CORE_OBJECT_TYPES_SCHEME,
+            OBJECT_KIND_TO_CONCEPT_ID,
+            SCHEME_IDS,
+        )
+
+        camel_kind = named_kind(props.get("objectKind"))
+        snake_kind = named_kind(props.get("object_kind"))
+        if camel_kind and snake_kind and camel_kind != snake_kind:
+            raise InvalidObjectKind(
+                "Object creation refused because objectKind and object_kind "
+                "give different types. Pass objectKind once with the type you mean."
+            )
+        kind = camel_kind or snake_kind
+        if kind is None:
+            props.pop("object_kind", None)
+            return None
+        cache = self._get_proj()._active_concept_cache()
+        if cache is None:
+            raise ValueError(
+                "Object creation refused because the current Object types could "
+                "not be loaded. Retry once the type vocabulary is available."
+            )
+        scheme_id = SCHEME_IDS[CORE_OBJECT_TYPES_SCHEME]
+        catalog = {concept.slug: concept for concept in cache.concepts_in_scheme(scheme_id)}
+        short_kind = kind.casefold()
+        matches = [item for slug, item in catalog.items()
+                   if kind == slug or short_kind == slug.partition(":")[2].casefold()]
+        core_match = len(matches) == 1 and matches[0].slug.startswith("core:")
+        approved = None
+        if not core_match:
+            approved = installed_provider() if installed_provider else _installed_namespaces_for_gate(self)
+        refusal = self._unapproved_kind_refusal("objectKind", kind, approved)
+        if refusal is not None:
+            raise refusal
+        namespaces = approved | {"core"} if approved is not None else None
+        allowed = {
+            slug: concept for slug, concept in catalog.items()
+            if namespaces is None or slug.partition(":")[0] in namespaces
+        }
+        matches = [item for item in matches if item.slug in allowed]
+        if len(matches) > 1:
+            preferred_id = OBJECT_KIND_TO_CONCEPT_ID.get(kind)
+            preferred = [item for item in matches if item.id == preferred_id]
+            if preferred:
+                matches = preferred
+        if len(matches) == 1:
+            concept = matches[0]
+            for key in ("kindConceptId", "kind_concept_id"):
+                supplied = props.get(key)
+                if supplied is None:
+                    props.pop(key, None)
+                elif not isinstance(supplied, str) or supplied.strip() != concept.id:
+                    raise InvalidObjectKind(
+                        f"Object creation refused because the supplied type ID "
+                        f"does not match `{kind}`. Omit the type ID and resubmit."
+                    )
+            props.pop("object_kind", None)
+            props["objectKind"] = kind
+            return concept.id
+
+        label_matches = cache.resolve_by_label(kind, scheme_id=scheme_id)
+        suggestions = [item.slug for item in matches or label_matches if item.slug in allowed]
+        if not matches:
+            for item in label_matches:
+                namespace = item.slug.partition(":")[0]
+                near_misses = item.behavior.get("nearMisses")
+                if not isinstance(near_misses, (list, tuple)):
+                    continue
+                for name in near_misses:
+                    if not isinstance(name, str):
+                        continue
+                    slug = name if ":" in name else f"{namespace}:{name}"
+                    if slug in allowed and slug not in suggestions:
+                        suggestions.append(slug)
+        if not suggestions:
+            names = {slug.partition(":")[2].casefold() for slug in allowed}
+            for name in get_close_matches(
+                kind.rsplit(":", 1)[-1].casefold(), names, cutoff=0.75
+            ):
+                suggestions.extend(slug for slug in allowed
+                                   if slug.partition(":")[2].casefold() == name)
+        choices = " ".join(
+            f"`{slug}` means {allowed[slug].definition}"
+            if allowed[slug].definition else f"`{slug}`."
+            for slug in suggestions[:3]
+        )
+        raise InvalidObjectKind(
+            f"Object creation refused because `{kind}` does not identify a current "
+            "Object type for this graph. Choose objectKind by its definition and resubmit. "
+            f"{choices + ' ' if choices else ''}"
+            "If the type is unknown, omit objectKind."
+        )
 
     def _entity_identity_for(self, label: str, name: str, *,
                              explicit_id: str | None = None) -> str:
@@ -87117,6 +87281,9 @@ class TortoiseSDK:
         # Fail-open (#1934): a guard that raised would refuse a write that
         # landed before it existed, so every failure degrades to "no guard".
         _guard = None
+        declared_object_types = {
+            key: props[key] for key in ("objectKind", "object_kind") if key in props
+        } if t == "object" else {}
         # ⛔ ONLY THE EXACT TOKEN IS A CONTROL; every other value stays a PROP.
         # `intent` is a plausible data key (the battery envelopes carry one), and
         # this door is reached by `**(props or {})` from the MCP tools and the
@@ -87156,6 +87323,17 @@ class TortoiseSDK:
                 _guard_exc,
             )
             _guard = None
+        # Bundle routing and validation must use the same installed-pack snapshot.
+        installed_provider = _dry_run.installed if _dry_run else None
+        if _guard is not None and _guard.changed and declared_object_types:
+            from .kind_layers import entity_route
+
+            declared_kind = named_kind(declared_object_types.get("objectKind"))
+            declared_kind = declared_kind or named_kind(declared_object_types.get("object_kind"))
+            if entity_route(declared_kind) != "subject":
+                self._validate_object_create_kind(
+                    declared_object_types, installed_provider=installed_provider
+                )
         # ── #9964: the KIND decides the layer, then REPORT the disagreement ───
         # One authority answers which layer a kind is declared on; a kind that
         # belongs exclusively to the other entity layer ROUTES this write there
@@ -87283,6 +87461,10 @@ class TortoiseSDK:
                 if not isinstance(_role_holder, str) or not _role_holder.strip():
                     raise ValueError("holdsRole needs a holder (a Subject id or name)")
                 prepared.role_holder = _role_holder
+        if t == "object":
+            prepared.resolved_object_kind_id = self._validate_object_create_kind(
+                props, installed_provider=installed_provider
+            )
         if t in ("subject", "object"):
             prepared.payload = _entity_door_props(
                 f"{t}Kind", name, _with_folded_entity_name(name, dict(props))
@@ -87723,6 +87905,7 @@ class TortoiseSDK:
                         is_episodic=is_episodic,
                         _status_lands=_status_lands,
                         _release_entity_lock=_obj_lock.release,
+                        _resolved_object_kind_id=prepared.resolved_object_kind_id,
                         _notify_ep_committed=_obj_created,
                         _provenance_source_url=_provenance_source_url,
                         _provenance_source_kind=_provenance_source_kind,
@@ -97695,8 +97878,11 @@ class TortoiseSDK:
                 return False
         for s, t in pairs:
             _edge_sink: list | None = (
-                [] if _cache_denial is not None and relation in ("consideredIn", "selectedIn")
-                and self._pg_record_scope() is not None else None)
+                []
+                if relation in ("consideredIn", "selectedIn")
+                and self._pg_record_scope() is not None
+                else None
+            )
             _rc = self._emit_event(
                 "DirectEdgeCreated",
                 record_sink=_edge_sink,
@@ -97717,6 +97903,16 @@ class TortoiseSDK:
             if _rc is not True or not _record_sink_confirmed(_edge_sink):
                 if _cache_denial is not None:
                     _raise_cache_fold_quota_exceeded(_cache_denial)
+                if _rc is True:
+                    from .exceptions import WriteNotLandedError
+
+                    raise WriteNotLandedError(
+                        f"{s['value']}->{t['value']}:{relation}",
+                        getattr(proj, "graph_name", None),
+                        operation="create_edge",
+                        record="DirectEdgeCreated",
+                        record_committed=True,
+                    )
                 return False
         self._mark_cache_skipped_write()
         if _cache_denial is not None:

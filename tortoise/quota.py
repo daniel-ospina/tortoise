@@ -149,13 +149,9 @@ MAX_OPERATORS = 500
 # events/sources caps close.
 # TWO further per-entry growths are deliberately NOT bounded here, because
 # neither adds a graph node and both are pre-existing on surfaces of their own:
-# ``Point.slots`` nested lists grow the EVENT JOURNAL (one
-# EntityBindingRefused/EntityLinked record per slot entry,
-# ``bind_point_subjects``), and ``ProvenanceRef.spans`` grows the property
-# above. (``CommitEvent.slots`` is validated but never written — the write
-# phase consumes ``Point.slots`` only, ``hosted_api.py:16461``.) Recorded so
-# the next reader does not mistake this cap set for "the commit payload is
-# fully bounded".
+# Point and Event slots can grow the journal by one EntityBindingRefused
+# or EntityLinked record per entry. ProvenanceRef.spans grows the property
+# above. These caps bound node counts, not the entire commit payload.
 MAX_EVENTS = 500
 MAX_SOURCES = 500
 MAX_PROVENANCE_REFS = 500

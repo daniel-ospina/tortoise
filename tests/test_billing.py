@@ -4267,7 +4267,7 @@ class TestTeamInfoBillingSurface:
         tenant = TortoiseSDK(os.path.join(tmp_path, "billing_api.db"),
                              namespace=org_id)
         try:
-            tenant._create_object("acme", objectKind="org")
+            tenant._create_object("acme")
             r = billing_client["client"].get(
                 "/v1/team", headers=billing_client["headers"])
             assert r.status_code == 200, r.text
