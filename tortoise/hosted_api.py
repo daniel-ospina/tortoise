@@ -16060,6 +16060,10 @@ async def health():
     except Exception:  # a monitoring read must never 5xx
         loop_blocks = None
     try:
+        write_pool = _monitoring.write_pool_snapshot()
+    except Exception:  # A failed observation must not fail liveness.
+        write_pool = None
+    try:
         write_stages = _monitoring.write_stage_latency_snapshot()
     except Exception as exc:  # a monitoring read must never 5xx
         write_stages = {"error": f"write_stages unreadable: "
@@ -16158,6 +16162,7 @@ async def health():
             # i.e. a capacity signature nothing here could name. Reported, never
             # folded into `status` — see `_capacity_health`'s docstring.
             "capacity": _capacity_health(),
+            "write_pool": write_pool,
             "write_stages": write_stages}
 
 
@@ -23520,7 +23525,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     def _schedule_release(owner: str) -> None:
         """Off-loop a best-effort ledger release (never block the event loop).
 
-        ``control_plane_worker("write").submit(...)`` returns a pre-failed
+        ``control_plane_worker("write-cleanup").submit(...)`` returns a pre-failed
         future carrying ``_WorkerBacklogFull`` rather than raising when the
         backlog is full, so inspect the future's outcome and fall back to the
         loop executor with a warning log instead of dropping the release.
@@ -23548,7 +23553,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             fb.add_done_callback(_log_fb)
 
         try:
-            fut = _monitoring.control_plane_worker("write").submit(
+            fut = _monitoring.control_plane_worker("write-cleanup").submit(
                 _monitoring.confine_context(
                     lambda: _idem_store.release(_idem_fp, owner)
                 )
@@ -23953,9 +23958,10 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `asyncio.to_thread` write above exists to hold.
     if _credential_is_agent(org) and not org.get("graph_id"):
         try:
-            await _write_offload(
-                lambda: _maybe_file_harness_connected(org["org_id"]),
-                op="write.create_point.onboarding")
+            await run_control_plane_call(
+                _monitoring.confine_context(lambda: _maybe_file_harness_connected(org["org_id"])),
+                op="write.create_point.onboarding", pool="write-cleanup",
+                timeout=write_offload_timeout_s())
         except Exception as exc:  # fail-open post-commit bookkeeping (#3670)
             _logger.warning(
                 "post-commit harness-connected observation skipped: %s",
@@ -35018,7 +35024,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 _ep.check_ep_write(_json.dumps(_sess_meta, ensure_ascii=False, sort_keys=True, default=str))
             return [_ep.check_ep_write(text) for text in _capture_turn_texts(windowed)]
 
-        turn_scopes = await _write_offload(check_turns, op="write.session.check_turns")
+        try:
+            turn_scopes = await run_control_plane_call(
+                _monitoring.confine_context(check_turns), op="write.session.check_turns",
+                pool="capture-check", timeout=write_offload_timeout_s())
+        except ControlPlaneOffloadError as exc:
+            raise _graph_unavailable(exc) from None
     if gate_only:
         raise _CaptureEntryGatesSatisfied()
 
