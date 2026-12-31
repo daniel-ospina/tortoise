@@ -333,9 +333,58 @@ def test_out_of_order_subscription_update_then_checkout_emits_once(
     assert _webhook(tc, monkeypatch, updated).status_code == 200
     assert _webhook(tc, monkeypatch, checkout).status_code == 200
     started = [e for e in events if e["event"] == "subscription_started"]
+    assert started, events
+    # Both Stripe events for the one activation share the same deterministic
+    # PostHog uuid, so PostHog collapses them to one event.
+    expected_uuid = str(uuid.uuid5(
+        uuid.NAMESPACE_URL, "tortoise:sub_o:subscription_started:pro"))
+    assert {e["uuid"] for e in started} == {expected_uuid}
+
+
+def test_checkout_retry_after_applied_webhook_still_emits(registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='pro', t.stripe_customer_id='cus_cr'",
+        params={"id": org_id})
+    monkeypatch.setattr(StripeClient, "get_subscription", lambda self, sid: dict(FIXTURE_SUB))
+    event = {
+        "type": "checkout.session.completed", "id": "evt_17903_checkout_retry",
+        "data": {"object": {
+            "client_reference_id": org_id, "customer": "cus_cr",
+            "customer_details": {"email": "owner@example.com"},
+            "subscription": "sub_cr", "currency": "usd",
+            "metadata": {"org_id": org_id, "user_id": UID,
+                         "price_id": "price_200proMM"},
+        }},
+    }
+    assert _webhook(tc, monkeypatch, event).status_code == 200
+    started = [e for e in events if e["event"] == "subscription_started"]
     assert len(started) == 1, events
     assert started[0]["uuid"] == str(uuid.uuid5(
-        uuid.NAMESPACE_URL, "tortoise:sub_o:subscription_started:pro"))
+        uuid.NAMESPACE_URL, "tortoise:sub_cr:subscription_started:pro"))
+
+
+def test_subscription_activation_retry_emits_with_previous_incomplete_status(
+        registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='pro', t.stripe_customer_id='cus_ar', "
+        "t.subscription_id='sub_ar'", params={"id": org_id})
+    event = {
+        "type": "customer.subscription.updated", "id": "evt_17903_act_retry",
+        "data": {
+            "object": {
+                "id": "sub_ar", "customer": "cus_ar", "status": "active",
+                "currency": "usd", "current_period_end": 9999999999,
+                "metadata": {"user_id": UID},
+                "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+            },
+            "previous_attributes": {"status": "incomplete"},
+        },
+    }
+    assert _webhook(tc, monkeypatch, event).status_code == 200
+    started = [e for e in events if e["event"] == "subscription_started"]
+    assert len(started) == 1, events
 
 
 def test_retry_after_applied_upgrade_recovers_previous_tier_from_event(

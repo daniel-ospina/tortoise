@@ -73382,19 +73382,36 @@ def _previous_tier_from_event(event: dict) -> str | None:
         return None
 
 
+def _previous_status_from_event(event: dict) -> str | None:
+    """Previous subscription status from ``data.previous_attributes``."""
+    data = event.get("data") if isinstance(event, dict) else None
+    prev = data.get("previous_attributes") if isinstance(data, dict) else None
+    status = prev.get("status") if isinstance(prev, dict) else None
+    return status if isinstance(status, str) and status else None
+
+
 def _paid_conversion_event(
-    etype: str, previous_tier: str | None, new_tier: object
+    etype: str,
+    previous_tier: str | None,
+    new_tier: object,
+    *,
+    activation_retry: bool = False,
 ) -> str | None:
-    """Pick the paid-conversion event name, or None when not a conversion."""
+    """Pick the paid-conversion event name, or None when not a conversion.
+
+    ``checkout.session.completed`` always names ``subscription_started``: an
+    out-of-order duplicate is collapsed by the deterministic PostHog event
+    uuid (subscription id + event + tier), never by inferring from the stored
+    tier, which is already updated on a retry after an applied-but-unclaimed
+    delivery.
+    """
     if not _is_paid_tier(new_tier):
         return None
     if etype == "checkout.session.completed":
-        # Out-of-order delivery: subscription.updated may already have moved
-        # the org onto this tier (and emitted its event). Same tier -> skip.
-        if previous_tier == new_tier:
-            return None
         return "subscription_started"
     if etype == "customer.subscription.updated":
+        if activation_retry:
+            return "subscription_started"
         if not previous_tier or previous_tier == new_tier:
             return None
         if not _is_paid_tier(previous_tier):
@@ -73627,14 +73644,22 @@ async def webhooks_stripe(request: Request):
             # deduped (first-seen marker + deterministic PostHog event uuid).
             try:
                 previous_tier = prev_tier
+                activation_retry = False
                 if (etype == "customer.subscription.updated"
                         and previous_tier == tier):
                     # A retry after an apply whose post-apply marker claim
                     # failed sees the store already updated; recover the prior
-                    # tier from the Stripe event itself.
-                    previous_tier = (_previous_tier_from_event(event)
-                                     or previous_tier)
-                conversion = _paid_conversion_event(etype, previous_tier, tier)
+                    # tier from the Stripe event itself, or treat a prior
+                    # non-active status as a paid-activation retry.
+                    recovered = _previous_tier_from_event(event)
+                    if recovered:
+                        previous_tier = recovered
+                    elif _previous_status_from_event(event) in (
+                            "incomplete", "incomplete_expired"):
+                        activation_retry = True
+                conversion = _paid_conversion_event(
+                    etype, previous_tier, tier,
+                    activation_retry=activation_retry)
                 if conversion:
                     meta = data.get("metadata")
                     meta = meta if isinstance(meta, dict) else {}
