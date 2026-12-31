@@ -1245,18 +1245,27 @@ def _start_deferred_capture(proj, sdk, session_id, lane):
 
 
 def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
-                                diag, sdk, attempt,
-                                work=None, journal_baseline=None, narrative=None) -> None:
+                                diag, sdk, attempt, work=None,
+                                journal_baseline=None, narrative=None, *,
+                                recovery: bool = False) -> tuple[bool, bool]:
     """Write the terminal capture outcome, then finalize and journal it (#14280).
 
     Runs on the capture pool as a tracked concurrent future. If the request
     awaiter is cancelled while this is in flight, the worker still records the
     successful outcome and journals it with any collected diagnostic. The
     attempt's completion callback observes that before deciding cleanup.
+
+    Returns ``(matched, journal_ok)``: whether the SET matched a live Session,
+    and whether the terminal journal carrier landed. A Session deleted mid-flight
+    matches nothing, so the caller must not journal a terminal carrier for it:
+    a `SessionRecorded` emitted after the delete re-creates the Session on a
+    journal rebuild.
     """
-    result = None
+    matched = False
+    query_ok = False
+    journal_ok = True
     try:
-        result = proj.g.query(
+        rows = proj.g.query(
             "MATCH (s:Session {id:$sid}) "
             "SET s.capture_ok=$ok, "
             "    s.capture_extractor=$extractor, "
@@ -1276,20 +1285,27 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
             # attempt collected none; a session that never had one
             # stays absent, because FalkorDB deletes on ``SET null``.
             "    s.capture_diagnostics=coalesce($diag, "
-            "s.capture_diagnostics) RETURN s.id",
+            "s.capture_diagnostics) "
+            "RETURN count(s)",
             params={"sid": session_id, "ok": ok,
-                    "extractor": extractor, "diag": diag})
+                    "extractor": extractor, "diag": diag}).result_set
+        query_ok = True
+        matched = bool(rows and rows[0][0])
         if attempt is not None:
             attempt.mark_finalized()
     finally:
         # A cache failure must still reach the caller for phase cleanup and
         # disclosure, but cannot erase a completed extraction from the record.
-        if result is None or result.result_set:
-            _record_capture_outcome(sdk, session_id, ok, extractor, diag)
-    if not result.result_set:
-        return
-    if narrative is not None:
+        # A Session deleted mid-flight matches nothing: journaling a terminal
+        # carrier for it would re-create the Session on a journal rebuild.
+        if not query_ok or matched:
+            journal_ok = _record_capture_outcome(
+                sdk, session_id, ok, extractor, diag,
+                recovery_terminal=recovery)
+    if matched and narrative is not None:
         records, writes = [], []
+        if recovery:
+            narrative = {**narrative, "recovery_terminal": True}
         try:
             journalled = sdk._emit_event(
                 NARRATIVE_RECORD_TYPE, record_sink=records, write_sink=writes,
@@ -1303,13 +1319,15 @@ def _run_capture_terminal_write(proj, session_id: str, ok, extractor: str,
     # The checkpoint completion rides the same worker as the terminal write so
     # an awaiter cancellation can no longer skip it and leave a pending window
     # behind a landed success.
-    if (work is not None and ok and journal_baseline is not None
+    if (work is not None and matched and journal_ok and ok
+            and journal_baseline is not None
             and sdk._journal_write_failures == journal_baseline):
         try:
             work.commit()
         except Exception:  # pragma: no cover - bookkeeping hiccup
             _logger.exception(
                 "capture checkpoint commit failed (session %s)", session_id)
+    return matched, journal_ok
 
 
 def _write_attempted_session(write_turns, proj, sdk, *args, **kwargs):
@@ -1346,25 +1364,31 @@ def _write_attempted_session(write_turns, proj, sdk, *args, **kwargs):
         return write_turns(proj, sdk, *args, on_session_merged=confirm_opening, **kwargs)
 
 
-def _record_capture_outcome(sdk, session_id, ok, extractor, diag):
+def _record_capture_outcome(sdk, session_id, ok, extractor, diag, *,
+                            recovery_terminal: bool = False) -> bool:
     # A rebuild must retain retry eligibility and supersede it on success.
     # Omit absent diagnostics to mirror the live coalesce (#15541).
     outcome = {"id": session_id, "capture_ok": ok, "capture_extractor": extractor}
     if diag is not None:
         outcome["capture_diagnostics"] = diag
+    extra = {"recovery_terminal": True} if recovery_terminal else {}
     try:
         sink = []
-        sdk._emit_event("SessionRecorded", record_sink=sink, **outcome)
-        if ((ok or extractor in ("v2", "m2")) and (not sink or not _capture_record_landed(sink[0]))
+        emitted = sdk._emit_event("SessionRecorded", record_sink=sink,
+                                  **outcome, **extra)
+        if sink and _capture_record_landed(sink[0]):
+            return True
+        if ((ok or extractor in ("v2", "m2"))
+                and (not sink or not _capture_record_landed(sink[0]))
                 and sdk._pg_record_scope() is not None):
             if extractor in ("v2", "m2"):
                 # A diagnostic can be the reason the record refused the
                 # outcome. Confirm the verdict alone before eviction.
                 verdict = []
                 sdk._emit_event("SessionRecorded", record_sink=verdict, id=session_id,
-                                capture_ok=ok, capture_extractor=extractor)
+                                capture_ok=ok, capture_extractor=extractor, **extra)
                 if verdict and _capture_record_landed(verdict[0]):
-                    return
+                    return True
             if ok:
                 # The record may still say the last attempt failed. Keep the
                 # completion and its diagnostic together for the next replay.
@@ -1372,20 +1396,27 @@ def _record_capture_outcome(sdk, session_id, ok, extractor, diag):
                 if diag is not None:
                     fallback["capture_diagnostics"] = diag
                 pending = []
-                sdk._emit_event("SessionRecorded", record_sink=pending, id=session_id, **fallback)
+                sdk._emit_event("SessionRecorded", record_sink=pending,
+                                id=session_id, **fallback, **extra)
                 if pending and _capture_record_landed(pending[0]):
-                    return
+                    return True
                 if diag is not None:
                     # The record can refuse the success flag and the
                     # diagnostic independently. Keep proof of completion.
                     pending_bare = []
                     sdk._emit_event("SessionRecorded", record_sink=pending_bare,
-                                    id=session_id, capture_pending_success=extractor)
+                                    id=session_id, capture_pending_success=extractor,
+                                    **extra)
                     if pending_bare and _capture_record_landed(pending_bare[0]):
-                        return
+                        return True
             _logger.error("Session %s outcome was not recorded", session_id)
+            return False
+        # No Postgres record scope (or a non-extracting refusal): the emit's
+        # own return is the only durable-store signal.
+        return emitted is not False
     except Exception:  # pragma: no cover - journal hiccup
         _logger.exception("capture outcome journal append failed (session %s)", session_id)
+        return False
 
 
 async def _mark_capture_extraction_phase(proj, session_id: str, phase: str,
@@ -19118,7 +19149,8 @@ async def _async_record_write_op(
 
 
 async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
-                               harness: str | None = None) -> None:
+                               harness: str | None = None, *,
+                               recovery: bool = False) -> None:
     """Write a capture's MEASURED cost onto the durable per-period ledger.
 
     #3843 (lane B7, owner-decided): ``harness`` is the SERVER-RESOLVED capture
@@ -19178,11 +19210,13 @@ async def _emit_capture_ledger(org_id: str, session_id: str, meta: dict,
         # #5045: the SAME measured token counts ride the ledger as the
         # analytics row — carried from ``_cost_props``, never re-derived from
         # cost. WORKLOAD only; the spend ceiling never reads them.
-        await asyncio.to_thread(
-            record_capture_usage, org_id,
-            cost_usd=float(_cost_props.get("cost_usd") or 0.0),
-            tokens_in=int(_cost_props.get("prompt_tokens") or 0),
-            tokens_out=int(_cost_props.get("completion_tokens") or 0))
+        # Measure operator work in analytics without debiting customer allowance.
+        if not recovery:
+            await asyncio.to_thread(
+                record_capture_usage, org_id,
+                cost_usd=float(_cost_props.get("cost_usd") or 0.0),
+                tokens_in=int(_cost_props.get("prompt_tokens") or 0),
+                tokens_out=int(_cost_props.get("completion_tokens") or 0))
     except Exception as e:  # noqa: BLE001, RUF100 — never block a committed capture
         _alert_unmetered("capture_ledger", org_id, e)
         return
@@ -32815,6 +32849,10 @@ def _background_capture_embeds_async(fn):
     return _wrapped
 
 
+class _RecoveryIneligible(RuntimeError):
+    """The stored session stopped being a recovery candidate at admission."""
+
+
 @_background_capture_embeds_async
 @counts_capture_ops_async  # #3359: count graph ops for the whole capture
 @_checkpoint.hosted
@@ -32824,7 +32862,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                                 _graph_ops: GraphOpsCounter | None = None,
                                 deferred_resume: bool = False,
                                 gate_only: bool = False,
-                                ingest_charged: bool = False) -> dict:
+                                ingest_charged: bool = False, *,
+                                recovery: bool = False) -> dict:
     """The capture pipeline (gates + writes). Shared by the REST endpoint and
     the ``tortoise_session_capture`` MCP tool (mcp_server.py) so the two
     surfaces can never drift on gate order.
@@ -33029,13 +33068,18 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # home in any stored turn (stored-source parity; over-window turns are
     # accepted and clipped here — the old 422 is removed, D1 contract change;
     # the clip marks what it cut, #4897).
-    windowed = _capture_turn_window(body.conversation)
+    # Recovery reconstructs the conversation from stored turns that were
+    # already windowed and redacted once: clipping them again would mint a
+    # false truncation marker when redaction markup grew a complete turn.
+    windowed = _capture_turn_window(
+        body.conversation, clip_content=not recovery, clip_role=not recovery)
     # #6246: the SHARED extraction view, built ONCE and handed to whichever
     # lane runs below, so a clipped turn with nothing to say contributes no
     # unit to EITHER the m2 transcript lane or the default v2 lane. The STORED
     # turns (`windowed`) keep their clipped text — this is the copy only the
     # extractors see.
-    extraction = _capture_extraction_window(body.conversation)
+    extraction = _capture_extraction_window(
+        body.conversation, clip_content=not recovery, clip_role=not recovery)
 
     # P1 #1529 (D3): empty/blank conversation fails closed BEFORE any write —
     # whole-conversation transcript emptiness (of the STORED window, the exact
@@ -33316,6 +33360,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # retryable paused lane, and a later re-POST plans the delta again.
         work = None
 
+    if recovery and (store_only or not retry_failed_capture or
+                     prior_capture_extractor not in (None, "v2")):
+        raise _RecoveryIneligible("session no longer eligible for recovery")
     # Extraction-aware estimate (pre-write, fail-closed count) — review P2,
     # PR #976: the points quota counts NON-episodic Points only, and turn
     # Points/Session/Event are episodic — the estimate is the EXTRACTED set
@@ -33342,7 +33389,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # binds fail-closed on `max_points` presence + the allowance dimensions;
     # the vacuous `max_sessions` check is gone (#4010).
     if (not session_existed or retry_failed_capture) and not store_only:
-        est = _session_extraction_estimate(extraction if work and work.continuation else windowed)
+        est = _session_extraction_estimate(
+            extraction if work and work.continuation else windowed,
+            clip_content=not recovery, clip_role=not recovery)
         from tortoise.quota import count_org_usage
         # #4625 leg 72: this read is a SYNC full-graph FalkorDB count, and the
         # SDK it needs was itself resolved with `_data_sdk(org)` — tenancy
@@ -33918,67 +33967,78 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 attempt.finish_inline()
             raise
 
-    # Preserve prior outcomes. In particular a partial v2 attempt must
-    # never become eligible for a fresh M2 extraction.
-    deferred_lane = None
-    if _capture_cache_denial is not None and not session_existed:
-        deferred_lane = (_CAPTURE_EXTRACTOR_LANE_PAUSED if processing_pause
-                         else _store_only_lane(no_provider, extract_enabled,
-                                               credit_paused)
-                         if store_only else SESSION_DEFERRED_LANE)
-    elif record_enabled and not session_existed and not store_only and _capture_lane() == "v2":
-        # The opening record must survive refusal of both terminal writes.
-        # Reserve NULL for legacy captures with no recorded outcome.
-        repair_outcome = {"capture_ok": False, "capture_extractor": "v2"}
-    elif first_extraction and (
-            unstarted or not record or record.get("capture_ok") is not False
-            or record.get("capture_extractor") != SESSION_DEFERRED_LANE):
-        # Restore a graph-only or locally witnessed deferral in the record
-        # before risking a lost graph acknowledgement.
-        deferred_lane = SESSION_DEFERRED_LANE
-    if record_enabled and repair_outcome and repair_outcome["capture_ok"] is False:
-        write_turns = functools.partial(_write_attempted_session, write_turns)
-    try:
-        _capture_write = await _record_write(
-            "session",
-            write_turns,
-            proj,
-            sdk,
-            session_id,
-            windowed,
-            now=now,
-            harness=capture_harness,
-            capture_lane=body.capture_lane,
-            client_captured_at=body.client_captured_at,
-            client_captured_at_source=body.client_captured_at_source,
-            source=body.source,
-            actor_user_id=_actor_uid, machine_id=body.machine_id,
-            model=body.model, session_existed=session_existed,
-            # #13134: the gate's cache-fold verdict, carried as DATA into the write
-            # lane, which runs in its own context.
-            cache_fold_denial=_capture_cache_denial, deferred_lane=deferred_lane,
-            prior_session=prior_session, graph_resident=graph_resident,
-            record_attribution=record if session_existed else None,
-            repair_outcome=repair_outcome,
-            embed_fn=_embed_turns,
-        )
-    except _CaptureAttributionUnavailable as exc:
-        raise HTTPException(
-            status_code=503, detail="Could not read capture attribution. Retry shortly."
-        ) from exc
-    if unstarted and _capture_write["session_recorded"]:
-        # Only the confirmed replacement deferral retires this proof.
-        await asyncio.to_thread(unstarted.unlink, missing_ok=True)
-    if work and work.reframe:
-        await _run_off_loop(
-            _CAPTURE_WRITE_EXECUTOR, sdk._materialize_session_source, session_id,
-            _session_capture_event_id(session_id), now, body.conversation)
-        await asyncio.to_thread(work.record_window)
-    _turn_texts = _capture_write["turn_texts"]
-    _capture_redactions = _capture_write["redacted_total"]
-    held = _capture_write.get("prior_turns_held")
-    if held is not None:
-        prior_turn_count = held
+    if recovery:
+        # A re-POST replaces the stored window and can delete a longer tail.
+        # This job owns extraction only. Never rewrite historical turns.
+        from tortoise.sdk import _capture_turn_texts_with_redactions
+
+        _turn_texts, _redaction_counts = await asyncio.to_thread(
+            _capture_turn_texts_with_redactions, windowed)
+        _capture_redactions = sum(_redaction_counts.values())
+        _capture_write = None
+        deferred_lane = None
+    else:
+        # Preserve prior outcomes. In particular a partial v2 attempt must
+        # never become eligible for a fresh M2 extraction.
+        deferred_lane = None
+        if _capture_cache_denial is not None and not session_existed:
+            deferred_lane = (_CAPTURE_EXTRACTOR_LANE_PAUSED if processing_pause
+                             else _store_only_lane(no_provider, extract_enabled,
+                                                   credit_paused)
+                             if store_only else SESSION_DEFERRED_LANE)
+        elif record_enabled and not session_existed and not store_only and _capture_lane() == "v2":
+            # The opening record must survive refusal of both terminal writes.
+            # Reserve NULL for legacy captures with no recorded outcome.
+            repair_outcome = {"capture_ok": False, "capture_extractor": "v2"}
+        elif first_extraction and (
+                unstarted or not record or record.get("capture_ok") is not False
+                or record.get("capture_extractor") != SESSION_DEFERRED_LANE):
+            # Restore a graph-only or locally witnessed deferral in the record
+            # before risking a lost graph acknowledgement.
+            deferred_lane = SESSION_DEFERRED_LANE
+        if record_enabled and repair_outcome and repair_outcome["capture_ok"] is False:
+            write_turns = functools.partial(_write_attempted_session, write_turns)
+        try:
+            _capture_write = await _record_write(
+                "session",
+                write_turns,
+                proj,
+                sdk,
+                session_id,
+                windowed,
+                now=now,
+                harness=capture_harness,
+                capture_lane=body.capture_lane,
+                client_captured_at=body.client_captured_at,
+                client_captured_at_source=body.client_captured_at_source,
+                source=body.source,
+                actor_user_id=_actor_uid, machine_id=body.machine_id,
+                model=body.model, session_existed=session_existed,
+                # #13134: the gate's cache-fold verdict, carried as DATA into the write
+                # lane, which runs in its own context.
+                cache_fold_denial=_capture_cache_denial, deferred_lane=deferred_lane,
+                prior_session=prior_session, graph_resident=graph_resident,
+                record_attribution=record if session_existed else None,
+                repair_outcome=repair_outcome,
+                embed_fn=_embed_turns,
+            )
+        except _CaptureAttributionUnavailable as exc:
+            raise HTTPException(
+                status_code=503, detail="Could not read capture attribution. Retry shortly."
+            ) from exc
+        if unstarted and _capture_write["session_recorded"]:
+            # Only the confirmed replacement deferral retires this proof.
+            await asyncio.to_thread(unstarted.unlink, missing_ok=True)
+        if work and work.reframe:
+            await _run_off_loop(
+                _CAPTURE_WRITE_EXECUTOR, sdk._materialize_session_source, session_id,
+                _session_capture_event_id(session_id), now, body.conversation)
+            await asyncio.to_thread(work.record_window)
+        _turn_texts = _capture_write["turn_texts"]
+        _capture_redactions = _capture_write["redacted_total"]
+        held = _capture_write.get("prior_turns_held")
+        if held is not None:
+            prior_turn_count = held
 
     async def _account_capture(meta: dict, extracted: list) -> None:
         # Log audit event — P1 #1529 (D4): a committed capture must never 500
@@ -34003,8 +34063,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         if (not session_existed or (retry_failed_capture and not store_only
                                     and _capture_cache_denial is None)
                 or len(windowed) > prior_turn_count):
-            await _async_record_write_op(org)
-            await _emit_capture_ledger(org["org_id"], session_id, meta, capture_harness)
+            if not recovery:
+                await _async_record_write_op(org)
+            await _emit_capture_ledger(org["org_id"], session_id, meta,
+                                       capture_harness, recovery=recovery)
             await _abuse_record_points(_audit_request, org, len(body.conversation) + len(extracted))
 
     def _append_replay_refusal(warnings: list[str]) -> None:
@@ -34033,7 +34095,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # starts, including the graph receipt and orphan sweep (#17656).
         from tortoise.write_verb import STATUS_PARTIAL
 
-        merged = _capture_write["session_merged"]
+        merged = False if recovery else _capture_write["session_merged"]
         replay = session_existed and not retry_failed_capture
         deferred = not store_only and not replay
         warnings = []
@@ -34102,7 +34164,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 return fn(*args, **kwargs)
 
             return retry
-
         def run(*args, **kwargs):
             if deferred_lane is not None and not _capture_write["session_recorded"]:
                 raise HTTPException(
@@ -34235,6 +34296,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 event_id,
                 now,
                 body.conversation,
+                clip_content=not recovery,
+                clip_role=not recovery,
             )
             _session_source_linked = bool(event_id)
         except Exception:
@@ -34597,6 +34660,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     master=tenant_master,
                     attempt=attempt,
                     narrative_sink=stories,
+                    clip_content=not recovery,
+                    clip_role=not recovery,
                 )
             except TimeoutError:
                 # A deadline-aborted attempt is ABANDONED, not a raise-shaped
@@ -35074,7 +35139,11 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 point_ids = [_capture_turn_id(session_id, i)
                              for i in range(len(windowed))]
             if isinstance(extracted, list):
-                point_ids += [p.get("id") for p in extracted if p.get("id")]
+                # MINTED ids only: a dedup-folded entry resolved to a Point an
+                # earlier session owns, and sweeping that id would delete that
+                # session's memory (the id is in `extracted` but this capture
+                # wrote nothing there).
+                point_ids += _capture_minted_ids(extracted)
             point_ids = list(dict.fromkeys(point_ids))
             if point_ids:
                 # Each destructive query carries the session-absence check INSIDE
@@ -35213,6 +35282,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # `except`/`suppress` — the receipt write, the bucket count, the receipt
         # clear — stay on `_run_off_loop`: wrapping them would duplicate an arm they
         # already have. Either way a COMMITTED capture still 200s (#14086 review, P2).
+        # A historical recovery preserves the original capture receipt: writing
+        # a fresh timestamp would reactivate a harness the user turned off. It
+        # still runs the session-alive re-check and orphan sweep below.
         alive_now = await _run_off_loop_fail_open(_session_alive)
         if alive_now is _DISPATCH_FAILED:
             # FAIL-OPEN IN THE SAME DIRECTION AS A FAILED READ: the receipt follows
@@ -35241,9 +35313,10 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # (#7500's own mechanism) — measured, not assumed: the receipt write
                 # does land where the receipt tests read it. Named here because an
                 # undeclared residual is how the next reviewer re-finds it.
-                await _run_off_loop(
-                    _CAPTURE_EXECUTOR, _update_onboarding_state,
-                    org["org_id"], _echo=False, **{receipt_key: now})
+                if not recovery:
+                    await _run_off_loop(
+                        _CAPTURE_EXECUTOR, _update_onboarding_state,
+                        org["org_id"], _echo=False, **{receipt_key: now})
                 # #3520: the `session_capture_last_error_<harness>` clear used to sit
                 # HERE, before `_capture_ok` was known — which is exactly how an
                 # extraction failure cleared its own error. It now rides the outcome,
@@ -35277,34 +35350,36 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     # though THIS session's Session vanished. A failed count
                     # read leaves the receipt (fail-open; the next delete's
                     # reconcile self-heals).
-                    try:
-                        bucket_empty = await _run_off_loop(
-                            _CAPTURE_EXECUTOR, _session_count_by_harness,
-                            proj, capture_harness) == 0
-                    except Exception:
-                        bucket_empty = False
-                    if bucket_empty:
-                        cleared = False
-                        with suppress(Exception):
-                            # #4625: write-only — this return is discarded, and
-                            # this is the same per-capture hot path as the
-                            # receipt write above.
-                            await _run_off_loop(
-                                _CAPTURE_EXECUTOR, _update_onboarding_state,
-                                org["org_id"], _echo=False, **{receipt_key: None})
-                            cleared = True
-                        if cleared:
-                            extraction_warnings.append(
-                                "session deleted during capture — capture "
-                                "receipt cleared")
+                    bucket_empty = True
+                    if not recovery:
+                        try:
+                            bucket_empty = await _run_off_loop(
+                                _CAPTURE_EXECUTOR, _session_count_by_harness,
+                                proj, capture_harness) == 0
+                        except Exception:
+                            bucket_empty = False
+                        if bucket_empty:
+                            cleared = False
+                            with suppress(Exception):
+                                # #4625: write-only — this return is discarded, and
+                                # this is the same per-capture hot path as the
+                                # receipt write above.
+                                await _run_off_loop(
+                                    _CAPTURE_EXECUTOR, _update_onboarding_state,
+                                    org["org_id"], _echo=False, **{receipt_key: None})
+                                cleared = True
+                            if cleared:
+                                extraction_warnings.append(
+                                    "session deleted during capture — capture "
+                                    "receipt cleared")
+                            else:
+                                extraction_warnings.append(
+                                    "session deleted during capture — capture "
+                                    "receipt clear failed (next delete reconciles)")
                         else:
                             extraction_warnings.append(
-                                "session deleted during capture — capture "
-                                "receipt clear failed (next delete reconciles)")
-                    else:
-                        extraction_warnings.append(
-                            "session deleted during capture — capture receipt "
-                            "retained (sessions remain in this harness bucket)")
+                                "session deleted during capture — capture receipt "
+                                "retained (sessions remain in this harness bucket)")
                     swept = await _run_off_loop_fail_open(_sweep_orphaned_writes)
                     if swept is _DISPATCH_FAILED:
                         extraction_warnings.append(
@@ -35749,12 +35824,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # would hide the partial write) — so a capture that extracted nothing
         # cleared its own failure and the dashboard showed a clean pill.
         #
-        # The clear STILL happens on every other 2xx (a store-only capture, a
-        # replay, a clean success): "only when extraction succeeded" is the
-        # failure-side rule, and neither a keyless capture (#3892 — STORED, only
-        # extraction skipped, never a fault) nor a replay performed an attempt that
-        # could have failed. Only a GENUINE attempt that did not fully succeed sets
-        # a detail.
         _attempted_extraction = (
             not store_only and (not session_existed or retry_failed_capture))
         # #3892: what THIS attempt RECORDS on the Session. A keyed attempt records
@@ -35821,6 +35890,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # legacy-replay instead of re-attempting. Additive warning names the
             # residue.
             _terminal_written = True
+            _terminal_journal_ok = True
             _diag_text = None
             try:
                 # ⛔ #10893 (second cycle): a graph round trip INLINE on the single
@@ -35842,18 +35912,30 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
                         _capture_extractor_record, _diag_text, sdk, attempt,
-                        work, _journal_failures_before, narrative)
-                    await asyncio.wrap_future(cfut)
+                        work, _journal_failures_before, narrative, recovery=recovery)
+                    _terminal_written, _terminal_journal_ok = await asyncio.wrap_future(cfut)
                 else:
-                    await _run_off_loop(
+                    # Direct/MCP callers without an attempt keep the legacy
+                    # inline path unchanged, sharing the one terminal-write
+                    # statement (and its Cypher census site).
+                    _terminal_written, _terminal_journal_ok = await _run_off_loop(
                         _CAPTURE_WRITE_EXECUTOR, _run_capture_terminal_write,
                         proj, session_id, _capture_ok_record,
                         _capture_extractor_record, _diag_text, sdk, None,
-                        work, _journal_failures_before, narrative)
+                        work, _journal_failures_before, narrative, recovery=recovery)
+                if not _terminal_written:
+                    # The SET matched no live Session — it was deleted during
+                    # the capture. Nothing downstream may journal a terminal
+                    # carrier for it: a `SessionRecorded` after the delete
+                    # re-creates the Session on a journal rebuild.
+                    extraction_warnings.append(
+                        "capture_ok state write matched no live session")
             except Exception as exc:  # pragma: no cover - graph hiccup
                 _terminal_written = False
                 extraction_warnings.append(
                     f"capture_ok state write failed: {type(exc).__name__}")
+            if recovery and not _terminal_journal_ok and state is not None:
+                state["journal_failures"] = 1
             if state is not None and _terminal_written:
                 # #3129: the outcome is recorded — an abandonment from here on can
                 # no longer leave the NULL→replay shape (nothing below suspends).
@@ -35896,6 +35978,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # capture's DELTA (``_journal_failures_before``), not the lifetime counter.
         _capture_journal_failures = (
             sdk._journal_write_failures - _journal_failures_before)
+        if recovery and state is not None:
+            state["journal_failures"] = max(
+                _capture_journal_failures, state.get("journal_failures", 0))
         if _capture_journal_failures > 0:
             extraction_warnings.append(
                 _journal_write_failure_warning(_capture_journal_failures))
@@ -35952,11 +36037,19 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # ONE write per request, with a detail only for a genuine attempt that did
         # not fully succeed.
         try:
-            await _record_capture_last_error_off_loop(
-                org["org_id"], capture_harness,
-                hosted_capture_last_error(
-                    safe_errors, skipped, error_ref=capture_error_ref)
-                if (not _capture_ok and _attempted_extraction) else None)
+            if not recovery and _attempted_extraction and (not _capture_ok or _terminal_written):
+                _err_key = _capture_last_error_key(capture_harness)
+                await _record_capture_error_outcome(
+                    org, session_id, capture_harness,
+                    None if _capture_ok else hosted_capture_last_error(
+                        safe_errors, skipped, error_ref=capture_error_ref),
+                    prior_error=_onboard_state.get(_err_key),
+                    prior_owner=(_onboard_state.get(
+                        f"_capture_error_owner_{capture_harness}")
+                        if _err_key else None),
+                    prior_gen=(_onboard_state.get(
+                        f"_capture_error_generation_{capture_harness}")
+                        if _err_key else None))
         except Exception:
             _logger.exception(
                 "capture last-error state write failed (non-fatal)")
@@ -36399,7 +36492,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
 # harness is kept, first-writer-wins), NOT a server observation of the harness
 # (#3700; see tortoise/capture_receipts.py).
 # session_capture_last_error_{harness} carries the last
-# non-2xx attempt's detail (the per-harness failure sub-line). Both are
+# refusal or failed extraction detail. Both are
 # REGISTERED onboarding state keys (Task 11's registration table) — an
 # unregistered key would be silently dropped by the _update_onboarding_state
 # allowlist filter.
@@ -36421,18 +36514,7 @@ def _record_capture_last_error(org_id: str, harness: str | None,
                                detail: str | None) -> None:
     """Set (detail) or clear (None) the per-harness last-attempt failure key.
     Called on every non-2xx (set) EXCEPT the #3060 capacity 429 and the #3129
-    in-flight 409 — server conditions, not org capture failures — and every
-    2xx (cleared).
-
-    #3520: the 2xx half is no longer unconditional. It is called ONCE per
-    capture request, from the handler's single outcome point, with a detail
-    ONLY for a genuine extraction attempt that did not fully succeed
-    (``tortoise.hosted_errors.hosted_capture_last_error``) and ``None``
-    everywhere else — a clean
-    success, a replay, or a store-only capture (#3892/#4258: nothing ran, so
-    nothing failed). The clear-on-2xx site in the receipt block is gone; two
-    writers of one fact is how a status surface came to read "processed" for a
-    capture that had just cleared its own failure.
+    in-flight 409. Extraction results use _record_capture_error_outcome.
     """
     key = _capture_last_error_key(harness)
     if key is None:
@@ -36447,6 +36529,50 @@ def _record_capture_last_error(org_id: str, harness: str | None,
     # ``_update_onboarding_state``; #4661 made the probe reuse its connection
     # and sample the registry once).
     _update_onboarding_state(org_id, _echo=False, **{key: detail})
+
+
+async def _record_capture_error_outcome(org, session_id, harness, detail, *,
+                                  prior_error=None, prior_owner=None,
+                                  prior_gen=None,
+                                  recovery=False, legacy_error_ref=None):
+    """Keep the private owner separate from the sanitized dashboard string."""
+    import hashlib
+    import secrets
+
+    key = _capture_last_error_key(harness)
+    if key is None:
+        return
+    owner = hashlib.sha256(_capture_session_key(org, session_id).encode()).hexdigest()
+    owner_key = f"_capture_error_owner_{harness}"
+    gen_key = f"_capture_error_generation_{harness}"
+
+    def update(state):
+        if detail is not None:
+            state[key] = detail
+            state[owner_key] = owner
+            state[gen_key] = secrets.token_hex(8)
+            return
+        current = state.get(key)
+        if recovery:
+            # Pre-migration errors have no owner. Match the full quoted reference.
+            previous = state.get(owner_key)
+            if previous != owner and not (
+                    previous is None and legacy_error_ref and
+                    f"(ref: {legacy_error_ref})" in (current or "")):
+                return
+        elif (current != prior_error
+              or state.get(owner_key) != prior_owner
+              or state.get(gen_key) != prior_gen):
+            # A healthy live capture clears the error it observed at admission,
+            # never a newer write. Match the owner identity and the per-write
+            # generation too: identical sanitized text from another session or
+            # a refusal is still a different failure.
+            return
+        state[key] = None
+        state.pop(owner_key, None)
+        state.pop(gen_key, None)
+
+    await _mutate_jsonb_state_cas_off_loop(org["org_id"], update, describe="capture outcome")
 
 
 async def _record_capture_last_error_off_loop(
@@ -57297,6 +57423,11 @@ _SECTION_ANALYTICS_VALUES = {"config", "prompt", "both", "setup"}
 
 
 def _get_onboarding_state(org_id: str) -> dict:
+    state = _read_onboarding_state(org_id)
+    return {k: v for k, v in state.items() if not k.startswith("_capture_error_")}
+
+
+def _read_onboarding_state(org_id: str) -> dict:
     """Read onboarding_state — Supabase ``teams.onboarding_state`` (jsonb,
     migration 0006) in Supabase mode, registry Org node (JSON string) for
     selfhost.
@@ -57568,7 +57699,10 @@ def _capture_gate_resolution(org: dict) -> tuple[bool, str, dict]:
     ``_get_onboarding_state`` auto-materializes defaults, but that write is
     idempotent, so abandoning the worker on a bound miss is safe.
     """
-    state = _get_onboarding_state(org["org_id"])
+    # Internal snapshot: keep the private error-owner markers so a live outcome
+    # can compare the owner identity of the error it observed at admission, not
+    # only its displayed text (two sessions can share sanitized error text).
+    state = _read_onboarding_state(org["org_id"])
     recording_ok, rec_layer = _session_recording_allowed(org, state)
     return recording_ok, rec_layer, state
 
@@ -57842,8 +57976,15 @@ def _write_jsonb_fields_cas(org_id: str, fields: dict) -> None:
     materialized, or carrying a passed-in version into ``_write_onboarding_state``.
     """
     def _mutate(state: dict) -> None:
+        import secrets
         for k, v in fields.items():
             state[k] = v
+            # Request refusals replace the last error without an extraction owner;
+            # rotate the generation token so an in-flight success cannot clear it.
+            if k.startswith("session_capture_last_error_"):
+                h = k.removeprefix("session_capture_last_error_")
+                state.pop("_capture_error_owner_" + h, None)
+                state["_capture_error_generation_" + h] = secrets.token_hex(8)
 
     _mutate_jsonb_state_cas(
         org_id, _mutate, describe=f"fields {sorted(fields)}")

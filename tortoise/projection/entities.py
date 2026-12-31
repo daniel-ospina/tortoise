@@ -5316,11 +5316,22 @@ class _EntityHandlers:
             if _annotator_value_ok(uid):
                 sets.append("s.actor_user_id=coalesce(s.actor_user_id, $uid)")
                 params["uid"] = uid
-        r = self.g.query(
-            f"MERGE (s:Session {{id:$sid}}) SET {', '.join(sets)} "
-            "RETURN count(s)",
-            params=params,
-        )
+        # A recovery can race with deletion after updating the live Session.
+        # Its terminal record may update an existing Session during replay.
+        # Both clauses stay literal so the :Session writer inventory
+        # (tools/session_retrofit_audit.py) still attributes this site.
+        if ev.get("recovery_terminal") is True:
+            r = self.g.query(
+                f"MATCH (s:Session {{id:$sid}}) SET {', '.join(sets)} "
+                "RETURN count(s)",
+                params=params,
+            )
+        else:
+            r = self.g.query(
+                f"MERGE (s:Session {{id:$sid}}) SET {', '.join(sets)} "
+                "RETURN count(s)",
+                params=params,
+            )
         return int(r.result_set[0][0]) if r.result_set else 0
 
     def _link_session(self, session_id: str, point_id: str) -> None:
