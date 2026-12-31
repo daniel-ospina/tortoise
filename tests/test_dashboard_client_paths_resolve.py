@@ -119,10 +119,6 @@ UNVERIFIABLE_SITES = {
     ("authAction", "path"): 1,
     ("fetch", "path"): 1,
     ("api", "url"): 1,
-    # PermissionsPanel probes config and hides itself on unsupported servers
-    # (404/501). Its read and mutation wrappers build the suffix at runtime.
-    ("api", "ROOT"): 2,
-    ("api", "/v1/permissions/public-endpoints/{}/test POST"): 1,
     # `fetch(`${API_BASE}${path}`)` — the `api()` wrapper's own body, forwarding the value
     # it was called with. A template whose path is built entirely from a single parameter has
     # no literal path to check; the call sites that supply it are checked.
@@ -554,17 +550,6 @@ def _is_forwarding(call: _Call) -> bool:
     return call.kind == "template" and bool(parts) and all(p == "" for p in parts)
 
 
-def _optional_permissions_call(source: Path, call: _Call) -> bool:
-    # A leading ROOT hole is a dynamic upstream prefix, not a Pages path.
-    return (
-        source == SRC / "PermissionsPanel.jsx"
-        and call.name == "api"
-        and call.kind == "template"
-        and call.segments[0] == ""
-        and call.holes[:1] == ["ROOT"]
-    )
-
-
 def _client_calls() -> list[_Call]:
     """Every server-reaching call site in the dashboard client whose path is a LITERAL.
 
@@ -584,7 +569,7 @@ def _client_calls() -> list[_Call]:
             method = _auth_action_method() if name == "authAction" else _http_method(text, end)
             line = text.count("\n", 0, offset) + 1
             call = _Call(name, segments, method, line, kind, holes)
-            if _is_api_call(call) and not _is_forwarding(call) and not _optional_permissions_call(source, call):
+            if _is_api_call(call) and not _is_forwarding(call):
                 calls.append(call)
     return calls
 
@@ -608,11 +593,7 @@ def _unverifiable_sites() -> list[tuple[str, str]]:
             else:
                 method = _auth_action_method() if name == "authAction" else _http_method(text, end)
                 call = _Call(name, segments, method, 0, kind, holes)
-                if _optional_permissions_call(source, call):
-                    root = re.search(r"""^const\s+ROOT\s*=\s*['"]([^'"]+)['"]\s*;?\s*$""", text, re.M)
-                    assert root, f"unreadable permissions prefix in {source}"
-                    found.append((name, root[1] + call.path.removeprefix("{}") + " " + method))
-                elif _is_api_call(call) and _is_forwarding(call):
+                if _is_api_call(call) and _is_forwarding(call):
                     found.append((name, "forwarded path"))
     return found
 
