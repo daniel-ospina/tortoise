@@ -18017,7 +18017,7 @@ def _mechanism_conflicts_for_pairs(proj, pairs, *, record_sdk=None):
                 "WHERE a.id IN $ids AND (b.id IN $ids OR b.eventId IN $ids) "
                 "AND a.op_type IS NULL "
                 "AND (a.is_operator IS NULL OR a.is_operator = false) "
-                "RETURN a.id, coalesce(b.id, b.eventId), type(r)"
+                "RETURN a.id AS src, coalesce(b.id, b.eventId) AS tgt, type(r) AS rel"
             ),
             strict=True))
         _bare_queries["Event"] = (
@@ -18026,12 +18026,11 @@ def _mechanism_conflicts_for_pairs(proj, pairs, *, record_sdk=None):
             "AND (b.id IN $ids OR b.eventId IN $ids) "
             "AND a.op_type IS NULL "
             "AND (a.is_operator IS NULL OR a.is_operator = false) "
-            "RETURN coalesce(a.id, a.eventId), coalesce(b.id, b.eventId), type(r)"
+            "RETURN coalesce(a.id, a.eventId) AS src, coalesce(b.id, b.eventId) AS tgt, type(r) AS rel"
         )
-        for _q in _bare_queries.values():
-            for _a, _b, _t in proj.g.query(
-                    _q, params={"ids": sorted(ids)}).result_set:
-                bare.append((_a, _b, _t))
+        bare = [tuple(row) for row in proj.g.query(
+            " UNION ALL ".join(_bare_queries.values()), params={"ids": sorted(ids)}
+        ).result_set]
     if record_sdk is not None:
         rec_pop, rec_bare = record_sdk._mechanism_population_in_record(ids)
         for _oid, (_otype, _priced) in rec_pop.items():
@@ -18238,16 +18237,15 @@ def _live_operator_mechanism_pairs(proj, ids):
         "RETURN DISTINCT o.id, o.op_type, o.direction, "
         "coalesce(q.id, q.eventId), r.idx"
     )
-    for _q in _op_queries.values():
-        for _oid, _otype, _odir, _qid, _idx in proj.g.query(
-                _q, params={"ids": sorted(ids)}).result_set:
-            slots = rows.setdefault(_oid, (_otype, _odir, {}))[2]
-            if _qid not in slots:
-                slots[_qid] = _idx
-            elif slots[_qid] is None:
-                continue                       # already unknown: stays unknown
-            elif _idx is None or _idx < slots[_qid]:
-                slots[_qid] = _idx
+    for _oid, _otype, _odir, _qid, _idx in proj.g.query(
+            " UNION ALL ".join(_op_queries.values()), params={"ids": sorted(ids)}).result_set:
+        slots = rows.setdefault(_oid, (_otype, _odir, {}))[2]
+        if _qid not in slots:
+            slots[_qid] = _idx
+        elif slots[_qid] is None:
+            continue                       # already unknown: stays unknown
+        elif _idx is None or _idx < slots[_qid]:
+            slots[_qid] = _idx
     return _operator_slots_to_priced(rows)
 
 
@@ -62645,19 +62643,12 @@ class TortoiseSDK:
         — a change to the BFS shape updates both call sites in lockstep. Returns
         ``(op_ids, claim_ids)``."""
         ids = list(point_ids)
-        # #7927: the mutated node may be ANY epistemic label (`:Subject` /
-        # `:Object` / `:Event` are factor participants too, #7853). Anchor the
-        # id lookup per label PRESENT (Point first — the hot path stays one
-        # anchored query) instead of the old `:Point`-only pattern, which
-        # missed every operator whose input is a non-:Point node.
-        _labels = epistemic_labels_of(proj.g, sorted(ids, key=str)) if ids else []
-        # One undirected traversal covers both operator inputs and the
-        # reverse link from a mitigation to its operator.
-        rows = epistemic_sweep(
-            proj.g,
+        # Keep each id lookup label-indexed. Combining the traversals avoids
+        # probing for labels first and still follows mitigation edges both ways.
+        queries = epistemic_label_queries(
             "MATCH (p:{label})-[:IMPL|NAND]-(op:Point {is_operator:true}) "
-            "WHERE p.id IN $ids RETURN DISTINCT op.id",
-            {"ids": ids}, labels=_labels)
+            "WHERE p.id IN $ids RETURN DISTINCT op.id")
+        rows = proj.g.query(" UNION ALL ".join(queries), params={"ids": ids}).result_set
         op_ids = list(dict.fromkeys(r[0] for r in rows))
         claim_ids: list[str] = []
         if op_ids:
@@ -99020,15 +99011,16 @@ class TortoiseSDK:
             # The record owns the binding. Project it only when both nodes
             # are resident, appending atomically for overlapping batches.
             for s, t in pairs:
-                rows = proj.g.query(
-                    f"MATCH (s:{s['label']}), (m:{t['label']}) "
-                    "WHERE coalesce(s.id, s.eventId) = $src AND coalesce(m.id, m.eventId) = $tgt "
-                    "MERGE (s)-[r:hasMember]->(m) "
-                    "SET r.carrierTokens = CASE WHEN $token IN coalesce(r.carrierTokens, []) "
-                    "THEN r.carrierTokens ELSE coalesce(r.carrierTokens, []) + [$token] END "
-                    "RETURN count(r)",
-                    params={"src": s["value"], "tgt": t["value"], "token": carrier_token},
-                ).result_set
+                with _live_write_scope("create_edge"):
+                    rows = proj.g.query(
+                        f"MATCH (s:{s['label']}), (m:{t['label']}) "
+                        "WHERE coalesce(s.id, s.eventId) = $src AND coalesce(m.id, m.eventId) = $tgt "
+                        "MERGE (s)-[r:hasMember]->(m) "
+                        "SET r.carrierTokens = CASE WHEN $token IN coalesce(r.carrierTokens, []) "
+                        "THEN r.carrierTokens ELSE coalesce(r.carrierTokens, []) + [$token] END "
+                        "RETURN count(r)",
+                        params={"src": s["value"], "tgt": t["value"], "token": carrier_token},
+                    ).result_set
                 if not rows or not rows[0][0]:
                     break
             else:
