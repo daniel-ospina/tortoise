@@ -777,6 +777,7 @@ function SettingsTab(props) {
   const githubFocusCounterRef = React.useRef(0)
   const [hostedCatalogRows, setHostedCatalogRows] = React.useState([])
   const [openHostedSource, setOpenHostedSource] = React.useState(null)
+  const [openHostedSeq, setOpenHostedSeq] = React.useState(0)
   const connectRestoreFnRef = React.useRef(null)
   const githubReturnElRef = React.useRef(null)
   const hostedTriggerElRef = React.useRef(null)
@@ -967,6 +968,7 @@ function SettingsTab(props) {
           : (typeof document !== 'undefined' ? document.querySelector(`[data-integration-row="${row.id}"] button`) : null))
       hostedTriggerElRef.current = candidate
       setOpenHostedSource(row.sourceType)
+      setOpenHostedSeq((n) => n + 1)
     }
   }
 
@@ -1116,6 +1118,7 @@ function SettingsTab(props) {
                       deferModal={connectModalOpen || Boolean(hostedConnectors.deferModal)}
                       onCatalogChange={setHostedCatalogRows}
                       initialOpenSource={effectiveHostedSource}
+                      initialOpenSeq={openHostedSeq}
                       initialReturnStatus={matchingHostedReturn ? hostedConnectors.initialReturnStatus : null}
                       initialReturnReason={matchingHostedReturn ? hostedConnectors.initialReturnReason : null}
                       initialOAuthPayload={matchingHostedReturn ? hostedConnectors.initialOAuthPayload : null}
@@ -1148,6 +1151,7 @@ function SettingsTab(props) {
                   ? document.querySelector('[data-connect-data-source="true"]')
                   : null
                 setOpenHostedSource(srcType)
+                setOpenHostedSeq((n) => n + 1)
               }}
               onSelectComingSoon={(tileKey) => {
                 if (tileKey && memorySourcesProps?.demandSession && memorySourcesProps?.demandOrgId) {

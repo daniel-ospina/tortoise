@@ -1059,6 +1059,7 @@ export function HostedConnectorsPanel({
   surface = 'settings',
   navigateTo = null,
   initialOpenSource = null,
+  initialOpenSeq = 0,
   initialTriggerRef = null,
   initialReturnStatus = null,
   initialReturnReason = null,
@@ -1135,7 +1136,7 @@ export function HostedConnectorsPanel({
       setOpenSource(initialOpenSource)
       setReturnInfo({ status: initialReturnStatus, reason: initialReturnReason, oauthPayload: initialOAuthPayload })
     }
-  }, [initialOpenSource, initialTriggerRef, initialReturnStatus, initialReturnReason, initialOAuthPayload])
+  }, [initialOpenSource, initialOpenSeq, initialTriggerRef, initialReturnStatus, initialReturnReason, initialOAuthPayload])
 
   useEffect(() => {
     if (!openSource) return
@@ -1145,19 +1146,28 @@ export function HostedConnectorsPanel({
       setOpenSource(null)
       setReturnInfo(null)
       onClearReturn?.()
-      deferRestoreFocus(lastTriggerRef, {
-        fallback: () => {
-          const target = panelRef.current?.querySelector('button')
-            || (typeof document !== 'undefined'
-              ? (document.querySelector('[data-connect-data-source="true"]')
-                || document.getElementById('settings-memory-heading'))
-              : null)
-          if (target && typeof target.focus === 'function') target.focus()
-        },
-      })
+      if (
+        typeof document !== 'undefined'
+        && (!document.activeElement || document.activeElement === document.body)
+        && !hasActiveInertModal()
+      ) {
+        deferRestoreFocus(lastTriggerRef, {
+          fallback: () => {
+            const target = panelRef.current?.querySelector('button')
+              || document.querySelector('[data-connect-data-source="true"]')
+              || document.getElementById('settings-memory-heading')
+            if (target && typeof target.focus === 'function') target.focus()
+          },
+        })
+      }
       return
     }
-    if (failure && typeof document !== 'undefined' && (!document.activeElement || document.activeElement === document.body)) {
+    if (
+      failure
+      && typeof document !== 'undefined'
+      && (!document.activeElement || document.activeElement === document.body)
+      && !hasActiveInertModal()
+    ) {
       deferRestoreFocus(lastTriggerRef, {
         fallback: () => {
           const target = panelRef.current?.querySelector('button')

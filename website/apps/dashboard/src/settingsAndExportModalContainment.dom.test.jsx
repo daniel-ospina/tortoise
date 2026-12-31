@@ -3539,3 +3539,132 @@ test('Round 64 P2-2: leaving Integrations clears stale picker catalog and vanish
     expect(document.activeElement).not.toBe(document.body)
   }, { timeout: 10000 })
 }, 60000)
+
+test('Round 65 P2-1: missing returning connector does not steal focus from an active control when catalog resolves', async () => {
+  let resolveCatalog = null
+  const betaConnector = {
+    source_type: 'beta_feed',
+    name: 'Beta Feed',
+    description: 'Other feed.',
+    connected: false,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Beta Feed hosted?',
+    connection_methods: [],
+    setup: { fields: [] },
+  }
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/connectors') && !u.includes('/v1/connectors/beta_feed/')) {
+      await new Promise((resolve) => { resolveCatalog = resolve })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ connectors: [betaConnector] }),
+        text: async () => JSON.stringify({ connectors: [betaConnector] }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/?hosted_connector=alpha_feed&status=connected')
+
+  render(<App />)
+  const filterInput = await screen.findByLabelText('Filter connected integrations', {}, { timeout: 15000 })
+  await waitFor(() => expect(typeof resolveCatalog).toBe('function'), { timeout: 10000 })
+
+  filterInput.focus()
+  fireEvent.change(filterInput, { target: { value: 'Git' } })
+  expect(document.activeElement).toBe(filterInput)
+
+  // Resolve catalog with only Beta Feed (Alpha is missing) -> focus MUST remain on filterInput
+  resolveCatalog()
+  await waitFor(() => {
+    expect(document.querySelector('[data-hosted-connector-key="beta_feed"]')).toBeTruthy()
+  }, { timeout: 10000 })
+  await new Promise((r) => setTimeout(r, 80))
+  expect(document.activeElement).toBe(filterInput)
+}, 60000)
+
+test('Round 65 P2-2: selecting the returning connector from the picker restores focus to + Connect data source on close', async () => {
+  let resolveCatalog = null
+  const alphaConnector = {
+    source_type: 'alpha_feed',
+    name: 'Alpha Feed',
+    description: 'Connected feed.',
+    connected: true,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Alpha Feed hosted?',
+    connection_methods: [
+      { id: 'cloud', label: 'Alpha Cloud', description: 'Cloud', recommended: true, kind: 'oauth', available: true, start_url: '/v1/connectors/alpha_feed/oauth/start', fields: [] },
+    ],
+    setup: { discover_url: '/v1/connectors/alpha_feed/projects', fields: [] },
+  }
+  const betaConnector = {
+    source_type: 'beta_feed',
+    name: 'Beta Feed',
+    description: 'Disconnected feed.',
+    connected: false,
+    configured: false,
+    sync_status: null,
+    decision_heading: 'Where is your Beta Feed hosted?',
+    connection_methods: [],
+    setup: { fields: [] },
+  }
+  const { fetchMock: baseFetch } = makeFullAppFetch()
+  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+    const u = String(url)
+    if (u.includes('/v1/connectors/alpha_feed/projects')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ projects: [{ id: 'p_1', name: 'Main' }] }),
+        text: async () => JSON.stringify({ projects: [{ id: 'p_1', name: 'Main' }] }),
+      }
+    }
+    if (u.includes('/v1/connectors') && !u.includes('/v1/connectors/alpha_feed/')) {
+      await new Promise((resolve) => { resolveCatalog = resolve })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ connectors: [alphaConnector, betaConnector] }),
+        text: async () => JSON.stringify({ connectors: [alphaConnector, betaConnector] }),
+      }
+    }
+    return baseFetch(url, init)
+  }))
+  window.history.replaceState({}, '', '/?hosted_connector=alpha_feed&status=connected')
+
+  render(<App />)
+  const connectBtn = await screen.findByRole('button', { name: /\+ Connect data source/i }, { timeout: 15000 })
+  await waitFor(() => expect(typeof resolveCatalog).toBe('function'), { timeout: 10000 })
+
+  // Open picker, resolve catalog with Alpha + Beta, then explicitly select Alpha inside the picker
+  fireEvent.click(connectBtn)
+  const pickerDlg = await waitFor(() => {
+    const el = document.querySelector('.connect-source-modal[role="dialog"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+
+  resolveCatalog()
+  const alphaBtn = await within(pickerDlg).findByRole('button', { name: /Alpha Feed/i }, { timeout: 10000 })
+  fireEvent.click(alphaBtn)
+
+  const alphaDlg = await waitFor(() => {
+    const el = document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')
+    expect(el).toBeTruthy()
+    return el
+  }, { timeout: 10000 })
+  fireEvent.click(within(alphaDlg).getByRole('button', { name: /Close/i }))
+
+  // Focus MUST restore to the + Connect data source opener (not the separate Alpha connector tile)
+  await waitFor(() => {
+    expect(document.querySelector('[role="dialog"][aria-labelledby="hosted-connector-title-alpha_feed"]')).toBeNull()
+    expect(document.activeElement).toBe(connectBtn)
+  }, { timeout: 10000 })
+}, 60000)
