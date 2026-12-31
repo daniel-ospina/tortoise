@@ -20,15 +20,16 @@ Live calibration (2026-12-25): one heavy user = 125k-165k journal events/7d and
 logical). The initial estimate of `1,000 writes/7d = 1 DEU` was 140x too low, so:
 
     DEU(org) = max(journal_events_7d / 125_000, stored_bytes / 10 GiB)
-    DEU(total) = sum over active orgs
+    DEU(total) = sum over ALL touched orgs (material or trivial)
 
 The per-org inputs come from the `public.capacity_census()` Postgres RPC
-(migration `20261226000000_capacity_census_rpc.sql`), which reads small control
-tables / catalog statistics and PRIMARY-KEY probes only — never a sequential
-scan on `public.journal_event`. This module RECOMPUTES DEU from the raw
-`journal_events_7d` and `stored_bytes` fields with the constants above, so the
-threshold arithmetic is owned in one place and a stale precomputed field cannot
-decide the verdict.
+(created by migration `20261226000000_capacity_census_rpc.sql`, recalibrated
+additively by `20261231235900_capacity_census_material_active.sql`), which reads
+small control tables / catalog statistics and PRIMARY-KEY probes only — never
+a sequential scan on `public.journal_event`. This module RECOMPUTES DEU and
+materiality from the raw `journal_events_7d` and `stored_bytes` fields with the
+constants above, so the threshold arithmetic is owned in one place and a stale
+precomputed field cannot decide the verdict.
 
 THRESHOLDS (two independent channels)
 -------------------------------------
@@ -64,6 +65,15 @@ machine emergency. Collapsing both into one deduplicated issue buried a real
 channel now has its own stable issue key, its own Telegram message (the live
 message is delivered FIRST when both fire), and its own GREEN resolve, so a
 GREEN growth run never closes an open live-saturation issue (and vice versa).
+
+CADENCE / ACCEPTED RESIDUAL
+---------------------------
+The workflow runs once daily (09:17 UTC). A live saturation spike between runs
+can be detected up to ~24h late; `availability-watchdog.yml` only probes
+liveness/readiness/auth (no CPU%/RSS probe), so sub-daily live saturation
+detection remains an explicit out-of-scope residual of this workflow. The live
+channel guarantees an OBSERVED spike is delivered and tracked distinctly, never
+buried as a growth-issue recurrence.
 
 WHAT IT DELIVERS
 ----------------
@@ -245,6 +255,24 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
         raise CapacityWatchError("HEALTH_MALFORMED",
                                  "/health reading is not an object")
     orgs = _per_org(census)
+    calibration = census.get("calibration")
+    if calibration is not None:
+        if not isinstance(calibration, dict):
+            raise CapacityWatchError(
+                "CENSUS_MALFORMED", "census calibration is not an object")
+        declared_floor = calibration.get("material_min_events_7d")
+        if declared_floor is not None:
+            floor_n = _num(declared_floor)
+            if floor_n is None:
+                raise CapacityWatchError(
+                    "CENSUS_MALFORMED",
+                    "calibration.material_min_events_7d is not a finite number")
+            if int(floor_n) != MATERIAL_MIN_EVENTS_7D:
+                raise CapacityWatchError(
+                    "CENSUS_MATERIAL_MISMATCH",
+                    f"capacity_census() declared material_min_events_7d="
+                    f"{int(floor_n)} but this tripwire uses "
+                    f"{MATERIAL_MIN_EVENTS_7D}")
     raw_touched = census.get("touched_orgs_7d")
     if raw_touched is None:
         raw_touched = census.get("active_orgs_7d")

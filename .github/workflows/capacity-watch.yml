@@ -8,6 +8,12 @@
 # Materially active means >=100 journal events in the 7d window; the raw
 # control-table touch count is still reported as touched_orgs_7d.
 #
+# CADENCE / ACCEPTED RESIDUAL: runs once daily at 09:17 UTC, so a live
+# saturation spike between runs can be detected up to ~24h late.
+# availability-watchdog.yml only probes liveness/readiness/auth (no CPU%/RSS
+# probe); sub-daily live saturation paging remains out of scope here. The live
+# channel guarantees an observed spike is delivered/tracked distinctly.
+#
 # WHY THIS EXISTS
 # ---------------
 # The owner decision `2026-12-infra-d1-postgres-memory-vendor` (2026-12-25,

@@ -62,7 +62,6 @@ DECLARE
     v_blks_read     bigint;
     v_stats_reset   timestamptz;
     v_cache_ratio   numeric;
-    v_active_orgs   integer := 0;
     v_touched_orgs  integer := 0;
     v_material_active_orgs integer := 0;
     v_events_total  bigint := 0;
@@ -238,7 +237,6 @@ BEGIN
                 'basis', v_org_basis,
                 'material', v_material));
         v_touched_orgs := v_touched_orgs + 1;
-        v_active_orgs := v_active_orgs + 1;
         IF v_material THEN
             v_material_active_orgs := v_material_active_orgs + 1;
         END IF;

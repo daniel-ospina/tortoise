@@ -82,35 +82,35 @@ BEGIN
     r := public.capacity_census();
 
     -- ── 1. Raw touched counts preserved ─────────────────────────────────
-    IF (r ->> 'active_orgs_7d')::int <> 5 THEN
+    IF (r ->> 'active_orgs_7d')::int IS DISTINCT FROM 5 THEN
         RAISE EXCEPTION '#17956: raw active_orgs_7d is % (expected 5 touched orgs)',
             r ->> 'active_orgs_7d';
     END IF;
-    IF (r ->> 'touched_orgs_7d')::int <> 5 THEN
+    IF (r ->> 'touched_orgs_7d')::int IS DISTINCT FROM 5 THEN
         RAISE EXCEPTION '#17956: touched_orgs_7d is % (expected 5)',
             r ->> 'touched_orgs_7d';
     END IF;
 
     -- ── 2. Materially active count (events >= 100/7d) ───────────────────
-    IF (r ->> 'material_active_orgs_7d')::int <> 2 THEN
+    IF (r ->> 'material_active_orgs_7d')::int IS DISTINCT FROM 2 THEN
         RAISE EXCEPTION '#17956: material_active_orgs_7d is % (expected 2: 100-event boundary + 1250-event strong)',
             r ->> 'material_active_orgs_7d';
     END IF;
-    IF (r -> 'calibration' ->> 'material_min_events_7d')::bigint <> 100 THEN
+    IF (r -> 'calibration' ->> 'material_min_events_7d')::bigint IS DISTINCT FROM 100 THEN
         RAISE EXCEPTION '#17956: calibration.material_min_events_7d drifted: %',
             r -> 'calibration';
     END IF;
 
     -- ── 3. Totals still include every touched org (load unchanged) ─────
-    IF (r ->> 'journal_events_7d_total')::bigint <> 1449 THEN
+    IF (r ->> 'journal_events_7d_total')::bigint IS DISTINCT FROM 1449 THEN
         RAISE EXCEPTION '#17956: journal_events_7d_total is % (expected 100+1250+99=1449)',
             r ->> 'journal_events_7d_total';
     END IF;
-    IF (r ->> 'stored_bytes_total')::bigint <> 10737418240 THEN
+    IF (r ->> 'stored_bytes_total')::bigint IS DISTINCT FROM 10737418240 THEN
         RAISE EXCEPTION '#17956: stored_bytes_total is % (expected 10 GiB)',
             r ->> 'stored_bytes_total';
     END IF;
-    IF (r ->> 'deu_total')::numeric <> 1.011592 THEN
+    IF (r ->> 'deu_total')::numeric IS DISTINCT FROM 1.011592 THEN
         RAISE EXCEPTION '#17956: deu_total is % (expected 1.011592 = 0.0008 + 0.01 + 0.000792 + 0 + 1.0)',
             r ->> 'deu_total';
     END IF;
@@ -152,7 +152,7 @@ BEGIN
     IF (storage_row ->> 'material')::boolean IS DISTINCT FROM FALSE THEN
         RAISE EXCEPTION '#17956: idle storage-only org must not be material: %', storage_row;
     END IF;
-    IF (storage_row ->> 'deu')::numeric <> 1.0 THEN
+    IF (storage_row ->> 'deu')::numeric IS DISTINCT FROM 1.0 THEN
         RAISE EXCEPTION '#17956: idle storage org DEU is % (expected 1.0)',
             storage_row ->> 'deu';
     END IF;

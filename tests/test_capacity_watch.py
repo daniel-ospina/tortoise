@@ -180,6 +180,15 @@ def test_trivial_touched_orgs_do_not_trip_growth_red():
     assert legacy["active_orgs_7d"] == 56
     assert legacy["material_active_orgs_7d"] == 1
 
+    # Two genuine tenant orgs + 54 trivial touches also stays GREEN.
+    two_real = cw.evaluate(
+        _census([_org(137_500, 11 * GIB), _org(500)]
+                + [_org(0) for _ in range(54)]),
+        _health(), _falkordb())
+    assert two_real["level"] == "GREEN"
+    assert two_real["active_orgs_7d"] == 56
+    assert two_real["material_active_orgs_7d"] == 2
+
 
 def test_material_floor_boundary_and_storage_is_not_activity():
     assert cw.MATERIAL_MIN_EVENTS_7D == 100
@@ -213,6 +222,12 @@ def test_material_fields_fail_loud_on_sql_python_drift():
     with pytest.raises(cw.CapacityWatchError) as exc:
         cw.evaluate(bad_flag, health, falkordb)
     assert exc.value.reason == "CENSUS_MATERIAL_FLAG_MALFORMED"
+
+    drifted_floor = _census([_org(100)])
+    drifted_floor["calibration"] = {"material_min_events_7d": 50}
+    with pytest.raises(cw.CapacityWatchError) as exc:
+        cw.evaluate(drifted_floor, health, falkordb)
+    assert exc.value.reason == "CENSUS_MATERIAL_MISMATCH"
 
 
 # ── 3. Yellow thresholds (growth vs live channels) ──────────────────────────
@@ -271,6 +286,38 @@ def test_falkordb_rss_at_750mb_is_not_red():
     assert verdict["level"] == "GREEN"
     assert verdict["channels"]["live"]["level"] == "GREEN"
     assert verdict["falkordb_rss_mb"] == 750.0
+
+
+def test_live_resource_boundaries_and_candidate_sources():
+    census, _, falkordb = _baseline()
+    # Resource thresholds are strictly `>`: exactly 60 is GREEN, 70 is YELLOW.
+    at_60 = cw.evaluate(census, _health(per_cpu=0.60), falkordb)
+    assert at_60["resource_pct"] == 60.0
+    assert at_60["level"] == "GREEN"
+    at_70 = cw.evaluate(census, _health(per_cpu=0.70), falkordb)
+    assert at_70["resource_pct"] == 70.0
+    assert at_70["channels"]["live"]["level"] == "YELLOW"
+    # PSI and FalkorDB maxmemory pct also feed the live channel.
+    psi_red = cw.evaluate(census, _health(psi=71.0), falkordb)
+    assert psi_red["channels"]["live"]["level"] == "RED"
+    mem_red = cw.evaluate(census, _health(),
+                          _falkordb(used_mb=275.0, maxmemory_mb=300.0))
+    assert mem_red["channels"]["live"]["level"] == "RED"
+
+
+def test_channel_states_tolerates_legacy_verdict_without_channels():
+    legacy = {
+        "level": "RED", "reasons": ["deu_total=8.0 >= 8.0"],
+        "captured_at": "2026-12-31T09:21:43Z",
+        "active_orgs_7d": 1, "deu_total": 8.0,
+        "journal_events_7d_total": 1_000_000, "resource_pct": 20.0,
+        "fly_cpu_load_pct": 0.1, "falkordb_used_memory_mb": 275.0,
+        "falkordb_rss_mb": 590.0, "postgres_cache_hit_ratio": 0.99,
+        "database_bytes": 1, "journal_event_total_bytes": 1,
+    }
+    page = cw.compose_telegram(legacy)
+    assert "RED" in page
+    assert "Channels: growth=RED, live=GREEN" in page
 
 
 def test_live_saturation_crisis_is_unburied_from_false_growth_counts():
@@ -459,6 +506,11 @@ def test_public_payloads_never_leak_tenant_ids():
         assert secret not in cw.compose_issue_body(verdict, channel)
     assert secret not in cw.compose_telegram(verdict)
     assert secret not in cw.compose_issue_body(verdict)
+    # verdict.json / evaluate --out write the full verdict; rows must stay
+    # org-id-free too.
+    assert secret not in json.dumps(verdict)
+    assert "tenant-trivial-17956" not in json.dumps(verdict)
+    assert all("org_id" not in row for row in verdict["orgs"])
 
 
 # ── 7. Fail-loud collection boundaries ──────────────────────────────────────
@@ -565,6 +617,17 @@ def test_alert_delivery_failure_is_a_nonzero_run(monkeypatch, tmp_path, capsys):
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert out["status"] == "dispatch_failed"
     assert any("issue" in f for f in out["failures"])
+
+    # A live-only delivery failure independently reds the run too.
+    monkeypatch.setattr(cw, "collect_census", lambda **kw: _baseline()[0])
+    monkeypatch.setattr(cw, "collect_health", lambda: _health(per_cpu=0.71))
+    monkeypatch.setattr(cw, "collect_falkordb", lambda: _falkordb())
+    monkeypatch.setattr(cw, "_send_telegram_live", _fail_telegram)
+    monkeypatch.setattr(cw, "_run_issue_substrate", lambda *a, **k: _P())
+    assert cw.main(["run", "--dispatch", "--out-dir", str(tmp_path)]) == 2
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["status"] == "dispatch_failed"
+    assert any(f.startswith("live.telegram:") for f in out["failures"])
 
 
 def test_run_cli_evaluate_fixture_and_error_exit_codes(tmp_path):
@@ -743,48 +806,23 @@ def test_capacity_census_migration_contract():
     assert "CREATE OR REPLACE FUNCTION public.capacity_census_sample()" in sql
     assert "'seq_delta'" in sql and "'recorded_at_probe'" in sql
 
-    # #17956 additive calibration migration: newer prefix, same safety/grants,
-    # material floor pinned to the Python constant, no seq scan.
-    calm = CALIBRATION_MIGRATION.read_text()
-    assert CALIBRATION_MIGRATION.name == (
-        "20261231235900_capacity_census_material_active.sql")
-    assert "20261231235900" > "20261231165437"
-    assert "CREATE OR REPLACE FUNCTION public.capacity_census()" in calm
-    assert "SECURITY DEFINER" in calm
-    assert "SET search_path = ''" in calm
-    assert "SET statement_timeout = '2s'" in calm
-    assert "REVOKE ALL ON FUNCTION public.capacity_census()" in calm
-    assert "GRANT EXECUTE ON FUNCTION public.capacity_census()" in calm
-    assert "FROM public, anon, authenticated" in calm
-    assert "TO service_role" in calm
-    assert "SELECT count(*) FROM public.journal_event" not in calm
-    assert ("v_material_min_events bigint := "
-            f"{cw.MATERIAL_MIN_EVENTS_7D};") in calm
-    for key in ("'active_orgs_7d'", "'touched_orgs_7d'",
-                "'material_active_orgs_7d'", "'material', v_material"):
-        assert key in calm, key
-    assert "'material_min_events_7d'" in calm
-
-    # SQL assertion suites exist and are registered in the PGlite harness.
-    assert SQL_SUITE.exists()
+    # #17956 additive calibration migration + executable SQL suite are wired
+    # into the PGlite harness (behavior is asserted by the SQL suite itself).
+    assert CALIBRATION_MIGRATION.exists()
     assert CALIBRATION_SUITE.exists()
     validate = (REPO_ROOT / "supabase" / "tests" / "pglite" / "validate.mjs").read_text()
     assert "'20261226000000_capacity_census.sql'" in validate
     assert "'20261231235900_capacity_census_material_active.sql'" in validate
 
 
-def test_sql_suites_fail_mutation_in_memory():
-    """The PGlite suites are executable SQL (not prose): every check RAISEs."""
-    for suite in (SQL_SUITE, CALIBRATION_SUITE):
-        text = suite.read_text()
-        assert "RAISE EXCEPTION" in text
-        assert "public.capacity_census()" in text
-    assert "has_function_privilege" in SQL_SUITE.read_text()
-    assert "EXPLAIN (FORMAT JSON)" in SQL_SUITE.read_text()
-    assert "Seq Scan" in SQL_SUITE.read_text()
-    calm = CALIBRATION_SUITE.read_text()
-    assert "material_active_orgs_7d" in calm
-    assert "17956-trivial-99" in calm and "17956-mat-boundary" in calm
+def test_sql_suite_fails_mutation_in_memory():
+    """The PGlite suite is executable SQL (not prose): every check RAISEs."""
+    text = SQL_SUITE.read_text()
+    assert "RAISE EXCEPTION" in text
+    assert "public.capacity_census()" in text
+    assert "has_function_privilege" in text
+    assert "EXPLAIN (FORMAT JSON)" in text
+    assert "Seq Scan" in text
 
 
 def test_no_production_ddl_invoked_by_this_module():
