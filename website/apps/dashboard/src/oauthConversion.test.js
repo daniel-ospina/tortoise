@@ -40,7 +40,7 @@ function callWelcome(url, environment = env()) {
   })
 }
 
-async function runPage(html, { url, json }) {
+async function runPage(html, { url, json, consent = 'denied', twq = null }) {
   const requests = []
   const dataLayer = []
   const virtualConsole = new VirtualConsole()
@@ -50,7 +50,8 @@ async function runPage(html, { url, json }) {
     runScripts: 'dangerously',
     virtualConsole,
     beforeParse(window) {
-      window.consentState = () => 'denied'
+      window.consentState = () => consent
+      if (twq) window.twq = twq
       window.dataLayer = dataLayer
       window.fetch = async (path, init) => {
         requests.push({ path, init })
@@ -132,5 +133,39 @@ test('rendered oauth landing pushes nothing for a returning login', async () => 
     assert.equal(page.dataLayer.filter(e => e.event === 'x_signup').length, 0)
   } finally {
     page.window.close()
+  }
+})
+
+test('consented oauth landing waits for the X pixel before navigating', async () => {
+  const res = await callWelcome('https://app.example/welcome?oauth=1')
+  const navigations = []
+  const virtualConsole = new VirtualConsole()
+  virtualConsole.on('jsdomError', (e) => {
+    if (/navigation/i.test(String(e && e.message))) navigations.push(e)
+  })
+  const dataLayer = []
+  const dom = new JSDOM(await res.text(), {
+    url: 'https://app.example/welcome?oauth=1',
+    runScripts: 'dangerously',
+    virtualConsole,
+    beforeParse(window) {
+      window.consentState = () => 'granted'
+      window.dataLayer = dataLayer
+      window.fetch = async () => ({
+        ok: true, status: 200,
+        json: async () => ({ fired: true, conversion_id: 'u1', email: 'p@example.com' }),
+      })
+    },
+  })
+  try {
+    await new Promise(resolve => setTimeout(resolve, 60))
+    assert.equal(dataLayer.filter(e => e.event === 'x_signup').length, 1)
+    // The X pixel script (uwt.js) has not loaded yet: the page must stay put.
+    assert.equal(navigations.length, 0)
+    dom.window.twq = { exe() {} }
+    await new Promise(resolve => setTimeout(resolve, 250))
+    assert.equal(navigations.length, 1)
+  } finally {
+    dom.window.close()
   }
 })

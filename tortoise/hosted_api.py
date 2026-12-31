@@ -73648,7 +73648,8 @@ async def webhooks_stripe(request: Request):
                     import uuid as _uuid
                     # Keyed on the subscription when present so two distinct
                     # Stripe events describing the same activation collapse in
-                    # PostHog (same uuid + event + distinct_id + UTC day).
+                    # PostHog (same uuid + event + distinct_id + UTC day); the
+                    # tier keeps two distinct upgrades of one subscription apart.
                     sub_object_id = (data.get("id")
                                      if etype == "customer.subscription.updated"
                                      else data.get("subscription"))
@@ -73657,7 +73658,7 @@ async def webhooks_stripe(request: Request):
                                  else event_id)
                     event_uuid = str(_uuid.uuid5(
                         _uuid.NAMESPACE_URL,
-                        f"tortoise:{dedup_key}:{conversion}",
+                        f"tortoise:{dedup_key}:{conversion}:{tier}",
                     ))
                     emit = (subscription_started
                             if conversion == "subscription_started"
