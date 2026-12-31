@@ -69,15 +69,3 @@ export function parseUtmJson(raw: string | null | undefined): UtmValues {
     return {};
   }
 }
-
-/** Encode the sanitized set as URL query pairs (leading `&` when non-empty). */
-export function utmQuery(input: UtmSource): string {
-  const values = sanitizeUtm(input);
-  const params = new URLSearchParams();
-  for (const key of UTM_KEYS) {
-    const value = values[key];
-    if (value) params.set(key, value);
-  }
-  const raw = params.toString();
-  return raw ? `&${raw}` : "";
-}

@@ -8,7 +8,6 @@ DECLARE
     email_uid uuid := gen_random_uuid();
     linked_uid uuid := gen_random_uuid();
     claimed uuid;
-    got text;
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_class
                     WHERE oid = 'public.signup_acquisition'::regclass AND relrowsecurity) THEN
@@ -54,10 +53,21 @@ BEGIN
     IF claimed IS NOT NULL THEN
         RAISE EXCEPTION 'second X conversion claim won';
     END IF;
+    -- The trigger's ON CONFLICT (user_id) DO NOTHING clause preserves an
+    -- existing row (the claimed marker and UTM above must survive a repeat
+    -- insert of the same account).
+    INSERT INTO public.signup_acquisition
+        (user_id, provider, utm_source, x_conversion_pending)
+    VALUES (oauth_uid, 'github', 'other', true)
+    ON CONFLICT (user_id) DO NOTHING;
+    IF NOT EXISTS (SELECT FROM public.signup_acquisition
+                    WHERE user_id = oauth_uid AND utm_source = 'x'
+                      AND x_conversion_pending = false) THEN
+        RAISE EXCEPTION 'ON CONFLICT DO NOTHING clobbered existing acquisition row';
+    END IF;
     RESET ROLE;
 
-    -- The trigger keeps an existing row (ON CONFLICT DO NOTHING) and the FK
-    -- cascades with the auth user.
+    -- The FK cascades with the auth user.
     DELETE FROM auth.users WHERE id = oauth_uid;
     IF EXISTS (SELECT FROM public.signup_acquisition WHERE user_id = oauth_uid) THEN
         RAISE EXCEPTION 'acquisition row survived account deletion';

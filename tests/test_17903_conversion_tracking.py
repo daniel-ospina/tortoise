@@ -256,7 +256,7 @@ def test_subscription_upgrade_emits_plan_upgraded_and_same_tier_does_not(
         "currency": "usd", "utm_source": "x",
     }
     assert upgraded[0]["uuid"] == str(uuid.uuid5(
-        uuid.NAMESPACE_URL, "tortoise:sub_up:plan_upgraded:pro"))
+        uuid.NAMESPACE_URL, "tortoise:evt_17903_upgrade:plan_upgraded:pro"))
 
     same_tier = {
         "type": "customer.subscription.updated", "id": "evt_17903_same",
@@ -411,6 +411,57 @@ def test_retry_after_applied_upgrade_recovers_previous_tier_from_event(
     upgraded = [e for e in events if e["event"] == "plan_upgraded"]
     assert len(upgraded) == 1, events
     assert upgraded[0]["properties"]["tier"] == "pro"
+
+
+def test_unpaid_or_incomplete_subscription_emits_no_conversion(
+        registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='free', t.stripe_customer_id='cus_f', "
+        "t.subscription_id='sub_f'", params={"id": org_id})
+    for etype, ev_id, status in (
+        ("customer.subscription.updated", "evt_17903_incomplete", "incomplete"),
+        ("customer.subscription.updated", "evt_17903_expired", "incomplete_expired"),
+        ("customer.subscription.updated", "evt_17903_unpaid", "unpaid"),
+    ):
+        event = {
+            "type": etype, "id": ev_id,
+            "data": {
+                "object": {
+                    "id": "sub_f", "customer": "cus_f", "status": status,
+                    "currency": "usd", "current_period_end": 9999999999,
+                    "metadata": {"user_id": UID},
+                    "items": {"data": [{"price": {"id": "price_200proMM"}}]},
+                },
+                "previous_attributes": {"status": "incomplete"},
+            },
+        }
+        assert _webhook(tc, monkeypatch, event).status_code == 200
+    assert not [e for e in events if e["event"] in (
+        "plan_upgraded", "subscription_started")], events
+
+
+def test_unpaid_checkout_session_emits_no_conversion(
+        registry, events, monkeypatch):
+    tc, sdk, org_id = registry
+    sdk._get_registry().query(
+        "MATCH (t:Team {id:$id}) SET t.tier='free', t.stripe_customer_id='cus_u2'",
+        params={"id": org_id})
+    monkeypatch.setattr(StripeClient, "get_subscription", lambda self, sid: dict(FIXTURE_SUB))
+    checkout = {
+        "type": "checkout.session.completed", "id": "evt_17903_unpaid_session",
+        "data": {"object": {
+            "client_reference_id": org_id, "customer": "cus_u2",
+            "customer_details": {"email": "owner@example.com"},
+            "subscription": "sub_u2", "currency": "usd",
+            "payment_status": "unpaid",
+            "metadata": {"org_id": org_id, "user_id": UID,
+                         "price_id": "price_200proMM"},
+        }},
+    }
+    assert _webhook(tc, monkeypatch, checkout).status_code == 200
+    assert not [e for e in events if e["event"] in (
+        "plan_upgraded", "subscription_started")], events
 
 
 def test_paid_downgrade_emits_no_plan_upgraded(registry, events, monkeypatch):

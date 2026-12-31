@@ -73406,12 +73406,20 @@ def _previous_status_from_event(event: dict) -> str | None:
     return status if isinstance(status, str) and status else None
 
 
+#: Stripe subscription statuses that mean the customer is on a paid plan.
+_PAID_SUBSCRIPTION_STATUSES = ("active", "trialing")
+#: Checkout session payment states that mean money is settled (or none owed).
+_PAID_CHECKOUT_PAYMENT_STATUSES = ("paid", "no_payment_required")
+
+
 def _paid_conversion_event(
     etype: str,
     previous_tier: str | None,
     new_tier: object,
     *,
     activation_retry: bool = False,
+    status: object = None,
+    payment_status: object = None,
 ) -> str | None:
     """Pick the paid-conversion event name, or None when not a conversion.
 
@@ -73419,13 +73427,21 @@ def _paid_conversion_event(
     out-of-order duplicate is collapsed by the deterministic PostHog event
     uuid (subscription id + event + tier), never by inferring from the stored
     tier, which is already updated on a retry after an applied-but-unclaimed
-    delivery.
+    delivery. Non-settled sessions and non-paid subscription statuses
+    (incomplete/incomplete_expired/unpaid/canceled) are not conversions: an
+    abandoned SCA checkout must not count as a paying customer.
     """
     if not _is_paid_tier(new_tier):
         return None
     if etype == "checkout.session.completed":
+        if (isinstance(payment_status, str)
+                and payment_status
+                and payment_status not in _PAID_CHECKOUT_PAYMENT_STATUSES):
+            return None
         return "subscription_started"
     if etype == "customer.subscription.updated":
+        if status not in _PAID_SUBSCRIPTION_STATUSES:
+            return None
         if activation_retry:
             return "subscription_started"
         if not previous_tier or previous_tier == new_tier:
@@ -73690,7 +73706,9 @@ async def webhooks_stripe(request: Request):
                         activation_retry = True
                 conversion = _paid_conversion_event(
                     etype, previous_tier, conversion_tier,
-                    activation_retry=activation_retry)
+                    activation_retry=activation_retry,
+                    status=data.get("status"),
+                    payment_status=data.get("payment_status"))
                 if conversion:
                     meta = data.get("metadata")
                     meta = meta if isinstance(meta, dict) else {}
@@ -73702,16 +73720,23 @@ async def webhooks_stripe(request: Request):
                     raw_uid = meta.get("user_id")
                     distinct_id = str(raw_uid) if _is_uuid_shape(raw_uid) else org_id
                     import uuid as _uuid
-                    # Keyed on the subscription when present so two distinct
-                    # Stripe events describing the same activation collapse in
-                    # PostHog (same uuid + event + distinct_id + UTC day); the
-                    # tier keeps two distinct upgrades of one subscription apart.
+                    # A subscription_started collapses across the two Stripe
+                    # events of one activation on the subscription id; a
+                    # plan_upgraded is keyed on the event id so a downgrade
+                    # followed by a re-upgrade to the same tier (a new Stripe
+                    # event within PostHog's dedup window) is not swallowed.
                     sub_object_id = (data.get("id")
                                      if etype == "customer.subscription.updated"
                                      else data.get("subscription"))
-                    dedup_key = (sub_object_id
-                                 if isinstance(sub_object_id, str) and sub_object_id
-                                 else event_id)
+                    if conversion == "subscription_started":
+                        dedup_key = (
+                            sub_object_id
+                            if isinstance(sub_object_id, str) and sub_object_id
+                            else event_id)
+                    else:
+                        dedup_key = event_id or (
+                            sub_object_id
+                            if isinstance(sub_object_id, str) else "")
                     event_uuid = str(_uuid.uuid5(
                         _uuid.NAMESPACE_URL,
                         f"tortoise:{dedup_key}:{conversion}:{conversion_tier}",
