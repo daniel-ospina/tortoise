@@ -42877,9 +42877,9 @@ class TortoiseSDK:
                 write["dedup_rejected_targets"] = new_targets
             if target_id is not None:
                 write["dedup_target_id"] = target_id
-            self._update_entity_any(candidate_id, dedup_reviewed="reject",
-                               reviewed=True,
-                               **write)
+            self._update_entity(
+                candidate_id, _target_label="Object" if "Object" in _labels else "Subject",
+                dedup_reviewed="reject", reviewed=True, **write)
             return {"candidate_id": candidate_id, "action": "reject",
                     "candidate_type": "entity", "wired": False,
                     "deferred_to_promotion": False, "target_id": target_id}
@@ -84093,9 +84093,8 @@ class TortoiseSDK:
                     # regression, not a payload route closed. The residual it was
                     # aimed at — a huge value re-keying the MERGE key, producing
                     # duplicate `:Source` nodes and an empty provenance chain after
-                    # a rebuild — is #4649's structural issue (the outer label loop
-                    # takes the FIRST matching label), is PRE-EXISTING to #3998, and
-                    # belongs with that fix rather than here.
+                    # a rebuild — predates #3998. The generic update tries each
+                    # label, stopping at its first matching identity key.
                     raise ValueError(
                         f"{_managed!r} is server-managed on a :Source and "
                         f"cannot be set through the generic entity surface "
@@ -98520,9 +98519,15 @@ class TortoiseSDK:
             _provenance_source_url=_provenance_source_url,
             _stamp_updated_at=_stamp_updated_at, **props)
 
-    def _update_merge_provenance(self, id_val: str, **props) -> dict:
-        """Internal writer for server-managed merge provenance properties."""
-        return self._update_entity_any(id_val, **props)
+    def _update_merge_entity(self, id_val: str, target_label: str, /, *,
+                             stamp_updated_at: bool = True, **props) -> dict:
+        """Apply a server-built merge patch only to the identity the resolver read."""
+        if target_label not in ("Object", "Subject"):
+            raise ValueError(f"No entity {id_val!r}")
+        return self._update_entity(
+            id_val, _target_label=target_label,
+            _stamp_updated_at=stamp_updated_at and not _updated_at_stamp_suppressed.get(),
+            **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
         """Delete any entity by ID. Implementation behind delete(id) — the
