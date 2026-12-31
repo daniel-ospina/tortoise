@@ -808,22 +808,25 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     #: membership probe that could not answer). Kept on the cursor for the next
     #: slice; the cursor itself still advances so the scan window is not pinned.
     deferred_out: list[list] = []
+    #: Entries the slice finished with — SETTLED or BLOCKED (deferred) alike.
+    #: The wall-budget gate uses THIS, not `settled`: a slice led by blocked
+    #: bodies (failing tenant opens / probes) never incremented `settled`, so
+    #: the gate never fired and a long deferred list blew the slice budget
+    #: (#17882 review P1).
+    processed = 0
     for meta, path, item_id, org_id, graph, mtime in entries:
-        attempted_deferred.pop(path, None)
-        if meta is None:
-            # Permanently unreadable header / malformed envelope: settled
-            # (never enrolled, retrying it forever would wedge the slice).
-            settled += 1
-            _cursor_advance(cursor, mtime, path)
-            continue
-        # ⛔ THE WALL BUDGET IS CHECKED BEFORE THE EXISTENCE TEST (review P1):
-        # the already-indexed branch (which may run a per-id DB probe) used to
-        # `continue` past the check, so a large already-indexed backlog could
-        # blow the 2 s slice budget. At least one entry must settle per slice.
-        if (max_wall_s is not None and settled > 0
+        if (max_wall_s is not None and processed > 0
                 and (time.monotonic() - started) >= float(max_wall_s)):
             truncated = True
             break
+        processed += 1
+        if meta is None:
+            # Permanently unreadable header / malformed envelope: settled
+            # (never enrolled, retrying it forever would wedge the slice).
+            attempted_deferred.pop(path, None)
+            settled += 1
+            _cursor_advance(cursor, mtime, path)
+            continue
         # ⛔ THE EXISTENCE CHECK COMES BEFORE THE BUDGET, THE HASH AND THE PUT:
         # an already-indexed body costs one header read and nothing else.
         if existing_ids is not None:
@@ -832,6 +835,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 # An UNREADABLE index is not a verdict — settle nothing for
                 # this entry, remember it for the next slice, and keep going.
                 truncated = True
+                attempted_deferred.pop(path, None)
                 deferred_out.append([float(mtime), path])
                 _cursor_advance(cursor, mtime, path)
                 continue
@@ -839,10 +843,12 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
                 already = item_id in known
             except IdIndexUnavailable:
                 truncated = True
+                attempted_deferred.pop(path, None)
                 deferred_out.append([float(mtime), path])
                 _cursor_advance(cursor, mtime, path)
                 continue
             if already:
+                attempted_deferred.pop(path, None)
                 settled += 1
                 _cursor_advance(cursor, mtime, path)
                 continue
@@ -853,6 +859,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             try:
                 _size = os.path.getsize(path)
             except OSError:
+                attempted_deferred.pop(path, None)
                 settled += 1
                 _cursor_advance(cursor, mtime, path)
                 continue
@@ -865,6 +872,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             hashed_bytes += int(_size)
         content_sha256 = _sha256_of_file(path)
         if not content_sha256:
+            attempted_deferred.pop(path, None)
             settled += 1
             _cursor_advance(cursor, mtime, path)
             continue
@@ -883,6 +891,7 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             "rearms": 0,
         }
         put(row)
+        attempted_deferred.pop(path, None)
         enrolled.append(meta)
         settled += 1
         _cursor_advance(cursor, mtime, path)

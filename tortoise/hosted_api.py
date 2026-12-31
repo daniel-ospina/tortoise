@@ -37243,50 +37243,40 @@ def _fenced_capture_last_error_write(org_id: str, harness: str | None,
     """The worker body of a last-error write — CONVERGES on the newest intent.
 
     #17882 review P1: dropping a stale write is not enough (the worker may
-    already be inside the slow CAS when a newer request decides the key), so
-    the worker writes whatever the LATEST decided intent is, and re-writes ONCE
-    if a newer intent landed while it was writing. The key therefore converges
-    on the newest request: a delayed refusal write can no longer restore a
-    failure a later success already cleared.
+    already be inside the slow CAS when a newer request decides the key), so the
+    worker writes whatever the LATEST decided intent is and re-reads the intent
+    after EVERY write. The key therefore converges on the newest request: a
+    delayed refusal write can no longer restore a failure a later success
+    already cleared.
 
-    #17882 review P2: the convergence is BOUNDED (two writes at most). An
-    unbounded chase under a refusal burst would park a refusal-lane worker (and
-    re-issue a CAS) for as long as the burst lasts, starving every other
-    tenant's bookkeeping queued behind it.
+    ⛔ AN EVICTED INTENT IS "CANNOT PROVE FRESHNESS", NEVER "WRITE MY STALE
+    VALUE" (#17882 review P1): the intent map is bounded (4096 keys), so a
+    missing key means our generation was dropped — the worker returns without
+    writing rather than painting the old failure it was carrying.
+
+    ⛔ THE CONVERGENCE IS BOUNDED (4 writes at most). An unbounded chase under a
+    refusal burst would park a refusal-lane worker (and re-issue a CAS) for as
+    long as the burst lasts, starving every other tenant's bookkeeping queued
+    behind it.
     """
     key = (str(org_id), harness)
     written_gen = -1
-    for _attempt in range(2):
+    for _attempt in range(4):
         with _CAPTURE_LAST_ERROR_INTENT_LOCK:
             current = _CAPTURE_LAST_ERROR_INTENT.get(key)
-        if current is not None and current[0] >= generation:
-            target = current
-        else:
-            target = (generation, detail)
+        if current is None:
+            # Evicted (or never recorded): never write an unverifiable stale
+            # failure over whatever the key now holds.
+            return
+        target = current if current[0] >= generation else (generation, detail)
         if target[0] == written_gen:
             return
         _record_capture_last_error(org_id, harness, target[1])
         written_gen = target[0]
         with _CAPTURE_LAST_ERROR_INTENT_LOCK:
-            current = _CAPTURE_LAST_ERROR_INTENT.get(key, (0, None))
-        if current[0] <= written_gen:
+            next_intent = _CAPTURE_LAST_ERROR_INTENT.get(key)
+        if next_intent is None or next_intent[0] <= written_gen:
             return
-    # ⛔ A NEWER INTENT LANDED DURING THE FINAL BOUNDED WRITE (#17882 review
-    # P1): write the newest observed intent ONCE more so the key cannot be left
-    # holding the stale value this worker just wrote. Bounded at 3 writes in
-    # total; a still-newer request writes its own intent itself.
-    with _CAPTURE_LAST_ERROR_INTENT_LOCK:
-        latest = _CAPTURE_LAST_ERROR_INTENT.get(key)
-    if latest is not None and latest[0] > written_gen:
-        _record_capture_last_error(org_id, harness, latest[1])
-        written_gen = latest[0]
-        # One last re-check: a newer intent that landed DURING that write (and
-        # whose own worker has already written it) must not be left under our
-        # older value (#17882 review P1). Bounded at 4 writes total.
-        with _CAPTURE_LAST_ERROR_INTENT_LOCK:
-            newest = _CAPTURE_LAST_ERROR_INTENT.get(key)
-        if newest is not None and newest[0] > written_gen:
-            _record_capture_last_error(org_id, harness, newest[1])
 
 
 async def _record_capture_last_error_off_loop(
