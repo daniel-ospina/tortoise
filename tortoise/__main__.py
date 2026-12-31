@@ -12290,7 +12290,6 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     *filing* only; the turns are already in ``~/.tortoise/capture-spool`` and
     ``tortoise session drain`` files them at the next opportunity.
     """
-    import os as _os
     import sys as _sys
 
     _routing_direct = _project_routing_for_capture()
@@ -12328,6 +12327,8 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
         read_spool_meta,
         refusal_label,
     )
+    from tortoise.env_truthy import env_flag
+
     if not capture_consent_enabled():
         # Durable + one-time: a stale copied hook discards this stderr
         # (`2>/dev/null`), so the same notice is also written to
@@ -12343,9 +12344,9 @@ def _cmd_session_capture(args, api_key: str, api_url: str, *,
     if prep.get("skipped"):
         return 0
     if prep["rc"] != 0:
-        if prep.get("transcript_failure_handled") and _os.environ.get(
-            "TORTOISE_ANTIGRAVITY_STOP_WORKER"
-        ) == "1":
+        if prep.get("transcript_failure_handled") and env_flag(
+            "TORTOISE_ANTIGRAVITY_STOP_WORKER", default=False
+        ):
             # Private hook status: the CLI recorded or superseded this failure.
             return 3
         return prep["rc"]
