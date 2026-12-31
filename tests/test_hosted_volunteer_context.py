@@ -556,8 +556,13 @@ class _RealAuthLane:
 
 
 @pytest.fixture
-def real_auth(tmp_path):
+def real_auth(tmp_path, monkeypatch):
+    from tests._http_fixtures import quiet_boot_sweeps
+
     lane = _RealAuthLane(tmp_path)
+    # The boot retention worker can outlive TestClient and reopen a mirrored
+    # Team's graph after provision_test_user has deleted it.
+    monkeypatch.setattr(lane.ha_mod, "_run_boot_sweeps", quiet_boot_sweeps)
     yield lane
     lane.close()
 
