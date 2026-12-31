@@ -1005,6 +1005,63 @@ def test_local_graph_and_sqlite_corruption_and_dual_store_agreement(tmp_path):
         sdk.close()
 
 
+def test_sqlite_mixed_case_ledger_replay_returns_duplicate_without_writing(
+    tmp_path, monkeypatch,
+):
+    sdk = _make_local_sdk(tmp_path, "mixed-case-sqlite", namespace="mixed-case-ns")
+    try:
+        canon_gid = resolve_graph_scope(sdk)
+        assert canon_gid
+        payload = _payload("rcpt-mixed-case")
+        normalized = osink.validate_outcome_sink_payload(payload)
+        ledger_path = tmp_path / "mixed-case.sqlite"
+        with sqlite3.connect(ledger_path) as conn:
+            conn.execute(
+                "CREATE TABLE OUTCOME_SINK_RECEIPTS ("
+                "graph_id TEXT NOT NULL, "
+                "receipt_id TEXT NOT NULL, "
+                "window TEXT NOT NULL, "
+                "schema_version TEXT NOT NULL, "
+                "payload_json TEXT NOT NULL, "
+                "ingested_at TEXT NOT NULL, "
+                "PRIMARY KEY (graph_id, receipt_id, window))",
+            )
+            conn.execute(
+                "INSERT INTO OUTCOME_SINK_RECEIPTS "
+                "(graph_id, receipt_id, window, schema_version, payload_json, ingested_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    canon_gid,
+                    normalized["receipt_id"],
+                    normalized["metrics_snapshot"]["window"],
+                    osink.OUTCOME_SINK_SCHEMA_VERSION,
+                    json.dumps(normalized, sort_keys=True),
+                    "2026-12-31T00:00:00+00:00",
+                ),
+            )
+            conn.commit()
+
+        writer_calls: list[int] = []
+
+        def _forbid_write(*_a, **_kw):
+            writer_calls.append(1)
+            raise AssertionError("writer must not be invoked on replay")
+
+        monkeypatch.setattr(sdk, "create_entity", _forbid_write)
+        sink = osink.OutcomeSink(sdk=sdk, store_path=ledger_path, graph_id=canon_gid)
+        res = sink.ingest(payload)
+        assert res["status"] == "duplicate"
+        assert res["duplicate"] is True
+        assert res["accepted"] is False
+        assert writer_calls == []
+
+        with pytest.raises(osink.OutcomeSinkConflictError):
+            sink.ingest(_payload("rcpt-mixed-case", likes=999))
+        assert writer_calls == []
+    finally:
+        sdk.close()
+
+
 @pytest.mark.parametrize("link_attr", ["_inner", "_sdk", "sdk", "_wrapped"])
 def test_local_wrapper_sole_link_forwarding_and_bound_inner_rejected(
     tmp_path, link_attr: str,

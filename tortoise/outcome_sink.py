@@ -1253,7 +1253,8 @@ class OutcomeSink:
 
         try:
             table_row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='outcome_sink_receipts'"
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='outcome_sink_receipts' COLLATE NOCASE"
             ).fetchone()
         except (sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
             raise OutcomeSinkUnavailableError(
