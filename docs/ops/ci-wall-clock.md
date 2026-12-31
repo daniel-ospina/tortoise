@@ -128,7 +128,7 @@ Samples: `python-ci.yml` 60 newest runs (54 with visible jobs, `pull_request`-do
 | `test (a…i)` (9 shards) | 15–16 | 10.1–14.9 | 15.3–23.7 | **34.97** | 90 |
 | `test-slow (a…e)` (5 legs) | 18–19 | 8.0–9.9 | 9.9–12.7 | 12.92 | 60 |
 | `test-carve-out` (+`(b)`,`(c)`) | 20–23 | 8.3–8.6 | 8.7–9.2 | 19.85 | 30 |
-| `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | 40 |
+| `test-record-postgres` | 23 | 1.62 | 14.61 | 15.43 | 50 |
 | `test-d14-hosted-api` | 22 | 4.71 | 7.23 | 8.03 | **70 (was 50)** |
 | `test-concurrency-falkor` | 18 | 2.02 | 2.71 | 2.95 | 15 |
 | `test-track-b` | 17 | 0.93 | 1.09 | 1.18 | **30 (was 10)** |
@@ -168,11 +168,11 @@ Both runs exited with 124. Twelve minutes is a lower bound on the time to finish
 The record step now allows 18 minutes, a 50% increase. The 300-second individual
 test timeout, zero-skip check and mandatory capstone checks still apply.
 
-The job budget includes the subsequent five-minute cache-graph step, about a minute
-of measured setup and a minute for FalkorDB provisioning and teardown. The two
-watchdogs and setup total 25 minutes. Multiplying by 1.5 gives 37.5 minutes,
-rounded up to **40 minutes**. The historical timings in the table predate the
-move to a restore-only cache.
+The job allows three minutes for pip cache restore, 18 for record tests, five
+for cache-graph tests and two for setup, provisioning and teardown. A restore
+can use its entire allowance even when a failure lets the job continue. The
+total of 28 minutes times 1.5 gives 42 minutes, rounded up to **50 minutes**.
+The historical timings in the table predate the move to a restore-only cache.
 
 **Earlier cache incident (#11063).** On 2026-11-05 a cache save exhausted the 20-minute limit.
 Run [41975408278](https://github.com/daniel-ospina/tortoise/actions/runs/41975408278), job
@@ -535,7 +535,7 @@ produces no runs — and because a warn-only step added to that workflow never e
   shared key is not an arm-1 row, because on a key change its save IS the archive.
   `test-record-postgres` mounts that path (`python-ci.yml::test-record-postgres` — its `Restore pip dependency
   caches (#7612, RESTORE-ONLY — #11063)` step's `with:` block) but is **restore-only since #11063**,
-  so it uses the second arm without the save term (25 m × 1.5 → 40, see §1).
+  so it uses the second arm without the save term (28 m × 1.5 → 50, see §1).
   Its retained `max` of 15.43 m dates from the save era.
   Arm 1 otherwise applies to a job whose save is small because nothing restores an archive into
   its cache path, not because its `pip install` line omits torch.
@@ -554,7 +554,7 @@ kill that loses the pass/fail summary. TWO caps have moved since, both on the po
 `test-d14-hosted-api` 20 → 40 → 50 → 70 (#10182, re-sized in #10212 and #4387) and `test-track-b` 10 → 30 (the
 same class: an `actions/setup-python cache: pip` save). ⚠ `test-record-postgres` was raised 20 → 50
 on 2026-11-05 from the first measured false-kill; #11063 then made the job restore-only and removed
-the save that raise was derived from. The cap returned to 20 before #17836 raised it to 40 for the two test phases.
+the save that raise was derived from. The cap returned to 20 before #17836 raised it to 50 for the restore and both test phases.
 
 `python-ci.yml` is now capped on **every** job, and `tests/test_ci_selection.py` asserts both
 that and the derived-required-context invariant, so the next added leg cannot silently inherit

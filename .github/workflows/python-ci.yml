@@ -4829,19 +4829,19 @@ jobs:
     # job is RESTORE-ONLY (`actions/cache/restore@v4`, no post step — see the
     # cache step below), so no save is charged against this cap and the
     # 12 + ~1 + ~20 = ~33m SUM the raise was derived from cannot occur here.
-    # Holding the raised cap would pin a per-PR concurrency slot at 50m (#3239)
-    # against a SUM that no longer exists.
+    # The job now needs 50m again for a different reason. Count the bounded
+    # cache restore and both test phases, with no post-job cache save.
     #
     # Re-derived on the steps this job actually has (arm-2: SUM x 1.5, rounded
     # UP to the next 10m):
     #
-    #   18m record + 5m cache-graph + ~2m setup/provision = ~25m
-    #   ->  x1.5 = 37.5  ->  40
+    #   3m pip restore + 18m record + 5m cache-graph + ~2m setup = ~28m
+    #   ->  x1.5 = 42  ->  50
     #
     # Both steps need time to report their results before the runner exits.
     # The first phase took about a minute to set up in job 164196594910.
     # Reserve another minute for provisioning FalkorDB and teardown.
-    timeout-minutes: 40
+    timeout-minutes: 50
     env:
       # The record's database is POSTGRES, not a tortoise graph: this job exports
       # no `TORTOISE_DB_URI`, so `tests/conftest.py`'s epic #1647 P4 gate needs
@@ -4862,8 +4862,8 @@ jobs:
         # `actions/cache` saves in a POST step, and (#10182) that step is
         # charged against the job's `timeout-minutes` like any other step. The
         # save has no timeout of its own, so it is UNBOUNDED, not merely large,
-        # and this job's budget covers only the two bounded pytest steps
-        # plus setup and teardown.
+        # and this job's budget covers the bounded restore, both pytest steps,
+        # setup and teardown.
         #
         # MEASURED (run 42090497973, job `test-record-postgres` 127519984967,
         # PR #10790): every WORK step was green — `192 passed, 1 xfailed in
