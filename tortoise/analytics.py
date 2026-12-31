@@ -48,6 +48,8 @@ import threading
 
 import posthog
 
+from tortoise.acquisition import normalize_utm
+
 POSTHOG_API_KEY = os.environ.get("POSTHOG_API_KEY", "")
 POSTHOG_HOST = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
 
@@ -93,28 +95,109 @@ def is_enabled() -> bool:
     return not posthog.disabled
 
 
-def capture(event: str, distinct_id: str, properties: dict | None = None) -> None:
+def capture(
+    event: str,
+    distinct_id: str,
+    properties: dict | None = None,
+    *,
+    uuid: str | None = None,
+) -> None:
     """Record an event. Never raises; no-op when disabled.
 
     Sync + buffered — async handlers should call via
     ``await asyncio.to_thread(capture, ...)`` so the enqueue never blocks
     the event loop (the actual HTTP send happens in posthog's flush thread).
+
+    ``uuid`` is the optional stable event id PostHog deduplicates on (same
+    uuid + event + distinct_id + UTC day). Retryable callers (the Stripe
+    webhook) derive it from the upstream event id so a replay collapses.
     """
     if posthog.disabled:
         return
-    try:  # noqa: SIM105
-        posthog.capture(
-            distinct_id=distinct_id,
-            event=event,
-            properties=properties or {},
-        )
+    try:
+        kwargs = {
+            "distinct_id": distinct_id,
+            "event": event,
+            "properties": properties or {},
+        }
+        if uuid is not None:
+            kwargs["uuid"] = uuid
+        posthog.capture(**kwargs)
     except Exception:
         pass  # drop-on-failure — analytics must never break the API
 
 
-def user_signed_up(distinct_id: str, provider: str) -> None:
-    """The caller consumed the first OAuth session receipt (#17703)."""
-    capture("user_signed_up", distinct_id, {"provider": provider})
+def _with_utm(properties: dict, utm: object = None) -> dict:
+    """Merge the bounded, allowlisted UTM fields into an event's props."""
+    properties.update(normalize_utm(utm))
+    return properties
+
+
+def user_signed_up(
+    distinct_id: str, provider: str, utm: object = None
+) -> None:
+    """The caller consumed the first OAuth session receipt (#17703).
+
+    #17903: the acquisition UTM set from the auth flow is carried onto the
+    same event so the signup can be joined to the ad click server-side.
+    """
+    props = {"provider": provider}
+    _with_utm(props, utm)
+    capture("user_signed_up", distinct_id, props)
+
+
+def _paid_conversion_props(
+    org_id: str,
+    tier: str,
+    interval: str,
+    currency: str,
+    utm: object = None,
+) -> dict:
+    props = {
+        "org_id": org_id,
+        "tier": tier,
+        "interval": interval,
+        "currency": currency,
+    }
+    return _with_utm(props, utm)
+
+
+def subscription_started(
+    distinct_id: str,
+    org_id: str,
+    *,
+    tier: str,
+    interval: str,
+    currency: str,
+    utm: object = None,
+    event_uuid: str | None = None,
+) -> None:
+    """Server-side paid conversion: initial paid activation (#17903)."""
+    capture(
+        "subscription_started",
+        distinct_id,
+        _paid_conversion_props(org_id, tier, interval, currency, utm),
+        uuid=event_uuid,
+    )
+
+
+def plan_upgraded(
+    distinct_id: str,
+    org_id: str,
+    *,
+    tier: str,
+    interval: str,
+    currency: str,
+    utm: object = None,
+    event_uuid: str | None = None,
+) -> None:
+    """Server-side paid conversion: an existing paid org moved to a higher tier."""
+    capture(
+        "plan_upgraded",
+        distinct_id,
+        _paid_conversion_props(org_id, tier, interval, currency, utm),
+        uuid=event_uuid,
+    )
 
 
 def tenant_provisioned(

@@ -2742,6 +2742,7 @@ surfaces:
   - test_audit_events.py
   - test_auth.py
   - test_auth_flip.py
+  - test_17903_conversion_tracking.py  # #17903 Stripe checkout attribution + paid conversion
   - test_billing.py
   - test_body_cap_sweep.py
   - test_bridge_mcp.py
@@ -4595,6 +4596,7 @@ surfaces:
   - test_memory_injection_v2.py
   - test_onboarding_attribution.py
   - test_onboarding_funnel.py
+  - test_17903_conversion_tracking.py  # #17903 hosted_api/billing acquisition + conversion
   - test_org_display_name_16812.py
   - test_pack_cross_pack_hygiene.py
   - test_postgres_search_latency.py

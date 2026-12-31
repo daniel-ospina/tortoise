@@ -493,22 +493,38 @@ class StripeClient:
         return cid
 
     def create_checkout_session(self, org_id: str, price_id: str, customer: str,
-                                success_url: str, cancel_url: str) -> str:
+                                success_url: str, cancel_url: str,
+                                metadata: dict | None = None) -> str:
         """POST /v1/checkout/sessions (mode=subscription) → checkout url.
 
         Binds the org via ``client_reference_id`` + ``metadata.org_id`` so
         the webhook can map the session to an org without trusting email.
+        #17903: ``metadata`` carries the bounded acquisition set (user UUID +
+        UTM keys) onto both the session and the created subscription so the
+        webhook can emit a joined paid-conversion event.
         """
-        data = self._request("POST", "checkout/sessions", params={
+        from tortoise.acquisition import UTM_KEYS
+
+        params = {
             "mode": "subscription",
             "customer": customer,
             "line_items[0][price]": price_id,
             "line_items[0][quantity]": "1",
             "client_reference_id": org_id,
             "metadata[org_id]": org_id,
+            "metadata[price_id]": price_id,
+            "subscription_data[metadata][org_id]": org_id,
+            "subscription_data[metadata][price_id]": price_id,
             "success_url": success_url,
             "cancel_url": cancel_url,
-        })
+        }
+        allowed = {"user_id", *UTM_KEYS}
+        for key, value in (metadata or {}).items():
+            if key not in allowed or not isinstance(value, str) or not value:
+                continue
+            params[f"metadata[{key}]"] = value[:256]
+            params[f"subscription_data[metadata][{key}]"] = value[:256]
+        data = self._request("POST", "checkout/sessions", params=params)
         url = data.get("url")
         if not url:
             raise StripeAPIError("stripe checkout session returned no url")
@@ -518,6 +534,7 @@ class StripeClient:
         self, *, new_org_id: str, price_id: str, email: str | None,
         user_id: str, org_name: str, tier: str,
         success_url: str, cancel_url: str,
+        utm: dict | None = None,
     ) -> tuple[str, str]:
         """#2789: Checkout for an organization that does NOT exist yet.
 
@@ -538,6 +555,8 @@ class StripeClient:
 
         Returns ``(checkout_session_id, checkout_url)``.
         """
+        from tortoise.acquisition import UTM_KEYS
+
         params = {
             "mode": "subscription",
             "line_items[0][price]": price_id,
@@ -548,9 +567,18 @@ class StripeClient:
             "metadata[user_id]": user_id,
             "metadata[org_name]": org_name,
             "metadata[tier]": tier,
+            "metadata[price_id]": price_id,
+            "subscription_data[metadata][org_id]": new_org_id,
+            "subscription_data[metadata][user_id]": user_id,
+            "subscription_data[metadata][price_id]": price_id,
             "success_url": success_url,
             "cancel_url": cancel_url,
         }
+        for key, value in (utm or {}).items():
+            if key not in UTM_KEYS or not isinstance(value, str) or not value:
+                continue
+            params[f"metadata[{key}]"] = value[:256]
+            params[f"subscription_data[metadata][{key}]"] = value[:256]
         if email:
             # Not an empty string: Stripe rejects an empty customer_email.
             params["customer_email"] = email

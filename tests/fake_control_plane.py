@@ -64,6 +64,8 @@ def _ts(value: object) -> datetime:
 # ("CI green while prod 500s"). Extendable registry (mirrors missing_columns).
 UUID_FILTER_COLUMNS: set[tuple[str, str]] = {
     ("org_memberships", "user_id"),
+    # #17903: signup acquisition lookup/claim by auth user UUID.
+    ("signup_acquisition", "user_id"),
     # #2636: `connectors.id` is uuid, and the per-id connector endpoints filter
     # it with the raw client path param — so the fake must reject a non-UUID
     # literal exactly as PostgREST does, or it stays green against the
@@ -335,6 +337,9 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     # per-attempt capture receipt.
     ("credit_capture_receipts", "allowance_start"),
     ("org_credit_ledger", "created_at"),
+    # #17903: signup acquisition timestamps.
+    ("signup_acquisition", "created_at"),
+    ("signup_acquisition", "x_conversion_claimed_at"),
 }
 
 

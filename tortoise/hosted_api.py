@@ -50,6 +50,7 @@ from starlette.requests import ClientDisconnect
 from starlette.routing import Mount, get_route_path
 
 import tortoise
+from tortoise import acquisition  # #17903 bounded acquisition UTM + X conversion marker
 from tortoise import batch_ingest as _batch_ingest  # #14219 (F4) batch ingest
 
 # #3834: the wait-bound vocabulary's single home — read as a module attribute so
@@ -89,6 +90,8 @@ from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op with
     onboarding_attribution_skipped,
     onboarding_decide_complete,
     onboarding_seed_complete,
+    plan_upgraded,
+    subscription_started,
     tenant_provisioned,
     user_signed_up,
 )  # E1–E8 session endpoints (D1)
@@ -20795,9 +20798,14 @@ class EmailSignupRequest(BaseModel):
     password min_length=6 matches the signup page's client check and
     Supabase's minimum_password_length; GoTrue enforces the project's
     actual policy (weak-password 422 mapped to a clear message).
+
+    #17903: ``utm`` is the optional bounded acquisition set from the /auth
+    page (five allowlisted keys). Normalized server-side; never forwarded to
+    GoTrue.
     """
     email: str = Field(..., min_length=5, max_length=254)
     password: str = Field(..., min_length=6, max_length=128)
+    utm: dict | None = None
 
     @field_validator("email")
     @classmethod
@@ -29774,6 +29782,11 @@ async def email_signup(request: Request):
             request, req.email, "email_signup",
             resource_type="user", resource_id=gb.get("id", req.email),
         )
+        # #17903: persist the user's bounded acquisition record (fail-soft:
+        # attribution must never break signup). Also lands when the email
+        # confirmation funnel is opted in, so checkout metadata still resolves.
+        await _record_signup_acquisition_off_loop(
+            "record_email_signup", gb.get("id"), req.utm)
         return {
             "user_id": gb.get("id"),
             "email": req.email,
@@ -61283,12 +61296,77 @@ async def _dispatch_attribution_posthog(posthog_call) -> None:
         await asyncio.to_thread(posthog_call)
 
 
+def _signup_utm_for_user(user_id: str | None) -> dict[str, str]:
+    """Read a user's bounded acquisition UTM set (fail-soft, {} on fault)."""
+    from tortoise.sdk import _is_uuid_shape
+
+    if not user_id or not _is_uuid_shape(user_id):
+        return {}
+    try:
+        from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+        if not is_supabase_enabled():
+            return {}
+        return acquisition.utm_for_user(get_control_plane(), user_id)
+    except Exception:
+        _logger.warning("checkout attribution lookup unavailable")
+        return {}
+
+
+def _checkout_attribution_metadata(org: dict) -> dict[str, str]:
+    """Stripe Checkout metadata for the purchasing user (#17903).
+
+    Carries the Supabase user UUID (the PostHog join key) and any bounded UTM
+    set stored on the signup record. Returns {} when nothing resolves so the
+    Stripe call keeps its original signature for callers/tests with no session
+    user (API-key lane, selfhost).
+    """
+    from tortoise.sdk import _is_uuid_shape
+
+    user_id = None
+    for candidate in (org.get(_SESSION_USER_ID_KEY), org.get("actor_user_id")):
+        if _is_uuid_shape(candidate):
+            user_id = str(candidate)
+            break
+    if not user_id:
+        return {}
+    meta: dict[str, str] = {"user_id": user_id}
+    meta.update(_signup_utm_for_user(user_id))
+    return meta
+
+
+async def _record_signup_acquisition_off_loop(
+    writer: str, user_id: object, utm: object
+) -> None:
+    """Persist a signup acquisition row off-loop; never raises (#17903).
+
+    ``writer`` names the acquisition helper (``record_email_signup`` or
+    ``record_oauth_signup``); OAuth also needs the provider, so it calls the
+    helper directly.
+    """
+    if not isinstance(user_id, str) or not user_id:
+        return
+    try:
+        from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+        if not is_supabase_enabled():
+            return
+        fn = getattr(acquisition, writer)
+        await _cp_offload(
+            lambda: fn(get_control_plane(), user_id, utm),
+            op="record_signup_acquisition", best_effort=True)
+    except Exception:
+        _logger.warning("signup acquisition write unavailable")
+
+
 @app.post("/v1/onboarding/oauth-signup", status_code=204, include_in_schema=False)
-async def track_oauth_signup(user: dict = Depends(get_current_user)):  # noqa: B008
+async def track_oauth_signup(
+    request: Request, user: dict = Depends(get_current_user)  # noqa: B008
+):
     """Only the first session of a newly created OAuth account can win.
 
     Both filters come from the verified JWT. A returning login cannot consume
     a missed callback, and DELETE RETURNING has one winner across Fly workers.
+    #17903: the callback's bounded UTM body is attached to the signup record
+    and the PostHog event on the winning claim.
     """
     from tortoise.supabase_control import get_control_plane, is_supabase_enabled
 
@@ -61296,6 +61374,19 @@ async def track_oauth_signup(user: dict = Depends(get_current_user)):  # noqa: B
     if not sid or not is_supabase_enabled():
         return
     uid = user["user_id"]
+    utm: dict[str, str] = {}
+    try:
+        raw = await _read_capped_body(
+            request, 4096, "OAuth signup payload too large")
+        if raw:
+            import json as _json
+            payload = _json.loads(raw)
+            if isinstance(payload, dict):
+                nested = payload.get("utm")
+                utm = acquisition.normalize_utm(
+                    nested if isinstance(nested, dict) else payload)
+    except Exception:
+        utm = {}
     try:
         rows = await _cp_offload(
             lambda: get_control_plane().query(
@@ -61303,11 +61394,53 @@ async def track_oauth_signup(user: dict = Depends(get_current_user)):  # noqa: B
                 filters=[("user_id", "eq", uid), ("session_id", "eq", sid)]),
             op="claim_oauth_signup")
         if rows:
+            provider = rows[0]["provider"]
+            try:
+                await _cp_offload(
+                    lambda: acquisition.record_oauth_signup(
+                        get_control_plane(), uid, provider, utm),
+                    op="record_signup_acquisition", best_effort=True)
+            except Exception:
+                _logger.warning("OAuth signup acquisition unavailable")
             await _telemetry_hook_off_loop(
-                functools.partial(user_signed_up, uid, rows[0]["provider"]),
+                functools.partial(user_signed_up, uid, provider, utm),
                 op="user_signed_up")
     except Exception:
         _logger.warning("OAuth signup telemetry unavailable")
+
+
+@app.post("/v1/onboarding/x-conversion", include_in_schema=False)
+async def track_x_signup_conversion(user: dict = Depends(get_current_user)):  # noqa: B008
+    """Consume the one-time OAuth X signup marker (#17903).
+
+    Only the first caller for a newly created OAuth account wins; a returning
+    login (or an email account, whose x_signup already fired on the signup
+    page) gets ``fired: false``. The landing page pushes the dataLayer event
+    only on ``fired: true``; GTM stays consent-gated there.
+    """
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+
+    uid = str(user.get("user_id") or "")
+    if not uid or not is_supabase_enabled():
+        return {"fired": False}
+    try:
+        fired = await _cp_offload(
+            lambda: acquisition.claim_x_conversion(get_control_plane(), uid),
+            op="claim_x_conversion")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Signup conversion storage unavailable — retry later") from None
+    if not fired:
+        return {"fired": False}
+    email = user.get("email")
+    return {
+        "fired": True,
+        "conversion_id": uid,
+        "email": email if isinstance(email, str) else "",
+    }
 
 
 @app.get("/v1/onboarding/attribution", response_model=dict)
@@ -72290,11 +72423,18 @@ def _billing_checkout_sync(org: dict, price_id: str) -> dict:
         if sub.get("status") in _BILLING_ACTIVE_STATUSES:
             raise HTTPException(status_code=409, detail="team already has an active subscription")
 
+    # #17903: attach the purchaser's bounded acquisition attribution (user
+    # UUID + stored UTM set) to the Checkout session metadata so the completed
+    # webhook can emit a joined paid-conversion event. Only passed when
+    # something resolved, keeping the no-attribution call shape unchanged.
+    checkout_meta = _checkout_attribution_metadata(org)
     try:
+        checkout_kwargs = {"metadata": checkout_meta} if checkout_meta else {}
         url = client.create_checkout_session(
             org_id, price_id, customer_id,
             os.environ.get("BILLING_SUCCESS_URL", _billing_default_success_url()),
             os.environ.get("BILLING_CANCEL_URL", _billing_default_cancel_url()),
+            **checkout_kwargs,
         )
     except Exception as e:
         raise _billing_error_to_http(e) from e
@@ -72404,13 +72544,17 @@ def _billing_checkout_new_org_sync(user: dict, name: str, price_id: str) -> dict
                 "A paid plan is required to purchase a new organization")))
 
     new_org_id = _new_org_org_id()
+    # #17903: the stored signup UTM set rides the new-org Checkout metadata.
+    new_org_utm = _signup_utm_for_user(user.get("user_id"))
     try:
+        new_org_kwargs = {"utm": new_org_utm} if new_org_utm else {}
         _sid, url = StripeClient().create_checkout_session_for_new_org(
             new_org_id=new_org_id, price_id=price_id,
             email=user.get("email") or "", user_id=user["user_id"],
             org_name=name, tier=tier,
             success_url=_new_org_success_url(new_org_id, name),
             cancel_url=os.environ.get("BILLING_CANCEL_URL", _billing_default_cancel_url()),
+            **new_org_kwargs,
         )
     except Exception as e:
         raise _billing_error_to_http(e) from e
@@ -73091,6 +73235,230 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
     return None, org_id  # unhandled event type → 200-ack
 
 
+# ── #17903: server-side paid-conversion PostHog event ────────────────────
+
+def _is_paid_tier(tier: object) -> bool:
+    """True for a purchasable paid tier (free/anon/absent are not paid)."""
+    return isinstance(tier, str) and tier not in ("", "free", "anon")
+
+
+async def _stored_billing_state_for_webhook(
+    sdk, org_id: str
+) -> tuple[str | None, str | None]:
+    """Read the org's stored (tier, subscription_id) BEFORE the event applies.
+
+    Seam-aware (Supabase control plane in hosted mode, registry node in
+    selfhost) and off-loop. Used to distinguish an upgrade of an existing paid
+    org (``plan_upgraded``) from a fresh paid activation, and to recognise a
+    late event for a superseded subscription (which the apply skips).
+    """
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        from tortoise.billing import org_billing_identity
+        identity = await _cp_offload(
+            lambda: org_billing_identity(None, org_id),
+            op="org_billing_identity_prev")
+        return (identity.get("tier"), identity.get("subscription_id"))
+
+    def _read() -> tuple[str | None, str | None]:
+        if sdk is None:
+            return (None, None)
+        rows = sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) RETURN t.tier, t.subscription_id",
+            params={"id": org_id},
+        ).result_set
+        if not rows:
+            return (None, None)
+        return (rows[0][0], rows[0][1])
+
+    return await _graph_offload(
+        functools.partial(_read), op="org_billing_identity_prev")
+
+
+def _tier_for_price_id(price_id: object) -> str | None:
+    """Resolve a Stripe price id to its catalog tier (None when unknown)."""
+    if not isinstance(price_id, str) or not price_id:
+        return None
+    try:
+        from tortoise.billing import PriceCatalog
+        return PriceCatalog().tier_for_price(price_id)
+    except Exception:
+        return None
+
+
+def _price_id_from_payload(payload: object) -> str | None:
+    """items[0].price.id from a Stripe subscription payload (either shape)."""
+    if not isinstance(payload, dict):
+        return None
+    from tortoise.billing import _subscription_items
+    rows = _subscription_items(payload)
+    if not rows or not isinstance(rows[0], dict):
+        return None
+    price = rows[0].get("price")
+    if isinstance(price, dict) and isinstance(price.get("id"), str):
+        return price["id"]
+    return None
+
+
+_CHECKOUT_CONVERSION_EVENTS = (
+    "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
+)
+
+
+def _paid_interval_currency(
+    etype: str, data: dict, meta: dict, sub: dict | None = None
+) -> tuple[str, str]:
+    """Resolve (interval, currency) for the paid-conversion event.
+
+    Interval comes from the server-side PriceCatalog. A subscription.updated
+    event prefers the event's OWN current items[0].price.id over the Checkout
+    ``metadata[price_id]`` (subscription metadata is copied at creation and
+    goes stale after a plan change); a checkout session prefers its metadata,
+    then the subscription payload, then one guarded subscription fetch for a
+    legacy session that predates the metadata. Currency comes from the Stripe
+    payload; the product catalog is USD, so ``usd`` is the documented fallback.
+    """
+    from tortoise.billing import PriceCatalog, _subscription_items
+
+    meta_price = meta.get("price_id") if isinstance(meta, dict) else None
+    meta_price = meta_price if isinstance(meta_price, str) and meta_price else None
+    if etype == "customer.subscription.updated":
+        price_id = _price_id_from_payload(data) or meta_price or _price_id_from_payload(sub)
+    else:
+        price_id = meta_price or _price_id_from_payload(sub) or _price_id_from_payload(data)
+    if not price_id and etype in _CHECKOUT_CONVERSION_EVENTS and sub is None:
+        sub_id = data.get("subscription")
+        if isinstance(sub_id, str) and sub_id:
+            try:
+                from tortoise.billing import StripeClient
+                sub = StripeClient().get_subscription(sub_id)
+                price_id = _price_id_from_payload(sub)
+            except Exception:
+                sub = None
+    interval = ""
+    if price_id:
+        try:
+            interval = PriceCatalog().interval_for_price(price_id)
+        except Exception:
+            interval = ""
+    currency = data.get("currency") if isinstance(data, dict) else None
+    currency = currency.lower() if isinstance(currency, str) and currency else ""
+    for payload in (sub, data):
+        if interval and currency:
+            break
+        rows = _subscription_items(payload) if isinstance(payload, dict) else []
+        price = rows[0].get("price") if rows and isinstance(rows[0], dict) else None
+        if not isinstance(price, dict):
+            continue
+        if not interval:
+            recurring = price.get("recurring")
+            if isinstance(recurring, dict) and isinstance(recurring.get("interval"), str):
+                recurring_interval = recurring["interval"]
+                interval = {
+                    "month": "monthly", "year": "annual",
+                    "week": "weekly", "day": "daily",
+                }.get(recurring_interval, recurring_interval)
+        if not currency and isinstance(price.get("currency"), str):
+            currency = price["currency"].lower()
+    return interval or "unknown", currency or "usd"
+
+
+def _tier_rank(tier: object) -> int:
+    """Monthly price of a tier from the pricing catalog (0 when unknown)."""
+    from tortoise.pricing import tier_price
+
+    if not isinstance(tier, str) or not tier:
+        return 0
+    try:
+        return tier_price(tier)
+    except Exception:
+        return 0
+
+
+def _previous_tier_from_event(event: dict) -> str | None:
+    """Prior tier from Stripe's ``data.previous_attributes.items[0].price``.
+
+    A ``customer.subscription.updated`` payload carries the changed item's
+    PREVIOUS price here. That stays the same on a Stripe redelivery even when
+    the stored org row already holds the new tier (e.g. the first attempt
+    applied the change but failed before claiming the webhook marker).
+    """
+    data = event.get("data") if isinstance(event, dict) else None
+    prev = data.get("previous_attributes") if isinstance(data, dict) else None
+    if not isinstance(prev, dict):
+        return None
+    items = prev.get("items")
+    rows = items.get("data") if isinstance(items, dict) else items
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    price = rows[0].get("price")
+    price_id = None
+    if isinstance(price, dict) and isinstance(price.get("id"), str):
+        price_id = price["id"]
+    elif isinstance(price, str):
+        price_id = price
+    if not price_id:
+        return None
+    return _tier_for_price_id(price_id)
+
+
+def _previous_status_from_event(event: dict) -> str | None:
+    """Previous subscription status from ``data.previous_attributes``."""
+    data = event.get("data") if isinstance(event, dict) else None
+    prev = data.get("previous_attributes") if isinstance(data, dict) else None
+    status = prev.get("status") if isinstance(prev, dict) else None
+    return status if isinstance(status, str) and status else None
+
+
+#: Stripe subscription statuses that mean the customer is on a paid plan.
+_PAID_SUBSCRIPTION_STATUSES = ("active", "trialing")
+#: Checkout session payment states that mean money is settled (or none owed).
+_PAID_CHECKOUT_PAYMENT_STATUSES = ("paid", "no_payment_required")
+
+
+def _paid_conversion_event(
+    etype: str,
+    previous_tier: str | None,
+    new_tier: object,
+    *,
+    activation_retry: bool = False,
+    status: object = None,
+    payment_status: object = None,
+) -> str | None:
+    """Pick the paid-conversion event name, or None when not a conversion.
+
+    Settled Checkout sessions always name ``subscription_started``: an
+    out-of-order duplicate is collapsed by the deterministic PostHog event
+    uuid (subscription id + event + tier), never by inferring from the stored
+    tier, which is already updated on a retry after an applied-but-unclaimed
+    delivery. Non-settled sessions and non-paid subscription statuses
+    (incomplete/incomplete_expired/unpaid/canceled) are not conversions: an
+    abandoned SCA checkout must not count as a paying customer.
+    """
+    if not _is_paid_tier(new_tier):
+        return None
+    if etype in _CHECKOUT_CONVERSION_EVENTS:
+        if (isinstance(payment_status, str)
+                and payment_status
+                and payment_status not in _PAID_CHECKOUT_PAYMENT_STATUSES):
+            return None
+        return "subscription_started"
+    if etype == "customer.subscription.updated":
+        if status not in _PAID_SUBSCRIPTION_STATUSES:
+            return None
+        if activation_retry:
+            return "subscription_started"
+        if not previous_tier or previous_tier == new_tier:
+            return None
+        if not _is_paid_tier(previous_tier):
+            return "subscription_started"
+        return ("plan_upgraded"
+                if _tier_rank(new_tier) > _tier_rank(previous_tier) else None)
+    return None
+
+
 @app.post("/webhooks/stripe")
 async def webhooks_stripe(request: Request):
     """Stripe webhook — signature-verified, event-ID dedup, 4-event semantics.
@@ -73130,6 +73498,8 @@ async def webhooks_stripe(request: Request):
     except Exception as exc:
         _logger.error("credit webhook failed (%s)", type(exc).__name__)
         return JSONResponse(status_code=500, content={"ok": False})
+    if etype == "checkout.session.async_payment_succeeded" and data.get("mode") != "subscription":
+        return JSONResponse(status_code=200, content={"ok": True})
     org_id = data.get("client_reference_id")
     if not org_id and etype in ("customer.subscription.updated", "customer.subscription.deleted",
                                  "invoice.payment_failed"):
@@ -73145,9 +73515,29 @@ async def webhooks_stripe(request: Request):
     # never constructed (a registry-namespaced SDK would be a write vector
     # post-delete; re-review P1, PR #878).
     from tortoise.supabase_control import is_supabase_enabled as _sb_enabled
+    if etype == "checkout.session.async_payment_succeeded" and not _sb_enabled():
+        meta = data.get("metadata")
+        if isinstance(meta, dict) and str(meta.get("new_org")) == "1":
+            # Registry provisioning assigns a different ID from the Checkout reference.
+            customer = data.get("customer")
+            effective_org = await _org_id_for_stripe_customer_off_loop(customer) if customer else None
+            if not effective_org:
+                return JSONResponse(status_code=503, content={"ok": False})
+            org_id = effective_org
     sdk = None if _sb_enabled() else _make_sdk(namespace="registry")
 
     try:
+        # #17903: only a paid-tier change on subscription.updated needs the
+        # prior stored tier (to distinguish plan_upgraded from a fresh start).
+        prev_tier: str | None = None
+        prev_sub_id: str | None = None
+        if etype in ("checkout.session.completed",
+                     "customer.subscription.updated"):
+            # #4015 invariant: a read failure must leave the event unclaimed
+            # (500 -> Stripe retries) rather than swallow it and lose the
+            # paid-conversion event behind a claimed marker.
+            prev_tier, prev_sub_id = await _stored_billing_state_for_webhook(
+                sdk, org_id)
         # Idempotent apply (SETs converge on replay). The apply itself is
         # seam-aware (#771 re-review P1: _webhook_apply_event's _set branches
         # to the orgs row in Supabase mode; the registry twin for selfhost).
@@ -73300,6 +73690,100 @@ async def webhooks_stripe(request: Request):
                 _logger.warning(
                     "webhook: analytics emit failed (non-fatal): %s",
                     _safe_log(exc))
+        event_sub_id = data.get("id") if etype == "customer.subscription.updated" else None
+        superseded = (etype == "customer.subscription.updated"
+                      and isinstance(prev_sub_id, str) and prev_sub_id
+                      and isinstance(event_sub_id, str) and event_sub_id
+                      and event_sub_id != prev_sub_id)
+        if is_first and not superseded:
+            # #17903: server-side PostHog paid conversion — fail-safe and
+            # deduped (first-seen marker + deterministic PostHog event uuid).
+            try:
+                conversion_tier = tier
+                if etype == "customer.subscription.updated":
+                    # Derive the event's own tier from its current price rather
+                    # than the stored row (which may hold another tier, e.g.
+                    # after a skip or an unresolved price).
+                    price_tier = _tier_for_price_id(_price_id_from_payload(data))
+                    if price_tier:
+                        conversion_tier = price_tier
+                elif etype in _CHECKOUT_CONVERSION_EVENTS:
+                    # A transient subscription-fetch failure leaves the stored
+                    # tier stale (an existing free org stays free); the session
+                    # metadata carries the server-resolved price id.
+                    meta_obj = data.get("metadata")
+                    meta_obj = meta_obj if isinstance(meta_obj, dict) else {}
+                    price_tier = _tier_for_price_id(meta_obj.get("price_id"))
+                    if price_tier:
+                        conversion_tier = price_tier
+                previous_tier = prev_tier
+                activation_retry = False
+                if (etype == "customer.subscription.updated"
+                        and previous_tier == conversion_tier):
+                    # A retry after an apply whose post-apply marker claim
+                    # failed sees the store already updated; recover the prior
+                    # tier from the Stripe event itself, or treat a prior
+                    # non-active status as a paid-activation retry.
+                    recovered = _previous_tier_from_event(event)
+                    if recovered:
+                        previous_tier = recovered
+                    elif _previous_status_from_event(event) in (
+                            "incomplete", "incomplete_expired"):
+                        activation_retry = True
+                conversion = _paid_conversion_event(
+                    etype, previous_tier, conversion_tier,
+                    activation_retry=activation_retry,
+                    status=data.get("status"),
+                    payment_status=data.get("payment_status"))
+                if conversion:
+                    meta = data.get("metadata")
+                    meta = meta if isinstance(meta, dict) else {}
+                    utm = acquisition.normalize_utm(meta)
+                    # Off-loop: the legacy-session fallback may call Stripe.
+                    interval, currency = await asyncio.to_thread(
+                        _paid_interval_currency, etype, data, meta)
+                    from tortoise.sdk import _is_uuid_shape
+                    raw_uid = meta.get("user_id")
+                    distinct_id = str(raw_uid) if _is_uuid_shape(raw_uid) else org_id
+                    import uuid as _uuid
+                    # A subscription_started collapses across the two Stripe
+                    # events of one activation on the subscription id; a
+                    # plan_upgraded is keyed on the event id so a downgrade
+                    # followed by a re-upgrade to the same tier (a new Stripe
+                    # event within PostHog's dedup window) is not swallowed.
+                    sub_object_id = (data.get("id")
+                                     if etype == "customer.subscription.updated"
+                                     else data.get("subscription"))
+                    if conversion == "subscription_started":
+                        dedup_key = (
+                            sub_object_id
+                            if isinstance(sub_object_id, str) and sub_object_id
+                            else event_id)
+                    else:
+                        dedup_key = event_id or (
+                            sub_object_id
+                            if isinstance(sub_object_id, str) else "")
+                    event_uuid = str(_uuid.uuid5(
+                        _uuid.NAMESPACE_URL,
+                        f"tortoise:{dedup_key}:{conversion}:{conversion_tier}",
+                    ))
+                    emit = (subscription_started
+                            if conversion == "subscription_started"
+                            else plan_upgraded)
+                    await _telemetry_hook_off_loop(
+                        functools.partial(
+                            emit, distinct_id, org_id,
+                            tier=conversion_tier, interval=interval,
+                            currency=currency, utm=utm,
+                            event_uuid=event_uuid,
+                        ),
+                        op="paid_conversion")
+            except Exception as exc:  # noqa: BLE001, RUF100 — never 500 a webhook
+                # Log only the exception class: the exception message can carry
+                # Stripe metadata / UTM values (CodeQL clear-text logging).
+                _logger.warning(
+                    "webhook: paid conversion emit failed (non-fatal): %s",
+                    type(exc).__name__)
         return JSONResponse(status_code=200, content={"detail": "processed"})
     except Exception as e:
         _logger.error("webhook: processing failed (%s)", _safe_log(e))

@@ -131,3 +131,128 @@ def test_oauth_only_first_verified_session_can_claim(client, cp, events):
     assert cp.query("oauth_signup_receipts") == []
     assert client.post(OAUTH).status_code == 204
     assert events == [{"event": "user_signed_up", "distinct_id": USER, "properties": {"provider": "github"}}]
+
+
+XCONV = "/v1/onboarding/x-conversion"
+
+
+def test_oauth_signup_persists_utm_and_consumes_x_conversion_once(client, cp, events):
+    sid, email = str(uuid4()), "oauth17903@example.com"
+    cp.seed("oauth_signup_receipts", [{"user_id": USER, "session_id": sid, "provider": "github"}])
+    claims = {"user_id": USER, "session_id": sid, "email": email}
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: dict(claims)
+    utm = {
+        "utm_source": "x", "utm_medium": "paid", "utm_campaign": "launch",
+        "utm_content": "ad1", "utm_term": "memory",
+        "email": "no@leak", "utm_extra": "drop",
+    }
+    r = client.post(OAUTH, json={"utm": utm})
+    assert r.status_code == 204, r.text
+    rows = cp.query("signup_acquisition")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["user_id"] == USER and row["provider"] == "github"
+    assert row["utm_source"] == "x" and row["utm_medium"] == "paid"
+    assert row["utm_campaign"] == "launch" and row["utm_content"] == "ad1"
+    assert row["utm_term"] == "memory"
+    assert "email" not in row and "utm_extra" not in row
+    assert row["x_conversion_pending"] is True
+    assert events == [{
+        "event": "user_signed_up", "distinct_id": USER,
+        "properties": {
+            "provider": "github", "utm_source": "x", "utm_medium": "paid",
+            "utm_campaign": "launch", "utm_content": "ad1", "utm_term": "memory",
+        },
+    }]
+
+    first = client.post(XCONV)
+    assert first.status_code == 200, first.text
+    assert first.json() == {"fired": True, "conversion_id": USER, "email": email}
+    second = client.post(XCONV)
+    assert second.status_code == 200, second.text
+    assert second.json() == {"fired": False}
+    row = cp.query("signup_acquisition")[0]
+    assert row["x_conversion_pending"] is False
+    assert row["x_conversion_claimed_at"] is not None
+
+
+def test_oauth_signup_patches_trigger_row_and_sanitizes_utm(client, cp, events):
+    sid = str(uuid4())
+    cp.seed("oauth_signup_receipts", [{"user_id": USER, "session_id": sid, "provider": "google"}])
+    cp.seed("signup_acquisition", [{
+        "user_id": USER, "provider": "google", "x_conversion_pending": True,
+        "x_conversion_claimed_at": None, "utm_source": None,
+    }])
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": sid, "email": "g@example.com"}
+    long_value = "a" * 300
+    r = client.post(OAUTH, json={"utm": {
+        "utm_source": long_value, "utm_medium": "bad<script>",
+        "utm_campaign": " ok_1 ", "unknown": "x",
+    }})
+    assert r.status_code == 204, r.text
+    rows = cp.query("signup_acquisition")
+    assert len(rows) == 1, "trigger row must be patched, not duplicated"
+    row = rows[0]
+    assert row["utm_source"] == "a" * 256
+    assert row.get("utm_medium") is None
+    assert row["utm_campaign"] == "ok_1"
+    assert row["x_conversion_pending"] is True
+    assert events[0]["properties"]["utm_source"] == "a" * 256
+    assert "utm_medium" not in events[0]["properties"]
+
+
+def test_returning_oauth_login_creates_no_marker_or_event(client, cp, events):
+    sid = str(uuid4())
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": sid, "email": "returning@example.com"}
+    assert client.post(OAUTH, json={"utm": {"utm_source": "x"}}).status_code == 204
+    assert cp.query("signup_acquisition") == []
+    r = client.post(XCONV)
+    assert r.status_code == 200 and r.json() == {"fired": False}
+    assert events == []
+
+
+def test_x_conversion_failure_is_503_and_does_not_consume(client, cp, events):
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": str(uuid4()), "email": "a@example.com"}
+    from datetime import UTC, datetime
+    cp.seed("signup_acquisition", [{
+        "user_id": USER, "provider": "github", "x_conversion_pending": True,
+        "x_conversion_claimed_at": None,
+        "created_at": datetime.now(UTC).isoformat(),
+    }])
+    cp.fail_query(table="signup_acquisition", method="PATCH")
+    assert client.post(XCONV).status_code == 503
+    assert cp.query("signup_acquisition")[0]["x_conversion_pending"] is True
+    ok = client.post(XCONV)
+    assert ok.status_code == 200 and ok.json()["fired"] is True
+
+
+def test_stale_x_conversion_marker_never_fires_on_return(client, cp, events):
+    from datetime import UTC, datetime, timedelta
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": str(uuid4()), "email": "a@example.com"}
+    cp.seed("signup_acquisition", [{
+        "user_id": USER, "provider": "github", "x_conversion_pending": True,
+        "x_conversion_claimed_at": None,
+        "created_at": (datetime.now(UTC) - timedelta(hours=2)).isoformat(),
+    }])
+    r = client.post(XCONV)
+    assert r.status_code == 200 and r.json() == {"fired": False}
+    assert cp.query("signup_acquisition")[0]["x_conversion_pending"] is True
+
+
+def test_oauth_acquisition_write_failure_keeps_claim_and_event(client, cp, events):
+    sid = str(uuid4())
+    cp.seed("oauth_signup_receipts", [{"user_id": USER, "session_id": sid, "provider": "github"}])
+    cp.fail_query(table="signup_acquisition", method="PATCH")
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": sid, "email": "a@example.com"}
+    r = client.post(OAUTH, json={"utm": {"utm_source": "x"}})
+    assert r.status_code == 204, r.text
+    assert cp.query("oauth_signup_receipts") == []
+    assert events == [{
+        "event": "user_signed_up", "distinct_id": USER,
+        "properties": {"provider": "github", "utm_source": "x"},
+    }]

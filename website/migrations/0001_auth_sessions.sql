@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS auth_flows (
   -- cannot be swapped in the URL. Only same-origin paths are accepted, and the
   -- value is re-validated on read (`safeNext` in start.ts / callback.ts).
   next         TEXT,
+  -- #17903: bounded acquisition UTM JSON (five allowlisted keys, 256 chars
+  -- each). Added lazily by `ensureFlowTable` (ensureColumn) as well, so an
+  -- existing database is migrated on the next /auth/start.
+  utm          TEXT,
   created_at   INTEGER NOT NULL,
   expires_at   INTEGER NOT NULL
 );

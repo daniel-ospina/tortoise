@@ -37,6 +37,17 @@ from tortoise.hosted_api import app
 _SUPABASE_URL = "https://testref.supabase.co"
 _SERVICE_KEY = "test-service-role-key-123"
 
+
+@pytest.fixture(autouse=True)
+def _acquisition_control_plane(monkeypatch):
+    """#17903: email signup records its acquisition row off-loop through the
+    control-plane seam; keep the suite offline with an in-memory plane."""
+    import tortoise.supabase_control as sc
+    from tests.fake_control_plane import FakeControlPlane
+    fake = FakeControlPlane()
+    monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
+    return fake
+
 # #1719 (Task 3): org_memberships.user_id is a uuid column — real JWT
 # subjects are UUIDs, so non-UUID user_id literals are prod-impossible.
 _U_REG_CLAIM = "9f2c1a40-0000-4a00-8000-00000000000c"
@@ -92,6 +103,47 @@ class TestEmailSignup:
         detail = r.json()["detail"]
         assert "tortoise signup" in detail
         assert "zero-email" in detail  # the selfhost fallback framing the name promises
+
+    def test_signup_stores_bounded_acquisition_record(
+            self, client, monkeypatch, _acquisition_control_plane):
+        _configured(monkeypatch)
+        user_id = "9f2c1a40-0000-4a00-8000-000000000179"
+        fake, _captured = _fake_post(
+            httpx.Response(201, json={"id": user_id, "email": "a@b.co"}))
+        monkeypatch.setattr(httpx, "post", fake)
+        r = client.post("/v1/signup/email", json={
+            "email": "a@b.co", "password": "password123",
+            "utm": {
+                "utm_source": "x", "utm_medium": " paid ",
+                "utm_campaign": "a" * 300, "utm_content": "bad<script>",
+                "utm_term": "memory", "email": "leak@example.com",
+            },
+        })
+        assert r.status_code == 200, r.text
+        rows = _acquisition_control_plane.query("signup_acquisition")
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["user_id"] == user_id and row["provider"] == "email"
+        assert row["utm_source"] == "x" and row["utm_medium"] == "paid"
+        assert row["utm_campaign"] == "a" * 256
+        assert row.get("utm_content") is None and row["utm_term"] == "memory"
+        assert "email" not in row
+        assert row["x_conversion_pending"] is False
+
+    def test_acquisition_storage_failure_never_breaks_signup(
+            self, client, monkeypatch, _acquisition_control_plane):
+        _configured(monkeypatch)
+        _acquisition_control_plane.fail_query(table="signup_acquisition", method="POST")
+        fake, _captured = _fake_post(
+            httpx.Response(201, json={"id": "user-1", "email": "a@b.co"}))
+        monkeypatch.setattr(httpx, "post", fake)
+        r = client.post("/v1/signup/email", json={
+            "email": "a@b.co", "password": "password123",
+            "utm": {"utm_source": "x"},
+        })
+        assert r.status_code == 200, r.text
+        assert r.json()["message"] == "user_created"
+        assert _acquisition_control_plane.query("signup_acquisition") == []
 
     @pytest.mark.parametrize("status", [200, 201])
     def test_creates_user_with_email_confirm_true(self, client, monkeypatch, status):

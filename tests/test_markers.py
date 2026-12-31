@@ -554,6 +554,10 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
         "ns-17125-r9p22": "redirect-derived per-path",
         "ns-17125-r9p22-fwd": "redirect-derived per-path",
     },
+    # #17903: the Stripe webhook conversion fixture builds the same embedded
+    # `registry` namespace hosted_api._make_sdk(namespace="registry") reads in
+    # the registry lane (tmp_path-bound, per-test isolation).
+    "test_17903_conversion_tracking.py": {"registry": "prod-coupled"},
 }
 
 # ── ROUTED_SELECT_GRAPH_SITES (cycle-6 P2-10) ───────────────────────────────

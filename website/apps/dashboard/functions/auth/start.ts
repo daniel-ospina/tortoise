@@ -34,6 +34,7 @@ import {
   sweepExpiredPending,
 } from "../_shared/auth/session";
 import { bytesToB64url } from "../_shared/auth/jwt";
+import { serializeUtm } from "../_shared/auth/utm";
 
 interface FlowEnv extends Env {
   AUTH_CALLBACK_URL?: string;
@@ -79,12 +80,14 @@ export async function ensureFlowTable(db: D1Database) {
   await db.exec(
     "CREATE TABLE IF NOT EXISTS auth_flows (" +
       "flow_id TEXT PRIMARY KEY, verifier TEXT NOT NULL, kind TEXT NOT NULL, " +
-      "client_id TEXT, redirect_uri TEXT, state TEXT, next TEXT, " +
+      "client_id TEXT, redirect_uri TEXT, state TEXT, next TEXT, utm TEXT, " +
       "created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);",
   );
   // CREATE ... IF NOT EXISTS cannot add a column to a table that already exists,
-  // so `next` must be added explicitly or INSERT breaks on an existing database.
+  // so `next` and the #17903 acquisition payload must be added explicitly or
+  // INSERT breaks on an existing database.
   await ensureColumn(db, "auth_flows", "next", "TEXT");
+  await ensureColumn(db, "auth_flows", "utm", "TEXT");
   // The sweep below is only cheap because `expires_at` is indexed, and a
   // runtime-created table never got the migration's index. Created here, with
   // the table (see `ensureAuthFlowIndexes`).
@@ -129,8 +132,8 @@ export const onRequestGet: PagesFunction<FlowEnv> = async ({ request, env }) => 
   const now = Date.now();
 
   await env.SESSIONS.prepare(
-    "INSERT INTO auth_flows (flow_id,verifier,kind,client_id,redirect_uri,state,next,created_at,expires_at) " +
-      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+    "INSERT INTO auth_flows (flow_id,verifier,kind,client_id,redirect_uri,state,next,utm,created_at,expires_at) " +
+      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
   )
     .bind(
       flowId,
@@ -141,6 +144,9 @@ export const onRequestGet: PagesFunction<FlowEnv> = async ({ request, env }) => 
       url.searchParams.get("state"),
       // Persisted, validated on write and re-validated on read.
       safeNext(url.searchParams.get("next"), url.origin),
+      // #17903: bounded acquisition UTMs ride the single-use flow row across
+      // the provider redirect (no cookie, no browser storage).
+      serializeUtm(url.searchParams),
       now,
       now + FLOW_MAX_AGE_S * 1000,
     )

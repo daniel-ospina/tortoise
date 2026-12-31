@@ -1247,7 +1247,7 @@ class TestCheckoutPortal:
         monkeypatch.setattr(billing.StripeClient, "list_subscriptions", lambda self, cid: [])
         monkeypatch.setattr(
             billing.StripeClient, "create_checkout_session",
-            lambda self, tid, pid, cid, su, cu: f"https://checkout.stripe.com/pay/{suffix}")
+            lambda self, tid, pid, cid, su, cu, metadata=None: f"https://checkout.stripe.com/pay/{suffix}")
 
     def test_checkout_session_user_email_fallback(self, monkeypatch, billing_client):
         """#4504: a session-authenticated user whose org has no Team.email and

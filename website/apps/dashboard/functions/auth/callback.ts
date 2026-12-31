@@ -29,6 +29,7 @@ import {
   safeNext,
 } from "../_shared/auth/session";
 import { exchangePkceCode, requireUserSession } from "../_shared/auth/supabase";
+import { emptyUtm, parseUtmJson } from "../_shared/auth/utm";
 
 interface FlowRow {
   flow_id: string;
@@ -44,6 +45,8 @@ interface FlowRow {
    * row read from a table that does not carry it has no value at all.
    */
   user_id?: string | null;
+  /** #17903: bounded acquisition UTM JSON captured by `/auth/start`. */
+  utm?: string | null;
   expires_at: number;
   next: string | null;
 }
@@ -115,17 +118,26 @@ function safeErrorCode(url: URL): string {
 async function selectFlow(
   db: D1Database,
   flowId: string,
-  withBinding: boolean,
+  columns: string,
 ): Promise<FlowRow | null> {
-  const columns = withBinding
-    ? "flow_id,verifier,kind,user_id,expires_at,next"
-    : "flow_id,verifier,kind,expires_at,next";
   const row = await db
     .prepare(`SELECT ${columns} FROM auth_flows WHERE flow_id = ?1`)
     .bind(flowId)
     .first<FlowRow>();
-  return row ? { ...row, user_id: row.user_id ?? null } : null;
+  return row
+    ? { ...row, user_id: row.user_id ?? null, utm: row.utm ?? null }
+    : null;
 }
+
+/** Column sets from newest schema to a table that only has the base columns
+ * (user_id is added lazily by `/auth/link`; utm by `/auth/start`, so a
+ * start-only or link-only database can lack either one). */
+const FLOW_COLUMN_SETS = [
+  "flow_id,verifier,kind,user_id,utm,expires_at,next",
+  "flow_id,verifier,kind,utm,expires_at,next",
+  "flow_id,verifier,kind,user_id,expires_at,next",
+  "flow_id,verifier,kind,expires_at,next",
+];
 
 /**
  * Re-validate the stored destination before using it as a redirect target.
@@ -188,18 +200,20 @@ export const onRequestGet: PagesFunction<CallbackEnv> = async ({ request, env, w
   // credential with no matching row is never accepted.
   let flow: FlowRow | null = null;
   if (flowCookie) {
-    try {
-      flow = await selectFlow(env.SESSIONS, flowCookie, true);
-    } catch {
-      // The binding column may not exist yet (see `selectFlow`). Retry on the
-      // columns every producer guarantees; only if THAT fails is the store
-      // genuinely unreadable.
+    // The binding / utm columns may not exist yet (see FLOW_COLUMN_SETS).
+    // Retry on the columns every producer guarantees; only if THAT fails is
+    // the store genuinely unreadable.
+    let readable = false;
+    for (const columns of FLOW_COLUMN_SETS) {
       try {
-        flow = await selectFlow(env.SESSIONS, flowCookie, false);
+        flow = await selectFlow(env.SESSIONS, flowCookie, columns);
+        readable = true;
+        break;
       } catch {
-        return json({ error: "session_store_unavailable" }, { status: 503 });
+        // try the next older shape
       }
     }
+    if (!readable) return json({ error: "session_store_unavailable" }, { status: 503 });
     if (flow && flow.expires_at <= Date.now()) flow = null;
   }
 
@@ -319,9 +333,17 @@ export const onRequestGet: PagesFunction<CallbackEnv> = async ({ request, env, w
   // forward credentials through redirects or hold up login for telemetry.
   const access = result.data.access_token;
   if (flow.kind !== "link" && env.API_ORIGIN && typeof access === "string" && access) {
+    // #17903: the bounded acquisition UTMs from the single-use flow row ride
+    // along in the POST body (never in the redirect URL). Only present when
+    // non-empty, so the no-UTM request stays byte-identical to #17703.
+    const utm = parseUtmJson(flow.utm);
+    const attachUtm = !emptyUtm(utm);
+    const headers: Record<string, string> = { Authorization: `Bearer ${access}` };
+    if (attachUtm) headers["Content-Type"] = "application/json";
     waitUntil(fetch(`${env.API_ORIGIN}/v1/onboarding/oauth-signup`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${access}` },
+      headers,
+      ...(attachUtm ? { body: JSON.stringify({ utm }) } : {}),
       redirect: "error",
     }).catch(() => undefined));
   }
