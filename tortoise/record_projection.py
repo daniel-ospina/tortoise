@@ -596,6 +596,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `public.record_table_is_append_only()` trigger function shared with
     # `public.journal_event`. NOT a node table.
     "20261231010000_record_outcome_sink_receipts.sql",
+    "20261231165437_record_entity_trgm.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
