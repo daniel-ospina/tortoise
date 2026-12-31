@@ -222,7 +222,16 @@ CAPTURE_RECOVERY_MAX_WALL_S = 2.0      # wall-clock budget per slice
 #: How many blocked bodies the cursor remembers before rewinding to the
 #: earliest dropped one. Bounded so the cursor file cannot grow without
 #: limit (#17882 review P1).
-_DEFERRED_KEEP_MAX = 1024
+_DEFERRED_KEEP_MAX = 8192
+_DEFERRED_REPLAY_PER_SLICE = 16
+
+
+def _log_warning_deferred_overflow(total: int, kept: int) -> None:
+    """Surface a deferred-memory overflow (never silent)."""
+    logging.getLogger(__name__).warning(
+        "capture recovery deferred backlog overflow: %s blocked bodies, "
+        "remembering %s — the rest are re-discovered on the next full walk",
+        total, kept)
 
 
 def rearm_delay_s(rearms: int) -> float:
@@ -748,34 +757,51 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
     _slice_budget = int(max_scan) if max_scan is not None else 64
     deferred_in = all_deferred_in[: max(0, _slice_budget // 2)]
     deferred_carry = all_deferred_in[max(0, _slice_budget // 2):]
-    deferred_paths = {p for p, _m in deferred_in}
     #: Deferred entries pulled into THIS slice's work list. Any still here after
     #: the settlement loop (a wall/cap/hash break stopped before reaching them)
     #: is carried forward — otherwise they are neither retried nor remembered
     #: (#17882 review P1).
     attempted_deferred = dict((p, m) for p, m in deferred_in)
-    if deferred_in:
-        seen_paths = {p for p, _m in paths}
-        paths = [(p, m) for p, m in deferred_in if p not in seen_paths] + paths
-    # The WALL budget starts after the listing: the directory walk is the
-    # caller's `staged_body_paths`, not the slice's work, and charging it here
-    # let a slow listing expire the budget before the first body was examined
-    # (a slice that then made no progress at all — review P1).
+    # ⛔ DEFERRED RETRIES GET THEIR OWN TIME BUDGET (#17882 review P1). They
+    # used to be prepended to the same work list and drawn from the same
+    # `max_wall_s` as the forward window: a deferred set whose header reads (or
+    # per-id probes) alone cost the slice wall left the loop breaking before a
+    # single forward entry was examined — the cursor never advanced and the
+    # round-robin re-prepended the same set forever (a permanent livelock).
+    # Now they run first under at most HALF the wall budget, and the forward
+    # window ALWAYS gets the rest.
     started = time.monotonic()
+    deferred_budget = (
+        None if max_wall_s is None else max(0.0, float(max_wall_s) / 2.0))
+    deferred_started = started
+    forward_paths = paths
+    forward_started = time.monotonic()
     scanned = 0
     examined = 0
-    for path, mtime in paths:
+    seen_paths = {p for p, _m in forward_paths}
+    _work: list[tuple[str, float, bool]] = [
+        (p, m, True) for p, m in deferred_in if p not in seen_paths
+    ] + [(p, m, False) for p, m in forward_paths]
+    for path, mtime, _is_deferred in _work:
         if float(mtime) > cutoff:
             # Oldest-first: everything after this is younger than the grace
             # window too, so the slice is done.
-            break
-        _is_deferred = path in deferred_paths
+            if not _is_deferred:
+                break
+            continue
         if (not _is_deferred and max_scan is not None
                 and scanned >= max(0, int(max_scan))):
             truncated = True
             break
-        if (max_wall_s is not None and examined > 0
-                and (time.monotonic() - started) >= float(max_wall_s)):
+        if _is_deferred:
+            if (deferred_budget is not None and examined > 0
+                    and (time.monotonic() - deferred_started)
+                    >= deferred_budget):
+                truncated = True
+                continue
+        elif (max_wall_s is not None and examined > 0
+                and (time.monotonic() - forward_started)
+                >= max(1e-9, float(max_wall_s))):
             truncated = True
             break
         examined += 1
@@ -934,6 +960,16 @@ def enrol_staged_bodies(root: str, put: Callable[[dict], None], *,
             # them (#17882 review P1). A body dropped by the cap is
             # re-discovered when the cursor completes its pass / re-walks.
             keep = max(1, int(_DEFERRED_KEEP_MAX))
+            if len(combined) > keep:
+                # ⛔ A BOUNDED DEFERRED MEMORY CANNOT REMEMBER EVERY BLOCKED
+                # BODY (#17882 review P1). Trimming is surfaced (a warning and
+                # `deferred_overflow`) rather than silent, and a trimmed body is
+                # re-discovered by the process-start full re-walk
+                # (`hosted_api._CAPTURE_RECOVERY_CURSOR_WARMED`) or whenever the
+                # cursor completes a pass. Raising the cap to a realistic
+                # ceiling keeps that pathological case far away in practice.
+                _log_warning_deferred_overflow(len(combined), keep)
+                cursor["deferred_overflow"] = True
             cursor["deferred"] = combined[:keep]
         else:
             cursor.pop("deferred", None)
