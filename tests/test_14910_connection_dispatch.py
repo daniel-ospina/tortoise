@@ -6521,6 +6521,18 @@ class TestLeanRebuildInvariants17248:
         ("SSO has 0 downtime only if upgraded.", False),
         ("SSO has 0 downtime. We removed that.", False),
         ("Basic actually includes SSO with 0 downtime.", False),
+        ("That point was wrong.", False),
+        ("That answer was retracted.", False),
+        ("That summary was wrong.", False),
+        ("That claim was wrong about this invoice.", True),
+        ("We no longer include that.", False),
+        ("We never included that.", False),
+        ("We have removed that.", False),
+        ("I'm mistaken.", False),
+        ("We're mistaken.", False),
+        ("We've got 0 bugs.", False),
+        ("SSO has 0 downtime, even as traffic spikes.", True),
+        ("Basic includes SSO, with 0 downtime.", True),
     ])
     def test_containment_followup_scope(self, followup: str, keep: bool) -> None:
         intro = "Basic includes SSO."
@@ -6544,8 +6556,25 @@ class TestLeanRebuildInvariants17248:
             out = dispatch_connections(
                 batch, source_turns=[intro, private],
                 escalate=lambda _i, text, _o: (seen.append(text), "Basic")[1],
+                decider=lambda items: (seen.append(str(items)), ({}, {"calls": 1}))[1],
             )
             assert not out["relations"] and not seen
+
+    def test_zero_count_holds_with_a_third_entity(self) -> None:
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Globex", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+        }
+        for followup in ("We have 0 bugs for Globex.", "We have 0 bugs in Globex."):
+            out = dispatch_connections(
+                batch, source_turns=[intro, followup], decider=lambda _items: ({}, {"calls": 1})
+            )
+            assert out["relations"] == []
 
     @pytest.mark.parametrize("followup", ["Retracted.", "No."])
     def test_f2_standalone_retraction_blocks_offline_write(self, followup: str) -> None:

@@ -2459,15 +2459,33 @@ _PRE_STOP_WORDS: frozenset[str] = _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLL
 _SPEAKER_RETRACTION = re.compile(
     r"(?:i|we) (?:"
     r"(?:am|are|was|were) (?:(?:both|all|very|dead|[a-z]+ly) )*(?:wrong|incorrect|mistaken)"
-    r"|(?:removed|dropped|withdrew|retracted|(?:do|did) (?:not|no longer) "
-    r"(?:include|offer|provide|support|cover)) (?:that|this|it)"
+    r"|(?:have )?(?:removed|dropped|withdrew|retracted|"
+    r"(?:(?:do|did) not|no longer) (?:include|offer|provide|support|cover)|"
+    r"never (?:included|offered|provided|supported|covered)) (?:that|this|it)"
     r")(?: (?:now|earlier|before|anymore|today|yesterday|last (?:night|week|month|year)))?"
 )
-_ZERO_COUNT = re.compile(r"^(?:i|we) (?:have|had) (?:0|zero) (?!downtime\b)[a-z]")
+_SPEAKER_CONTRACTION = re.compile(r"\b(i|we)'(m|re|ve)\b")
+_SPEAKER_CONTRACTION_WORDS = {"m": "am", "re": "are", "ve": "have"}
+_ZERO_COUNT = re.compile(r"^(?:i|we) (?:have|had|got)(?: got)? (?:0|zero) (?!downtime\b)[a-z]")
+
+# A concrete object named as the subject of a withdrawal is a separate subject;
+# every other noun is read as a reference to the prior claim itself (hold).
+_SEPARATE_SUBJECT_NOUNS: frozenset[str] = frozenset({
+    "invoice", "contract", "order", "ticket", "booking", "shipment",
+    "delivery", "payment", "refund", "purchase", "quote", "account",
+    "asset", "building", "server", "device", "vehicle", "job", "task",
+    "request", "document",
+})
+
+
+def _expand_speaker_contractions(text: str) -> str:
+    return _SPEAKER_CONTRACTION.sub(
+        lambda m: f"{m[1]} {_SPEAKER_CONTRACTION_WORDS[m[2]]}", text
+    )
 
 
 def _separate_subject(tokens: Sequence[str]) -> bool:
-    """Distinguish 'that invoice was withdrawn' from 'that was withdrawn'."""
+    """Distinguish 'that invoice was withdrawn' from 'that claim was wrong'."""
     match tokens:
         case ["that" | "this", noun, "is" | "was", predicate, *scope]:
             if predicate not in {"withdrawn", "retracted", "wrong", "incorrect", "false"}:
@@ -2476,15 +2494,13 @@ def _separate_subject(tokens: Sequence[str]) -> bool:
             return False
     # A reference to the claim itself needs an explicit, separate subject.
     if noun in {"claim", "statement", "assertion"}:
-        if len(scope) != 3 or scope[0] not in _FOLLOWUP_PREPS or scope[1] not in _OPT_QUAL_DETS:
+        if (len(scope) != 3 or scope[0] not in (_FOLLOWUP_PREPS | {"about"})
+                or scope[1] not in _OPT_QUAL_DETS):
             return False
         noun = scope[2]
     elif scope:
         return False
-    return (noun.isalpha() and noun not in _FOLLOWUP_ALLOWED_TOKENS
-            and noun not in _STOPWORDS and noun not in _QUAL_PRE_MODS
-            and noun not in {"one", "item", "tier", "inclusion", "membership", "package"}
-            and not _is_ly_adverb(noun))
+    return noun.isalpha() and noun in _SEPARATE_SUBJECT_NOUNS
 
 
 def _is_followup_continuation(
@@ -2639,11 +2655,11 @@ def _is_followup_continuation(
         body = clow[m_col.end():].strip() if m_col and labeled else clow
         if body.startswith(("that ", "this ")) and _separate_subject(_raw_token_seq(body)):
             return False
-        if body.startswith(("i ", "we ")) and (
-            _SPEAKER_RETRACTION.fullmatch(" ".join(_raw_token_seq(body)))
-            or _ZERO_COUNT.match(_norm_ws_fold(body))
-        ):
-            return _other_entities_are_qualifying_only(body)
+        if body.startswith(("i ", "we ")) or _SPEAKER_CONTRACTION.match(body):
+            speaker = _expand_speaker_contractions(body)
+            if (_SPEAKER_RETRACTION.fullmatch(" ".join(_raw_token_seq(speaker)))
+                    or _ZERO_COUNT.match(_norm_ws_fold(speaker))):
+                return True
         if m_col is not None:
             if labeled:
                 parsed = _parse_recognized_colon(chunk, clow, m_col, exact_cues=False)
@@ -2854,7 +2870,8 @@ def _turns_fit_budget(turns: Sequence[str]) -> bool:
 
 
 _DOWNTIME_QUALIFIER = re.compile(
-    r" (has|with) (?:0|zero) downtime(?: (?:even )?as \w+ (?:spikes|rises|grows|increases))?\.?$"
+    r" (has|with) (?:0|zero) downtime"
+    r"(?:,? (?:even )?as (?:the |\w+ )?(?:spikes|rises|grows|increases))?\.?$"
 )
 
 
@@ -2864,7 +2881,7 @@ def _only_downtime_detail(turn: str, original: str, part: object) -> bool:
     match = _DOWNTIME_QUALIFIER.search(text)
     if not match:
         return False
-    subject = text[:match.start()]
+    subject = text[:match.start()].strip().removesuffix(",").strip()
     if match[1] == "has":
         return subject == _norm_anchor_key(part)
     return subject == _norm_ws_fold(original).strip().removesuffix(".")
