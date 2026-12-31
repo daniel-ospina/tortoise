@@ -2021,6 +2021,14 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_17795_decision_connections.py": [
         r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
     ],
+    # DELIBERATE_EMBEDDED_LANE: the registry fixture builds a throwaway embedded
+    # SDK at a `tmp_path` store (`TORTOISE_DB_PATH`) for the Stripe webhook
+    # conversion tests, so it clears the ambient graph URI — a redirect would
+    # fold the test's org/registry rows onto a shared server graph. The delenv IS
+    # the lane switch; `monkeypatch`-scoped, so no lane state leaks.
+    "test_17903_conversion_tracking.py": [
+        r'^monkeypatch\.delenv\("TORTOISE_DB_URI", raising=False\)$',
+    ],
 }
 
 # Carve-out TEST-MODULE stems (Task 5 wires these into TEST_NO_REDIRECT_STEMS;
