@@ -73779,9 +73779,11 @@ async def webhooks_stripe(request: Request):
                         ),
                         op="paid_conversion")
             except Exception as exc:  # noqa: BLE001, RUF100 — never 500 a webhook
+                # Log only the exception class: the exception message can carry
+                # Stripe metadata / UTM values (CodeQL clear-text logging).
                 _logger.warning(
                     "webhook: paid conversion emit failed (non-fatal): %s",
-                    _safe_log(exc))
+                    type(exc).__name__)
         return JSONResponse(status_code=200, content={"detail": "processed"})
     except Exception as e:
         _logger.error("webhook: processing failed (%s)", _safe_log(e))
