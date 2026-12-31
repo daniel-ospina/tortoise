@@ -11088,6 +11088,7 @@ surfaces:
   # `surfaces`/`SOURCE_PATTERNS` membership). `core` is CLASSIFICATION only; the
   # placement argument stops there, on purpose.
   - test_ci_import_closure.py
+  - test_subject_remention.py
   - test_subjectadded_journal.py        # #2295 SubjectAdded journaling (docker lane)
   - test_suggest_entry_points.py
   - test_supabase_control.py

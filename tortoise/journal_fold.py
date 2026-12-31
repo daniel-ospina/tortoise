@@ -75,6 +75,23 @@ def normalize_event(ev: Any) -> dict:
     return ev
 
 
+def subject_registration_props(existing: dict | None, incoming: dict) -> dict:
+    """Return the SubjectAdded patch. Only EntityMutated can rename or restatus."""
+    from .entity_visibility import subject_alias_props
+
+    props = dict(incoming)
+    if existing is not None:
+        # Absence at birth also latches: absent status reads as live.
+        props.pop("status", None)
+        for key in ("name", "canonical_name"):
+            if existing.get(key) is not None:
+                props.pop(key, None)
+    for key in ("aliases", "aliasSources", "_aliasText"):
+        props.pop(key, None)
+    props.update(subject_alias_props(existing or {}, incoming))
+    return props
+
+
 def _norm_rel(rel: str) -> str:
     """Canonical relation name: the legacy ``uses`` alias is ``access``."""
     return "access" if rel == "uses" else rel
@@ -1107,9 +1124,10 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
             props = {k: v for k, v in ev.items()
                      if k not in envelope and k != "id"}
             props["id"] = sid
+            existing = state.typed_nodes.get(("Subject", sid))
             state._merge_node(
-                sid, "Subject", props,
-                birth_seq=seq if ("Subject", sid) not in state.typed_nodes else None)
+                sid, "Subject", subject_registration_props(existing, props),
+                birth_seq=seq if existing is None else None)
     elif etype == "EventRecorded":
         src_ev = (ev.get("event")
                   if isinstance(ev.get("event"), dict) else ev)

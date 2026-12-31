@@ -22811,11 +22811,10 @@ class TortoiseSDK:
                     _key = ("Subject", sid)
                     _props = {k: v for k, v in ev.items()
                               if k not in _envelope and v is not None}
-                    _props.setdefault("id", sid)
-                    replayed[_key] = (
-                        {**replayed[_key], **_props}
-                        if _key in replayed else dict(_props)
-                    )
+                    from .journal_fold import subject_registration_props
+
+                    patch = subject_registration_props(replayed.get(_key), _props)
+                    replayed.setdefault(_key, {}).update(patch)
             elif etype == "EventRecorded":
                 if "Event" not in label_set:
                     continue
@@ -25765,6 +25764,13 @@ class TortoiseSDK:
             if etype == create_type:
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
+                    if label == "Subject":
+                        from .journal_fold import subject_registration_props
+
+                        fields = {k: ev[k] for k in ("name", "canonical_name", "status") if k in ev}
+                        patch = subject_registration_props(nodes.get(nid), fields)
+                        nodes.setdefault(nid, {}).update(patch)
+                        continue
                     prev = dict(nodes.get(nid) or {})
                     if ev.get("name"):
                         prev["name"] = ev["name"]

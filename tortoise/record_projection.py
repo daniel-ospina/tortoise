@@ -5533,6 +5533,26 @@ def _pg_analytic_event_sql(
     return (stale_or_resurrect, merged_props_sql, is_analytic)
 
 
+@dataclass(frozen=True)
+class _SubjectAliases(Statement):
+    """Fold against the row locked by the upsert, including earlier records in this batch."""
+
+    incoming: Mapping = field(kw_only=True)
+
+    def finish(self, cursor: Any, org_id: str, graph_id: str) -> None:
+        from .entity_visibility import subject_alias_props
+
+        key, name, aliases, sources, mirror = cursor.fetchone()
+        stored = {"name": name, "aliases": aliases, "aliasSources": sources, "_aliasText": mirror}
+        patch = subject_alias_props(stored, self.incoming)
+        if any(stored.get(k) != v for k, v in patch.items()):
+            cursor.execute(
+                "UPDATE public.subject SET props = props || %s::jsonb "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                (json.dumps(patch), org_id, graph_id, key),
+            )
+
+
 def _upsert_statement(
     org_id: str,
     graph_id: str,
@@ -5544,6 +5564,7 @@ def _upsert_statement(
     insert_only: bool = False,
     skip_unbound: bool = False,
     document: bool = False,
+    subject_registration: Mapping | None = None,
     gate: _SqlExpr | None = None,
 ) -> Statement:
     columns = ["org_id", "graph_id", "node_label", "node_key", *col_values, "props"]
@@ -5630,6 +5651,8 @@ def _upsert_statement(
         )
 
     def assignment(column: str) -> str:
+        if subject_registration is not None and column == "name":
+            return "name = COALESCE(subject.name, EXCLUDED.name)"
         if node.table == "event" and _ev_stale_sql is not None:
             if column == "event_status" and _ev_is_analytic is not None:
                 return (
@@ -5702,20 +5725,19 @@ def _upsert_statement(
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
     if updates:
         updates += ", "
-    # ⛔ `||` is a MERGE, not a replace (a later partial carrier that omits a key
-    # keeps the earlier value) — and it is a merge over ALREADY-DECIDED values.
-    # #15708 considered unioning `aliases` here in SQL and rejected it: the array's
-    # contents are admitted, deduped and capped by `alias_policy` on the write, and
-    # `_aliasText`'s ORDER is part of its value, so a SQL-side union/re-derivation
-    # would be a SECOND implementation of the policy with a different ordering —
-    # live and replay would then disagree on the very property the record exists to
-    # reproduce. The union lives in the writer (`projection.entities`), which sees
-    # the stored array; this layer stores what it was given.
     merged = (
         _ev_merged_props
         if _ev_merged_props is not None
         else _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
     )
+    if subject_registration is not None and ("canonical_name" in tail or "aliases" in tail):
+        # Preserve the old alias set for the Python policy. A resident SDK
+        # may send the whole union, a cache-denied writer only the delta.
+        merged = (
+            "subject.props || (EXCLUDED.props - 'aliases' - 'aliasSources' - '_aliasText' "
+            "- CASE WHEN subject.props->>'canonical_name' IS NULL THEN ARRAY[]::text[] "
+            "ELSE ARRAY['canonical_name'] END)"
+        )
     updates += f"props = {merged}"
     source = f"VALUES ({placeholders})"
     where: list[str] = []
@@ -5749,6 +5771,12 @@ def _upsert_statement(
     # column list into `param_columns` and left `columns` None: main's
     # value-withholding and the fold's per-parameter naming were both dead, and
     # `tests/test_record_searchkeys_10620.py` reds 4 pins on it.
+    if subject_registration is not None and subject_registration.get("aliases"):
+        return _SubjectAliases(
+            sql + " RETURNING node_key, name, props->'aliases', props->'aliasSources', props->>'_aliasText'",
+            tuple(params), param_columns=tuple(param_columns),
+            columns=tuple(param_columns) if exact else None, incoming=subject_registration,
+        )
     return Statement(sql, tuple(params),
                      param_columns=tuple(param_columns),
                      columns=tuple(param_columns) if exact else None)
@@ -11013,7 +11041,11 @@ def _declared_mutations(
         # resolve for that spelling. The label decides, exactly as the writer does.
         from tortoise.alias_policy import derive_alias_text
 
-        if "aliases" in props:
+        if record_type == "SubjectAdded":
+            from .journal_fold import subject_registration_props
+
+            props = subject_registration_props(None, props)
+        elif "aliases" in props:
             _raw_aliases = props["aliases"]
             if node.label != "Point" and isinstance(_raw_aliases, str):
                 _raw_aliases = [_raw_aliases]
@@ -11302,6 +11334,7 @@ def _declared_mutations(
             _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
                               tail, skip_unbound=node.table == "source",
                               document=record_type == "DocumentCreated",
+                              subject_registration=record if record_type == "SubjectAdded" else None,
                               gate=session_gate if node.table == "session" else None),
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
@@ -13907,7 +13940,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 decisions.append(cursor.fetchone())
             elif isinstance(statement, _SessionDecision):
                 session_decisions.append(cursor.fetchone())
-            elif isinstance(statement, _SourceAdoption):
+            elif isinstance(statement, (_SourceAdoption, _SubjectAliases)):
                 statement.finish(cursor, org_id, graph_id)
             elif isinstance(statement, _RelationUpsertStatement):
                 try:

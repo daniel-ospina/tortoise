@@ -403,7 +403,7 @@ def test_non_point_reregistration_does_not_advance_incarnation_birth():
          "subjectKind": "naturalPerson"},
     ]
     state = fold_events(events)
-    assert state.typed_nodes[("Subject", "s")]["name"] == "S3"
+    assert state.typed_nodes[("Subject", "s")]["name"] == "S2"
     assert any(e["rel"] == "ownedBy" for e in state.edges.values())
 
 

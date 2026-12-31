@@ -397,6 +397,38 @@ def encode_alias_sources(records: Sequence[Mapping[str, Any]]) -> str:
     ])
 
 
+def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
+    """Fold a registration's aliases and their source records as one unit."""
+    from .alias_policy import derive_alias_text, union_entity_aliases
+
+    if not incoming.get("aliases"):
+        return {}
+    stored = existing.get("aliases") or []
+    if isinstance(stored, str):
+        stored = [stored]
+    aliases = union_entity_aliases(
+        stored, incoming["aliases"], canonical_name=existing.get("name") or incoming.get("name"),
+        filter_generic=False,
+    )
+    if not aliases:
+        return {}
+    # A repeated spelling cannot replace private provenance or supply a
+    # missing source for a legacy alias under a more permissive scope.
+    known = {alias_key(a) for a in stored}
+    old = alias_source_map(existing.get(ALIAS_SOURCE_PROP))
+    new = alias_source_map(incoming.get(ALIAS_SOURCE_PROP))
+    records = []
+    for alias in aliases:
+        key = alias_key(alias)
+        sources = old if key in known else new
+        if key in sources:
+            records.append({"alias": alias, "sources": sources[key]})
+    props = {"aliases": aliases, "_aliasText": derive_alias_text(aliases)}
+    if records:
+        props[ALIAS_SOURCE_PROP] = encode_alias_sources(records)
+    return props
+
+
 def encode_external_id_sources(records: Sequence[Mapping[str, Any]]) -> str:
     return _json_scalar([
         {
