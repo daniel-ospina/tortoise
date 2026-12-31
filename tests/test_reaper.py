@@ -6217,9 +6217,9 @@ def test_hygiene_report_threads_cleared_verbatim():
         _hygiene_report,
     )
 
-    assert _hygiene_report(0, False, 1, 5, 0, 4)["cleared"] is False
-    assert _hygiene_report(1, True, 13, 22, 3, 9)["cleared"] is True
-    report = _hygiene_report(0, False, 1, 5, 0, 4)
+    assert _hygiene_report(0, False, 1, 5, 0, 4, [])["cleared"] is False
+    assert _hygiene_report(1, True, 13, 22, 3, 9, [])["cleared"] is True
+    report = _hygiene_report(0, False, 1, 5, 0, 4, [])
     assert set(report) == set(_HYGIENE_REPORT_FIELDS)
     assert tuple(report) == _HYGIENE_REPORT_FIELDS
 
@@ -6285,7 +6285,8 @@ def test_build_end_sweep_report_reads_probe_before_and_after_the_sweep():
         "the probe must be called exactly twice — before the sweep, then after"
     )
     assert report == {"reaped": 1, "exited": 0, "cleared": True,
-                      "left": 3, "before": 5, "own_left": None}
+                      "left": 3, "before": 5, "own_left": None,
+                      "declined_left_pids": None}
     assert tuple(report) == _HYGIENE_REPORT_FIELDS
 
 
@@ -6365,7 +6366,8 @@ def test_build_end_sweep_report_threads_observed_natural_exits():
         probe=lambda: [1, 2, 3, 4, 5, 6], clock=lambda: 1000.0)
     assert report["exited"] == 4
     assert report == {"reaped": 0, "exited": 4, "cleared": True,
-                      "left": 6, "before": 6, "own_left": None}
+                      "left": 6, "before": 6, "own_left": None,
+                      "declined_left_pids": None}
 
 
 # ── #8599: the vanished-before-discovery window ──────────────────────────
@@ -7360,6 +7362,21 @@ def test_cmdline_or_none_separates_a_gone_pid_from_a_failed_probe(monkeypatch):
     )
     # `_cmdline` keeps the historical mapping for its other callers.
     assert er._cmdline(12345) == ""
+
+
+def test_end_sweep_reports_only_declined_servers_still_alive():
+    from tortoise.embedded_reaper import build_end_sweep_report
+
+    sweep = _scan_aware([])
+    sweep.declined_pids = {7, 8}
+    sweep.exited_pids = set()
+    probes = iter([{7, 8, 9}, {8, 9}])
+    report = build_end_sweep_report(
+        lambda: sweep, deadline=1030.0, probe=probes.__next__,
+        clock=lambda: 1000.0,
+    )
+    assert report["declined_left_pids"] == [8]
+    assert report["exited"] == 1
 
 
 def test_build_end_sweep_report_threads_the_own_probe():

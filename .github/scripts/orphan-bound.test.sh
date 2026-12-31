@@ -197,45 +197,45 @@ trap 'find "$WORK" -depth -mindepth 1 -delete 2>/dev/null; rmdir "$WORK" 2>/dev/
 # the attribution cases at the end). Case 39 pins the field set against the
 # producer's own source, and the gate REDs a report that drops `own_roots`, so no
 # fixture can silently disable the leak check.
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"before":20,"own_left":14}}' > "$WORK/report14.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":2,"exited":0,"cleared":true,"left":7,"before":9,"own_left":7}}' > "$WORK/report7.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"before":20,"own_left":14,"declined_left_pids":[]}}' > "$WORK/report14.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":2,"exited":0,"cleared":true,"left":7,"before":9,"own_left":7,"declined_left_pids":[]}}' > "$WORK/report7.json"
 # `left` measured, `own_left` unmeasured (the own-attribution probe failed).
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":8,"before":8,"own_left":null}}' > "$WORK/own_left_null.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":8,"before":8,"own_left":null,"declined_left_pids":[]}}' > "$WORK/own_left_null.json"
 # #1005 reproduction fixture: PR #10161 `test (d)` — left=8, before=8, reaped=0.
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":8,"before":8,"own_left":8}}' > "$WORK/report8.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":false,"left":14,"before":23,"own_left":14}}' > "$WORK/budget.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":false,"left":5,"before":40,"own_left":5}}' > "$WORK/identity_bad_unproven.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":0,"before":5,"own_left":0}}' > "$WORK/identity_boundary5.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":0,"before":1,"own_left":0}}' > "$WORK/identity_boundary1.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":5,"exited":0,"cleared":false,"left":0,"before":5,"own_left":0}}' > "$WORK/cleared_false_left_zero.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":12,"exited":0,"cleared":true,"left":14,"before":26,"own_left":14}}' > "$WORK/identity_ok.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":10,"own_left":2}}' > "$WORK/identity_bad.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":16,"exited":1,"cleared":true,"left":11,"before":28,"own_left":11}}' > "$WORK/natural_exit.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":null,"own_left":2}}' > "$WORK/before_null.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":2,"before":0,"own_left":2}}' > "$WORK/before_zero.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"own_left":14}}' > "$WORK/nobefore.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"cleared":true,"left":14,"before":20,"own_left":14}}' > "$WORK/noexited.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":99999999999999999999999999,"before":10,"own_left":99999999999999999999999999}}' > "$WORK/overflow_left.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":false,"left":100,"before":100,"own_left":100}}' > "$WORK/aborted.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":false,"left":5,"before":14,"own_left":5}}' > "$WORK/false4740.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":false,"left":159,"before":168,"own_left":159}}' > "$WORK/issue4989.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":100,"before":109,"own_left":100}}' > "$WORK/healthy100.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"other_suites":["1234-abcdef12"],"foreign_pids":[],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":40,"own_left":2}}' > "$WORK/deferred.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"other_suites":["1234-abcdef12"],"foreign_pids":["111","222"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":5,"before":40,"own_left":5}}' > "$WORK/deferred5.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":8,"before":8,"own_left":8,"declined_left_pids":[]}}' > "$WORK/report8.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":false,"left":14,"before":23,"own_left":14,"declined_left_pids":[]}}' > "$WORK/budget.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":false,"left":5,"before":40,"own_left":5,"declined_left_pids":[]}}' > "$WORK/identity_bad_unproven.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":0,"before":5,"own_left":0,"declined_left_pids":[]}}' > "$WORK/identity_boundary5.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":0,"before":1,"own_left":0,"declined_left_pids":[]}}' > "$WORK/identity_boundary1.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":5,"exited":0,"cleared":false,"left":0,"before":5,"own_left":0,"declined_left_pids":[]}}' > "$WORK/cleared_false_left_zero.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":12,"exited":0,"cleared":true,"left":14,"before":26,"own_left":14,"declined_left_pids":[]}}' > "$WORK/identity_ok.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":10,"own_left":2,"declined_left_pids":[]}}' > "$WORK/identity_bad.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":16,"exited":1,"cleared":true,"left":11,"before":28,"own_left":11,"declined_left_pids":[]}}' > "$WORK/natural_exit.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":null,"own_left":2,"declined_left_pids":[]}}' > "$WORK/before_null.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":2,"before":0,"own_left":2,"declined_left_pids":[]}}' > "$WORK/before_zero.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"own_left":14,"declined_left_pids":[]}}' > "$WORK/nobefore.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"cleared":true,"left":14,"before":20,"own_left":14,"declined_left_pids":[]}}' > "$WORK/noexited.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":99999999999999999999999999,"before":10,"own_left":99999999999999999999999999,"declined_left_pids":[]}}' > "$WORK/overflow_left.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":false,"left":100,"before":100,"own_left":100,"declined_left_pids":[]}}' > "$WORK/aborted.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":false,"left":5,"before":14,"own_left":5,"declined_left_pids":[]}}' > "$WORK/false4740.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":false,"left":159,"before":168,"own_left":159,"declined_left_pids":[]}}' > "$WORK/issue4989.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":100,"before":109,"own_left":100,"declined_left_pids":[]}}' > "$WORK/healthy100.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"other_suites":["1234-abcdef12"],"foreign_pids":[],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":40,"own_left":2,"declined_left_pids":[]}}' > "$WORK/deferred.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"other_suites":["1234-abcdef12"],"foreign_pids":["111","222"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":5,"before":40,"own_left":5,"declined_left_pids":[]}}' > "$WORK/deferred5.json"
 printf '%s' '{"sweep":{"error":"probe exploded"}}' > "$WORK/error.json"
 printf '%s' '{"sweep":{"skipped":"reaper-lock-held"}}' > "$WORK/skipped.json"
 printf '%s' '{"sweep":{"skipped":"no-pytest"}}' > "$WORK/nopytest.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"no_embedded_servers":true,"own_left":0}}' > "$WORK/none.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"cleared":true,"own_left":null}}' > "$WORK/noleft.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":null,"before":null,"own_left":null}}' > "$WORK/leftnull.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":false,"left":null,"before":5,"own_left":null}}' > "$WORK/leftnull_aborted.json"
-printf '%s' '{"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"before":20,"own_left":14}}' > "$WORK/no_attribution.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"no_embedded_servers":true,"own_left":0,"declined_left_pids":[]}}' > "$WORK/none.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"cleared":true,"own_left":null,"declined_left_pids":[]}}' > "$WORK/noleft.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":null,"before":null,"own_left":null,"declined_left_pids":[]}}' > "$WORK/leftnull.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":false,"left":null,"before":5,"own_left":null,"declined_left_pids":[]}}' > "$WORK/leftnull_aborted.json"
+printf '%s' '{"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"before":20,"own_left":14,"declined_left_pids":[]}}' > "$WORK/no_attribution.json"
 # #10255 review 3 (P2): the OTHER shape-change control — a report that keeps
 # `own_roots` but DROPS `own_left`. It is the whole reason a producer that stops
 # emitting the field cannot silently retire the leak check, and until now NO
 # fixture reached it (every report-arm fixture carries `own_left`; the only
 # shape-change fixture, `no_attribution.json`, drops `own_roots`).
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"before":20}}' > "$WORK/own_left_absent.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":9,"exited":0,"cleared":true,"left":14,"before":20,"declined_left_pids":[]}}' > "$WORK/own_left_absent.json"
 printf 'not json at all' > "$WORK/unreadable.json"
 
 # ── argv fixtures (#1005): the counted servers' argv, one `pid<space>args`
@@ -514,7 +514,7 @@ assert_contains "$OUT" "unreadable" "names the unreadable report"
 assert_contains "$OUT" "::error::redislite orphan gate: the redislite-hygiene end-sweep report is unreadable (unreadable) — the run exited rc=0 but its report was unusable, so the 4 count is unaccounted for (issue #1005 / epic #1647 E2E-7)" \
   "the unreadable red is VERBATIM and carries the exit that wrote the unusable file"
 assert_not_contains "$OUT" "without writing one" \
-  "does NOT claim no report was written — for `unreadable` one WAS, it was unusable (#6852)"
+  "does NOT claim no report was written — the file was unusable (#6852)"
 assert_not_contains "$OUT" "residue" "does not call it a residue either"
 
 # The `*)` arm serves missing AND unreadable. They differ in the one clause that
@@ -719,7 +719,7 @@ for node in tree.body:
         break
 PY
 )"
-assert_eq "$FIELDS" "reaped exited cleared left before own_left" \
+assert_eq "$FIELDS" "reaped exited cleared left before own_left declined_left_pids" \
   "reads the report field set from the reaper's own source (#1005 adds own_left)"
 MISSING=""
 for _field in $FIELDS; do
@@ -970,8 +970,8 @@ echo "55. exited is LOAD-BEARING, not ignored: the same numbers flip on it"
 # reaped=1, left=2, before=4. With exited=0 the identity is short by one and
 # REDs; with exited=1 it holds. A gate that ignored the field would fail one of
 # the two runs, so this pair proves the term decides the verdict.
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":4,"own_left":2}}' > "$WORK/identity_exit_needed.json"
-printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":1,"cleared":true,"left":2,"before":4,"own_left":2}}' > "$WORK/identity_exit_holds.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":0,"cleared":true,"left":2,"before":4,"own_left":2,"declined_left_pids":[]}}' > "$WORK/identity_exit_needed.json"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":1,"exited":1,"cleared":true,"left":2,"before":4,"own_left":2,"declined_left_pids":[]}}' > "$WORK/identity_exit_holds.json"
 run_gate 2 0 identity_exit_needed.json
 assert_eq "$RC" "1" "exits 1 when exited=0 leaves the identity short"
 assert_contains "$OUT" "does not account for" "names the broken accounting"
@@ -1060,9 +1060,27 @@ run_gate 3 0 own_left_null.json argv_foreign2.txt
 assert_eq "$RC" "0" "62. the same report with ONLY foreign servers PASSES (the bound is per-run)"
 assert_not_contains "$OUT" "::error::" "a foreign server is not this run's residue"
 
+echo "63. a declined server fails the full sweep gate only if still live and owned"
+printf '%s' '{"own_roots":["/tmp/tt_fixture"],"sweep":{"reaped":0,"exited":0,"cleared":true,"left":3,"before":3,"own_left":3,"declined_left_pids":[9003,8001]}}' > "$WORK/declined.json"
+run_gate 3 0 declined.json argv_own3.txt
+assert_eq "$RC" "1" "the same owned residue at both reads still fails"
+assert_contains "$OUT" "1 server(s) declined by the full sweep still live" "names the surviving declined population"
+run_gate 2 0 declined.json argv_own1.txt
+assert_eq "$RC" "0" "the declined owned server exited after pytest"
+run_gate 2 0 declined.json argv_foreign2.txt
+assert_eq "$RC" "0" "another run's declined server does not fail this run"
+python3 -c 'import json,sys; doc=json.load(sys.stdin); doc["other_suites"]=[123]; json.dump(doc,sys.stdout)' < "$WORK/declined.json" > "$WORK/declined_deferred.json"
+run_gate 3 0 declined_deferred.json argv_own3.txt
+assert_eq "$RC" "0" "concurrent-suite deferral permits declined residue"
+
+sed 's/"declined_left_pids":\[9003,8001\]/"declined_left_pids":null/' "$WORK/declined.json" > "$WORK/declined_unmeasured.json"
+run_gate 3 0 declined_unmeasured.json argv_own3.txt
+assert_eq "$RC" "0" "an incomplete scan supplies no evidence of a declined survivor"
+assert_contains "$OUT" "::warning::redislite orphan gate: the full sweep could not measure declined servers" "exposes the incomplete measurement"
+
 # A LOST case must not be indistinguishable from success: deleting a case
 # leaves FAIL=0 and merely a LOWER count, so the count is pinned too.
-expected_assertions=259
+expected_assertions=266
 if [ "$PASS" -eq "$expected_assertions" ]; then
   PASS=$((PASS + 1))
   echo "  ✅ assertion count pinned at $expected_assertions (a lost case is not a green run)"

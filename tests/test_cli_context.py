@@ -778,6 +778,34 @@ class TestCliOnboardDbTarget:
             if _gc_was_enabled:
                 gc.enable()
 
+    def test_init_releases_daemon_when_constructor_health_check_raises(
+            self, monkeypatch, tmp_path):
+        from tortoise import __main__ as m
+        from tortoise.projection import FalkorProjection
+
+        db_path = str(tmp_path / "init-constructor-error.db")
+        monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
+        monkeypatch.setenv("TORTOISE_DB_PATH", db_path)
+        _delenv_falkordb(monkeypatch)
+
+        opened = []
+
+        def failed_probe(projection):
+            # Retain the partial projection so GC cannot provide the cleanup.
+            opened.append(projection)
+            return False
+
+        monkeypatch.setattr(FalkorProjection, "_probe_ok", failed_probe)
+        try:
+            rc = m._cmd_init(mock.Mock(
+                path=None, cmd="init", yes=True, api_key=None, no_index=True))
+            assert rc == 1
+            assert opened, "the embedded client must reach its health check"
+            assert _reclaim_leaked_daemon(db_path) is None
+        finally:
+            for projection in opened:
+                projection.close()
+
     @pytest.mark.parametrize("exc", [ImportError, RuntimeError])
     def test_init_closes_the_uri_probe_on_a_connect_error(self, monkeypatch, exc):
         """#4579: the URI-mode probe is released on both error returns.
