@@ -833,7 +833,11 @@ def test_every_node_write_is_an_upsert_and_every_patch_is_absolute():
             )
         elif sql.startswith("DELETE "):
             pass
-        else:  # pragma: no cover - the vocabulary has four shapes, no fifth
+        elif sql.startswith("WITH deleted AS ("):
+            # #14524: the kind-edge DELETE + INSERT combined into one round trip.
+            assert "INSERT INTO public.relation" in sql and "ON CONFLICT" in sql, (
+                f"a combined relation sync must keep its idempotent INSERT: {sql}")
+        else:  # pragma: no cover - the vocabulary has these shapes, no more
             raise AssertionError(f"unclassified statement shape: {sql}")
 
 
@@ -3434,7 +3438,11 @@ _TENANT_EQ_SITE = re.compile(r"\b(org_id|graph_id)\s*=\s*%s")
 #: A tenant COLUMN named anywhere in SQL, whether or not it is bound as `%s`.
 _TENANT_MENTION = re.compile(r"\b(org_id|graph_id)\b")
 #: The leading column list of a layer INSERT (`(org_id, graph_id, …)`).
-_INSERT_COLUMNS = re.compile(r"^INSERT INTO public\.\w+\s*\(([^)]*)\)")
+#: A layer INSERT's column list. Matched ANYWHERE in the statement since #14524:
+#: a relation kind sync is a `WITH deleted AS (DELETE ...) INSERT INTO ...`
+#: statement, and its INSERT's column list binds the tenant pair positionally
+#: just like a top-level INSERT does.
+_INSERT_COLUMNS = re.compile(r"\bINSERT INTO public\.\w+\s*\(([^)]*)\)")
 #: `ON CONFLICT (cols)` names tenant columns without binding them again.
 _ON_CONFLICT = re.compile(r"ON CONFLICT\s*\([^)]*\)")
 
@@ -3465,7 +3473,7 @@ def _tenant_bindings(statement: rp.Statement) -> list[tuple[int, str]]:
     bindings = [(sql.count("%s", 0, match.end()) - 1, match.group(1))
                 for match in _TENANT_EQ_SITE.finditer(sql)]
     named = _ON_CONFLICT.sub("", sql)
-    head = _INSERT_COLUMNS.match(sql)
+    head = _INSERT_COLUMNS.search(sql)
     insert_bindings: list[tuple[int, str]] = []
     if head is not None:
         # A layer INSERT names its columns and binds them positionally, so the
@@ -3483,7 +3491,11 @@ def _tenant_bindings(statement: rp.Statement) -> list[tuple[int, str]]:
             f"{sql[:80]!r} does not lead with (org_id, graph_id) — the tenant "
             f"position of a layer INSERT is pinned, not derived: {columns[:4]}"
         )
-        insert_bindings = [(0, "org_id"), (1, "graph_id")]
+        # The positional pair starts at the first placeholder AFTER the column
+        # list, which is 0 for a top-level INSERT and the preceding statements'/
+        # clauses' placeholder count for a `WITH ... INSERT` (#14524).
+        offset = sql.count("%s", 0, head.end())
+        insert_bindings = [(offset, "org_id"), (offset + 1, "graph_id")]
         named = named.replace(head.group(0), "", 1)
     # Every REMAINING reference to a tenant column must be an `= %s` site; the
     # column list and `ON CONFLICT` name the columns without binding them.
