@@ -195,13 +195,17 @@ def test_a_parked_embed_cannot_park_another_captures_prep(
     entered = threading.Event()
     release = threading.Event()
     errors: list[BaseException] = []
+    writer_threads: dict[str, int] = {}
+    prep_threads: dict[str, int] = {}
 
     def _blocking_embed(texts):
+        prep_threads["first"] = threading.get_ident()
         entered.set()
         assert release.wait(10.0)
         return [[0.0] * 8 for _ in texts]
 
     def _first() -> None:
+        writer_threads["first"] = threading.get_ident()
         try:
             sdk_mod._write_session_and_turns(
                 proj1, sdk1, "s-parked-1", _CONV,
@@ -212,14 +216,96 @@ def test_a_parked_embed_cannot_park_another_captures_prep(
     thread = threading.Thread(target=_first, daemon=True)
     thread.start()
     assert entered.wait(5.0), "the first capture's embed never started"
+
+    def _second_embed(texts):
+        prep_threads["second"] = threading.get_ident()
+        return [[0.0] * 8 for _ in texts]
+
     # The second capture's prep must proceed on its own thread while the first
     # capture's embed is parked.
+    writer_threads["second"] = threading.get_ident()
     out = sdk_mod._write_session_and_turns(
         proj2, sdk2, "s-parked-2", _CONV,
-        now="2026-01-01T00:00:00+00:00",
-        embed_fn=lambda texts: [[0.0] * 8 for _ in texts])
+        now="2026-01-01T00:00:00+00:00", embed_fn=_second_embed)
     assert out["turn_count"] == 2
+    assert prep_threads["first"] != writer_threads["first"], (
+        "the first capture's embed ran inline on its writer thread")
+    assert prep_threads["second"] != writer_threads["second"], (
+        "the second capture's embed ran inline on its writer thread")
+    assert prep_threads["first"] != prep_threads["second"], (
+        "both captures shared one prep thread")
     release.set()
     thread.join(10.0)
     assert not thread.is_alive()
     assert not errors
+
+
+def test_capture_ack_prep_permits_bound_live_helpers(
+        tmp_path, monkeypatch) -> None:
+    sdk1 = TortoiseSDK(db_path=str(tmp_path / "permit-one.db"))
+    sdk2 = TortoiseSDK(db_path=str(tmp_path / "permit-two.db"))
+    proj1, proj2 = sdk1._get_proj(), sdk2._get_proj()
+    monkeypatch.setattr(
+        sdk_mod, "_CAPTURE_ACK_PREP_PERMITS", threading.BoundedSemaphore(1))
+    entered = threading.Event()
+    release = threading.Event()
+    second_started = threading.Event()
+    second_embed_started = threading.Event()
+    second_emit_seen = threading.Event()
+    errors: list[BaseException] = []
+    out2: dict = {}
+
+    def _first_embed(texts):
+        entered.set()
+        assert release.wait(10.0)
+        return [[0.0] * 8 for _ in texts]
+
+    def _first() -> None:
+        try:
+            sdk_mod._write_session_and_turns(
+                proj1, sdk1, "s-permit-1", _CONV,
+                now="2026-01-01T00:00:00+00:00", embed_fn=_first_embed)
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors.append(exc)
+
+    orig_emit = sdk2._emit_event
+
+    def _emit(event_type, *args, **kwargs):
+        if event_type == "SessionRecorded":
+            second_emit_seen.set()
+        return orig_emit(event_type, *args, **kwargs)
+
+    monkeypatch.setattr(sdk2, "_emit_event", _emit)
+
+    def _second() -> None:
+        second_started.set()
+        try:
+            out2.update(sdk_mod._write_session_and_turns(
+                proj2, sdk2, "s-permit-2", _CONV,
+                now="2026-01-01T00:00:00+00:00",
+                embed_fn=lambda texts: (
+                    second_embed_started.set(), [[0.0] * 8 for _ in texts])[1]))
+        except BaseException as exc:  # pragma: no cover - asserted below
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_first, daemon=True)
+    t2 = threading.Thread(target=_second, daemon=True)
+    t1.start()
+    assert entered.wait(5.0), "the first capture's embed never started"
+    t2.start()
+    try:
+        assert second_started.wait(5.0)
+        assert not second_embed_started.wait(0.5), (
+            "a second prep started while the only permit was held by a "
+            "parked embed")
+        assert not second_emit_seen.is_set(), (
+            "a second capture wrote SessionRecorded before obtaining a prep "
+            "permit")
+    finally:
+        release.set()
+        t1.join(10.0)
+        t2.join(10.0)
+    assert not t1.is_alive() and not t2.is_alive()
+    assert not errors
+    assert second_embed_started.is_set()
+    assert out2.get("turn_count") == 2

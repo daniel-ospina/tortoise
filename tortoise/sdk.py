@@ -5287,16 +5287,23 @@ def _session_success_retries(sdk, session_record):
     yield pending_record
 
 
+_CAPTURE_ACK_PREP_MAX_WORKERS = 4
+# A primary-write failure returns before a parked embed finishes, so an
+# unbounded per-call thread could outlive the 4-worker capture-write pool.
+# Each live helper holds one permit until it actually exits.
+_CAPTURE_ACK_PREP_PERMITS = threading.BoundedSemaphore(_CAPTURE_ACK_PREP_MAX_WORKERS)
+
+
 def _start_capture_ack_prep(fn):
     """Run one capture ACK turn-prep pass on a per-call daemon thread (#17817).
 
-    A per-call thread (never a shared pool): a slow `embed_fn` can only hold the
-    one capture-write worker that started it — identical isolation to the inline
-    call it overlaps — while the required `SessionRecorded` append and
-    `:Session` MERGE proceed on that worker. The context is copied so the
-    `background_capture` embed-lane classification survives on the helper, and
-    the live-write authorization the door's decorator opened is stripped: the
-    prep only scrubs/embeds (reads + external HTTP), never a graph write.
+    A per-call thread (never a shared pool): one parked `embed_fn` does not
+    park another capture's prep, while a bounded permit count caps live
+    helpers even when a primary write fails and returns before the helper
+    finishes. The context is copied so the `background_capture` embed-lane
+    classification survives on the helper, and the live-write authorization
+    the door's decorator opened is stripped: the prep only scrubs/embeds
+    (reads + external HTTP), never a graph write.
     """
     prep = Future()
     ctx = contextvars.copy_context()
@@ -5308,16 +5315,25 @@ def _start_capture_ack_prep(fn):
         pass
 
     def _run() -> None:
-        if not prep.set_running_or_notify_cancel():
-            return
         try:
-            result = ctx.run(fn)
-        except BaseException as exc:
-            prep.set_exception(exc)
-        else:
-            prep.set_result(result)
+            if not prep.set_running_or_notify_cancel():
+                return
+            try:
+                result = ctx.run(fn)
+            except BaseException as exc:
+                prep.set_exception(exc)
+            else:
+                prep.set_result(result)
+        finally:
+            _CAPTURE_ACK_PREP_PERMITS.release()
 
-    threading.Thread(target=_run, name="capture-ack-prep", daemon=True).start()
+    _CAPTURE_ACK_PREP_PERMITS.acquire()
+    try:
+        threading.Thread(
+            target=_run, name="capture-ack-prep", daemon=True).start()
+    except BaseException:
+        _CAPTURE_ACK_PREP_PERMITS.release()
+        raise
     return prep
 
 

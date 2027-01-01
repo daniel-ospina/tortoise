@@ -59780,8 +59780,9 @@ async def _session_recording_allowed_off_loop(org: dict) -> tuple[bool, str, dic
     idempotent, so abandoning the worker on a bound miss is safe.
     """
     # #17817 (Slice 3): concurrent callers for the SAME (org, graph) share one
-    # in-flight resolution (pure read of the org onboarding state + the graph's
-    # recording override; the key is exactly the two fields those reads use).
+    # in-flight resolution (read-mostly lookup of the org onboarding state + the
+    # graph's recording override; the key is exactly the two fields those reads
+    # use).
     async def _resolve_once():
         return await _graph_offload(
             lambda: _capture_gate_resolution(org),

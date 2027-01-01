@@ -144,6 +144,9 @@ def test_single_flight_cancelled_flight_clears_without_callback_error() -> None:
     async def _run() -> None:
         ha._reset_gate_flights_for_tests()
         loop = asyncio.get_running_loop()
+        callback_errors: list[dict] = []
+        loop.set_exception_handler(
+            lambda _loop, context: callback_errors.append(context))
         started = asyncio.Event()
 
         async def _hang():
@@ -157,9 +160,13 @@ def test_single_flight_cancelled_flight_clears_without_callback_error() -> None:
         flight.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
-        await asyncio.sleep(0)
+        for _ in range(3):
+            await asyncio.sleep(0)
         assert ("hang",) not in ha._GATE_FLIGHTS[loop], (
             "a cancelled flight leaked its registry entry")
+        assert not callback_errors, (
+            "the done callback raised into the event loop: "
+            f"{callback_errors}")
 
     asyncio.run(_run())
 
