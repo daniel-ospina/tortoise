@@ -63,9 +63,14 @@ def _census(orgs: list[dict], *, hit_ratio=0.99, legacy=False,
     for row in orgs:
         r = dict(row)
         events = int(r.get("journal_events_7d", 0))
-        r.setdefault("material", events >= cw.MATERIAL_MIN_EVENTS_7D)
-        if r["material"]:
-            material += 1
+        if legacy:
+            r.pop("material", None)
+            if events >= cw.MATERIAL_MIN_EVENTS_7D:
+                material += 1
+        else:
+            r.setdefault("material", events >= cw.MATERIAL_MIN_EVENTS_7D)
+            if r["material"]:
+                material += 1
         rows.append(r)
     payload = {
         "captured_at": "2026-12-26T09:17:00+00:00",

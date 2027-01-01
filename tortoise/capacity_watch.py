@@ -385,10 +385,10 @@ def evaluate(census: dict, health: dict, falkordb: dict) -> dict:
                 f"material_active_orgs_7d={material_active_orgs} >= {YELLOW_ACTIVE_ORGS}")
         if deu_total >= YELLOW_DEU:
             growth_yellow.append(f"deu_total={deu_total} >= {YELLOW_DEU}")
-    if not live_red:
-        if resource_pct is not None and resource_pct > YELLOW_RESOURCE_PCT:
-            live_yellow.append(
-                f"resource_pct={resource_pct} > {YELLOW_RESOURCE_PCT}")
+    if (not live_red and resource_pct is not None
+            and resource_pct > YELLOW_RESOURCE_PCT):
+        live_yellow.append(
+            f"resource_pct={resource_pct} > {YELLOW_RESOURCE_PCT}")
 
     def _channel(red: list[str], yellow: list[str]) -> dict:
         return {
@@ -722,14 +722,18 @@ def collect_census(*, http_post: Callable | None = None,
                "public.capacity_census_sample()")
     payload = _query(CENSUS_QUERY, "public.capacity_census()")
     if not isinstance(payload, list) or not payload:
+        shape = (f"type={type(payload).__name__}, "
+                 f"len={len(payload) if isinstance(payload, list) else 'n/a'}")
         raise CapacityWatchError(
             "CENSUS_EMPTY_RESPONSE",
-            f"management API returned no rows: {str(payload)[:200]}")
+            f"management API returned no rows ({shape})")
     row = payload[0]
     if not isinstance(row, dict) or not isinstance(row.get("census"), dict):
+        shape = (f"keys={sorted(row)}" if isinstance(row, dict)
+                 else f"type={type(row).__name__}")
         raise CapacityWatchError(
             "CENSUS_MALFORMED",
-            f"expected a census object in the first row: {str(row)[:200]}")
+            f"expected a census object in the first row ({shape})")
     return row["census"]
 
 
@@ -866,6 +870,10 @@ def dispatch_alerts(
             if dry_run:
                 ch_res["issue"] = "dry_run"
             else:
+                material_n = verdict.get(
+                    "material_active_orgs_7d", verdict.get("active_orgs_7d"))
+                touched_n = verdict.get(
+                    "touched_orgs_7d", verdict.get("active_orgs_7d"))
                 try:
                     proc = issue_runner(
                         "resolve",
@@ -873,9 +881,8 @@ def dispatch_alerts(
                         body_file=None,
                         why=(f"capacity {channel} GREEN at "
                              f"{verdict.get('captured_at')}: "
-                             f"material_active_orgs="
-                             f"{verdict.get('material_active_orgs_7d')}, "
-                             f"touched_orgs={verdict.get('touched_orgs_7d')}, "
+                             f"material_active_orgs={material_n}, "
+                             f"touched_orgs={touched_n}, "
                              f"deu={verdict.get('deu_total')}"))
                     ch_res["issue"] = (
                         "resolved" if getattr(proc, "returncode", 0) == 0
