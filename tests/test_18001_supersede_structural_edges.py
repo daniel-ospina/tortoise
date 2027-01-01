@@ -676,3 +676,139 @@ def test_unresolvable_far_endpoint_preserves_edge_and_skips_repoint_descriptor(
         assert reps == [], reps
     finally:
         sdk.close()
+
+
+def test_cache_repair_omits_malformed_tests_edges(tmp_path, monkeypatch):
+    """The endpoint-merge cache-repair plan applies record_plan's ``tests``
+    hygiene instead of bypassing it (#18017 review P3)."""
+    (FakeRecord, install_record, _object_row, point_row,
+     relation) = _fake_record_helpers()
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        p, q = "point-tests-src", "point-tests-tgt"
+        proj = sdk._get_proj()
+        record = FakeRecord(
+            rows={
+                ("Point", p): point_row(p, "p"),
+                ("Point", q): point_row(q, "q"),
+            },
+            relations=[relation("Point", p, "Point", q, rel_type="tests")],
+        )
+        install_record(monkeypatch, record)
+        res = cache_rehydrate.hydrate_node_closure(
+            proj, org_id="org1", graph_id="g1", label="Point", key=p,
+            timeout_s=10.0, enforce_budget=False, record_usage=False,
+            merge_relations_by_endpoints=True,
+        )
+        assert res.hydrated is True, res
+        assert proj.g.query(
+            "MATCH (:Point {id:$p})-[r:tests]->(:Point {id:$q}) RETURN count(r)",
+            params={"p": p, "q": q},
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("cold_side", ["old", "far"])
+def test_preview_supersede_matches_writer_with_cold_record_edges(
+        cold_side, tmp_path, monkeypatch):
+    """Dry-run preview repairs/refuses like the writer on a record-armed
+    deployment: cold old point and cold far endpoint count the moved edge the
+    same way, without mutating the cache (#18017 review P2)."""
+    (FakeRecord, install_record, object_row, point_row,
+     relation) = _fake_record_helpers()
+    from tortoise.mcp_server import _preview_supersede
+
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        obj = sdk._create_object("obj")["id"]
+        assert sdk._create_edge("aboutObject", old, obj)["created"] is True
+        proj = sdk._get_proj()
+        victim = old if cold_side == "old" else obj
+        proj.g.query("MATCH (n) WHERE n.id = $id DETACH DELETE n",
+                     params={"id": victim})
+        fake_rows = {
+            old: {"id": old, "content": "old", "point_kind": "statement",
+                  "cache_tier": "graph", "status": "live", "props": {}},
+            new: {"id": new, "content": "new", "point_kind": "statement",
+                  "cache_tier": "graph", "status": "live", "props": {}},
+        }
+        record = FakeRecord(
+            rows={
+                ("Point", old): point_row(old, "old"),
+                ("Point", new): point_row(new, "new"),
+                ("Object", obj): object_row(obj, "obj"),
+            },
+            relations=[
+                relation("Point", old, "Object", obj, rel_type="aboutObject"),
+            ],
+        )
+        install_record(monkeypatch, record)
+        if cold_side == "old":
+            monkeypatch.setattr(
+                sdk, "_lookup_nodes_in_record",
+                lambda ids, labels=None: {
+                    pid: ("Point", fake_rows[pid])
+                    for pid in ids if pid in fake_rows and "Point" in (labels or ())
+                },
+            )
+        with monkeypatch.context() as m:
+            m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+            preview = _preview_supersede(sdk, old, new)
+        assert preview["edges_transferred_from_old"] == 1, preview
+        assert preview["edges_created_at_new"] == 1, preview
+        assert preview["edges_remaining_at_old"] == 0, preview
+        assert preview["edges"] == [
+            {"type": "aboutObject", "from": new, "to": obj}
+        ], preview
+        assert preview["nodes_affected"] == 1, preview
+        # Dry-run must not mutate the cache (the edge stays cold until write).
+        assert ("aboutObject", obj) not in _outgoing(proj, new)
+
+        # Run the real writer under the same fake record and compare its count.
+        real_hydrate = sdk._hydrate_supersede_cache
+
+        def _hydrate_with_scope(*args, **kwargs):
+            with monkeypatch.context() as m:
+                m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+                real_hydrate(*args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_hydrate_supersede_cache",
+                            _hydrate_with_scope)
+        if cold_side == "old":
+            with monkeypatch.context() as m:
+                m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+                out = sdk._supersede_point(
+                    old, new, _bypass_probabilistic_gate=True)
+        else:
+            out = sdk._supersede_point(
+                old, new, _bypass_probabilistic_gate=True)
+        assert out["edges_transferred"] == preview["edges_transferred_from_old"]
+        assert ("aboutObject", obj) in _outgoing(proj, new)
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("reason", ["timeout", "error"])
+def test_preview_supersede_refuses_like_writer_on_repair_failure(
+        reason, tmp_path, monkeypatch):
+    """A record-armed hydration failure rejects dry-run with the same reason
+    the writer refuses (#18017 review P2)."""
+    from tortoise.mcp_server import _preview_supersede
+
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        monkeypatch.setattr(
+            cache_rehydrate, "read_node_closure",
+            lambda *a, **k: cache_rehydrate.ClosureRead(False, reason=reason),
+        )
+        with monkeypatch.context() as m:
+            m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+            with pytest.raises(ValueError, match=reason):
+                _preview_supersede(sdk, old, new)
+    finally:
+        sdk.close()

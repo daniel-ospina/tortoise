@@ -39767,6 +39767,36 @@ class TortoiseSDK:
             })
         return out
 
+    @staticmethod
+    def _raise_supersede_closure_error(
+        point_id: str, *, hydrated: bool, reason: str, resident: bool,
+        truncated: bool, successor: bool = False,
+    ) -> None:
+        if truncated:
+            raise ValueError(
+                f"supersede_point: {point_id!r} has more incident relations than "
+                f"the cache repair can materialise "
+                f"({_SUPERSEDE_HYDRATE_MAX_NEIGHBORS}); refusing rather than "
+                "transferring a partial edge set")
+        if successor:
+            if not hydrated or not resident:
+                raise ValueError(
+                    f"supersede_point: successor {point_id!r} is not resident in "
+                    f"the derived cache and could not be rehydrated from the "
+                    f"record ({reason}); refusing rather than "
+                    "destroying the transferred edges")
+            return
+        if not hydrated and (not resident or reason != "not_found"):
+            _why = (
+                "is not resident in the derived cache"
+                if not resident else
+                "is resident but its record edge closure could not be repaired"
+            )
+            raise ValueError(
+                f"supersede_point: {point_id!r} {_why} and could not be "
+                f"rehydrated from the record ({reason}); refusing "
+                "rather than losing its edges")
+
     def _hydrate_supersede_cache(self, proj, old_id: str, new_id: str) -> None:
         """Materialise a record-armed supersede's endpoints + moved edges (#18001).
 
@@ -39815,23 +39845,9 @@ class TortoiseSDK:
             record_usage=False,
             merge_relations_by_endpoints=True,
         )
-        if old_res.truncated:
-            raise ValueError(
-                f"supersede_point: {old_id!r} has more incident relations than "
-                f"the cache repair can materialise "
-                f"({_SUPERSEDE_HYDRATE_MAX_NEIGHBORS}); refusing rather than "
-                "transferring a partial edge set")
-        if not old_res.hydrated and (
-                not old_resident or old_res.reason != "not_found"):
-            _why = (
-                "is not resident in the derived cache"
-                if not old_resident else
-                "is resident but its record edge closure could not be repaired"
-            )
-            raise ValueError(
-                f"supersede_point: {old_id!r} {_why} and could not be "
-                f"rehydrated from the record ({old_res.reason}); refusing "
-                "rather than losing its edges")
+        self._raise_supersede_closure_error(
+            old_id, hydrated=old_res.hydrated, reason=old_res.reason,
+            resident=old_resident, truncated=old_res.truncated)
         if not new_resident:
             new_res = cache_rehydrate.hydrate_node_closure(
                 proj, org_id=org_id, graph_id=graph_id, label="Point",
@@ -39841,12 +39857,55 @@ class TortoiseSDK:
                 record_usage=False,
                 merge_relations_by_endpoints=True,
             )
-            if not new_res.hydrated or not _resident(new_id):
-                raise ValueError(
-                    f"supersede_point: successor {new_id!r} is not resident in "
-                    f"the derived cache and could not be rehydrated from the "
-                    f"record ({new_res.reason}); refusing rather than "
-                    "destroying the transferred edges")
+            self._raise_supersede_closure_error(
+                new_id, hydrated=new_res.hydrated, reason=new_res.reason,
+                resident=_resident(new_id), truncated=False, successor=True)
+
+    def _preview_supersede_cache_repair(self, proj, old_id: str, new_id: str):
+        """Read-only twin of `_hydrate_supersede_cache` for dry-run (#18001).
+
+        Runs the same record-armed fail-closed checks (truncation, timeout/
+        error, missing old closure, missing successor seed) WITHOUT projecting
+        into FalkorDB, and returns the retired point's read-only record
+        closure so the preview can count the cold edges the writer repairs and
+        moves. Returns None on an embedded/record-unarmed deployment.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            return None
+        org_id, graph_id = scope
+
+        def _resident(pid: str) -> bool:
+            rows = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN count(n)",
+                params={"id": pid},
+            ).result_set
+            return bool(rows and rows[0] and rows[0][0])
+
+        old_resident = _resident(old_id)
+        new_resident = _resident(new_id)
+        from . import cache_rehydrate
+
+        old_read = cache_rehydrate.read_node_closure(
+            org_id=org_id, graph_id=graph_id, label="Point", key=old_id,
+            max_neighbors=_SUPERSEDE_HYDRATE_MAX_NEIGHBORS,
+            timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+            enforce_budget=False, count_metrics=False,
+        )
+        self._raise_supersede_closure_error(
+            old_id, hydrated=old_read.ok, reason=old_read.reason,
+            resident=old_resident, truncated=old_read.truncated)
+        if not new_resident:
+            new_read = cache_rehydrate.read_node_closure(
+                org_id=org_id, graph_id=graph_id, label="Point", key=new_id,
+                max_neighbors=0,
+                timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+                enforce_budget=False, count_metrics=False,
+            )
+            self._raise_supersede_closure_error(
+                new_id, hydrated=new_read.ok, reason=new_read.reason,
+                resident=new_read.ok, truncated=False, successor=True)
+        return old_read
 
     @_declares_live_write_lane("supersede_point")
     @_graph_mutation_clock_serialized

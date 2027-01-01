@@ -1768,12 +1768,12 @@ SUPERSEDE_STRUCTURAL_RELS = tuple(sorted(SUPERSEDE_TRANSFERRED_RELS))
 #: recreatable, neither `rebuild_all` pass-2 nor the `DirectEdgeCreated` fold puts
 #: them back at the old point. So the whole 2b contract — journal the move,
 #: replay the move — can be extended to them by addressing the target the way the
-#: rest of the tree addresses it: by `id` for an EPISTEMIC node (the same sweep
-#: the 2a-DIRECT leg runs, `EPISTEMIC_LABELS` on `p.id`) and by `url` for a
-#: `:Source` (:data:`ID_ADDRESSED_TARGET_ADDRESSING` — a Source's identity IS its
-#: url, and BOTH replay routes already resolve one that way). The descriptor
-#: therefore carries the label it OBSERVED LIVE in `target_label`, which is the
-#: field's own meaning on the structural route.
+#: rest of the tree addresses it: by `id` for every addressed label (Point,
+#: Subject, Object, Event since #15734, Source since #15702 slice 2; legacy
+#: ``url`` fallback only for an id-less Source —
+#: :data:`ID_ADDRESSED_TARGET_ADDRESSING`). The descriptor therefore carries the
+#: label it OBSERVED LIVE in `target_label`, which is the field's own meaning on
+#: the structural route.
 #:
 #: ⛔ These are NOT in :data:`DERIVABLE_STRUCTURAL_RELS` and must never be added
 #: there: that set is the snapshot-resurrection set, and a member is an edge

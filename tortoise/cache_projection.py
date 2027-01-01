@@ -5449,17 +5449,20 @@ def fill_missing_row_vectors(
     return tuple(out)
 
 
-def record_plan(nodes: Iterable[RecordNode],
-                relations: Iterable[RecordRelation] = ()) -> ProjectionPlan:
-    """The projection plan for a record view — a PURE function of the record.
+def hygiene_relations(
+    nodes: Iterable[RecordNode],
+    relations: Iterable[RecordRelation],
+) -> tuple[RecordRelation, ...]:
+    """Apply the record projection's ``tests``-edge hygiene rules.
 
-    Nodes first, then relations: an edge's endpoints are `MATCH`ed, so a
-    relation written before its node would find nothing.
+    Directly supplied views and older rows can bypass SQL validation: a
+    malformed ``tests`` target shape is omitted with a warning, duplicates are
+    collapsed, and valid rows force ``idx=0``. Shared by :func:`record_plan`
+    and the supersede cache-repair plan (#18001) so the two cannot diverge.
     """
     nodes_t = tuple(nodes)
     rels_t = tuple(relations)
     if any(r.rel_type == "tests" for r in rels_t):
-        # Directly supplied views and older rows can bypass SQL validation.
         from tortoise.kind_pair_binding import valid_test_target_shape
         from tortoise.navigation import is_operator_node
 
@@ -5484,11 +5487,22 @@ def record_plan(nodes: Iterable[RecordNode],
 
         rels_t = tuple(replace(r, idx=0) if r.rel_type == "tests" else r
                        for r in rels_t if keep(r))
+    return rels_t
+
+
+def record_plan(nodes: Iterable[RecordNode],
+                relations: Iterable[RecordRelation] = ()) -> ProjectionPlan:
+    """The projection plan for a record view — a PURE function of the record.
+
+    Nodes first, then relations: an edge's endpoints are `MATCH`ed, so a
+    relation written before its node would find nothing.
+    """
+    nodes_t = tuple(nodes)
+    rels_t = hygiene_relations(nodes_t, relations)
     statements = [node_statement(n) for n in nodes_t]
     statements.extend(relation_statement(r) for r in rels_t)
     return ProjectionPlan(statements=tuple(statements), nodes=nodes_t,
                           relations=rels_t)
-
 
 @dataclass(frozen=True)
 class ProjectionReport:
