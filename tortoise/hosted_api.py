@@ -23657,11 +23657,10 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             _idem_pending = _idem_payload
         else:
             _idem_owner = str(_idem_payload)
-    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
-    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
-    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
-    _point_truth_carried = not bool(body.about_object)
-
+    # #16385: POST /v1/points is record-first for both arms — the point emits
+    # `PointAdded` and the `about_object` edge now goes through the journaled
+    # structural writer (`DirectEdgeCreated`) so an over-cap cache denial skips
+    # FalkorDB without losing either record.
     # #3773/#9567: the quota gate stays on its substrate-pool off-loop twin at
     # the door's own scope for the unkeyed path (byte-identical pre-existing
     # behaviour) and for a fresh keyed write; a pending-completion replay
@@ -23669,7 +23668,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     try:
         if not _idem_key or _idem_owner:
             cache_fold = await _check_org_limit_off_loop(
-                org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+                org, "points", sdk=sdk, truth_carried=True)
         else:
             cache_fold = None
     except BaseException as exc:
@@ -23769,17 +23768,22 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # (id OR eventId across EVERY label) let a client-supplied
             # value that is a Subject/Event id silently produce
             # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
-            sdk._get_proj().create_about_edge(
-                out["id"], body.about_object, "aboutObject",
-                target_label="Object")
+            # #16385: route through the record-first structural writer so the
+            # edge journals `DirectEdgeCreated` before any cache touch and
+            # honors a published CacheFoldDenial instead of writing FalkorDB.
+            with cache_fold_denial_scope(cache_fold):
+                sdk._create_structural_edge_with_denial(
+                    out["id"], body.about_object, "aboutObject",
+                    target_label="Object")
 
         def _finish_pending_edge(out: dict, pending: dict) -> dict:
             pending_target = (pending or {}).get("about_object")
             if not pending_target:
                 raise ValueError("pending idempotency record has no about_object")
-            sdk._get_proj().create_about_edge(
-                out["id"], pending_target, "aboutObject",
-                target_label="Object")
+            with cache_fold_denial_scope(cache_fold):
+                sdk._create_structural_edge_with_denial(
+                    out["id"], pending_target, "aboutObject",
+                    target_label="Object")
             return out
 
         _write_gate = threading.Lock()
@@ -48202,6 +48206,16 @@ async def _run_document_upload_job(
                        finished_at=time.monotonic())
         return None
     except Exception as exc:
+        from tortoise.quota import QuotaExceededError
+
+        if isinstance(exc, QuotaExceededError):
+            from tortoise.quota import quota_refusal_payload
+
+            if job is not None:
+                job.update(status="failed", http_status=402,
+                           detail=quota_refusal_payload(exc),
+                           finished_at=time.monotonic())
+            return None
         from tortoise.hosted_errors import record_hosted_fault
 
         ref = record_hosted_fault(
@@ -48331,7 +48345,13 @@ async def ingest_document_upload(
         target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
         _bind_agent_spaces(target_org, real_id, "write")
         sdk = await _data_sdk_offloaded(target_org)
-        await _check_org_limit_off_loop(org, "points", sdk=sdk)
+        # #16385: the upload runs the SAME record-first SDK ingest door as MCP
+        # `tortoise_ingest_knowledge(content_base64=…)`; thread the off-loop
+        # CacheFoldDenial into the worker so an over-cap projection never
+        # refuses a record-durable document.
+        cache_fold = await _check_org_limit_off_loop(
+            org, "points", sdk=sdk, truth_carried=True)
+        from tortoise.allowance_gate import cache_fold_denial_scope
 
         if _DOCUMENT_UPLOAD_JOBS.get(job_id) is not job or job.get("status") != "started":
             raise HTTPException(
@@ -48342,15 +48362,16 @@ async def ingest_document_upload(
             )
 
         def _write() -> dict:
-            return sdk.ingest_knowledge(
-                content_base64=body.content_base64,
-                filename=body.filename,
-                title=body.title,
-                source_url=body.source_url,
-                source_kind=body.source_kind,
-                date=body.source_date,
-                domain=body.domain,
-            )
+            with cache_fold_denial_scope(cache_fold):
+                return sdk.ingest_knowledge(
+                    content_base64=body.content_base64,
+                    filename=body.filename,
+                    title=body.title,
+                    source_url=body.source_url,
+                    source_kind=body.source_kind,
+                    date=body.source_date,
+                    domain=body.domain,
+                )
 
         task = asyncio.ensure_future(_run_document_upload_job(
             job_id, request, org, org_id, real_id, body.filename, _write))

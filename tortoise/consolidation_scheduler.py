@@ -32,6 +32,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -143,6 +144,38 @@ class _BoundedObservationPool:
 _OBSERVATION_POOL = _BoundedObservationPool(OBSERVATION_MAX_WORKERS)
 _OBSERVATION_TIMEOUT_CTX: contextvars.ContextVar[float | None] = (
     contextvars.ContextVar("memory_consolidation_observation_timeout", default=None))
+
+
+@dataclass(frozen=True)
+class _ObservationBudget:
+    deadline: float
+    cancel: threading.Event
+
+
+class _ObservationCancelled(BaseException):
+    """Cooperative expiry signal that broad ``except Exception`` must not swallow."""
+
+
+_OBSERVATION_BUDGET_CTX: contextvars.ContextVar[_ObservationBudget | None] = (
+    contextvars.ContextVar("memory_consolidation_observation_budget", default=None))
+
+
+def _remaining_budget_ms(
+        deadline: float | None, cancel: threading.Event | None) -> int | None:
+    if cancel is not None and cancel.is_set():
+        raise _ObservationCancelled("observation cancelled")
+    if deadline is None:
+        return None
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise _ObservationCancelled("observation deadline expired")
+    return remaining_ms
+
+
+def _raise_if_observation_cancelled() -> None:
+    budget = _OBSERVATION_BUDGET_CTX.get()
+    if budget is not None:
+        _remaining_budget_ms(budget.deadline, budget.cancel)
 
 
 def _consume_future_exception(future: concurrent.futures.Future) -> None:
@@ -351,12 +384,62 @@ def _list_graph_names_write_free() -> set[str] | None:
                 proj.close()
 
 
-class _TimedGraph:
-    """Forward ro_query with a bounded explicit server query timeout when supported."""
+class _BudgetedRows:
+    """Result rows that check the observation deadline during iteration."""
 
-    def __init__(self, inner, timeout_ms: int):
+    __slots__ = ("_cancel", "_deadline", "_rows")
+
+    def __init__(self, rows, deadline: float | None,
+                 cancel: threading.Event | None):
+        self._rows = () if rows is None else rows
+        self._deadline = deadline
+        self._cancel = cancel
+
+    def __iter__(self):
+        for row in self._rows:
+            _remaining_budget_ms(self._deadline, self._cancel)
+            yield row
+
+    def __getitem__(self, index):
+        _remaining_budget_ms(self._deadline, self._cancel)
+        return self._rows[index]
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __bool__(self):
+        return bool(self._rows)
+
+
+class _BudgetedResult:
+    """Wrap a graph query result so its rows stop on observation expiry."""
+
+    __slots__ = ("_result", "_rows")
+
+    def __init__(self, result, deadline: float | None,
+                 cancel: threading.Event | None):
+        self._result = result
+        self._rows = _BudgetedRows(
+            getattr(result, "result_set", ()), deadline, cancel)
+
+    @property
+    def result_set(self):
+        return self._rows
+
+    def __getattr__(self, name):
+        return getattr(self._result, name)
+
+
+class _TimedGraph:
+    """Forward ro_query with the remaining observation budget as server timeout."""
+
+    def __init__(self, inner, timeout_ms: int, *,
+                 deadline: float | None = None,
+                 cancel: threading.Event | None = None):
         self._inner = inner
-        self._timeout_ms = timeout_ms
+        self._timeout_ms = max(1, min(600_000, int(timeout_ms)))
+        self._deadline = deadline
+        self._cancel = cancel
         accepts = False
         try:
             params = inspect.signature(inner.ro_query).parameters
@@ -366,17 +449,35 @@ class _TimedGraph:
             accepts = False
         self._accepts_timeout = accepts
 
+    def _chosen_timeout_ms(self, timeout) -> int:
+        chosen = self._timeout_ms if timeout is None else max(1, int(timeout))
+        remaining_ms = _remaining_budget_ms(self._deadline, self._cancel)
+        if remaining_ms is not None:
+            chosen = min(chosen, remaining_ms)
+        return max(1, min(600_000, chosen))
+
     def ro_query(self, cypher, params=None, timeout=None):
-        chosen = self._timeout_ms if timeout is None else timeout
+        chosen = self._chosen_timeout_ms(timeout)
         if self._accepts_timeout:
-            return self._inner.ro_query(cypher, params=params, timeout=chosen)
-        return self._inner.ro_query(cypher, params=params)
+            result = self._inner.ro_query(
+                cypher, params=params, timeout=chosen)
+        else:
+            result = self._inner.ro_query(cypher, params=params)
+        if self._deadline is None and self._cancel is None:
+            return result
+        return _BudgetedResult(result, self._deadline, self._cancel)
 
 
 class _TimedObservationProjection:
-    def __init__(self, inner, timeout_ms: int):
+    def __init__(self, inner, timeout_ms: int, *,
+                 deadline: float | None = None,
+                 cancel: threading.Event | None = None):
         self._inner = inner
-        self.g = _TimedGraph(inner.g, timeout_ms)
+        if deadline is None:
+            deadline = time.monotonic() + max(
+                1, min(600_000, int(timeout_ms))) / 1000.0
+        self.g = _TimedGraph(
+            inner.g, timeout_ms, deadline=deadline, cancel=cancel)
 
     def close(self):
         return None
@@ -432,15 +533,18 @@ def observe_graph_readonly(
         measure_spine_connectedness,
     )
 
+    _raise_if_observation_cancelled()
     listed = _list_graph_names_write_free()
     if listed is None:
         return Observation("unavailable", "graph_probe_failed")
     if graph.graph_namespace not in listed:
         return Observation("unavailable", "graph_not_listed")
 
+    _raise_if_observation_cancelled()
     guard = _graph_identity_guard(cp, graph)
     if guard is not None:
         return guard
+    _raise_if_observation_cancelled()
 
     proj = None
     try:
@@ -450,7 +554,16 @@ def observe_graph_readonly(
         proj = _open_write_free_projection(graph.graph_namespace)
         read_proj = proj
         deadline_s = _OBSERVATION_TIMEOUT_CTX.get()
-        if deadline_s is not None and float(deadline_s) > 0:
+        budget = _OBSERVATION_BUDGET_CTX.get()
+        if budget is not None:
+            timeout_ms = max(
+                1, min(600_000, int(float(deadline_s) * 1000))
+                if deadline_s is not None and float(deadline_s) > 0
+                else max(1, int((budget.deadline - time.monotonic()) * 1000)))
+            read_proj = _TimedObservationProjection(
+                proj, timeout_ms,
+                deadline=budget.deadline, cancel=budget.cancel)
+        elif deadline_s is not None and float(deadline_s) > 0:
             timeout_ms = max(1, min(600_000, int(float(deadline_s) * 1000)))
             read_proj = _TimedObservationProjection(proj, timeout_ms)
         spend = _read_monthly_spend_usd(read_proj, now)
@@ -580,23 +693,34 @@ def _run_observation_bounded(
     is IGNORED (its future has no completion side effect), so the sweep moves
     to the next graph with no late state overwrite and no unbounded threads.
     """
+    timeout_s = max(0.0, float(timeout_s))
+    deadline = time.monotonic() + timeout_s
+    cancel = threading.Event()
+    budget = _ObservationBudget(deadline=deadline, cancel=cancel)
+
     def _call():
-        token = _OBSERVATION_TIMEOUT_CTX.set(timeout_s)
+        timeout_token = _OBSERVATION_TIMEOUT_CTX.set(timeout_s)
+        budget_token = _OBSERVATION_BUDGET_CTX.set(budget)
         try:
             return observer(graph, step_now, cp)
         finally:
-            _OBSERVATION_TIMEOUT_CTX.reset(token)
+            _OBSERVATION_BUDGET_CTX.reset(budget_token)
+            _OBSERVATION_TIMEOUT_CTX.reset(timeout_token)
 
     try:
         future = _OBSERVATION_POOL.submit(_call)
     except RuntimeError:
         return Observation("unavailable", "observation_pool_exhausted")
-    done, _ = concurrent.futures.wait([future], timeout=timeout_s)
+    remaining = max(0.0, deadline - time.monotonic())
+    done, _ = concurrent.futures.wait([future], timeout=remaining)
     if not done:
+        cancel.set()
         future.add_done_callback(_consume_future_exception)
         return Observation("unavailable", "observation_timeout")
     try:
         result = future.result()
+    except _ObservationCancelled:
+        return Observation("unavailable", "observation_timeout")
     except Exception as exc:  #  - per-graph guard
         return Observation("failed", type(exc).__name__)
     return result if isinstance(result, Observation) else Observation(
