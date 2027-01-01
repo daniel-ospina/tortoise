@@ -114,6 +114,12 @@ POOLER_IMAGES = (
 #: Seconds the locally provisioned pooler may take to accept a connection.
 _POOLER_READY_TIMEOUT_S = 30
 
+#: How many unscoped clients may be tried before concluding the pooler never
+#: multiplexed the scoped transaction onto a reused backend. A provisioned
+#: pooler (`default_pool_size=1`) matches on the first try; a supplied one with
+#: more backends needs a few, and never matching is a FAIL, not a pass.
+_POOLER_BACKEND_PROBE_ATTEMPTS = 20
+
 #: Length of the throwaway loopback credential the locally provisioned pooler is
 #: handed. It lives only in this test's tmpdir and in the disposable record
 #: server's role, is never a deployment credential, and never reaches argv.
@@ -2482,11 +2488,22 @@ def pooler(armed):
     admin_user = f"pgbadmin{uuid.uuid4().hex[:6]}"
     admin_password = uuid.uuid4().hex[:_POOLER_SECRET_LEN]
 
-    # The app role ships NOLOGIN with no credential (the migration's posture);
-    # the pooler has to authenticate to the SERVER as it, so it is given a
-    # throwaway loopback credential for this test and restored afterwards. It is
-    # never put on argv: the ini and the userlist are mounted as files.
+    # The app role ships NOLOGIN with no credential (the migration's posture),
+    # but ops provision LOGIN + a password on the real record (role comment in
+    # `20261025000001_record_tenancy_role_and_guc.sql`; `docs/infra-runbook.md`).
+    # Snapshot the prior attributes first and restore THEM at teardown, so this
+    # fixture can never destroy an ops-provisioned credential. The pooler has to
+    # authenticate to the SERVER as the role, so it gets a throwaway loopback
+    # credential for this test only. Never on argv: the ini and userlist are
+    # mounted as files.
     with armed.conn.cursor() as cur:
+        cur.execute(
+            "SELECT rolcanlogin, rolpassword FROM pg_authid WHERE rolname = %s",
+            (RECORD_APP_ROLE,),
+        )
+        prior = cur.fetchone()
+        prior_login = bool(prior and prior[0])
+        prior_password = prior[1] if prior else None
         cur.execute(
             pgsql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
                 pgsql.Identifier(RECORD_APP_ROLE), pgsql.Literal(password)))
@@ -2495,13 +2512,13 @@ def pooler(armed):
     workdir: str | None = None
     try:
         listen_port = _free_loopback_port()
-        # A 0755 dir under /tmp, not pytest's tmp_path: the container runs as the
-        # image's `postgres` user (pgbouncer refuses to run as root), and pytest's
-        # tmp dirs are 0700, so the mounted auth file would be unreadable and the
-        # pooler would answer "no such user". The credential it carries is a
-        # throwaway loopback one, minted below and restored to NULL at teardown.
+        # A 0700 dir under /tmp, not pytest's tmp_path: the container runs as
+        # the INVOKING uid (`--user`, below — pgbouncer refuses only root), so it
+        # reads the mounted auth file without the file being world-readable. The
+        # credential it carries is a throwaway loopback one, minted above and
+        # restored to its prior role attributes at teardown.
         workdir = tempfile.mkdtemp(prefix="pgb-11477-")
-        os.chmod(workdir, 0o755)
+        os.chmod(workdir, 0o700)
         ini = Path(workdir) / "pgbouncer.ini"
         userlist = Path(workdir) / "userlist.txt"
         ini.write_text(
@@ -2510,6 +2527,9 @@ def pooler(armed):
             "[pgbouncer]\n"
             "listen_addr = 127.0.0.1\n"
             f"listen_port = {listen_port}\n"
+            # An arbitrary non-root uid cannot write the image's default
+            # /var/run/postgresql socket dir; /tmp is world-writable.
+            "unix_socket_dir = /tmp\n"
             "auth_type = scram-sha-256\n"
             "auth_file = /etc/pgbouncer/userlist.txt\n"
             "pool_mode = transaction\n"
@@ -2524,14 +2544,15 @@ def pooler(armed):
             f'"{admin_user}" "{admin_password}"\n',
             encoding="utf-8",
         )
-        os.chmod(ini, 0o644)
-        os.chmod(userlist, 0o644)
+        os.chmod(ini, 0o600)
+        os.chmod(userlist, 0o600)
 
         image = _pooler_image()
         name = f"pgb-11477-{uuid.uuid4().hex[:10]}"
         start = subprocess.run(
             [
                 "docker", "run", "-d", "--name", name, "--network", "host",
+                "--user", f"{os.getuid()}:{os.getgid()}",
                 "-v", f"{ini}:/etc/pgbouncer/pgbouncer.ini:ro",
                 "-v", f"{userlist}:/etc/pgbouncer/userlist.txt:ro",
                 "--entrypoint", "/usr/bin/pgbouncer", image,
@@ -2574,9 +2595,15 @@ def pooler(armed):
         if workdir:
             shutil.rmtree(workdir, ignore_errors=True)
         with armed.conn.cursor() as cur:
-            cur.execute(
-                pgsql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(
-                    pgsql.Identifier(RECORD_APP_ROLE)))
+            if prior_login:
+                cur.execute(
+                    pgsql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
+                        pgsql.Identifier(RECORD_APP_ROLE),
+                        pgsql.Literal(prior_password)))
+            else:
+                cur.execute(
+                    pgsql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(
+                        pgsql.Identifier(RECORD_APP_ROLE)))
 
 
 def test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(
@@ -2656,36 +2683,50 @@ def test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refu
         conn.commit()
 
         # The scoped transaction is over and the backend has been returned to
-        # the pool. `conn` stays OPEN (idle) so every later client is forced
-        # onto the SAME single server connection.
-        unscoped = psycopg2.connect(pooler.dsn)
-        try:
-            with unscoped.cursor() as fresh:
-                fresh.execute(
-                    "SELECT pg_backend_pid(), current_setting('app.current_org_id', true)")
-                fresh_pid, carried = fresh.fetchone()
-                assert carried in (None, ""), (
-                    "the pooled backend carried a tenant GUC across transactions: "
-                    f"app.current_org_id={carried!r} on a client that installed no "
-                    "scope — a session SET, or a pooler that kept session state, "
-                    "would hand the next tenant the previous one's rows")
-                fresh.execute(
-                    "SELECT count(*) FROM public.point WHERE org_id=%s", (org_a,))
-                leaked = int(fresh.fetchone()[0])
-                assert leaked == 0, (
-                    "an UNSCOPED client on the pooled backend read "
-                    f"{leaked} of tenant A's rows — the previous transaction's "
-                    "tenant scope survived on the multiplexed connection")
-            unscoped.rollback()
-        finally:
-            unscoped.close()
+        # the pool. `conn` stays OPEN (idle) so a later client can be forced onto
+        # the SAME server connection.
+        #
+        # Backend reuse is a REQUIRED precondition in BOTH branches (supplied
+        # `TEST_RECORD_POOLER_URI` included): without it the no-leak assertions
+        # below could pass on a fresh backend while measuring nothing, and a
+        # misconfigured DIRECT dsn would pass the whole leg while measuring the
+        # connection G1 says certifies nothing. A provisioned pooler has
+        # `default_pool_size=1`, so the first probe matches; a supplied pooler
+        # may have several, so retry until one probe lands on the scoped
+        # backend, and FAIL if none ever does.
+        multiplexed_pid: int | None = None
+        for _ in range(_POOLER_BACKEND_PROBE_ATTEMPTS):
+            unscoped = psycopg2.connect(pooler.dsn)
+            try:
+                with unscoped.cursor() as fresh:
+                    fresh.execute(
+                        "SELECT pg_backend_pid(), current_setting('app.current_org_id', true)")
+                    fresh_pid, carried = fresh.fetchone()
+                    assert carried in (None, ""), (
+                        "the pooled backend carried a tenant GUC across transactions: "
+                        f"app.current_org_id={carried!r} on a client that installed no "
+                        "scope — a session SET, or a pooler that kept session state, "
+                        "would hand the next tenant the previous one's rows")
+                    fresh.execute(
+                        "SELECT count(*) FROM public.point WHERE org_id=%s", (org_a,))
+                    leaked = int(fresh.fetchone()[0])
+                    assert leaked == 0, (
+                        "an UNSCOPED client on the pooled backend read "
+                        f"{leaked} of tenant A's rows — the previous transaction's "
+                        "tenant scope survived on the multiplexed connection")
+                unscoped.rollback()
+            finally:
+                unscoped.close()
+            if int(fresh_pid) == scoped_pid:
+                multiplexed_pid = int(fresh_pid)
+                break
 
-        if pooler.provisioned:
-            assert int(fresh_pid) == scoped_pid, (
-                "the unscoped client did not land on the scoped transaction's "
-                f"backend (scoped pid={scoped_pid}, unscoped pid={fresh_pid}) — "
-                "with one pooled server this means the connection was not "
-                "multiplexed, so the no-leak assertion measured a fresh session")
+        assert multiplexed_pid is not None, (
+            "no unscoped client landed on the scoped transaction's backend "
+            f"({scoped_pid}) in {_POOLER_BACKEND_PROBE_ATTEMPTS} tries — the "
+            "pooler never multiplexed a transaction onto a reused backend, so the "
+            "no-leak direction was measured on a fresh session only (is this DSN "
+            "a transaction-mode pooler?)")
 
         # The write direction, on a fresh scoped transaction: own-tenant insert
         # succeeds and reads back; the cross-tenant INSERT is refused by the

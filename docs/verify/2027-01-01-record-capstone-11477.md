@@ -11,11 +11,11 @@ NEVER-RUN`, never counted as a green).
 |---|---|
 | Issue | #11477 (carrier for #9567's residual items) · Refs #7879 |
 | Code change | `tests/test_9567_record_capstone.py` only (the D9-pooler leg + its pooler fixture; the D3/D6/D7 legs landed in #17198 and are re-measured here unchanged) |
-| Record | live PostgreSQL 16 (`pgvector/pgvector:pg16`, container `fix-16588-pg`, `127.0.0.1:55432`), databases `record` and `scratch`; the writer connects as the `tortoise_record_app` non-bypass role |
+| Record | live PostgreSQL 16 (`pgvector/pgvector:pg16`, container `pg-11477-test`, `127.0.0.1:15432`), databases `record` and `scratch`; the writer connects as the `tortoise_record_app` non-bypass role |
 | Graph | embedded FalkorDB via `TORTOISE_TEST_CARVE_OUT=1` |
 | Pooler | PgBouncer 1.26.2 (`mirror.gcr.io/edoburu/pgbouncer:v1.26.2-p0`), provisioned by the test on an ephemeral loopback port, removed at teardown |
 | Python | `/home/cmux/tortoise/.venv/bin/python` with `psycopg2 2.9.13` copied from the uv cache into a disposable `/tmp` dir on `PYTHONPATH`, deleted in an `EXIT` trap |
-| Env | `TEST_RECORD_DB_URI=postgresql://postgres:<pw>@127.0.0.1:55432/record`, `TEST_RECORD_SCRATCH_URI=…/scratch`, `TORTOISE_TEST_CARVE_OUT=1` (the password was read from the container env into the shell, never printed) |
+| Env | `TEST_RECORD_DB_URI=postgresql://postgres:<pw>@127.0.0.1:15432/record`, `TEST_RECORD_SCRATCH_URI=…/scratch`, `TORTOISE_TEST_CARVE_OUT=1` (the password was read from the container env into the shell, never printed) |
 
 No production path, ontology, MCP tool or public SDK method was changed. `tools/surface-guard.py`
 and `tools/surface_manifest.py check` both exit 0 on this tree (commands in §6).
@@ -38,7 +38,7 @@ constant):
 $ TEST_RECORD_DB_URI=… TEST_RECORD_SCRATCH_URI=… TORTOISE_TEST_CARVE_OUT=1 \
   .venv/bin/python -m pytest tests/test_9567_record_capstone.py -q -k D3_order -s -p no:randomly
 #9567 D3 write-order census: journal=16 record=16 fold=3 cache=50 cache-with-no-declared-lane=6 cache-schema-ddl-warmup=0
-4 passed, 23 deselected in 9.16s
+4 passed, 23 deselected in 9.99s
 ```
 
 **Falsifier observed RED** (mutation on a disposable `/tmp` copy of the tree, restored byte-exact
@@ -47,9 +47,9 @@ afterwards): at the top of the measured region, on the measured graph,
 
 ```console
 E   AssertionError: 1 mutating cache statement(s) ran with no journal append and no APPLIED record write behind them — the cache-only path D3 forbids (0 declared schema-ddl warm-up statement(s) excluded): [0] "CREATE (:X {id:'cache-only-11477'})" (lane=None, in_fold=None)
-E   assert not [(0, Door(door='cache', …, statement="CREATE (:X {id:'cache-only-11477}'})", outcome=None))]
+E   assert not [(0, Door(door='cache', event_type=None, event_id=None, lane=None, in_fold=None, statement="CREATE (:X {id:'cache-only-11477'})", outcome=None))]
 #9567 D3 write-order census: journal=16 record=16 fold=3 cache=51 cache-with-no-declared-lane=7 cache-schema-ddl-warmup=0
-1 failed, 26 deselected in 8.67s
+1 failed, 26 deselected in 10.16s
 ```
 
 **Combined-run check** (the conditions the 2026-12-14 note on `#16194` raised — the production writer
@@ -87,7 +87,7 @@ E   AssertionError: R5 edge family 'structural ownedBy/hasPart/dependsOn/wasDeri
 
 ```console
 $ … pytest tests/test_9567_record_capstone.py -q -k test_D7_the_narrative_reads_back -p no:randomly
-1 passed, 26 deselected in 8.62s
+1 passed, 26 deselected in 9.07s
 ```
 
 **Falsifier observed RED** (mutation on a disposable `/tmp` copy of the tree, restored byte-exact):
@@ -97,7 +97,7 @@ $ … pytest tests/test_9567_record_capstone.py -q -k test_D7_the_narrative_read
 ```console
 E   AssertionError: the record APPLIED the narrative carrier but emitted zero statements
 E   assert 0 >= 1
-1 failed, 26 deselected in 8.62s
+1 failed, 26 deselected in 9.56s
 ```
 
 ## 4. D9 — the POOLER leg on a real transaction-mode pooler
@@ -117,9 +117,14 @@ what measures that on a pooler instead of on a direct connection.
 fixture starts a real PgBouncer in transaction mode against the armed record on an ephemeral loopback
 port (`pool_mode=transaction`, `default_pool_size=1`, `auth_type=scram-sha-256`), gives the
 non-bypassing `tortoise_record_app` role a throwaway loopback credential for the duration
-(`ALTER ROLE … LOGIN PASSWORD …`, restored to `NOLOGIN PASSWORD NULL` at teardown), and removes the
-container and temp dir in `finally`. With `TEST_RECORD_POOLER_URI` set it drives that pooler instead
-and does not assert a pool mode it does not control.
+(`ALTER ROLE … LOGIN PASSWORD …`, restored to its PRIOR role attributes at teardown — the fixture
+snapshots `rolcanlogin`/`rolpassword` from `pg_authid` before the mint so it cannot destroy an
+ops-provisioned credential), and removes the container and temp dir in `finally`. The credential
+files are `0600` in a `0700` dir and the container runs as the invoking uid (`--user`), so no
+world-readable copy of the throwaway secret exists. With `TEST_RECORD_POOLER_URI` set it drives that
+pooler instead and does not assert a pool mode it does not control; in BOTH branches it requires a
+probe to land on the scoped transaction's `pg_backend_pid()` and FAILS if none does (a misconfigured
+direct DSN, or a pool that never multiplexes, is a red, not a vacuous pass).
 
 **Assertions** (measured green):
 
@@ -137,7 +142,7 @@ and does not assert a pool mode it does not control.
 
 ```console
 $ … pytest tests/test_9567_record_capstone.py -q -k D9 -p no:randomly
-2 passed, 25 deselected in 7.87s
+2 passed, 25 deselected in 10.59s
 ```
 
 **Falsifier 1 observed RED — session-scoped tenant GUC** (mutation on a disposable `/tmp` copy,
@@ -146,7 +151,7 @@ restored byte-exact): `_TENANT_SET_SQL` `set_config('{TENANT_GUC}', %s, true)` �
 ```console
 E   AssertionError: the pooled backend carried a tenant GUC across transactions: app.current_org_id='org-9567-capstone-13a64595' on a client that installed no scope — a session SET, or a pooler that kept session state, would hand the next tenant the previous one's rows
 E   assert 'org-9567-capstone-13a64595' in (None, '')
-1 failed, 26 deselected in 8.06s
+1 failed, 26 deselected in 8.93s
 ```
 
 (Measured note: the scoped transaction must COMMIT for this falsifier to red. A session-level `SET`
@@ -179,7 +184,7 @@ D8's hosted leg (#11193).
 ```console
 $ TEST_RECORD_DB_URI=… TEST_RECORD_SCRATCH_URI=… TORTOISE_TEST_CARVE_OUT=1 \
   .venv/bin/python -m pytest tests/test_9567_record_capstone.py -q -p no:randomly
-27 passed in 48.30s
+27 passed in 97.02s (0:01:37)
 ```
 
 `0 skipped`: the D9-pooler leg does not skip — when no `TEST_RECORD_POOLER_URI` is supplied it
