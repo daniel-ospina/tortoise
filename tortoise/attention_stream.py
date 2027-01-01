@@ -264,7 +264,15 @@ def reset_attention_sources() -> None:
     _ATTENTION_SOURCES.clear()
 
 
-def _owner_from_entity(sdk: Any, entity_ids: Sequence[str]) -> tuple[str | None, str | None]:
+def _owner_value_admitted(value: str, *, visibility: Any = None) -> bool:
+    if "@" in value or any(ch.isspace() for ch in value):
+        return True
+    return _is_id_admitted(value, visibility=visibility)
+
+
+def _owner_from_entity(
+    sdk: Any, entity_ids: Sequence[str], *, visibility: Any = None,
+) -> tuple[str | None, str | None]:
     for eid in entity_ids:
         if not isinstance(eid, str) or not eid:
             continue
@@ -279,20 +287,32 @@ def _owner_from_entity(sdk: Any, entity_ids: Sequence[str]) -> tuple[str | None,
             continue
         if rows and rows[0]:
             for value in rows[0]:
-                if isinstance(value, str) and value.strip():
+                if (
+                    isinstance(value, str) and value.strip()
+                    and _owner_value_admitted(
+                        value.strip(), visibility=visibility
+                    )
+                ):
                     return value.strip(), "entity"
     return None, None
 
 
-def _route_owner(sdk: Any, item: Mapping[str, Any]) -> dict[str, Any]:
+def _route_owner(
+    sdk: Any, item: Mapping[str, Any], *, visibility: Any = None,
+) -> dict[str, Any]:
     payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
     for key in ("owner", "owner_id", "ownerId", "assignee", "assigned_to",
                 "routed_to", "reviewer"):
         value = payload.get(key)
-        if isinstance(value, str) and value.strip():
+        if (
+            isinstance(value, str) and value.strip()
+            and _owner_value_admitted(value.strip(), visibility=visibility)
+        ):
             return {"owner": value.strip(), "basis": "payload",
                     "queue": "entity_reconciliation"}
-    owner, basis = _owner_from_entity(sdk, list(item.get("entity_ids") or ()))
+    owner, basis = _owner_from_entity(
+        sdk, list(item.get("entity_ids") or ()), visibility=visibility
+    )
     if owner:
         return {"owner": owner, "basis": basis, "queue": "entity_reconciliation"}
     return {"owner": None, "basis": "unassigned",
@@ -301,8 +321,9 @@ def _route_owner(sdk: Any, item: Mapping[str, Any]) -> dict[str, Any]:
 
 def _clarify_attention_item(
     sdk: Any, item: Mapping[str, Any], *, graph_id: str | None, hosted: bool,
+    visibility: Any = None,
 ) -> dict[str, Any]:
-    route = _route_owner(sdk, item)
+    route = _route_owner(sdk, item, visibility=visibility)
     entity_ids = list(item.get("entity_ids") or ())
     primary = entity_ids[0] if entity_ids else None
     url = None
@@ -421,7 +442,8 @@ def list_attention_items(
         if not _is_clarify_item_visible(item, visibility=visibility):
             continue
         items.append(_clarify_attention_item(
-            sdk, item, graph_id=graph_id, hosted=hosted
+            sdk, item, graph_id=graph_id, hosted=hosted,
+            visibility=visibility,
         ))
     provider_rows, provider_errors = _provider_items(
         sdk, graph_id=graph_id, hosted=hosted, visibility=visibility

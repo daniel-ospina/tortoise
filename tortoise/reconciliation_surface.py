@@ -230,6 +230,12 @@ def list_link_suggestions(
                 visible_ids=visible_ids,
             )
             total += len(cross["candidates"])
+            cross["count"] = len(cross["candidates"])
+            scoped = _resolve_visibility_scope(visibility, visible_ids)
+            if scoped[0] is not None or scoped[1] is not None:
+                # Pre-filter truncation says nothing safe about the visible
+                # candidate set; omit it under a restrictive scope.
+                cross.pop("truncated", None)
         out["cross_lens"] = cross
     out["count"] = total
     return out

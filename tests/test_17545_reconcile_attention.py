@@ -1766,6 +1766,83 @@ def test_writeback_drift_two_step_preview_confirm(seeded, monkeypatch):
 
 # ── 6. Attention Stream ─────────────────────────────────────────────────────
 
+def test_attention_clarify_owner_routing_hides_hidden_ids(seeded):
+    _door, _s, sdk = seeded
+    e1 = sdk.create_entity(
+        "object", "Owner Visible 17545", objectKind="core:Project",
+    )["node"]["id"]
+    e2 = sdk.create_entity(
+        "object", "Owner Hidden 17545", objectKind="core:Project",
+    )["node"]["id"]
+    proj = sdk._get_proj()
+    _upsert_clarify_item(
+        proj, item_id="owner_payload_17545", kind="merge_entities",
+        summary="Payload owner card", confidence=0.8, impact=0.8,
+        voi_score=compute_voi(0.8, 0.8), entity_ids=[e1], source_ids=[],
+        payload={
+            "candidate_id": e1, "survivor_id": e1, "owner": e2,
+        },
+        pattern_key="owner-payload-17545",
+        now_iso=datetime.now(UTC).isoformat(),
+    )
+    proj.g.query(
+        "MATCH (n:Object {id:$id}) SET n.owner = $owner",
+        params={"id": e1, "owner": e2},
+    )
+    _upsert_clarify_item(
+        proj, item_id="owner_entity_17545", kind="merge_entities",
+        summary="Entity owner card", confidence=0.7, impact=0.7,
+        voi_score=compute_voi(0.7, 0.7), entity_ids=[e1], source_ids=[],
+        payload={"candidate_id": e1, "survivor_id": e1},
+        pattern_key="owner-entity-17545",
+        now_iso=datetime.now(UTC).isoformat(),
+    )
+    with ep_visibility_scope(frozenset({e1})):
+        listed = sdk.list_attention_items(limit=5)
+    blob = json.dumps(listed)
+    assert e2 not in blob
+    ids = {it["id"] for it in listed["items"]}
+    assert {"owner_payload_17545", "owner_entity_17545"} <= ids
+    for item in listed["items"]:
+        if item["id"] in ("owner_payload_17545", "owner_entity_17545"):
+            assert item["owner"] is None
+            assert item["routed_to"] is None
+            assert item["owner_route"]["basis"] == "unassigned"
+
+
+def test_list_link_suggestions_cross_lens_recomputes_filtered_counts(seeded, monkeypatch):
+    _door, _s, sdk = seeded
+    hidden_row = {
+        "src": "hidden-src-17545",
+        "dst": "hidden-dst-17545",
+        "similarity": 0.9,
+        "lenses": ["hidden-src-17545"],
+        "src_source": "hidden-src-17545",
+        "dst_source": "hidden-dst-17545",
+    }
+
+    def fake_review(kind="cross_lens", **kwargs):
+        return {
+            "candidates": [hidden_row],
+            "count": 1,
+            "truncated": True,
+            "routing": "truth",
+        }
+
+    monkeypatch.setattr(sdk, "_review_link_candidates", fake_review)
+    from tortoise.reconciliation_surface import (
+        list_link_suggestions as surface_list_link_suggestions,
+    )
+    res = surface_list_link_suggestions(
+        sdk, kind="cross_lens", limit=10,
+        visible_ids=frozenset({"vis-17545"}),
+    )
+    cross = res["cross_lens"]
+    assert cross["candidates"] == []
+    assert cross["count"] == 0
+    assert "truncated" not in cross
+
+
 def test_attention_stream_cap_owner_confirm_snooze(seeded, monkeypatch):
     monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.test")
     door, _s, sdk = seeded
