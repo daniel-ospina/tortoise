@@ -68,14 +68,17 @@ _FORK_LOCK = threading.Lock()
 #: Bounded state for the deferred-write freshness guard (#16529):
 #:
 #: * `_WRITE_GEN` is keyed by `(label, key)` and holds
-#:   ``[generation, outstanding_refs]``. A reference is taken by
-#:   :func:`deferred_generation` (when a deferred item is submitted) and
-#:   released by :func:`release_deferred_generation` (when that item lands or is
-#:   declined); the entry is dropped at zero refs, so the map is bounded by the
-#:   number of OUTSTANDING deferred items (bounded by the queue size), never by
-#:   the universe of nodes a long-lived server has written. Evicting by cap was
-#:   wrong: an evicted key read generation 0, so an older deferred item matched
-#:   it and overwrote a newer fallback vector.
+#:   ``[current_generation, outstanding_refs, last_completed, pending_tokens]``
+#:   (#17955). A claim appends its token to ``pending_tokens`` and takes a
+#:   reference; :func:`release_deferred_generation` removes it and drops the
+#:   entry at zero pending claims, so the map is bounded by the number of
+#:   OUTSTANDING writes (bounded by the queue size), never by the universe of
+#:   nodes a long-lived server has written. ``failed=True`` removes a claim
+#:   whose row write rolled back before commit, restoring the prior
+#:   authoritative token (``max(last_completed, pending[-1])``); a normal
+#:   release keeps a completed newer token authoritative while older work is
+#:   still pending. Evicting by cap was wrong: an evicted key read generation 0,
+#:   so an older deferred item matched it and overwrote a newer fallback vector.
 #: * the write locks are a FIXED striped table, not one lock per key: a
 #:   per-key dict would itself grow without bound. 64 stripes keep unrelated
 #:   entities from stalling each other in practice with a constant footprint.

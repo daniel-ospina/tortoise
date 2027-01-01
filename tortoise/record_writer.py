@@ -3544,10 +3544,16 @@ class RecordWriter:
 
                 plan_generations: dict[int, int] = {}
                 try:
+                    guards_by_id: dict[int, Any] = {}
                     for label, gen_key in sorted(
                             {(label, gen_key)
                              for label, gen_key, _idx in claim_items}):
                         guard = key_guard(label, gen_key)
+                        guards_by_id[id(guard)] = guard
+                    # Consistent acquisition order over the fixed striped lock
+                    # table avoids ABBA between multi-key batches sharing
+                    # stripes; RLock re-entry inside deferred_generation is safe.
+                    for guard in sorted(guards_by_id.values(), key=id):
                         guard.acquire()
                         held_guards.append(guard)
                     for label, gen_key, plan_index in claim_items:
@@ -5930,8 +5936,8 @@ def _write_records_with_retry(
                     defer_seed_mark=defer_seed_mark, live_write=True,
                     statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
                     lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
-                    position=position, first_seq=first_seq, allocate=allocate,
-                    defer_derived_embeddings=True)
+                    defer_derived_embeddings=True,
+                    position=position, first_seq=first_seq, allocate=allocate)
             except Exception as exc:
                 reason = _retryable_cause(exc)
                 if _borrowing_analytic_tx and reason is not None:
