@@ -2122,8 +2122,12 @@ def _rp_scope_prologue_sqls() -> frozenset[str]:
     """Exact SQL constants executed by `record_projection.scope_connection` (#14524)."""
     return frozenset(
         s for s in (
+            *getattr(rp, "TENANT_GUC_PROLOGUE_SQLS", ()),
+            *getattr(rp, "TENANT_GUC_PROLOGUE_WARM_SQLS", ()),
             getattr(rp, "TENANT_GUC_SQL", None),
             getattr(rp, "TENANT_GUC_WARM_SQL", None),
+            getattr(rp, "TENANT_GUC_SCOPE_SQL", None),
+            getattr(rp, "TENANT_GUC_SCOPE_WARM_SQL", None),
             getattr(rp, "_TENANT_SET_SQL", None),
             getattr(rp, "TENANT_SCOPE_SQL", None),
             getattr(rp, "TENANT_SCOPE_VERIFY_SQL", None),

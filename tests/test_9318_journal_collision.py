@@ -72,6 +72,7 @@ from typing import Any
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import monitoring
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
@@ -149,7 +150,7 @@ class RowcountCursor(FakeCursor):
         return self._rowcount
 
 
-class FakeConnection:
+class FakeConnection(Psycopg2ConnectionDouble):
     def __init__(self, stored: Any = None) -> None:
         self.executed: list[tuple[str, list[Any] | None]] = []
         self.last_sql: str | None = None

@@ -25,6 +25,7 @@ from fastapi import HTTPException
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble  # noqa: E402
 from tortoise import (  # noqa: E402
     hosted_api,
     record_serve,
@@ -101,7 +102,7 @@ class _FakePgStore:
         return _FakePgConn(self)
 
 
-class _FakePgConn:
+class _FakePgConn(Psycopg2ConnectionDouble):
     def __init__(self, store: _FakePgStore) -> None:
         self.store = store
         self.tenant_org_id: str | None = None
@@ -130,7 +131,7 @@ class _FakePgCur:
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> None:
         store = self._conn.store
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.tenant_org_id = str(params[0]) if params else None
             self._rows = []
             self.description = None
