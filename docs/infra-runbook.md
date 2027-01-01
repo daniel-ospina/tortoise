@@ -1056,8 +1056,10 @@ the process would neither drain the extractions holding the slots nor clear a bu
 `write_stages` block only sees the RECORD side, so a `record_write` p95 of ~2 s beside a caller-visible
 10 s ack could not say where the rest went. It carries a bounded rolling window (`n` cumulative;
 p50/p95/max from the latest 128 samples) for: `impl_entry` (transport budget already spent when the
-handler reached the capture door), `impl_total` (the door's own wall time, per op `capture` /
-`gate_only`, `errors` counting refusals), `gates` / `gates_preflight` (entry gates to the first-write
+handler reached the capture door), `capture_total` / `gate_only_total` (the door's own wall time,
+one POPULATION per door arm so a fast passing preflight and a full capture never share one
+percentile window; `errors` counts refusals and errors — the gate_only SUCCESS sentinel is not an
+error), `gates` / `gates_preflight` (entry gates to the first-write
 boundary), and per record leg `session_queue` / `session_run`, `event_queue` / `event_run`,
 `source_queue` / `source_run` plus `embedding_run` — the QUEUE half being the capture-write pool's
 wait before the worker starts (shared by 16 admitted captures against 4 workers). Additive and

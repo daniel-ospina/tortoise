@@ -3916,15 +3916,44 @@ def _capture_transport_remaining_s(request) -> float | None:
 #: `/health.capture.intake.last_accept_failure_code` (a CLASS, never raw text —
 #: that body is public and process-wide across tenants).
 _CAPTURE_INTAKE_ACCEPT_FAILURE_CODES = (
-    "accept_budget_exceeded", "store_unavailable")
+    "accept_budget_exceeded", "accept_backlog_full", "store_unavailable")
 
 
 def _capture_intake_accept_failure_code(exc: BaseException) -> str:
     """The curated class of one failed 202-door accept."""
-    if (isinstance(exc, _IntakeStoreUnavailable)
-            and "transport budget" in str(exc)):
-        return "accept_budget_exceeded"
+    if isinstance(exc, _IntakeStoreUnavailable):
+        text = str(exc)
+        if "transport budget" in text:
+            return "accept_budget_exceeded"
+        if "backlog is full" in text:
+            return "accept_backlog_full"
     return "store_unavailable"
+
+
+#: #17817 review P2: the Record accept lane's PENDING work is bounded, so an
+#: abandoned accept (a timeout or a shut-down worker) or a flood of over-capacity
+#: requests can never queue unbounded full-payload conversation bodies in memory.
+#: When the bound is reached the door refuses fast with the same typed 503
+#: (class `accept_backlog_full`) the client already retries.
+_CAPTURE_INTAKE_ACCEPT_MAX_PENDING = 8
+_CAPTURE_INTAKE_ACCEPT_PENDING = 0
+_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK = threading.Lock()
+
+
+def _reserve_capture_intake_accept() -> None:
+    global _CAPTURE_INTAKE_ACCEPT_PENDING
+    with _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
+        if _CAPTURE_INTAKE_ACCEPT_PENDING >= _CAPTURE_INTAKE_ACCEPT_MAX_PENDING:
+            raise _IntakeStoreUnavailable(
+                "capture intake accept backlog is full — retry shortly")
+        _CAPTURE_INTAKE_ACCEPT_PENDING += 1
+
+
+def _release_capture_intake_accept() -> None:
+    global _CAPTURE_INTAKE_ACCEPT_PENDING
+    with _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
+        if _CAPTURE_INTAKE_ACCEPT_PENDING > 0:
+            _CAPTURE_INTAKE_ACCEPT_PENDING -= 1
 
 
 async def _capture_accept_record_bounded(org: dict, payload: dict, request):
@@ -3938,33 +3967,62 @@ async def _capture_accept_record_bounded(org: dict, payload: dict, request):
       and whose backlog is the saturation itself, and never the capture pools
       (`_CAPTURE_EXECUTOR` runs long extractions, `_CAPTURE_WRITE_EXECUTOR` a
       capture burst);
+    * the lane's PENDING work is bounded (`_CAPTURE_INTAKE_ACCEPT_MAX_PENDING`),
+      so a hung store or an abandoned accept cannot retain unbounded payloads —
+      a full lane refuses fast with the typed retryable 503 (review P2);
     * the wait is bounded by what is LEFT of the transport budget (minus a
-      reserve), so a store that does not answer in time yields the typed
-      retryable 503 INSIDE the bound instead of a 504 breach. The worker keeps
-      running (ABANDON, never cancel — the row may still land, and a retry is
-      idempotent through the capture key), which is the same doctrine
-      `WaitBoundMiddleware` and `_cp_offload` follow.
+      reserve). On expiry a QUEUED (never-started) accept is CANCELLED — nothing
+      was staged, no row exists — and the caller gets the typed retryable 503
+      INSIDE the bound instead of a 504 breach. A worker that already started
+      cannot be cancelled (CPython); its row may still land, so a client retry
+      of that 503 is NOT deduplicated at the accept layer (a fresh `item_id`)
+      and can leave a second queued row for the same session — the stated
+      residual, same class as the pre-existing `_graph_offload` abandon on the
+      unarmed path, harmless to correctness because the drain's capture is
+      idempotent per session (`capture_ok` replay / `deferred_resume`).
     """
+    _reserve_capture_intake_accept()
     try:
         cfut = _submit_off_loop(
             _CAPTURE_INTAKE_EXECUTOR, _capture_intake_accept_sync, org, payload)
     except Exception as exc:  # pool shut down / broken — nothing was started
+        _release_capture_intake_accept()
         raise _IntakeStoreUnavailable(
             "capture intake accept could not be dispatched: "
             f"{type(exc).__name__}") from exc
+    cfut.add_done_callback(lambda _f: _release_capture_intake_accept())
     task = asyncio.ensure_future(asyncio.wrap_future(cfut))
+
+    def _consume_late(t) -> None:
+        # An abandoned/shut-down task may settle after its awaiter is gone;
+        # retrieving its exception keeps "Future exception was never retrieved"
+        # out of the log (review P3).
+        if not t.cancelled():
+            t.exception()
+
+    task.add_done_callback(_consume_late)
     remaining = _capture_transport_remaining_s(request)
     if remaining is None:
-        return await task
+        try:
+            return await task
+        except asyncio.CancelledError as exc:
+            # The task itself was cancelled (executor shutdown cancels queued
+            # futures) — a typed 503, not a cancellation the request never
+            # asked for. A CANCELLED REQUEST raises from the await itself, so
+            # it still propagates as cancellation.
+            raise _IntakeStoreUnavailable(
+                "capture intake accept was cancelled before it ran") from exc
     budget = max(0.05, remaining - _CAPTURE_INTAKE_ACCEPT_RESERVE_S)
     done, _ = await asyncio.wait({task}, timeout=budget)
     if not done:
-        # Consume a late exception so the abandoned task cannot warn.
-        task.add_done_callback(
-            lambda t: None if t.cancelled() else t.exception())
+        cfut.cancel()  # only succeeds if it never started; running keeps going
         raise _IntakeStoreUnavailable(
             "capture intake accept exceeded the transport budget")
-    return task.result()
+    try:
+        return task.result()
+    except asyncio.CancelledError as exc:
+        raise _IntakeStoreUnavailable(
+            "capture intake accept was cancelled before it ran") from exc
 
 
 async def _capture_accept_into_intake(body, request, org: dict,
@@ -34326,8 +34384,10 @@ def _capture_refusal_clock(fn):
 
     #17817 (Task 8): the same wrapper also publishes the capture door's own
     time on `/health.capture_stages` — `impl_total` (this frame's wall time, per
-    `gate_only`/`capture`) and `impl_entry` (how much of the transport budget
-    was already spent when the handler reached the capture door).
+    `gate_only`/`capture`) — one POPULATION per door arm (`capture_total` /
+    `gate_only_total`; a fast passing preflight and a full capture must not
+    share one percentile window) and `impl_entry` (how much of the transport
+    budget was already spent when the handler reached the capture door).
     """
     @functools.wraps(fn)
     async def run(body, request, org, slot, *args, **kwargs):
@@ -34339,6 +34399,7 @@ def _capture_refusal_clock(fn):
         if gate_only is None and len(args) > 3:
             gate_only = args[3]
         label = "gate_only" if gate_only else "capture"
+        total_stage = "gate_only_total" if gate_only else "capture_total"
         started = time.monotonic()
         try:
             remaining = _capture_transport_remaining_s(request)
@@ -34354,17 +34415,24 @@ def _capture_refusal_clock(fn):
         except HTTPException as exc:
             _stamp_capture_refusal_clock(state, exc)
             _monitoring.record_capture_stage(
-                "impl_total", time.monotonic() - started, op=label,
+                total_stage, time.monotonic() - started, op=label,
                 outcome="refused")
+            raise
+        except _CaptureEntryGatesSatisfied:
+            # The gate_only preflight's SUCCESS sentinel is control flow, not a
+            # failure — counting it as an error painted every healthy
+            # over-capacity 202 as a failing door (review finding P2).
+            _monitoring.record_capture_stage(
+                total_stage, time.monotonic() - started, op=label)
             raise
         except BaseException:
             _monitoring.record_capture_stage(
-                "impl_total", time.monotonic() - started, op=label,
+                total_stage, time.monotonic() - started, op=label,
                 outcome="error")
             raise
         else:
             _monitoring.record_capture_stage(
-                "impl_total", time.monotonic() - started, op=label)
+                total_stage, time.monotonic() - started, op=label)
             return result
     return run
 

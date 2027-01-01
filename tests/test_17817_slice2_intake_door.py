@@ -46,6 +46,7 @@ from tests.test_14712_record_capture_intake import (
     RECORD_DSN,
     _FakeDB,
 )
+from tests.test_hosted_api import client as client
 from tortoise import capture_intake as ci
 from tortoise import hosted_api as ha
 from tortoise import monitoring as mon
@@ -346,33 +347,165 @@ def test_impl_clock_records_the_doors_own_stages_and_outcome(
     async def _refused(body, request, org, slot, *a, **k):
         raise ha.HTTPException(status_code=409, detail="no")
 
+    async def _preflight_pass(body, request, org, slot, *a, **k):
+        raise ha._CaptureEntryGatesSatisfied()
+
     wrapped_ok = ha._capture_refusal_clock(_ok)
     wrapped_refused = ha._capture_refusal_clock(_refused)
+    wrapped_preflight = ha._capture_refusal_clock(_preflight_pass)
     request = types.SimpleNamespace(state=types.SimpleNamespace(
         _wait_bound_t0=time.monotonic() - 0.1))
 
-    assert asyncio.run(wrapped_ok(None, request, None, None,
-                                  gate_only=True)) == {"status": "ok"}
+    assert asyncio.run(wrapped_ok(None, request, None, None)) == {"status": "ok"}
     with pytest.raises(ha.HTTPException):
         asyncio.run(wrapped_refused(None, request, None, None))
+    with pytest.raises(ha._CaptureEntryGatesSatisfied):
+        asyncio.run(wrapped_preflight(None, request, None, None,
+                                      gate_only=True))
 
     snap = mon.capture_stage_latency_snapshot()
-    assert snap["impl_total"]["n"] == 2
-    assert snap["impl_total"]["errors"] == 1
-    assert snap["impl_entry"]["n"] == 2
+    # One population per door arm: a capture and a passing preflight do not
+    # share a percentile window (review P3).
+    assert snap["capture_total"]["n"] == 2
+    assert snap["capture_total"]["errors"] == 1
+    assert snap["capture_total"]["last_op"] == "capture"
+    assert snap["gate_only_total"]["n"] == 1
+    assert snap["gate_only_total"]["errors"] == 0, (
+        "the gate_only SUCCESS sentinel was counted as a door error")
+    assert snap["gate_only_total"]["last_op"] == "gate_only"
+    assert snap["impl_entry"]["n"] == 3
     assert snap["impl_entry"]["p50_ms"] >= 90.0
-    assert snap["impl_total"]["last_op"] == "capture"
 
-    # The gate-only preflight gets its own op label.
-    assert asyncio.run(wrapped_ok(None, request, None, None,
-                                  gate_only=True)) == {"status": "ok"}
-    assert mon.capture_stage_latency_snapshot()["impl_total"]["last_op"] == (
-        "gate_only")
+
+def test_health_endpoint_publishes_capture_stages(client) -> None:
+    """The SERVED `/health` body carries the additive `capture_stages` block."""
+    mon.record_capture_stage("gates", 0.123, op="capture")
+    r = client.get("/health")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "capture_stages" in body, (
+        "the host capture stage attribution is missing from /health")
+    assert body["capture_stages"]["gates"]["n"] >= 1
+    assert body["capture_stages"]["gates"]["last_ms"] == pytest.approx(
+        123.0, abs=1.0)
+
+
+def test_a_real_capture_records_the_ack_path_stages(client, monkeypatch) -> None:
+    """A real POST /v1/sessions records gates, record-leg queue+run, embedding."""
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(mon, "_CAPTURE_STAGES", {})
+    monkeypatch.setattr(mon, "_CAPTURE_STAGE_LOCK", threading.Lock())
+    r = client.post("/v1/sessions", json={
+        "session_id": "s-slice2-stages",
+        "harness": "pi",
+        "conversation": [
+            {"role": "user", "content": "stage attribution turn"},
+            {"role": "assistant", "content": "recorded"},
+        ],
+    })
+    assert r.status_code in (200, 202), r.text
+    snap = mon.capture_stage_latency_snapshot()
+    for stage in ("gates", "capture_total", "session_queue", "session_run",
+                  "event_queue", "event_run", "source_queue", "source_run",
+                  "embedding_run"):
+        assert snap.get(stage, {}).get("n", 0) >= 1, (
+            f"capture stage {stage!r} was not recorded: {sorted(snap)}")
+    assert snap["capture_total"]["errors"] == 0
+
+
+def test_sweep_does_not_count_a_draining_or_cooled_tenant_as_deferred(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha._monitoring, "capacity_snapshot",
+                        lambda: {"reasons": ["load-above-cpus"]})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {
+        "org_a:None": ({}, None),
+        "org_b:None": ({}, None),
+        "org_c:None": ({}, None),
+    })
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_DRAINERS", {"org_a:None"})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ORG_COOLDOWN",
+                        {"org_b:None": time.monotonic() + 600})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE", 0.0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE", False)
+    monkeypatch.setattr(ha, "_CAPTURE_IN_FLIGHT", 0)
+    monkeypatch.setattr(ha, "_capture_intake_kick",
+                        lambda *_a, **_k: pytest.fail("no tenant is due yet"))
+
+    async def _no_enrol():
+        return 0
+
+    monkeypatch.setattr(ha, "_capture_intake_enrol", _no_enrol)
+    calls = {"n": 0}
+
+    async def _sleep_once(_interval):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(ha.asyncio, "sleep", _sleep_once)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ha._capture_intake_sweep(60.0))
+    assert counters.deferred == 1, (
+        "only the eligible tenant's deferred pass may be counted: a draining "
+        f"tenant and a cooldown tenant are not host-pressure skips ({counters.deferred})")
+
+
+def test_accept_backlog_bound_refuses_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING",
+                        ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING)
+
+    body = ha.SessionRequest(session_id="s-full", harness="pi",
+                             conversation=[{"role": "user", "content": "hi"}])
+    with pytest.raises(ha.HTTPException) as excinfo:
+        asyncio.run(ha._capture_accept_into_intake(
+            body, None, _org(), resolved_session_id="s-full"))
+    assert excinfo.value.status_code == 503
+    assert counters.last_accept_failure_code == "accept_backlog_full"
+    assert counters.accept_failures == 1
+
+
+def test_cancelled_accept_future_becomes_a_typed_503(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An executor-shutdown cancellation is a typed 503, not a bare cancel."""
+    import concurrent.futures as cf
+
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", 0)
+
+    def _submit_cancelled(_executor, _fn, *_a, **_k):
+        fut = cf.Future()
+        fut.cancel()
+        return fut
+
+    monkeypatch.setattr(ha, "_submit_off_loop", _submit_cancelled)
+    body = ha.SessionRequest(session_id="s-cancel", harness="pi",
+                             conversation=[{"role": "user", "content": "hi"}])
+    request = types.SimpleNamespace(state=types.SimpleNamespace(
+        _wait_bound_t0=time.monotonic()))
+    with pytest.raises(ha.HTTPException) as excinfo:
+        asyncio.run(ha._capture_accept_into_intake(
+            body, request, _org(), resolved_session_id="s-cancel"))
+    assert excinfo.value.status_code == 503
+    assert counters.last_accept_failure_code == "store_unavailable"
+    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == 0, (
+        "a cancelled accept leaked its pending slot")
 
 
 def test_health_shape_publishes_capture_stages(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """`/health` carries the additive `capture_stages` block (empty is `{}`)."""
+    """The snapshot helper answers `{}` when empty and a row once recorded."""
     monkeypatch.setattr(mon, "_CAPTURE_STAGES", {})
     monkeypatch.setattr(mon, "_CAPTURE_STAGE_LOCK", threading.Lock())
     snap = mon.capture_stage_latency_snapshot()
