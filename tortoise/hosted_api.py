@@ -4075,8 +4075,17 @@ def _memory_consolidation_sweep_pass() -> dict:
             continue
         summary["orgs"] += 1
         try:
-            sdk = _org_sdk(org["org_id"], namespace=org.get("graph_name"))
+            org_id = org["org_id"]
+            moved, tenant = _org_default_graph(org_id)
+            if existing is None and not tenant:
+                raise ValueError("unresolved default graph for consolidation")
+            sdk = _org_sdk_from_name(org_id, moved)
+            _bind_default_graph_record_tenant(sdk, org_id, default_graph_id=tenant)
             res = run_consolidation_cycle(sdk)
+            failed = (res.get("reconciliation") or {}).get("failed_legs")
+            if failed:
+                summary["errors"] += 1
+                _logger.warning("record reconciliation incomplete (%d failed leg(s))", len(failed))
             summary["proposals_written"] += int(res.get("proposals_written", 0))
             summary["clarify_queued"] += int(res.get("clarify_queued", 0))
         except Exception as exc:

@@ -654,6 +654,7 @@ def test_re_promotion_period_reset_and_eligibility_refusals_on_fake():
     assert summary["coverage"]["overdue"] == []
     assert _anchor(cp, "g_a")["first_seen_at"] == fresh.isoformat()
     assert observed_row["due_at"] == fresh.isoformat()
+    assert observed_row["observation_due_at"] == fresh.isoformat()
     assert observed_row["claim_token"] is not None
     assert observed_row["attempts"] == 1
     assert observed_row["last_outcome"] is None
@@ -661,6 +662,8 @@ def test_re_promotion_period_reset_and_eligibility_refusals_on_fake():
     assert row["last_outcome"] == "completed_empty"
     assert row["overdue_owner"] is None and row["overdue_count"] == 0
     assert row["due_at"] == (fresh + timedelta(seconds=WINDOW)).isoformat()
+    assert row["observation_due_at"] == (
+        fresh + timedelta(seconds=WINDOW)).isoformat()
 
 def test_mid_overdue_lease_expiring_exactly_at_threshold_preserves_action():
     """Review midlease: pre-sweep snapshot sees lease_live=true when the lease

@@ -458,6 +458,69 @@ class TestNudges:
         assert [row["candidate"] for row in nudges] == ["a0", "a1", "n"]
         assert report == original
 
+    def test_edge_nudges_keep_an_anchor_and_a_stated_contradiction(self, sdk):
+        """`#17950` — `_create_edge`'s flat view caps like `_nudges_from`.
+
+        The relation itself is the text `_nudge_candidates` scans, so for the
+        legal predicate `related` a stored point stating "not related" is a
+        reachable stated opposition, alongside three operator anchors whose
+        label shares that token. The edge reply has no structured report, so
+        its `nudges` view must keep both an actionable anchor and the NAND
+        within the default cap of three.
+        """
+        src = _make_point(sdk, content="the registry links alpha items")
+        tgt = _make_point(sdk, content="the registry links beta items")
+        for i in range(3):
+            a = _make_point(sdk, content=f"claim alpha {i} holds")
+            b = _make_point(sdk, content=f"claim beta {i} holds")
+            sdk._create_operator("IMPL", a["id"], [b["id"]], label="related")
+        opponent = _make_point(sdk, content="not related")
+
+        edge = sdk._create_edge("related", src["id"], tgt["id"])
+        assert edge["created"] is True
+        nudges = edge["nudges"]
+        assert len(nudges) == 3
+        assert any(n["suggested_relation"] == "mitigate" for n in nudges), nudges
+        assert any(
+            n["candidate"] == opponent["id"]
+            and n["suggested_relation"] == "NAND"
+            for n in nudges
+        ), f"the stated contradiction was hidden behind anchors: {nudges}"
+
+    def test_edge_nudge_projection_keeps_anchor_contradiction_and_score_order(
+            self, monkeypatch):
+        """`#17950` — crowded anchors keep both kinds without re-sorting.
+
+        Stubs the graph scan at the helper boundary (the issue's reproduction):
+        three mitigation supports plus one NAND. The edge view must return an
+        anchor and the contradiction, and keep the report's score-ranked order
+        instead of `_nudges_from`'s candidate-id sort.
+        """
+        from copy import deepcopy
+
+        report = {"stored": {
+            "supports": [
+                {"candidate": "z-high", "relation": "mitigate", "reason": "operator"},
+                {"candidate": "a-low", "relation": "mitigate", "reason": "operator"},
+                {"candidate": "m-mid", "relation": "mitigate", "reason": "operator"},
+            ],
+            "contradicts": [
+                {"candidate": "bb-nand", "relation": "NAND", "reason": "stated opposition"},
+            ],
+        }}
+        original = deepcopy(report)
+
+        def stub(_self, texts, *, exclude_ids=None, limit=3):
+            return report
+
+        monkeypatch.setattr(TortoiseSDK, "_connection_candidates", stub, raising=True)
+        sdk = TortoiseSDK.__new__(TortoiseSDK)
+        nudges = sdk._nudge_candidates("related", exclude_ids=["from", "to"])
+        assert [n["candidate"] for n in nudges] == ["z-high", "a-low", "bb-nand"]
+        assert [n["suggested_relation"] for n in nudges] == [
+            "mitigate", "mitigate", "NAND"]
+        assert report == original
+
     @pytest.mark.parametrize(("limit", "expected"), [
         (0, []),
         (1, ["z"]),
