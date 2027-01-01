@@ -439,6 +439,109 @@ class TestNudges:
         }}, limit=2)
         assert out[0]["suggested_relation"] == "mitigate", (
             f"the anchor must survive the `nudges` window: {out}")
+        assert out[1]["candidate"] == "bb-nand"
+
+    def test_crowded_nudges_keep_an_anchor_and_a_stated_contradiction(self):
+        from copy import deepcopy
+
+        report = {"stored": {
+            "supports": [
+                {"candidate": name, "relation": "mitigate", "reason": "operator"}
+                for name in ("a2", "a0", "a1")
+            ],
+            "contradicts": [
+                {"candidate": "n", "relation": "NAND", "reason": "stated opposition"},
+            ],
+        }}
+        original = deepcopy(report)
+        nudges = TortoiseSDK._nudges_from(report)
+        assert [row["candidate"] for row in nudges] == ["a0", "a1", "n"]
+        assert report == original
+
+    def test_edge_nudges_keep_an_anchor_and_a_stated_contradiction(self, sdk):
+        """`#17950` — `_create_edge`'s flat view caps like `_nudges_from`.
+
+        The relation itself is the text `_nudge_candidates` scans, so for the
+        legal predicate `related` a stored point stating "not related" is a
+        reachable stated opposition, alongside three operator anchors whose
+        label shares that token. The edge reply has no structured report, so
+        its `nudges` view must keep both an actionable anchor and the NAND
+        within the default cap of three.
+        """
+        src = _make_point(sdk, content="the registry links alpha items")
+        tgt = _make_point(sdk, content="the registry links beta items")
+        for i in range(3):
+            a = _make_point(sdk, content=f"claim alpha {i} holds")
+            b = _make_point(sdk, content=f"claim beta {i} holds")
+            sdk._create_operator("IMPL", a["id"], [b["id"]], label="related")
+        opponent = _make_point(sdk, content="not related")
+
+        edge = sdk._create_edge("related", src["id"], tgt["id"])
+        assert edge["created"] is True
+        nudges = edge["nudges"]
+        assert len(nudges) == 3
+        assert any(n["suggested_relation"] == "mitigate" for n in nudges), nudges
+        assert any(
+            n["candidate"] == opponent["id"]
+            and n["suggested_relation"] == "NAND"
+            for n in nudges
+        ), f"the stated contradiction was hidden behind anchors: {nudges}"
+
+    def test_edge_nudge_projection_keeps_anchor_contradiction_and_score_order(
+            self, monkeypatch):
+        """`#17950` — crowded anchors keep both kinds without re-sorting.
+
+        Stubs the graph scan at the helper boundary (the issue's reproduction):
+        three mitigation supports plus one NAND. The edge view must return an
+        anchor and the contradiction, and keep the report's score-ranked order
+        instead of `_nudges_from`'s candidate-id sort.
+        """
+        from copy import deepcopy
+
+        report = {"stored": {
+            "supports": [
+                {"candidate": "z-high", "relation": "mitigate", "reason": "operator"},
+                {"candidate": "a-low", "relation": "mitigate", "reason": "operator"},
+                {"candidate": "m-mid", "relation": "mitigate", "reason": "operator"},
+            ],
+            "contradicts": [
+                {"candidate": "bb-nand", "relation": "NAND", "reason": "stated opposition"},
+            ],
+        }}
+        original = deepcopy(report)
+
+        def stub(_self, texts, *, exclude_ids=None, limit=3):
+            return report
+
+        monkeypatch.setattr(TortoiseSDK, "_connection_candidates", stub, raising=True)
+        sdk = TortoiseSDK.__new__(TortoiseSDK)
+        nudges = sdk._nudge_candidates("related", exclude_ids=["from", "to"])
+        assert [n["candidate"] for n in nudges] == ["z-high", "a-low", "bb-nand"]
+        assert [n["suggested_relation"] for n in nudges] == [
+            "mitigate", "mitigate", "NAND"]
+        assert report == original
+
+    @pytest.mark.parametrize(("limit", "expected"), [
+        (0, []),
+        (1, ["z"]),
+        (2, ["z", "n1"]),
+        (3, ["z", "a", "n1"]),
+        (4, ["z", "a", "n1", "n2"]),
+    ])
+    def test_mixed_nudge_limits_and_ties(self, limit, expected):
+        report = {"stored": {
+            "supports": [
+                {"candidate": "a", "relation": "IMPL", "reason": "shared term"},
+                {"candidate": "z", "relation": "mitigate", "reason": "operator"},
+            ],
+            "contradicts": [
+                {"candidate": name, "relation": "NAND", "score": 1, "reason": "opposed"}
+                for name in ("n2", "n1")
+            ],
+            "supersedes": [{"candidate": "0", "relation": "supersede", "reason": "old"}],
+        }}
+        out = TortoiseSDK._nudges_from(report, limit=limit)
+        assert [row["candidate"] for row in out] == expected
 
     def test_nudges_cap_at_three_and_exclude_self(self, sdk):
         for i in range(6):

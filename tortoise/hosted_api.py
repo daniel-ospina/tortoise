@@ -4075,8 +4075,17 @@ def _memory_consolidation_sweep_pass() -> dict:
             continue
         summary["orgs"] += 1
         try:
-            sdk = _org_sdk(org["org_id"], namespace=org.get("graph_name"))
+            org_id = org["org_id"]
+            moved, tenant = _org_default_graph(org_id)
+            if existing is None and not tenant:
+                raise ValueError("unresolved default graph for consolidation")
+            sdk = _org_sdk_from_name(org_id, moved)
+            _bind_default_graph_record_tenant(sdk, org_id, default_graph_id=tenant)
             res = run_consolidation_cycle(sdk)
+            failed = (res.get("reconciliation") or {}).get("failed_legs")
+            if failed:
+                summary["errors"] += 1
+                _logger.warning("record reconciliation incomplete (%d failed leg(s))", len(failed))
             summary["proposals_written"] += int(res.get("proposals_written", 0))
             summary["clarify_queued"] += int(res.get("clarify_queued", 0))
         except Exception as exc:
@@ -16060,6 +16069,10 @@ async def health():
     except Exception:  # a monitoring read must never 5xx
         loop_blocks = None
     try:
+        write_pool = _monitoring.write_pool_snapshot()
+    except Exception:  # A failed observation must not fail liveness.
+        write_pool = None
+    try:
         write_stages = _monitoring.write_stage_latency_snapshot()
     except Exception as exc:  # a monitoring read must never 5xx
         write_stages = {"error": f"write_stages unreadable: "
@@ -16158,6 +16171,7 @@ async def health():
             # i.e. a capacity signature nothing here could name. Reported, never
             # folded into `status` — see `_capacity_health`'s docstring.
             "capacity": _capacity_health(),
+            "write_pool": write_pool,
             "write_stages": write_stages}
 
 
@@ -23520,7 +23534,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     def _schedule_release(owner: str) -> None:
         """Off-loop a best-effort ledger release (never block the event loop).
 
-        ``control_plane_worker("write").submit(...)`` returns a pre-failed
+        ``control_plane_worker("write-cleanup").submit(...)`` returns a pre-failed
         future carrying ``_WorkerBacklogFull`` rather than raising when the
         backlog is full, so inspect the future's outcome and fall back to the
         loop executor with a warning log instead of dropping the release.
@@ -23548,7 +23562,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             fb.add_done_callback(_log_fb)
 
         try:
-            fut = _monitoring.control_plane_worker("write").submit(
+            fut = _monitoring.control_plane_worker("write-cleanup").submit(
                 _monitoring.confine_context(
                     lambda: _idem_store.release(_idem_fp, owner)
                 )
@@ -23643,11 +23657,10 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             _idem_pending = _idem_payload
         else:
             _idem_owner = str(_idem_payload)
-    # #16385: plain POST /v1/points is record-first (`PointAdded`); when
-    # `about_object` is supplied, `proj.create_about_edge(..., target_label="Object")`
-    # writes an unjournaled FalkorDB-only edge, so that arm stays fail-closed.
-    _point_truth_carried = not bool(body.about_object)
-
+    # #16385: POST /v1/points is record-first for both arms — the point emits
+    # `PointAdded` and the `about_object` edge now goes through the journaled
+    # structural writer (`DirectEdgeCreated`) so an over-cap cache denial skips
+    # FalkorDB without losing either record.
     # #3773/#9567: the quota gate stays on its substrate-pool off-loop twin at
     # the door's own scope for the unkeyed path (byte-identical pre-existing
     # behaviour) and for a fresh keyed write; a pending-completion replay
@@ -23655,7 +23668,7 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     try:
         if not _idem_key or _idem_owner:
             cache_fold = await _check_org_limit_off_loop(
-                org, "points", sdk=sdk, truth_carried=_point_truth_carried)
+                org, "points", sdk=sdk, truth_carried=True)
         else:
             cache_fold = None
     except BaseException as exc:
@@ -23755,17 +23768,22 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # (id OR eventId across EVERY label) let a client-supplied
             # value that is a Subject/Event id silently produce
             # ``(Point)-[:aboutObject]->(Subject)`` (a wrong-label steal).
-            sdk._get_proj().create_about_edge(
-                out["id"], body.about_object, "aboutObject",
-                target_label="Object")
+            # #16385: route through the record-first structural writer so the
+            # edge journals `DirectEdgeCreated` before any cache touch and
+            # honors a published CacheFoldDenial instead of writing FalkorDB.
+            with cache_fold_denial_scope(cache_fold):
+                sdk._create_structural_edge_with_denial(
+                    out["id"], body.about_object, "aboutObject",
+                    target_label="Object")
 
         def _finish_pending_edge(out: dict, pending: dict) -> dict:
             pending_target = (pending or {}).get("about_object")
             if not pending_target:
                 raise ValueError("pending idempotency record has no about_object")
-            sdk._get_proj().create_about_edge(
-                out["id"], pending_target, "aboutObject",
-                target_label="Object")
+            with cache_fold_denial_scope(cache_fold):
+                sdk._create_structural_edge_with_denial(
+                    out["id"], pending_target, "aboutObject",
+                    target_label="Object")
             return out
 
         _write_gate = threading.Lock()
@@ -23953,9 +23971,10 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `asyncio.to_thread` write above exists to hold.
     if _credential_is_agent(org) and not org.get("graph_id"):
         try:
-            await _write_offload(
-                lambda: _maybe_file_harness_connected(org["org_id"]),
-                op="write.create_point.onboarding")
+            await run_control_plane_call(
+                _monitoring.confine_context(lambda: _maybe_file_harness_connected(org["org_id"])),
+                op="write.create_point.onboarding", pool="write-cleanup",
+                timeout=write_offload_timeout_s())
         except Exception as exc:  # fail-open post-commit bookkeeping (#3670)
             _logger.warning(
                 "post-commit harness-connected observation skipped: %s",
@@ -30833,8 +30852,7 @@ def _declared_graph_namespace(org_id: str, graph_id: str) -> str | None:
             return None
         return _graph_namespace_for(get_control_plane(), org_id, graph_id, None)
     except Exception:
-        _logger.debug("declared graph namespace unreadable for %s/%s",
-                      org_id, graph_id, exc_info=True)
+        _logger.debug("declared graph namespace unreadable — using the derived namespace")
         return None
 
 
@@ -35019,7 +35037,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 _ep.check_ep_write(_json.dumps(_sess_meta, ensure_ascii=False, sort_keys=True, default=str))
             return [_ep.check_ep_write(text) for text in _capture_turn_texts(windowed)]
 
-        turn_scopes = await _write_offload(check_turns, op="write.session.check_turns")
+        try:
+            turn_scopes = await run_control_plane_call(
+                _monitoring.confine_context(check_turns), op="write.session.check_turns",
+                pool="capture-check", timeout=write_offload_timeout_s())
+        except ControlPlaneOffloadError as exc:
+            raise _graph_unavailable(exc) from None
     if gate_only:
         raise _CaptureEntryGatesSatisfied()
 
@@ -48183,6 +48206,16 @@ async def _run_document_upload_job(
                        finished_at=time.monotonic())
         return None
     except Exception as exc:
+        from tortoise.quota import QuotaExceededError
+
+        if isinstance(exc, QuotaExceededError):
+            from tortoise.quota import quota_refusal_payload
+
+            if job is not None:
+                job.update(status="failed", http_status=402,
+                           detail=quota_refusal_payload(exc),
+                           finished_at=time.monotonic())
+            return None
         from tortoise.hosted_errors import record_hosted_fault
 
         ref = record_hosted_fault(
@@ -48312,7 +48345,13 @@ async def ingest_document_upload(
         target_org = {**org, "graph_id": real_id, "graph_namespace": namespace}
         _bind_agent_spaces(target_org, real_id, "write")
         sdk = await _data_sdk_offloaded(target_org)
-        await _check_org_limit_off_loop(org, "points", sdk=sdk)
+        # #16385: the upload runs the SAME record-first SDK ingest door as MCP
+        # `tortoise_ingest_knowledge(content_base64=…)`; thread the off-loop
+        # CacheFoldDenial into the worker so an over-cap projection never
+        # refuses a record-durable document.
+        cache_fold = await _check_org_limit_off_loop(
+            org, "points", sdk=sdk, truth_carried=True)
+        from tortoise.allowance_gate import cache_fold_denial_scope
 
         if _DOCUMENT_UPLOAD_JOBS.get(job_id) is not job or job.get("status") != "started":
             raise HTTPException(
@@ -48323,15 +48362,16 @@ async def ingest_document_upload(
             )
 
         def _write() -> dict:
-            return sdk.ingest_knowledge(
-                content_base64=body.content_base64,
-                filename=body.filename,
-                title=body.title,
-                source_url=body.source_url,
-                source_kind=body.source_kind,
-                date=body.source_date,
-                domain=body.domain,
-            )
+            with cache_fold_denial_scope(cache_fold):
+                return sdk.ingest_knowledge(
+                    content_base64=body.content_base64,
+                    filename=body.filename,
+                    title=body.title,
+                    source_url=body.source_url,
+                    source_kind=body.source_kind,
+                    date=body.source_date,
+                    domain=body.domain,
+                )
 
         task = asyncio.ensure_future(_run_document_upload_job(
             job_id, request, org, org_id, real_id, body.filename, _write))

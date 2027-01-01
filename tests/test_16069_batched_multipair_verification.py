@@ -103,6 +103,69 @@ class _BatchModel:
 
 
 class TestBatchedMultiPairVerification:
+    def test_confirm_prompt_budget_keeps_complete_pairs_or_holds_before_spending(self) -> None:
+        labels = llm_choice.NLI_OFFERED
+        tail = "\nB: no\n\nProvenance: same source"
+        exact = "A: ".ljust(1600 - len(tail), "界") + tail
+        model = _BatchModel()
+        stats: dict = {}
+        confirm = llm_choice.as_confirm(model=model, stats=stats)
+        reservations = []
+        with llm_choice.confirm_budget_gate(lambda: reservations.append(1) or True):
+            accepted, _ = confirm.confirm_one("nli:1", exact, labels, "contradiction")
+            held, meta = confirm.confirm_one("nli:2", exact + "!", labels, "replacement")
+            assert confirm("nli:3", exact + "!", labels, "neutral") == "neutral"
+
+        assert accepted == "contradiction" and exact in model.calls[0]["user"]
+        assert held is None and meta["confirm_prompt_truncated"] is True
+        assert len(reservations) == len(model.calls) == 1
+        assert stats["confirm_prompt_truncations"] == stats["confirm_held"] == 1
+
+    def test_confirm_prompt_size_hold_is_distinct_from_model_decline(self) -> None:
+        def propose(items):
+            return {iid: "contradiction" for iid, _, _ in items}, {}
+
+        class Decline(_BatchModel):
+            def complete(self, **kwargs) -> str:
+                return ""
+
+        for oversize in (False, True):
+            data = _batch(2)
+            if oversize:
+                data["points"][0]["content"] += "z" * 1600
+            model = Decline()
+            stats: dict = {}
+            out = dispatch_connections(
+                data, decider=propose,
+                escalate=llm_choice.as_escalate(model=model, stats=stats))
+            verdict = out["nand"][0]
+            choice = verdict["choice"]
+            assert verdict["verdict"] == "held" and choice["confirm_held"]
+            assert choice.get("confirm_prompt_truncated", False) is oversize
+            assert not choice.get("budget_exhausted")
+            assert stats.get("confirm_prompt_truncations", 0) == int(oversize)
+            assert out["stats"]["escalate"]["ceiling"]["attempts"] == int(not oversize)
+            assert not out["operators"] and not out["supersede_pairs"]
+
+    def test_confirm_prompt_budget_filters_only_oversize_before_batch_and_retry(self) -> None:
+        items = [(f"nli:{i}", f"pair {i}", llm_choice.NLI_OFFERED) for i in range(5)]
+        items.insert(2, ("nli:long", "oversize" * 300, llm_choice.NLI_OFFERED))
+        for malformed in (False, True):
+            model = _BatchModel(batch_mode="malformed" if malformed else "ok")
+            stats: dict = {}
+            if malformed:
+                out = llm_choice.confirm_batch(
+                    [(*item, "contradiction") for item in items], model=model, stats=stats)
+                confirmations = model.calls
+            else:
+                out = llm_choice.ask_batch(items, model=model, stats=stats)
+                confirmations = model.calls[1:]
+            assert len(confirmations) == (6 if malformed else 1)
+            assert all("oversize" not in call["user"] for call in confirmations)
+            assert out["nli:long"][0] is None and out["nli:long"][1]["confirm_prompt_truncated"]
+            assert all(out[f"nli:{i}"][0] == "contradiction" for i in range(5))
+            assert stats["confirm_prompt_truncations"] == stats["confirm_held"] == 1
+
     def test_over_20_pairs_verify_in_2_to_4_batched_calls_without_a_cliff(self) -> None:
         """(a) 7 points -> 21 pairs -> 2 Stage-1 + 2 Stage-2 calls, no 16-call cap."""
         model = _BatchModel()
@@ -318,6 +381,23 @@ class TestBatchedMultiPairVerification:
         assert verdict.get("budget_exhausted") is True
         assert verdict["choice"].get("budget_exhausted") is True
         assert out["stats"]["escalate_budget_exhausted"] is True
+
+    def test_bound_confirm_uses_submitter_budget_and_leaves_worker_isolated(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        model = _BatchModel(single_reply="Basic")
+        items = [("part_of:SSO", "Basic includes SSO.", ["Basic", "none"], "Basic")]
+
+        def confirm():
+            return llm_choice.confirm_batch(items, model=model)["part_of:SSO"]
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with llm_choice.confirm_budget_gate(lambda: False):
+                bound = llm_choice.bind_confirm_budget_context(confirm)
+                answer, meta = pool.submit(bound).result()
+                assert answer is None and meta["confirm_held"] and not model.calls
+            pool.submit(confirm).result()
+            assert len(model.calls) == 1
 
     def test_r8_3_confirm_batch_enforces_confirm_budget_gate_and_cancellation(self) -> None:
         """Batched confirmations honor active reservation, pre-cancel binding, and mid-flight cancel."""

@@ -7,6 +7,8 @@
  * `tortoise/pi-hooks/`.
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { test } from "node:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync, appendFileSync, mkdirSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -468,10 +470,10 @@ test("restarts do not MULTIPLY retries: the attempt count is persisted", async (
   const root = tmp("sessions-mult-");
   const cursorDir = tmp("cursor-mult-");
   const path = sessionFixture(root, "s.jsonl", [HEADER("sid-m"), entry("a", null, "user", "x")]);
-  const first = stubFetch([503]);
+  const first = stubFetch([500]);
   await runStoreSync({ sessionDir: root, cursorDir, fetchImpl: first, ...FAST });
   const afterFirst = loadCursor(cursorDir).state.files[path];
-  const second = stubFetch([503]);
+  const second = stubFetch([500]);
   await runStoreSync({ sessionDir: root, cursorDir, fetchImpl: second, ...FAST });
   const afterSecond = loadCursor(cursorDir).state.files[path];
   assert.equal(
@@ -1305,4 +1307,164 @@ test("#17320 store-sync dry run reports read-only project files as skipped", asy
   assert.equal(calls, 0);
   assert.equal(receipt.files.find((f) => f.sessionId === "sid-ro-dry")?.reason,
     "read_only_project");
+});
+
+test("one sweep owns the cursor directory and a killed owner is reclaimed", async (t) => {
+  const sessionDir = tmp("sessions-lock-");
+  const cursorDir = tmp("cursor-lock-");
+  const path = sessionFixture(sessionDir, "s.jsonl", [HEADER("sid-lock"), entry("a", null, "user", "keep")]);
+  const worker = new URL("./store-sync.ts", import.meta.url).href;
+  const owner = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { runStoreSync } from ${JSON.stringify(worker)};
+    await runStoreSync({
+      ...JSON.parse(process.argv[1]),
+      fetchImpl: () => {
+        console.log("posting");
+        return new Promise(() => {});
+      },
+    });
+  `, JSON.stringify({ sessionDir, cursorDir, apiKey: FAST.apiKey, apiUrl: FAST.apiUrl })]);
+  const exited = once(owner, "exit");
+  t.after(() => owner.kill("SIGKILL"));
+  const started = await Promise.race([once(owner.stdout, "data"), exited]);
+  assert.equal(String(started[0]).trim(), "posting");
+
+  const good = stubFetch([200]);
+  const blocked = await runStoreSync({ ...FAST, sessionDir, cursorDir, fetchImpl: good });
+  assert.equal(blocked.stopped, "already_running");
+  assert.equal(good.calls.length, 0);
+  owner.kill("SIGKILL");
+  await exited;
+
+  const recovered = await runStoreSync({ ...FAST, sessionDir, cursorDir, fetchImpl: good });
+  assert.equal(recovered.shipped, 1);
+  assert.equal(loadCursor(cursorDir).state.files[path].offset, statSync(path).size);
+});
+
+test("saturation stops the sweep and the next invocation can deliver both files", async () => {
+  const sessionDir = tmp("sessions-saturated-");
+  const cursorDir = tmp("cursor-saturated-");
+  const paths = ["a", "b"].map((id) =>
+    sessionFixture(sessionDir, `${id}.jsonl`, [HEADER(id), entry("m", null, "user", id)]));
+  const options = { ...FAST, sessionDir, cursorDir, files: paths };
+  const blocked = await runStoreSync({ ...options, fetchImpl: stubFetch([503, 429]) });
+  assert.equal(blocked.stopped, "saturated");
+  assert.equal(blocked.requests, 2);
+  assert.equal(loadCursor(cursorDir).state.files[paths[0]].offset, 0);
+  assert.equal(loadCursor(cursorDir).state.files[paths[1]], undefined);
+  assert.equal((await runStoreSync({ ...options, fetchImpl: stubFetch([200]) })).shipped, 2);
+});
+
+test("the sweep deadline aborts a stalled request without crossing its cursor", async () => {
+  const sessionDir = tmp("sessions-budget-");
+  const cursorDir = tmp("cursor-budget-");
+  const path = sessionFixture(sessionDir, "s.jsonl", [HEADER("sid-budget"), entry("m", null, "user", "keep")]);
+  let aborted = false;
+  const receipt = await runStoreSync({
+    ...FAST, sessionDir, cursorDir, budgetMs: 150,
+    fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+        reject(signal.reason);
+      }, { once: true });
+    }),
+  });
+  assert.equal(aborted, true);
+  assert.equal(receipt.stopped, "budget");
+  assert.equal(receipt.requests, 1);
+  assert.equal(loadCursor(cursorDir).state.files[path].offset, 0);
+});
+
+test("multi-chunk entries and a torn UTF-8 tail preserve the active branch and byte cursor", () => {
+  const root = tmp("sessions-chunks-");
+  const path = sessionFixture(root, "s.jsonl", [
+    HEADER("sid-chunks"),
+    entry("root", null, "user", "start"),
+    entry("abandoned", "root", "assistant", "é".repeat(70_000)),
+    JSON.stringify({ type: "message", id: "tool", parentId: "root",
+      message: { role: "toolResult", content: "x".repeat(3 * 1024 * 1024) } }),
+    entry("leaf", "tool", "assistant", "終わり"),
+  ]);
+  const complete = statSync(path).size;
+  appendFileSync(path, entry("tail", "leaf", "user", "éclair"));
+  const scan = scanSessionFile(path);
+  assert.equal(scan.partial, true);
+  assert.equal(scan.nextOffset, complete);
+  assert.deepEqual(scan.turns.map((turn) => turn.content), ["start", "終わり"]);
+  appendFileSync(path, "\n");
+  assert.deepEqual(scanSessionFile(path).turns.map((turn) => turn.content), ["start", "終わり", "éclair"]);
+});
+
+test("a saturation stop rotates the next sweep past the blocking file", async () => {
+  const sessionDir = tmp("sessions-sat-rotate-");
+  const cursorDir = tmp("cursor-sat-rotate-");
+  const blocked = sessionFixture(sessionDir, "a.jsonl", [HEADER("a"), entry("m", null, "user", "a")]);
+  const later = sessionFixture(sessionDir, "b.jsonl", [HEADER("b"), entry("m", null, "user", "b")]);
+  const options = { ...FAST, sessionDir, cursorDir };
+  const stopped = await runStoreSync({ ...options, fetchImpl: stubFetch([429]) });
+  assert.equal(stopped.stopped, "saturated");
+  const next = await runStoreSync({ ...options, maxFiles: 1, fetchImpl: stubFetch([200]) });
+  assert.equal(next.shipped, 1);
+  assert.equal(next.files[0].path, later);
+  assert.equal(loadCursor(cursorDir).state.files[blocked].offset, 0);
+  assert.equal(loadCursor(cursorDir).state.files[later].offset, statSync(later).size);
+});
+
+test("growth during a scan is a snapshot, not a hard error", async () => {
+  const root = tmp("sessions-grow-");
+  const lines = [HEADER("sid-grow")];
+  for (let i = 0; i < 20000; i += 1) {
+    lines.push(entry(`e${i}`, i ? `e${i - 1}` : null, i % 2 ? "assistant" : "user", "x".repeat(200)));
+  }
+  const path = sessionFixture(root, "s.jsonl", lines);
+  const baseSize = statSync(path).size;
+  const writer = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const path = process.argv[1];
+    const line = JSON.stringify({ type: "message", id: "late", parentId: "e19999",
+      message: { role: "user", content: [{ type: "text", text: "late" }] } }) + String.fromCharCode(10);
+    const timer = setInterval(() => fs.appendFileSync(path, line), 2);
+    setTimeout(() => clearInterval(timer), 5000);
+  `, path], { stdio: "ignore" });
+  try {
+    const deadline = Date.now() + 3000;
+    while (statSync(path).size < baseSize + 512) {
+      if (Date.now() > deadline) throw new Error("writer did not start");
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    const scan = scanSessionFile(path);
+    assert.equal(scan.headerId, "sid-grow");
+    assert.ok(scan.turns.length > 0);
+  } finally {
+    writer.kill("SIGKILL");
+  }
+});
+
+test("an unwritable cursor directory is reported in the receipt, not thrown", async () => {
+  const root = tmp("sessions-claimfail-");
+  const blocker = join(tmp("cursor-file-"), "not-a-dir");
+  writeFileSync(blocker, "x");
+  sessionFixture(root, "s.jsonl", [HEADER("sid-claim"), entry("m", null, "user", "x")]);
+  const receipt = await runStoreSync({
+    ...FAST, sessionDir: root, cursorDir: blocker, fetchImpl: stubFetch([200]),
+  });
+  assert.equal(receipt.shipped, 0);
+  assert.ok(receipt.cursorWriteError);
+});
+
+test("a budget stop rotates the next sweep past the file that spent it", async () => {
+  const sessionDir = tmp("sessions-resume-");
+  const cursorDir = tmp("cursor-resume-");
+  const first = sessionFixture(sessionDir, "a.jsonl", [HEADER("a"), entry("m", null, "user", "a")]);
+  const second = sessionFixture(sessionDir, "b.jsonl", [HEADER("b"), entry("m", null, "user", "b")]);
+  const options = { ...FAST, sessionDir, cursorDir };
+  const bounded = await runStoreSync({ ...options, budgetMs: 250, fetchImpl: stubFetch([500]) });
+  assert.equal(bounded.stopped, "budget");
+  assert.equal(loadCursor(cursorDir).state.files[first].offset, 0);
+  const next = await runStoreSync({ ...options, maxFiles: 1, fetchImpl: stubFetch([200]) });
+  assert.equal(next.files[0].path, second);
+  assert.equal(next.shipped, 1);
+  const last = await runStoreSync({ ...options, fetchImpl: stubFetch([200]) });
+  assert.equal(last.shipped, 1);
+  assert.equal(loadCursor(cursorDir).state.files[first].offset, statSync(first).size);
 });
