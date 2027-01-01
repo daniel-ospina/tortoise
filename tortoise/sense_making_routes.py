@@ -4779,9 +4779,16 @@ async def post_clarify_batch_accept(
                 raise HTTPException(409, "The proposal has changed. Refresh the inbox.")
             check_link_absent(sdk, context.item)
             if context.verdict == "merge":
+                from .entity_hold import _entity_row
                 from .reconciliation_actions import proposal_guards
 
-                context.receipt = {"before": proposal_guards(sdk, context.item["pair_ids"])}
+                before = proposal_guards(sdk, context.item["pair_ids"])
+                if context.item.get("clarify_kind") == "merge_entities":
+                    cand_id = context.item["pair_ids"][0]
+                    cand = _entity_row(sdk, cand_id) or {}
+                    if cand.get("resolved_from") or before[cand_id].get("dedup_reviewed") == "merge":
+                        raise ValueError("This proposal no longer identifies a pending entity merge")
+                context.receipt = {"before": before}
         target_ids = [it["id"] for it in target_items]
         if not getattr(request.state, "verdict_context", None):
             from .reconciliation_feedback import _clarify_label
@@ -4794,6 +4801,7 @@ async def post_clarify_batch_accept(
                 visibility=visibility,
                 actor_id=scoped_org.get("actor_user_id"),
                 authorize=_authorize_candidate,
+                require_fresh_merge=bool(context and context.verdict == "merge"),
             )
         else:
             res = {"accepted_ids": [], "skipped_ids": [], "count": 0, "results": []}
