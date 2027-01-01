@@ -160,12 +160,22 @@ _OBSERVATION_BUDGET_CTX: contextvars.ContextVar[_ObservationBudget | None] = (
     contextvars.ContextVar("memory_consolidation_observation_budget", default=None))
 
 
+def _remaining_budget_ms(
+        deadline: float | None, cancel: threading.Event | None) -> int | None:
+    if cancel is not None and cancel.is_set():
+        raise _ObservationCancelled("observation cancelled")
+    if deadline is None:
+        return None
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise _ObservationCancelled("observation deadline expired")
+    return remaining_ms
+
+
 def _raise_if_observation_cancelled() -> None:
     budget = _OBSERVATION_BUDGET_CTX.get()
-    if budget is None:
-        return
-    if budget.cancel.is_set() or time.monotonic() >= budget.deadline:
-        raise _ObservationCancelled("observation deadline expired")
+    if budget is not None:
+        _remaining_budget_ms(budget.deadline, budget.cancel)
 
 
 def _consume_future_exception(future: concurrent.futures.Future) -> None:
@@ -374,6 +384,52 @@ def _list_graph_names_write_free() -> set[str] | None:
                 proj.close()
 
 
+class _BudgetedRows:
+    """Result rows that check the observation deadline during iteration."""
+
+    __slots__ = ("_cancel", "_deadline", "_rows")
+
+    def __init__(self, rows, deadline: float | None,
+                 cancel: threading.Event | None):
+        self._rows = () if rows is None else rows
+        self._deadline = deadline
+        self._cancel = cancel
+
+    def __iter__(self):
+        for row in self._rows:
+            _remaining_budget_ms(self._deadline, self._cancel)
+            yield row
+
+    def __getitem__(self, index):
+        _remaining_budget_ms(self._deadline, self._cancel)
+        return self._rows[index]
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __bool__(self):
+        return bool(self._rows)
+
+
+class _BudgetedResult:
+    """Wrap a graph query result so its rows stop on observation expiry."""
+
+    __slots__ = ("_result", "_rows")
+
+    def __init__(self, result, deadline: float | None,
+                 cancel: threading.Event | None):
+        self._result = result
+        self._rows = _BudgetedRows(
+            getattr(result, "result_set", ()), deadline, cancel)
+
+    @property
+    def result_set(self):
+        return self._rows
+
+    def __getattr__(self, name):
+        return getattr(self._result, name)
+
+
 class _TimedGraph:
     """Forward ro_query with the remaining observation budget as server timeout."""
 
@@ -394,21 +450,22 @@ class _TimedGraph:
         self._accepts_timeout = accepts
 
     def _chosen_timeout_ms(self, timeout) -> int:
-        if self._cancel is not None and self._cancel.is_set():
-            raise _ObservationCancelled("observation cancelled")
         chosen = self._timeout_ms if timeout is None else max(1, int(timeout))
-        if self._deadline is not None:
-            remaining_ms = int((self._deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
-                raise _ObservationCancelled("observation deadline expired")
+        remaining_ms = _remaining_budget_ms(self._deadline, self._cancel)
+        if remaining_ms is not None:
             chosen = min(chosen, remaining_ms)
         return max(1, min(600_000, chosen))
 
     def ro_query(self, cypher, params=None, timeout=None):
         chosen = self._chosen_timeout_ms(timeout)
         if self._accepts_timeout:
-            return self._inner.ro_query(cypher, params=params, timeout=chosen)
-        return self._inner.ro_query(cypher, params=params)
+            result = self._inner.ro_query(
+                cypher, params=params, timeout=chosen)
+        else:
+            result = self._inner.ro_query(cypher, params=params)
+        if self._deadline is None and self._cancel is None:
+            return result
+        return _BudgetedResult(result, self._deadline, self._cancel)
 
 
 class _TimedObservationProjection:

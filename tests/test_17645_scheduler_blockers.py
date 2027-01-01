@@ -24,6 +24,7 @@ import pytest
 
 from tests.fake_control_plane import FakeControlPlane
 from tortoise import consolidation_scheduler as cs
+from tortoise import memory_consolidation as mc
 from tortoise import supabase_control as sc
 
 T0 = datetime(2026, 12, 29, tzinfo=UTC)
@@ -1048,8 +1049,6 @@ def test_expired_observation_stops_remaining_graph_queries_and_releases_slot(
     import time
     from types import SimpleNamespace
 
-    from tortoise import memory_consolidation as mc
-
     cp = FakeControlPlane()
     a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
     pool = cs._BoundedObservationPool(1)
@@ -1064,7 +1063,8 @@ def test_expired_observation_stops_remaining_graph_queries_and_releases_slot(
             if "MATCH (o:Object)" in cypher:
                 time.sleep(0.9)
                 return SimpleNamespace(result_set=[
-                    [f"o{i}", {"objectKind": "custom:Widget"}]
+                    [f"o{i}", {"altitude": "spine"}
+                     if i % 2 else {"objectKind": "custom:Widget"}]
                     for i in range(200)
                 ])
             if "MATCH (m:Meta" in cypher:
@@ -1105,7 +1105,7 @@ def test_expired_observation_stops_remaining_graph_queries_and_releases_slot(
         time.sleep(0.01)
     assert acquired, "pool slot was not released promptly after timeout"
     assert len(calls) == 2, [c[1] for c in calls]
-    assert len(altitude_calls) == 1
+    assert len(altitude_calls) == 0
     assert proj.closed is True
 
 
@@ -1192,7 +1192,7 @@ def test_timed_out_observation_ignores_late_result_and_closes_projection(
             cs.run_due_sweep, cp=cp, roster=[a],
             observe=cs.observe_graph_readonly, now=T0,
             window_seconds=WINDOW, worker_id="w1",
-            mode=cs.OBSERVATION_MODE, observation_timeout_s=0.05, env={})
+            mode=cs.OBSERVATION_MODE, observation_timeout_s=0.2, env={})
         assert entered.wait(timeout=2)
         summary = fut.result(timeout=3)
     assert summary["graphs"][0]["error_class"] == "observation_timeout"
