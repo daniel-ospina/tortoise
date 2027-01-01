@@ -127,8 +127,13 @@ def test_shared_lock_takeover_after_expiry_and_owner_fenced_release():
                                   poll_s=0.01, client=shared)
         await machine_a.acquire()
         # Age A's lease past its expiry without waiting on wall clock.
-        row = shared.tables["hosted_coordination_locks"][0]
-        row["expires_at"] = _past()
+        rows = shared.tables["hosted_coordination_locks"]
+        rows[0]["expires_at"] = _past()
+        older = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+        rows.extend(
+            {"lock_key": f"expired:{index}", "owner": "old", "expires_at": older}
+            for index in range(200)
+        )
         machine_b = hc.SharedLock("invite:org_a", ttl_s=30, wait_s=0.1,
                                   poll_s=0.01, client=shared)
         assert await machine_b.acquire() is True

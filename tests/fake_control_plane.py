@@ -4855,7 +4855,7 @@ class FakeControlPlane:
                             "expires_at": expires,
                         })
                         return True
-                    if existing.get("owner") == owner:
+                    if _ts(existing["expires_at"]) <= now or existing["owner"] == owner:
                         existing.update({
                             "owner": owner,
                             "acquired_at": now.isoformat(),
