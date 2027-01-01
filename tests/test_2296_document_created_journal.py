@@ -433,6 +433,39 @@ def test_a_caller_write_sink_prop_is_not_bound_as_the_internal_sink(env):
         "of the strip dropping the reserved name (#14111)")
 
 
+def test_caller_props_cannot_bind_outcome_sink_emit_hooks(env):
+    """Caller `_before_durable_write` and `_pg_lock_point_ids` props must be dropped (#17571).
+
+    `_before_durable_write` is an internal callable hook and `_pg_lock_point_ids`
+    is an internal lock-ordering tuple on `_emit_event`. Passing either as a caller
+    prop must strip it at intake/relay rather than invoking the caller's callable
+    or forwarding the forged lock tuple.
+    """
+    sdk, _events = env
+    called: list[str] = []
+
+    def _forged_hook() -> None:
+        called.append("invoked")
+
+    sdk.register_source(
+        "https://example.com/outcome-hook-prop",
+        "document",
+        _before_durable_write=_forged_hook,
+        _pg_lock_point_ids=("forged-point",),
+    )
+    pt = sdk._create_point("statement", "hook strip target")
+    sdk._update_point(
+        pt["id"],
+        _before_durable_write=_forged_hook,
+        _pg_lock_point_ids=("forged-point",),
+        summary="ok",
+    )
+    assert called == [], (
+        "a caller `_before_durable_write` prop was bound and executed as an "
+        f"internal hook: {called!r}"
+    )
+
+
 def test_a_caller_seq_prop_cannot_forge_a_journal_position(env):
     """A caller ``seq`` prop must never reach the journal line's TOP level (#12894).
 
