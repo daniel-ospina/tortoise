@@ -2594,9 +2594,9 @@ def test_17495_round16_hold_extractor_facts_claim_and_bundle(
 
     def record_seeds(*args, **kwargs):
         seed_calls.append(kwargs["content"])
-        return []
+        return dedup_service.RecordClaimSeeds("ok", {})
 
-    monkeypatch.setattr(dedup_service, "record_claim_seed_ids", record_seeds)
+    monkeypatch.setattr(dedup_service, "record_claim_seeds", record_seeds)
     claim_text = "R16 claim candidate visible"
     with ep_visibility_scope(frozenset({pt_id})):
         scoped_rows = sdk._claim_candidate_rows(
@@ -3190,6 +3190,7 @@ def test_17495_round23_never_merge_guard_and_receipt_scope_isolation(
         assert scoped_receipt.get("prior_survivor_never_merge") == []
         assert scoped_receipt.get("guard_partner_prior") == [{
             "id": vis_partner_id,
+            "label": "Object",
             "prior_never_merge_with": [cand_id],
         }]
 

@@ -47,10 +47,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -63,10 +65,11 @@ __all__ = [
 ]
 
 RECEIPT_SENTINEL = "RECEIPT_JSON:"
-#: Must EXCEED the worker's own ceiling, or the enclosing kill discards a run's
-#: whole cursor progress (it is saved per-file AND at the end). Ceiling =
-#: MAX_REQUESTS_PER_RUN (200) × REQUEST_TIMEOUT_MS (10 s) + per-file backoff.
-WORKER_TIMEOUT_S = 3600
+# Leave headroom over the Node worker's 30-second cooperative budget.
+WORKER_TIMEOUT_S = 45
+_SESSION_EVENTS_BUDGET_S = 30
+_SWEEP_CLAIM = re.compile(r"\.sweep-([1-9][0-9]*)-[0-9a-f-]{36}\.lock")
+
 
 
 def worker_path() -> Path:
@@ -125,6 +128,7 @@ def run_worker(
     exclude_session_id: str | None = None,
     node: str | None = None,
     timeout: int = WORKER_TIMEOUT_S,
+    _parent_claim: str | None = None,
 ) -> dict[str, Any]:
     """Run the store-sync worker as a PROCESS and return its receipt.
 
@@ -183,6 +187,9 @@ def run_worker(
         env = {**os.environ, "TORTOISE_API_KEY": api_key}
         if api_url:
             env["TORTOISE_API_URL"] = api_url
+    if _parent_claim:
+        env = {**(env if env is not None else os.environ),
+               "TORTOISE_STORE_SYNC_PARENT_CLAIM": _parent_claim}
     try:
         proc = subprocess.run(  # fixed argv, no shell
             argv, capture_output=True, text=True, timeout=timeout, check=False, env=env
@@ -244,6 +251,55 @@ def _record_spool_outcome(receipt: dict[str, Any], summary_obj) -> None:
         receipt["ok"] = False
 
 
+def _sweep_pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        # Python's os.kill(pid, 0) can terminate a Windows process.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER (no such PID)
+        try:
+            return kernel.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OverflowError):
+        return True
+    return True
+
+
+def _claim_sweep(directory: Path) -> Path | None:
+    # Same publish-before-check protocol as the direct Node worker.
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    claim = directory / f".sweep-{os.getpid()}-{uuid.uuid4()}.lock"
+    os.close(os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    acquired = False
+    try:
+        for other in directory.iterdir():
+            match = _SWEEP_CLAIM.fullmatch(other.name)
+            if other == claim or not match:
+                continue
+            if _sweep_pid_alive(int(match[1])):
+                return None
+            other.unlink(missing_ok=True)
+        acquired = True
+        return claim
+    finally:
+        if not acquired:
+            claim.unlink(missing_ok=True)
+
+
 def run_sweep(
     *,
     api_key: str | None = None,
@@ -259,6 +315,48 @@ def run_sweep(
     node: str | None = None,
     post=None,
     config: dict | None = None,
+) -> dict[str, Any]:
+    """Drain the capture substrates while holding the cursor directory claim."""
+    directory = Path(cursor_dir) if cursor_dir is not None else default_cursor_dir()
+    claim = None
+    if not dry_run:
+        try:
+            claim = _claim_sweep(directory)
+        except OSError as exc:
+            return {"spool": None, "session_events": None, "ok": False,
+                    "log": {"ok": False, "cursorWriteError": str(exc),
+                            "withheld": "cursor_write_failed", "files": []}}
+        if claim is None:
+            return {"spool": None, "session_events": None, "ok": True,
+                    "log": {"ok": True, "stopped": "already_running", "files": []}}
+    try:
+        return _run_sweep(
+            api_key=api_key, api_url=api_url, spool=spool, session_dir=session_dir,
+            cursor_dir=directory, files=files, max_files=max_files,
+            max_requests=max_requests, dry_run=dry_run, exclude_session_id=exclude_session_id,
+            node=node, post=post, config=config, _parent_claim=claim.name if claim else None,
+        )
+    finally:
+        if claim is not None:
+            claim.unlink(missing_ok=True)
+
+
+def _run_sweep(
+    *,
+    api_key: str | None = None,
+    api_url: str | None = None,
+    spool: bool = True,
+    session_dir: Path | str | None = None,
+    cursor_dir: Path | str | None = None,
+    files: list[str] | None = None,
+    max_files: int | None = None,
+    max_requests: int | None = None,
+    dry_run: bool = False,
+    exclude_session_id: str | None = None,
+    node: str | None = None,
+    post=None,
+    config: dict | None = None,
+    _parent_claim: str | None = None,
 ) -> dict[str, Any]:
     """The recovery sweep: drain the SPOOL, then the Pi session LOG.
 
@@ -500,6 +598,7 @@ def run_sweep(
                     # flag silently half-applied, which is the class that
                     # comment was written for (#3515 review).
                     only_session_id=only_session_id,
+                    deadline=time.monotonic() + _SESSION_EVENTS_BUDGET_S,
                 )
                 receipt["session_events"] = summary_events
                 if summary_events.get("cursor_error"):
@@ -526,6 +625,7 @@ def run_sweep(
         api_key=api_key,
         exclude_session_id=exclude_session_id,
         node=node,
+        _parent_claim=_parent_claim,
     )
     # Gate on the worker's OWN verdict, not on a key that also carries a count.
     if receipt["log"] is not None and receipt["log"].get("ok") is False:
@@ -962,6 +1062,12 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
     Best-effort by contract: a sweep must never fail because bookkeeping could
     not be written.
     """
+    log = receipt.get("log") or {}
+    # A contending worker did no work, so it can neither clear a standing
+    # failure nor invent a clean verdict. It must STILL write a fresh record:
+    # the extension's exit-0 corroboration rejects a stale/absent ``at`` with
+    # ``exit_0_without_status``. Carry the prior record forward, refresh ``at``.
+    contended = log.get("stopped") == "already_running" and receipt.get("ok") is True
     try:
         target = Path(cursor_dir) if cursor_dir else default_cursor_dir()
         # `0o700`, like every other `~/.tortoise` subdirectory this tree creates
@@ -974,7 +1080,27 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # that runs). Best-effort: bookkeeping never fails a sweep.
         with contextlib.suppress(OSError):
             target.chmod(0o700)
-        log = receipt.get("log") or {}
+        if contended:
+            prior_payload: dict = {}
+            with contextlib.suppress(OSError, ValueError):
+                loaded_prior = json.loads(
+                    (target / "sweep-status.json").read_text(encoding="utf-8"))
+                if isinstance(loaded_prior, dict):
+                    prior_payload = loaded_prior
+            payload = dict(prior_payload)
+            payload.setdefault("version", 1)
+            payload.setdefault("ok", True)
+            payload.setdefault("reason", None)
+            payload.setdefault("session_events", {})
+            payload.setdefault("shipped", 0)
+            payload["at"] = time.time()
+            payload["contended"] = True
+            tmp = _status_tmp_path(target)
+            tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+            with contextlib.suppress(OSError):
+                tmp.chmod(0o600)
+            tmp.replace(target / "sweep-status.json")
+            return
         errors = log.get("errors") or []
         # The persisted reason is a TOKEN, because the health line embeds it in a
         # comma-delimited field: a free-form sentence there duplicated the line's

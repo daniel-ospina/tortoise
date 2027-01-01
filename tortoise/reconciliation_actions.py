@@ -80,11 +80,13 @@ def _undo_separation(sdk, item_id, receipt, visibility, authorize):
     """Remove only an untouched identity minted by this exact hold resolution."""
     created = receipt["entity_id"]
     g = sdk._get_proj().g
+    labels = {}
     for eid in (created, *receipt["before"]):
         live, row = _live_entity_target(sdk, eid, visibility=visibility)
         if live != eid:
             raise ValueError(_STALE)
         authorize(eid)
+        labels[eid] = row["_label"]
         if eid == created:
             if (
                 not receipt["created_digest"]
@@ -113,7 +115,7 @@ def _undo_separation(sdk, item_id, receipt, visibility, authorize):
     changed = []
     try:
         for eid, prior in receipt["before"].items():
-            sdk.update_knowledge(eid, **prior)
+            sdk._update_merge_entity(eid, labels[eid], **prior)
             changed.append(eid)
         if _created_digest(sdk, created) != receipt["created_digest"]:
             raise ValueError(_STALE)
@@ -121,7 +123,7 @@ def _undo_separation(sdk, item_id, receipt, visibility, authorize):
             raise ValueError(_STALE)
     except Exception:
         for eid in changed:
-            sdk.update_knowledge(eid, **receipt["after"][eid])
+            sdk._update_merge_entity(eid, labels[eid], **receipt["after"][eid])
         _graph_query(
             g,
             "MATCH (c:ConsolidationClarify {id:$cid}) WHERE c.status='undoing' "
@@ -145,14 +147,18 @@ def _reopen_proposal(g, item_id):
         raise ValueError(_STALE)
 
 
-def proposal_guards(sdk, pair):
-    states = {}
+def _proposal_rows(sdk, pair):
+    rows = {}
     for eid in pair:
         row = _entity_row(sdk, eid)
         if not row:
             raise ValueError(_STALE)
-        states[eid] = _guards(row)
-    return states
+        rows[eid] = row
+    return rows
+
+
+def proposal_guards(sdk, pair):
+    return {eid: _guards(row) for eid, row in _proposal_rows(sdk, pair).items()}
 
 
 def reverse_proposal_merge(sdk, context, merge, visibility):
@@ -242,13 +248,14 @@ def reverse_proposal_merge(sdk, context, merge, visibility):
         )
     if minted and (not cleanup["digest"] or _created_digest(sdk, candidate) != cleanup["digest"]):
         raise ValueError(_STALE)
-    current = proposal_guards(sdk, cleanup["prior"])
+    rows = _proposal_rows(sdk, cleanup["prior"])
+    current = {eid: _guards(row) for eid, row in rows.items()}
     for eid, state in current.items():
         if state not in (cleanup["guarded"][eid], cleanup["prior"][eid]):
             raise ValueError(_STALE)
     for eid, prior in cleanup["prior"].items():
         if current[eid] != prior:
-            sdk.update_knowledge(eid, **prior)
+            sdk._update_merge_entity(eid, rows[eid]["_label"], **prior)
     if minted and not sdk.delete_knowledge(candidate):
         raise ValueError(_STALE)
     _reopen_proposal(proj.g, item_id)
@@ -522,7 +529,9 @@ def redo_merge(sdk, receipt, *, visibility, authorize):
             if peer in _as_id_list(previous.get("never_merge_with")):
                 raise ValueError(_STALE)
             retained = [x for x in _as_id_list(rows[eid].get("never_merge_with")) if x != peer]
-            sdk.update_knowledge(eid, **{**previous, "never_merge_with": retained or None})
+            sdk._update_merge_entity(
+                eid, rows[eid]["_label"], **{**previous, "never_merge_with": retained or None}
+            )
             changed.append(eid)
         accepted = prior.get("added_accepted_mentions") or []
         result = apply_entity_merge(
@@ -536,7 +545,7 @@ def redo_merge(sdk, receipt, *, visibility, authorize):
         )
     except Exception:
         for eid in changed:
-            sdk.update_knowledge(eid, **_guards(rows[eid]))
+            sdk._update_merge_entity(eid, rows[eid]["_label"], **_guards(rows[eid]))
         raise
     return {
         "action": "merge",

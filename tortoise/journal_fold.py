@@ -1043,6 +1043,19 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
                             "idx": 0, "direction": None, "weight": None,
                             "label": None, "confidence": None,
                         }
+    elif etype in ("DedupeRecorded", "DedupeRejected"):
+        from .projection import _dedupe_review_props, _store_holds_prop_value
+
+        pid, updates = _dedupe_review_props(ev)
+        if pid:
+            def _apply_dedupe_review(cur: dict, _updates=updates) -> dict:
+                for field, value in _updates.items():
+                    if value is None or not _store_holds_prop_value(value):
+                        cur.pop(field, None)
+                    else:
+                        cur[field] = value
+                return cur
+            state._update_typed_node("Point", pid, _apply_dedupe_review)
     elif etype in ("PointRevised", "OperatorAnnotated"):
         pid = ev.get("id")
         if isinstance(pid, str) and pid:

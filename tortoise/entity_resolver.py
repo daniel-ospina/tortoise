@@ -1422,13 +1422,16 @@ def resolve_entity_name(graph, label: str, name: str, *,
 # ── Applying a review verdict (non-destructive) ──────────────────────────
 
 
-def _identity_row(graph, node_id: str, var: str, projection: str):
+def _identity_row(
+    graph, node_id: str, var: str, projection: str, *, target_label: str | None = None,
+):
     """``projection`` over the ONE identity label that carries ``node_id``.
 
-    Both identity labels are tried in a fixed order — never an unlabelled
-    `MATCH (n) WHERE n.id = $id`, which full-scans every label in the graph.
+    Probe in a fixed order unless a receipt already identifies the label.
     """
-    for label in ("Object", "Subject"):
+    for label in ENTITY_LABELS:
+        if target_label is not None and label != target_label:
+            continue
         rows = graph.query(
             f"MATCH ({var}:{label} {{id:$id}}) " + projection,
             params={"id": node_id}).result_set
@@ -1516,18 +1519,14 @@ def _survivor_fixpoint(graph, survivor_id: str) -> tuple[str, bool]:
 
 
 def _dependents_of(graph, node_id: str) -> list[str]:
-    """Ids whose ``resolved_from`` names ``node_id`` — the group it stands for.
-
-    Label-scoped on the two identity labels (this module's own rule: an unlabelled
-    ``MATCH (n) WHERE n.resolved_from = $id`` full-scans every label in the graph).
-    """
-    out: list[str] = []
-    for label in ("Object", "Subject"):
-        rows = graph.query(
-            f"MATCH (d:{label}) WHERE d.resolved_from = $id RETURN d.id",
-            params={"id": node_id}).result_set
-        out.extend(str(r[0]) for r in rows if r and r[0] is not None)
-    return out
+    """Redirects are label-local, just like the hops in follow_resolved_from."""
+    label = _entity_label(graph, node_id)
+    if label is None:
+        return []
+    rows = graph.query(
+        f"MATCH (d:{label}) WHERE d.resolved_from = $id RETURN d.id",
+        params={"id": node_id}).result_set
+    return [str(r[0]) for r in rows if r and r[0] is not None]
 
 
 def _make_merge_id(survivor_id: str, merged_id: str, merged_at: str) -> str:
@@ -1833,7 +1832,8 @@ def merge_receipt_is_anchored(graph, receipt: dict) -> bool:
         return False
     row = _identity_row(
         graph, rec_merged_id, "m",
-        "RETURN m.merge_receipt, m.resolved_from")
+        "RETURN m.merge_receipt, m.resolved_from",
+        target_label=receipt.get("merged_label"))
     if row is None:
         return False
     own = _decode_merge_receipt(row[0])
@@ -1848,7 +1848,9 @@ def merge_receipt_is_anchored(graph, receipt: dict) -> bool:
     for sid in {actual_survivor, rec_survivor_id}:
         if not sid:
             continue
-        s_row = _identity_row(graph, sid, "s", "RETURN s.merge_history")
+        s_row = _identity_row(
+            graph, sid, "s", "RETURN s.merge_history",
+            target_label=receipt.get("survivor_label"))
         if s_row is None:
             continue
         for item in _decode_merge_history(s_row[0]):
@@ -1884,8 +1886,9 @@ def get_merge_receipt(
             return None
         alias_records: list[dict] = []
         ext_records: list[dict] = []
-        for role, rid in (
-            ("s", rec.get("survivor_id")), ("c", rec.get("merged_id")),
+        for role, rid, label in (
+            ("s", rec.get("survivor_id"), rec.get("survivor_label")),
+            ("c", rec.get("merged_id"), rec.get("merged_label")),
         ):
             if not isinstance(rid, str) or not rid:
                 continue
@@ -1894,7 +1897,8 @@ def get_merge_receipt(
             try:
                 prow = _identity_row(
                     graph, rid, role,
-                    f"RETURN {role}.aliasSources, {role}.externalIdSources")
+                    f"RETURN {role}.aliasSources, {role}.externalIdSources",
+                    target_label=label)
             except Exception:
                 prow = None
             if prow is None:
@@ -1917,28 +1921,35 @@ def get_merge_receipt(
     if merged_id is not None:
         if vis is not None and not _entity_visible(str(merged_id), vis):
             return None
-        row = _identity_row(
-            graph, str(merged_id), "m",
-            "RETURN m.merge_receipt, m.resolved_from")
-        if row is None:
-            return None
-        receipt = _decode_merge_receipt(row[0])
-        if receipt is not None and (
-            str(receipt.get("merged_id")) == str(merged_id)
-            and (merge_id is None or receipt.get("merge_id") == merge_id)
-        ):
-            return _visible(receipt)
-        resolved_from = row[1]
-        if resolved_from:
+        # A later Object with no receipt must not hide a retired Subject.
+        for label in ENTITY_LABELS:
+            row = _identity_row(
+                graph, str(merged_id), "m",
+                "RETURN m.merge_receipt, m.resolved_from", target_label=label)
+            if row is None:
+                continue
+            receipt = _decode_merge_receipt(row[0])
+            if (receipt is not None
+                    and str(receipt.get("merged_id")) == str(merged_id)
+                    and receipt.get("merged_label", label) == label
+                    and (merge_id is None or receipt.get("merge_id") == merge_id)):
+                return _visible(receipt)
+            resolved_from = row[1]
+            if not resolved_from:
+                continue
             if vis is not None and not _entity_visible(str(resolved_from), vis):
                 return None
-            s_row = _identity_row(
-                graph, str(resolved_from), "s", "RETURN s.merge_history")
-            if s_row is not None:
+            for survivor_label in ENTITY_LABELS:
+                s_row = _identity_row(
+                    graph, str(resolved_from), "s", "RETURN s.merge_history",
+                    target_label=survivor_label)
+                if s_row is None:
+                    continue
                 for item in reversed(_decode_merge_history(s_row[0])):
-                    if str(item.get("merged_id")) != str(merged_id):
-                        continue
-                    if merge_id is None or item.get("merge_id") == merge_id:
+                    if (str(item.get("merged_id")) == str(merged_id)
+                            and item.get("merged_label", label) == label
+                            and item.get("survivor_label", survivor_label) == survivor_label
+                            and (merge_id is None or item.get("merge_id") == merge_id)):
                         return _visible(item)
         if merge_id is None:
             return None
@@ -1954,6 +1965,7 @@ def get_merge_receipt(
             for node_id, raw_rec, raw_hist in rows:
                 rec = _decode_merge_receipt(raw_rec)
                 if (rec is not None and rec.get("merge_id") == merge_id
+                        and rec.get("merged_label", label) == label
                         and str(node_id) == str(rec.get("merged_id"))
                         and (merged_id is None
                              or str(rec.get("merged_id")) == str(merged_id))
@@ -1961,6 +1973,7 @@ def get_merge_receipt(
                     return _visible(rec)
                 for item in reversed(_decode_merge_history(raw_hist)):
                     if (item.get("merge_id") == merge_id
+                            and item.get("survivor_label", label) == label
                             and str(node_id) == str(item.get("survivor_id"))
                             and (merged_id is None
                                  or str(item.get("merged_id")) == str(merged_id))
@@ -1969,22 +1982,21 @@ def get_merge_receipt(
     return None
 
 
-def _internal_entity_update(sdk, entity_id: str, **props) -> dict:
+def _internal_entity_update(sdk, entity_id: str, label: str, **props) -> dict:
     """Internal graph-maintenance write that may target a hidden entity."""
     with internal_entity_write_scope():
-        return sdk.update_knowledge(entity_id, **props)
+        return sdk._update_merge_entity(entity_id, label, **props)
 
 
-def _write_merge_provenance(sdk, entity_id: str, **props) -> dict:
-    """Write server-managed merge_receipt/merge_history through the internal door."""
+def _write_merge_provenance(sdk, entity_id: str, label: str, **props) -> dict:
+    """Write server-managed receipt data without advancing the user's edit clock."""
     with internal_entity_write_scope(), internal_entity_provenance_write_scope():
-        writer = getattr(sdk, "_update_merge_provenance", None)
-        if writer is not None:
-            return writer(entity_id, **props)
-        return sdk.update_knowledge(entity_id, **props)
+        return sdk._update_merge_entity(entity_id, label, stamp_updated_at=False, **props)
 
 
-def _active_guard_contributions(graph, survivor_id: str, *, exclude: str = "") -> tuple[set[str], set[str]]:
+def _active_guard_contributions(
+    graph, survivor_id: str, survivor_label: str, *, exclude: str = "",
+) -> tuple[set[str], set[str]]:
     """Read active contributors from their own receipts, even past the history cap.
 
     A partner can be required by multiple merges. Track separately whether
@@ -2001,6 +2013,7 @@ def _active_guard_contributions(graph, survivor_id: str, *, exclude: str = "") -
         for mid, raw in rows:
             rec = _decode_merge_receipt(raw)
             if (not rec or rec.get("reversed") or rec.get("merge_id") == exclude
+                    or rec.get("survivor_label", survivor_label) != survivor_label
                     or rec.get("merged_id") != mid or rec.get("survivor_id") != survivor_id):
                 continue
             transferred.update(rec.get("propagated_guard_ids") or [])
@@ -2029,8 +2042,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
       the merge and a subsequent ``reverse_entity_merge`` replay identically
       across ``rebuild_all``.
 
-    ⛔ **Node property writes go through ``update_knowledge``, not raw ``SET``.**
-    That is the path that journals an ``EntityMutated`` record with the applied
+    Node property writes use the private, label-scoped SDK writer so that an
+    unrelated node sharing an id is untouched. It journals an ``EntityMutated`` record with the applied
     map as ``state`` (``_journal_entity_mutation``), so ``derived == replay(journal)``
     holds for the merge: a rebuild restores the alias, ``externalIds``,
     resolution pointer, and merge provenance receipt instead of silently dropping
@@ -2339,7 +2352,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # Otherwise only the first receipt could ever remove it.
     inherited = set()
     if set(candidate_guards).intersection(survivor_guards_before):
-        _, inherited = _active_guard_contributions(graph, survivor_id)
+        _, inherited = _active_guard_contributions(graph, survivor_id, survivor_label)
     propagated_guard_ids = [
         gid for gid in candidate_guards
         if gid not in survivor_guards_before or gid in inherited
@@ -2358,6 +2371,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
             continue
         guard_partner_prior.append({
             "id": gid,
+            "label": glabel,
             "prior_never_merge_with": _never_merge_ids(grow[0] if grow else None),
         })
     dependents = _dependents_of(graph, candidate_id)
@@ -2368,6 +2382,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         "survivor_id": survivor_id,
         "merged_id": candidate_id,
         "merged_label": candidate_label,
+        "survivor_label": survivor_label,
         "merged_at": merged_at,
         "method": method,
         "similarity": round(float(similarity), 4),
@@ -2398,7 +2413,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     if not survivor_canonical or _is_stale_canonical_name(
             survivor_name, survivor_canonical):
         _internal_entity_update(
-            sdk, survivor_id,
+            sdk, survivor_id, survivor_label,
             canonical_name=normalize_entity_name(survivor_name))
     survivor_props: dict = {
         "aliases": alias_list,
@@ -2415,7 +2430,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         survivor_props["acceptedMentionKinds"] = merged_accepted
     if propagated_guard_ids:
         survivor_props["never_merge_with"] = merged_guard_ids
-    _write_merge_provenance(sdk, survivor_id, **survivor_props)
+    _write_merge_provenance(sdk, survivor_id, survivor_label, **survivor_props)
     for entry in guard_partner_prior:
         gid = str(entry["id"])
         prior_guard = list(entry["prior_never_merge_with"])
@@ -2427,7 +2442,7 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
         if str(survivor_id) not in new_guard:
             new_guard.append(str(survivor_id))
         if new_guard != prior_guard:
-            _internal_entity_update(sdk, gid, never_merge_with=new_guard)
+            _internal_entity_update(sdk, gid, entry["label"], never_merge_with=new_guard)
     if repointed_edges:
         _repoint_entity_edges(
             graph, candidate_label, candidate_id, survivor_id,
@@ -2460,8 +2475,8 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
     # THIS verb creates exceeds one hop (a pre-existing legacy chain is left to
     # the fold's bounded walk, which grades cannot-answer).
     for dependent_id in dependents:
-        _internal_entity_update(sdk, dependent_id, resolved_from=survivor_id)
-    _write_merge_provenance(sdk, candidate_id, **_candidate_props)
+        _internal_entity_update(sdk, dependent_id, candidate_label, resolved_from=survivor_id)
+    _write_merge_provenance(sdk, candidate_id, candidate_label, **_candidate_props)
     if hasattr(sdk, "_emit_event"):
         sdk._emit_event("EntityMerged", id=merge_id, **receipt)
     out = {"survivor_id": survivor_id, "candidate_id": candidate_id,
@@ -2520,6 +2535,19 @@ def apply_entity_merge(sdk, candidate_id: str, survivor_id: str, *,
             else:
                 out.pop("dependents_repointed", None)
     return out
+
+
+def _reversal_row(sdk, entity_id: str, label: str | None) -> dict | None:
+    """An older receipt without a label can only identify an unambiguous row."""
+    from .entity_hold import _entity_row
+
+    if label is not None:
+        return _entity_row(sdk, entity_id, target_label=label)
+    rows = [row for kind in ENTITY_LABELS
+            if (row := _entity_row(sdk, entity_id, target_label=kind)) is not None]
+    if len(rows) > 1:
+        raise ValueError("No recorded merge provenance label for ambiguous entity")
+    return rows[0] if rows else None
 
 
 def reverse_entity_merge(
@@ -2618,37 +2646,25 @@ def reverse_entity_merge(
             f"Merge {rec_merge_id!r} ({rec_merged_id!r} -> {rec_survivor_id!r}) "
             "was already reversed — refusing duplicate reversal")
 
-    merged_label = _entity_label(graph, rec_merged_id)
-    if merged_label is None:
+    merged_props = _reversal_row(sdk, rec_merged_id, rec_label or None)
+    if merged_props is None:
         raise ValueError(
             f"Merged entity {rec_merged_id!r} no longer exists — refusing to "
             f"reverse merge {rec_merge_id!r}")
-    if rec_label and rec_label in ENTITY_LABELS and rec_label != merged_label:
-        raise ValueError(
-            f"Merged entity {rec_merged_id!r} label mismatch: receipt says "
-            f"{rec_label!r}, graph holds {merged_label!r}")
-
-    merged_row = _identity_row(
-        graph, rec_merged_id, "m",
-        "RETURN properties(m)")
-    merged_props = dict(merged_row[0] or {}) if merged_row else {}
-    survivor_label = _entity_label(graph, rec_survivor_id)
-    survivor_row = _identity_row(
-        graph, rec_survivor_id, "s",
-        "RETURN s.name, coalesce(s.aliases, []), s.externalIds, s.merge_history, "
-        "s.aliasSources, s.externalIdSources, "
-        "s.never_merge_with, s.acceptedMentionKinds")
-    if survivor_row is None or survivor_label is None:
+    merged_label = merged_props["_label"]
+    survivor = _reversal_row(sdk, rec_survivor_id, receipt.get("survivor_label"))
+    if survivor is None or rec_merged_id == rec_survivor_id:
         raise ValueError(
             f"Survivor entity {rec_survivor_id!r} no longer exists — refusing "
             f"to reverse merge {rec_merge_id!r}")
 
-    (_survivor_name, survivor_aliases_raw, survivor_ext_raw, survivor_hist_raw,
-     survivor_alias_sources_raw, survivor_ext_sources_raw) = (
-        survivor_row[:6] if len(survivor_row) >= 6
-        else (*survivor_row[:4], None, None)
-    )
-    survivor_accepted_raw = survivor_row[7] if len(survivor_row) > 7 else None
+    survivor_label = survivor["_label"]
+    survivor_aliases_raw = survivor.get("aliases")
+    survivor_ext_raw = survivor.get("externalIds")
+    survivor_hist_raw = survivor.get("merge_history")
+    survivor_alias_sources_raw = survivor.get("aliasSources")
+    survivor_ext_sources_raw = survivor.get("externalIdSources")
+    survivor_accepted_raw = survivor.get("acceptedMentionKinds")
     history = _decode_merge_history(survivor_hist_raw)
     for item in history:
         if item.get("merge_id") == rec_merge_id and item.get("reversed") is True:
@@ -2781,33 +2797,33 @@ def reverse_entity_merge(
     removable = set(receipt.get("propagated_guard_ids") or [])
     if receipt.get("guard_partner_prior"):
         required, _ = _active_guard_contributions(
-            graph, rec_survivor_id, exclude=rec_merge_id)
+            graph, rec_survivor_id, survivor_label, exclude=rec_merge_id)
         removable.difference_update(required)
+
+    # Resolve legacy ambiguity before installing either half of the guard.
+    partners = []
+    for entry in receipt.get("guard_partner_prior") or []:
+        if isinstance(entry, dict) and entry.get("id"):
+            partner = _reversal_row(sdk, str(entry["id"]), entry.get("label"))
+            if partner is not None:
+                partners.append(partner)
 
     # All receipt/link checks have passed. Install the idempotent pair FIRST:
     # a failure on either endpoint leaves the merge active, so the same
     # merge_id can retry without replaying an edge move or a reversal.
-    from .entity_hold import write_never_merge_guard
+    from .entity_hold import _write_guard_rows
 
-    guard = write_never_merge_guard(
-        sdk, rec_survivor_id, rec_merged_id, reason="unmerge")
+    guard = _write_guard_rows(sdk, survivor, merged_props, reason="unmerge")
     if removable:
         guards = guard["never_merge_with"]
         guards[rec_survivor_id] = [
             gid for gid in guards[rec_survivor_id] if gid not in removable]
         survivor_update["never_merge_with"] = guards[rec_survivor_id]
-    _write_merge_provenance(sdk, rec_survivor_id, **survivor_update)
-    for entry in receipt.get("guard_partner_prior") or []:
-        if not isinstance(entry, dict):
-            continue
-        gid = str(entry.get("id") or "")
-        if not gid or _entity_label(graph, gid) is None:
-            continue
-        grow = _identity_row(
-            graph, gid, "g", "RETURN g.never_merge_with")
-        if grow is None:
-            continue
-        cur_guard = _never_merge_ids(grow[0] if grow else None)
+    _write_merge_provenance(sdk, rec_survivor_id, survivor_label, **survivor_update)
+    for partner in partners:
+        gid = str(partner["id"])
+        glabel = partner["_label"]
+        cur_guard = _never_merge_ids(partner.get("never_merge_with"))
         # Invert only this redirect. Replaying the entire prior list would
         # resurrect other retired candidates and clobber subsequent decisions.
         restored_guard = [
@@ -2816,7 +2832,7 @@ def reverse_entity_merge(
             restored_guard.append(rec_merged_id)
         if restored_guard != cur_guard:
             _internal_entity_update(
-                sdk, gid, never_merge_with=restored_guard or None)
+                sdk, gid, glabel, never_merge_with=restored_guard or None)
 
     # 2. Restore repointed incident edges back onto merged_id.
     repointed_edges = list(receipt.get("repointed_edges") or [])
@@ -2827,11 +2843,12 @@ def reverse_entity_merge(
     # 3. Restore any dependents path-shortened during the merge.
     restored_dependents: list[str] = []
     for dep_id in (receipt.get("repointed_dependents") or []):
-        dep_row = _identity_row(
-            graph, str(dep_id), "d", "RETURN d.resolved_from")
-        if dep_row and str(dep_row[0] or "") == rec_survivor_id:
+        dep_rows = graph.ro_query(
+            f"MATCH (d:{merged_label} {{id:$id}}) RETURN d.resolved_from",
+            params={"id": str(dep_id)}).result_set
+        if dep_rows and str(dep_rows[0][0] or "") == rec_survivor_id:
             _internal_entity_update(
-                sdk, str(dep_id), resolved_from=rec_merged_id)
+                sdk, str(dep_id), merged_label, resolved_from=rec_merged_id)
             restored_dependents.append(str(dep_id))
 
     # 4. Restore merged_id to live and record rejected_pair so resolver does
@@ -2852,7 +2869,7 @@ def reverse_entity_merge(
     ):
         if clear_key in merged_props and merged_props[clear_key] is not None:
             merged_update[clear_key] = None
-    _write_merge_provenance(sdk, rec_merged_id, **merged_update)
+    _write_merge_provenance(sdk, rec_merged_id, merged_label, **merged_update)
 
     # 5. Emit EntityMergeReversed journal event for rebuild_all parity.
     reversal_event = {

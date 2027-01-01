@@ -2906,28 +2906,36 @@ def test_a_dry_run_plans_the_session_events_leg_without_moving_it(
 
 def test_a_cursor_store_that_cannot_be_written_is_not_reported_OK(
         monkeypatch, tmp_path):
-    """A backlog that moved but could not be REMEMBERED is a failure, not a pass.
+    from tortoise import session_events_drain, store_sync
 
-    The next sweep re-POSTs the whole pass, so the operator has to see it — the
-    verdict belongs on the sweep, not only in the leg's own summary.
-
-    MUTATION THAT REDS THIS: drop the `cursor_error → ok = False` arm in
-    `run_sweep` → the health line reports a clean sweep over a re-POST storm.
-    """
-    from tortoise.store_sync import run_sweep
+    def fail_checkpoint(*args):
+        raise OSError("checkpoint write failed")
 
     posted: list[dict] = []
     monkeypatch.setenv("TORTOISE_CAPTURE", "1")
     _events_fixture(monkeypatch, tmp_path, ("sess-ev-cursor",))
-    # A FILE where the cursor directory should be: every write into it is ENOENT
-    # / ENOTDIR, deterministically, with no permissions to arrange.
+    monkeypatch.setattr(session_events_drain, "_write_cursor", fail_checkpoint)
+
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kwargs: {"ok": True})
+
+    receipt = store_sync.run_sweep(spool=False, post=_stub_post(posted),
+                                    cursor_dir=tmp_path / "cursor")
+
+    assert len(posted) == 1
+    assert receipt["session_events"]["cursor_error"]
+    assert receipt["ok"] is False
+
+
+def test_unwritable_sweep_claim_stops_before_drains(tmp_path):
+    from tortoise.store_sync import run_sweep
+
     blocker = tmp_path / "store-is-a-file"
-    blocker.write_text("not a directory", encoding="utf-8")
-
-    receipt = run_sweep(spool=False, post=_stub_post(posted),
-                        cursor_dir=blocker, node="/nonexistent/node")
-
-    assert receipt["session_events"]["cursor_error"], receipt["session_events"]
+    blocker.touch()
+    posted: list[dict] = []
+    receipt = run_sweep(spool=False, post=_stub_post(posted), cursor_dir=blocker)
+    assert not posted
+    assert receipt["session_events"] is None
+    assert receipt["log"]["cursorWriteError"]
     assert receipt["ok"] is False
 
 
@@ -3151,3 +3159,67 @@ def test_store_sync_second_sweep_without_default_key_is_not_no_credential(
     assert second["spool"].get("status") != "no_credential"
     assert "attempted" in second["spool"]
     assert second["spool"]["skipped"] == 1
+
+def test_contending_sweep_preserves_last_log_status(tmp_path, monkeypatch):
+    from tortoise import store_sync
+    from tortoise.store_sync import write_sweep_status
+
+    monkeypatch.setattr(store_sync.time, "time", lambda: 1000.0)
+    write_sweep_status({"ok": False, "log": {"withheld": "http_503"}}, tmp_path)
+    status = tmp_path / "sweep-status.json"
+    prior = json.loads(status.read_text(encoding="utf-8"))
+    monkeypatch.setattr(store_sync.time, "time", lambda: 1060.0)
+    write_sweep_status(
+        {"ok": True, "log": {"stopped": "already_running"}, "session_events": {"filed": 0}},
+        tmp_path,
+    )
+    current = json.loads(status.read_text(encoding="utf-8"))
+    # A fresh `at` is what the extension's exit-0 corroboration reads; the
+    # standing failure must be carried forward, never cleared by a no-op sweep.
+    assert current["at"] == 1060.0
+    assert current["contended"] is True
+    assert current["ok"] is False
+    assert current["reason"] == prior["reason"] == "http_503"
+
+
+def test_contending_sweep_skips_python_drains(tmp_path, monkeypatch):
+    from tortoise import session_events_drain, store_sync
+
+    def unexpected_drain(*args, **kwargs):
+        pytest.fail("a contending sweep reached the session-events drain")
+
+    monkeypatch.setattr(session_events_drain, "drain_session_events", unexpected_drain)
+    claim = store_sync._claim_sweep(tmp_path)
+    assert claim
+    try:
+        receipt = store_sync.run_sweep(cursor_dir=tmp_path, spool=False)
+    finally:
+        claim.unlink()
+    assert receipt["ok"] is True
+    assert receipt["log"]["stopped"] == "already_running"
+    assert receipt["session_events"] is None
+
+def test_store_sync_session_events_budget_retains_remaining_records(monkeypatch, tmp_path):
+    from tortoise import session_events_drain, store_sync
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    _events_fixture(monkeypatch, tmp_path, ("sess-ev-first", "sess-ev-second"))
+    cursor = tmp_path / "cursor"
+    posted: list[dict] = []
+    post = _stub_post(posted)
+    clock = session_events_drain.monotonic
+
+    def slow_success(payload):
+        outcome = post(payload)
+        monkeypatch.setattr(session_events_drain, "monotonic", lambda: float("inf"))
+        return outcome
+
+    first = store_sync.run_sweep(spool=False, post=slow_success,
+                                 cursor_dir=cursor, node="/nonexistent/node")
+    assert first["session_events"]["stopped"] == "budget"
+    assert len(posted) == 1
+    monkeypatch.setattr(session_events_drain, "monotonic", clock)
+    second = store_sync.run_sweep(spool=False, post=post,
+                                  cursor_dir=cursor, node="/nonexistent/node")
+    assert second["session_events"]["filed"] == 1
+    assert len(posted) == 2

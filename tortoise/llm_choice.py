@@ -727,62 +727,54 @@ def _count_attempt(stats: dict | None) -> None:
 
 
 def _record_call(stats: dict | None, model: Any, counter: str) -> None:
-    """Accumulate one SUCCEEDED call's tokens, charge, and served identity.
-
-    ⛔ ``is None`` on the charge — a route that reports no charge is UNREPORTED, never a
-    free call. The total stays a sum of what was actually reported, and
-    ``cost_reported`` says whether that is all of the calls.
-    """
+    """Keep receipt totals and the separately priceable parts of each route."""
     if stats is None:
         return
-    # ⛔ `calls` IS THE TOTAL, and `confirm_calls` is the SUBSET Stage 2 spent. A caller
-    # that reports its spend reads `calls`; a caller that asks "how much did the
-    # confirmation cost?" reads `confirm_calls`. Counting ONLY `calls` for Stage 1 made
-    # the eval under-report every concluded write by one call (#14198).
-    stats["calls"] = int(stats.get("calls") or 0) + 1
+    provider = (getattr(model, "last_route", None) or getattr(model, "route", None)
+                or getattr(model, "provider", None))
+    served_model = getattr(model, "model", None) or getattr(model, "id", None)
+    prompt = int(getattr(model, "last_prompt_tokens", 0) or 0)
+    completion = int(getattr(model, "last_completion_tokens", 0) or 0)
+    cost = getattr(model, "last_cost_usd", None)
+    raw_hit = getattr(model, "last_cache_hit_tokens", 0)
+    try:
+        hit = 0 if isinstance(raw_hit, bool) else int(raw_hit or 0)
+    except (TypeError, ValueError, OverflowError):
+        hit = 0
+    # Clamp per response so a contradictory cache split cannot erase other hits.
+    if not 0 <= hit <= prompt:
+        hit = 0
+
+    # One invoice (including an explicit zero) must not hide another call's
+    # table price. Likewise a tokenless response cannot borrow a peer's usage.
+    routes = stats.setdefault("by_route", {})
+    groups = routes.setdefault(provider or "unknown", {}).setdefault(
+        served_model or "unknown", {})
+    source = "reported" if cost is not None else "unreported"
+    if not (prompt or completion):
+        source += "_without_usage"
+    group = groups.setdefault(source, {})
+    for meter in (stats, group):
+        meter["calls"] = int(meter.get("calls") or 0) + 1
+        meter["input_tokens"] = int(meter.get("input_tokens") or 0) + prompt
+        meter["output_tokens"] = int(meter.get("output_tokens") or 0) + completion
+        if hit:
+            meter["prompt_cache_hit_tokens"] = int(meter.get("prompt_cache_hit_tokens") or 0) + hit
+        if cost is not None:
+            meter["cost_usd"] = float(meter.get("cost_usd") or 0.0) + float(cost)
+            meter["cost_reported"] = True
+        else:
+            meter["calls_without_cost"] = int(meter.get("calls_without_cost") or 0) + 1
+            meter.setdefault("cost_reported", False)
+
     if counter == "confirm_calls":
         stats["confirm_calls"] = int(stats.get("confirm_calls") or 0) + 1
-    cost = getattr(model, "last_cost_usd", None)
-    if cost is not None:
-        stats["cost_usd"] = float(stats.get("cost_usd") or 0.0) + float(cost)
-        stats["cost_reported"] = True
+    # Scalar-only readers can safely reprice the aggregate only on consensus.
+    previous = (stats.get("provider"), stats.get("model"))
+    if provider and served_model and (stats["calls"] == 1 or previous == (provider, served_model)):
+        stats["provider"], stats["model"] = provider, served_model
     else:
-        # ⛔ `#15701`: an UNPRICED call is DISCLOSED, not folded into a
-        # session-wide boolean. `cost_reported` is true if ANY call reported a
-        # charge, so a rung whose 4 calls split 2-priced / 2-silent reported
-        # `cost_reported: True` and a session roll-up could only read its
-        # `cost_usd` as a TOTAL — the `#5058` floor-as-total defect, one level
-        # down. The count is what lets that roll-up disclose the floor.
-        stats["calls_without_cost"] = int(
-            stats.get("calls_without_cost") or 0) + 1
-        stats["cost_reported"] = stats.get("cost_reported", False)
-    stats["input_tokens"] = (int(stats.get("input_tokens") or 0)
-                             + int(getattr(model, "last_prompt_tokens", 0) or 0))
-    stats["output_tokens"] = (int(stats.get("output_tokens") or 0)
-                              + int(getattr(model, "last_completion_tokens", 0) or 0))
-    # ⛔ `last_prompt_tokens` INCLUDES the cached portion, so the split has to
-    # ride beside it or the dispatch roll-up bills every read at the miss rate
-    # (#15635).
-    _raw_hit = getattr(model, "last_cache_hit_tokens", 0)
-    try:
-        _hit = (0 if isinstance(_raw_hit, bool)
-                else int(_raw_hit or 0))
-    except (TypeError, ValueError, OverflowError):
-        _hit = 0
-    # ⛔ Clamp against THIS call's prompt: a provider reporting more cache hits
-    # than it reported prompt tokens contradicts itself (see
-    # `_accumulate_call_cost`). Unclamped, one bad row poisons the rung
-    # aggregate and the roll-up's clamp zeroes every valid warm read (#15635).
-    if _hit > max(0, int(getattr(model, "last_prompt_tokens", 0) or 0)):
-        _hit = 0
-    if _hit > 0:
-        stats["prompt_cache_hit_tokens"] = (
-            int(stats.get("prompt_cache_hit_tokens") or 0) + _hit)
-    # The SERVED identity, so a caller can price the tokens it just counted against
-    # ``token_rates``' committed table (a route that reports no charge is priced there,
-    # not guessed here).
-    stats["model"] = getattr(model, "model", stats.get("model"))
-    stats["provider"] = getattr(model, "last_route", stats.get("provider"))
+        stats["provider"] = stats["model"] = None
 
 
 def _is_budget_stop_exception(exc: BaseException) -> bool:
@@ -2078,7 +2070,7 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
                          confirm_on_write=confirm_on_write)
             if answer is not None:
                 assignments[item_id] = answer
-        stats["model"] = getattr(built, "model", None)
+        stats.setdefault("model", getattr(built, "model", None))
         return assignments, stats
 
     decide.confirms_on_write = bool(confirm_on_write)  # type: ignore[attr-defined]

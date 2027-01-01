@@ -1,11 +1,13 @@
 """Edge creation and linking methods for FalkorProjection."""
 from __future__ import annotations
 
+import json
 import logging
 import weakref
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from operator import methodcaller
 from typing import Any
@@ -33,6 +35,54 @@ from tortoise.source_identity import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _LinkCheckpoint:
+    """Only the scoped worker write may attach its recovery record."""
+
+    projection: Any
+    key: str
+    owner: str
+    data: dict[str, Any]
+
+    def matches(self, projection: Any, src: str, dst: str) -> bool:
+        return (self.projection is projection and self.data["from_id"] == src
+                and self.data["to_id"] == dst)
+
+    def on_create(self, predicate: str, params: dict[str, Any], src_label: str, tgt_label: str) -> tuple[str, str]:
+        # A match, including a concurrent human write, confers no authorship.
+        self.data.update(edge_type=predicate, src_label=src_label, tgt_label=tgt_label)
+        params |= {"key": self.key, "owner": self.owner, "data": json.dumps(self.data)}
+        return ("MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) ",
+                "ON CREATE SET w.progressJson=$data, w.attempt=$owner, r.batch_id=$owner "
+                "WITH r WHERE r.batch_id=$owner ")
+
+    def verify_owner(self) -> None:
+        """A suspended writer may have lost its reservation since saving the intent."""
+        if not self.projection.g.ro_query(
+            "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+            "RETURN w.id",
+            params={"key": self.key, "owner": self.owner},
+        ).result_set:
+            raise RuntimeError("link reservation expired")
+
+    def save_intent(self, **payload: Any) -> None:
+        from tortoise.projection_eviction import _graph_query
+
+        self.data.update(payload)
+        result = _graph_query(
+            self.projection.g,
+            "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+            "SET w.progressJson=$data, w.attempt=$owner, w.expiresAt=timestamp()+300000 RETURN w.id",
+            {"key": self.key, "owner": self.owner, "data": json.dumps(self.data)},
+        )
+        if not result.result_set:
+            raise RuntimeError("link reservation lost")
+
+
+_link_checkpoint: ContextVar[_LinkCheckpoint | None] = ContextVar("link_checkpoint", default=None)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()  # noqa: UP017
@@ -1431,6 +1481,12 @@ def source_change_notices(g, source_refs, current_versions: dict[str, str] | Non
 # content is `(source, predicate, target)` between two entities that already
 # exist, so the write adds no state of its own: it is a DERIVATION.
 #
+# The ONE exception is the consolidation worker's recovery checkpoint: under
+# `_link_checkpoint` the same CREATE stamps `r.batch_id` and the reservation
+# node's `progressJson` in one atomic `ON CREATE`, so a lost response can tell
+# its own mint from an existing human edge (#17659). Outside that scope the
+# lane writes the bare relationship above.
+#
 # WHY DECLARED AND NOT JOURNALLED, PRECISELY. Two shapes would have made this
 # write honest without a declaration, and the evidence rejects BOTH:
 #   * `_live_write_scope` — its contract is "journal appended first, then the
@@ -2056,7 +2112,7 @@ class _EdgeHandlers:
                 )
 
     def _record_structural_edges(self, rel: str, sources: list[dict],
-                                 targets: list[dict]) -> None:
+                                 targets: list[dict], *, batch_id: str | None = None) -> None:
         """Hand the edges this mint just wrote to the RECORD producer (#9553).
 
         ONE producer for the lane's two mints, called with the endpoints
@@ -2157,6 +2213,7 @@ class _EdgeHandlers:
                         break
                 else:
                     recorder({
+                        **({"batch_id": batch_id} if batch_id else {}),
                         "edge_type": rel,
                         "src": _descriptor_endpoint_key(s),
                         "src_label": s["label"],
@@ -4100,26 +4157,35 @@ class _EdgeHandlers:
                     bound_ns=_bound_ns,
                     surface="create_edge",
                 )
-        created = False
+        written: list[tuple[dict, dict, str | None]] = []
         # §17.1 (#9195): the lane's ONE mutating statement, DECLARED. Both
         # endpoints were just resolved by `MATCH` above, so this writes a bare
-        # relationship and nothing else — read the block above
+        # relationship (plus the atomic checkpoint stamp when one is in flight)
+        # — read the block above
         # `STRUCTURAL_EDGE_WRITE_LANE` for what the lane claims per relation and
         # for the carrier gap it discloses rather than blesses.
         with _structural_edge_write_scope():
             for s in sources:
                 for t in targets:
+                    params = {"sv": s["value"], "tv": t["value"]}
+                    prefix = suffix = ""
+                    checkpoint = _link_checkpoint.get()
+                    if checkpoint and checkpoint.matches(self, s["value"], t["value"]):
+                        prefix, suffix = checkpoint.on_create(
+                            predicate, params, s["label"], t["label"])
                     r = self.g.query(
-                        f"MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
+                        f"{prefix}MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
                         f"MATCH (t:{t['label']} {{{t['key']}:$tv}}) "
-                        f"MERGE (s)-[:{predicate}]->(t) RETURN count(*) > 0",
-                        params={"sv": s["value"], "tv": t["value"]},
+                        f"MERGE (s)-[r:{predicate}]->(t) {suffix}"
+                        f"RETURN count(*) > 0, r.batch_id",
+                        params=params,
                     )
                     if r.result_set and r.result_set[0][0]:
-                        created = True
-        if created:
-            self._record_structural_edges(predicate, sources, targets)
-        return created
+                        written.append((s, t, r.result_set[0][1]))
+        # Re-emitting a matched edge must preserve its creation identity.
+        for s, t, batch_id in written:
+            self._record_structural_edges(predicate, [s], [t], batch_id=batch_id)
+        return bool(written)
 
     def create_owned_by(self, entity_id: str, subject_id: str) -> bool:
         """Create ownedBy edge with circular ownership DAG check."""
