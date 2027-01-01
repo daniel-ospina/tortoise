@@ -26,9 +26,8 @@ import time
 import httpx
 import pytest
 
-from tortoise import embed_seam, embeddings, record_writer
+from tortoise import embed_seam, embeddings, record_writer, skos_type_seeder
 from tortoise import hosted_api as hosted_api
-from tortoise import skos_type_seeder
 
 
 def _wait_until(predicate, timeout_s: float = 10.0) -> bool:
@@ -544,8 +543,8 @@ def test_borrowed_analytic_tx_keeps_record_embedding_sync_and_leaks_nothing(
     monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
     monkeypatch.setattr(
         embeddings.EmbeddingModel, "get", classmethod(lambda cls: object()))
-    from tortoise.projection import entities as _entities
     from tortoise import embed_write_queue as ewq
+    from tortoise.projection import entities as _entities
 
     monkeypatch.setattr(
         _entities, "_derived_mirror_required", lambda *_a, **_k: False)
