@@ -849,11 +849,14 @@ def _is_psycopg3_connection(raw: Any) -> bool:
 
 
 def _is_real_driver_connection(raw: Any) -> bool:
-    """Is `raw` a real psycopg2/psycopg connection, not a DB-API double?
+    """Does `raw`'s MRO name the psycopg2 or psycopg v3 driver family?
 
     Positive inheritance check over the MRO, so an application-defined driver
-    subclass is still recognised. Used for the per-connection posture cache and
-    for refusing an autocommit handle before the prologue (#14524).
+    subclass is still recognised. A test double that models the driver base
+    (see `tests/_record_driver_doubles.py`) also matches this — it is a pure
+    family predicate, used ONLY for the autocommit refusal before the prologue
+    (#14524, #18007). Gating the per-connection posture cache on a genuinely
+    real session is `_posture_cache_eligible`'s `isinstance` check.
     """
     return _is_psycopg2_connection(raw) or _is_psycopg3_connection(raw)
 
