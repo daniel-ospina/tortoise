@@ -150,6 +150,7 @@ import json
 import logging
 import math
 import re
+import sys
 import threading
 import time
 import weakref
@@ -172,8 +173,14 @@ __all__ = [
     "RECORD_MUTATIONS",
     "RECORD_ONLY_TIER",
     "ROLE_POSTURE_SQL",
+    "SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY",
     "TENANT_GUC",
+    "TENANT_GUC_PROLOGUE_SQLS",
+    "TENANT_GUC_PROLOGUE_WARM_SQLS",
+    "TENANT_GUC_SCOPE_SQL",
+    "TENANT_GUC_SCOPE_WARM_SQL",
     "TENANT_GUC_SQL",
+    "TENANT_GUC_WARM_SQL",
     "TENANT_SCOPE_SQL",
     "THE_RECORD_TABLES",
     "TURNS_RECORD_TYPE",
@@ -802,16 +809,56 @@ def _raw_connection(conn: Any) -> Any:
     return current
 
 
-def _is_real_driver_connection(raw: Any) -> bool:
-    """Is `raw` a real psycopg2/psycopg connection, not a DB-API double?
+def _driver_mro_modules(raw: Any) -> frozenset[str]:
+    """The modules defining `raw`'s class and every class it inherits from.
 
-    Checking the type's module needs no driver import (the PGlite drill and
-    every DB-free pin stay stdlib-only). Used for the per-connection posture
-    cache and for refusing an autocommit handle before the combined prologue
-    (#14524) — a test double models its own autocommit/lost-GUC shape.
+    ⛔ INHERITANCE, NOT THE CONCRETE CLASS'S OWN MODULE (#18007). A psycopg2
+    connection built through an application `connection_factory` subclass — or
+    a psycopg3 connection subclass — has the APPLICATION's module in
+    `type(raw).__module__`. Inspecting only that missed the driver, so the
+    autocommit refusal was bypassed and psycopg3 subclasses were sent bound
+    multi-statement SQL. The MRO still names the driver's own base class, and
+    this check needs no driver import (the PGlite drill and every DB-free pin
+    stay stdlib-only).
     """
-    module = type(raw).__module__ or ""
-    return module.startswith(("psycopg2", "psycopg"))
+    return frozenset((cls.__module__ or "") for cls in type(raw).__mro__)
+
+
+def _is_psycopg2_connection(raw: Any) -> bool:
+    """Is `raw` a psycopg2 connection (including application subclasses)?
+
+    psycopg2 client-side-interpolates a simple query, so the combined
+    one-round-trip prologue (#14524) is valid only for this driver family.
+    """
+    return any(module == "psycopg2" or module.startswith("psycopg2.")
+               for module in _driver_mro_modules(raw))
+
+
+def _is_psycopg3_connection(raw: Any) -> bool:
+    """Is `raw` a psycopg v3 connection (extended protocol by default)?
+
+    psycopg3 rejects a multi-statement simple query carrying bind parameters
+    (`42601 cannot insert multiple commands into a prepared statement`), where
+    psycopg2 client-side-interpolates and sends one simple query. Such a
+    connection keeps the pre-#14524 two-statement prologue; psycopg2 (the
+    production record driver) takes the combined one-round-trip form.
+    """
+    return any(module == "psycopg" or module == "psycopg3"
+               or module.startswith(("psycopg.", "psycopg3."))
+               for module in _driver_mro_modules(raw))
+
+
+def _is_real_driver_connection(raw: Any) -> bool:
+    """Does `raw`'s MRO name the psycopg2 or psycopg v3 driver family?
+
+    Positive inheritance check over the MRO, so an application-defined driver
+    subclass is still recognised. A test double that models the driver base
+    (see `tests/_record_driver_doubles.py`) also matches this — it is a pure
+    family predicate, used ONLY for the autocommit refusal before the prologue
+    (#14524, #18007). Gating the per-connection posture cache on a genuinely
+    real session is `_posture_cache_eligible`'s `isinstance` check.
+    """
+    return _is_psycopg2_connection(raw) or _is_psycopg3_connection(raw)
 
 
 #: Optional capability a DB-API bridge can declare on the connection when it
@@ -823,40 +870,23 @@ def _is_real_driver_connection(raw: Any) -> bool:
 SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY = "supports_multi_statement_simple_query"
 
 
-def _is_psycopg3(raw: Any) -> bool:
-    """Is `raw` a psycopg v3 connection (extended protocol by default)?
-
-    psycopg3 rejects a multi-statement simple query carrying bind parameters
-    (`42601 cannot insert multiple commands into a prepared statement`), where
-    psycopg2 client-side-interpolates and sends one simple query. Such a
-    connection keeps the pre-#14524 two-statement prologue; psycopg2 (the
-    production record driver) takes the combined one-round-trip form.
-    """
-    module = type(raw).__module__ or ""
-    return module == "psycopg" or module.startswith(("psycopg.", "psycopg3"))
-
-
 def _supports_combined_prologue(raw: Any) -> bool:
     """Can `raw` carry set_config + verify as one parameterized simple query?
 
-    A bridge that cannot says so explicitly via
-    :data:`SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY` (PGlite does, and psycopg3
-    is detected by module). Real psycopg2 — the production record driver —
-    takes the combined one-round-trip form (#14524); a non-driver test double
-    keeps the historical combined path unless it declares otherwise, while
-    single-statement bridges fall back to the pre-#14524 two statements
-    (#18008).
+    #18007/#18008: a connection may explicitly declare the capability via
+    :data:`SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY` (PGlite declares False);
+    that declaration wins. Otherwise the default is a POSITIVE inheritance
+    check for psycopg2 (including application `connection_factory` subclasses),
+    the only driver whose client-side interpolation sends the combined
+    simple-query message. psycopg3 subclasses and unknown/non-psycopg2 drivers
+    keep the legacy two-statement prologue.
     """
     if raw is None:
-        return True
+        return False
     declared = getattr(raw, SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY, None)
     if declared is not None:
         return bool(declared)
-    if _is_psycopg3(raw):
-        return False
-    # Real psycopg2 (client-side interpolation + simple query) and non-driver
-    # test doubles keep the combined form.
-    return True
+    return _is_psycopg2_connection(raw)
 
 
 def _posture_cache_eligible(raw: Any) -> bool:
@@ -864,9 +894,25 @@ def _posture_cache_eligible(raw: Any) -> bool:
 
     A unit-test double is not a session whose role can be memoized safely — its
     fake cursor answers `TENANT_SCOPE_SQL` and its tests pin that statement's
-    presence per replay.
+    presence per replay. A double may carry the driver's module in its MRO (to
+    pin the combined-prologue path DB-free, #18007); the stricter `isinstance`
+    against the installed driver's own connection class is what makes a session
+    real, and only that session's role posture is memoized.
     """
-    return raw is not None and _is_real_driver_connection(raw)
+    if raw is None:
+        return False
+    if _is_psycopg2_connection(raw):
+        # A real psycopg2 connection implies `psycopg2.extensions` is already
+        # in sys.modules; reading it there never imports the driver as a side
+        # effect of a DB-free pin.
+        module = sys.modules.get("psycopg2.extensions")
+        connection_cls = getattr(module, "connection", None) if module else None
+        return connection_cls is not None and isinstance(raw, connection_cls)
+    if _is_psycopg3_connection(raw):
+        module = sys.modules.get("psycopg")
+        connection_cls = getattr(module, "Connection", None) if module else None
+        return connection_cls is not None and isinstance(raw, connection_cls)
+    return False
 
 
 def invalidate_role_posture(conn: Any) -> None:
@@ -984,6 +1030,35 @@ TENANT_GUC_WARM_SQL = (
     f"    ON rc.org_id = current_setting('{TENANT_GUC}', true) "
     "   AND rc.graph_id = %s"
 )
+
+#: The SCOPE-ONLY combined prologue (#14524 review): `set_config` plus the GUC
+#: read-back and role posture in ONE round trip, but with NO `record_cursor`
+#: join and a single `(org_id,)` bind. Every `scope_connection` caller that is
+#: not an enumerated replay (read doors, `position=False`/SKOS-seed writes,
+#: `allocate=True`) must not reference the allocator table at all: a database
+#: that has not reached `20261116000001_record_cursor_allocator.sql` must keep
+#: reading and writing as it did before #14524, and those paths never paid the
+#: presence probe. The joined `TENANT_GUC_*` forms are reserved for the
+#: enumerated replay that actually consumes the presence row.
+TENANT_GUC_SCOPE_SQL = (
+    f"{_TENANT_SET_SQL}; "
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
+    + _role_posture_select(f"ANY({_COMBINED_ROW_TABLES})")
+    + "  FROM pg_roles r "
+    " WHERE r.rolname = current_user"
+)
+TENANT_GUC_SCOPE_WARM_SQL = (
+    f"{_TENANT_SET_SQL}; "
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant "
+    "  FROM (SELECT 1) AS one"
+)
+
+#: The two combined-prologue spellings per posture state: the joined form (used
+#: by an enumerated replay that consumes the presence row) and the scope-only
+#: form (read doors and non-position/allocating replays). One tuple so callers
+#: and tests can ask "is this the tenant prologue?" without missing one.
+TENANT_GUC_PROLOGUE_SQLS = (TENANT_GUC_SQL, TENANT_GUC_SCOPE_SQL)
+TENANT_GUC_PROLOGUE_WARM_SQLS = (TENANT_GUC_WARM_SQL, TENANT_GUC_SCOPE_WARM_SQL)
 
 #: The per-layer node tables, and the canonical key column each one pins
 #: `node_key` to (W1/Interface E: `(label, key)`, never a bare id).
@@ -7575,8 +7650,20 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: old epistemic-only sweep boundary as this family's boundary is what made the
 #: earlier revision decline the descriptor and leave the row behind while live
 #: moved the edge.
-_ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset(
-    {"aboutAction", "wasDerivedFrom"})
+_ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset({
+    # #18001: every DECLARED structural predicate in the id-addressed transfer
+    # family — the set is the transfer vocabulary minus the snapshot-derivable
+    # rels (which resolve by their natural replay key through
+    # `_STRUCTURAL_REL_LABELS`) and minus the documented non-transferable
+    # contracts (`related` #5025, `tests` #17200, `hasMember` CHOICE-SETS).
+    # Restated here because this module is loaded standalone by the PGlite
+    # harness; pinned equal to `projection.edges.ID_ADDRESSED_STRUCTURAL_RELS`
+    # by `tests/test_9836_id_addressed_repoint.py`.
+    "aboutAction", "aboutSource", "access", "authoredBy", "consideredIn",
+    "dependsOn", "hasPart", "holdsRole", "managedBy", "memberOf", "ownedBy",
+    "participatesIn", "performs", "produces", "realises", "references",
+    "reportsTo", "selectedIn", "serves", "wasDerivedFrom",
+})
 _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
@@ -7863,9 +7950,10 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
     identity has no target, and `LIMIT 1` would let the record land an edge on a
     different carrier than the graph did.
 
-    ⛔ `by_id=True` (#9836) is the OTHER addressing, and it is not a fifth arm of
-    the map below: for the ID-ADDRESSED family (`wasDerivedFrom`/`aboutAction`)
-    the rel fixes no label, so the label arrives on the DESCRIPTOR and the key is
+    ⛔ `by_id=True` (#9836/#18001) is the OTHER addressing, and it is not a fifth
+    arm of the map below: for the ID-ADDRESSED family (every transferred
+    structural predicate not in the derivable set) the rel need not fix a
+    label, so the label arrives on the DESCRIPTOR and the key is
     either the node's OWN `id` — the resolution is then `_endpoint_resolution`,
     the same one every other edge endpoint in this module uses — or, for a
     `:Source` target, its `id` (matched on `node_key` alone since #15735; a
@@ -8105,9 +8193,10 @@ def _structural_repoint_statements(
     #
     #   * the snapshot-derivable family (`_STRUCTURAL_REL_LABELS`) addresses it by
     #     the label's NATURAL replay key — the label is a function of the rel;
-    #   * the id-addressed family (`wasDerivedFrom`/`aboutAction`) addresses it by
-    #     the node's OWN `id`, and the label is whatever the DESCRIPTOR observed
-    #     live. It is read off the record and validated against the addressable
+    #   * the id-addressed family (every transferred structural predicate not in
+    #     the derivable set) addresses it by the node's OWN `id`, and the label
+    #     is whatever the DESCRIPTOR observed live. It is read off the record
+    #     and validated against the addressable
     #     set before it reaches SQL — the same allowlist discipline the graph's
     #     replay leg applies, so a forged or stale label can never interpolate
     #     into a query it was not checked against.
@@ -12690,7 +12779,8 @@ _ROLE_POSTURE_MISSING = object()
 _POSTURE_NEEDS_LEGACY = object()
 
 
-def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | None:
+def _decode_scope_row(row: Any, *, warm: bool, with_cursor: bool = True
+                      ) -> tuple[Any, Any, bool, Any] | None:
     """Decode the combined prologue row, or ``None`` to use the legacy verify.
 
     Returns ``(tenant, bypassing, cursor_checked, cursor_row)``. The COLD
@@ -12700,6 +12790,11 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
     is True only when this row really carried the cursor columns — the legacy
     single-statement doubles return 1 or 2 columns and must fall through to
     the separate probe so every existing `#9190` cursor test still sees it.
+
+    When ``with_cursor`` is False the statement was the scope-only prologue
+    (no `record_cursor` join), so the row carries no cursor columns and
+    ``cursor_checked`` is always False; the warm form selects only ``tenant``
+    and the cold form selects ``tenant, bypassing``.
     """
     if row is None:
         return None
@@ -12710,6 +12805,12 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
         return None
     if isinstance(row, Mapping):
         tenant = row.get("tenant")
+        if not with_cursor:
+            if "bypassing" in row and isinstance(row.get("bypassing"), bool):
+                return tenant, row["bypassing"], False, None
+            if warm:
+                return tenant, _POSTURE_NEEDS_LEGACY, False, None
+            return None
         if "cursor_seq" in row or "cursor_mode" in row:
             bypassing = row.get("bypassing", _POSTURE_NEEDS_LEGACY)
             seq = row.get("cursor_seq")
@@ -12722,6 +12823,12 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
             return tenant, row["bypassing"], False, None
         return None
     values = list(row)
+    if not with_cursor:
+        if warm:
+            return (values[0], _POSTURE_NEEDS_LEGACY, False, None)
+        if len(values) >= 2 and isinstance(values[1], bool):
+            return values[0], values[1], False, None
+        return None
     if warm:
         if len(values) >= 3:
             seq = values[1]
@@ -12758,12 +12865,16 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
     back on every transaction, so an autocommit/pooler-dropped setting is
     refused exactly as before.
 
-    ⛔ ONE ROUND TRIP (#14524). The set_config, the GUC read-back + role
-    posture, and (when ``graph_id`` is given) the `record_cursor` presence row
-    travel as two statements in ONE simple-query message: `set_config` first,
-    the verifying SELECT second. The read-back is still a SEPARATE statement the
-    server executes after the set, so the "the setting took effect" fact stays a
-    server check; only the extra network round trip is removed. Autocommit is
+    ⛔ ONE ROUND TRIP ON PSYCOPG2 (#14524, #18007). On a connection positively
+    identified as psycopg2 by inheritance (an application `connection_factory`
+    subclass included), the set_config, the GUC read-back + role posture, and
+    (when ``graph_id`` is given) the `record_cursor` presence row travel as two
+    statements in ONE simple-query message: `set_config` first, the verifying
+    SELECT second. The read-back is still a SEPARATE statement the server
+    executes after the set, so the "the setting took effect" fact stays a
+    server check; only the extra network round trip is removed. Every other
+    driver — psycopg3's extended protocol, PGlite's single-statement RPC, any
+    unknown driver — keeps the pre-#14524 two-statement prologue. Autocommit is
     refused up front because a multi-statement simple query runs in one implicit
     transaction, which would make that read-back pass while the next statement
     saw the GUC discarded.
@@ -12774,12 +12885,16 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
     """
     raw = _raw_connection(conn) if conn is not None else None
     cacheable = raw is not None and _posture_cache_eligible(raw)
-    if (raw is not None and _is_real_driver_connection(raw)
-            and bool(getattr(raw, "autocommit", False))):
-        # Real driver only: the read-back below is a second statement sent in
-        # the SAME simple-query message, which Postgres wraps in one implicit
-        # transaction — it would pass in autocommit mode while the next plan
-        # statement saw the GUC discarded. Refuse the driver flag up front.
+    # ⛔ REFUSE AUTOCOMMIT ON THE SAME PREDICATE THAT CHOOSES THE PROLOGUE
+    # (#18007, #18008). A real driver (inheritance check, so application
+    # subclasses are caught) OR any handle that declares the combined
+    # multi-statement capability would get a read-back that runs in ONE implicit
+    # transaction — passing there while the next plan statement saw the GUC
+    # discarded — and the legacy two-statement path would only discover the
+    # loss after the first statement. Refuse the flag up front.
+    if (raw is not None and bool(getattr(raw, "autocommit", False))
+            and (_is_real_driver_connection(raw)
+                 or _supports_combined_prologue(raw))):
         raise RecordProjectionError(
             f"the tenant GUC {TENANT_GUC!r} cannot be installed: this connection "
             "is in AUTOCOMMIT mode, where a transaction-local set_config is "
@@ -12792,14 +12907,19 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
         with _ROLE_POSTURE_CACHE_LOCK:
             cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
     warm = cached is not _ROLE_POSTURE_MISSING
-    prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
+    with_cursor = graph_id is not None
     legacy_verify_ran = False
     if not _supports_combined_prologue(raw):
-        # Single-statement drivers (psycopg3's extended protocol, PGlite's
-        # prepared `query` RPC, or a bridge declaring the capability False)
-        # reject multi-statement + binds; keep the pre-#14524 two-statement
-        # prologue for them (correctness over one round trip; the production
-        # record driver is psycopg2).
+        # ⛔ POSITIVE CAPABILITY/INHERITANCE CHECK ONLY (#18007, #18008). An
+        # explicit declaration wins; otherwise only a connection positively
+        # identified as psycopg2 by inheritance takes the combined prologue.
+        # Every other handle keeps the pre-#14524 two-statement prologue:
+        # psycopg3 (and its application subclasses) uses the extended
+        # protocol, which rejects multi-statement + binds;
+        # `_PGliteRecordConnection` declares single-statement semantics; and
+        # any unknown / non-psycopg2 driver executes one parameterized
+        # statement per call. The separate verify still catches a lost GUC on
+        # every such driver.
         cursor.execute(_TENANT_SET_SQL, (org_id,))
         if warm:
             cursor.execute(TENANT_SCOPE_VERIFY_SQL)
@@ -12809,8 +12929,15 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
         legacy_verify_ran = True
         decoded = None
     else:
+        if with_cursor:
+            prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
+            prologue_params: tuple[Any, ...] = (org_id, graph_id)
+        else:
+            prologue_sql = (TENANT_GUC_SCOPE_WARM_SQL if warm
+                            else TENANT_GUC_SCOPE_SQL)
+            prologue_params = (org_id,)
         try:
-            cursor.execute(prologue_sql, (org_id, graph_id))
+            cursor.execute(prologue_sql, prologue_params)
         except Exception as exc:
             if (getattr(exc, "pgcode", None) == "42P01"
                     and RECORD_CURSOR_TABLE in str(exc)):
@@ -12823,7 +12950,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
                 ) from exc
             raise
         row = cursor.fetchone()
-        decoded = _decode_scope_row(row, warm=warm)
+        decoded = _decode_scope_row(row, warm=warm, with_cursor=with_cursor)
     cursor_checked = False
     cursor_row: Any = None
     if decoded is None:
@@ -14094,9 +14221,17 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     every graph before cutover — is unaffected; see
     :func:`_refuse_an_enumerated_replay`.
 
-    THE TENANT GUC (R6). The FIRST statement executed is
-    :data:`TENANT_GUC_SQL` — ``set_config('app.current_org_id', $1, true)`` —
-    carrying the SAME ``org_id`` the plan is about to project. That is the whole
+    THE TENANT GUC (R6). The FIRST statement executed is the tenant-scope
+    prologue: :data:`TENANT_GUC_SQL` (or the warm form) on the psycopg2
+    enumerated replay that consumes the `record_cursor` presence row,
+    :data:`TENANT_GUC_SCOPE_SQL` (or its warm form) on every scope-only path —
+    reads, ``position=False`` and an empty replay, which never reference the
+    allocator table (#18007); ``allocate=True`` takes the scope-only prologue
+    too, but its read-committed isolation guard runs one statement earlier, by
+    design — and :data:`_TENANT_SET_SQL` first
+    on every legacy driver (psycopg3, PGlite, unknown). Each carries
+    ``set_config('app.current_org_id', $1, true)`` with the SAME ``org_id`` the
+    plan is about to project. That is the whole
     mechanism by which RLS can be the record's tenancy boundary rather than a
     decoration, and it is placed HERE rather than in a caller for one reason:
     the org id the policies compare against and the org id written into the rows
@@ -14221,8 +14356,13 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     # prologue can also return the cursor presence row in the same round trip;
     # a seam override that does not populate it simply reports no prefetched
     # presence, and the separate `CURSOR_PRESENCE_SQL` probe runs as before.
+    needs_cursor_presence = bool(position and not allocate and records)
     _previous_graph_hint = getattr(_SCOPE_CALL_STATE, "graph_id", None)
-    _SCOPE_CALL_STATE.graph_id = graph_id
+    # Only an enumerated replay consumes the cursor presence row. Every other
+    # caller (read doors, `position=False`/SKOS-seed writes, `allocate=True`)
+    # gets the scope-only prologue, so the allocator table is never referenced
+    # where it was not referenced before #14524.
+    _SCOPE_CALL_STATE.graph_id = graph_id if needs_cursor_presence else None
     if hasattr(_SCOPE_CALL_STATE, "info"):
         del _SCOPE_CALL_STATE.info
     try:
@@ -14240,7 +14380,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     # row is the fact. #14524: a real driver connection's combined prologue
     # already returned the presence row (``cursor_checked``), so the probe does
     # not pay a second round trip there; the legacy doubles keep it.
-    if position and not allocate and records:
+    if needs_cursor_presence:
         _refuse_an_enumerated_replay(
             cursor, org_id, graph_id,
             presence_checked=bool(scope.get("cursor_checked")),

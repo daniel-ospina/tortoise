@@ -4397,6 +4397,8 @@ surfaces:
   - test_17758_empty_prior_guard.py
   - test_17817_a6_embedding_integrity.py
   - test_17817_slice1_bounded_execution.py
+  - test_17817_slice3_gate_coalescing.py
+  - test_17817_slice3_session_run_overlap.py
   - test_17844_mcp_get.py
   - test_17885_decision_menu.py
   # #9879: atomic point write — embedded/SDK concurrency, the overlapping
@@ -4556,6 +4558,9 @@ surfaces:
   - test_17495_mixed_acl_reconciliation_isolation.py
   - test_17507_cold_structural_edges.py
   - test_17511_cold_endpoint_doors.py
+  # #18001: supersede structural-edge transfer + cold-endpoint cache repair; the
+  # Postgres leg skips without TEST_RECORD_DB_URI and is armed in test-record-postgres.
+  - test_18001_supersede_structural_edges.py
   - test_17571_outcome_receipts_migration.py
   - test_17571_talking_point_outcomes.py
   - test_17582_permission_w2_enforcement.py
@@ -18817,6 +18822,7 @@ durations:
   test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_18001_supersede_structural_edges.py: 2.0  # new in #18001, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_9879_atomic_point_write.py: 2.0  # new in #9879, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17583_agent_permissions.py: 2.0  # DEFAULT_FAST_WEIGHT pending JUnit census
   test_17666_connected_agent_pg_concurrency.py: 2.0  # DEFAULT_FAST_WEIGHT pending JUnit census (skips without TEST_RECORD_DB_URI; armed in test-record-postgres)

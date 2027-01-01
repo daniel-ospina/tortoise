@@ -61,6 +61,7 @@ from typing import Any
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tests.test_record_projection import _assert_binds
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
@@ -122,7 +123,7 @@ class FakeCursor:
         values = list(params) if params is not None else None
         self._conn.executed.append((sql, values))
         self._conn.last_sql = sql
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc_set = params[0] if params else None
         if not sql.startswith(rp._JOURNAL_INSERT_PREFIX):
             return
@@ -157,7 +158,7 @@ class FakeCursor:
         return False
 
 
-class FakeConnection:
+class FakeConnection(Psycopg2ConnectionDouble):
     """A recording DB-API connection that forbids nothing but remembers all.
 
     `commits`/`rollbacks` are counted rather than raised so a test can assert

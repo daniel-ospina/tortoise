@@ -15287,16 +15287,17 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     value is the accurate one; the self-loop is reported under `edges_dropped`
     with the reason "self-loop on the old node". It counts every PRIMARY row
     the write removes from old, INCLUDING the delete-only rows (`edges_dropped`:
-    a self-loop, or a far endpoint that is the successor / carries none of the
-    four epistemic labels) that the writer also books as "transferred" while
-    creating nothing. The 2a-INPUT
+    a self-loop, or a far endpoint that is the successor) that the writer also
+    books as "transferred" while creating nothing. The 2a-INPUT
     mirrors are removed from old but excluded from this count (and from
     `edges_transferred`), because the writer's own counter excludes them.
     It is therefore NOT "the edges that arrive at the successor": those are
     `edges_created_at_new` + `edges_already_present_at_new`.
     `edges_remaining_at_old` is the complementary count — the edges incident to
     old that the write neither repoints nor removes (e.g. `related`, `TAGGED`,
-    `aboutSource`, an inbound `CORRECTS`, an `alreadyDecided` operator edge via
+    an inbound `CORRECTS`, an `alreadyDecided` operator edge, or a direct
+    IMPL/NAND whose far endpoint carries none of the four epistemic labels and
+    is therefore preserved at old by the writer — all reported via
     `edges_kept_attached`). Without it a caller cannot read the residual blast
     radius from any field. The `CORRECTS` edge the write ADDS is not included
     (it does not exist yet) — see `corrects_edge`.
@@ -15327,6 +15328,148 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     sdk._assert_lifecycle_guard(new_id, method="supersession", role="target")
     proj = sdk._get_proj()
     from tortoise.security import validate_rel_type
+
+    # #18001 record-armed preview parity: mirror the writer's read-only closure
+    # repair checks (fail closed on truncation/timeout/error) and build the
+    # record incident edges absent from the hot cache (cold old point or cold
+    # far endpoint). Those overlay edges enter the same leg classification
+    # below so preview counts match the real supersede.
+    record_read, successor_read = sdk._preview_supersede_cache_repair(
+        proj, old_id, new_id,
+    )
+    record_nodes: dict[tuple[str, str], Any] = {}
+    overlay_2a: list[tuple] = []
+    overlay_input: list[tuple] = []
+    overlay_direct: list[tuple] = []
+    overlay_struct: list[tuple] = []
+    record_overlay_count = 0
+    if record_read is not None:
+        record_nodes = {(n.label, n.key): n for n in record_read.nodes}
+
+        from tortoise.cache_projection import KEY_PROPERTY, hygiene_relations
+
+        def _record_props(label: str, key: str) -> dict:
+            node = record_nodes.get((label, key))
+            return dict(getattr(node, "props", None) or {})
+
+        def _graph_internal_id(label: str, key: str):
+            """Resolve a record endpoint to its resident graph node id, when
+            present, so overlay MERGE destinations compare against the graph's
+            own pre_out/pre_in keys (internal ids) instead of synthetic tags."""
+            prop = KEY_PROPERTY.get(label)
+            if not isinstance(key, str) or not key or not prop:
+                return None
+            rows = proj.g.query(
+                f"MATCH (n:{label} {{{prop}:$key}}) RETURN ID(n) LIMIT 1",
+                params={"key": key},
+            ).result_set
+            if rows:
+                return rows[0][0]
+            if label == "Source":
+                rows = proj.g.query(
+                    "MATCH (n:Source {url:$key}) RETURN ID(n) LIMIT 1",
+                    params={"key": key},
+                ).result_set
+                if rows:
+                    return rows[0][0]
+            return None
+
+        def _record_is_operator(label: str, key: str) -> bool:
+            props = _record_props(label, key)
+            return bool(props.get("is_operator")) or (
+                props.get("op_type") is not None)
+
+        def _label_from_list(labels) -> str | None:
+            for candidate in ("Point", "Subject", "Object", "Event",
+                              "Source", "Session"):
+                if candidate in (labels or ()):
+                    return candidate
+            return None
+
+        def _edge_sig(rel_type, src_label, src_key, tgt_label, tgt_key, idx):
+            idx_key = (
+                (0 if idx is None else idx)
+                if rel_type in ("IMPL", "NAND", "hasPart", "INPUT") else None
+            )
+            return (rel_type, src_label, src_key,
+                    tgt_label, tgt_key, idx_key)
+
+        graph_sigs = set()
+        for row in proj.g.query(
+            "MATCH (o:Point {id:$old})-[r]-() "
+            "WITH r, startNode(r) AS s, endNode(r) AS t "
+            "RETURN type(r), labels(s), "
+            "coalesce(s.id, s.eventId, s.name, s.url), "
+            "labels(t), coalesce(t.id, t.eventId, t.name, t.url), r.idx",
+            params={"old": old_id},
+        ).result_set:
+            g_type, s_labels, s_key, t_labels, t_key, g_idx = row
+            if g_type in ("HAS_KIND", "HAS_GENRE"):
+                continue
+            s_lbl = _label_from_list(s_labels)
+            t_lbl = _label_from_list(t_labels)
+            if s_lbl is None or t_lbl is None:
+                continue
+            graph_sigs.add(_edge_sig(
+                g_type, s_lbl, s_key, t_lbl, t_key, g_idx))
+
+        for rel in hygiene_relations(record_read.nodes, record_read.relations):
+            if rel.rel_type in ("HAS_KIND", "HAS_GENRE"):
+                continue
+            sig = _edge_sig(
+                rel.rel_type, rel.src_label, rel.src_key,
+                rel.tgt_label, rel.tgt_key, rel.idx)
+            if sig in graph_sigs:
+                continue
+            validate_rel_type(rel.rel_type)
+            record_overlay_count += 1
+            rid = ("record", rel.rel_type, rel.src_label, rel.src_key,
+                   rel.tgt_label, rel.tgt_key, rel.idx)
+            src_is_old = (rel.src_label == "Point"
+                          and rel.src_key == old_id)
+            tgt_is_old = (rel.tgt_label == "Point"
+                          and rel.tgt_key == old_id)
+            if (rel.rel_type == "INPUT" and src_is_old
+                    and _record_is_operator(rel.tgt_label, rel.tgt_key)):
+                overlay_input.append((
+                    rel.tgt_key, rel.idx,
+                    _record_props(rel.tgt_label, rel.tgt_key).get("label"),
+                    rid,
+                ))
+            elif (tgt_is_old
+                  and rel.rel_type in ("IMPL", "NAND", "hasPart")
+                  and _record_is_operator(rel.src_label, rel.src_key)):
+                overlay_2a.append((
+                    rel.src_key, rel.rel_type, rel.idx,
+                    _record_props(rel.src_label, rel.src_key).get("label"),
+                    rid,
+                ))
+            elif rel.rel_type in ("IMPL", "NAND") and (src_is_old or tgt_is_old):
+                if src_is_old and tgt_is_old:
+                    direction = "out"
+                    far_label, far_key = "Point", old_id
+                elif src_is_old:
+                    direction = "out"
+                    far_label, far_key = rel.tgt_label, rel.tgt_key
+                else:
+                    direction = "in"
+                    far_label, far_key = rel.src_label, rel.src_key
+                if not _record_is_operator(far_label, far_key):
+                    far_internal = _graph_internal_id(far_label, far_key)
+                    if far_internal is None:
+                        far_internal = ("record", far_label, far_key)
+                    overlay_direct.append((
+                        direction, rel.rel_type, far_key, (far_label,),
+                        far_internal, rid,
+                    ))
+            elif rel.rel_type in SUPERSEDE_STRUCTURAL_RELS and src_is_old:
+                tgt_internal = _graph_internal_id(rel.tgt_label, rel.tgt_key)
+                if tgt_internal is None:
+                    tgt_internal = ("record-target", rel.tgt_label, rel.tgt_key)
+                overlay_struct.append((
+                    rel.rel_type, rel.tgt_label, rel.tgt_key,
+                    tgt_internal, rid))
+
     created: list[dict] = []   # net-new 2a operator edges only (that leg is MERGE-backed;
                               # 2a-INPUT net-new lives in `mirror_created`, the
                               # 2a-DIRECT/2b legs in `merged` until split below)
@@ -15377,7 +15520,9 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
         params={"old_id": old_id},
     ).result_set
     _cand_ops = {row[0] for row in _cand_rows if isinstance(row[0], str)}
-    _slot_rows = proj.g.query(
+    _cand_ops |= {row[0] for row in overlay_2a}
+    _cand_ops |= {row[0] for row in overlay_input}
+    _slot_rows = (list(proj.g.query(
         "MATCH (op:Point) WHERE op.id IN $op_ids "
         "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
         "WITH op "
@@ -15387,7 +15532,13 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
         "RETURN op.id, p.id, r.idx, type(r)",
         params={"op_ids": sorted(_cand_ops), "old_id": old_id,
                 "new_id": new_id},
-    ).result_set if _cand_ops else []
+    ).result_set) if _cand_ops else [])
+    _slot_rows.extend(
+        (op_id, old_id, idx, rtype)
+        for op_id, rtype, idx, _lbl, _rid in overlay_2a)
+    _slot_rows.extend(
+        (op_id, old_id, idx, "INPUT")
+        for op_id, idx, _lbl, _rid in overlay_input)
     _slots: dict = {}
     _typed_pairs: set[tuple[str, str]] = set()
     for _op_id, _pid, _idx, _rtype in _slot_rows:
@@ -15414,11 +15565,12 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # any mutation (a raw/imported undeclared type is an injection primitive),
     # so the preview validates too. The writer MERGEs (idx-keyed), so an edge
     # the successor already carries is a no-op rather than a net-new one.
-    for op_id, rtype, idx, op_label, op_rid in proj.g.query(
+    two_a_rows = list(proj.g.query(
         "MATCH (op:Point {is_operator:true})-[r]->(o:Point {id:$old}) "
         "RETURN op.id, type(r), r.idx, op.label, ID(r)",
         params={"old": old_id},
-    ).result_set:
+    ).result_set) + overlay_2a
+    for op_id, rtype, idx, op_label, op_rid in two_a_rows:
         validate_rel_type(rtype)
         if op_label == "alreadyDecided":
             kept.append({"type": rtype, "from": op_id, "to": old_id,
@@ -15440,11 +15592,12 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # support source why.py reads). MERGE, so a mirror already at the successor
     # is a no-op. alreadyDecided operators keep their INPUT on the dead prior,
     # mirroring 2a.
-    for op_id, idx, op_label, op_rid in proj.g.query(
+    two_a_input_rows = list(proj.g.query(
         "MATCH (o:Point {id:$old})-[r:INPUT]->(op:Point {is_operator:true}) "
         "RETURN op.id, r.idx, op.label, ID(r)",
         params={"old": old_id},
-    ).result_set:
+    ).result_set) + overlay_input
+    for op_id, idx, op_label, op_rid in two_a_input_rows:
         if op_label == "alreadyDecided":
             # #6180: the retained mirror must be VISIBLE in the kept set, like
             # 2a's typed branch — the writer keeps it on the dead prior, and a
@@ -15470,27 +15623,40 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # validFrom is refused by the writer before it mutates anything, so the
     # preview must refuse it too (a `dry_run` that reports success on a write
     # that will raise is the fail-open direction of the same defect).
-    # Placed AFTER the 2a loop and BEFORE `succ_rows`: the writer validates
-    # every relationship type before its window guard, so an undeclared rel
-    # type must win in BOTH. Own query: `succ_rows` returns ID(n) only, kept
-    # separate from the window query above because its `[0]` indexing is used
-    # by the passes below.
-    win_rows = proj.g.query(
-        "MATCH (o:Point {id:$old}), (n:Point {id:$new}) "
-        "RETURN o.validFrom, n.validFrom, n.createdAt",
-        params={"old": old_id, "new": new_id},
+    # The writer validates relationship types before checking the window.
+    old_rows = proj.g.query(
+        "MATCH (n:Point {id:$id}) RETURN n.validFrom",
+        params={"id": old_id},
     ).result_set
-    if win_rows:
+    new_rows = proj.g.query(
+        "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.createdAt",
+        params={"id": new_id},
+    ).result_set
+    old_seed = record_nodes.get(("Point", old_id))
+    new_seed = record_nodes.get(("Point", new_id))
+    if successor_read is not None:
+        new_seed = next(
+            (node for node in successor_read.nodes
+             if node.label == "Point" and node.key == new_id),
+            new_seed,
+        )
+
+    if old_seed is not None and (not old_rows or "validFrom" in old_seed.props):
+        old_rows = [[old_seed.props.get("validFrom")]]
+    if new_seed is not None:
+        cached_start, cached_created_at = new_rows[0] if new_rows else (None, None)
+        new_rows = [[
+            new_seed.props.get("validFrom", cached_start),
+            new_seed.props.get("createdAt", cached_created_at),
+        ]]
+    if old_rows and new_rows:
         _supersede_window_end(
             old_id=old_id, new_id=new_id,
-            # EVERY node carrying the id — the writer stamps them all, so a
-            # first-row-only read would preview success on a write the
-            # writer refuses (the fail-open direction of this same defect).
-            old_vfs=[r[0] for r in win_rows],
-            valid_from=None,  # the MCP surface exposes no valid_from kwarg
-            stored_vf=win_rows[0][1],
-            successor_created_at=win_rows[0][2],
-            now=_now_iso(),   # the writer's clock, not a new one
+            old_vfs=[row[0] for row in old_rows],
+            valid_from=None,
+            stored_vf=new_rows[0][0],
+            successor_created_at=new_rows[0][1],
+            now=_now_iso(),
         )
     succ_rows = proj.g.query("MATCH (n:Point {id:$id}) RETURN ID(n)",
                             params={"id": new_id}).result_set
@@ -15519,10 +15685,10 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # repoint MERGE anchors on the label that ACTUALLY resolved each endpoint
     # (#8622 / #7902): a direct IMPL/NAND may connect ANY two of
     # :Point/:Subject/:Object/:Event (owner ruling #7813), so a far endpoint
-    # carrying any of the four is transferred to the successor. Only a far
-    # endpoint with NONE of them is a genuine delete-only — the writer's
-    # transfer needs a label to anchor on, cannot match, and the delete-leg
-    # removes the old edge.
+    # carrying any of the four is transferred to the successor. A far endpoint
+    # with NONE of them cannot be re-anchored, and since #18001 the writer
+    # PRESERVES that old edge (no delete, no repoint descriptor) — reported as
+    # kept_attached / still remaining at old, not dropped.
     seen_direct: set = set()
     for direction in ("out", "in"):
         if direction == "out":
@@ -15531,7 +15697,11 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
         else:
             dq = ("MATCH (t)-[r:IMPL|NAND]->(o:Point {id:$old}) "
                   "RETURN type(r), t.id, ID(t), labels(t), ID(r)")
-        direct_rows = proj.g.query(dq, params={"old": old_id}).result_set
+        direct_rows = list(proj.g.query(dq, params={"old": old_id}).result_set)
+        direct_rows.extend(
+            (rtype, tid, t_internal, t_labels, rid)
+            for d, rtype, tid, t_labels, t_internal, rid in overlay_direct
+            if d == direction)
         far_ids = [row[1] for row in direct_rows]
         op_ids = {r[0] for r in proj.g.query(
             "MATCH (p:Point) WHERE p.id IN $ids "
@@ -15543,28 +15713,34 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             seen_direct.add(rid)
             if tid in op_ids:
                 continue  # operator target — owned by 2a, never repointed
-            handled_old_edge_ids.add(rid)
             if tid == old_id:
+                handled_old_edge_ids.add(rid)
                 dropped.append({"type": rtype, "other": tid,
                                 "reason": "self-loop on the old node — its repoint is "
                                           "undone by the writer's in-pass delete-only"})
             elif tid == new_id:
+                handled_old_edge_ids.add(rid)
                 dropped.append({"type": rtype, "other": tid,
                                 "reason": "far endpoint IS the successor — delete-only"})
             elif not (set(t_labels or ()) & set(EPISTEMIC_LABELS)):
                 # #8622: the writer transferred this edge before #8622 only
                 # when the far endpoint was a :Point. It now resolves the
-                # label that carries the endpoint and transfers it — so a
-                # non-Point epistemic endpoint is NOT a drop. What remains
-                # delete-only is an endpoint carrying none of the four
-                # (a raw/legacy edge the write path itself refuses): the
-                # repoint has no label to anchor on, so nothing is created.
-                dropped.append({"type": rtype, "other": tid,
-                                "reason": "far endpoint carries none of "
-                                          ":Point/:Subject/:Object/:Event — the "
-                                          "repoint MERGE cannot match (old edge "
-                                          "removed)"})
+                # label that carries an epistemic endpoint and transfers it —
+                # so a non-Point epistemic endpoint is NOT a drop. A far
+                # endpoint carrying none of the four cannot be re-anchored;
+                # since #18001 the writer leaves that old edge in place (no
+                # delete, no repoint descriptor), so it is kept_attached and
+                # still counted by edges_remaining_at_old.
+                kept.append({
+                    "type": rtype,
+                    "from": old_id if direction == "out" else tid,
+                    "to": tid if direction == "out" else old_id,
+                    "reason": "far endpoint carries none of "
+                              ":Point/:Subject/:Object/:Event — the repoint "
+                              "cannot be anchored; old edge preserved",
+                })
             else:
+                handled_old_edge_ids.add(rid)
                 merged.append((
                     (rtype, direction, t_internal),
                     {"type": rtype,
@@ -15574,11 +15750,12 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
 
     # 2b — structural rels (the writer's own constant — never a local copy).
     for rel in SUPERSEDE_STRUCTURAL_RELS:
-        for rtype, tid, t_internal, rid in proj.g.query(
+        graph_struct_rows = list(proj.g.query(
             f"MATCH (o:Point {{id:$old}})-[r:{rel}]->(t) "
             "RETURN type(r), coalesce(t.id,t.eventId,t.name,t.url), ID(t), ID(r)",
             params={"old": old_id},
-        ).result_set:
+        ).result_set)
+        for rtype, tid, t_internal, rid in graph_struct_rows:
             handled_old_edge_ids.add(rid)
             if t_internal in succ_internals:
                 dropped.append({"type": rtype, "other": tid or new_id,
@@ -15586,6 +15763,17 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             else:
                 merged.append(((rtype, "out", t_internal),
                                {"type": rtype, "from": new_id, "to": tid}))
+        for rel_name, tgt_label, tgt_key, t_internal, rid in overlay_struct:
+            if rel_name != rel:
+                continue
+            handled_old_edge_ids.add(rid)
+            if ((tgt_label == "Point" and tgt_key == new_id)
+                    or t_internal in succ_internals):
+                dropped.append({"type": rel, "other": tgt_key or new_id,
+                                "reason": "far endpoint IS the successor — delete-only"})
+            else:
+                merged.append(((rel, "out", t_internal),
+                               {"type": rel, "from": new_id, "to": tgt_key}))
 
     # Collapse ONLY the MERGE-backed legs, keyed on the far node's INTERNAL id
     # (the writer MERGEs by node identity, not by logical id).
@@ -15615,6 +15803,9 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # hardcoding 1.
     n_old = proj.g.query("MATCH (n:Point {id:$old}) RETURN count(n)",
                          params={"old": old_id}).result_set[0][0]
+    if (n_old == 0 and record_read is not None
+            and ("Point", old_id) in record_nodes):
+        n_old = 1
     # Every edge still incident to old after the write removes the handled set.
     # The writer ADDS only `(new)-[:CORRECTS]->(old)` (reported separately), and
     # that edge does not exist yet, so it is correctly absent here.
@@ -15623,7 +15814,7 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
         "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "RETURN count(r)",
         params={"old": old_id},
-    ).result_set[0][0]
+    ).result_set[0][0] + record_overlay_count
     return _preview_result(
         "tortoise_supersede", "supersede",
         found=True,

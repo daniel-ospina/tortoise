@@ -353,6 +353,7 @@ SHARED_MODULES = (
     # (`tests/test_ci_selection.py::test_every_conftest_module_level_tests_import_is_shared`)
     # cannot see it and this registration has to be made by hand.
     "tests/_change_feed_isolation.py",
+    "tests/_record_driver_doubles.py",
     # #3590 round-5 review F4: the minted-identity id RESOLVER
     # (`tests/_node_ids.py`) replaced the retired `entity_name_id` derivation in
     # the tests that need "the id of this name", and it is imported ACROSS
