@@ -3052,6 +3052,54 @@ try {
       + 'variant is the record holding an identity the fold does not');
   }
 
+  // (9b) #18001 — every declared structural predicate is transferred, not
+  //      only the original about*/extractedFrom subset. Each id-addressed rel
+  //      rides the same MOVE plan as `aboutAction`/`wasDerivedFrom`, so one
+  //      Object target exercises the new descriptors against Postgres.
+  const movedRels = [
+    'aboutObject', 'aboutSource', 'references', 'consideredIn', 'selectedIn',
+    'dependsOn', 'hasPart', 'ownedBy', 'managedBy', 'authoredBy', 'access',
+    'realises', 'serves', 'performs', 'produces', 'memberOf', 'participatesIn',
+    'holdsRole', 'reportsTo', 'tests', 'wasDerivedFrom', 'aboutAction',
+  ];
+  const expandedMoved = await run('18001-expanded-transfer', [
+    { type: 'PointAdded', ts: '2026-10-25T00:09:01Z', id: 'p1',
+      point: { id: 'p1', content: 'old claim', status: 'live' } },
+    { type: 'PointAdded', ts: '2026-10-25T00:09:02Z', id: 'p2',
+      point: { id: 'p2', content: 'new claim', status: 'live' } },
+    { type: 'ObjectRegistered', ts: '2026-10-25T00:09:03Z', id: 'obj-18001',
+      name: 'Work', objectKind: 'other' },
+    ...movedRels.map((rel) => ({
+      type: rel === 'tests' ? 'DirectEdgeCreated' : 'EntityLinked',
+      ts: '2026-10-25T00:09:04Z',
+      id: `p1->obj-18001:${rel}`,
+      src: 'p1', tgt: 'obj-18001',
+      source_label: 'Point', source_id: 'p1', target_label: 'Object',
+      target_id: 'obj-18001', edge_type: rel,
+    })),
+    { type: 'PointSuperseded', ts: '2026-10-25T00:09:05Z', id: 'p1',
+      new_id: 'p2', valid_from: '2026-10-25T00:09:05Z',
+      valid_to: '2026-10-25T00:09:06Z', expired_at: '2026-10-25T00:09:06Z' },
+    // `tests` is a documented non-transferable contract (#17200) and is NOT
+    // emitted by the writer; omit it from the descriptor set while its creation
+    // row stays at the old point on the record route too.
+    ...movedRels.filter((rel) => rel !== 'tests').map((rel) => ({
+      type: 'DirectEdgeRepoint', ts: '2026-10-25T00:09:06Z',
+      id: `p1->p2:${rel}:obj-18001`,
+      src: 'p1', tgt: 'obj-18001', target_label: 'Object', edge_type: rel,
+    })),
+  ]);
+  const expandedNew = expandedMoved.filter((row) => row.src_key === 'p2');
+  const expandedOld = expandedMoved.filter((row) => row.src_key === 'p1');
+  const movedTypes = expandedNew.map((row) => row.rel_type).sort();
+  const wantTypes = movedRels.filter((rel) => rel !== 'tests').sort();
+  if (JSON.stringify(movedTypes) !== JSON.stringify(wantTypes)
+      || expandedOld.some((row) => row.rel_type !== 'tests')) {
+    throw new Error('#18001: expanded structural move failed — new='
+      + JSON.stringify(movedTypes) + ' want=' + JSON.stringify(wantTypes)
+      + ' old=' + JSON.stringify(expandedOld));
+  }
+
   // (10) #10303 (#10139, review P1) — the descriptor CARRIES the retired edge's
   //      attributes (`sdk.supersede_point` emits them FLAT) and the record must
   //      re-apply them, or ONE journal rebuilds into two different stores: the

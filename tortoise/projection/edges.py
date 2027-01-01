@@ -167,19 +167,18 @@ STRUCTURAL_REL_LABELS = {
     'aboutDocument': 'Source',
     'extractedFrom': 'Source',
 }
-# ⛔ `consideredIn` (#15147 S4) is deliberately NOT a row here, and this is a
-# decision rather than an omission. This map is `rel -> ONE label addressed by
-# that label's NATURAL key` — `stub_key` reads it to emit a supersede
-# `DirectEdgeRepoint`, and the name/handle about-seam reads it to scope a
-# resolution. `consideredIn` is written by `create_edge` (id/eventId-addressed)
-# and is carried by a `DirectEdgeCreated` descriptor whose label the producer
-# OBSERVED (`_record_structural_edge`), so replay resolves its endpoints through
-# the fold's `EPISTEMIC_LABELS` id sweep — `RECORD_ADDRESSABLE_EDGE_LABELS` — and
-# never through this map. A row here would claim a natural-key resolution and a
-# supersede transfer that do not exist for it: it is not in
-# `SUPERSEDE_STRUCTURAL_RELS`, so no repoint descriptor is ever emitted. The
-# target label it does have (`:Event`) is a property of the writer, not of this
-# vocabulary.
+# ⛔ `consideredIn` (#15147 S4) is deliberately NOT a row here. This map is
+# `rel -> ONE label addressed by that label's NATURAL key` — `stub_key` reads it
+# for the snapshot-derivable family, and the name/handle about-seam reads it to
+# scope a resolution. `consideredIn` is written by `create_edge`
+# (id/eventId-addressed) and is carried by a `DirectEdgeCreated` descriptor whose
+# label the producer OBSERVED (`_record_structural_edge`), so replay resolves
+# its endpoints through the fold's `EPISTEMIC_LABELS` id sweep —
+# `RECORD_ADDRESSABLE_EDGE_LABELS` — and never through this map. Since `#18001`
+# it IS transferred by `supersede_point` through the ID-ADDRESSED family
+# (`ID_ADDRESSED_STRUCTURAL_RELS`), where the descriptor carries the observed
+# target label (`:Event`) and addresses it by its own identity; a natural-key
+# row here would misclaim that resolution.
 
 #: The about* rels an ``EventRecorded`` record may carry replay links for
 #: (#8398). A subset of ``STRUCTURAL_REL_LABELS`` — ``extractedFrom`` is not an
@@ -1743,20 +1742,49 @@ def structural_edge_record_carrier(rel: str) -> str | None:
     return "record" if rel in RECORD_CARRIED_STRUCTURAL_RELS else None
 
 
+#: Declared structural predicates that a Point supersede deliberately does NOT
+#: transfer, each because its own contract pins the edge to the retired point:
+#:
+#:   * `related` — #5025 owner ruling (ONTOLOGY §3.2): the neutral association is
+#:     neither transferred nor resurrected;
+#:   * `tests` — #17200 contract: the link stays with the statement version
+#:     tested (a replacement is a different version);
+#:   * `hasMember` — CHOICE-SETS.md §6: membership belongs to the set identity
+#:     journaled on its source (`SetCreated`), so moving the bare edge would
+#:     detach the set from its record; the set writer owns those edges.
+#:
+#: ⛔ This is an EXCLUSION LIST, not the transfer set: the transfer set is the
+#: declared structural predicate vocabulary minus these three (#18001). Adding a
+#: new structural predicate therefore widens the transfer automatically instead
+#: of silently leaving it behind on the superseded point.
+NON_TRANSFERABLE_STRUCTURAL_RELS = frozenset({
+    "related", "tests", "hasMember",
+})
+
 #: The structural rels `TortoiseSDK.supersede_point`'s 2b leg MOVES from the old
-#: point to the successor live. Mirrored from the writer's own
-#: `sdk.SUPERSEDE_STRUCTURAL_RELS` (the single source of truth the MCP dry-run
-#: preview also imports) and pinned equal by
-#: `tests/test_9553_class4_structural_edge_records.py::test_the_supersede_transfer_set_matches_the_writer`.
+#: point to the successor live (#18001). ONE source of truth, derived from the
+#: declared structural predicate vocabulary (`STRUCTURAL_WRITE_PREDICATES`) —
+#: never a hand-picked subset — minus :data:`NON_TRANSFERABLE_STRUCTURAL_RELS`.
+#: `sdk.SUPERSEDE_STRUCTURAL_RELS` (which the MCP dry-run preview also imports)
+#: is this tuple, and `rebuild_all`'s `DirectEdgeCreated` fold reads the set
+#: through `_supersede_moved_rels`, so adding a declared structural predicate
+#: cannot silently stop being skipped on replay (or start being skipped when it
+#: is not moved).
 #:
 #: ⛔ WHY IT LIVES HERE. `rebuild_all`'s `DirectEdgeCreated` fold must not skip a
 #: creation whose endpoint was superseded UNLESS a supersede actually MOVED that
 #: edge — and leg 2b moves only the OUTGOING side. The fold cannot import
-#: `tortoise.sdk` (cycle), so the set is mirrored and drift-pinned.
-SUPERSEDE_TRANSFERRED_RELS = frozenset({
-    "aboutSubject", "aboutObject", "aboutAction", "aboutEvent",
-    "aboutPoint", "aboutDocument", "extractedFrom", "wasDerivedFrom",
-})
+#: `tortoise.sdk` (cycle), so the set is defined beside the vocabulary it derives
+#: from and drift-pinned by
+#: `tests/test_9553_class4_structural_edge_records.py::test_the_supersede_transfer_set_matches_the_writer`.
+SUPERSEDE_TRANSFERRED_RELS = frozenset(
+    STRUCTURAL_WRITE_PREDICATES - NON_TRANSFERABLE_STRUCTURAL_RELS
+)
+
+#: Ordered form of :data:`SUPERSEDE_TRANSFERRED_RELS` — deterministic iteration
+#: for every writer/preview loop. `sdk.SUPERSEDE_STRUCTURAL_RELS` re-exports this
+#: exact tuple object.
+SUPERSEDE_STRUCTURAL_RELS = tuple(sorted(SUPERSEDE_TRANSFERRED_RELS))
 
 #: The structural rels a supersede TRANSFERS whose target is addressed by the
 #: node's OWN `id`, not by a name/url natural key (#9836).
@@ -1793,7 +1821,9 @@ SUPERSEDE_TRANSFERRED_RELS = frozenset({
 #: pass-2 re-creates at OLD from the point's immutable snapshot. Neither of these
 #: is ever snapshot-recreated, so claiming membership would make the replay's
 #: delete-leg guard reason about a resurrection that does not exist.
-ID_ADDRESSED_STRUCTURAL_RELS = frozenset({"aboutAction", "wasDerivedFrom"})
+ID_ADDRESSED_STRUCTURAL_RELS = (
+    SUPERSEDE_TRANSFERRED_RELS - DERIVABLE_STRUCTURAL_RELS
+)
 
 #: label → HOW an ID-ADDRESSED descriptor's target is addressed (#9836): the
 #: label's OWN identity property. The pair the descriptor carries is
@@ -1859,6 +1889,9 @@ ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
 #: that reads a descriptor's `tgt` as a target key rather than as a bare node id.
 STRUCTURAL_REPOINT_RELS = (DERIVABLE_STRUCTURAL_RELS
                            | ID_ADDRESSED_STRUCTURAL_RELS)
+assert STRUCTURAL_REPOINT_RELS == SUPERSEDE_TRANSFERRED_RELS, (
+    "every transferred structural predicate must belong to exactly one "
+    "addressing family (derivable or id-addressed)")
 
 
 #: Logged once per relation, not once per write: the decline is a DECLARED gap

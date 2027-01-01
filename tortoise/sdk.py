@@ -268,6 +268,9 @@ from .projection import _graph_metadata_write_scope
 # must state what the store will HOLD — the transport model lives in the
 # projection package (one home), not in a second copy at this call site.
 from .projection import _stored_prop_value, _UNSTORED
+from .projection.edges import (
+    SUPERSEDE_STRUCTURAL_RELS as _EDGES_SUPERSEDE_STRUCTURAL_RELS,
+)
 from .projection.entities import (  # #3998: the declared :Source surface
     # #16965: publishable label set, one declaration for every Point/read leg
     PUBLISHABLE_PAYLOAD_LABELS,
@@ -1228,20 +1231,20 @@ _ID_RESOLVABLE_TYPES = "['string', 'integer', 'float', 'boolean']"
 # live.TERMINAL_EXCLUDED_STATUSES = TERMINAL_STATUS_VALUES | {deprecated}.
 STALE_TERMINAL_STATUSES = TERMINAL_EXCLUDED_STATUSES
 
-# The structural rels `supersede_point` transfers in its 2b leg (#122). Single
-# source of truth for the WRITER and for every mirror of it: the MCP dry-run
-# preview imports this name rather than re-listing the rels, so a rel added to
-# (or dropped from) the transfer cannot drift out of the preview. A superset of
-# `projection.edges.STRUCTURAL_REL_LABELS` (which carries only the
-# snapshot-derivable subset): `aboutAction` (Action dissolved in Ontology v3.0)
-# and `wasDerivedFrom` (A10 raw family) transfer but are never snapshot-recreated
-# — their repoint descriptor is keyed by the target's OWN `id` (or its `url`
-# for a `:Source`) under the label the transfer observed
-# (`projection.edges.ID_ADDRESSED_STRUCTURAL_RELS`, #9836), not by a natural key.
-SUPERSEDE_STRUCTURAL_RELS = (
-    'aboutSubject', 'aboutObject', 'aboutAction', 'aboutEvent',
-    'aboutPoint', 'aboutDocument', 'extractedFrom', 'wasDerivedFrom',
-)
+# The structural rels `supersede_point` transfers in its 2b leg (#122, #18001).
+# ONE source of truth: `projection.edges.SUPERSEDE_STRUCTURAL_RELS` — the
+# declared structural predicate vocabulary minus the three documented
+# non-transferable contracts (`related`, `tests`, `hasMember`). The MCP dry-run
+# preview and every replay leg read this same name/set, so a declared predicate
+# cannot silently fall out of the transfer (or out of replay) again.
+SUPERSEDE_STRUCTURAL_RELS = _EDGES_SUPERSEDE_STRUCTURAL_RELS
+
+#: Bounds for the record->cache repair `_hydrate_supersede_cache` runs before a
+#: supersede on a record-armed deployment. The neighbour cap matches the
+#: decision-neighbourhood bound; a truncated read refuses the supersede before
+#: any mutation rather than moving a partial edge set.
+_SUPERSEDE_HYDRATE_MAX_NEIGHBORS = 20_000
+_SUPERSEDE_HYDRATE_TIMEOUT_S = 5.0
 
 # Epic #902 W4 A0 — single-source valid-value sets for ingest() (consumed by
 # the SDK validation AND the MCP pre-validation so the two layers cannot
@@ -39764,6 +39767,79 @@ class TortoiseSDK:
             })
         return out
 
+    def _hydrate_supersede_cache(self, proj, old_id: str, new_id: str) -> None:
+        """Materialise a record-armed supersede's endpoints + moved edges (#18001).
+
+        On a record-armed deployment the hot cache is a partial projection: an
+        evicted point or an edge whose far endpoint is cold is absent from
+        FalkorDB while the record (`public.relation` / `public.point`) still
+        holds it. The 2a/2a-DIRECT/2b transfer legs enumerate the superseded
+        point's edges FROM THE GRAPH to emit their `DirectEdgeRepoint`
+        descriptors — so a cold endpoint makes that enumeration miss them, the
+        record never hears the move, and the edge survives only at the retired
+        point (live reads of the replacement show none). The graph MERGEs also
+        silently match nothing when the successor node is cold while the old
+        edge DELETE still runs, destroying the edge in the cache.
+
+        Repair the cache from the record BEFORE the guards/transfer read it:
+        the seed + full incident closure of the retired point (restores its
+        edges and their far endpoints), and the successor's seed when absent
+        (so the graph MERGE lands). This is a cache-only projection under the
+        replay lane; it invents no record and appends no journal line. Runs only
+        when the Postgres record scope is armed — embedded deployments have no
+        cold-node split. Fail CLOSED when the record is the only holder and the
+        repair cannot complete: silently proceeding is exactly the edge loss.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            return
+        org_id, graph_id = scope
+
+        def _resident(pid: str) -> bool:
+            rows = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN count(n)",
+                params={"id": pid},
+            ).result_set
+            return bool(rows and rows[0] and rows[0][0])
+
+        old_resident = _resident(old_id)
+        new_resident = _resident(new_id)
+        from . import cache_rehydrate
+
+        old_res = cache_rehydrate.hydrate_node_closure(
+            proj, org_id=org_id, graph_id=graph_id, label="Point",
+            key=old_id,
+            max_neighbors=_SUPERSEDE_HYDRATE_MAX_NEIGHBORS,
+            timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+            enforce_budget=False,
+            merge_relations_by_endpoints=True,
+        )
+        if old_res.truncated:
+            raise ValueError(
+                f"supersede_point: {old_id!r} has more incident relations than "
+                f"the cache repair can materialise "
+                f"({_SUPERSEDE_HYDRATE_MAX_NEIGHBORS}); refusing rather than "
+                "transferring a partial edge set")
+        if not old_res.hydrated and not old_resident:
+            raise ValueError(
+                f"supersede_point: {old_id!r} is not resident in the derived "
+                f"cache and could not be rehydrated from the record "
+                f"({old_res.reason}); refusing rather than losing its edges")
+        if not new_resident:
+            new_res = cache_rehydrate.hydrate_node_closure(
+                proj, org_id=org_id, graph_id=graph_id, label="Point",
+                key=new_id, max_neighbors=0,
+                timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+                enforce_budget=False,
+                merge_relations_by_endpoints=True,
+            )
+            if not new_res.hydrated or not _resident(new_id):
+                raise ValueError(
+                    f"supersede_point: successor {new_id!r} is not resident in "
+                    f"the derived cache and could not be rehydrated from the "
+                    f"record ({new_res.reason}); refusing rather than "
+                    "destroying the transferred edges")
+
     @_declares_live_write_lane("supersede_point")
     @_graph_mutation_clock_serialized
     @_cache_fold_disclosing
@@ -39963,6 +40039,13 @@ class TortoiseSDK:
                 _supersede_classes.get(old_id)):
             raise ValueError(_claim_class.supersede_refusal(
                 old_id=old_id, new_id=new_id))
+        # #18001: on a record-armed deployment, repair the hot cache from the
+        # record BEFORE any preflight/transfer query reads the superseded
+        # point's edges. A cold/evicted endpoint otherwise makes the edge
+        # enumeration miss the edge (no DirectEdgeRepoint emitted, record row
+        # stranded at the retired point) and the successor MERGE match nothing
+        # while the old-edge DELETE still runs.
+        self._hydrate_supersede_cache(proj, old_id, new_id)
         _prob_point_meta: dict | None = None
         if not _bypass_probabilistic_gate:
             from .probabilistic_supersession import (
@@ -41066,30 +41149,28 @@ class TortoiseSDK:
             # merge node using null property value") and a `{idx:null}` MATCH
             # never matches, so the null class must merge on the bare pattern
             # (type + endpoints), exactly as the 2a-DIRECT leg below does.
+            # #18001: ONE atomic MATCH(edge)+MATCH(destination) -> MERGE ->
+            # DELETE. The old shape ran the MERGE first and deleted the old
+            # edge unconditionally, so a cold/absent successor made the MERGE
+            # match nothing while the DELETE still destroyed the edge. Here a
+            # missing successor yields no matched row (nothing deleted) and the
+            # old edge survives; a present one moves in the same statement.
+            _op_params = {"op_id": op_id, "old_id": old_id, "new_id": new_id,
+                          "rid": rid}
             if idx is None:
-                proj.g.query(
-                    f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$new_id}}) "
-                    f"MERGE (op)-[:{edge_type}]->(new)",
-                    params={"op_id": op_id, "new_id": new_id},
-                )
+                _op_merge = f"MERGE (op)-[nr:{edge_type}]->(new)"
             else:
-                proj.g.query(
-                    f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$new_id}}) "
-                    f"MERGE (op)-[:{edge_type} {{idx:$idx}}]->(new)",
-                    params={"op_id": op_id, "new_id": new_id, "idx": idx},
-                )
-            # Delete the old edge by IDENTITY, never by an `{idx:$idx}` pattern:
-            # at idx null such a pattern matches nothing (the edge would be
-            # stranded), and even at a known idx the identity is the precise
-            # key. The 2a-INPUT leg and the rebuild replay already delete by
-            # `ID(r)`; 2a now matches them.
-            proj.g.query(
+                _op_params["idx"] = idx
+                _op_merge = f"MERGE (op)-[nr:{edge_type} {{idx:$idx}}]->(new)"
+            _op_moved = proj.g.query(
                 f"MATCH (op:Point {{id:$op_id}})-[r:{edge_type}]->"
-                f"(old:Point {{id:$old_id}}) "
-                f"WHERE ID(r) = $rid DELETE r",
-                params={"op_id": op_id, "old_id": old_id, "rid": rid},
-            )
-            transferred += 1
+                f"(old:Point {{id:$old_id}}), (new:Point {{id:$new_id}}) "
+                f"WHERE ID(r) = $rid {_op_merge} "
+                "WITH r, nr DELETE r RETURN count(nr)",
+                params=_op_params,
+            ).result_set
+            if _op_moved and _op_moved[0] and _op_moved[0][0]:
+                transferred += 1
 
         # 2a-INPUT (#6180): the operator's reverse INPUT mirror follows its
         # support source onto the successor. MERGE, like 2a — a successor
@@ -41109,23 +41190,21 @@ class TortoiseSDK:
             # #6180 null-idx leg: the mirror may carry no idx (see 2a) — merge
             # on the bare pattern then, because `{idx:null}` is refused by
             # MERGE and never matched by MATCH.
+            # #18001: atomic move (see 2a above) — never delete the mirror
+            # when the successor node is absent.
+            _in_params = {"old_id": old_id, "op_id": op_id,
+                          "new_id": new_id, "rid": rid}
             if idx is None:
-                proj.g.query(
-                    "MATCH (new:Point {id:$new_id}), (op:Point {id:$op_id}) "
-                    "MERGE (new)-[:INPUT]->(op)",
-                    params={"new_id": new_id, "op_id": op_id},
-                )
+                _in_merge = "MERGE (new)-[ni:INPUT]->(op)"
             else:
-                proj.g.query(
-                    "MATCH (new:Point {id:$new_id}), (op:Point {id:$op_id}) "
-                    "MERGE (new)-[:INPUT {idx:$idx}]->(op)",
-                    params={"new_id": new_id, "op_id": op_id, "idx": idx},
-                )
+                _in_params["idx"] = idx
+                _in_merge = "MERGE (new)-[ni:INPUT {idx:$idx}]->(op)"
             proj.g.query(
                 "MATCH (old:Point {id:$old_id})-[ri:INPUT]->"
-                "(op:Point {id:$op_id}) "
-                "WHERE ID(ri) = $rid DELETE ri",
-                params={"old_id": old_id, "op_id": op_id, "rid": rid},
+                "(op:Point {id:$op_id}), (new:Point {id:$new_id}) "
+                f"WHERE ID(ri) = $rid {_in_merge} "
+                "WITH ri, ni DELETE ri RETURN count(ni)",
+                params=_in_params,
             )
 
         # 2a-DIRECT (epic #902 §8 / plan §5.3 review fix): transfer
@@ -41234,45 +41313,40 @@ class TortoiseSDK:
                 # the transfer cannot be performed — the delete-leg below still
                 # runs, mirroring the pre-#7902 "no such endpoint" outcome
                 # WITHOUT the silent hope that a :Point match existed.
-                if new_label is not None and tid_label is not None:
-                    if direction == "out":
-                        mq = (f"MATCH (new:{new_label} {{id:$new_id}}), "
-                              f"(t:{tid_label} {{id:$tid}}) "
-                              f"MERGE (new)-[nr:{rtype}]->(t)")
-                    else:
-                        mq = (f"MATCH (t:{tid_label} {{id:$tid}}), "
-                              f"(new:{new_label} {{id:$new_id}}) "
-                              f"MERGE (t)-[nr:{rtype}]->(new)")
-                    proj.g.query(mq, params={"new_id": new_id, "tid": tid})
-                    _keep = {k: v for k, v in rdict.items()
-                             if k in DIRECT_EDGE_ATTR_KEYS}
-                    if direction == "out":
-                        _a_label, _b_label = new_label, tid_label
-                    else:
-                        _a_label, _b_label = tid_label, new_label
-                    proj.g.query(
-                        f"MATCH (a:{_a_label} {{id:$a}})-[r:{rtype}]->"
-                        f"(b:{_b_label} {{id:$b}}) SET r += $attrs",
-                        params={"a": (tid if direction == "in" else new_id),
-                                "b": (new_id if direction == "in" else tid),
-                                "attrs": _keep},
-                    )
-                # Delete the OLD edge by its internal id (precision),
-                # constrained to the old point's incident edges (REVIEW-FIX
-                # P2: never graph-wide — internal ids may be reused).
+                if new_label is None or tid_label is None:
+                    # #18001: an unresolvable endpoint cannot be re-anchored;
+                    # leave the old edge in place rather than delete it (the
+                    # old shape deleted it unconditionally, losing the edge).
+                    continue
+                _keep = {k: v for k, v in rdict.items()
+                         if k in DIRECT_EDGE_ATTR_KEYS}
+                # #18001: ONE atomic statement — MATCH(old edge)+MATCH(new
+                # successor) -> MERGE the new edge -> carry attrs -> DELETE the
+                # old edge by identity. A missing successor matches no row, so
+                # nothing is created AND nothing is deleted (zero lost edges).
+                _m_params = {"old_id": old_id, "new_id": new_id, "tid": tid,
+                             "rid": rid}
+                _m_carry = ""
+                if _keep:
+                    _m_params["attrs"] = _keep
+                    _m_carry = "SET nr += $attrs "
                 if direction == "out":
-                    proj.g.query(
-                        f"MATCH (old:Point {{id:$old_id}})-[r:{rtype}]->() "
-                        f"WHERE ID(r) = $rid DELETE r",
-                        params={"rid": rid, "old_id": old_id},
-                    )
+                    mq = (f"MATCH (old:Point {{id:$old_id}})-[r:{rtype}]->"
+                          f"(t:{tid_label} {{id:$tid}}), "
+                          f"(new:{new_label} {{id:$new_id}}) "
+                          f"WHERE ID(r) = $rid "
+                          f"MERGE (new)-[nr:{rtype}]->(t) "
+                          f"WITH r, nr {_m_carry}DELETE r RETURN count(nr)")
                 else:
-                    proj.g.query(
-                        f"MATCH ()-[r:{rtype}]->(old:Point {{id:$old_id}}) "
-                        f"WHERE ID(r) = $rid DELETE r",
-                        params={"rid": rid, "old_id": old_id},
-                    )
-                transferred += 1
+                    mq = (f"MATCH (t:{tid_label} {{id:$tid}})-[r:{rtype}]->"
+                          f"(old:Point {{id:$old_id}}), "
+                          f"(new:{new_label} {{id:$new_id}}) "
+                          f"WHERE ID(r) = $rid "
+                          f"MERGE (t)-[nr:{rtype}]->(new) "
+                          f"WITH r, nr {_m_carry}DELETE r RETURN count(nr)")
+                _moved = proj.g.query(mq, params=_m_params).result_set
+                if _moved and _moved[0] and _moved[0][0]:
+                    transferred += 1
 
         # 2b. Transfer plain structural edges (#122) — about*, extractedFrom, wasDerivedFrom, etc.
         # These edges connect the Point to entities (Subject, Object, Source, etc.)
@@ -41348,7 +41422,19 @@ class TortoiseSDK:
                 f"properties(r)",
                 params={"old_id": old_id},
             ).result_set
+            _seen_targets: dict = {}
             for row in struct_rows:
+                # #18001: duplicate parallel old edges (raw write / legacy)
+                # share a target's internal id. The first row's combined MATCH
+                # moves and deletes EVERY old parallel edge to that target, so
+                # later rows must not re-run the query (it would find no old
+                # edge and log a false "not moved"); they still book the
+                # old-side row count the writer has always reported.
+                if row[0] in _seen_targets:
+                    _seen_targets[row[0]] += 1
+                    transferred += 1
+                    continue
+                _seen_targets[row[0]] = 1
                 # Row shape: [internal id, logical id, labels, properties,
                 # edge properties] —
                 # #2489 extends the SELECT with properties(target) so the shared
@@ -41568,23 +41654,35 @@ class TortoiseSDK:
                 # empty map is not writable by FalkorDB and the projection degrades
                 # it to null with a #7369 warning, so the empty case must stay a
                 # plain MERGE with no `attrs` key at all.
-                _params = {"new_id": new_id, "tid": target_graph_id}
+                _params = {"old_id": old_id, "new_id": new_id,
+                           "tid": target_graph_id}
                 _carry = ""
                 if edge_props:
                     _carry = "ON CREATE SET nr += $attrs"
                     _params["attrs"] = edge_props
-                proj.g.query(
-                    f"MATCH (new:Point {{id:$new_id}}), (t) WHERE id(t) = $tid "
-                    f"MERGE (new)-[nr:{rel}]->(t) {_carry}",
+                # #18001: ONE atomic statement — MATCH the old edge AND a
+                # resident successor -> MERGE the new edge (carrying attrs ON
+                # CREATE) -> DELETE the old edge in the same query. The old
+                # shape ran the MERGE and then an independent DELETE, so a
+                # cold/absent successor made the MERGE a silent no-op while the
+                # DELETE destroyed the edge. Here a missing successor matches no
+                # row, so the old edge SURVIVES (record markers stay honest).
+                _moved = proj.g.query(
+                    f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t), "
+                    f"(new:Point {{id:$new_id}}) "
+                    f"WHERE id(t) = $tid "
+                    f"MERGE (new)-[nr:{rel}]->(t) {_carry} "
+                    "WITH r, nr DELETE r RETURN count(nr)",
                     params=_params,
-                )
-                # Delete old edge (match by exact internal node id)
-                proj.g.query(
-                    f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t) WHERE id(t) = $tid "
-                    f"DELETE r",
-                    params={"old_id": old_id, "tid": target_graph_id},
-                )
-                transferred += 1
+                ).result_set
+                if _moved and _moved[0] and _moved[0][0]:
+                    transferred += 1
+                else:
+                    _logger.warning(
+                        "supersede_point: %s edge %s->%s not moved — the "
+                        "successor %s is not resident in the derived cache; "
+                        "the old edge is preserved (#18001)",
+                        rel, old_id, target_graph_id, new_id)
 
         if _reconciliation is not None:
             _reconciliation.apply(proj)

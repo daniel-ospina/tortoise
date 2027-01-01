@@ -566,15 +566,15 @@ def test_a_supersede_does_not_drop_a_structural_edge_the_live_graph_kept(edge_sd
 
     `DirectEdgeCreated`'s fold skipped every creation whose endpoint had been
     superseded, arguing that supersede had already moved the edge and journaled
-    a repoint. That is true only for the rels supersede MOVES — for
-    `dependsOn`/`ownedBy`/… it never touches the edge, so LIVE keeps it at the
-    old point and the skip made `rebuild_all` drop it. Measured before the gate:
-    `dependsOn` live at old, rebuild → gone.
+    a repoint. That is true only for the rels supersede MOVES — for a
+    non-transferable rel like `related` (#5025) it never touches the edge, so
+    LIVE keeps it at the old point and the skip made `rebuild_all` drop it.
+    Measured before the gate: `related` live at old, rebuild → gone.
     """
     sdk, _journal = edge_sdk
     ids = _world(sdk)
     proj = sdk._get_proj()
-    assert proj.create_edge(ids["p1"], ids["p2"], "dependsOn") is True
+    assert proj.create_edge(ids["p1"], ids["p2"], "related") is True
     successor = sdk._create_point("claim", "class 4 successor", pointKind="statement")
     sdk._supersede_point(ids["p1"], successor["id"])
 
@@ -584,7 +584,7 @@ def test_a_supersede_does_not_drop_a_structural_edge_the_live_graph_kept(edge_sd
             params={"p": pid}).result_set}
 
     live_old = outgoing(ids["p1"])
-    assert "dependsOn" in live_old, live_old
+    assert "related" in live_old, live_old
     proj.rebuild_all(str(edge_sdk[1].parent), confirm_destructive=True)
     assert outgoing(ids["p1"]) == live_old, (
         "a rebuild dropped an edge the live graph still holds at the superseded "

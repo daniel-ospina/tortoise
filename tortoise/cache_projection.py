@@ -5224,7 +5224,8 @@ def node_statement(node: RecordNode) -> Statement:
     return Statement(cypher=cypher, params=params, dropped_vectors=dropped)
 
 
-def relation_statement(rel: RecordRelation) -> Statement:
+def relation_statement(rel: RecordRelation, *,
+                       by_endpoints: bool = False) -> Statement:
     """Materialize ONE edge, resolving both endpoints by `(label, key)`.
 
     The predicate is interpolated into the query STRUCTURE
@@ -5274,11 +5275,24 @@ def relation_statement(rel: RecordRelation) -> Statement:
         # statement did not write. An edge has no width narrowing to describe, so the
         # marker is never re-added here.
         props.pop(VERBATIM_MARKER, None)
-    cypher = (
-        f"MATCH (src:{rel.src_label} {{{src_kp}:$src_key}}), "
-        f"(tgt:{rel.tgt_label} {{{tgt_kp}:$tgt_key}}) "
-        f"MERGE (src)-[r:{rel.rel_type} {{idx:$idx}}]->(tgt) SET r += $props"
-    )
+    if by_endpoints:
+        # #18001: idempotent endpoint merge for the supersede cache repair.
+        # Live structural edges (create_edge/create_about_edge) are minted as
+        # bare relationships with NO `idx` property, while public.relation
+        # stores idx=0 — so `MERGE ... {idx:$idx}` would mint a SECOND parallel
+        # edge beside an existing live one. Matching on the endpoints alone
+        # merges onto whichever relationship is there without duplicating it.
+        cypher = (
+            f"MATCH (src:{rel.src_label} {{{src_kp}:$src_key}}), "
+            f"(tgt:{rel.tgt_label} {{{tgt_kp}:$tgt_key}}) "
+            f"MERGE (src)-[r:{rel.rel_type}]->(tgt) SET r += $props"
+        )
+    else:
+        cypher = (
+            f"MATCH (src:{rel.src_label} {{{src_kp}:$src_key}}), "
+            f"(tgt:{rel.tgt_label} {{{tgt_kp}:$tgt_key}}) "
+            f"MERGE (src)-[r:{rel.rel_type} {{idx:$idx}}]->(tgt) SET r += $props"
+        )
     return Statement(cypher=cypher, params={
         "src_key": rel.src_key, "tgt_key": rel.tgt_key, "idx": rel.idx,
         "props": props,

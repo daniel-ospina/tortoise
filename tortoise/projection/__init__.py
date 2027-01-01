@@ -22302,10 +22302,11 @@ class FalkorProjection(
             # (`tortoise/journal_fold.py`); its premise is TRUE for exactly
             # three families: direct IMPL/NAND (2a), the derivable structural
             # rels (2b natural-key descriptors), and since #9836 the
-            # ID_ADDRESSED_STRUCTURAL_RELS (aboutAction/wasDerivedFrom) — the
-            # two structural families' union IS STRUCTURAL_REPOINT_RELS. Every
-            # other rel (#9553 class 4: ownedBy/hasPart/dependsOn) is kept at
-            # the old point live, so the kernel must not drop it.
+            # ID_ADDRESSED_STRUCTURAL_RELS (#18001: every other DECLARED
+            # structural predicate) — the two structural families' union IS
+            # STRUCTURAL_REPOINT_RELS. Only the documented non-transferable rels
+            # (`NON_TRANSFERABLE_STRUCTURAL_RELS`: related/tests/hasMember) are
+            # kept at the old point live, so the kernel must not drop them.
             for op in journal_fold_state.direct_edge_ops:
                 _kind = op.kind
                 ev = op.event

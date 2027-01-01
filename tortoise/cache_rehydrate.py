@@ -644,7 +644,9 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                          key: str, max_neighbors: int | None = None,
                          timeout_s: float | None = None, conn: Any = None,
                          tenant_id: str | None = None,
-                         record_usage: bool = True) -> RehydrateResult:
+                         record_usage: bool = True,
+                         enforce_budget: bool = True,
+                         merge_relations_by_endpoints: bool = False) -> RehydrateResult:
     """Read a node's seed + closed 1-hop closure from the record into the cache.
 
     The record transaction is read-only and tenant-scoped; the only write is
@@ -663,7 +665,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     from .record_serve import ENTITY_UNION_LABELS
 
     _count("attempts")
-    if _org_over_rehydration_budget(org_id):
+    if enforce_budget and _org_over_rehydration_budget(org_id):
         _count("skipped_over_budget")
         return RehydrateResult(False, reason="over_budget")
     if label not in ENTITY_UNION_LABELS:
@@ -813,7 +815,38 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                 _omit_graph_embedding(n) if n.label in retired_labels else n
                 for n in written_nodes
             ]
-        plan = record_plan(written_nodes, filtered_relations)
+        if merge_relations_by_endpoints:
+            from .cache_projection import ProjectionPlan, relation_statement
+            from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+
+            _bare_rels = set(STRUCTURAL_WRITE_PREDICATES) | {"extractedFrom"}
+
+            def _is_operator(coord):
+                node = nodes_by_coord.get(coord)
+                props = getattr(node, "props", None) or {}
+                return bool(props.get("is_operator")) or (
+                    props.get("op_type") is not None)
+
+            def _by_endpoints(rel):
+                # Structural-lane edges are minted live as BARE relationships
+                # (no `idx`), while public.relation always carries idx=0 — an
+                # idx-keyed MERGE would mint a parallel twin beside a resident
+                # live edge. Operator edges DO key on idx, so they keep the
+                # standard statement.
+                return (rel.rel_type in _bare_rels
+                        and not _is_operator((rel.src_label, rel.src_key))
+                        and not _is_operator((rel.tgt_label, rel.tgt_key)))
+
+            _node_plan = record_plan(written_nodes, ())
+            _rel_stmts = tuple(
+                relation_statement(rel, by_endpoints=_by_endpoints(rel))
+                for rel in filtered_relations)
+            plan = ProjectionPlan(
+                statements=_node_plan.statements + _rel_stmts,
+                nodes=_node_plan.nodes,
+                relations=tuple(filtered_relations))
+        else:
+            plan = record_plan(written_nodes, filtered_relations)
         graph = getattr(proj, "g", None)
         if graph is None:
             raise RuntimeError("projection has no graph handle")
@@ -824,7 +857,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
 
         point_ids = [node.key for node in written_nodes
                      if node.label == "Point"]
-        if _org_over_rehydration_budget(org_id):
+        if enforce_budget and _org_over_rehydration_budget(org_id):
             _count("skipped_over_budget")
             return RehydrateResult(False, reason="over_budget")
         with _replay_write_scope():

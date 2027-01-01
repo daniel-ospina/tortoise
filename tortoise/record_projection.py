@@ -7575,8 +7575,20 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: old epistemic-only sweep boundary as this family's boundary is what made the
 #: earlier revision decline the descriptor and leave the row behind while live
 #: moved the edge.
-_ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset(
-    {"aboutAction", "wasDerivedFrom"})
+_ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset({
+    # #18001: every DECLARED structural predicate in the id-addressed transfer
+    # family — the set is the transfer vocabulary minus the snapshot-derivable
+    # rels (which resolve by their natural replay key through
+    # `_STRUCTURAL_REL_LABELS`) and minus the documented non-transferable
+    # contracts (`related` #5025, `tests` #17200, `hasMember` CHOICE-SETS).
+    # Restated here because this module is loaded standalone by the PGlite
+    # harness; pinned equal to `projection.edges.ID_ADDRESSED_STRUCTURAL_RELS`
+    # by `tests/test_9836_id_addressed_repoint.py`.
+    "aboutAction", "aboutSource", "access", "authoredBy", "consideredIn",
+    "dependsOn", "hasPart", "holdsRole", "managedBy", "memberOf", "ownedBy",
+    "participatesIn", "performs", "produces", "realises", "references",
+    "reportsTo", "selectedIn", "serves", "wasDerivedFrom",
+})
 _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
