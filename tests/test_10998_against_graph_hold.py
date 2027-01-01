@@ -421,6 +421,40 @@ class TestReviewRegressions:
         assert len(_held_against_graph(result)) == 1, result["held"]
         assert result["stats"]["held_against_graph"] == 1
 
+    def test_an_owed_update_point_is_held_not_committed(self):
+        content = "gym at 5pm"
+        embed = _embed(points=[{
+            "content": content, "pointKind": "statement",
+            "about_entities": ["gym"]}])
+        derived = self._derived_keys(embed)
+        search = _armed_lookup(
+            derived=derived, ran=[],
+            points=[{"id": "pt_prior", "content": "gym at 6pm",
+                     "kind": "statement"}])
+        result = v2.execute_embed(
+            embed, search, session_id="s1", session_date="2026-06-16")
+        assert result["payload"]["points"] == []
+        assert result["supersessions"] == []
+        assert len(_held_against_graph(result)) == 1, result["held"]
+        assert result["stats"]["held_against_graph"] == 1
+
+    def test_a_resolved_update_still_commits(self):
+        content = "gym at 5pm"
+        embed = _embed(points=[{
+            "content": content, "pointKind": "statement",
+            "about_entities": ["gym"]}])
+        derived = self._derived_keys(embed)
+        result = v2.execute_embed(
+            embed,
+            _armed_lookup(
+                derived=derived, ran=derived,
+                points=[{"id": "pt_prior", "content": "gym at 6pm",
+                         "kind": "statement"}]),
+            session_id="s1", session_date="2026-06-16")
+        assert len(result["payload"]["points"]) == 1
+        assert result["payload"]["points"][0]["reason"] == "REVISES"
+        assert result["held"] == []
+
     def test_a_held_retained_point_cannot_be_minted_from_its_raw_ref(
             self, monkeypatch):
         """A retention rewrite changes `content`, not what the operator names."""

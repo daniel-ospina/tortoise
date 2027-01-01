@@ -20628,6 +20628,19 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             **({"near_miss": decision.near_miss} if decision.near_miss else {}),
         })
         pid = _content_id("pt", content)
+        # ⛔ The queried candidate is the PRE-write text: `_derive_queries` ran
+        # on the raw content, before `_write_span` clamped it to `_MAX_CONTENT`
+        # and before `_retain_dropped_state_value` rewrote it. The hold gate
+        # covers BOTH emitting arms (ADD and UPDATE/REVISES, which also writes a
+        # brand-new payload Point + supersession edge) — a NOOP/MERGE emits no
+        # point and rests on a prior that WAS found.
+        _point_query_text = _candidate_query_text("point", _raw_content)
+        if (_ag_armed
+                and decision.decision in ("ADD", "UPDATE")
+                and _failure_policy.owed_but_unrun(
+                    search, _query_key("point", _point_query_text))):
+            _hold_point_against_graph(p, content, _ag_hold_reason)
+            continue
         if decision.decision == "NOOP":
             # D4: no payload point — the record rides result["noops"] and
             # the eval write path stamps duplicates + the CONTAINS link.
@@ -20735,18 +20748,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                                 "value change)"})
         else:
             reason = "NEW"
-            # ⛔ The queried candidate is the PRE-write text: `_derive_queries`
-            # ran on the raw content, before `_write_span` clamped it to
-            # `_MAX_CONTENT` and before `_retain_dropped_state_value` rewrote
-            # it. Asking about the written text missed the derived key for a
-            # >1000-char or retained point and committed unchecked (#10998
-            # review).
-            _point_query_text = _candidate_query_text("point", _raw_content)
-            if (_ag_armed
-                    and _failure_policy.owed_but_unrun(
-                        search, _query_key("point", _point_query_text))):
-                _hold_point_against_graph(p, content, _ag_hold_reason)
-                continue
             link_before_create.append(_failure_policy.created_record(
                 f"point '{content[:60]}'",
                 query_ran=_candidate_covered(
