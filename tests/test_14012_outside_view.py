@@ -48,11 +48,21 @@ class _Cursor:
     def execute(self, sql: str, params=None) -> None:
         params = params or ()
         self.executed.append((sql, params))
+        if "set_config" in sql:
+            # #14524 combined prologue: sets the GUC and reads it back in one
+            # round trip; the legacy single-statement verify still exists.
+            self._org = params[0] if params else None
+            if "pg_roles" in sql:
+                self._last = [{"tenant": self._org, "bypassing": False,
+                               "cursor_seq": None, "cursor_mode": None}]
+            else:
+                self._last = []
+            return
         if "bypassing" in sql:
             # `record_projection.TENANT_SCOPE_SQL` — the scope read-back.
             self._last = [{"tenant": self._org, "bypassing": False}]
             return
-        if "set_config" in sql or "current_setting" in sql:
+        if "current_setting" in sql:
             self._org = params[0] if params else None
             self._last = []
             return
