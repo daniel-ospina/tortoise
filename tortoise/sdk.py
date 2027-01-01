@@ -96563,9 +96563,9 @@ class TortoiseSDK:
         # reserved ACTOR keys (`initiated_by` and siblings), which the sanitizer
         # would also have stripped. Drop them all, as `_create_entity` drops
         # point/payload on its own route.
-        for _emit_name in (*_RESERVED_ENVELOPE_PROPS, *_RESERVED_EMIT_CALL_PROPS,
-                           *_RESERVED_ACTOR_PROPS):
-            ev.pop(_emit_name, None)
+        _drop_reserved_emit_props(ev)
+        for _actor_key in _keys_matching_names(ev, _RESERVED_ACTOR_PROPS):
+            ev.pop(_actor_key, None)
         # #5140 P1: the documents METER KEY is not caller-writable IN THE
         # DEMOTION DIRECTION. Runs BEFORE the journal append below, so a
         # refused write leaves no record to replay.
