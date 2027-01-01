@@ -35,6 +35,7 @@ __all__ = [
     "REASON_EVICTION_PARTIAL_CACHE",
     "REASON_PROJECTION_STORAGE_PRESSURE",
     "REASON_PROJECTION_UNAVAILABLE",
+    "declaration_is_partial",
     "projection_status",
     "unavailable_status",
 ]
@@ -174,6 +175,24 @@ def _derive(*, sdk: Any, org: Mapping[str, Any]) -> dict[str, Any]:
             reason=REASON_EVICTION_PARTIAL_CACHE,
         )
     return _status()
+
+
+def declaration_is_partial(sdk: Any) -> bool:
+    """Whether the graph's residency declaration is PARTIAL (#18042).
+
+    The same probe ``projection_status`` uses (gated on ``TORTOISE_RESIDENCY``,
+    fail-safe: a probe that cannot answer is never a degradation claim), exposed
+    so a read that must decide *"is an empty hot answer a residency miss?"*
+    asks ONE declaration reader rather than re-reading the marker.
+    """
+    try:
+        proj = getattr(sdk, "_proj", None)
+        g = getattr(proj, "g", None) if proj is not None else None
+        if g is None:
+            return False
+        return _declaration_is_partial(proj, g)
+    except Exception:
+        return False
 
 
 def projection_status(
