@@ -316,6 +316,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
+  constants as fsConstants,
   appendFileSync,
   chmodSync,
   closeSync,
@@ -6492,7 +6494,7 @@ export async function flushSpool(
     // defect. ⛔ ALSO RE-CHECKED HERE FROM DISK, like Python's report-time check
     // in `capture_spool.py`: any arm that wrote the marker yields the same held
     // state even when its own `state.unresolved` flag was not set.
-    if (race.unresolved || unresolvedQuarantinePresent(dir)) {
+    if (race.unresolved || unresolvedQuarantinePresent(dir) === true) {
       const summary = emptyFlushSummary();
       summary.heldByClaim = true;
       summary.claimHolder =
@@ -7825,42 +7827,13 @@ function ownedQuarantine(dir: string, raw: string): string | undefined {
   return raw;
 }
 
-/** Whether an UNRESOLVED takedown marker sits in the spool root.
- *
- * `markUnresolved` writes one when a takedown moved a possible live claim aside and
- * could not put it back while the claim path was vacant (#14508 follow-up). While
- * one exists `acquireDrainClaim` fails CLOSED: a contender must not win the vacant
- * name beside a claim whose bytes are preserved in the quarantine. A normal in-flight
- * takedown (`*.tmp-take-*`) does NOT write a marker — the CAS window it opens is
- * one a peer is meant to win. An unlistable root answers `false` here deliberately:
- * the write path that follows reports it as an unavailable claim (run UNCLAIMED),
- * matching `capture_spool.py`'s documented arm for a root that cannot hold a claim. */
-/** Whether an ACTIVE unresolved-takedown marker sits in the spool root.
- *
- * `markUnresolved` writes one when a takedown moved a possible live claim aside
- * and could not put it back while the claim path was vacant (#14508 follow-up).
- * While one exists `acquireDrainClaim` fails CLOSED: a contender must not win the
- * vacant name beside a claim whose bytes are preserved in the quarantine. A normal
- * in-flight takedown (`*.tmp-take-*`) does NOT write a marker — the CAS window it
- * opens is one a peer is meant to win. An unlistable root answers `false` here
- * deliberately: the write path that follows reports it as an unavailable claim
- * (run UNCLAIMED), matching `capture_spool.py`'s documented arm for a root that
- * cannot hold a claim.
- *
- * ⛔ BOUNDED, NOT PERMANENT (review): a marker whose quarantine file is gone
- * proves nothing is preserved any more, and one older than
- * `UNRESOLVED_MARKER_MAX_AGE_MS` (the scratch sweeper's own bound) has outlived
- * every lease it was honouring — the sweeper runs only on the capture WRITE path,
- * so a box with a backlog and no new captures would otherwise be blocked forever
- * by a marker nothing collects. At that point the marker (and its quarantine) are
- * dropped and the block ends.
- */
-function unresolvedQuarantinePresent(dir: string): boolean {
+/** Block acquisition when a quarantine may hold a live claim. */
+function unresolvedQuarantinePresent(dir: string): boolean | undefined {
   let names: string[];
   try {
     names = readdirSync(dir);
   } catch {
-    return false;
+    return undefined;
   }
   const now = Date.now();
   for (const name of names) {
@@ -7884,12 +7857,16 @@ function unresolvedQuarantinePresent(dir: string): boolean {
     }
     const fresh = now - lst.mtimeMs <= UNRESOLVED_MARKER_MAX_AGE_MS;
     let quarantine: string | undefined;
+    let moving = false;
     try {
-      quarantine = ownedQuarantine(dir, readFileSync(marker, "utf8").trim());
+      const payload = readFileSync(marker, "utf8").trim();
+      const prefix = "moving\n";
+      moving = payload.startsWith(prefix);
+      quarantine = ownedQuarantine(dir, moving ? payload.slice(prefix.length) : payload);
     } catch {
       quarantine = undefined;
     }
-    const gone = quarantine !== undefined && !pathPresent(quarantine);
+    const gone = !moving && quarantine !== undefined && !pathPresent(quarantine);
     if (!fresh || gone) {
       try { unlinkSync(marker); } catch { /* best effort */ }
       if (quarantine !== undefined && !fresh) {
@@ -7902,15 +7879,15 @@ function unresolvedQuarantinePresent(dir: string): boolean {
   return false;
 }
 
-/** Leave the fail-closed marker `unresolvedQuarantinePresent` reads. Matches the
- *  scratch sweeper's `*.tmp-*` glob (nothing outlives the process forever) but is
- *  NOT a `.tmp-take-` name: an ordinary takedown must not block the peer that wins
- *  its CAS window. Best effort — a root that refuses this create refuses the next
- *  contender's link too. */
-function markUnresolved(path: string, quarantine: string): string | undefined {
-  const marker = `${path}.tmp-unresolved-${process.pid}-${randomToken()}`;
+function moveMarker(path: string, quarantine: string): string {
+  return `${path}.tmp-unresolved-moving-${quarantine.slice(path.length + ".tmp-".length)}`;
+}
+
+function markUnresolved(path: string, quarantine: string, moving = false): string | undefined {
+  const marker = moving ? moveMarker(path, quarantine)
+    : `${path}.tmp-unresolved-${process.pid}-${randomToken()}`;
   try {
-    writeFileSync(marker, `${quarantine}\n`, { flag: "wx", mode: 0o600 });
+    writeFileSync(marker, `${moving ? "moving\n" : ""}${quarantine}\n`, { flag: "wx", mode: 0o600 });
   } catch {
     /* best effort */
     return undefined;
@@ -7921,6 +7898,18 @@ function markUnresolved(path: string, quarantine: string): string | undefined {
 function clearMarker(marker: string | undefined): void {
   if (marker !== undefined) {
     try { unlinkSync(marker); } catch { /* best effort */ }
+  }
+}
+
+function preserveUnresolved(quarantine: string, moving: string): void {
+  const staged = `${quarantine}.tmp-marker-${randomToken()}`;
+  try {
+    writeFileSync(staged, `${quarantine}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(staged, moving);
+  } catch {
+    // The moving marker still blocks acquisition until it ages out.
+  } finally {
+    clearMarker(staged);
   }
 }
 
@@ -8138,9 +8127,12 @@ export function takedownClaim(
   // the disposal would otherwise leave a file in the spool root nothing ever
   // collects. The quarantine lives for microseconds; the sweep bound is minutes.
   const quarantine = `${path}.tmp-take-${process.pid}-${token}`;
+  const marker = markUnresolved(path, quarantine, true);
+  if (marker === undefined) return TAKEDOWN_UNMOVED;
   try {
     renameSync(path, quarantine);
   } catch (err) {
+    clearMarker(marker);
     if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
     // A metadata/IO error while moving is NOT "a peer moved it first": the record
     // is still at `path` untouched, so a caller must not blame a takeover for it.
@@ -8164,20 +8156,14 @@ export function takedownClaim(
       : objectIsRegular(quarantine, seams.lstat ?? lstatSync);
     if (kind === false) {
       try { unlinkSync(quarantine); } catch { /* best effort */ }
+      clearMarker(marker);
       return undefined;
     }
-    // ⛔ PUBLISH THE MARKER BEFORE ATTEMPTING THE RESTORE (review): the rename
-    // above already vacated `path`, so a marker written only AFTER a failed
-    // restore leaves a window in which a contender's `linkSync` lands unseen. The
-    // marker is removed on every restore success arm (see `restoreQuarantine`) and
-    // kept when the restore fails.
-    const marker = pathPresent(path) ? undefined : markUnresolved(path, quarantine);
     if (restoreQuarantine(quarantine, path, seams.link, seams.move, marker)) {
       return TAKEDOWN_RESTORED;
     }
     // The restore did not happen: the copy is preserved in the quarantine and the
     // claim path may be VACANT. A caller must not retry into that name.
-    if (marker === undefined && !pathPresent(path)) markUnresolved(path, quarantine);
     return TAKEDOWN_UNRESOLVED;
   }
   return { quarantine, raw };
@@ -8210,6 +8196,14 @@ export function disposeQuarantine(
   link: (from: string, to: string) => void = linkSync,
   move: (from: string, to: string) => void = renameSync,
 ): boolean {
+  const moving = moveMarker(path, quarantine);
+  if (pathPresent(moving)) {
+    if (raw !== expected) {
+      restoreQuarantine(quarantine, path, link, move, moving);
+      return false;
+    }
+    clearMarker(moving);
+  }
   if (raw !== expected) {
     const marker = pathPresent(path) ? undefined : markUnresolved(path, quarantine);
     try {
@@ -8329,10 +8323,11 @@ export function restoreQuarantine(
   path: string,
   link: (from: string, to: string) => void = linkSync,
   move: (from: string, to: string) => void = renameSync,
-  //: The unresolved marker published BEFORE this restore was attempted; removed
-  //: on every success arm and LEFT in place when the restore fails (review).
   marker?: string,
 ): boolean {
+  const moving = moveMarker(path, quarantine);
+  const guarded = pathPresent(moving);
+  if (guarded) marker = moving;
   try {
     link(quarantine, path);
   } catch (err) {
@@ -8350,6 +8345,10 @@ export function restoreQuarantine(
     // EACCES/EDQUOT/EIO/EMLINK/ENOSPC/EPERM/EROFS/EXDEV beside EEXIST, and
     // ENOSPC/EDQUOT on a spool directory is the ordinary case, not the exotic one.
     if (code === "EEXIST") {
+      if (guarded) {
+        preserveUnresolved(quarantine, moving);
+        return false;
+      }
       clearMarker(marker);
       try { unlinkSync(quarantine); } catch { /* best effort */ }
       return true;
@@ -8371,10 +8370,12 @@ export function restoreQuarantine(
             }) and is PRESERVED at ${quarantine}; it is honoured as a holder, so ` +
             "this pass must not run beside it",
         );
+        if (guarded) preserveUnresolved(quarantine, moving);
         return false;
       }
     }
-    clearMarker(marker);
+    if (guarded) preserveUnresolved(quarantine, moving);
+    else clearMarker(marker);
     warn(
       `an unreadable drain claim could not be restored at ${path} ` +
         `(${code ?? String(err)}) — the path is OCCUPIED, so it is not replaced — ` +
@@ -8496,9 +8497,12 @@ export function clearUnusableClaimPath(
   // ⚠️ The `.tmp-` infix is load-bearing: the scratch sweeper collects abandoned
   // `*.tmp-*` files under the spool root by mtime.
   const quarantine = `${path}.tmp-clear-${process.pid}-${randomToken()}`;
+  const marker = markUnresolved(path, quarantine, true);
+  if (marker === undefined) return "held";
   try {
     rename(path, quarantine);
   } catch (err) {
+    clearMarker(marker);
     return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? "gone" : "refused";
   }
   // The metadata read is the authority for "may I delete this?": an error there
@@ -8532,13 +8536,7 @@ export function clearUnusableClaimPath(
     // `linkSync` renames it back while the path is free, and preserves it
     // otherwise. If even that fails with the path vacant, leave the fail-closed
     // marker so a later acquire cannot win the vacancy (review follow-up).
-    // ⛔ AND THE MARKER IS PUBLISHED BEFORE THE RESTORE ATTEMPT (review): a
-    // marker written only AFTER a failed restore leaves a window in which a
-    // contender's `linkSync` lands unseen.
-    const marker = pathPresent(path) ? undefined : markUnresolved(path, quarantine);
-    if (!restoreQuarantine(quarantine, path, link, rename, marker)) {
-      if (marker === undefined && !pathPresent(path)) markUnresolved(path, quarantine);
-    }
+    restoreQuarantine(quarantine, path, link, rename, marker);
     return "held";
   }
   try {
@@ -8558,6 +8556,7 @@ export function clearUnusableClaimPath(
       `quarantine (${(error as Error)?.message ?? error}); the claim path is FREE ` +
       `and the leftover is left to the scratch sweeper`);
   }
+  clearMarker(marker);
   return "done";
 }
 
@@ -8675,7 +8674,11 @@ export function acquireDrainClaim(
   // written between attempts must not let the next `linkSync` install into the
   // now-vacant path.
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (unresolvedQuarantinePresent(dir)) {
+    const scan = unresolvedQuarantinePresent(dir);
+    if (scan !== false) {
+      if (scan === undefined) {
+        try { accessSync(dir, fsConstants.X_OK); } catch { return undefined; }
+      }
       if (opts.state) opts.state.unresolved = true;
       return undefined;
     }
@@ -8751,7 +8754,7 @@ export function acquireDrainClaim(
           // its UNCLAIMED arm. Mark the lost race instead, so the caller fails CLOSED
           // and does not name a holder it cannot see.
           if (!pathPresent(path)) {
-            if (unresolvedQuarantinePresent(dir)) {
+            if (unresolvedQuarantinePresent(dir) !== false) {
               if (opts.state) opts.state.unresolved = true;
             } else {
               markRaced();
@@ -8792,7 +8795,7 @@ export function acquireDrainClaim(
         // ⛔ UNLESS both restores failed with the path vacant: then
         // `disposeQuarantine` wrote the unresolved marker and the honest state is
         // unresolved (mirroring Python's report-time check), not a lost race.
-        if (!pathPresent(path) && unresolvedQuarantinePresent(dir)) {
+        if (!pathPresent(path) && unresolvedQuarantinePresent(dir) !== false) {
           if (opts.state) opts.state.unresolved = true;
         } else {
           markRaced();
@@ -8809,7 +8812,7 @@ export function acquireDrainClaim(
       continue;
     }
     try { unlinkSync(tmp); } catch { /* best effort */ }
-    if (unresolvedQuarantinePresent(dir)) {
+    if (unresolvedQuarantinePresent(dir) !== false) {
       // ⛔ POST-PUBLICATION RE-CHECK (review): the marker scan before `linkSync`
       // and the `linkSync` itself are separate syscalls, so an unresolved
       // publication landing between them must not leave OUR fresh claim standing
@@ -8826,11 +8829,7 @@ export function acquireDrainClaim(
             const moved = takedownClaim(path, token);
             if (moved && moved !== TAKEDOWN_UNRESOLVED && moved !== TAKEDOWN_RESTORED &&
                 moved !== TAKEDOWN_UNMOVED) {
-              if (moved.raw !== rawNow) {
-                disposeQuarantine(moved.quarantine, moved.raw, path, "\u0000<not-ours>");
-              } else {
-                try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
-              }
+              disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
             }
           }
         }
@@ -8838,6 +8837,10 @@ export function acquireDrainClaim(
         /* best effort; fail closed below */
       }
       if (opts.state) opts.state.unresolved = true;
+      return undefined;
+    }
+    if (claimRecordToken(path) !== token) {
+      markRaced();
       return undefined;
     }
     let renewedAt = nowMs;
@@ -8922,11 +8925,7 @@ export function acquireDrainClaim(
           // full lease while the operator is told a peer took it. Put ours BACK
           // through the one restore that never deletes the only copy; the marker is
           // published BEFORE the restore attempt and removed on success.
-          const marker = pathPresent(path) ? undefined : markUnresolved(path, moved.quarantine);
-          if (!restoreQuarantine(moved.quarantine, path, linkSync, renameSync, marker) &&
-              marker === undefined && !pathPresent(path)) {
-            markUnresolved(path, moved.quarantine);
-          }
+          restoreQuarantine(moved.quarantine, path);
           return claimRecordToken(path) === token;
         }
         disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
@@ -8947,7 +8946,7 @@ export function acquireDrainClaim(
         } catch {
           // A vacant path with an ACTIVE unresolved marker is the failed-restore
           // state, not a peer takeover: keep the cause truthful.
-          return unresolvedQuarantinePresent(dir) ? "write_failed" : "takeover";
+          return unresolvedQuarantinePresent(dir) !== false ? "write_failed" : "takeover";
         }
         let parsed: unknown;
         try {
@@ -9000,12 +8999,8 @@ export function acquireDrainClaim(
           // Put back the record we moved aside: never lose a lease to a failed
           // refresh, through the one restore that never deletes the only copy. The
           // marker is published BEFORE the restore attempt.
-          const marker = pathPresent(path) ? undefined : markUnresolved(path, moved.quarantine);
-          const restoredOk = restoreQuarantine(
-            moved.quarantine, path, linkSync, renameSync, marker,
-          );
+          const restoredOk = restoreQuarantine(moved.quarantine, path);
           if (!restoredOk && !pathPresent(path)) {
-            if (marker === undefined) markUnresolved(path, moved.quarantine);
             return "write_failed";
           }
           // ⛔ A FAILED WRITE IS NOT "NOT OURS" (#14518), AND IT IS NOT A
@@ -9017,7 +9012,7 @@ export function acquireDrainClaim(
           // so the operator is not told a peer took it over.
           return restoredLeaseState(path, token, at);
         }
-        try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
+        disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
         renewedAt = at;
         return "rearmed";
       },
@@ -9060,7 +9055,7 @@ export function acquireDrainClaim(
           disposeQuarantine(moved.quarantine, moved.raw, path, "\u0000<not-ours>");
           return false;
         }
-        try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
+        disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
         return true;
       },
     };

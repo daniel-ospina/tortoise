@@ -951,49 +951,23 @@ def test_an_EXPIRED_lease_is_never_RESURRECTED_by_its_own_holder(tmp_path):
 
 
 def test_a_TAKEDOWN_never_deletes_a_live_claim_installed_under_it(tmp_path):
-    """The read-compare-unlink takedown was racy, and the race restored the exact
-    defect this module exists to remove: two processes judging one stale claim
-    both pass the compare, one installs its own claim, and the other's `unlink`
-    removes the LIVE one — two holders until the loser's next refresh.
-
-    This models that interleaving directly: a claim is judged stale and moved
-    aside, a NEW claim is installed, and the stale takedown must then decline and
-    restore rather than dispose.
-
-    MUTATION THAT REDS THIS: drop the BYTE COMPARE in `_dispose_quarantine`
-    (dispose unconditionally) — `restored_ok` becomes True and the successor's bytes
-    are deleted. ⛔ NOT "go back to compare-then-unlink": that reverts `acquire`'s
-    TAKEOVER, which this test does not drive, so it would leave every assertion here
-    green — the overclaim the Pi twin already records
-    (`tortoise-capture.test.ts`, "Reverting to compare-then-unlink does NOT red THIS
-    test"). The nearest cover for the acquire path is
-    `test_a_crashed_takers_quarantine_is_COLLECTED_by_the_scratch_sweeper` (which
-    patches `_dispose_quarantine` to False and reds if `acquire` proceeds — it asserts
-    the GIVE-UP, not the restore) and
-    `test_a_RENEW_never_clobbers_a_peer_that_claimed_in_the_window` above, which
-    drive the window through `_takedown` rather than this primitive.
-    """
+    """Keep the displaced holder's bytes and exclude contenders until restored."""
     root = tmp_path / "spool"
     claim = drain_claim.acquire(root, leg="python")
     assert claim is not None
-    stale_bytes = drain_claim.claim_path(root).read_bytes()
+    original = claim.path.read_bytes()
     successor = drain_claim.acquire(root, leg="pi")  # a live claim replaces it
     assert successor is None, "the first claim is still live, so it must be honoured"
     # Simulate the interleaving at the primitive level.
     moved = drain_claim._takedown(drain_claim.claim_path(root), "contender")
     assert moved is not None
     quarantine, data = moved
-    # A THIRD process installs its claim while the stale taker was moving files.
-    _ = stale_bytes
-    fresh = drain_claim.acquire(root, leg="python")
-    assert fresh is not None
+    assert drain_claim.acquire(root, leg="python") is None
     restored_ok = drain_claim._dispose_quarantine(
-        quarantine, data, drain_claim.claim_path(root), b"<not what was judged stale>")
+        quarantine, data, claim.path, b"<not what was judged stale>")
     assert restored_ok is False, "a claim that is not the one judged stale is kept"
-    on_disk = drain_claim.read_claim(root)
-    assert on_disk is not None and on_disk["token"] == fresh.token, (
-        "the live claim must survive a stale taker's disposal attempt")
-    fresh.release()
+    assert claim.path.read_bytes() == original
+    claim.release()
 
 
 def test_a_DISPLACED_claim_is_PRESERVED_when_its_restore_FAILS(tmp_path, monkeypatch):
@@ -4070,3 +4044,51 @@ def test_an_UNREADABLE_quarantined_claim_whose_RESTORE_FAILS_is_kept(
     assert survivors, (
         "the only copy of the peer's claim was DELETED when the restore failed")
     assert json.loads(survivors[0].read_text())["token"] == "peer-token"
+
+
+@pytest.mark.parametrize("after_link", [False, True])
+def test_marker_scan_error_blocks_claim_publication(tmp_path, monkeypatch, after_link):
+    root = tmp_path
+    path = drain_claim.claim_path(root)
+    quarantine = root / "drain.claim.tmp-take-existing"
+    quarantine.write_bytes(b"preserved claim")
+    marker = root / "drain.claim.tmp-unresolved-existing"
+    if not after_link:
+        marker.write_text(str(quarantine))
+    real_iterdir = Path.iterdir
+    real_link = os.link
+
+    def iterdir(directory):
+        if directory == root and marker.exists():
+            raise PermissionError("cannot enumerate spool")
+        return real_iterdir(directory)
+
+    def link(source, target, *args, **kwargs):
+        real_link(source, target, *args, **kwargs)
+        if after_link and Path(target) == path:
+            marker.write_text(str(quarantine))
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(os, "link", link)
+    assert drain_claim.acquire(root, leg="python") is None
+    assert not path.exists()
+    assert quarantine.read_bytes() == b"preserved claim"
+
+
+def test_unreadable_displaced_live_claim_blocks_contender_during_readback(tmp_path, monkeypatch):
+    live = drain_claim.acquire(tmp_path, leg="python", now=1000.0)
+    assert live is not None
+    original = live.path.read_bytes()
+    read_raw = drain_claim._read_raw
+    contenders = []
+
+    def read_with_contender(path):
+        if ".tmp-take-" in path.name:
+            contenders.append(drain_claim.acquire(tmp_path, leg="pi", now=1001.0))
+            return None
+        return read_raw(path)
+
+    monkeypatch.setattr(drain_claim, "_read_raw", read_with_contender)
+    drain_claim._takedown(live.path, "displaced")
+    assert contenders == [None]
+    assert live.path.read_bytes() == original

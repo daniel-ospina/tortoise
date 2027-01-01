@@ -13015,3 +13015,47 @@ test("#17470 Pi counts and evicts the manual source with its filing", async () =
   pruneSpool(dir, null, { maxEntries: 1, maxTotalBytes: 1, maxEntryBytes: 1 << 20 });
   assert.equal(existsSync(source), false);
 });
+
+test("#14508: an unreadable marker directory blocks claim publication", () => {
+  for (const afterLink of [false, true]) {
+    const spool = tmpSpool();
+    const quarantine = join(spool, "drain.claim.tmp-take-existing");
+    const marker = join(spool, "drain.claim.tmp-unresolved-existing");
+    writeFileSync(quarantine, "preserved claim");
+    if (!afterLink) writeFileSync(marker, quarantine);
+    const list = fs.readdirSync;
+    const listing = mock.method(fs, "readdirSync", (path, ...args) => {
+      if (path === spool && existsSync(marker)) throw new Error("cannot enumerate spool");
+      return Reflect.apply(list, fs, [path, ...args]);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(acquireDrainClaim(spool, {
+        leg: "pi",
+        afterLink: afterLink ? () => writeFileSync(marker, quarantine) : undefined,
+      }), undefined);
+      assert.equal(existsSync(join(spool, "drain.claim")), false);
+      assert.equal(readFileSync(quarantine, "utf8"), "preserved claim");
+    } finally {
+      listing.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
+});
+
+test("#14508: an unreadable displaced live claim blocks a contender during read-back", () => {
+  const spool = tmpSpool();
+  const live = acquireDrainClaim(spool, { leg: "python", nowMs: 1000 });
+  assert.ok(live);
+  const path = join(spool, "drain.claim");
+  const original = readFileSync(path, "utf8");
+  const contenders: unknown[] = [];
+  takedownClaim(path, "displaced", {
+    readRaw: () => {
+      contenders.push(acquireDrainClaim(spool, { leg: "pi", nowMs: 1001 }));
+      throw new Error("read-back failed");
+    },
+  });
+  assert.deepEqual(contenders, [undefined]);
+  assert.equal(readFileSync(path, "utf8"), original);
+});

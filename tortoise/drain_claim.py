@@ -417,32 +417,12 @@ def _owned_quarantine(path: Path, raw: str) -> Path | None:
     return candidate
 
 
-def _unresolved_quarantine_present(path: Path) -> bool:
-    """Whether an ACTIVE unresolved-takedown marker sits in the spool root.
-
-    :func:`_mark_unresolved` writes one when a takedown moved a possible live
-    claim aside and could not put it back while the claim path was vacant
-    (#14508 follow-up). While it exists, ``acquire`` fails CLOSED: a contender
-    must not win the vacant name beside a claim whose bytes are preserved in the
-    quarantine. A normal in-flight takedown (``*.tmp-take-*``) does NOT write a
-    marker — the CAS window it opens is one a peer is meant to win.
-
-    An unlistable root answers ``False`` here deliberately: the write path that
-    follows reports it as :class:`DrainClaimUnavailable` (run UNCLAIMED and say
-    so), which is the documented behaviour for a root that cannot hold a claim.
-
-    ⛔ BOUNDED, NOT PERMANENT (review): a marker whose quarantine file is gone
-    proves nothing is preserved any more, and one older than
-    :data:`_UNRESOLVED_MARKER_MAX_AGE_S` (the scratch sweeper's own bound) has
-    outlived every lease it was honouring — the sweeper runs only on the capture
-    WRITE path, so a box with a backlog and no new captures would otherwise be
-    blocked forever by a marker nothing collects. At that point the marker (and
-    its quarantine) are dropped and the block ends.
-    """
+def _unresolved_quarantine_present(path: Path) -> bool | None:
+    """Block acquisition when a quarantine may hold a live claim."""
     try:
         entries = list(path.parent.iterdir())
     except OSError:
-        return False
+        return None
     now = time.time()
     for entry in entries:
         if not entry.name.startswith(f"{path.name}.tmp-unresolved-"):
@@ -464,11 +444,14 @@ def _unresolved_quarantine_present(path: Path) -> bool:
             continue
         fresh = now - lst.st_mtime <= _UNRESOLVED_MARKER_MAX_AGE_S
         quarantine: Path | None = None
+        moving = False
         try:
-            quarantine = _owned_quarantine(path, entry.read_text(encoding="utf-8").strip())
+            payload = entry.read_text(encoding="utf-8").strip()
+            moving = payload.startswith("moving\n")
+            quarantine = _owned_quarantine(path, payload.removeprefix("moving\n"))
         except (OSError, UnicodeDecodeError):
             quarantine = None
-        gone = quarantine is not None and not os.path.lexists(quarantine)
+        gone = not moving and quarantine is not None and not os.path.lexists(quarantine)
         if not fresh or gone:
             with contextlib.suppress(OSError):
                 entry.unlink()
@@ -480,20 +463,18 @@ def _unresolved_quarantine_present(path: Path) -> bool:
     return False
 
 
-def _mark_unresolved(path: Path, quarantine: Path) -> Path | None:
-    """Leave the fail-closed marker :func:`_unresolved_quarantine_present` reads.
+def _move_marker(path: Path, quarantine: Path) -> Path:
+    suffix = quarantine.name.removeprefix(f"{path.name}.tmp-")
+    return path.with_name(f"{path.name}.tmp-unresolved-moving-{suffix}")
 
-    Matches the scratch sweeper's ``*.tmp-*`` glob (so nothing outlives the
-    process forever) but is NOT a ``.tmp-take-`` name: an ordinary takedown must
-    not block the peer that wins its CAS window. Best effort — a filesystem that
-    refuses this create will also refuse the next contender's ``link``.
 
-    Returns the marker path when it was created, or ``None``.
-    """
-    marker = path.with_name(
-        f"{path.name}.tmp-unresolved-{os.getpid()}-{secrets.token_hex(4)}")
+def _mark_unresolved(path: Path, quarantine: Path, *, moving: bool = False) -> Path | None:
+    marker = (_move_marker(path, quarantine) if moving else path.with_name(
+        f"{path.name}.tmp-unresolved-{os.getpid()}-{secrets.token_hex(4)}"))
     try:
         with open(marker, "x", encoding="utf-8") as fh:
+            if moving:
+                fh.write("moving\n")
             fh.write(f"{quarantine}\n")
     except OSError:
         return None
@@ -504,6 +485,19 @@ def _clear_marker(marker: Path | None) -> None:
     if marker is not None:
         with contextlib.suppress(OSError):
             marker.unlink()
+
+
+def _preserve_unresolved(quarantine: Path, moving: Path) -> None:
+    # Replace the payload at the same name so an in-progress scan sees either state.
+    staged = quarantine.with_name(f"{quarantine.name}.tmp-marker-{secrets.token_hex(4)}")
+    try:
+        with staged.open("x", encoding="utf-8") as fh:
+            fh.write(f"{quarantine}\n")
+        os.replace(staged, moving)
+    except OSError:
+        pass
+    finally:
+        _clear_marker(staged)
 
 
 def claim_path_unreadable(root: Path) -> bool:
@@ -600,15 +594,17 @@ def _restore_quarantine(quarantine: Path, path: Path,
     is LEFT IN PLACE for whoever looks next, NEVER unlinked. That is BOUNDED: the
     ``.tmp-`` infix is what the scratch sweeper collects by mtime.
 
-    ⛔ ``marker`` (review): the unresolved marker is published BEFORE this restore
-    is attempted and is REMOVED on every success arm (restored, newer object, or
-    rename-back), LEFT in place when the restore fails — so a contender whose
-    ``link`` lands after a failed restore always sees it, and one whose ``link``
-    precedes the attempt makes the link answer ``EEXIST``.
     """
+    moving = _move_marker(path, quarantine)
+    guarded = os.path.lexists(moving)
+    if guarded:
+        marker = moving
     try:
         os.link(quarantine, path)
     except FileExistsError:
+        if guarded:
+            _preserve_unresolved(quarantine, moving)
+            return False
         # A newer object holds the path; that is a holder either way.
         _clear_marker(marker)
         with contextlib.suppress(OSError):
@@ -636,8 +632,13 @@ def _restore_quarantine(quarantine: Path, path: Path,
                     "it is honoured as a holder, so this pass must not run "
                     "beside it",
                     file=sys.stderr)
+                if guarded:
+                    _preserve_unresolved(quarantine, moving)
                 return False
-        _clear_marker(marker)
+        if guarded:
+            _preserve_unresolved(quarantine, moving)
+        else:
+            _clear_marker(marker)
         print(
             f"tortoise.drain_claim: an unreadable object at {path} could not be "
             f"restored ({exc}) — the path is OCCUPIED, so it is not replaced — "
@@ -685,11 +686,16 @@ def _takedown(path: Path, token: str) -> \
     # The lifetime here is microseconds, so the sweeper can never race a live
     # quarantine: its bound is minutes.
     quarantine = path.with_name(f"{path.name}.tmp-take-{os.getpid()}-{token}")
+    marker = _mark_unresolved(path, quarantine, moving=True)
+    if marker is None:
+        return _TAKEDOWN_UNMOVED
     try:
         os.rename(path, quarantine)
     except FileNotFoundError:
+        _clear_marker(marker)
         return None  # already gone (a peer moved/released it)
     except OSError:
+        _clear_marker(marker)
         # A metadata/IO error while moving is NOT "a peer moved it first": the
         # record is still at `path` untouched, so a caller must not blame a
         # takeover for it (fail closed, classify from the path).
@@ -711,20 +717,13 @@ def _takedown(path: Path, token: str) -> \
         if kind is False:
             with contextlib.suppress(OSError):
                 os.unlink(quarantine)
+            _clear_marker(marker)
             return None
-        # ⛔ PUBLISH THE MARKER BEFORE ATTEMPTING THE RESTORE (review): the rename
-        # above already vacated the path, so a marker written only AFTER a failed
-        # restore leaves a window in which a contender's `link` lands unseen. The
-        # marker is removed on every restore success arm (see `_restore_quarantine`)
-        # and kept when the restore fails.
-        marker = _mark_unresolved(path, quarantine) if not os.path.lexists(path) else None
         if _restore_quarantine(quarantine, path, marker):
             return _TAKEDOWN_RESTORED
         # The restore did not happen: the copy is preserved in the quarantine and
         # the claim path may be vacant. Callers must NOT read this as "a peer
         # moved it first" — `acquire` would retry into the vacant name and win it.
-        if marker is None and not os.path.lexists(path):
-            _mark_unresolved(path, quarantine)
         return _TakedownUnresolved(quarantine)
     return quarantine, data
 
@@ -739,20 +738,13 @@ def _dispose_quarantine(quarantine: Path, data: bytes,
     restored by ``link``, which cannot replace a claim a FOURTH process has since
     installed.
 
-    ⛔ WHAT HAPPENS WHEN EVEN THE RESTORE LOST, stated accurately because the earlier
-    version of this sentence was FALSE and a false sentence is worse than no
-    sentence — and because the code changed under it: on a non-``EEXIST`` failure the
-    object is first put BACK with ``rename`` while the path is free (it is the only
-    copy of that holder's claim once the rename has vacated that path), and only when
-    that ALSO fails — or the path is occupied — is the copy **left in the
-    quarantine**, with the claim at ``path`` absent in that case. The displaced holder does NOT "stop": it keeps
-    draining until its next `renew`/`renew_if_due` tells it the claim is not ours, up
-    to ``TTL/3`` (≈40 s) away. Two drainers can coexist for that window, and it is
-    BOUNDED BY THE LEASE rather than unbounded, which is the only claim this code
-    makes. The restore attempt is LOGGED rather than swallowed — and it is no longer
-    DELETED: the earlier sentence described an unlink this branch no longer performs
-    (review, cycle 17, P3).
     """
+    moving = _move_marker(path, quarantine)
+    if os.path.lexists(moving):
+        if data != expected:
+            _restore_quarantine(quarantine, path, moving)
+            return False
+        _clear_marker(moving)
     if data != expected:
         marker = _mark_unresolved(path, quarantine) if not os.path.lexists(path) else None
         try:
@@ -993,11 +985,7 @@ class DrainClaim:
             # lease to a failed refresh) and report honestly from the path. The
             # marker is published BEFORE the restore attempt (review) and removed
             # on success; a restore that fails with the path vacant keeps it.
-            marker = (_mark_unresolved(self.path, quarantine)
-                      if not os.path.lexists(self.path) else None)
-            if not _restore_quarantine(quarantine, self.path, marker) \
-                    and marker is None and not os.path.lexists(self.path):
-                _mark_unresolved(self.path, quarantine)
+            _restore_quarantine(quarantine, self.path)
             return _claim_still_ours(self.path, self.token)
         _dispose_quarantine(quarantine, data, self.path, raw)
         # ⛔ `_issued_at` is NOT advanced: it is when this claim was ACQUIRED, and
@@ -1055,7 +1043,7 @@ class DrainClaim:
             # A vacant path with an ACTIVE unresolved marker is the failed-restore
             # state, not a peer takeover: keep the cause truthful.
             return (RECLAIM_WRITE_FAILED
-                    if _unresolved_quarantine_present(self.path)
+                    if _unresolved_quarantine_present(self.path) is not False
                     else RECLAIM_TAKEOVER)
         try:
             current = json.loads(raw.decode("utf-8"))
@@ -1091,12 +1079,8 @@ class DrainClaim:
             # The write failed. Put back what we moved aside (through the one
             # restore that never deletes the only copy) and classify the result:
             # only an unexpired restored lease of OURS may continue the pass.
-            marker = (_mark_unresolved(self.path, quarantine)
-                      if not os.path.lexists(self.path) else None)
-            restored_ok = _restore_quarantine(quarantine, self.path, marker)
+            restored_ok = _restore_quarantine(quarantine, self.path)
             if not restored_ok and not os.path.lexists(self.path):
-                if marker is None:
-                    _mark_unresolved(self.path, quarantine)
                 return RECLAIM_WRITE_FAILED
             return _restored_lease_state(self.path, self.token, now)
         _dispose_quarantine(quarantine, data, self.path, raw)
@@ -1143,8 +1127,7 @@ class DrainClaim:
             # are restored by the sentinel arm and our release declines.
             _dispose_quarantine(quarantine, data, self.path, b"<not-ours>")
             return False
-        with contextlib.suppress(OSError):
-            os.unlink(quarantine)
+        _dispose_quarantine(quarantine, data, self.path, current)
         return True
 
 
@@ -1248,11 +1231,16 @@ def _clear_unusable_claim_path(path: Path) -> str:
     # rename and the unlink leaves nothing that outlives it.
     quarantine = path.with_name(
         f"{path.name}.tmp-clear-{os.getpid()}-{secrets.token_hex(4)}")
+    marker = _mark_unresolved(path, quarantine, moving=True)
+    if marker is None:
+        return _CLEAR_HELD
     try:
         os.rename(path, quarantine)
     except FileNotFoundError:
+        _clear_marker(marker)
         return _CLEAR_GONE
     except OSError:
+        _clear_marker(marker)
         return _CLEAR_REFUSED
     landed = _read_raw(quarantine)  # bytes ONLY for a regular file, else None
     if landed is not None:
@@ -1289,15 +1277,7 @@ def _clear_unusable_claim_path(path: Path) -> str:
         # answer. And when the path is still FREE the restore does not merely leave
         # the copy aside: `_restore_quarantine` `rename`s it back, so the holder
         # keeps holding instead of being swept up minutes later.
-        # ⛔ AND THE MARKER IS PUBLISHED BEFORE THE RESTORE ATTEMPT (review): a
-        # marker written only AFTER a failed restore leaves a window in which a
-        # contender's `link` lands unseen.
-        marker = _mark_unresolved(path, quarantine) if not os.path.lexists(path) else None
         if not _restore_quarantine(quarantine, path, marker):
-            if marker is None and not os.path.lexists(path):
-                # The copy is the ONLY one and the path is vacant: leave the
-                # fail-closed marker so a later acquire cannot win the vacancy.
-                _mark_unresolved(path, quarantine)
             print(
                 f"tortoise.drain_claim: the unreadable claim at {path} could not be "
                 "put back; it is left in the quarantine and this pass must not run "
@@ -1324,6 +1304,7 @@ def _clear_unusable_claim_path(path: Path) -> str:
             f"deleted from the quarantine ({exc}); the claim path is FREE and the "
             f"leftover is left to the scratch sweeper",
             file=sys.stderr)
+    _clear_marker(marker)
     return _CLEAR_DONE
 
 
@@ -1363,7 +1344,10 @@ def acquire(
     # before the loop): a marker written between attempts must not let the next
     # `link` install into the now-vacant path.
     for _ in range(ACQUIRE_ATTEMPTS):
-        if _unresolved_quarantine_present(path):
+        scan = _unresolved_quarantine_present(path)
+        if scan is not False:
+            if scan is None and not os.access(root, os.X_OK):
+                raise DrainClaimUnavailable("cannot search the spool directory")
             return None
         now_s = clock() if now is None else now
         token = secrets.token_hex(8)
@@ -1454,13 +1438,15 @@ def acquire(
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
-        if _unresolved_quarantine_present(path):
+        if _unresolved_quarantine_present(path) is not False:
             # ⛔ POST-PUBLICATION RE-CHECK (review): the marker scan before `link`
             # and the `link` itself are separate syscalls, so an unresolved
             # publication landing between them must not leave OUR fresh claim
             # standing beside the preserved quarantine. Withdraw OUR OWN claim
             # (token CAS inside `release`) and fail closed.
             claim.release()
+            return None
+        if not _claim_still_ours(path, token):
             return None
         claim._renewed_at = now_s
         return claim
