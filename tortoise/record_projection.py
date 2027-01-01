@@ -813,6 +813,19 @@ def _is_real_driver_connection(raw: Any) -> bool:
     return module.startswith(("psycopg2", "psycopg"))
 
 
+def _is_psycopg3(raw: Any) -> bool:
+    """Is `raw` a psycopg v3 connection (extended protocol by default)?
+
+    psycopg3 rejects a multi-statement simple query carrying bind parameters
+    (`42601 cannot insert multiple commands into a prepared statement`), where
+    psycopg2 client-side-interpolates and sends one simple query. Such a
+    connection keeps the pre-#14524 two-statement prologue; psycopg2 (the
+    production record driver) takes the combined one-round-trip form.
+    """
+    module = type(raw).__module__ or ""
+    return module == "psycopg" or module.startswith(("psycopg.", "psycopg3"))
+
+
 def _posture_cache_eligible(raw: Any) -> bool:
     """Only a REAL driver connection's posture is cached.
 
@@ -12696,7 +12709,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
     raw = _raw_connection(conn) if conn is not None else None
     cacheable = raw is not None and _posture_cache_eligible(raw)
     if (raw is not None and _is_real_driver_connection(raw)
-            and bool(getattr(conn, "autocommit", False))):
+            and bool(getattr(raw, "autocommit", False))):
         # Real driver only: the read-back below is a second statement sent in
         # the SAME simple-query message, which Postgres wraps in one implicit
         # transaction — it would pass in autocommit mode while the next plan
@@ -12714,29 +12727,44 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
             cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
     warm = cached is not _ROLE_POSTURE_MISSING
     prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
-    try:
-        cursor.execute(prologue_sql, (org_id, graph_id))
-    except Exception as exc:
-        if (getattr(exc, "pgcode", None) == "42P01"
-                and RECORD_CURSOR_TABLE in str(exc)):
-            raise RecordProjectionError(
-                f"the record scope could not be read: public.{RECORD_CURSOR_TABLE} "
-                f"is missing for org_id={org_id!r} graph_id={graph_id!r} "
-                f"({_driver_fault(exc)}). Apply the ordinal-allocator migration "
-                "(20261116000001_record_cursor_allocator.sql) to this database "
-                "(#9190, #14524)"
-            ) from exc
-        raise
-    row = cursor.fetchone()
-    decoded = _decode_scope_row(row, warm=warm)
+    legacy_verify_ran = False
+    if raw is not None and _is_psycopg3(raw):
+        # psycopg3's extended protocol rejects multi-statement + binds; keep
+        # the pre-#14524 two-statement prologue for it (correctness over one
+        # round trip; the production record driver is psycopg2).
+        cursor.execute(_TENANT_SET_SQL, (org_id,))
+        if warm:
+            cursor.execute(TENANT_SCOPE_VERIFY_SQL)
+        else:
+            cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+        row = cursor.fetchone()
+        legacy_verify_ran = True
+        decoded = None
+    else:
+        try:
+            cursor.execute(prologue_sql, (org_id, graph_id))
+        except Exception as exc:
+            if (getattr(exc, "pgcode", None) == "42P01"
+                    and RECORD_CURSOR_TABLE in str(exc)):
+                raise RecordProjectionError(
+                    f"the record scope could not be read: public.{RECORD_CURSOR_TABLE} "
+                    f"is missing for org_id={org_id!r} graph_id={graph_id!r} "
+                    f"({_driver_fault(exc)}). Apply the ordinal-allocator migration "
+                    "(20261116000001_record_cursor_allocator.sql) to this database "
+                    "(#9190, #14524)"
+                ) from exc
+            raise
+        row = cursor.fetchone()
+        decoded = _decode_scope_row(row, warm=warm)
     cursor_checked = False
     cursor_row: Any = None
     if decoded is None:
         # Legacy / test-double shape: complete the scope through the shipped
         # single-statement verify so the same statements and refusals hold.
         if warm:
-            cursor.execute(TENANT_SCOPE_VERIFY_SQL)
-            row = cursor.fetchone()
+            if not legacy_verify_ran:
+                cursor.execute(TENANT_SCOPE_VERIFY_SQL)
+                row = cursor.fetchone()
             if not row:
                 raise RecordProjectionError(
                     "the record's scope could not be verified — the read-back returned "
@@ -12749,8 +12777,9 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
                 applied = row[0] if len(row) > 0 else None
             bypassing = cached
         else:
-            cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
-            row = cursor.fetchone()
+            if not legacy_verify_ran:
+                cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+                row = cursor.fetchone()
             if not row:
                 raise RecordProjectionError(
                     "the record's scope could not be verified — the read-back returned "

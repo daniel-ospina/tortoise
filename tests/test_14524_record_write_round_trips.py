@@ -239,3 +239,40 @@ def test_live_timeout_bounds_are_one_round_trip_with_ordered_params() -> None:
         "SELECT set_config('lock_timeout', %s, true), "
         "set_config('statement_timeout', %s, true)")
     assert params == ["2500", "5000"]
+
+
+def test_psycopg3_connection_keeps_the_two_statement_prologue() -> None:
+    """psycopg3's extended protocol rejects multi-statement + binds (42601).
+
+    The combined one-round-trip prologue is psycopg2-only; a psycopg v3
+    connection must still scope correctly through the two legacy statements.
+    """
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            return None
+
+    class _Psycopg3Connection:
+        autocommit = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    _Psycopg3Connection.__module__ = "psycopg"
+    conn = _Psycopg3Connection()
+    rp.scope_connection(conn, ORG)
+    sqls = [sql for sql, _ in conn.executed]
+    assert sqls == [rp._TENANT_SET_SQL, rp.TENANT_SCOPE_SQL], sqls
