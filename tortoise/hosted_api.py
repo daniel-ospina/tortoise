@@ -974,11 +974,8 @@ async def _single_flight(key: tuple, factory):
                 with _GATE_FLIGHTS_LOCK:
                     if _table.get(_key) is done:
                         _table.pop(_key, None)
-                try:
-                    if not done.cancelled():
-                        done.exception()
-                except BaseException:
-                    pass
+                if not done.cancelled():
+                    done.exception()
 
             task.add_done_callback(_settle)
     result = await asyncio.shield(task)

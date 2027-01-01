@@ -3,9 +3,11 @@
 `_write_session_and_turns` runs on `_CAPTURE_WRITE_EXECUTOR` (the `session_run`
 stage). Its turn-text prep (scrub -> embed) is independent of the required
 `SessionRecorded` append and `:Session` graph MERGE, so it runs on a per-call
-thread concurrently with them; the durable write ORDER and failure semantics are
-unchanged. These tests pin the overlap, the order, the failure path, and the
-per-call isolation (one parked embed cannot park another capture's prep).
+helper thread concurrently with them while a bounded prep permit is free; when
+the prep lane is saturated the durable writes still run first and the prep
+runs inline after the MERGE. The durable write ORDER and failure semantics are
+unchanged. These tests pin the overlap, the order, the failure path, the
+per-call isolation, and the saturated-lane fallback.
 """
 from __future__ import annotations
 
@@ -240,7 +242,7 @@ def test_a_parked_embed_cannot_park_another_captures_prep(
     assert not errors
 
 
-def test_capture_ack_prep_permits_bound_live_helpers(
+def test_saturated_prep_permits_run_inline_without_blocking_writes(
         tmp_path, monkeypatch) -> None:
     sdk1 = TortoiseSDK(db_path=str(tmp_path / "permit-one.db"))
     sdk2 = TortoiseSDK(db_path=str(tmp_path / "permit-two.db"))
@@ -249,10 +251,9 @@ def test_capture_ack_prep_permits_bound_live_helpers(
         sdk_mod, "_CAPTURE_ACK_PREP_PERMITS", threading.BoundedSemaphore(1))
     entered = threading.Event()
     release = threading.Event()
-    second_started = threading.Event()
-    second_embed_started = threading.Event()
-    second_emit_seen = threading.Event()
     errors: list[BaseException] = []
+    second_writer_threads: list[int] = []
+    second_embed_threads: list[int] = []
     out2: dict = {}
 
     def _first_embed(texts):
@@ -268,23 +269,16 @@ def test_capture_ack_prep_permits_bound_live_helpers(
         except BaseException as exc:  # pragma: no cover - asserted below
             errors.append(exc)
 
-    orig_emit = sdk2._emit_event
-
-    def _emit(event_type, *args, **kwargs):
-        if event_type == "SessionRecorded":
-            second_emit_seen.set()
-        return orig_emit(event_type, *args, **kwargs)
-
-    monkeypatch.setattr(sdk2, "_emit_event", _emit)
+    def _second_embed(texts):
+        second_embed_threads.append(threading.get_ident())
+        return [[0.0] * 8 for _ in texts]
 
     def _second() -> None:
-        second_started.set()
+        second_writer_threads.append(threading.get_ident())
         try:
             out2.update(sdk_mod._write_session_and_turns(
                 proj2, sdk2, "s-permit-2", _CONV,
-                now="2026-01-01T00:00:00+00:00",
-                embed_fn=lambda texts: (
-                    second_embed_started.set(), [[0.0] * 8 for _ in texts])[1]))
+                now="2026-01-01T00:00:00+00:00", embed_fn=_second_embed))
         except BaseException as exc:  # pragma: no cover - asserted below
             errors.append(exc)
 
@@ -294,18 +288,17 @@ def test_capture_ack_prep_permits_bound_live_helpers(
     assert entered.wait(5.0), "the first capture's embed never started"
     t2.start()
     try:
-        assert second_started.wait(5.0)
-        assert not second_embed_started.wait(0.5), (
-            "a second prep started while the only permit was held by a "
-            "parked embed")
-        assert not second_emit_seen.is_set(), (
-            "a second capture wrote SessionRecorded before obtaining a prep "
-            "permit")
+        t2.join(3.0)
+        assert not t2.is_alive(), (
+            "the second capture waited for the parked helper's prep permit")
+        assert t1.is_alive(), "the first parked helper ended before release"
+        assert out2.get("turn_count") == 2
+        assert second_embed_threads == second_writer_threads, (
+            "a saturated prep lane started an extra helper instead of running "
+            "inline on the capture's writer thread")
     finally:
         release.set()
         t1.join(10.0)
         t2.join(10.0)
     assert not t1.is_alive() and not t2.is_alive()
     assert not errors
-    assert second_embed_started.is_set()
-    assert out2.get("turn_count") == 2

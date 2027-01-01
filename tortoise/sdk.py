@@ -5297,13 +5297,15 @@ _CAPTURE_ACK_PREP_PERMITS = threading.BoundedSemaphore(_CAPTURE_ACK_PREP_MAX_WOR
 def _start_capture_ack_prep(fn):
     """Run one capture ACK turn-prep pass on a per-call daemon thread (#17817).
 
-    A per-call thread (never a shared pool): one parked `embed_fn` does not
-    park another capture's prep, while a bounded permit count caps live
-    helpers even when a primary write fails and returns before the helper
-    finishes. The context is copied so the `background_capture` embed-lane
-    classification survives on the helper, and the live-write authorization
-    the door's decorator opened is stripped: the prep only scrubs/embeds
-    (reads + external HTTP), never a graph write.
+    When a prep permit is free, the helper overlaps the required durable
+    writes; when all permits are in use, returns None so the caller writes the
+    Session first and runs the prep inline after the MERGE — durable writes
+    never wait on a saturated prep lane. The permit caps live helpers even
+    when a primary write fails and returns before a parked helper finishes.
+    The context is copied so the `background_capture` embed-lane classification
+    survives on the helper, and the live-write authorization the door's
+    decorator opened is stripped: the prep only scrubs/embeds (reads + external
+    HTTP), never a graph write.
     """
     prep = Future()
     ctx = contextvars.copy_context()
@@ -5327,7 +5329,8 @@ def _start_capture_ack_prep(fn):
         finally:
             _CAPTURE_ACK_PREP_PERMITS.release()
 
-    _CAPTURE_ACK_PREP_PERMITS.acquire()
+    if not _CAPTURE_ACK_PREP_PERMITS.acquire(blocking=False):
+        return None
     try:
         threading.Thread(
             target=_run, name="capture-ack-prep", daemon=True).start()
@@ -5768,7 +5771,8 @@ def _write_session_and_turns(
     # #17817 (Slice 3): the turn-text prep (scrub -> optional enrich -> embed)
     # does not depend on the Session record append or the :Session graph MERGE,
     # and both of those are network/DB waits on this worker. Start the prep on
-    # a per-call thread so it overlaps them.
+    # a per-call thread so it overlaps them; if the prep lane is saturated the
+    # helper is skipped and the prep runs inline after the MERGE below.
     _ack_prep = None
     if enrich_fn is None and (texts_and_counts is None or embed_fn is not None):
         def _prepare_turn_prep():
