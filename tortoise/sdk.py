@@ -32726,6 +32726,8 @@ class TortoiseSDK:
         narrative_sink: list[str] | None = None,
         clip_content: bool = True,
         clip_role: bool = True,
+        document_title: str | None = None,
+        product_context: dict | None = None,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -33097,6 +33099,39 @@ class TortoiseSDK:
                 "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
+        _document_products: list[str] = []
+        if is_document and isinstance(payload, dict):
+            from .product_identity import normalize_document_payload
+
+            _product_text = "\n".join(
+                str(m.get("content") or "")
+                for m in (conversation or ())
+                if isinstance(m, dict)
+            )
+            _scope = product_context if isinstance(product_context, dict) else {}
+            _before_relations = list(out.get("relations") or ())
+            payload, _normalized_relations, _product_analysis = (
+                normalize_document_payload(
+                    payload,
+                    text=_product_text,
+                    title=str(document_title or _scope.get("site_title") or ""),
+                    brand=str(_scope.get("site_title") or _scope.get("brand") or ""),
+                    source_url=str(document_source or ""),
+                    known_products=list(_scope.get("known_products") or ()),
+                    relations=_before_relations,
+                )
+            )
+            if _before_relations or _normalized_relations:
+                out["relations"] = _normalized_relations
+            if _product_analysis.warnings:
+                warnings.extend(_product_analysis.warnings)
+            from .product_identity import is_product_kind as _is_prod_kind
+
+            _document_products = [
+                str(ent.get("name"))
+                for ent in (payload.get("entities") or ())
+                if isinstance(ent, dict) and _is_prod_kind(ent.get("kind"))
+            ]
         # The commit payload truncates S1 at 4,000 characters. Check the full
         # text before releasing it to hosted capture, including the omitted tail.
         story = None
@@ -34617,7 +34652,8 @@ class TortoiseSDK:
                             (_sid, _info.get("kind") or None)]
                 relation_write = apply_relation_edges(
                     self, out.get("relations") or [], relation_endpoint_index,
-                    event_index=event_endpoint_index, warn=warnings.append)
+                    event_index=event_endpoint_index, warn=warnings.append,
+                    filter_undeclared_kinds=is_document)
                 for _rw_edge in (relation_write.get("edges") or []):
                     if (
                         isinstance(_rw_edge, dict)
@@ -34728,6 +34764,9 @@ class TortoiseSDK:
             "relation_grounding": out.get("relation_grounding") or {},
             # #16034: additive document-mode extraction surface.
             "entities_written": len(entity_index),
+            # #17068: product candidates that survived the product-identity
+            # pass even if the write door later held the entity.
+            "document_products": list(_document_products),
             # Ids this extraction MINTED (not adopted pre-existing holders),
             # so callers can scope cleanup to the ingest's own new nodes.
             "entity_ids": sorted(minted_entity_ids),
@@ -100763,6 +100802,7 @@ class TortoiseSDK:
         piece_chars: int | None = None,
         token_budget: int | None = None,
         on_usage=None,
+        product_context: dict | None = None,
     ) -> dict:
         """Ingest one raw text or Markdown document through extractor_v2 (#15761, #16034).
 
@@ -101083,6 +101123,8 @@ class TortoiseSDK:
                 model_override=point_model,
                 token_budget=token_budget,
                 on_usage=on_usage,
+                document_title=scrubbed_title,
+                product_context=product_context,
             )
 
             warnings: list[str] = list(dict.fromkeys(
@@ -101180,6 +101222,7 @@ class TortoiseSDK:
                 "extract_mode": "document",
                 "entities_written": int(meta.get("entities_written") or 0),
                 "entity_ids": list(meta.get("entity_ids") or ()),
+                "product_candidates": list(meta.get("document_products") or ()),
                 "operator_ids": operator_ids,
                 # #16034 review P2-2: structured budget outcome so a caller
                 # (e.g. the hosted docs job) can tell a METERING fault

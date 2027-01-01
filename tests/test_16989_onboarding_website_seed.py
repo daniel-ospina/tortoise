@@ -1184,8 +1184,11 @@ def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, mo
     result = done.json()["result"]
     assert len(result["seeded_pages"]) == 1
     assert result["seeded_pages"][0]["url"] == "https://example.com/"
-    assert result["counts"]["total_entities"] == 1
-    assert result["counts"]["products"] == 1
+    # The page is stored for later extraction. A site title alone cannot
+    # establish a product or supply an editable product suggestion.
+    assert result["counts"]["total_entities"] == 0
+    assert result["counts"]["products"] == 0
+    assert result["proposals"]["product"] is None
     assert any("could not map all of its details yet" in w for w in result["warnings"])
 
 
