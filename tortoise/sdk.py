@@ -41312,6 +41312,10 @@ class TortoiseSDK:
         # So ``_direct_incident_edges`` is SHARED as one collection
         # IMPLEMENTATION (the door and the mutation cannot disagree about what
         # an edge set IS), while each pass reads its own current state.
+        _succ_present = bool(proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN ID(n) LIMIT 1",
+            params={"id": new_id},
+        ).result_set)
         for direction in ("out", "in"):
             rows = _direct_incident_edges(direction)
             for row in rows:
@@ -41353,6 +41357,16 @@ class TortoiseSDK:
                     # a move claim, so journalling one for an edge that stays
                     # on old makes journal-rebuild diverge from live (review
                     # finding on PR #18017).
+                    continue
+                if not _succ_present:
+                    # #18001: a missing successor cannot receive the edge; keep
+                    # the old edge AND skip the move descriptor (a descriptor
+                    # for a preserved edge diverges journal-rebuild from live).
+                    _logger.warning(
+                        "supersede_point: %s edge %s->%s not moved — the "
+                        "successor %s is not resident in the derived cache; "
+                        "the old edge is preserved (#18001)",
+                        rtype, old_id, tid, new_id)
                     continue
                 _keep = {k: v for k, v in rdict.items()
                          if k in DIRECT_EDGE_ATTR_KEYS}
@@ -41457,6 +41471,12 @@ class TortoiseSDK:
             params={"id": new_id},
         ).result_set
         succ_internals = {row[0] for row in succ_rows}
+        if not succ_internals:
+            _logger.warning(
+                "supersede_point: successor %s is not resident in the derived "
+                "cache; preserving every structural edge on %s (#18001)",
+                new_id, old_id)
+            structural_rels = ()
         # #7822: the delete-only descriptor keys its replay delete-leg on the
         # LOGICAL successor id and the replay deletes EVERY (old)-[rel]->(t)
         # edge, so ONE descriptor per rel covers every successor node the

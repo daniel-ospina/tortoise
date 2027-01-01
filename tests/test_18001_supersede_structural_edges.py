@@ -510,7 +510,8 @@ def test_supersede_missing_successor_preserves_old_edges_atomically(
         tmp_path, monkeypatch):
     """If the successor disappears after the guard, the atomic MATCH+MATCH
     move leaves every old edge intact instead of deleting it after a no-op MERGE."""
-    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"), event_log_path=str(journal))
     try:
         old = sdk._create_point("statement", "old", status="live")["id"]
         new = sdk._create_point("statement", "new", status="live")["id"]
@@ -548,6 +549,11 @@ def test_supersede_missing_successor_preserves_old_edges_atomically(
             "MATCH (n:Point {id:$new}) RETURN count(n)",
             params={"new": new},
         ).result_set[0][0] == 0
+        # A preserved edge must not emit a stale move descriptor.
+        assert [
+            e for e in _records(journal)
+            if e.get("type") == "DirectEdgeRepoint"
+        ] == []
     finally:
         sdk.close()
 
