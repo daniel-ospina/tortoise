@@ -2118,6 +2118,20 @@ def test_pg_outcome_concurrency_lock_wait_and_single_slot_pool(pg_outcome_env, m
         assert rw._active_record_connection_count() == baseline_active
 
 
+def _rp_scope_prologue_sqls() -> frozenset[str]:
+    """Exact SQL constants executed by `record_projection.scope_connection` (#14524)."""
+    return frozenset(
+        s for s in (
+            getattr(rp, "TENANT_GUC_SQL", None),
+            getattr(rp, "TENANT_GUC_WARM_SQL", None),
+            getattr(rp, "_TENANT_SET_SQL", None),
+            getattr(rp, "TENANT_SCOPE_SQL", None),
+            getattr(rp, "TENANT_SCOPE_VERIFY_SQL", None),
+        )
+        if isinstance(s, str)
+    )
+
+
 def test_pg_outcome_require_read_committed_all_five_sites(pg_outcome_env, monkeypatch):
     env = pg_outcome_env
     from tortoise import record_allocator as ra
@@ -2222,11 +2236,17 @@ def test_pg_outcome_require_read_committed_all_five_sites(pg_outcome_env, monkey
                     with pytest.raises(ra.IsolationRefused):
                         opg._read_authoritative_event_row(sdk, env.org_id, env.graph_id, eid)
                 # Verify IsolationRefused tripped on transaction_isolation BEFORE any lock, receipt, or event SQL!
-                joined = "\n".join(sql_log)
-                assert any("transaction_isolation" in s.lower() for s in sql_log)
-                assert "pg_advisory_xact_lock" not in joined
-                assert "outcome_sink_receipts" not in joined
-                assert "FROM public.event" not in joined
+                # Exclude only exact `scope_connection` prologue constants (#14524 inlines
+                # `THE_RECORD_TABLES` — including `'outcome_sink_receipts'` — in `TENANT_GUC_SQL`).
+                prologues = _rp_scope_prologue_sqls()
+                non_prologue = [s for s in sql_log if s not in prologues]
+                joined_all = "\n".join(sql_log)
+                joined_non_prologue = "\n".join(non_prologue)
+                assert any("transaction_isolation" in s.lower() for s in non_prologue)
+                assert "pg_advisory_xact_lock" not in joined_all
+                assert "outcome_sink_receipts" not in joined_non_prologue
+                assert "public.outcome_sink_receipts" not in joined_all
+                assert "FROM public.event" not in joined_all
             finally:
                 monkeypatch.setattr(_rs, "open_record", orig_open)
 
@@ -2474,9 +2494,11 @@ def test_pg_outcome_stray_event_collision_and_projection_control(pg_outcome_env)
             insert_only_event_key=(env.org_id, env.graph_id, eid_pos),
         )
         conn.commit()
+        prologues = _rp_scope_prologue_sqls()
         assert any(
-            "relation" in sql.lower() and "references" in repr(params).lower()
+            "public.relation" in sql.lower() and "references" in repr(params).lower()
             for sql, params in executed_sql
+            if sql not in prologues
         )
         # Ordinary writer DO UPDATE control still succeeds on existing Event.
         rp.replay(
@@ -2520,11 +2542,18 @@ def test_pg_outcome_stray_event_collision_and_projection_control(pg_outcome_env)
                 allocate=True,
                 insert_only_event_key=(env.org_id, env.graph_id, eid_col),
             )
+        non_prologue_sql = [
+            (sql, params) for sql, params in executed_sql
+            if sql not in prologues
+        ]
+        assert any(
+            "public.event" in sql.lower() for sql, _ in non_prologue_sql
+        ), f"expected EventRecorded SQL before collision, got {non_prologue_sql!r}"
         assert not any(
             "relation" in sql.lower()
             or "references" in repr(params).lower()
             or "has_kind" in repr(params).lower()
-            for sql, params in executed_sql
+            for sql, params in non_prologue_sql
         )
         conn.rollback()
     finally:
