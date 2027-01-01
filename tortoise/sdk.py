@@ -99813,17 +99813,26 @@ class TortoiseSDK:
             target_label = "Subject"
         if carrier_token and relation != "hasMember":
             raise ValueError("Only hasMember edges carry choice bindings")
+        _about_predicates: frozenset[str] = frozenset()
+        if target_label is not None:
+            from .projection.edges import _VALID_ABOUT_EDGE_PREDICATES
+
+            _about_predicates = _VALID_ABOUT_EDGE_PREDICATES
         if (
             _cache_denial is None
             and not verify_record
             and not carrier_token
             and not require_confirmation
             and source_label is None
-            and target_label is None
+            and (target_label is None or relation in _about_predicates)
             and relation not in _ENTITY_RELATIONS
         ):
             try:
-                _created = proj.create_edge(from_id, to_id, relation)
+                if relation in _about_predicates:
+                    _created = proj.create_about_edge(
+                        from_id, to_id, relation, target_label=target_label)
+                else:
+                    _created = proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:
                 if asked_relation and asked_relation != relation:
                     _prefix = f"Unknown predicate: {relation}"
@@ -99876,11 +99885,12 @@ class TortoiseSDK:
             # Resolve both IDs together and validate every matching label.
             current = self._lookup_nodes_by_label_in_record([from_id, to_id])
 
-            def endpoints(node_id: str) -> list[dict]:
+            def endpoints(node_id: str, only_label: str | None = None) -> list[dict]:
                 return [{"label": label, "key": "id", "value": nid, "properties": props}
-                        for (label, nid), props in current.items() if nid == node_id]
+                        for (label, nid), props in current.items()
+                        if nid == node_id and (only_label is None or label == only_label)]
 
-            sources, targets = endpoints(from_id), endpoints(to_id)
+            sources, targets = endpoints(from_id, source_label), endpoints(to_id, target_label)
         else:
             def resolve_cache(node_id: str, only_label: str | None) -> list[dict]:
                 rows = proj._resolve_entity(
