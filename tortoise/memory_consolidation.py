@@ -559,21 +559,57 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _resolve_altitude(
-    props: Mapping[str, Any], *, reg: Any = None, proj: Any = None
-) -> str | None:
+_ALTITUDE_PRESETS = frozenset({"spine", "execution", "ops"})
+
+
+def _preset_altitude(props: Mapping[str, Any]) -> str | None:
     preset = props.get("altitude")
-    if isinstance(preset, str) and preset.strip().lower() in ("spine", "execution", "ops"):
-        return preset.strip().lower()
-    raw_kind = props.get("objectKind") or props.get("subjectKind") or props.get("pointKind") or ""
+    if isinstance(preset, str):
+        normalized = preset.strip().lower()
+        if normalized in _ALTITUDE_PRESETS:
+            return normalized
+    return None
+
+
+def _raw_altitude_kind(props: Mapping[str, Any]) -> str:
+    return str(
+        props.get("objectKind")
+        or props.get("subjectKind")
+        or props.get("pointKind")
+        or ""
+    )
+
+
+def _needs_kind_taxonomy(props: Mapping[str, Any]) -> bool:
+    return _preset_altitude(props) is None and bool(_raw_altitude_kind(props))
+
+
+def _resolve_altitude(
+    props: Mapping[str, Any],
+    *,
+    reg: Any = None,
+    proj: Any = None,
+    caches: tuple[Any, ...] | None = None,
+    meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
+) -> str | None:
+    preset = _preset_altitude(props)
+    if preset is not None:
+        return preset
+    raw_kind = _raw_altitude_kind(props)
     if raw_kind:
         from .sense_making import resolve_kind_altitude
 
-        resolved = resolve_kind_altitude(str(raw_kind), registry=reg, proj=proj)
+        resolved = resolve_kind_altitude(
+            raw_kind,
+            registry=reg,
+            proj=proj,
+            caches=caches,
+            meta_cache=meta_cache,
+        )
         if resolved:
             return resolved
-        sk = _short_kind(str(raw_kind))
-        if str(raw_kind).strip().lower() in _FALLBACK_SPINE_KINDS or sk in _FALLBACK_SPINE_KINDS:
+        sk = _short_kind(raw_kind)
+        if raw_kind.strip().lower() in _FALLBACK_SPINE_KINDS or sk in _FALLBACK_SPINE_KINDS:
             return "spine"
     return None
 
@@ -1469,10 +1505,12 @@ def _operator_object_bridges(
 
 def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
     """Measure Business Spine graph connectedness and claim-link coverage."""
-    from .sense_making import _safe_registry
+    from .sense_making import _concept_caches_for_proj, _safe_registry
 
     proj = sdk._get_proj()
     reg = _safe_registry()
+    caches: tuple[Any, ...] | None = None
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     obj_rows = proj.g.ro_query(
         "MATCH (o:Object) "
@@ -1485,7 +1523,12 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
     for oid, props in obj_rows:
         if not oid:
             continue
-        alt = _resolve_altitude(props or {}, reg=reg, proj=proj)
+        pdict = props or {}
+        if caches is None and _needs_kind_taxonomy(pdict):
+            caches = _concept_caches_for_proj(proj, registry=reg)
+        alt = _resolve_altitude(
+            pdict, reg=reg, proj=proj, caches=caches, meta_cache=meta_cache
+        )
         if alt == "spine":
             spine_ids.add(str(oid))
 
@@ -2142,10 +2185,12 @@ def _load_graph_snapshot(
     sdk: Any, *, max_nodes: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[tuple[str, str]], dict[str, set[str]]]:
     """Read live Objects, live unlinked Points, existing Object-Object edges, and neighbor sets."""
-    from .sense_making import _safe_registry
+    from .sense_making import _concept_caches_for_proj, _safe_registry
 
     proj = sdk._get_proj()
     reg = _safe_registry()
+    caches: tuple[Any, ...] | None = None
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     obj_rows = proj.g.ro_query(
         "MATCH (o:Object) "
@@ -2168,7 +2213,11 @@ def _load_graph_snapshot(
         desc = str(p.get("description") or p.get("summary") or p.get("text") or "")
         aliases = p.get("aliases") if isinstance(p.get("aliases"), list) else []
         kind = str(p.get("objectKind") or "object")
-        altitude = _resolve_altitude(p, reg=reg, proj=proj)
+        if caches is None and _needs_kind_taxonomy(p):
+            caches = _concept_caches_for_proj(proj, registry=reg)
+        altitude = _resolve_altitude(
+            p, reg=reg, proj=proj, caches=caches, meta_cache=meta_cache
+        )
         objects.append({
             "id": oid_str,
             "name": name,
@@ -2436,12 +2485,14 @@ def _load_reconciliation_anchors(
             "coalesce(e.objectKind, e.subjectKind, '')",
             params={"ids": point_ids},
         ).result_set
-        from .sense_making import _safe_registry
+        from .sense_making import _concept_caches_for_proj, _safe_registry
 
         try:
             reg = _safe_registry()
         except Exception:  # noqa: BLE001, RUF100
             reg = None
+        caches: tuple[Any, ...] | None = None
+        meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
         for pid, eid, name, kind in rows or ():
             if not pid or not eid:
                 continue
@@ -2451,8 +2502,15 @@ def _load_reconciliation_anchors(
                 kind_s = str(kind or "")
                 alt = None
                 try:
+                    anchor_props = {"objectKind": kind_s}
+                    if caches is None and _needs_kind_taxonomy(anchor_props):
+                        caches = _concept_caches_for_proj(proj, registry=reg)
                     alt = _resolve_altitude(
-                        {"objectKind": kind_s}, reg=reg, proj=proj
+                        anchor_props,
+                        reg=reg,
+                        proj=proj,
+                        caches=caches,
+                        meta_cache=meta_cache,
                     )
                 except Exception:  # noqa: BLE001, RUF100
                     alt = None
