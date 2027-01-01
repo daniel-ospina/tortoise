@@ -71,8 +71,17 @@ def _provider_url_visible(url: str, *, visibility: Any = None) -> bool:
         parts = urlsplit(url)
     except ValueError:
         return False
-    path = parts.fragment or parts.path
+    fragment = parts.fragment
     query_str = parts.query
+    if fragment and not fragment.startswith("/") and "/" not in fragment:
+        if "=" in fragment:
+            query_str = f"{query_str}&{fragment}" if query_str else fragment
+            fragment = ""
+        else:
+            # A plain hash anchor (e.g. #section-2) carries no graph id, but
+            # the URL's own query string still has to be validated.
+            fragment = ""
+    path = fragment if fragment else parts.path
     if "?" in path:
         path, frag_query = path.split("?", 1)
         query_str = f"{query_str}&{frag_query}" if query_str else frag_query
@@ -96,14 +105,26 @@ def _provider_url_visible(url: str, *, visibility: Any = None) -> bool:
     return True
 
 
-def _provider_nested_ids_visible(value: Any, *, visibility: Any = None) -> bool:
+def _provider_key_is_url(key: str) -> bool:
+    return (
+        key in ("workspace_url", "url", "href")
+        or key in ("urls", "workspace_urls")
+        or key.endswith("_url") or key.endswith("Url")
+        or key.endswith("_urls") or key.endswith("Urls")
+    )
+
+
+def _provider_nested_ids_visible(
+    value: Any, *, visibility: Any = None, url_context: bool = False,
+) -> bool:
     if isinstance(value, str):
-        if value and ("#/map/" in value or "://" in value):
+        if value and url_context:
             return _provider_url_visible(value, visibility=visibility)
         return True
     if isinstance(value, Mapping):
         for key, val in value.items():
-            if _provider_key_is_id(str(key)):
+            key_str = str(key)
+            if _provider_key_is_id(key_str):
                 vals = val if isinstance(val, (list, tuple)) else [val]
                 if any(
                     isinstance(item, str) and item
@@ -111,17 +132,24 @@ def _provider_nested_ids_visible(value: Any, *, visibility: Any = None) -> bool:
                     for item in vals
                 ):
                     return False
-            if (
-                isinstance(val, str) and val
-                and ("#/map/" in val or "://" in val)
-                and not _provider_url_visible(val, visibility=visibility)
+            is_url_key = _provider_key_is_url(key_str)
+            if is_url_key:
+                vals = val if isinstance(val, (list, tuple)) else [val]
+                for item in vals:
+                    if isinstance(item, str) and item and not _provider_url_visible(
+                        item, visibility=visibility
+                    ):
+                        return False
+            if not _provider_nested_ids_visible(
+                val, visibility=visibility,
+                url_context=(url_context or is_url_key),
             ):
-                return False
-            if not _provider_nested_ids_visible(val, visibility=visibility):
                 return False
     elif isinstance(value, (list, tuple)):
         for item in value:
-            if not _provider_nested_ids_visible(item, visibility=visibility):
+            if not _provider_nested_ids_visible(
+                item, visibility=visibility, url_context=url_context
+            ):
                 return False
     return True
 

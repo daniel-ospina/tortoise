@@ -1002,6 +1002,7 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
                 "metadata": {"safe": "ok"},
                 "details": {"note": "ok"},
                 "evidence": {"kind": "ok"},
+                "summary": "See https://docs.example.test/postmortem/42",
             },
             {
                 "id": "provider_hidden_17545",
@@ -1125,6 +1126,41 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
                 "impact": 0.9,
             },
             {
+                "id": "provider_hidden_middle_segment_17545",
+                "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/#/map/data-model/"
+                    f"{e2}/{e1}"
+                ),
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_relative_query_17545",
+                "entity_ids": [e1],
+                "workspace_url": "?entityId=" + e2,
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_relative_path_17545",
+                "entity_ids": [e1],
+                "workspace_url": "/map/data-model/" + e2,
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_relative_fragment_17545",
+                "entity_ids": [e1],
+                "workspace_url": "#entityId=" + e2,
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
                 "id": "provider_malformed_url_17545",
                 "entity_ids": [e1],
                 "workspace_url": "http://[bad",
@@ -1147,8 +1183,35 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
         "broken_provider", lister=_broken_lister, confirm=_confirm
     )
     try:
+        from tortoise.attention_stream import (
+            _provider_item_visible,
+            _provider_url_visible,
+        )
         with ep_visibility_scope(frozenset({e1})):
             listed = sdk.list_attention_items(limit=5)
+            assert _provider_item_visible({
+                "id": "nested-url-map",
+                "entity_ids": [e1],
+                "metadata": {
+                    "url": {"raw": "#/map/data-model/" + e2},
+                },
+            }) is False
+            assert _provider_url_visible("#entityId=" + e1) is True
+            assert _provider_url_visible("#section-2") is True
+            assert _provider_url_visible("#entityId=" + e2) is False
+            assert _provider_url_visible(
+                "https://dash.example.test/?entityId=" + e2 + "#section-2"
+            ) is False
+            assert _provider_url_visible(
+                "https://dash.example.test/#data-model/" + e2
+            ) is False
+            assert _provider_item_visible({
+                "id": "query-plus-anchor",
+                "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/?entityId=" + e2 + "#overview"
+                ),
+            }) is False
         ids = [it["id"] for it in listed["items"]]
         assert "provider_visible_17545" in ids
         assert "provider_hidden_17545" not in ids
@@ -1161,6 +1224,10 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
         assert "provider_hidden_nested_targets_17545" not in ids
         assert "provider_hidden_nested_url_17545" not in ids
         assert "provider_hidden_multisegment_17545" not in ids
+        assert "provider_hidden_middle_segment_17545" not in ids
+        assert "provider_hidden_relative_query_17545" not in ids
+        assert "provider_hidden_relative_path_17545" not in ids
+        assert "provider_hidden_relative_fragment_17545" not in ids
         assert "provider_malformed_url_17545" not in ids
         assert any(
             err["source"] == "confirm_only"

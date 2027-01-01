@@ -105,9 +105,9 @@ number:
   because the move delivers approved surface instead of removing surplus.
 
 - **105 → 39 on 2026-11-18** — `#12901`'s FINAL batch privatised the whole remaining off-surface
-  set (66 methods, in ONE batch). 36 is the approved METHOD-ROW count, and the 37th approved entry
-  is the `Tortoise(...)` entry point, which is a class and not a method — so the class now carries
-  exactly the approved method rows, 0 off-surface, and the declaration stays at 49 entries (after #17545 adds rows 38-49). Every body is
+  set (66 methods, in ONE batch). At that #12901 snapshot 36 was the approved METHOD-ROW count and
+  the 37th approved entry was the `Tortoise(...)` entry point (a class, not a method); after #17545's
+  rows 38-49 the declaration is 49 entries / 48 live methods, 0 off-surface. Every body is
   kept: `def name` became `def _name` (two took `_name__svc` because the plain private spelling was
   already taken: `audit`, `delete_entity`). The 29 departures are tabulated in *Removed from the
   surface* below; the other 37 are renames recorded in `tortoise/sdk_retired.py` with their hint.
