@@ -568,6 +568,14 @@ def test_dense_parity_reembeds_and_surfaces_the_other_session(
     note) and the plain dense leg provably misses (window 2, distance sqrt 2).
     """
     monkeypatch.delenv("TORTOISE_ENTITY_KEY_DENSE", raising=False)
+    # `#18005` / `#17955`: the query-embed LRU cache is a separate lever with its
+    # own suite. With the default TTL the second read's primary query would be a
+    # cache HIT (the first read seeded it), so this test would count one encode
+    # instead of the two it claims to measure — the docked read's own re-embed of
+    # the primary query plus the composed expansion. A zero TTL disables the cache
+    # for this test only (no lookup hit, no put), giving each read a clean cache
+    # boundary while the production default stays untouched.
+    monkeypatch.setenv("TORTOISE_EMBED_QUERY_CACHE_TTL_S", "0")
     enc_off = _dense_encoder()
     off_ids = _dense_read(dense_seeded_sdk)
     assert DENSE_JOIN_ID not in off_ids, off_ids
