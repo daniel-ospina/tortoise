@@ -15344,9 +15344,33 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     if record_read is not None:
         record_nodes = {(n.label, n.key): n for n in record_read.nodes}
 
+        from tortoise.cache_projection import KEY_PROPERTY
+
         def _record_props(label: str, key: str) -> dict:
             node = record_nodes.get((label, key))
             return dict(getattr(node, "props", None) or {})
+
+        def _graph_internal_id(label: str, key: str):
+            """Resolve a record endpoint to its resident graph node id, when
+            present, so overlay MERGE destinations compare against the graph's
+            own pre_out/pre_in keys (internal ids) instead of synthetic tags."""
+            prop = KEY_PROPERTY.get(label)
+            if not isinstance(key, str) or not key or not prop:
+                return None
+            rows = proj.g.query(
+                f"MATCH (n:{label} {{{prop}:$key}}) RETURN ID(n) LIMIT 1",
+                params={"key": key},
+            ).result_set
+            if rows:
+                return rows[0][0]
+            if label == "Source":
+                rows = proj.g.query(
+                    "MATCH (n:Source {url:$key}) RETURN ID(n) LIMIT 1",
+                    params={"key": key},
+                ).result_set
+                if rows:
+                    return rows[0][0]
+            return None
 
         def _record_is_operator(label: str, key: str) -> bool:
             props = _record_props(label, key)
@@ -15429,13 +15453,20 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
                     direction = "in"
                     far_label, far_key = rel.src_label, rel.src_key
                 if not _record_is_operator(far_label, far_key):
+                    far_internal = (
+                        _graph_internal_id(far_label, far_key)
+                        or ("record", far_label, far_key))
                     overlay_direct.append((
                         direction, rel.rel_type, far_key, (far_label,),
-                        ("record", far_label, far_key), rid,
+                        far_internal, rid,
                     ))
             elif rel.rel_type in SUPERSEDE_STRUCTURAL_RELS and src_is_old:
+                tgt_internal = (
+                    _graph_internal_id(rel.tgt_label, rel.tgt_key)
+                    or ("record-target", rel.tgt_label, rel.tgt_key))
                 overlay_struct.append((
-                    rel.rel_type, rel.tgt_label, rel.tgt_key, rid))
+                    rel.rel_type, rel.tgt_label, rel.tgt_key,
+                    tgt_internal, rid))
 
     created: list[dict] = []   # net-new 2a operator edges only (that leg is MERGE-backed;
                               # 2a-INPUT net-new lives in `mirror_created`, the
@@ -15717,11 +15748,10 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             else:
                 merged.append(((rtype, "out", t_internal),
                                {"type": rtype, "from": new_id, "to": tid}))
-        for rel_name, tgt_label, tgt_key, rid in overlay_struct:
+        for rel_name, tgt_label, tgt_key, t_internal, rid in overlay_struct:
             if rel_name != rel:
                 continue
             handled_old_edge_ids.add(rid)
-            t_internal = ("record-target", tgt_label, tgt_key)
             if ((tgt_label == "Point" and tgt_key == new_id)
                     or t_internal in succ_internals):
                 dropped.append({"type": rel, "other": tgt_key or new_id,

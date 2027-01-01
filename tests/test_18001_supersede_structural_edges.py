@@ -791,6 +791,89 @@ def test_preview_supersede_matches_writer_with_cold_record_edges(
         sdk.close()
 
 
+def test_preview_supersede_cold_record_edges_already_present_at_successor(
+        tmp_path, monkeypatch):
+    """A cold record edge whose MERGE destination already exists at the
+    successor must count as already-present, not net-new (#18017 P2)."""
+    (FakeRecord, install_record, object_row, point_row,
+     relation) = _fake_record_helpers()
+    from tortoise.mcp_server import _preview_supersede
+
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        obj = sdk._create_object("obj")["id"]
+        far = sdk._create_point("statement", "far", status="live")["id"]
+        proj = sdk._get_proj()
+        # Make old cold and pre-wire the successor with both target edges.
+        proj.g.query("MATCH (n:Point {id:$id}) DETACH DELETE n",
+                     params={"id": old})
+        assert sdk._create_edge("aboutObject", new, obj)["created"] is True
+        assert sdk._create_direct_edge(
+            "IMPL", new, far, label="kept")["created"] is True
+        fake_rows = {
+            old: {"id": old, "content": "old", "point_kind": "statement",
+                  "cache_tier": "graph", "status": "live", "props": {}},
+            new: {"id": new, "content": "new", "point_kind": "statement",
+                  "cache_tier": "graph", "status": "live", "props": {}},
+        }
+        record = FakeRecord(
+            rows={
+                ("Point", old): point_row(old, "old"),
+                ("Point", new): point_row(new, "new"),
+                ("Point", far): point_row(far, "far"),
+                ("Object", obj): object_row(obj, "obj"),
+            },
+            relations=[
+                relation("Point", old, "Object", obj, rel_type="aboutObject"),
+                relation("Point", old, "Point", far, rel_type="IMPL"),
+            ],
+        )
+        install_record(monkeypatch, record)
+        monkeypatch.setattr(
+            sdk, "_lookup_nodes_in_record",
+            lambda ids, labels=None: {
+                pid: ("Point", fake_rows[pid])
+                for pid in ids if pid in fake_rows and "Point" in (labels or ())
+            },
+        )
+        with monkeypatch.context() as m:
+            m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+            preview = _preview_supersede(sdk, old, new)
+        assert preview["edges_transferred_from_old"] == 2, preview
+        assert preview["edges_created_at_new"] == 0, preview
+        assert preview["edges_already_present_at_new"] == 2, preview
+        assert preview["edges_remaining_at_old"] == 0, preview
+
+        real_hydrate = sdk._hydrate_supersede_cache
+
+        def _hydrate_with_scope(*args, **kwargs):
+            with monkeypatch.context() as m:
+                m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+                real_hydrate(*args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_hydrate_supersede_cache",
+                            _hydrate_with_scope)
+        with monkeypatch.context() as m:
+            m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+            out = sdk._supersede_point(
+                old, new, _bypass_probabilistic_gate=True)
+        assert out["edges_transferred"] == preview["edges_transferred_from_old"]
+        assert proj.g.query(
+            "MATCH (:Point {id:$new})-[r:aboutObject]->(:Object {id:$obj}) "
+            "RETURN count(r)",
+            params={"new": new, "obj": obj},
+        ).result_set[0][0] == 1
+        assert proj.g.query(
+            "MATCH (:Point {id:$new})-[r:IMPL]->(:Point {id:$far}) "
+            "RETURN count(r)",
+            params={"new": new, "far": far},
+        ).result_set[0][0] == 1
+    finally:
+        sdk.close()
+
+
 @pytest.mark.parametrize("reason", ["timeout", "error"])
 def test_preview_supersede_refuses_like_writer_on_repair_failure(
         reason, tmp_path, monkeypatch):
