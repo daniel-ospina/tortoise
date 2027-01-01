@@ -15344,7 +15344,7 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     if record_read is not None:
         record_nodes = {(n.label, n.key): n for n in record_read.nodes}
 
-        from tortoise.cache_projection import KEY_PROPERTY
+        from tortoise.cache_projection import KEY_PROPERTY, hygiene_relations
 
         def _record_props(label: str, key: str) -> dict:
             node = record_nodes.get((label, key))
@@ -15411,7 +15411,7 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             graph_sigs.add(_edge_sig(
                 g_type, s_lbl, s_key, t_lbl, t_key, g_idx))
 
-        for rel in record_read.relations:
+        for rel in hygiene_relations(record_read.nodes, record_read.relations):
             if rel.rel_type in ("HAS_KIND", "HAS_GENRE"):
                 continue
             sig = _edge_sig(

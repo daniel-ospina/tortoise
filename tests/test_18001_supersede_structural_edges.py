@@ -594,13 +594,14 @@ def test_unresolvable_far_endpoint_preserves_edge_and_skips_repoint_descriptor(
 
 
 def test_cache_repair_omits_malformed_tests_edges(tmp_path, monkeypatch):
-    """The endpoint-merge cache-repair plan applies record_plan's ``tests``
-    hygiene instead of bypassing it (#18017 review P3)."""
+    from tortoise.mcp_server import _preview_supersede
     (FakeRecord, install_record, _object_row, point_row,
      relation) = _fake_record_helpers()
     sdk = TortoiseSDK(str(tmp_path / "graph.db"))
     try:
         p, q = "point-tests-src", "point-tests-tgt"
+        new = sdk._create_point("statement", "successor", status="live")["id"]
+        sdk._create_point("statement", "old", id=p, status="live")
         proj = sdk._get_proj()
         record = FakeRecord(
             rows={
@@ -610,6 +611,10 @@ def test_cache_repair_omits_malformed_tests_edges(tmp_path, monkeypatch):
             relations=[relation("Point", p, "Point", q, rel_type="tests")],
         )
         install_record(monkeypatch, record)
+        with monkeypatch.context() as m:
+            m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+            preview = _preview_supersede(sdk, p, new)
+        assert preview["edges_remaining_at_old"] == 0, preview
         res = cache_rehydrate.hydrate_node_closure(
             proj, org_id="org1", graph_id="g1", label="Point", key=p,
             timeout_s=10.0, enforce_budget=False, record_usage=False,
