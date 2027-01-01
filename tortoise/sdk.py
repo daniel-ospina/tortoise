@@ -39821,11 +39821,17 @@ class TortoiseSDK:
                 f"the cache repair can materialise "
                 f"({_SUPERSEDE_HYDRATE_MAX_NEIGHBORS}); refusing rather than "
                 "transferring a partial edge set")
-        if not old_res.hydrated and not old_resident:
+        if not old_res.hydrated and (
+                not old_resident or old_res.reason != "not_found"):
+            _why = (
+                "is not resident in the derived cache"
+                if not old_resident else
+                "is resident but its record edge closure could not be repaired"
+            )
             raise ValueError(
-                f"supersede_point: {old_id!r} is not resident in the derived "
-                f"cache and could not be rehydrated from the record "
-                f"({old_res.reason}); refusing rather than losing its edges")
+                f"supersede_point: {old_id!r} {_why} and could not be "
+                f"rehydrated from the record ({old_res.reason}); refusing "
+                "rather than losing its edges")
         if not new_resident:
             new_res = cache_rehydrate.hydrate_node_closure(
                 proj, org_id=org_id, graph_id=graph_id, label="Point",
@@ -41356,13 +41362,15 @@ class TortoiseSDK:
         #     successor THAT SUPERSEDE NAMED (`succ[src]`, ONE HOP per descriptor —
         #     NOT the terminal `_final(src)`, which is only the skip guard) AND
         #     delete the resurrection at old.
-        #   * the ID-ADDRESSED family (`aboutAction`, `wasDerivedFrom`, #9836)
-        #     keys its target by the node's OWN `id` — or by its `url` when the
-        #     target is a `:Source` — and carries the label it observed live: the
-        #     only addressing that resolves for them (a Point has no `name`;
-        #     `wasDerivedFrom`'s target label is not a function of the rel).
-        #     Nothing ever resurrects these at old, so the descriptor's whole job
-        #     is the MOVE, which live already performs.
+        #   * the ID-ADDRESSED family (#9836) — every transferred structural
+        #     predicate not in the derivable set (originally `aboutAction`/
+        #     `wasDerivedFrom`; widened by #18001) — keys its target by the
+        #     node's OWN `id` (legacy Source url fallback only), and carries
+        #     the label it observed live: the only addressing that resolves for
+        #     them (a Point has no `name`; `wasDerivedFrom`'s target label is
+        #     not a function of the rel). Nothing ever resurrects these at old,
+        #     so the descriptor's whole job is the MOVE, which live already
+        #     performs.
         # The journal carries the target's LOGICAL identity only (`tgt=<key>` or,
         # for the delete-only guard, `tgt=new_id`) — never the FalkorDB internal
         # ID (internal ids die at rebuild).
@@ -41571,9 +41579,10 @@ class TortoiseSDK:
                                 **edge_props,
                             )
                 elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
-                    # #9836 — the ID-ADDRESSED family (`aboutAction`,
-                    # `wasDerivedFrom`): transferred by this leg, but NOT
-                    # snapshot-derivable, so before this they moved LIVE and
+                    # #9836/#18001 — the ID-ADDRESSED family (every transferred
+                    # structural predicate not in the derivable set):
+                    # transferred by this leg, but NOT snapshot-derivable, so
+                    # before this they moved LIVE and
                     # journaled NOTHING — the journal route then lost the edge
                     # (its `DirectEdgeCreated` is skipped by the superseded-
                     # endpoint gate, and pass-2 never resurrects them) while the

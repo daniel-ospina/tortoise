@@ -479,6 +479,44 @@ def test_hydrate_supersede_cache_rehydrates_cold_old_and_new_seeds(
         sdk.close()
 
 
+@pytest.mark.parametrize("reason", ["timeout", "error"])
+def test_resident_old_hydration_failure_refuses_supersede_before_mutation(
+        reason, tmp_path, monkeypatch):
+    """A timeout/error repairing a RESIDENT old point must refuse too: its cold
+    far-endpoint edges may live only in the record (#18017 review)."""
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"), event_log_path=str(journal))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        proj = sdk._get_proj()
+        monkeypatch.setattr(
+            cache_rehydrate, "hydrate_node_closure",
+            lambda *a, **k: cache_rehydrate.RehydrateResult(False, reason=reason),
+        )
+        real_hydrate = sdk._hydrate_supersede_cache
+
+        def _hydrate_with_scope(*args, **kwargs):
+            with monkeypatch.context() as m:
+                m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+                real_hydrate(*args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_hydrate_supersede_cache", _hydrate_with_scope)
+        with pytest.raises(ValueError, match=reason):
+            sdk._supersede_point(
+                old, new, _bypass_probabilistic_gate=True)
+        assert proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.status",
+            params={"id": old},
+        ).result_set[0][0] == "live"
+        assert [
+            e for e in _records(journal)
+            if e.get("type") == "PointSuperseded"
+        ] == []
+    finally:
+        sdk.close()
+
+
 def test_cache_repair_does_not_duplicate_bare_live_edges_or_collapse_idx_slots(
         tmp_path, monkeypatch):
     """Endpoint-only merge is the DEFAULT (CONTAINS, direct IMPL, mitigated_by
