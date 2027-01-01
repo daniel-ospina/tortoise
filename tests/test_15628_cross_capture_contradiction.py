@@ -477,3 +477,31 @@ def test_cross_capture_replacement_uses_party_provenance(
         }]
         assert len(result["payload"]["conflicts"]) == 1
         assert result["supersessions"] == []
+
+
+def test_cross_capture_multi_source_session_stamp_hint_matches_the_gate():
+    """A raw session-stamp equality must not tell the model 'same source' while the
+    cross-capture party gate refuses in a multi-source batch."""
+    entity = "Fenwicklow"
+    prior = _prior("pt_sess_multi",
+                   "Fenwicklow retention window is 30 days.", entity,
+                   source="session:s1")
+    new_content = "Fenwicklow now retains logs for 60 days."
+    batch = _batch(new_content, entity, source="session:s1")
+    batch["points"].append(_point("Zorblat ships its newsletter on Tuesdays.",
+                                  "Zorblat", source="doc-a"))
+    batch["entities"].append({"name": "Zorblat", "kind": ""})
+    calls: list = []
+    out = dispatch_connections(
+        batch,
+        escalate=_escalate("replacement", calls),
+        priors={"points": [prior], "events": []},
+    )
+    rec = next(v for v in out["nand"] if v.get("cross_capture"))
+    assert rec["verdict"] == "contradiction", rec
+    assert rec.get("provenance_downgraded") is True, rec
+    assert "NEITHER side states a source" in rec["evidence"], rec["evidence"]
+    assert "share a standing source" not in rec["evidence"], rec["evidence"]
+    nli_texts = [c["text"] for c in calls if c["item_id"].startswith("nli:")]
+    assert any("Neither side states a source" in t for t in nli_texts), nli_texts
+    assert not any("SAME standing source/conversation." in t for t in nli_texts), nli_texts

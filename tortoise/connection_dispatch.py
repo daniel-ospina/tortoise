@@ -8114,13 +8114,16 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
             return _CROSS_SOURCE_PROVENANCE
         if party_a or party_b:
             return _ONE_SIDED_PROVENANCE
-        raw_a, raw_b = _clean_source_ref(a), _clean_source_ref(b)
-        if raw_a and raw_b and str(raw_a) == str(raw_b):
-            return "SAME standing source/conversation."
         if scope.get("multi_source"):
+            # Mirror `_same_source`: in a multi-source batch two party-unstated sides
+            # are refused, so the hint must not say "same source" from a raw session
+            # stamp equality ahead of the batch fact.
             return ("Neither side states a source, and this batch names more than one — "
                     "an unstated side is not the same source, so a replacement is not "
                     "available between them.")
+        raw_a, raw_b = _clean_source_ref(a), _clean_source_ref(b)
+        if raw_a and raw_b and str(raw_a) == str(raw_b):
+            return "SAME standing source/conversation."
         return ("No source identity distinguishes the two sides (treat them as one "
                 "conversation).")
     #: ⛔ THE SAME THREE-KEY READER THE GATE USES (:func:`_clean_source_ref`), so the hint
@@ -8543,7 +8546,28 @@ def _triage_one(
             #: gate and then described as "neither side states a source" when one side
             #: plainly does (#16005 review, measured).
             _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
-            if not _a_src and not _b_src:
+            if scope.get("cross_capture") and scope.get("same_author") is not False:
+                # #15628: the cross-capture gate reads party identities, so the receipt
+                # must name the SAME fact the gate refused on (not raw session stamps).
+                party_a = _party_source_identities(a)
+                party_b = _party_source_identities(b)
+                if not party_a and not party_b:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but NEITHER side "
+                        "states a source in a batch that names more than one — provenance "
+                        "is undetermined, so the replacement is refused and recorded as a "
+                        "contradiction rather than guessed")
+                elif not party_a or not party_b:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but ONE side states "
+                        "no source, so sameness cannot be shown and the replacement is "
+                        "refused — recorded as a contradiction instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two "
+                        "sides are DIFFERENT sources and different sources never "
+                        "replace each other — recorded as a contradiction instead")
+            elif not _a_src and not _b_src:
                 # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
                 # sides are unstated, so "different sources" is not known — and neither
                 # is "one side states no source" (there is no stated side at all). What
