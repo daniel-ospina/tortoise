@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools.tiering_premise import score, summarize, verdict
+from tools.tiering_premise import CORPUS_SHA256, corpus, score, summarize, verdict
 
 ROWS = {"a": "The owner is Jo.", "b": "The budget is $60.", "c": "The budget was $60."}
 HITS = [{"id": k, "content": v} for k, v in ROWS.items()]
@@ -28,10 +28,14 @@ def test_answer_requires_all_source_rows_with_intact_text():
 def test_missing_or_degraded_evidence_never_becomes_a_quality_vote():
     for trace in ([], TRACE[:1], TRACE[1:], [*TRACE, dict(TRACE[0], degraded=True)],
                   [*TRACE, dict(TRACE[1], ran=False, degraded=True)],
-                  [*TRACE, dict(TRACE[0], leg="fallback")], [*TRACE, dict(TRACE[0], reason=None)]):
+                  [*TRACE, dict(TRACE[0], leg="fallback")], [*TRACE, dict(TRACE[0], reason=None)],
+                  [*TRACE, dict(TRACE[0], ran="yes")]):
         assert answer(HITS, trace)["outcome"] == "UNSCOREABLE"
         assert answer([], trace)["outcome"] == "UNSCOREABLE"
-    assert answer(HITS, status=dict(STATUS, status="degraded"))["outcome"] == "UNSCOREABLE"
+    for status in (dict(STATUS, status="degraded"), dict(STATUS, retrieval="vector_only"),
+                   {"status": "available"}):
+        assert answer(HITS, status=status)["outcome"] == "UNSCOREABLE"
+    assert answer(HITS, status={"status": "empty", "retrieval": "hybrid"})["outcome"] == "SUFFICIENT"
 
 
 def test_paired_counts_exclude_unknowns_but_price_both_arms():
@@ -59,6 +63,20 @@ def test_paired_counts_exclude_unknowns_but_price_both_arms():
 def test_strict_decision_bars(unknown, failed, saved, expected):
     assert verdict(30, unknown, failed, saved)[0] == expected
     assert verdict(32, 0, 8, 8)[0] == "REFUTED"
+
+
+def test_the_frozen_registration_is_reproducible_after_the_lane_commit_is_gone(monkeypatch):
+    from tools import tiering_premise
+
+    monkeypatch.setattr(tiering_premise, "_resolvable", lambda ref: False)  # dead lane SHA
+    rows, questions, digest = corpus("f" * 40)
+    assert digest == CORPUS_SHA256 and len(rows) == 401 and len(questions) == 32
+
+    frozen = tiering_premise._frozen
+    monkeypatch.setattr(tiering_premise, "_frozen", lambda ref, path: (
+        frozen(ref, path) + " extra" if path.endswith(".md") else frozen(ref, path)))
+    with pytest.raises(ValueError, match="Corpus differs"):
+        corpus("f" * 40)
 
 
 def test_public_search_keeps_nested_trace_separate_and_propagates_real_failure():

@@ -1,10 +1,13 @@
 """Measure retrieval sufficiency on the frozen #10464 questions.
 
 With Docker, the embeddings extra and the pinned BGE model cached, run
-uv run python tools/tiering_premise.py --prereg ca95afa746df4961d580bd2c730af02104da161f \
+uv run python tools/tiering_premise.py --prereg main \
     --out docs/evidence/5009-premise/report.json
 
-See the registration for scope, denominators, rubric and refusal conditions.
+`--prereg` is a git ref holding the frozen registration: the original
+registration commit while its branch exists, `main` after this lands, and the
+checkout itself when no ref resolves. See the registration for scope,
+denominators, rubric and refusal conditions.
 """
 from __future__ import annotations
 
@@ -26,6 +29,13 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 REGISTRATION = "ca95afa746df4961d580bd2c730af02104da161f"
+# The registration commit is a lane commit, and this repo squash-merges onto main
+# with the source branch deleted (#11057): that SHA never becomes an ancestor of
+# main, so it stops resolving for every later clone. These two fingerprints are
+# the anchor that survives landing — a changed prerequisite or corpus refuses
+# instead of silently measuring different rows.
+PREREG_SHA256 = "b0b50f2734ed2d1be4b4cfba1e78b5296fb6a4793512bf1055892e033de084ea"
+CORPUS_SHA256 = "cf6d32a32bbcbce4f9e56592ef376aa3b74d03740e430bc9e50b39bfe86379f2"
 ARMS = ("cheap", "deep")
 
 
@@ -45,16 +55,53 @@ def passages(path: str, raw: str) -> list[str]:
     ]
 
 
+def _resolvable(ref: str) -> bool:
+    """Whether `ref` names a commit here, bounded.
+
+    A missing object in this partial clone triggers a lazy fetch of the remote,
+    which can hang; a dead lane SHA must fail fast into the checkout fallback.
+    """
+    if not re.fullmatch(r"[0-9a-f]{7,40}|[\w./-]{1,120}", ref):
+        return False
+    try:
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            cwd=ROOT, capture_output=True, timeout=10, check=True,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return True
+
+
+def _frozen(ref: str | None, path: str) -> str:
+    """Read a registered source from `ref`, or from the checkout when it is gone.
+
+    After the squash merge the registration commit no longer resolves, and the
+    fingerprints below still pin every row and the question list.
+    """
+    if ref:
+        try:
+            return subprocess.check_output(
+                ["git", "show", f"{ref}:{path}"], cwd=ROOT, text=True,
+                stderr=subprocess.DEVNULL,
+            )
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"{path} is not in {ref}") from exc
+    return (ROOT / path).read_text()
+
+
 def corpus(prereg: str):
-    if not re.fullmatch("[0-9a-f]{10,40}", prereg) or not REGISTRATION.startswith(prereg):
-        raise ValueError("Expected the frozen preregistration commit")
+    ref = prereg if _resolvable(prereg) else None
+    spec = json.loads(_frozen(ref, "docs/evidence/5009-premise/prereg.json"))
+    fingerprint = hashlib.sha256(
+        json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if fingerprint != PREREG_SHA256:
+        raise ValueError("Expected the frozen preregistration")
 
     def read(path):
-        return subprocess.check_output(
-            ["git", "show", f"{REGISTRATION}:{path}"], cwd=ROOT, text=True
-        )
+        return _frozen(ref, path)
 
-    spec = json.loads(read("docs/evidence/5009-premise/prereg.json"))
     rows = {}
     for key, path in spec["sources"].items():
         for i, passage in enumerate(passages(path, read(path)), 1):
@@ -76,7 +123,10 @@ def corpus(prereg: str):
     if len({q for q, _ in questions}) != len(questions) or len(questions) < 24:
         raise ValueError("Expected at least 24 distinct questions")
     payload = json.dumps([rows, questions], sort_keys=True, separators=(",", ":")).encode()
-    return rows, questions, hashlib.sha256(payload).hexdigest()
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != CORPUS_SHA256:
+        raise ValueError("Corpus differs from the frozen registration")
+    return rows, questions, digest
 
 
 def healthy(status, trace):
