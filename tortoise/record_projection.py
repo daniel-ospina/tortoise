@@ -14208,8 +14208,10 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     prologue: :data:`TENANT_GUC_SQL` (or the warm form) on the psycopg2
     enumerated replay that consumes the `record_cursor` presence row,
     :data:`TENANT_GUC_SCOPE_SQL` (or its warm form) on every scope-only path —
-    reads, ``position=False``/``allocate=True`` and an empty replay, which never
-    reference the allocator table (#18007) — and :data:`_TENANT_SET_SQL` first
+    reads, ``position=False`` and an empty replay, which never reference the
+    allocator table (#18007); ``allocate=True`` takes the scope-only prologue
+    too, but its read-committed isolation guard runs one statement earlier, by
+    design — and :data:`_TENANT_SET_SQL` first
     on every legacy driver (psycopg3, PGlite, unknown). Each carries
     ``set_config('app.current_org_id', $1, true)`` with the SAME ``org_id`` the
     plan is about to project. That is the whole

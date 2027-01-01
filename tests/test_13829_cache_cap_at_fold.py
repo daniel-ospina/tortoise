@@ -4148,7 +4148,7 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         def fetchone(self):
             return self._one
 
-    class _PgConn:
+    class _PgConn(Psycopg2ConnectionDouble):
         def __init__(self):
             self.closed = False
 
