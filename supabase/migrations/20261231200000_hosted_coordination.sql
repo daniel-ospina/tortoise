@@ -37,6 +37,26 @@ CREATE TABLE IF NOT EXISTS public.hosted_coordination_kv (
 CREATE INDEX IF NOT EXISTS idx_hosted_coordination_kv_expires
     ON public.hosted_coordination_kv (expires_at);
 
+-- Idempotent CHECK addition (a re-run of an earlier revision of this version
+-- would have created the table without it; CREATE TABLE IF NOT EXISTS is a
+-- no-op for an existing table).
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM pg_constraint c
+          JOIN pg_class t ON t.oid = c.conrelid
+          JOIN pg_namespace n ON n.oid = t.relnamespace
+         WHERE n.nspname = 'public'
+           AND t.relname = 'hosted_coordination_kv'
+           AND c.conname = 'hosted_coordination_kv_value_not_null'
+    ) THEN
+        ALTER TABLE public.hosted_coordination_kv
+            ADD CONSTRAINT hosted_coordination_kv_value_not_null
+            CHECK (value <> 'null'::jsonb);
+    END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS public.hosted_coordination_locks (
     lock_key    text PRIMARY KEY CHECK (btrim(lock_key) <> ''),
     owner       text NOT NULL CHECK (btrim(owner) <> ''),
@@ -101,6 +121,7 @@ BEGIN
          WHERE expires_at <= v_now
          ORDER BY expires_at
          LIMIT 200
+         FOR UPDATE SKIP LOCKED
      );
     INSERT INTO public.hosted_coordination_kv AS kv
         (scope, kv_key, value, expires_at, created_at)
@@ -192,6 +213,7 @@ BEGIN
          WHERE expires_at <= v_now
          ORDER BY expires_at
          LIMIT 200
+         FOR UPDATE SKIP LOCKED
      );
     INSERT INTO public.hosted_coordination_locks AS l
         (lock_key, owner, acquired_at, expires_at)
@@ -204,6 +226,42 @@ BEGIN
      WHERE l.expires_at <= v_now OR l.owner = EXCLUDED.owner
     RETURNING true INTO applied;
     RETURN COALESCE(applied, false);
+END;
+$$;
+
+-- Renew a lease this owner still holds (heartbeat for a long critical section
+-- or a long-running daemon pass). A lost lease answers FALSE so the caller can
+-- stop assuming mutual exclusion.
+CREATE OR REPLACE FUNCTION public.hosted_lock_renew(
+    p_key text,
+    p_owner text,
+    p_ttl_s integer
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+    v_now timestamptz := now();
+    v_applied boolean;
+BEGIN
+    IF p_key IS NULL OR btrim(p_key) = '' THEN
+        RETURN false;
+    END IF;
+    IF p_owner IS NULL OR btrim(p_owner) = '' THEN
+        RETURN false;
+    END IF;
+    IF p_ttl_s IS NULL OR p_ttl_s <= 0 THEN
+        RETURN false;
+    END IF;
+    UPDATE public.hosted_coordination_locks
+       SET expires_at = v_now + make_interval(secs => p_ttl_s)
+     WHERE lock_key = p_key
+       AND owner = p_owner
+       AND expires_at > v_now
+    RETURNING true INTO v_applied;
+    RETURN COALESCE(v_applied, false);
 END;
 $$;
 
@@ -255,6 +313,11 @@ GRANT EXECUTE ON FUNCTION public.hosted_kv_get(text, text)
 REVOKE ALL ON FUNCTION public.hosted_lock_acquire(text, text, integer)
     FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.hosted_lock_acquire(text, text, integer)
+    TO service_role;
+
+REVOKE ALL ON FUNCTION public.hosted_lock_renew(text, text, integer)
+    FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.hosted_lock_renew(text, text, integer)
     TO service_role;
 
 REVOKE ALL ON FUNCTION public.hosted_lock_release(text, text)

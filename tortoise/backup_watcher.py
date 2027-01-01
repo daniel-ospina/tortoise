@@ -25,6 +25,7 @@ timeouts (in the clients); process RSS growth is trend-checked per poll.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -2262,6 +2263,7 @@ class WatcherThread:
         # polls only if the gate returns True (the caller holds the shared
         # daemon lease), so two Fly machines do not file duplicate incidents.
         self._poll_gate = poll_gate
+        self._poll_after: Callable[[bool], None] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._watchdog: threading.Thread | None = None
@@ -2269,6 +2271,10 @@ class WatcherThread:
     def set_poll_gate(self, poll_gate: Callable[[], bool] | None) -> None:
         """Install/clear the cross-machine poll gate (see `__init__`)."""
         self._poll_gate = poll_gate
+
+    def set_poll_after(self, poll_after: Callable[[bool], None] | None) -> None:
+        """Install the post-poll hook (stops the lease renewal heartbeat)."""
+        self._poll_after = poll_after
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="backup-watcher", daemon=True)
@@ -2281,7 +2287,14 @@ class WatcherThread:
         self._stop.wait(60)
         while not self._stop.is_set():
             if self._poll_gate is None or self._poll_gate():
-                self._watcher.poll()
+                polled = False
+                try:
+                    self._watcher.poll()
+                    polled = True
+                finally:
+                    if self._poll_after is not None:
+                        with contextlib.suppress(Exception):
+                            self._poll_after(polled)
             self._stop.wait(self._interval)
 
     def _watch(self) -> None:

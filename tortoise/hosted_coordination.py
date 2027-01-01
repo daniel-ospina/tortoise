@@ -20,14 +20,19 @@ session-level advisory lock would be bound to a connection that is not kept for
 the rest of the request. Instead the lock is a row with an expiry: acquiring is
 a single `INSERT ... ON CONFLICT DO UPDATE ... WHERE` (the table's primary key
 decides the winner), releasing is a delete fenced on the owner token, and a dead
-holder's row expires after `ttl_s`. No read-then-write anywhere.
+holder's row expires after `ttl_s`. A held lock renews itself while the critical
+section runs (and a single daemon pass renews while the step runs), so a long
+step cannot silently lose mutual exclusion mid-flight. No read-then-write
+anywhere.
 
 FAILURE POSTURE
 ---------------
-A shared guarantee that cannot reach its store is not silently downgraded:
-`CoordinationUnavailable` is raised so callers can fail closed. The only
-exceptions are the daemon gates, which treat an unavailable store as "not
-leader this round" (skip the duplicate-sensitive work and log).
+A shared guarantee that cannot reach its store is not silently downgraded to
+"unlocked": `CoordinationUnavailable` is raised and request-path callers map it
+to a 503 (via `hosted_api._coordination_unavailable_handler`). The one
+deliberate exception is the periodic daemon gates: on an unavailable store they
+log a warning and RUN the step (availability of the DR watchdog and erasure
+sweeps over duplicate suppression during a control-plane outage).
 """
 
 from __future__ import annotations
@@ -38,7 +43,6 @@ import logging
 import os
 import secrets
 import socket
-import time
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -49,7 +53,6 @@ _LOCK_POLL_INTERVAL_S = 0.05
 #: Lease TTLs in seconds. Callers pass their own; these are the defaults.
 DEFAULT_LOCK_TTL_S = 120.0
 DEFAULT_LOCK_WAIT_S = 30.0
-DAEMON_LEASE_TTL_FLOOR_S = 60.0
 
 
 class CoordinationUnavailable(RuntimeError):
@@ -80,6 +83,12 @@ def shared_armed() -> bool:
 
 def _process_owner() -> str:
     return f"{socket.gethostname()}:{os.getpid()}:{secrets.token_hex(6)}"
+
+
+def _daemon_owner(lease_key: str) -> str:
+    # Stable for this process + lease key: the same machine's next interval
+    # renews its own lease (SQL owner arm) while another machine's owner differs.
+    return f"{socket.gethostname()}:{os.getpid()}:daemon:{lease_key}"
 
 
 def _rpc_value(fn: str, body: dict[str, Any], client: Any = None) -> Any:
@@ -146,6 +155,24 @@ def _ttl_seconds(ttl_s: Any) -> int:
 # ── shared short-lived key/value store ─────────────────────────────────────
 
 
+def kv_put_sync(scope: str, key: str, value: Any, *, ttl_s: float,
+                client: Any = None) -> None:
+    """Synchronous `kv_put` (for sync callers off the event loop)."""
+    if not isinstance(scope, str) or not scope.strip():
+        raise ValueError("scope is required")
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("key is required")
+    if value is None:
+        raise ValueError("value is required")
+    body = {
+        "p_scope": scope,
+        "p_key": key,
+        "p_value": value,
+        "p_ttl_s": _ttl_seconds(ttl_s),
+    }
+    _call_void("hosted_kv_put", body, client)
+
+
 async def kv_put(scope: str, key: str, value: Any, *, ttl_s: float,
                  client: Any = None) -> None:
     """Store `value` under `(scope, key)` until it expires."""
@@ -187,12 +214,34 @@ def _acquire_sync(lock_key: str, owner: str, ttl_s: int, client: Any) -> bool:
     )
 
 
+def _renew_sync(lock_key: str, owner: str, ttl_s: int, client: Any) -> bool:
+    return _call_bool(
+        "hosted_lock_renew",
+        {"p_key": lock_key, "p_owner": owner, "p_ttl_s": ttl_s},
+        client,
+    )
+
+
 def _release_sync(lock_key: str, owner: str, client: Any) -> bool:
     return _call_bool(
         "hosted_lock_release",
         {"p_key": lock_key, "p_owner": owner},
         client,
     )
+
+
+def _acquire_with_retry(lock_key: str, owner: str, ttl_s: int,
+                        client: Any) -> bool:
+    """Acquire, retrying once with the SAME owner on a transport failure.
+
+    A lost response may hide a committed acquire. Retrying with the same owner
+    hits the SQL `l.owner = EXCLUDED.owner` arm: it recovers that lease instead
+    of leaking it for the full TTL. A second failure propagates.
+    """
+    try:
+        return _acquire_sync(lock_key, owner, ttl_s, client)
+    except CoordinationUnavailable:
+        return _acquire_sync(lock_key, owner, ttl_s, client)
 
 
 class SharedLock:
@@ -202,6 +251,12 @@ class SharedLock:
     `await acquire()`, `release()`. `acquire` polls until the row can be taken
     or `wait_s` elapses; a timeout raises `CoordinationUnavailable` (fail
     closed) instead of entering the critical section without the lock.
+
+    While held, the lease is renewed every `ttl_s / 3` so a critical section
+    that outlives its TTL does not silently lose mutual exclusion. Each
+    acquire attempt uses a fresh owner token (reused by that attempt's retry)
+    so a retry after a lost response recovers the lease without a cancelled
+    attempt ever being able to release a later caller's lease.
     """
 
     def __init__(self, key: str, *, ttl_s: float = DEFAULT_LOCK_TTL_S,
@@ -216,49 +271,119 @@ class SharedLock:
         self.poll_s = max(0.001, float(poll_s))
         self._client = client
         self._owner: str | None = None
+        self._owner_task: asyncio.Task | None = None
         self._held = False
+        # Serializes callers of THIS instance (asyncio.Lock semantics) — a
+        # concurrent second `acquire` waits rather than observing `_held` and
+        # entering the critical section twice.
+        self._local = asyncio.Lock()
+        self._renew_task: asyncio.Task | None = None
 
     @property
     def locked(self) -> bool:
         return self._held
 
+    async def _renew_loop(self) -> None:
+        interval = max(1.0, self.ttl_s / 3.0)
+        while self._held:
+            await asyncio.sleep(interval)
+            if not self._held:
+                return
+            try:
+                renewed = await asyncio.to_thread(
+                    _renew_sync, self.key, self._owner or "", self.ttl_s,
+                    self._client)
+            except asyncio.CancelledError:
+                raise
+            except CoordinationUnavailable:
+                _logger.warning(
+                    "shared coordination lock %r renew failed; retrying",
+                    self.key)
+                continue
+            if not renewed:
+                _logger.error(
+                    "shared coordination lock %r lease was LOST before release",
+                    self.key)
+                return
+
     async def acquire(self, timeout: float | None = None) -> bool:
-        if self._held:
-            return True
         wait_s = self.wait_s if timeout is None else max(0.0, float(timeout))
+        if wait_s <= 0:
+            if self._local.locked():
+                raise CoordinationUnavailable(
+                    f"timed out waiting for shared coordination lock "
+                    f"{self.key!r}")
+            await self._local.acquire()
+        else:
+            try:
+                await asyncio.wait_for(self._local.acquire(), timeout=wait_s)
+            except TimeoutError:
+                raise CoordinationUnavailable(
+                    f"timed out waiting for shared coordination lock "
+                    f"{self.key!r}") from None
+        # Fresh owner per acquire attempt (stable across this attempt's
+        # retry): a cancelled attempt's cleanup can therefore never release a
+        # later caller's lease on the same instance.
         owner = _process_owner()
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait_s
-        while True:
-            try:
-                acquired = await asyncio.to_thread(
-                    _acquire_sync, self.key, owner, self.ttl_s, self._client)
-            except asyncio.CancelledError:
-                # The worker thread may still complete the RPC after this
-                # coroutine is cancelled. Schedule a best-effort release with
-                # the same owner token so a cancelled wait cannot hold the lock
-                # for its whole TTL.
-                def _cleanup() -> None:
-                    with contextlib.suppress(Exception):
-                        _release_sync(self.key, owner, self._client)
+        try:
+            while True:
+                fut = loop.run_in_executor(
+                    None, _acquire_with_retry, self.key, owner,
+                    self.ttl_s, self._client)
+                try:
+                    acquired = await asyncio.shield(fut)
+                except asyncio.CancelledError:
+                    # The worker thread may still complete the RPC after this
+                    # coroutine is cancelled. Attach the release to the FUTURE
+                    # so it runs only if that RPC actually acquired the lease.
+                    def _cleanup_done(_fut) -> None:
+                        # Always attempt an owner-fenced release: the first
+                        # attempt may have committed before the retry failed,
+                        # and releasing an unowned key is a harmless false.
+                        with contextlib.suppress(Exception):
+                            loop.run_in_executor(
+                                None, _release_sync, self.key, owner,
+                                self._client)
 
-                with contextlib.suppress(Exception):
-                    loop.run_in_executor(None, _cleanup)
-                raise
-            if acquired:
-                self._owner = owner
-                self._held = True
-                return True
-            if loop.time() >= deadline:
-                raise CoordinationUnavailable(
-                    f"timed out acquiring shared coordination lock {self.key!r}")
-            await asyncio.sleep(self.poll_s)
+                    fut.add_done_callback(_cleanup_done)
+                    raise
+                if acquired:
+                    self._owner = owner
+                    self._owner_task = asyncio.current_task()
+                    self._held = True
+                    self._renew_task = asyncio.create_task(self._renew_loop())
+                    return True
+                if loop.time() >= deadline:
+                    raise CoordinationUnavailable(
+                        f"timed out acquiring shared coordination lock "
+                        f"{self.key!r}")
+                await asyncio.sleep(self.poll_s)
+        except BaseException:
+            self._held = False
+            self._local.release()
+            raise
 
     async def release(self) -> None:
         if not self._held:
             return
-        owner = self._owner or ""
+        current = asyncio.current_task()
+        if (self._owner_task is not None and current is not None
+                and current is not self._owner_task):
+            _logger.warning(
+                "shared coordination lock %r release called by a task that "
+                "does not own it; ignored", self.key)
+            return
         self._held = False
+        self._owner_task = None
+        task = self._renew_task
+        self._renew_task = None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        owner = self._owner or ""
         self._owner = None
         try:
             await asyncio.to_thread(
@@ -268,6 +393,9 @@ class SharedLock:
             _logger.warning(
                 "shared coordination lock %r release failed; it will expire "
                 "after %ss", self.key, self.ttl_s)
+        finally:
+            if self._local.locked():
+                self._local.release()
 
     async def __aenter__(self) -> SharedLock:
         await self.acquire()
@@ -282,15 +410,17 @@ async def try_lease(lease_key: str, *, ttl_s: float,
     """Try to take a one-shot lease; True when this caller won it.
 
     The lease is intentionally NOT released by the caller: its TTL is the
-    interval it protects (e.g. one periodic daemon pass). Another machine can
-    take over once the lease expires, including after a crash.
+    interval it protects (e.g. one drill-cooldown window). Another machine can
+    take over once the lease expires, including after a crash. Each call uses a
+    fresh owner, so a second call in the same process does NOT renew the first
+    lease — use `try_daemon_lease` for a periodic step.
     """
     if not isinstance(lease_key, str) or not lease_key.strip():
         raise ValueError("lease_key is required")
     owner = _process_owner()
     ttl = _ttl_seconds(ttl_s)
     return await asyncio.to_thread(
-        _acquire_sync, lease_key, owner, ttl, client)
+        _acquire_with_retry, lease_key, owner, ttl, client)
 
 
 def try_lease_sync(lease_key: str, *, ttl_s: float,
@@ -300,34 +430,49 @@ def try_lease_sync(lease_key: str, *, ttl_s: float,
         raise ValueError("lease_key is required")
     owner = _process_owner()
     ttl = _ttl_seconds(ttl_s)
-    return _acquire_sync(lease_key, owner, ttl, client)
+    return _acquire_with_retry(lease_key, owner, ttl, client)
 
 
-# ── local fallback used when the control plane is NOT armed ────────────────
+def try_daemon_lease_sync(lease_key: str, *, ttl_s: float,
+                          client: Any = None) -> bool:
+    """Take/renew a periodic-step lease from a daemon thread.
+
+    The owner is stable per (process, lease_key), so this machine's next pass
+    renews its own lease once the step it just ran has finished; another
+    machine's owner differs and is excluded while the lease is live.
+    """
+    if not isinstance(lease_key, str) or not lease_key.strip():
+        raise ValueError("lease_key is required")
+    ttl = _ttl_seconds(ttl_s)
+    return _acquire_with_retry(lease_key, _daemon_owner(lease_key), ttl, client)
 
 
-class LocalSingleUseStore:
-    """Process-local single-use store — the fallback for selfhost/tests."""
+async def try_daemon_lease(lease_key: str, *, ttl_s: float,
+                           client: Any = None) -> bool:
+    """Async variant of `try_daemon_lease_sync`."""
+    if not isinstance(lease_key, str) or not lease_key.strip():
+        raise ValueError("lease_key is required")
+    ttl = _ttl_seconds(ttl_s)
+    return await asyncio.to_thread(
+        _acquire_with_retry, lease_key, _daemon_owner(lease_key), ttl, client)
 
-    def __init__(self, *, clock=time.time) -> None:
-        self._entries: dict[tuple[str, str], tuple[Any, float]] = {}
-        self._clock = clock
 
-    def put(self, scope: str, key: str, value: Any, *, ttl_s: float) -> None:
-        self._entries[(scope, key)] = (
-            value, self._clock() + max(0.0, float(ttl_s)))
+def renew_daemon_lease_sync(lease_key: str, *, ttl_s: float,
+                            client: Any = None) -> bool:
+    """Synchronous heartbeat for a watcher thread's daemon lease."""
+    ttl = _ttl_seconds(ttl_s)
+    return _renew_sync(lease_key, _daemon_owner(lease_key), ttl, client)
 
-    def consume(self, scope: str, key: str) -> Any | None:
-        now = self._clock()
-        entry = self._entries.pop((scope, key), None)
-        if entry is None:
-            return None
-        value, expires_at = entry
-        return value if expires_at > now else None
 
-    def get(self, scope: str, key: str) -> Any | None:
-        entry = self._entries.get((scope, key))
-        if entry is None:
-            return None
-        value, expires_at = entry
-        return value if expires_at > self._clock() else None
+async def renew_daemon_lease(lease_key: str, *, ttl_s: float,
+                             client: Any = None) -> bool:
+    """Heartbeat a live daemon lease while its step runs (False if lost)."""
+    ttl = _ttl_seconds(ttl_s)
+    return await asyncio.to_thread(
+        _renew_sync, lease_key, _daemon_owner(lease_key), ttl, client)
+
+
+def release_daemon_lease_sync(lease_key: str, *,
+                              client: Any = None) -> bool:
+    """Release this process's daemon lease (clean shutdown path)."""
+    return _release_sync(lease_key, _daemon_owner(lease_key), client)

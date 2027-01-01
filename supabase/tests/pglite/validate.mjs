@@ -775,6 +775,7 @@ const suites = [
   // is then mistaken for "the suite passes". Add the entry in the same commit as
   // the file.
   '20261030000001_oauth_consent_tickets.sql',  // #3524
+  '20261231200000_hosted_coordination.sql',  // #17954 shared coordination
   // #10025 — the default graph's stable-id row, and the ONE-live-default-row
   // invariant the singular `rows[0]` readers rely on: the partial unique index
   // is executed (a second live row is rejected, a tombstone beside an active one

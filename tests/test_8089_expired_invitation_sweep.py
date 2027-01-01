@@ -92,13 +92,13 @@ def _neutralise_siblings(monkeypatch) -> None:
 
 def test_the_boot_runner_arms_the_sweep(monkeypatch, caplog):
     """Drive the REAL boot runner: the scheduling property, not the step."""
-    cp, fetches = _patch(monkeypatch, rows=[_stale_row()])
+    cp, _fetches = _patch(monkeypatch, rows=[_stale_row()])
     _neutralise_siblings(monkeypatch)
 
     with caplog.at_level(logging.INFO, logger="tortoise.hosted_api"):
         asyncio.run(ha._run_boot_sweeps())
 
-    assert fetches, (
+    assert cp.query_count > 0, (
         "the boot runner did not arm the expired-invitation sweep — #8089 is "
         "that the sweep did not exist at all")
     assert cp.tables["invitations"][0]["status"] == "expired", (

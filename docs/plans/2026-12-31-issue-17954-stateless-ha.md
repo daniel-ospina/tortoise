@@ -61,15 +61,33 @@ because the store never answered.
    control plane).
 3. **Wiring (hosted Supabase lane only; local fallbacks unchanged):**
    - GitHub OAuth CSRF states (`_GITHUB_STATES`) now use the shared KV on the
-     hosted lane — a callback landing on another machine finds its state; the
-     in-process dict stays as the fallback and test seam.
-   - `_PROVISION_LOCKS`, `_ORG_CREATE_LOCKS`, `_CLAIM_ORG_LOCKS`,
-     `_INVITE_ORG_LOCKS` use cross-machine `SharedLock` leases.
-   - `_LAST_DRILL_AT` cooldown is a shared lease across machines.
+     hosted lane for REST and MCP connect paths — a callback landing on another
+     machine finds its state; the in-process dict stays as the fallback and
+     test seam.
+   - `_PROVISION_LOCKS`, `_ORG_CREATE_LOCKS`, `_INVITE_ORG_LOCKS` use
+     cross-machine `SharedLock` leases renewed while held
+     (`hosted_lock_renew`); `_CLAIM_ORG_LOCKS` is registry-lane only.
+   - `_LAST_DRILL_AT` cooldown is a shared one-shot lease across machines.
    - Daemon duplicate side effects are lease-gated: every `_guarded_step`
-     periodic/boot step, plus the BackupWatcher poll gate
-     (`WatcherThread.set_poll_gate`). A dead holder's lease expires after the
-     interval so another machine takes over.
+     periodic/boot step (boot and periodic paths share one canonical lease key;
+     same-process calls for one key are also excluded; a renewal heartbeat keeps
+     the lease alive through a long step; the memory-consolidation pass uses its
+     real poll interval), plus the BackupWatcher poll gate
+     (`WatcherThread.set_poll_gate` + post-poll hook, renewed during a slow poll
+     and released on clean shutdown). A dead holder's lease expires after the
+     interval so another machine takes over. On a coordination-store outage the
+     daemon gates fail OPEN with a loud warning — availability of the DR
+     watchdog and erasure sweeps beats duplicate suppression during a
+     control-plane outage (request-path locks still fail closed with 503).
+   - MCP workspace-source connect offloads the sync path via `asyncio.to_thread`
+     and maps `CoordinationUnavailable` to `control_plane_unavailable` on both
+     the deferred async tool and the sync dispatch tier.
+   - Shared-lock acquisition retries once with the same owner token after a
+     transport failure (a lost response cannot leak a lease), and a cancelled
+     wait releases only if its in-flight acquire actually succeeded.
+   - A SQL-level PGlite suite (`supabase/tests/20261231200000_hosted_coordination.sql`)
+     pins privilege hygiene, single-use consume, expiry, owner-fenced
+     release/renewal and takeover, and structural atomicity.
 4. **Multi-machine ledger** — `tortoise/worker_topology.py::MULTI_MACHINE_GUARDS`
    enumerates every remaining blocker (all `/data` paths, index jobs, dream
    queues, rate-limit buckets, remaining threading locks, capture-intake

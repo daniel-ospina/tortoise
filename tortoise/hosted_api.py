@@ -4105,7 +4105,13 @@ async def _memory_consolidation_sweep_loop(interval: float) -> None:
     from tortoise.supabase_control import is_supabase_enabled as _sched_enabled
 
     if _sched_enabled():
-        from tortoise.consolidation_scheduler import run_due_sweep, sweep_loop
+        from tortoise.consolidation_scheduler import (
+            poll_interval_s,
+            run_due_sweep,
+            sweep_loop,
+        )
+
+        _poll_interval = poll_interval_s(int(interval))
 
         async def _step() -> None:
             await _guarded_step(
@@ -4115,10 +4121,11 @@ async def _memory_consolidation_sweep_loop(interval: float) -> None:
                     run_due_sweep,
                     name="tortoise-memory-consolidation-sweep",
                 ),
-                lease_ttl_s=interval,
+                lease_ttl_s=_poll_interval,
             )
 
-        await sweep_loop(interval, run_pass=_step)
+        await sweep_loop(interval, run_pass=_step,
+                         poll_seconds=_poll_interval)
         return
     while True:
         await asyncio.sleep(interval)
@@ -7398,8 +7405,13 @@ async def _refresh_cost_allocation() -> None:
         _logger.warning("cost allocation refresh failed: %s", exc)
 
 
+_DAEMON_STEP_IN_FLIGHT: set[str] = set()
+_DAEMON_STEP_IN_FLIGHT_GUARD = threading.Lock()
+
+
 async def _guarded_step(label: str, step, *,
-                        lease_ttl_s: float | None = None) -> None:
+                        lease_ttl_s: float | None = None,
+                        lease_key: str | None = None) -> None:
     """#5381: await ONE background step so its failure cannot kill its runner.
 
     ``step`` is a zero-arg callable returning an awaitable, so the awaitable is
@@ -7419,24 +7431,72 @@ async def _guarded_step(label: str, step, *,
     over the next pass if this one dies. Registry/embedded deployments have no
     shared control plane and run every step locally, unchanged.
     """
-    if _coordination.shared_armed():
-        ttl = 300.0 if lease_ttl_s is None else max(1.0, float(lease_ttl_s))
-        try:
-            owned = await _coordination.try_lease(
-                f"daemon_step:{label}", ttl_s=ttl)
-        except _coordination.CoordinationUnavailable:
-            _logger.warning(
-                "%s skipped: shared daemon lease unavailable", label,
-                exc_info=True)
+    lease_key = lease_key or f"daemon_step:{label}"
+    # Same-process exclusion per lease key: the cross-machine owner token is
+    # process-stable so consecutive passes renew it, which would let a boot
+    # pass and a periodic pass in ONE process both acquire concurrently.
+    with _DAEMON_STEP_IN_FLIGHT_GUARD:
+        if lease_key in _DAEMON_STEP_IN_FLIGHT:
             return
-        if not owned:
-            return
+        _DAEMON_STEP_IN_FLIGHT.add(lease_key)
+    renew_task: asyncio.Task | None = None
     try:
-        await step()
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # never fatal to the runner
-        _logger.warning("%s failed: %s", label, exc)
+        if _coordination.shared_armed():
+            ttl = (300.0 if lease_ttl_s is None
+                   else max(1.0, float(lease_ttl_s)))
+            try:
+                owned = await _coordination.try_daemon_lease(
+                    lease_key, ttl_s=ttl)
+            except _coordination.CoordinationUnavailable:
+                # Availability beats duplicate suppression during a control-plane
+                # outage: a dead DR watchdog or erasure sweep is worse than a
+                # duplicate pass on every machine. Logged loudly, every pass.
+                _logger.warning(
+                    "%s: shared daemon lease unavailable — running without "
+                    "cross-machine coordination", label, exc_info=True)
+                owned = True
+                ttl = None
+            if not owned:
+                return
+            if ttl is not None:
+                async def _renew_daemon_lease() -> None:
+                    interval_s = max(1.0, ttl / 3.0)
+                    while True:
+                        await asyncio.sleep(interval_s)
+                        try:
+                            renewed = await _coordination.renew_daemon_lease(
+                                lease_key, ttl_s=ttl)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            continue
+                        if not renewed:
+                            _logger.error(
+                                "lost shared daemon lease for %s mid-step",
+                                label)
+                            return
+
+                renew_task = asyncio.create_task(_renew_daemon_lease())
+                # Consume a late exception so a cancelled heartbeat never
+                # logs "Task exception was never retrieved".
+                def _consume(_t) -> None:
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
+                        _t.exception()
+
+                renew_task.add_done_callback(_consume)
+        try:
+            await step()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # never fatal to the runner
+            _logger.warning("%s failed: %s", label, exc)
+    finally:
+        if renew_task is not None:
+            # Cancel ONLY; awaiting a never-started cancelled child while the
+            # outer task is itself cancelling can livelock the event loop.
+            renew_task.cancel()
+        with _DAEMON_STEP_IN_FLIGHT_GUARD:
+            _DAEMON_STEP_IN_FLIGHT.discard(lease_key)
 
 
 async def _event_retention_loop(interval: float) -> None:
@@ -7565,7 +7625,9 @@ async def _run_boot_sweeps() -> None:
             f"boot {label} sweep",
             functools.partial(run_on_daemon_worker, fn,
                               name="tortoise-boot-sweep"),
-            lease_ttl_s=3600.0)
+            lease_ttl_s=300.0,
+            lease_key="daemon_step:"
+            + ("event retention sweep" if label == "event retention" else label))
 
 
 #: Task attributes armed across the lifespan that a re-entry or shutdown must
@@ -8964,32 +9026,66 @@ async def _lifespan(app):
                         kill_switch_off=lambda: _backup_config_safe() is None,
                     )
                     _poll_gate = None
+                    _poll_after = None
                     if _coordination.shared_armed():
-                        # #17954: one machine polls per interval. The lease is
-                        # keyed on the daemon step and lives for one poll
-                        # interval, so the next pass (usually this machine's)
-                        # re-acquires it and a crashed holder expires.
-                        _watcher_poll_ttl = float(cfg.watcher_poll_seconds)
+                        # #17954: one machine polls per interval. The owner is
+                        # stable per process so this machine's next poll renews
+                        # the lease; a renewal heartbeat keeps it alive while a
+                        # slow poll runs; the clean shutdown path releases it.
+                        _watcher_lease_key = "daemon_step:backup watcher poll"
+                        _watcher_poll_ttl = max(
+                            60.0, float(cfg.watcher_poll_seconds) + 60.0)
+                        _watcher_lease_stops: list[threading.Event] = []
 
                         def _backup_watcher_poll_gate(
                                 _ttl: float = _watcher_poll_ttl) -> bool:
                             try:
-                                return _coordination.try_lease_sync(
-                                    "daemon_step:backup watcher poll",
-                                    ttl_s=_ttl)
-                            except Exception:
+                                owned = _coordination.try_daemon_lease_sync(
+                                    _watcher_lease_key, ttl_s=_ttl)
+                            except _coordination.CoordinationUnavailable:
+                                # A dead DR watchdog is worse than duplicate
+                                # incident filing during a control-plane
+                                # outage: run this poll and log loudly.
                                 _logger.warning(
-                                    "backup watcher poll skipped: shared "
-                                    "daemon lease unavailable",
+                                    "backup watcher poll: shared daemon lease "
+                                    "unavailable — polling without "
+                                    "cross-machine coordination",
                                     exc_info=True)
+                                return True
+                            if not owned:
                                 return False
+                            stop = threading.Event()
+                            _watcher_lease_stops.append(stop)
+
+                            def _renew_loop(_stop=stop, _t=_ttl) -> None:
+                                while not _stop.wait(max(1.0, _t / 3.0)):
+                                    try:
+                                        if not _coordination.renew_daemon_lease_sync(
+                                                _watcher_lease_key, ttl_s=_t):
+                                            return
+                                    except Exception:
+                                        continue
+
+                            threading.Thread(
+                                target=_renew_loop,
+                                name="backup-watcher-lease",
+                                daemon=True).start()
+                            return True
+
+                        def _backup_watcher_poll_after(_ok: bool) -> None:
+                            while _watcher_lease_stops:
+                                _watcher_lease_stops.pop().set()
 
                         _poll_gate = _backup_watcher_poll_gate
+                        _poll_after = _backup_watcher_poll_after
                     _WATCHER = WatcherThread(
                         watcher, interval_seconds=cfg.watcher_poll_seconds)
                     _set_poll_gate = getattr(_WATCHER, "set_poll_gate", None)
                     if _poll_gate is not None and callable(_set_poll_gate):
                         _set_poll_gate(_poll_gate)
+                    _set_poll_after = getattr(_WATCHER, "set_poll_after", None)
+                    if _poll_after is not None and callable(_set_poll_after):
+                        _set_poll_after(_poll_after)
                     _WATCHER.start()
                     if not is_supabase_enabled():
                         try:
@@ -9237,6 +9333,14 @@ async def _lifespan(app):
                 # than once in a process (this repo's own suite does), and shutting a
                 # process-global singleton down from a lifespan poisons every later
                 # `submit()` with "cannot schedule new futures after shutdown".
+                with suppress(Exception):
+                    _watcher = _WATCHER
+                    if _watcher is not None:
+                        _watcher.stop()
+                if _coordination.shared_armed():
+                    with suppress(Exception):
+                        _coordination.release_daemon_lease_sync(
+                            "daemon_step:backup watcher poll")
                 with suppress(Exception):
                     await _stop_liveness(app)
                 # #10893/#14280: drain THIS loop's remaining capture work AND detached
@@ -21393,6 +21497,22 @@ def _control_plane_unavailable(*, retry_after: bool = False) -> HTTPException:
             "error_code": "control_plane_unavailable",
             "message": "Sign-in is temporarily unavailable — try again in a moment.",
         },
+    )
+
+
+@app.exception_handler(_coordination.CoordinationUnavailable)
+async def _coordination_unavailable_handler(
+        request: Request, exc: _coordination.CoordinationUnavailable):
+    """Map a lost shared lock / coordination store to the existing 503.
+
+    #17954: request paths that take a cross-machine lock must fail closed with
+    the same retryable 503 the mint/claim paths already use, not a bare 500.
+    """
+    http_exc = _control_plane_unavailable(retry_after=True)
+    return JSONResponse(
+        status_code=http_exc.status_code,
+        content={"detail": http_exc.detail},
+        headers=http_exc.headers,
     )
 
 
@@ -43861,10 +43981,9 @@ def _org_create_lock(user_id: str) -> Any:
 _ORG_CLAIM_LOCKS: dict[str, asyncio.Lock] = {}
 
 
-def _claim_org_lock(org_id: str) -> Any:
-    if _coordination.shared_armed():
-        return _coordination.SharedLock(
-            f"org_claim:{org_id}", ttl_s=120.0, wait_s=30.0)
+def _claim_org_lock(org_id: str) -> asyncio.Lock:
+    # Registry-lane only (the Supabase claim path has its own atomic RPC); the
+    # per-process lock is correct for the selfhost shape it serves.
     lock = _ORG_CLAIM_LOCKS.get(org_id)
     if lock is None:
         lock = _ORG_CLAIM_LOCKS.setdefault(org_id, asyncio.Lock())
@@ -49641,6 +49760,8 @@ async def invite_to_org(body: dict, request: Request = None,
             raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
             raise
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception:
             # Fail-closed (#851): a control-plane error is a 500 — never a
             # fallback to the registry.
@@ -50008,6 +50129,8 @@ async def accept_invite(body: dict, request: Request,
         except InvitationError as e:
             raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception:
             # Fail-closed (#851): a control-plane error is a 500 — never a
@@ -51341,6 +51464,8 @@ async def rescind_invite(invitation_id: str, org_id: str,
         except InvitationError as e:
             raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception:
             # Fail-closed (#851): a control-plane error is a 500 — never a
@@ -64957,12 +65082,26 @@ _GITHUB_STATES = {}  # state -> {org_id, org, created_at}[, connector_source_typ
 _GITHUB_STATE_SCOPE = "hosted:github_oauth_state"
 
 
+def _github_oauth_state_ttl_s() -> float:
+    return float(_GITHUB_STATE_TTL_S) + 300.0
+
+
+def _store_github_oauth_state_sync(state: str, payload: dict) -> None:
+    """Synchronous store for sync callers (e.g. the MCP github-connect tool)."""
+    if _coordination.shared_armed():
+        _coordination.kv_put_sync(
+            _GITHUB_STATE_SCOPE, state, payload,
+            ttl_s=_github_oauth_state_ttl_s())
+        return
+    _GITHUB_STATES[state] = payload
+
+
 async def _store_github_oauth_state(state: str, payload: dict) -> None:
     """Store one CSRF state (cross-machine when the control plane is armed)."""
     if _coordination.shared_armed():
         await _coordination.kv_put(
             _GITHUB_STATE_SCOPE, state, payload,
-            ttl_s=_GITHUB_STATE_TTL_S + 300.0)
+            ttl_s=_github_oauth_state_ttl_s())
         return
     _GITHUB_STATES[state] = payload
 

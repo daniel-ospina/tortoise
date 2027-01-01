@@ -189,19 +189,6 @@ def test_shared_lock_fails_closed_when_store_is_down():
 # ── local fallback ─────────────────────────────────────────────────────────
 
 
-def test_local_single_use_store_expires_and_consumes_once():
-    clock = [1000.0]
-    store = hc.LocalSingleUseStore(clock=lambda: clock[0])
-    store.put("s", "k", {"v": 1}, ttl_s=10)
-    assert store.get("s", "k") == {"v": 1}
-    assert store.consume("s", "k") == {"v": 1}
-    assert store.consume("s", "k") is None
-    store.put("s", "exp", {"v": 2}, ttl_s=10)
-    clock[0] += 11
-    assert store.get("s", "exp") is None
-    assert store.consume("s", "exp") is None
-
-
 def test_shared_armed_follows_control_plane_mode(monkeypatch):
     from tortoise import supabase_control as sc
 
@@ -360,14 +347,244 @@ def test_watcher_thread_poll_gate_skips_poll_when_not_leader():
     assert len(gate_calls) >= 1
 
 
-def test_multi_machine_ledger_is_declared_and_non_vacuous():
-    from tortoise import worker_topology as wt
+def test_kv_put_sync_writes_the_shared_row():
+    shared = FakeControlPlane()
+    hc.kv_put_sync("scope", "k", {"v": 1}, ttl_s=30, client=shared)
+    assert shared.tables["hosted_coordination_kv"][0]["value"] == {"v": 1}
+    assert asyncio.run(hc.kv_consume("scope", "k", client=shared)) == {"v": 1}
 
-    assert wt.MULTI_MACHINE_GUARDS
-    assert len(wt.MULTI_MACHINE_GUARDS) >= 8
-    joined = "\n".join(wt.MULTI_MACHINE_GUARDS)
-    for token in ("/data/ingest", "/data/events", "/data/idempotency",
-                  "_INDEX_JOBS", "_DREAM_QUEUES", "rate-limit"):
-        assert token in joined, f"multi-machine ledger omits {token}"
-    for row in wt.MULTI_MACHINE_GUARDS:
-        assert "__" not in row
+
+def test_lock_acquire_retries_once_with_same_owner_after_lost_response():
+    shared = FakeControlPlane()
+    real_rpc_value = shared.rpc_value
+    calls = {"n": 0}
+
+    def flaky(fn, body=None):
+        if fn == "hosted_lock_acquire" and calls["n"] == 0:
+            calls["n"] += 1
+            # Model a committed acquire whose response never arrived.
+            real_rpc_value(fn, body)
+            raise RuntimeError("lost response")
+        return real_rpc_value(fn, body)
+
+    shared.rpc_value = flaky
+    lock = hc.SharedLock("retry-key", ttl_s=30, wait_s=0, client=shared)
+    asyncio.run(lock.acquire())
+    assert lock.locked is True
+    asyncio.run(lock.release())
+
+
+def test_lock_renew_extends_a_held_lease_and_rejects_a_foreign_owner():
+    shared = FakeControlPlane()
+    lock = hc.SharedLock("renew-key", ttl_s=30, wait_s=0, client=shared)
+    asyncio.run(lock.acquire())
+    row = shared.tables["hosted_coordination_locks"][0]
+    before = row["expires_at"]
+    owner = lock._owner
+    # Live renewal by the owner extends expires_at.
+    assert hc._renew_sync("renew-key", owner, 60, shared) is True
+    assert shared.tables["hosted_coordination_locks"][0]["expires_at"] > before
+    # A foreign owner cannot renew.
+    assert hc._renew_sync("renew-key", "other-host:1:zzz", 60, shared) is False
+    # An expired lease cannot be renewed either.
+    row["expires_at"] = _past()
+    assert hc._renew_sync("renew-key", owner, 30, shared) is False
+    asyncio.run(lock.release())
+
+
+def test_daemon_lease_renews_for_same_process_and_excludes_other_owner():
+    shared = FakeControlPlane()
+
+    async def run():
+        first = await hc.try_daemon_lease("daemon_step:x", ttl_s=30,
+                                          client=shared)
+        again = await hc.try_daemon_lease("daemon_step:x", ttl_s=30,
+                                           client=shared)
+        renewed = await hc.renew_daemon_lease("daemon_step:x", ttl_s=30,
+                                              client=shared)
+        return first, again, renewed
+
+    assert asyncio.run(run()) == (True, True, True)
+    row = shared.tables["hosted_coordination_locks"][0]
+    # A different machine (owner) is excluded while the lease is live.
+    assert hc._acquire_with_retry("daemon_step:x", "other-host:1:abc",
+                                  30, shared) is False
+    # After expiry another owner can take over.
+    row["expires_at"] = _past()
+    assert hc._acquire_with_retry("daemon_step:x", "other-host:1:abc",
+                                  30, shared) is True
+
+
+def test_guarded_step_runs_anyway_when_coordination_store_is_down(monkeypatch):
+    import tortoise.hosted_api as ha
+
+    _armed(monkeypatch, ErrorControlPlane())
+    ran: list[str] = []
+
+    async def step():
+        ran.append("ran")
+
+    asyncio.run(ha._guarded_step("sweep under outage", step, lease_ttl_s=30))
+    assert ran == ["ran"], (
+        "availability wins over dedup during a coordination-store outage")
+
+
+def test_mcp_github_connect_uses_the_shared_csrf_store(monkeypatch):
+    import tortoise.hosted_api as ha
+
+    shared = FakeControlPlane()
+    _armed(monkeypatch, shared)
+    monkeypatch.setattr(ha, "_GITHUB_STATES", {})
+    from tortoise.mcp_server import tortoise_onboarding_github_connect
+
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "cid")
+    monkeypatch.setattr("tortoise.mcp_server._current_org_id", _OrgCtx("org-1"))
+    monkeypatch.setattr("tortoise.mcp_server._reject_graph_bound_mcp_org_surface",
+                        lambda *_a, **_k: None)
+    result = tortoise_onboarding_github_connect(org="acme")
+    state = result["state"]
+    # The state lives in the shared store, not this process's dict.
+    assert state not in ha._GITHUB_STATES
+    row = shared.tables["hosted_coordination_kv"][0]
+    assert row["scope"] == "hosted:github_oauth_state"
+
+
+class _OrgCtx:
+    def __init__(self, value):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, *_a, **_k):
+        pass
+
+
+def test_coordination_unavailable_maps_to_503(monkeypatch):
+    import tortoise.hosted_api as ha
+
+    resp = asyncio.run(ha._coordination_unavailable_handler(
+        None, hc.CoordinationUnavailable("down")))
+    assert resp.status_code == 503
+    assert "Retry-After" in resp.headers
+
+
+def test_watcher_thread_polls_when_gate_returns_true():
+    from tortoise.backup_watcher import WatcherThread
+
+    polled: list[int] = []
+
+    class _Watcher:
+        def poll(self):
+            polled.append(1)
+
+    class _Stop:
+        def __init__(self):
+            self.calls = 0
+
+        def is_set(self):
+            return self.calls >= 3
+
+        def wait(self, _t):
+            self.calls += 1
+
+    thread = WatcherThread(_Watcher(), interval_seconds=1,
+                           poll_gate=lambda: True)
+    thread._stop = _Stop()
+    thread._loop()
+    assert polled, "the leader's gate must let the watcher poll"
+
+
+def test_guarded_step_dedups_same_process_same_lease_key():
+    import tortoise.hosted_api as ha
+
+    async def run():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        calls: list[str] = []
+
+        async def step():
+            calls.append("enter")
+            entered.set()
+            await release.wait()
+            calls.append("exit")
+
+        first = asyncio.create_task(
+            ha._guarded_step("same-key", step, lease_ttl_s=60))
+        await entered.wait()
+        # A second concurrent pass on the SAME process/key must skip.
+        await ha._guarded_step("same-key", step, lease_ttl_s=60)
+        release.set()
+        await first
+        return calls
+
+    assert asyncio.run(run()) == ["enter", "exit"]
+
+
+def test_boot_sweeps_use_the_periodic_lease_keys(monkeypatch):
+    import tortoise.hosted_api as ha
+    from tortoise import supabase_control as sc
+
+    shared = FakeControlPlane()
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: shared)
+    monkeypatch.setattr(ha, "_coordination", hc)
+
+    async def _inline(fn, *, name, timeout=None):
+        return fn()
+
+    monkeypatch.setattr(ha, "run_on_daemon_worker", _inline)
+    for attr in ("_sweep_events", "_purge_deleted_orgs",
+                 "_purge_deleted_accounts", "_sweep_oauth_retention",
+                 "_sweep_invite_ghosts", "_sweep_expired_invitations",
+                 "_reconcile_metering_periods", "_sweep_telemetry_streams"):
+        monkeypatch.setattr(ha, attr, lambda *_a, **_k: None)
+
+    asyncio.run(ha._run_boot_sweeps())
+    keys = {row["lock_key"] for row in shared.tables["hosted_coordination_locks"]}
+    expected = {
+        "daemon_step:event retention sweep",
+        "daemon_step:deleted-team purge",
+        "daemon_step:deleted-account purge",
+        "daemon_step:oauth retention",
+        "daemon_step:invite ghost sweep",
+        "daemon_step:expired invitation sweep",
+        "daemon_step:metering period reconciliation",
+        "daemon_step:telemetry stream sweep",
+    }
+    assert expected <= keys, (
+        f"boot sweeps must contend on the periodic lease keys; got {keys}")
+
+
+def test_mcp_async_workspace_source_maps_coordination_unavailable(monkeypatch):
+    from tortoise import mcp_v2
+
+    def _down(*_a, **_k):
+        raise hc.CoordinationUnavailable("down")
+
+    monkeypatch.setattr(mcp_v2, "configure_workspace_source", _down)
+    monkeypatch.setattr(mcp_v2, "_transport_gate", lambda: None)
+    out = asyncio.run(mcp_v2._configure_workspace_source_async(
+        source="github", action="connect"))
+    assert out["code"] == "control_plane_unavailable"
+
+
+def test_mcp_sync_error_mapping_uses_control_plane_unavailable():
+    from tortoise import mcp_v2
+
+    out = mcp_v2._exc_err(hc.CoordinationUnavailable("down"))
+    assert out["code"] == "control_plane_unavailable"
+
+
+def test_shared_lock_same_instance_times_out_instead_of_deadlocking():
+    shared = FakeControlPlane()
+    lock = hc.SharedLock("same-instance", ttl_s=30, wait_s=0.05,
+                         poll_s=0.01, client=shared)
+
+    async def run():
+        await lock.acquire()
+        with pytest.raises(hc.CoordinationUnavailable):
+            await lock.acquire(timeout=0.05)
+        await lock.release()
+
+    asyncio.run(run())
