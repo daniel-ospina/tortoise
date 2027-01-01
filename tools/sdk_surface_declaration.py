@@ -12,7 +12,7 @@ WHAT IT CHECKS
          the declaration the owner's list rather than a re-derivation.
       2. THE LIVE CLASS (`dir(TortoiseSDK)`, executed) — the migration gap.
          * a public SDK method that is NOT in `__all__`  ->  an ADDITION or backlog that the
-           approved surface does not cover (36 live − 36 approved-and-live = 0 today);
+           approved surface does not cover (48 live − 48 approved-and-live = 0 today);
          * a name in `__all__` with NO `def` on the class   ->  an approved method that does
            not exist yet (0 today; `Tortoise` is the constructor and always resolves).
 
@@ -33,7 +33,7 @@ WHY BOTH DIRECTION-2 CHECKS FAIL, HONESTLY (#10034 rework)
 WHAT RUNS IN REQUIRED CI (`check --contract-only`)
     `tools/surface_manifest.py check` runs in the required `surface-guard` job and calls
     the CONTRACT half only (`contract_problems`): the declaration must still be the
-    owner's exact 40. The gap is not silently dropped there — it is printed with its
+    owner's exact 49. The gap is not silently dropped there — it is printed with its
     counts, and it is red in this tool's full `check` and in `tools/surface-target-check.py`
     (the compliance instrument, deliberately outside the required gate while the gap is
     open — see that tool's docstring). A permanently red required job would just be a
@@ -92,7 +92,7 @@ CONSTRUCTOR = "Tortoise"
 #: Exact row count in `docs/product/beta-sdk-surface.md` (49 approved entries: 48 methods + entry point).
 APPROVED_ROW_COUNT = 49
 
-#: Rows 1-42 of the approved table: `| 3 | \`search_knowledge\` | ... |`. Scoped to the
+#: Rows 1-49 of the approved table: `| 3 | \`search_knowledge\` | ... |`. Scoped to the
 #: recommended-surface section ON PURPOSE — the document carries other tables, and a
 #: whole-document scan would pick up sizes and dates in prose.
 _SURFACE_SECTION = ("## The recommended surface", "## Tenancy is not on the MCP")
@@ -327,16 +327,15 @@ def rendered_baseline(
         "Row 1 of the owner's table is `Tortoise(...)` — the class a caller constructs. It resolves",
         "to `TortoiseSDK` (the only constructible entry point); it is not a method on it.",
         "",
-        "`docs/product/beta-sdk-surface.md` states \"only four of the 40 exist in the current SDK\".",
-        # DERIVED, never a literal (#4282). The literal used to say `nine` while this
-        # same table said 13 — and because `baseline --check` compares committed vs
-        # rendered, both sides said nine and the gate stayed green over a document
-        # that contradicted itself one paragraph above. Row 1 is the constructor, so
-        # the METHOD count is the implemented row minus one.
-        f"That sentence is STALE: {len(approved_live) - 1} exist, plus the constructor."
-        " It is recorded here rather than",
-        "edited there, because the approved document is the owner's ruling and this baseline is not",
-        "the place to amend it (#10044).",
+        "`docs/product/beta-sdk-surface.md` records the historical pre-v2 snapshot (four of the",
+        "then-40 target names existing) and the current approved surface (49 entries; 8 core MCP",
+        "tools plus 38 deferred tools across 6 toolsets).",
+        # DERIVED, never a literal (#4282). Row 1 is the constructor, so the METHOD
+        # count is the implemented row minus one.
+        f"The current count is {len(approved_live) - 1} live public methods plus the constructor."
+        " The baseline records that measurement rather than",
+        "editing the approved document, because the approved document is the owner's ruling and",
+        "this baseline is not the place to amend it (#10044).",
         "",
         "## Approved but not implemented yet",
         "",

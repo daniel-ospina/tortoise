@@ -39,8 +39,8 @@ _PROVIDER_OUTPUT_KEYS = frozenset({
     "id", "source", "kind", "title", "summary", "confidence", "impact",
     "voi_score", "entity_ids", "owner", "routed_to", "owner_route",
     "workspace_url", "actions", "status", "snoozed_until",
-    "requires_target", "reason", "details", "evidence", "metadata",
-    "created_at", "updated_at", "due_at", *_PROVIDER_ID_KEYS,
+    "requires_target", "reason", "created_at", "updated_at", "due_at",
+    *_PROVIDER_ID_KEYS,
 })
 
 
@@ -55,9 +55,11 @@ def _provider_route_tokens() -> frozenset[str]:
 def _provider_key_is_id(key: str) -> bool:
     return (
         key in _PROVIDER_ID_KEYS
-        or key in ("entity_ids", "source_ids", "survivor_id", "from_id", "to_id")
+        or key in ("entity", "survivor_id")
         or key.endswith("_id")
+        or key.endswith("_ids")
         or (len(key) > 2 and key.endswith("Id"))
+        or (len(key) > 3 and key.endswith("Ids"))
     )
 
 
@@ -65,7 +67,10 @@ def _provider_url_visible(url: str, *, visibility: Any = None) -> bool:
     from urllib.parse import parse_qs, unquote, urlsplit
 
     route_tokens = _provider_route_tokens()
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
     path = parts.fragment or parts.path
     query_str = parts.query
     if "?" in path:
@@ -74,18 +79,14 @@ def _provider_url_visible(url: str, *, visibility: Any = None) -> bool:
     segments = [unquote(seg) for seg in path.split("/") if seg]
     candidate_ids: list[str] = []
     if "map" in segments:
-        after = segments[segments.index("map") + 1:]
-        if len(after) >= 2:
-            candidate_ids.append(after[-1])
-        elif after and after[0] not in route_tokens:
-            candidate_ids.append(after[0])
-    elif segments and segments[-1] not in route_tokens:
-        candidate_ids.append(segments[-1])
+        candidate_ids.extend(segments[segments.index("map") + 1:])
+    else:
+        candidate_ids.extend(segments)
     query = parse_qs(query_str)
     for key, values in query.items():
         if key == "graph":
             continue
-        if _provider_key_is_id(key) or key == "entity":
+        if key == "id" or _provider_key_is_id(key):
             candidate_ids.extend(values)
     for token in candidate_ids:
         if token in route_tokens:
@@ -96,6 +97,10 @@ def _provider_url_visible(url: str, *, visibility: Any = None) -> bool:
 
 
 def _provider_nested_ids_visible(value: Any, *, visibility: Any = None) -> bool:
+    if isinstance(value, str):
+        if value and ("#/map/" in value or "://" in value):
+            return _provider_url_visible(value, visibility=visibility)
+        return True
     if isinstance(value, Mapping):
         for key, val in value.items():
             if _provider_key_is_id(str(key)):
@@ -107,7 +112,8 @@ def _provider_nested_ids_visible(value: Any, *, visibility: Any = None) -> bool:
                 ):
                     return False
             if (
-                key == "workspace_url" and isinstance(val, str) and val
+                isinstance(val, str) and val
+                and ("#/map/" in val or "://" in val)
                 and not _provider_url_visible(val, visibility=visibility)
             ):
                 return False
@@ -288,11 +294,20 @@ def _provider_items(
         for row in rows or ():
             if not isinstance(row, Mapping):
                 continue
-            if not _provider_item_visible(row, visibility=visibility):
+            try:
+                raw_url = row.get("workspace_url")
+                if isinstance(raw_url, str) and raw_url:
+                    from urllib.parse import urlsplit
+
+                    urlsplit(raw_url)
+                if not _provider_item_visible(row, visibility=visibility):
+                    continue
+                out.append(
+                    _project_provider_item(row, name, available_actions)
+                )
+            except Exception as exc:
+                errors.append({"source": name, "error": type(exc).__name__})
                 continue
-            out.append(
-                _project_provider_item(row, name, available_actions)
-            )
     return out, errors
 
 
@@ -382,7 +397,10 @@ def _find_provider_item(
             if str(row.get("id") or "") != str(item_id):
                 continue
             candidate = dict(row)
-            if not _provider_item_visible(candidate, visibility=visibility):
+            try:
+                if not _provider_item_visible(candidate, visibility=visibility):
+                    continue
+            except Exception:
                 continue
             return name, candidate
     return None

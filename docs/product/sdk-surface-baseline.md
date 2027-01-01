@@ -22,10 +22,12 @@
 Row 1 of the owner's table is `Tortoise(...)` — the class a caller constructs. It resolves
 to `TortoiseSDK` (the only constructible entry point); it is not a method on it.
 
-`docs/product/beta-sdk-surface.md` states "only four of the 40 exist in the current SDK".
-That sentence is STALE: 48 exist, plus the constructor. It is recorded here rather than
-edited there, because the approved document is the owner's ruling and this baseline is not
-the place to amend it (#10044).
+`docs/product/beta-sdk-surface.md` records the historical pre-v2 snapshot (four of the
+then-40 target names existing) and the current approved surface (49 entries; 8 core MCP
+tools plus 38 deferred tools across 6 toolsets).
+The current count is 48 live public methods plus the constructor. The baseline records that measurement rather than
+editing the approved document, because the approved document is the owner's ruling and
+this baseline is not the place to amend it (#10044).
 
 ## Approved but not implemented yet
 

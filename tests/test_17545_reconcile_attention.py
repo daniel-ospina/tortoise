@@ -999,6 +999,9 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
                 "confidence": 0.8,
                 "impact": 0.9,
                 "secret_field": "must not surface",
+                "metadata": {"safe": "ok"},
+                "details": {"note": "ok"},
+                "evidence": {"kind": "ok"},
             },
             {
                 "id": "provider_hidden_17545",
@@ -1074,6 +1077,61 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
                 "confidence": 0.9,
                 "impact": 0.9,
             },
+            {
+                "id": "provider_hidden_query_id_17545",
+                "entity_ids": [e1],
+                "workspace_url": "https://dash.example.test/#/map/goals?id=" + e2,
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_nested_entity_17545",
+                "entity_ids": [e1],
+                "metadata": {"entity": e2},
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_nested_targets_17545",
+                "entity_ids": [e1],
+                "metadata": {"target_ids": [e2]},
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_nested_url_17545",
+                "entity_ids": [e1],
+                "metadata": {
+                    "urls": [
+                        "https://dash.example.test/#/map/data-model/" + e2,
+                    ],
+                },
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_multisegment_17545",
+                "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/#/map/data-model/"
+                    f"{e1}/{e2}"
+                ),
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_malformed_url_17545",
+                "entity_ids": [e1],
+                "workspace_url": "http://[bad",
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
         ]
 
     def _confirm(_sdk, _item_id, **_kwargs):
@@ -1098,6 +1156,17 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
         assert "provider_hidden_url_17545" not in ids
         assert "provider_nested_hidden_17545" not in ids
         assert "provider_query_hidden_17545" not in ids
+        assert "provider_hidden_query_id_17545" not in ids
+        assert "provider_hidden_nested_entity_17545" not in ids
+        assert "provider_hidden_nested_targets_17545" not in ids
+        assert "provider_hidden_nested_url_17545" not in ids
+        assert "provider_hidden_multisegment_17545" not in ids
+        assert "provider_malformed_url_17545" not in ids
+        assert any(
+            err["source"] == "confirm_only"
+            and err["error"] == "ValueError"
+            for err in listed["provider_errors"]
+        )
         assert "provider_route_only_goals_17545" in ids
         assert "provider_route_only_work_17545" in ids
         assert "provider_route_only_spine_17545" in ids
@@ -1107,6 +1176,9 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
         assert visible["actions"] == ["confirm"]
         assert "graph=g_abcd1234ef567890" in visible["workspace_url"]
         assert "secret_field" not in json.dumps(listed)
+        assert "metadata" not in visible
+        assert "details" not in visible
+        assert "evidence" not in visible
         assert listed["degraded"] is True
         assert any(
             err["source"] == "broken_provider"

@@ -172,9 +172,7 @@ symmetric probabilistic drift evidence and reversibly review merges. The MCP
 core remains **8** tools; deferred toolsets grow 4 → **6** and deferred tools
 26 → **38**.
 
-> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
-> current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.
-> The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
+> **Historical pre-v2 snapshot (superseded by the #17543/#17545 amendments):** when this table was first drafted, only four of the then-40 target names existed in the SDK (`create_entity`, `get_entity`, `approve_merge`, `close`) and none of the 29 MCP target tools existed verbatim. The current approved surface is **49 entries (48 public SDK methods + `Tortoise`)**; the v2 MCP surface is **8 core tools plus 38 deferred tools across 6 toolsets** (with the pre-v2 shims retired). The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it.
 Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every
 *current* tool to its destination but does not name the target's replacing name.
 
