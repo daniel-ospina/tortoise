@@ -6479,6 +6479,47 @@ def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _party_source_identities(row: object) -> set[str]:
+    """The PARTY identities a row states — the SAME reader ``extractor_v2`` uses.
+
+    ``#15628``: a cross-capture replacement is graded against the prior row's
+    provenance by ``execute_embed``'s ``_same_origin_source``, which normalizes
+    source spellings as parties: session stamps (``session:<id>`` / ``session.md``)
+    establish neither sameness nor difference, a document-mode capture stamp
+    ``session:doc:<hash>`` names the document ``doc:<hash>``, opaque ``src_…`` ids
+    are not stateable by a capture, and ``source_identities`` aliases compare as
+    one party. ``_same_source`` and ``_provenance_line`` must use the same party
+    view or the dispatch gate can refuse a same-origin replacement the write gate
+    would allow (and vice versa).
+    """
+    raw: list[str] = []
+    if isinstance(row, str):
+        raw = [row]
+    elif isinstance(row, Mapping):
+        for key in _PROVENANCE_KEYS:
+            cleaned = _clean_source_ref({"source_ref": row.get(key)})
+            if cleaned:
+                raw.append(cleaned)
+        ids = row.get("source_identities")
+        if isinstance(ids, (list, tuple, set, frozenset)):
+            raw.extend(str(i) for i in ids if i)
+    out: set[str] = set()
+    for value in raw:
+        text = str(value).strip()
+        if not text:
+            continue
+        low = text.casefold()
+        if low.startswith("src_"):
+            continue
+        if low.startswith("session:doc:"):
+            out.add("doc:" + low.removeprefix("session:doc:"))
+            continue
+        if low == "session.md" or low.startswith("session:"):
+            continue
+        out.add(text)
+    return out
+
+
 def _kind_by_name(entities: Sequence[Mapping]) -> dict[str, str]:
     """Every entity's declared KIND, keyed by its folded name.
 
@@ -6634,6 +6675,12 @@ def _prior_assertion_rows(
         if not prior_id:
             report["prior_rows_unresolved"] += 1
             continue
+        if section != "points" or prior_id.startswith("ev_"):
+            # The cross-capture conflict/supersession write lane is POINT-only
+            # (`payload.conflicts` accepts `pt_` ids), so an event prior can never
+            # be materialized as a conflict endpoint. Skip it instead of spending
+            # the bounded candidate slots on a pair the writer must drop.
+            continue
         if prior_id in seen_ids:
             continue
         content = str(item.get("content") or "").strip()
@@ -6674,6 +6721,11 @@ def _prior_assertion_rows(
             "prior_id": prior_id,
             "prior": True,
         }
+        _src_ids = item.get("source_identities")
+        if isinstance(_src_ids, (list, tuple, set, frozenset)):
+            _src_ids = [str(x) for x in _src_ids if str(x or "").strip()]
+            if _src_ids:
+                row["source_identities"] = _src_ids
         if kind_by_name:
             kinds = frozenset(
                 kind_by_name[n] for n in row["names"] if n in kind_by_name)
@@ -7493,6 +7545,18 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     """
     if scope.get("same_author") is False:
         return False
+    if scope.get("cross_capture"):
+        # #15628: a cross-capture pair's prior side is an already-stored row whose
+        # provenance the write leg grades with party identities (session stamps are
+        # not parties, `session:doc:<hash>` matches `doc:<hash>`, and
+        # `source_identities` aliases compare as one party). Use the SAME view here
+        # so the dispatch gate cannot refuse a same-origin replacement the writer
+        # would allow; within-batch grading is unchanged.
+        party_a = _party_source_identities(a)
+        party_b = _party_source_identities(b)
+        if party_a or party_b:
+            return bool(party_a and party_b and (party_a & party_b))
+        return not scope.get("multi_source")
     #: ⛔ THE CONSUMER'S OWN THREE-KEY READER, not `row.get("source_ref")` (#16005
     #: review). `_names_more_than_one_source` above was fixed to read `doc_id` /
     #: `source_id` / `source_ref`; leaving the two SIDES on the narrow read meant a batch
@@ -8040,6 +8104,25 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """
     if scope.get("same_author") is False:
         return _CROSS_SOURCE_PROVENANCE
+    if scope.get("cross_capture"):
+        # #15628: same party view as the cross-capture gate above.
+        party_a = _party_source_identities(a)
+        party_b = _party_source_identities(b)
+        if party_a and party_b:
+            if party_a & party_b:
+                return "SAME standing source/conversation."
+            return _CROSS_SOURCE_PROVENANCE
+        if party_a or party_b:
+            return _ONE_SIDED_PROVENANCE
+        raw_a, raw_b = _clean_source_ref(a), _clean_source_ref(b)
+        if raw_a and raw_b and str(raw_a) == str(raw_b):
+            return "SAME standing source/conversation."
+        if scope.get("multi_source"):
+            return ("Neither side states a source, and this batch names more than one — "
+                    "an unstated side is not the same source, so a replacement is not "
+                    "available between them.")
+        return ("No source identity distinguishes the two sides (treat them as one "
+                "conversation).")
     #: ⛔ THE SAME THREE-KEY READER THE GATE USES (:func:`_clean_source_ref`), so the hint
     #: and the gate cannot disagree about whether a side states a source (#16005 review).
     src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)

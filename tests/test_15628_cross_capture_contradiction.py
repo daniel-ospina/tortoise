@@ -181,21 +181,31 @@ def test_compatible_update_and_repeated_evidence_add_zero_false_conflicts():
     }]
     assert [r["superseded"] for r in result["supersessions"]] == ["pt_prior_30"]
 
-    # Repeated evidence: exact repeat is not even a pair; a punctuation/case
-    # variant is an exact-identity entailment and costs no model call.
-    for repeated, expect_calls in (
-        ("Fenwicklow retention window is 30 days.", 0),
-        ("fenwicklow retention window is 30 days", 0),
-    ):
-        calls: list = []
-        out = dispatch_connections(
-            _batch(repeated, entity, source="doc-a"),
-            escalate=_escalate("contradiction", calls),
-            priors={"points": [prior], "events": []},
-        )
-        assert out["operators"] == [], repeated
-        assert not out["supersede_pairs"], repeated
-        assert len(calls) == expect_calls, repeated
+    # Repeated evidence: an exact repeat is not even a pair; a punctuation/case
+    # variant is generated and decided by the exact-identity Guard 1 (entailment,
+    # no model call) — asserting the band keeps a skip-candidates mutation from
+    # passing this control vacuously.
+    calls = []
+    out = dispatch_connections(
+        _batch("Fenwicklow retention window is 30 days.", entity, source="doc-a"),
+        escalate=_escalate("contradiction", calls),
+        priors={"points": [prior], "events": []},
+    )
+    assert out["operators"] == [] and not out["supersede_pairs"]
+    assert calls == [] and out["nand"] == []
+
+    calls = []
+    out = dispatch_connections(
+        _batch("fenwicklow retention window is 30 days", entity, source="doc-a"),
+        escalate=_escalate("contradiction", calls),
+        priors={"points": [prior], "events": []},
+    )
+    assert out["operators"] == [] and not out["supersede_pairs"]
+    assert calls == []
+    assert out["nand"], "the normalized repeat must reach the identity guard"
+    assert out["nand"][0]["cross_capture"] is True
+    assert out["nand"][0]["band"] == "identity", out["nand"][0]
+    assert out["nand"][0]["verdict"] == "entailment", out["nand"][0]
 
 
 def test_cross_source_replacement_keeps_both_claims_as_competing_evidence():
@@ -374,3 +384,96 @@ def test_unattached_prior_row_anchors_on_the_resolved_entity_mention():
         priors=[unrelated],
     )
     assert out["operators"] == [] and calls == []
+
+
+def test_prior_event_rows_are_not_cross_capture_point_candidates():
+    """A prior Event id is outside the pt_ conflict lane; it must be skipped so it
+    cannot become a dropped operator or consume candidate slots."""
+    entity = "Fenwicklow"
+    event_prior = {
+        "id": "ev_prior",
+        "content": "Fenwicklow retention window is 30 days.",
+        "kind": "event",
+        "about_entities": [entity],
+        "source_ref": "doc-a",
+    }
+    new_content = "Fenwicklow retention window is not 30 days."
+    calls: list = []
+    out = dispatch_connections(
+        _batch(new_content, entity),
+        escalate=_escalate("contradiction", calls),
+        priors={"points": [], "events": [event_prior]},
+    )
+    assert out["operators"] == []
+    assert out["nand"] == []
+    assert calls == []
+    assert out["stats"]["cross_capture"]["prior_assertions"] == 0
+
+    # With a real point prior beside it, the event row neither appears nor starves
+    # the point candidate.
+    point_prior = _prior(
+        "pt_point_prior", "Fenwicklow retention window is 30 days.", entity)
+    out = dispatch_connections(
+        _batch(new_content, entity),
+        escalate=_escalate(
+            lambda text: "contradiction" if "not 30 days" in text else "neutral"),
+        priors={"points": [point_prior], "events": [event_prior]},
+    )
+    assert out["operators"] == [{
+        "src": new_content,
+        "dst": "pt_point_prior",
+        "op_type": "NAND",
+    }]
+    assert all("ev_" not in str(op.get("dst")) for op in out["operators"])
+
+
+@pytest.mark.parametrize(
+    ("prior_row", "new_source", "expect_supersede"),
+    [
+        # Session stamps establish neither sameness nor difference (#14924).
+        ({"id": "pt_sess", "content": "Fenwicklow retention window is 30 days.",
+          "kind": "statement", "about_entities": ["Fenwicklow"],
+          "source_ref": "session:s1"},
+         "session:s2", True),
+        # Document-mode capture stamp names the document: doc:<hash> matches the
+        # prior Source's contentHash alias.
+        ({"id": "pt_doc", "content": "Fenwicklow retention window is 30 days.",
+          "kind": "statement", "about_entities": ["Fenwicklow"],
+          "source_ref": "https://docs.example/guide",
+          "source_identities": ["src_abc", "https://docs.example/guide",
+                                "doc:1234abcd"]},
+         "session:doc:1234abcd", True),
+        # A different document hash is a different party -> conflict, not CORRECTS.
+        ({"id": "pt_doc_other", "content": "Fenwicklow retention window is 30 days.",
+          "kind": "statement", "about_entities": ["Fenwicklow"],
+          "source_ref": "https://docs.example/guide",
+          "source_identities": ["src_abc", "https://docs.example/guide"]},
+         "session:doc:1234abcd", False),
+    ],
+    ids=["session-stamps", "doc-alias-match", "doc-alias-mismatch"],
+)
+def test_cross_capture_replacement_uses_party_provenance(
+        prior_row, new_source, expect_supersede):
+    entity = "Fenwicklow"
+    new_content = "Fenwicklow now retains logs for 60 days."
+    out, result = _run_through_write(
+        _batch(new_content, entity, source=new_source),
+        {"points": [prior_row], "events": []},
+        escalate=_escalate("replacement"),
+    )
+    if expect_supersede:
+        assert out["operators"] == [], out["operators"]
+        assert out["supersede_pairs"] and (
+            out["supersede_pairs"][0]["superseded_prior_id"] == prior_row["id"])
+        assert result["payload"].get("conflicts") in (None, [])
+        assert [r["superseded"] for r in result["supersessions"]] == [
+            prior_row["id"]]
+    else:
+        assert out["supersede_pairs"] == []
+        assert out["operators"] == [{
+            "src": new_content,
+            "dst": prior_row["id"],
+            "op_type": "NAND",
+        }]
+        assert len(result["payload"]["conflicts"]) == 1
+        assert result["supersessions"] == []
