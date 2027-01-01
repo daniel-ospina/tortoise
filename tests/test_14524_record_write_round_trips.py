@@ -280,29 +280,37 @@ def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> 
         if sql.startswith(rp._JOURNAL_INSERT_PREFIX)
     ]
     assert [params[2] for _, params in journal_entries] == [10, 11, 12]
-    previous_journal_index = 0  # the prologue is index 0; no journal before it
     for record, (journal_index, journal_params) in zip(
             records, journal_entries, strict=True):
         payload = json.loads(journal_params[4])
         assert payload["id"] == record["id"], (
             f"journal row seq={journal_params[2]} belongs to {payload['id']!r} "
             f"but record order says {record['id']!r}")
-        segment = conn.executed[previous_journal_index + 1:journal_index]
+        # Locate THIS record's node writes in the WHOLE executed stream by the
+        # record's own unique content marker (not by a segment boundary, which
+        # would miss a journal row slipped between two of its node writes).
+        marker = (record.get("new_content")
+                  or record["point"]["content"])
         node_writes = [
-            offset
-            for offset, (sql, params) in enumerate(
-                segment, start=previous_journal_index + 1)
-            if ("public.node_identity" in sql or "public.point" in sql)
-            and record["id"] in (params or [])
+            index
+            for index, (sql, params) in enumerate(conn.executed)
+            if not sql.startswith(rp._JOURNAL_INSERT_PREFIX)
+            and ("public.node_identity" in sql or "public.point" in sql)
+            and (
+                marker in " ".join(str(p) for p in (params or []))
+                or (record["type"] == "PointAdded"
+                    and sql.startswith((
+                        "INSERT INTO public.node_identity",
+                        "INSERT INTO public.point"))
+                    and record["id"] in (params or []))
+            )
         ]
         assert node_writes, (
             f"record {record['id']!r} (seq={journal_params[2]}) has NO node "
-            f"write before its own journal row at statement {journal_index}: "
-            f"{[sql[:60] for sql, _ in segment]}")
+            f"write at all: {[sql[:60] for sql, _ in conn.executed]}")
         assert max(node_writes) < journal_index, (
             f"record {record['id']!r} journal row at {journal_index} precedes "
             f"its own node writes at {node_writes}")
-        previous_journal_index = journal_index
 
 
 def test_live_timeout_bounds_are_one_round_trip_with_ordered_params() -> None:
