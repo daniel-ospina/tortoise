@@ -22014,16 +22014,25 @@ class TortoiseSDK:
                 if first_seq is not None and after_seq < int(first_seq):
                     raise ValueError("cursor expired — replay from tail")
         from .ep_visibility import (
+            current_visibility_frame,
             is_id_visible,
             is_operator_payload,
             operator_visible_endpoints,
             resolve_visible_ids,
             strip_internal_ep_props,
         )
+        from .shared_state.events import POLL_ONLY_EVENT_TYPES
+
+        # A global score depends on historical inputs we cannot authorize
+        # from today's menu. Even a space-only restriction must hide the row.
+        exclude = tuple(POLL_ONLY_EVENT_TYPES) if current_visibility_frame() else ()
+
+        def _page(after_seq):
+            return read_after(proj, after_seq, types=types, limit=limit, exclude_types=exclude)
 
         _vis = resolve_visible_ids()
         if _vis is None:
-            evs = read_after(proj, after_seq, types=types, limit=limit)
+            evs = _page(after_seq)
             last = evs[-1]["seq"] if evs else after_seq
             result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
             if _change_feed_enabled():
@@ -22258,7 +22267,7 @@ class TortoiseSDK:
         scan_after = after_seq
         last = after_seq
         for _ in range(20):
-            batch = read_after(proj, scan_after, types=types, limit=limit)
+            batch = _page(scan_after)
             if not batch:
                 break
             batch_op_ids: list[str] = []
@@ -64576,14 +64585,19 @@ class TortoiseSDK:
             return self._dream_noop(resolved, max_hops)
         dreamer = self._get_dreamer()
         if resolved == "local":
-            return self._dream_local(dreamer, max_hops, stamp_dreamed_at,
-                                     budget, warm_start,
-                                     require_calibration=require_calibration)
-        if resolved == "stale-first":
-            return self._dream_stale_first(dreamer, max_hops, budget,
-                                           warm_start)
-        return self._dream_full(dreamer, max_hops, stamp_dreamed_at, budget,
-                                warm_start)
+            result = self._dream_local(dreamer, max_hops, stamp_dreamed_at,
+                                       budget, warm_start,
+                                       require_calibration=require_calibration)
+        elif resolved == "stale-first":
+            result = self._dream_stale_first(dreamer, max_hops, budget, warm_start)
+        else:
+            result = self._dream_full(dreamer, max_hops, stamp_dreamed_at, budget,
+                                      warm_start)
+        if stamp_dreamed_at and result.get("converged_all", result.get("converged")):
+            from .support_drift import record_movements
+
+            record_movements(self, dreamer, result)
+        return result
 
     def _resolve_dream_mode(self, mode: str | None, full: bool) -> str:
         """I1 precedence table (epic 903-C6 #1244).

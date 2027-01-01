@@ -801,7 +801,8 @@ def _scoped_read(conn: Any, org_id: str):
 
 def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
                 types: Sequence[str] | None = None, limit: int = DEFAULT_PAGE,
-                columns: Iterable[str] = MIRRORED_COLUMNS) -> list[dict[str, Any]]:
+                columns: Iterable[str] = MIRRORED_COLUMNS,
+                exclude_types: Sequence[str] = ()) -> list[dict[str, Any]]:
     """Read one page of the record's feed, ordered by `seq`, mirroring
     `event_store.read_after`'s shape field for field.
 
@@ -892,6 +893,9 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
     if types:
         where += " AND type = ANY(%s)"
         params.append(list(types))
+    if exclude_types:
+        where += " AND NOT (type = ANY(%s))"
+        params.append(list(exclude_types))
     params.append(limit)
     with _scoped_read(conn, org_id), conn.cursor() as cur:   # the R6 tenant GUC
         cur.execute(

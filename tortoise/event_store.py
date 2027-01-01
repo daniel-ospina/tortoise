@@ -1303,10 +1303,11 @@ MAX_PAGE = 1000
 
 
 def read_after(proj, after_seq: int, types: list[str] | None = None,
-               limit: int = 100) -> list[dict]:
+               limit: int = 100, *, exclude_types: Sequence[str] = ()) -> list[dict]:
     """Return events with seq > after_seq, ordered seq ASC, deduped by event_id.
 
-    `types` filters by event type if provided. `limit` caps the page and must
+    `types` filters by event type if provided. Exclusions apply before paging,
+    so hidden rows cannot advance or starve a scoped cursor. `limit` must
     be an integer in ``1 .. MAX_PAGE`` (default 100).
 
     ⚠️ ``len(page) < limit`` is NOT evidence that the stream is drained — page
@@ -1376,13 +1377,16 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
     from . import event_record
 
     if event_record.reads_from_record():
-        return _read_after_record(proj, after_seq, types, limit)
+        return _read_after_record(proj, after_seq, types, limit, exclude_types)
     params: dict = {"after": int(after_seq), "limit": limit}
     if types:
         params["types"] = list(types)
         where = " AND e.type IN $types"
     else:
         where = ""
+    if exclude_types:
+        params["excluded"] = list(exclude_types)
+        where += " AND NOT (e.type IN $excluded)"
     rows = proj.g.query(
         "MATCH (e:GraphEvent) WHERE e.seq > $after" + where + " "
         "RETURN properties(e) ORDER BY e.seq ASC LIMIT $limit",
@@ -1407,7 +1411,7 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
 
 
 def _read_after_record(proj, after_seq: int, types: list[str] | None,
-                       limit: int) -> list[dict]:
+                       limit: int, exclude_types: Sequence[str] = ()) -> list[dict]:
     """`read_after`'s ``record_read`` arm — the SAME page, from the record home."""
     from . import event_record
 
@@ -1433,7 +1437,8 @@ def _read_after_record(proj, after_seq: int, types: list[str] | None,
     try:
         return event_record.record_rows(
             conn, org_id=org_id, graph_id=graph_id,
-            after_seq=int(after_seq), types=types, limit=limit)
+            after_seq=int(after_seq), types=types, limit=limit,
+            exclude_types=exclude_types)
     finally:
         with contextlib.suppress(Exception):
             conn.close()

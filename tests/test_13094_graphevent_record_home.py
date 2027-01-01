@@ -2519,6 +2519,18 @@ def test_a_live_mirror_row_round_trips_field_for_field(monkeypatch, record_tenan
     assert row["ts"] == "2026-12-01T00:00:00+00:00", (
         f"the record door must hand back the feed's ISO-8601 string, not a "
         f"datetime — {row['ts']!r}")
+    # Restricted polls must apply exclusions before the page limit, even
+    # when the caller explicitly requests the global comparison.
+    kind = "CommitmentSupportMoved"
+    assert er.mirror_event(2, kind, "ev-live-2", {"id": "decision"},
+                           ts="2026-12-02T00:00:00+00:00").status == er.MIRRORED
+    assert er.mirror_event(3, "PointAdded", "ev-live-3", payload,
+                           ts="2026-12-03T00:00:00+00:00").status == er.MIRRORED
+    assert er.record_rows(reader, org_id=org, graph_id=graph, types=[kind],
+                          exclude_types=[kind]) == []
+    visible = er.record_rows(reader, org_id=org, graph_id=graph, after_seq=1,
+                             limit=1, exclude_types=[kind])
+    assert [event["seq"] for event in visible] == [3]
     # The reader really is the record's boundary role — otherwise
     # `scope_connection` would have refused, and this leg would be proving the
     # read door against a connection production never uses.

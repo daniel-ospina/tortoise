@@ -169,7 +169,11 @@ if __name__ == "__main__":
 # review P2, where `PointRevised` reached the store under `TORTOISE_CHANGE_FEED`
 # while `types=["PointRevised"]` raised. `PointRevised` is the one member whose emit
 # path is conditional (the switch below); the other eleven are emitted unconditionally.
+SUPPORT_MOVED = "CommitmentSupportMoved"
+POLL_ONLY_EVENT_TYPES = frozenset({SUPPORT_MOVED})
+
 CLAIM_EVENT_TYPES = (
+    SUPPORT_MOVED,       # Derived comparison, outside the mutation journal.
     "PointAdded",
     "OperatorAdded",
     "PointRetracted",

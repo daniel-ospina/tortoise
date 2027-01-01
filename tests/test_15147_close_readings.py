@@ -804,3 +804,86 @@ def test_close_reading_sub_writes_skip_the_connection_advisory(sdk):
     finally:
         sdk._connection_report = real_report
     assert sdk_mod._composite_write_active() is False
+
+
+def test_support_moves_preserve_selection_and_reuse_close_readings(sdk, tmp_path):
+    from tortoise.ep_visibility import VisibilityFrame, ep_visibility_scope
+
+    def movements():
+        return sdk.poll_events(types=["CommitmentSupportMoved"])["events"]
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Original supplier is best", "Other supplier is best")]
+    sdk._set_point_baseline(a, 1.2, 1, source="set-by-author")
+    decision = sdk._write_question(
+        ["original", "other"], [], 0, option_entities=[a, b])["decision_id"]
+    readings = _close(sdk, decision)
+    assert len(readings) == 2
+    assert movements() == []
+    cursor = sdk.poll_events()["next_cursor"]
+
+    evidence = sdk._create_point("statement", "Audit confirms other supplier qualifies")["id"]
+    sdk._set_point_baseline(evidence, 90, 1, source="set-by-author")
+    sdk._create_operator("IMPL", evidence, [b])
+    sdk._dream(mode="local", require_calibration=False)
+    first, = movements()
+    payload = first["payload"]
+    assert payload["id"] == decision
+    assert payload["leader_before"] == a and payload["leader_now"] == b
+    assert payload["leader_flipped"] and payload["selected"] == [a]
+    assert payload["before"][b] == readings[b]["value"]
+    assert payload["now"][b] > payload["now"][a]
+    assert payload["evidence_ids"] == [evidence]
+    assert set(payload["reading_ids"]) == {r["eventId"] for r in readings.values()}
+    assert "CommitmentSupport" not in (tmp_path / "journal.jsonl").read_text()
+
+    with ep_visibility_scope(VisibilityFrame(all_spaces=False, allowed_space_ids=frozenset({"x"}))):
+        assert movements() == []
+    with ep_visibility_scope({decision, a, b}):
+        assert movements() == []
+        assert sdk.poll_events(after=cursor, types=[first["type"]])["next_cursor"] == cursor
+        assert all(row["type"] != first["type"] for row in sdk.poll_events()["events"])
+
+    for _ in range(3):
+        sdk._dream(mode="full", require_calibration=False)
+    assert movements() == [first]
+    for alpha, beta in [(1, 90), (90, 1)]:
+        sdk._set_point_baseline(evidence, alpha, beta, source="set-by-author")
+        sdk._dream(mode="full", require_calibration=False)
+    rows = movements()
+    assert [r["payload"]["leader_now"] for r in rows] == [b, a, b]
+    assert len({r["event_id"] for r in rows}) == 3
+    assert rows[2]["payload"]["previous_event_id"] == rows[1]["event_id"]
+    assert sdk._rank_options(decision)["selected"] == [a]
+    assert _close(sdk, decision) == readings
+
+
+def test_support_requires_comparable_scores_and_an_unrestricted_pass(sdk, monkeypatch):
+    from tortoise import support_drift
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Ship this week", "Ship next week")]
+    sdk._set_point_baseline(a, 20, 1)
+    d = sdk._write_question(["now", "later"], [], 0, option_entities=[a, b])["decision_id"]
+    evidence = sdk._create_point("statement", "Carrier has a slot next week")["id"]
+    sdk._set_point_baseline(evidence, 90, 1)
+    sdk._create_operator("IMPL", evidence, [b])
+
+    def refresh(**kwargs):
+        sdk._dream(mode="full", require_calibration=False, **kwargs)
+
+    refresh(stamp_dreamed_at=False)
+    with ep_visibility_scope({a, b, d, evidence}):
+        refresh()
+    readings = list(_close(sdk, d).values())
+    with monkeypatch.context() as patch:
+        patch.setattr(support_drift, "stored_close_readings", lambda *_: readings[:1])
+        refresh()
+    assert sdk.poll_events(types=["CommitmentSupportMoved"])["events"] == []
+
+    refresh()
+    event, = sdk.poll_events(types=["CommitmentSupportMoved"])["events"]
+    payload = event["payload"]
+    assert payload["leader_before"] == payload["leader_now"] == a
+    assert not payload["leader_flipped"] and payload["delta"][b] > 0
