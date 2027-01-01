@@ -781,6 +781,11 @@ def _summary_dict(summary) -> dict[str, Any]:
         "held_by_claim": bool(getattr(summary, "held_by_claim", False)),
         "claim_unavailable": bool(getattr(summary, "claim_unavailable", False)),
         "lost_claim": bool(getattr(summary, "lost_claim", False)),
+        # ⛔ WHY the pass lost its claim, so a WRITE FAILURE is distinguishable
+        # from a peer TAKEOVER (#14518 follow-up): "write_failed" means the
+        # restored record was still ours but its lease had expired and the refresh
+        # could not be published; "takeover" means the record was not ours.
+        "lost_claim_reason": getattr(summary, "lost_claim_reason", None),
         # #15054 review: the pass was TARGETED (`--file <one>`), so it looked at one
         # session and returned for every other entry with no counter at all. The
         # writer needs this: `attempted == 0` from a targeted pass says nothing

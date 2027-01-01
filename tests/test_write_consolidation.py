@@ -458,6 +458,39 @@ class TestNudges:
         assert [row["candidate"] for row in nudges] == ["a0", "a1", "n"]
         assert report == original
 
+    def test_nudges_from_survives_monkeypatched_module_class(
+            self, monkeypatch):
+        """`#18004` — instance call must not resolve the module global.
+
+        `test_16784_decide_goal_discovery.py` replaces
+        `tortoise.sdk.TortoiseSDK` with a factory lambda before driving the
+        CLI, so a staticmethod naming the module global raised AttributeError
+        on every write. The instance call must still bind the real class and
+        keep the `#17950` anchor-plus-contradiction window intact.
+        """
+        from copy import deepcopy
+
+        from tortoise import sdk as sdk_module
+
+        report = {"stored": {
+            "supports": [
+                {"candidate": name, "relation": "mitigate", "reason": "operator"}
+                for name in ("a2", "a0", "a1")
+            ],
+            "contradicts": [
+                {"candidate": "n", "relation": "NAND", "reason": "stated opposition"},
+            ],
+        }}
+        original = deepcopy(report)
+        sdk_instance = TortoiseSDK.__new__(TortoiseSDK)
+        monkeypatch.setattr(sdk_module, "TortoiseSDK", lambda *a, **kw: sdk_instance)
+
+        nudges = sdk_instance._nudges_from(report)
+        assert [row["candidate"] for row in nudges] == ["a0", "a1", "n"]
+        assert [row["suggested_relation"] for row in nudges] == [
+            "mitigate", "mitigate", "NAND"]
+        assert report == original
+
     def test_edge_nudges_keep_an_anchor_and_a_stated_contradiction(self, sdk):
         """`#17950` — `_create_edge`'s flat view caps like `_nudges_from`.
 

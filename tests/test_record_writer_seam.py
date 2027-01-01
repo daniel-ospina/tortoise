@@ -255,7 +255,7 @@ def _plan(records: list[dict[str, Any]] | None = None, *,
     )]
 
 
-def _tenant_statement(org: str = ORG) -> tuple[str, list[Any]]:
+def _tenant_statement(org: str = ORG, graph: str | None = GRAPH) -> tuple[str, list[Any]]:
     """The seam's PROLOGUE — the first of its statements outside the plan.
 
     The others are ``TENANT_SCOPE_SQL`` (the read-back plus the role posture)
@@ -267,7 +267,7 @@ def _tenant_statement(org: str = ORG) -> tuple[str, list[Any]]:
     statements of its own, and the first is the tenant" is the assertion instead
     of "the seam's statements minus whatever it happens to add".
     """
-    return (rp.TENANT_GUC_SQL, [org])
+    return (rp.TENANT_GUC_SQL, [org, graph])
 
 
 def _executed(records: list[dict[str, Any]] | None = None, *,
@@ -965,9 +965,10 @@ def _assert_binds_tenant(statements: list[tuple[str, list[Any] | None]],
     )
     prologue = [list(params or ()) for sql, params in statements
                 if sql == rp.TENANT_GUC_SQL]
-    assert prologue == [[tenant[0]]], (
+    assert prologue == [[tenant[0], tenant[1]]], (
         "the tenant prologue must appear exactly once and bind THIS call's org "
-        f"id — got {prologue!r} for tenant {tenant[0]!r}"
+        f"id (then its graph id for the cursor probe) — got {prologue!r} for "
+        f"tenant {tenant!r}"
     )
 
 

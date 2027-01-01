@@ -433,6 +433,106 @@ def test_a_caller_write_sink_prop_is_not_bound_as_the_internal_sink(env):
         "of the strip dropping the reserved name (#14111)")
 
 
+def test_caller_props_cannot_bind_outcome_sink_emit_hooks(env, monkeypatch):
+    """Caller `_before_durable_write` and `_pg_lock_point_ids` props must be dropped (#17571).
+
+    `_before_durable_write` is an internal callable hook and `_pg_lock_point_ids`
+    is an internal lock-ordering tuple on `_emit_event`. Passing either as a caller
+    prop (plain or `str`-subclass key) must strip it at intake/relay rather than
+    invoking the caller's callable, forwarding the forged lock tuple, or storing
+    it on live nodes or journal lines.
+    """
+    sdk, events = env
+    called: list[str] = []
+
+    class _KHash(str):
+        def __hash__(self) -> int:
+            return hash("benign_hash")
+
+    class _CallableDict(dict):
+        def __call__(self, *args, **kwargs) -> bool:
+            called.append("invoked")
+            return True
+
+    orig_emit = sdk._emit_event
+    observed: list[tuple[str, object, object, dict]] = []
+
+    def _spy_emit(type_, payload=None, *, _before_durable_write=None,
+                  _pg_lock_point_ids=None, **extra):
+        observed.append((type_, _before_durable_write, _pg_lock_point_ids, dict(extra)))
+        return orig_emit(
+            type_,
+            payload,
+            _before_durable_write=_before_durable_write,
+            _pg_lock_point_ids=_pg_lock_point_ids,
+            **extra,
+        )
+
+    monkeypatch.setattr(sdk, "_emit_event", _spy_emit)
+
+    direct_url = "https://example.com/outcome-hook-prop"
+    khash_url = "https://example.com/outcome-hook-prop-khash"
+    sdk.register_source(
+        direct_url,
+        "document",
+        _before_durable_write=_CallableDict(),
+        _pg_lock_point_ids=("forged-point",),
+    )
+    sdk.register_source(
+        khash_url,
+        "document",
+        props={
+            _KHash("_before_durable_write"): _CallableDict(),
+            _KHash("_pg_lock_point_ids"): ("forged-point",),
+        },
+    )
+    pt = sdk._create_point("statement", "hook strip target")
+    sdk._update_point(
+        pt["id"],
+        _before_durable_write=_CallableDict(),
+        _pg_lock_point_ids=("forged-point",),
+        summary="ok",
+    )
+    assert called == [], (
+        "a caller `_before_durable_write` prop was bound and executed as an "
+        f"internal hook: {called!r}"
+    )
+    source_emits = [row for row in observed if row[0] == "SourceCreated"]
+    rev_emits = [row for row in observed if row[0] == "PointRevised"]
+    assert len(source_emits) == 2, f"expected 2 SourceCreated emits, got {source_emits!r}"
+    assert len(rev_emits) == 1, f"expected 1 PointRevised emit, got {rev_emits!r}"
+    for type_, before_hook, pg_locks, extra in observed:
+        assert before_hook is None, (
+            f"{type_} received caller `_before_durable_write`: {before_hook!r}"
+        )
+        assert pg_locks is None, (
+            f"{type_} received caller `_pg_lock_point_ids`: {pg_locks!r}"
+        )
+        assert not any(
+            str(k) in ("_before_durable_write", "_pg_lock_point_ids") for k in extra
+        ), f"{type_} leaked outcome-sink emit hook keys into extra: {extra!r}"
+
+    pt_live = sdk._get_proj().g.query(
+        "MATCH (n:Point {id:$id}) RETURN properties(n)",
+        params={"id": pt["id"]},
+    ).result_set[0][0]
+    assert pt_live.get("summary") == "ok", pt_live
+    assert "_before_durable_write" not in pt_live, pt_live
+    assert "_pg_lock_point_ids" not in pt_live, pt_live
+
+    lines = _journal(events)
+    src_urls = {
+        e.get("url") for e in lines if e.get("type") == "SourceCreated"
+    }
+    assert {direct_url, khash_url} <= src_urls, src_urls
+    assert any(
+        e.get("type") == "PointRevised" and e.get("id") == pt["id"] for e in lines
+    ), lines
+    for line in lines:
+        assert "_before_durable_write" not in line, line
+        assert "_pg_lock_point_ids" not in line, line
+
+
 def test_a_caller_seq_prop_cannot_forge_a_journal_position(env):
     """A caller ``seq`` prop must never reach the journal line's TOP level (#12894).
 

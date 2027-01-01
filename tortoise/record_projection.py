@@ -184,6 +184,7 @@ __all__ = [
     "TURNS_SNAPSHOT_OPTIONAL_KEYS",
     "TURNS_SNAPSHOT_UNATTESTABLE_KEYS",
     "JournalPositionCollision",
+    "OutcomeSinkCollisionError",
     "RecordProjectionError",
     "RecordStatementError",
     "RefusedJournalOperation",
@@ -609,6 +610,11 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
 #: GUC makes every policy read NULL — which is zero rows and no error.
 TENANT_GUC = "app.current_org_id"
 
+#: The ordinal allocator's counter table (`#12894`). Named once, here, because
+#: the combined tenant prologue (#14524) reads its presence row in the same
+#: round trip as the tenant scope.
+RECORD_CURSOR_TABLE = "record_cursor"
+
 #: The ONE statement that establishes the record's tenant on a connection.
 #: `is_local` is the third argument and is deliberately `true` — transaction
 #: scoped, never session scoped (R6). A session `SET` is the failure mode, not
@@ -619,7 +625,32 @@ TENANT_GUC = "app.current_org_id"
 #: rows instead. Transaction-local is correct under both, so the DSN can move
 #: without a code change. Bound as a parameter: an org id is never interpolated
 #: into SQL.
-TENANT_GUC_SQL = f"SELECT set_config('{TENANT_GUC}', %s, true)"
+#:
+#: ⛔ THE COMBINED PROLOGUE (#14524). #13722's diagnosis put one live record write
+#: at 6–8 blocking round trips: two tenant-prologue statements, the cursor
+#: presence probe, three plan statements and a commit. The prologue statements
+#: are now sent as ONE round trip — a two-statement simple query whose SECOND
+#: statement reads the GUC back and the connecting role's posture, plus the
+#: `record_cursor` presence row for the graph (`graph_id`, bound as the second
+#: parameter). The read-back is still a SEPARATE statement executed after the
+#: `set_config`, so the "the setting took effect" fact is verified by the server
+#: rather than assumed inside one statement; psycopg2's simple-query protocol
+#: sends both commands in a single Query message, which is what removes the
+#: round trip. `conn.autocommit` is refused in Python before this statement
+#: (`_apply_tenant_scope`): a multi-statement simple query is wrapped in one
+#: implicit transaction, so the read-back inside it would pass even in autocommit
+#: mode while the NEXT statement would see the GUC discarded. Refusing the
+#: driver flag closes that shape explicitly.
+#:
+#: The two constants below are assigned after :data:`THE_RECORD_TABLES` so the
+#: role-posture predicate can inline that constant table set as a SQL literal
+#: (no bind parameter beyond the org and the graph), keeping the prologue's
+#: bind list `(org_id, graph_id)`. The legacy single-statement spellings
+#: (`_TENANT_SET_SQL`, `TENANT_SCOPE_SQL`, `TENANT_SCOPE_VERIFY_SQL`) remain for
+#: the connection-scope fallback a DB-API double takes when it answers only the
+#: pre-#14524 single-statement rows.
+_TENANT_SET_SQL = f"SELECT set_config('{TENANT_GUC}', %s, true)"
+
 
 #: The OTHER half of the same guarantee, on the same round trip (#9600 review
 #: cycle 2, P2): the GUC read-back says the tenant took effect, and this says the
@@ -651,12 +682,15 @@ TENANT_GUC_SQL = f"SELECT set_config('{TENANT_GUC}', %s, true)"
 #:    eleven before it from #12894's `record_cursor`).
 #:
 #: `current_setting(...)` keeps the GUC read-back and the role posture in ONE
-#: statement rather than two round trips, so the seam executes exactly TWO
-#: statements outside the plan: the `set_config` prologue (`TENANT_GUC_SQL`) and
-#: this verify (`TENANT_SCOPE_SQL`). Both are tenant-context statements, not
-#: record mutations, and a caller that filters on `current_setting` keeps seeing
-#: every non-plan statement the seam issues. The org id and the table names
-#: travel as bind parameters.
+#: verify statement. Since #14524 production sends that verify as the SECOND
+#: statement of the combined prologue (`TENANT_GUC_SQL` / `TENANT_GUC_WARM_SQL`),
+#: in the same simple-query message as `set_config` — one round trip, while the
+#: read-back stays a separate statement executed after the set. `TENANT_SCOPE_SQL`
+#: (cold) and `TENANT_SCOPE_VERIFY_SQL` (warm) remain the statements a DB-API
+#: double that answers only the pre-#14524 row shapes is completed through.
+#: The org id and the table names still travel as bind parameters (the combined
+#: statement inlines the fixed :data:`THE_RECORD_TABLES` set and binds only
+#: `(org_id, graph_id)`).
 
 #: The ROLE POSTURE half of `TENANT_SCOPE_SQL` below, on its own, so the SAME four
 #: predicates decide "does this connection bypass RLS?" on every path that asks
@@ -666,20 +700,31 @@ TENANT_GUC_SQL = f"SELECT set_config('{TENANT_GUC}', %s, true)"
 #: be the one nobody re-reads: #9801 is exactly that failure — a backup verb
 #: connected as the app role, counted ZERO rows under the `*_app_tenant`
 #: policies, and reported the record as EMPTY.
-_ROLE_POSTURE_SELECT = (
-    "       r.rolsuper OR r.rolbypassrls "
-    "       OR EXISTS (SELECT 1 FROM pg_roles g "
-    "                   WHERE g.oid <> r.oid "
-    "                     AND (g.rolsuper OR g.rolbypassrls) "
-    "                     AND pg_has_role(r.oid, g.oid, 'USAGE')) "
-    "       OR EXISTS (SELECT 1 FROM pg_class c "
-    "                    JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "                   WHERE n.nspname = 'public' "
-    "                     AND c.relname = ANY(%s) "
-    "                     AND (c.relowner = r.oid "
-    "                          OR pg_has_role(r.oid, c.relowner, 'USAGE'))) "
-    "       AS bypassing "  # named so a mapping-shaped row (RealDict) can be read
-)
+def _role_posture_select(tables_expression: str = "ANY(%s)") -> str:
+    """The bypassing predicate, with the record-table set as an expression.
+
+    Built once per spelling so the legacy bind-parameter query and the combined
+    prologue (which inlines the fixed :data:`THE_RECORD_TABLES` names as a SQL
+    literal to keep its bind list to `(org_id, graph_id)`) cannot drift: ONE
+    definition, two renderings.
+    """
+    return (
+        "       r.rolsuper OR r.rolbypassrls "
+        "       OR EXISTS (SELECT 1 FROM pg_roles g "
+        "                   WHERE g.oid <> r.oid "
+        "                     AND (g.rolsuper OR g.rolbypassrls) "
+        "                     AND pg_has_role(r.oid, g.oid, 'USAGE')) "
+        "       OR EXISTS (SELECT 1 FROM pg_class c "
+        "                    JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "                   WHERE n.nspname = 'public' "
+        f"                     AND c.relname = {tables_expression} "
+        "                     AND (c.relowner = r.oid "
+        "                          OR pg_has_role(r.oid, c.relowner, 'USAGE'))) "
+        "       AS bypassing "  # named so a mapping-shaped row (RealDict) can be read
+    )
+
+
+_ROLE_POSTURE_SELECT = _role_posture_select()
 
 #: The posture ALONE: ``(role, bypassing)`` for ``current_user``, with no GUC in
 #: the statement. For a caller whose obligation is the OPPOSITE of the scope's —
@@ -712,6 +757,12 @@ TENANT_SCOPE_VERIFY_SQL = (
     f"SELECT current_setting('{TENANT_GUC}', true) AS tenant"
 )
 
+def _sql_text_array(values: tuple[str, ...]) -> str:
+    """A PostgreSQL `text[]` literal for a FIXED Python tuple of identifiers."""
+    return ("ARRAY[" + ", ".join("'" + value.replace("'", "''") + "'" for value in values)
+            + "]::text[]")
+
+
 #: Per-CONNECTION role posture cache (#13722 Fix 5.1): raw driver connection →
 #: ``bypassing`` boolean. Weak-keyed so a closed connection's entry disappears
 #: with it, and explicitly invalidated when the pool discards/resets a handle
@@ -721,6 +772,18 @@ TENANT_SCOPE_VERIFY_SQL = (
 #: into the next replay pin that expects the full TENANT_SCOPE_SQL statement).
 _ROLE_POSTURE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
 _ROLE_POSTURE_CACHE_LOCK = threading.Lock()
+
+#: Transient per-thread call plumbing for :func:`scope_connection` (#14524).
+#: ``replay()`` must keep calling the ONE public ``scope_connection(conn,
+#: org_id)`` seam (tests intercept it, and #9600 makes it the single tenant-scope
+#: door), yet the combined prologue wants to include the caller's graph's
+#: ``record_cursor`` presence row in the same round trip. The graph id and the
+#: resulting scope facts are therefore handed across that two-argument seam on a
+#: thread-local cleared immediately after the call — NOT an ambient tenant
+#: default: the tenant itself is still the explicit ``org_id`` argument and the
+#: graph id is still the explicit replay argument; read callers never set this
+#: and get ``graph_id=None`` (no cursor row).
+_SCOPE_CALL_STATE = threading.local()
 
 
 def _raw_connection(conn: Any) -> Any:
@@ -742,16 +805,71 @@ def _raw_connection(conn: Any) -> Any:
     return current
 
 
+def _is_real_driver_connection(raw: Any) -> bool:
+    """Is `raw` a real psycopg2/psycopg connection, not a DB-API double?
+
+    Checking the type's module needs no driver import (the PGlite drill and
+    every DB-free pin stay stdlib-only). Used for the per-connection posture
+    cache and for refusing an autocommit handle before the combined prologue
+    (#14524) — a test double models its own autocommit/lost-GUC shape.
+    """
+    module = type(raw).__module__ or ""
+    return module.startswith(("psycopg2", "psycopg"))
+
+
+#: Optional capability a DB-API bridge can declare on the connection when it
+#: cannot carry a multi-statement simple query WITH bind parameters in one round
+#: trip. psycopg2 supports it (it client-side-interpolates params and sends one
+#: simple query); psycopg3's extended protocol and single-statement bridges
+#: (PGlite's `query` RPC) reject it with `42601 cannot insert multiple commands
+#: into a prepared statement`.
+SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY = "supports_multi_statement_simple_query"
+
+
+def _is_psycopg3(raw: Any) -> bool:
+    """Is `raw` a psycopg v3 connection (extended protocol by default)?
+
+    psycopg3 rejects a multi-statement simple query carrying bind parameters
+    (`42601 cannot insert multiple commands into a prepared statement`), where
+    psycopg2 client-side-interpolates and sends one simple query. Such a
+    connection keeps the pre-#14524 two-statement prologue; psycopg2 (the
+    production record driver) takes the combined one-round-trip form.
+    """
+    module = type(raw).__module__ or ""
+    return module == "psycopg" or module.startswith(("psycopg.", "psycopg3"))
+
+
+def _supports_combined_prologue(raw: Any) -> bool:
+    """Can `raw` carry set_config + verify as one parameterized simple query?
+
+    A bridge that cannot says so explicitly via
+    :data:`SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY` (PGlite does, and psycopg3
+    is detected by module). Real psycopg2 — the production record driver —
+    takes the combined one-round-trip form (#14524); a non-driver test double
+    keeps the historical combined path unless it declares otherwise, while
+    single-statement bridges fall back to the pre-#14524 two statements
+    (#18008).
+    """
+    if raw is None:
+        return True
+    declared = getattr(raw, SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY, None)
+    if declared is not None:
+        return bool(declared)
+    if _is_psycopg3(raw):
+        return False
+    # Real psycopg2 (client-side interpolation + simple query) and non-driver
+    # test doubles keep the combined form.
+    return True
+
+
 def _posture_cache_eligible(raw: Any) -> bool:
     """Only a REAL driver connection's posture is cached.
 
     A unit-test double is not a session whose role can be memoized safely — its
     fake cursor answers `TENANT_SCOPE_SQL` and its tests pin that statement's
-    presence per replay. Checking the type's module needs no driver import (the
-    PGlite drill and every DB-free pin stay stdlib-only).
+    presence per replay.
     """
-    module = type(raw).__module__ or ""
-    return module.startswith(("psycopg2", "psycopg"))
+    return raw is not None and _is_real_driver_connection(raw)
 
 
 def invalidate_role_posture(conn: Any) -> None:
@@ -840,6 +958,34 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # outcome receipts (Option B-tx). NOT a node table: listed so dump/restore,
     # RLS posture, counts, tenancy checks, and schema readers all cover it.
     "outcome_sink_receipts",
+)
+
+#: The combined write-prologue statements (#14524), assigned here so the role
+#: posture can inline :data:`THE_RECORD_TABLES`. `%s` #1 is always the org id
+#: (`_TENANT_SET_SQL`); `%s` #2 is the graph id (the `record_cursor` presence
+#: row). The cold form reads the role posture; the warm form reuses a real
+#: driver connection's cached non-bypassing posture (#13722 Fix 5.1). Both still
+#: execute `set_config` and the read-back as two statements in one round trip.
+_COMBINED_ROW_TABLES = _sql_text_array(tuple(THE_RECORD_TABLES))
+TENANT_GUC_SQL = (
+    f"{_TENANT_SET_SQL}; "
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
+    + _role_posture_select(f"ANY({_COMBINED_ROW_TABLES})")
+    + ", rc.seq AS cursor_seq, rc.mode AS cursor_mode "
+    "  FROM pg_roles r "
+    "  LEFT JOIN public." + RECORD_CURSOR_TABLE + " rc "
+    f"    ON rc.org_id = current_setting('{TENANT_GUC}', true) "
+    "   AND rc.graph_id = %s "
+    " WHERE r.rolname = current_user"
+)
+TENANT_GUC_WARM_SQL = (
+    f"{_TENANT_SET_SQL}; "
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
+    "       rc.seq AS cursor_seq, rc.mode AS cursor_mode "
+    "  FROM (SELECT 1) AS one "
+    "  LEFT JOIN public." + RECORD_CURSOR_TABLE + " rc "
+    f"    ON rc.org_id = current_setting('{TENANT_GUC}', true) "
+    "   AND rc.graph_id = %s"
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
@@ -4115,6 +4261,10 @@ def _record_only_keys_for(label: str) -> frozenset[str]:
 # ════════════════════════════════════════════════════════════════════════════
 
 
+class OutcomeSinkCollisionError(RecordProjectionError):
+    """An insert-only outcome Event collided with an existing public.event row."""
+
+
 @dataclass(frozen=True)
 class Statement:
     """One parameterized SQL statement plus its parameters."""
@@ -6016,6 +6166,13 @@ def _upsert_statement(
     return Statement(sql, tuple(params),
                      param_columns=tuple(param_columns),
                      columns=tuple(param_columns) if exact else None)
+
+
+@dataclass(frozen=True)
+class _InsertOnlyEventStatement(Statement):
+    """An Option B-tx insert-only Event statement (`ON CONFLICT DO NOTHING`)."""
+
+    event_id: str = ""
 
 
 def _prefer_source_id(org_id: str, graph_id: str, key: str, fallback: _SqlExpr) -> _SqlExpr:
@@ -10109,6 +10266,7 @@ def mutations_for(
     derived: Mapping[str, Any] | None = None,
     live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
+    insert_only_event_key: tuple[str, str, str] | None = None,
 ) -> list[Statement]:
     """The Postgres mutations for ONE journal record. **Total by construction.**
 
@@ -10170,6 +10328,7 @@ def mutations_for(
             record, org_id=org_id, graph_id=graph_id,
             columns=columns, refused=refused, derived=derived,
             source_position=source_position, session_gate=session_gate, live_write=live_write,
+            insert_only_event_key=insert_only_event_key,
         ),
         *_narrative_statements(record, org_id, graph_id, gate=session_gate),
         # #10017 step 7: the raw-turn carrier's HOME home — one `public.point`
@@ -10972,18 +11131,29 @@ def _kind_concept_relation_statements(
                 f"AND {column} = %s AND node_key IN ({src_key_select})"
             )
             params = (org_id, graph_id, cid_clean, *src_params)
+        # #14524: the stale-edge DELETE and the current-edge INSERT travel as
+        # ONE round trip. The two touch different target keys by construction
+        # (the DELETE excludes `tgt_key = cid_clean`, the INSERT writes exactly
+        # that target), and the INSERT's ON CONFLICT DO NOTHING absorbs the
+        # already-present edge — so the data-modifying CTE's unordered execution
+        # yields the same rows the two sequential statements produced, while
+        # removing one blocking round trip per kind axis on every node write.
+        delete_params = (
+            org_id, graph_id, rel_type, entity_label, cid_clean,
+            *params,
+        )
+        insert_params = (
+            org_id, graph_id, rel_type, entity_label,
+            *params,
+            org_id, graph_id, cid_clean,
+        )
         stmts.append(Statement(
+            "WITH deleted AS ("
             "DELETE FROM public.relation "
             "WHERE org_id = %s AND graph_id = %s AND rel_type = %s "
             "AND src_label = %s AND tgt_label = 'Concept' AND tgt_key <> %s "
-            f"AND src_key IN ({select})",
-            (
-                org_id, graph_id, rel_type, entity_label, cid_clean,
-                *params,
-            ),
-        ))
-        stmts.append(Statement(
-            "INSERT INTO public.relation "
+            f"AND src_key IN ({select})"
+            ") INSERT INTO public.relation "
             "(org_id, graph_id, rel_type, src_label, src_key, tgt_label, tgt_key, idx, props) "
             f"SELECT %s, %s, %s, %s, src.node_key, 'Concept', tgt.node_key, 0, '{{}}'::jsonb "
             f"FROM ({select}) src, "
@@ -10991,11 +11161,7 @@ def _kind_concept_relation_statements(
             "WHERE org_id = %s AND graph_id = %s AND node_key = %s) tgt "
             "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
             "tgt_label, tgt_key, idx) DO NOTHING",
-            (
-                org_id, graph_id, rel_type, entity_label,
-                *params,
-                org_id, graph_id, cid_clean,
-            ),
+            (*delete_params, *insert_params),
         ))
     return stmts
 
@@ -11110,6 +11276,7 @@ def _declared_mutations(
     live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
     session_gate: _SqlExpr | None = None,
+    insert_only_event_key: tuple[str, str, str] | None = None,
 ) -> list[Statement]:
     """The mutation :data:`RECORD_MUTATIONS` declares for ONE record."""
     columns = columns if columns is not None else table_columns()
@@ -11565,16 +11732,35 @@ def _declared_mutations(
                 "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             )
             _node_src_params = (org_id, graph_id, resolved_key)
+        _use_insert_only = (
+            record_type == "EventRecorded"
+            and node.table == "event"
+            and isinstance(resolved_key, str)
+            and insert_only_event_key == (org_id, graph_id, resolved_key)
+        )
+        _node_stmt = _upsert_statement(
+            org_id, graph_id, node, resolved_key, col_values,
+            tail, insert_only=_use_insert_only,
+            skip_unbound=node.table == "source",
+            document=record_type == "DocumentCreated",
+            subject_registration=record if record_type == "SubjectAdded" else None,
+            gate=session_gate if node.table == "session" else None,
+        )
+        if _use_insert_only:
+            _node_stmt = _InsertOnlyEventStatement(
+                sql=_node_stmt.sql,
+                params=_node_stmt.params,
+                param_columns=_node_stmt.param_columns,
+                columns=_node_stmt.columns,
+                adaptive=_node_stmt.adaptive,
+                event_id=resolved_key,
+            )
         return [
             *registration,
             _identity_statement(org_id, graph_id, node, resolved_key, live_write=live_write,
                                 skip_unbound=node.table == "source",
                                 gate=session_gate if node.table == "session" else None),
-            _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
-                              tail, skip_unbound=node.table == "source",
-                              document=record_type == "DocumentCreated",
-                              subject_registration=record if record_type == "SubjectAdded" else None,
-                              gate=session_gate if node.table == "session" else None),
+            _node_stmt,
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
             *_kind_concept_relation_statements(
@@ -12634,8 +12820,9 @@ def _refuse_a_journal_collision(cursor: Any, statement: Statement, index: int,
 # its builder live here, and `replay(allocate=True)` imports the allocator only on
 # that arm.
 
-#: The table holding one row per graph: the LAST position the record allocated.
-RECORD_CURSOR_TABLE = "record_cursor"
+#: The table holding one row per graph: the LAST position the record allocated
+#: (the name itself is defined near TENANT_GUC so the combined prologue can
+#: reference it before this section).
 
 #: The allocator's states (`record_allocator` re-exports these).
 MODE_SEEDED = "seeded"
@@ -12765,7 +12952,64 @@ class ReplayReport:
 _ROLE_POSTURE_MISSING = object()
 
 
-def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[str, Any]:
+#: Sentinel telling the prologue decoder that the combined row carried the
+#: tenant but NOT the role posture — every unit-test DB-API double whose
+#: `fetchone` returns the historical one-column `(tenant,)` row for an
+#: unfamiliar statement. The caller completes the scope through the legacy
+#: single-statement verify, so the doubles keep exercising the same
+#: statements (`TENANT_SCOPE_SQL`, `CURSOR_PRESENCE_SQL`) they always did.
+_POSTURE_NEEDS_LEGACY = object()
+
+
+def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | None:
+    """Decode the combined prologue row, or ``None`` to use the legacy verify.
+
+    Returns ``(tenant, bypassing, cursor_checked, cursor_row)``. The COLD
+    combined statement selects ``tenant, bypassing, cursor_seq, cursor_mode``;
+    the WARM one selects ``tenant, cursor_seq, cursor_mode`` (the cached posture
+    is supplied by the caller as ``_POSTURE_NEEDS_LEGACY``). ``cursor_checked``
+    is True only when this row really carried the cursor columns — the legacy
+    single-statement doubles return 1 or 2 columns and must fall through to
+    the separate probe so every existing `#9190` cursor test still sees it.
+    """
+    if row is None:
+        return None
+    try:
+        if len(row) == 0:
+            return None
+    except TypeError:
+        return None
+    if isinstance(row, Mapping):
+        tenant = row.get("tenant")
+        if "cursor_seq" in row or "cursor_mode" in row:
+            bypassing = row.get("bypassing", _POSTURE_NEEDS_LEGACY)
+            seq = row.get("cursor_seq")
+            cursor_row = ((seq, row.get("cursor_mode"))
+                          if seq is not None else None)
+            return tenant, bypassing, True, cursor_row
+        if "bypassing" in row and isinstance(row.get("bypassing"), bool):
+            # A pre-#14524 scope row (tenant + bool posture, no cursor columns):
+            # usable as-is; the presence probe still runs separately.
+            return tenant, row["bypassing"], False, None
+        return None
+    values = list(row)
+    if warm:
+        if len(values) >= 3:
+            seq = values[1]
+            cursor_row = ((seq, values[2]) if seq is not None else None)
+            return values[0], _POSTURE_NEEDS_LEGACY, True, cursor_row
+        return None
+    if len(values) >= 4:
+        seq = values[2]
+        cursor_row = ((seq, values[3]) if seq is not None else None)
+        return values[0], values[1], True, cursor_row
+    if len(values) == 2 and isinstance(values[1], bool):
+        return values[0], values[1], False, None
+    return None
+
+
+def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
+                        graph_id: str | None = None) -> dict[str, Any]:
     """Set the tenant GUC transaction-locally, then VERIFY the whole scope.
 
     Two properties, one place, because a caller that had to remember either
@@ -12779,64 +13023,128 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[s
       review cycle 2): a bypassing DSN satisfies every other check and
       evaluated no tenancy predicate at all.
 
-    Returns ``{tenant, bypassing}``. On a REAL driver connection whose
-    non-bypassing role posture was verified before, the role posture query is
-    skipped (Fix 5.1) — but the GUC is STILL set and read back on every
-    transaction, so an autocommit/pooler-dropped setting is refused exactly as
-    before.
+    Returns ``{tenant, bypassing, cursor_checked, cursor_row}``. On a REAL
+    driver connection whose non-bypassing role posture was verified before, the
+    role posture query is skipped (Fix 5.1) — but the GUC is STILL set and read
+    back on every transaction, so an autocommit/pooler-dropped setting is
+    refused exactly as before.
+
+    ⛔ ONE ROUND TRIP (#14524). The set_config, the GUC read-back + role
+    posture, and (when ``graph_id`` is given) the `record_cursor` presence row
+    travel as two statements in ONE simple-query message: `set_config` first,
+    the verifying SELECT second. The read-back is still a SEPARATE statement the
+    server executes after the set, so the "the setting took effect" fact stays a
+    server check; only the extra network round trip is removed. Autocommit is
+    refused up front because a multi-statement simple query runs in one implicit
+    transaction, which would make that read-back pass while the next statement
+    saw the GUC discarded.
 
     Raises :class:`RecordProjectionError` on either, BEFORE a single plan
     statement — or, on the read path, a single row — is touched. A failure here
     is a misconfiguration to refuse, not a degraded mode to continue in.
     """
-    cursor.execute(TENANT_GUC_SQL, (org_id,))
     raw = _raw_connection(conn) if conn is not None else None
     cacheable = raw is not None and _posture_cache_eligible(raw)
+    if (raw is not None and _is_real_driver_connection(raw)
+            and bool(getattr(raw, "autocommit", False))):
+        # Real driver only: the read-back below is a second statement sent in
+        # the SAME simple-query message, which Postgres wraps in one implicit
+        # transaction — it would pass in autocommit mode while the next plan
+        # statement saw the GUC discarded. Refuse the driver flag up front.
+        raise RecordProjectionError(
+            f"the tenant GUC {TENANT_GUC!r} cannot be installed: this connection "
+            "is in AUTOCOMMIT mode, where a transaction-local set_config is "
+            "discarded when its statement ends, so the plan would run unscoped "
+            "and an UPDATE/DELETE gated only by RLS USING would affect ZERO "
+            "rows without raising. Refusing before any statement (#9600 review "
+            "cycle 1, #14524)")
     cached: Any = _ROLE_POSTURE_MISSING
     if cacheable:
         with _ROLE_POSTURE_CACHE_LOCK:
             cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
-    if cached is not _ROLE_POSTURE_MISSING:
-        # Warm real connection: verify the GUC, reuse posture.
-        cursor.execute(TENANT_SCOPE_VERIFY_SQL)
-        row = cursor.fetchone()
-        if not row:
-            raise RecordProjectionError(
-                "the record's scope could not be verified — the read-back returned "
-                "no row, so the tenant GUC could not be read. Refusing rather "
-                "than assuming the connection is scoped (RLS is the record's "
-                "tenancy boundary, R6 / epic #7879, #9600 review cycle 1)")
-        if isinstance(row, Mapping):
-            applied = row.get("tenant")
+    warm = cached is not _ROLE_POSTURE_MISSING
+    prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
+    legacy_verify_ran = False
+    if not _supports_combined_prologue(raw):
+        # Single-statement drivers (psycopg3's extended protocol, PGlite's
+        # prepared `query` RPC, or a bridge declaring the capability False)
+        # reject multi-statement + binds; keep the pre-#14524 two-statement
+        # prologue for them (correctness over one round trip; the production
+        # record driver is psycopg2).
+        cursor.execute(_TENANT_SET_SQL, (org_id,))
+        if warm:
+            cursor.execute(TENANT_SCOPE_VERIFY_SQL)
         else:
-            applied = row[0] if len(row) > 0 else None
-        bypassing = cached
+            cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+        row = cursor.fetchone()
+        legacy_verify_ran = True
+        decoded = None
     else:
-        # Cold/unknown connection: one round trip for GUC read-back and role
-        # posture together.
-        cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+        try:
+            cursor.execute(prologue_sql, (org_id, graph_id))
+        except Exception as exc:
+            if (getattr(exc, "pgcode", None) == "42P01"
+                    and RECORD_CURSOR_TABLE in str(exc)):
+                raise RecordProjectionError(
+                    f"the record scope could not be read: public.{RECORD_CURSOR_TABLE} "
+                    f"is missing for org_id={org_id!r} graph_id={graph_id!r} "
+                    f"({_driver_fault(exc)}). Apply the ordinal-allocator migration "
+                    "(20261116000001_record_cursor_allocator.sql) to this database "
+                    "(#9190, #14524)"
+                ) from exc
+            raise
         row = cursor.fetchone()
-        if not row:
-            raise RecordProjectionError(
-                "the record's scope could not be verified — the read-back returned "
-                "no row, so neither the tenant GUC nor the connecting role's "
-                "posture could be read. An unverifiable role is not a verified "
-                "one: refusing rather than assuming the connection is "
-                "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
-                "#7879, and #9600 review cycle 2)")
-        # The row is positional on a plain cursor and mapping-shaped on a
-        # `RealDict` one — `read_record_view` advertises both shapes (its `_rows()`
-        # handles `Mapping`), so unpacking this by index alone would raise
-        # `KeyError: 0` on the read door before its first SELECT. Both columns are
-        # aliased (`tenant`, `bypassing`) so the mapping form is readable.
-        if isinstance(row, Mapping):
-            applied, bypassing = row["tenant"], row["bypassing"]
+        decoded = _decode_scope_row(row, warm=warm)
+    cursor_checked = False
+    cursor_row: Any = None
+    if decoded is None:
+        # Legacy / test-double shape: complete the scope through the shipped
+        # single-statement verify so the same statements and refusals hold.
+        if warm:
+            if not legacy_verify_ran:
+                cursor.execute(TENANT_SCOPE_VERIFY_SQL)
+                row = cursor.fetchone()
+            if not row:
+                raise RecordProjectionError(
+                    "the record's scope could not be verified — the read-back returned "
+                    "no row, so the tenant GUC could not be read. Refusing rather "
+                    "than assuming the connection is scoped (RLS is the record's "
+                    "tenancy boundary, R6 / epic #7879, #9600 review cycle 1)")
+            if isinstance(row, Mapping):
+                applied = row.get("tenant")
+            else:
+                applied = row[0] if len(row) > 0 else None
+            bypassing = cached
         else:
-            applied = row[0]
-            bypassing = row[1] if len(row) > 1 else None
-        if bypassing is False and cacheable:
-            with _ROLE_POSTURE_CACHE_LOCK:
-                _ROLE_POSTURE_CACHE[raw] = False
+            if not legacy_verify_ran:
+                cursor.execute(TENANT_SCOPE_SQL, (list(THE_RECORD_TABLES),))
+                row = cursor.fetchone()
+            if not row:
+                raise RecordProjectionError(
+                    "the record's scope could not be verified — the read-back returned "
+                    "no row, so neither the tenant GUC nor the connecting role's "
+                    "posture could be read. An unverifiable role is not a verified "
+                    "one: refusing rather than assuming the connection is "
+                    "non-bypassing (RLS is the record's tenancy boundary, R6 / epic "
+                    "#7879, and #9600 review cycle 2)")
+            # The row is positional on a plain cursor and mapping-shaped on a
+            # `RealDict` one — `read_record_view` advertises both shapes (its
+            # `_rows()` handles `Mapping`), so unpacking this by index alone
+            # would raise `KeyError: 0` on the read door before its first SELECT.
+            # Both columns are aliased (`tenant`, `bypassing`) so the mapping
+            # form is readable.
+            if isinstance(row, Mapping):
+                applied, bypassing = row["tenant"], row["bypassing"]
+            else:
+                applied = row[0]
+                bypassing = row[1] if len(row) > 1 else None
+    else:
+        applied, bypassing, cursor_checked, cursor_row = decoded
+        if bypassing is _POSTURE_NEEDS_LEGACY:
+            bypassing = cached if warm else None
+    if bypassing is False and cacheable and not warm:
+        with _ROLE_POSTURE_CACHE_LOCK:
+            _ROLE_POSTURE_CACHE[raw] = False
     if str(applied) != str(org_id):
         raise RecordProjectionError(
             f"the tenant GUC {TENANT_GUC!r} is {applied!r} after setting it to "
@@ -12862,7 +13170,16 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None) -> dict[s
             '(docs/infra-runbook.md -> "The record\'s connecting role"); '
             "refusing rather than applying a replay that cannot be scoped "
             "(#9600 review cycle 2)")
-    return {"tenant": applied, "bypassing": bypassing}
+    return {"tenant": applied, "bypassing": bypassing,
+            "cursor_checked": cursor_checked, "cursor_row": cursor_row}
+
+
+def _scoped_cursor(conn: Any, org_id: str, *,
+                   graph_id: str | None = None) -> tuple[Any, dict[str, Any]]:
+    """The scoped cursor plus the scope facts (for the in-round-trip probe)."""
+    cursor = conn.cursor()
+    info = _apply_tenant_scope(cursor, org_id, conn=conn, graph_id=graph_id)
+    return cursor, info
 
 
 def scope_connection(conn: Any, org_id: str) -> Any:
@@ -12882,8 +13199,9 @@ def scope_connection(conn: Any, org_id: str) -> Any:
 
     Returns the cursor it used, so a caller continues on the same handle.
     """
-    cursor = conn.cursor()
-    _apply_tenant_scope(cursor, org_id, conn=conn)
+    graph_id = getattr(_SCOPE_CALL_STATE, "graph_id", None)
+    cursor, info = _scoped_cursor(conn, org_id, graph_id=graph_id)
+    _SCOPE_CALL_STATE.info = info
     return cursor
 
 
@@ -12991,6 +13309,13 @@ _STATEMENT_HEAD_RE = re.compile(
     r"^(?P<verb>INSERT INTO|UPDATE|DELETE FROM)\s+public\.(?P<table>\w+)")
 _INSERT_COLUMNS_RE = re.compile(
     r"^INSERT INTO\s+public\.\w+\s*\((?P<columns>[^)]*)\)")
+#: The #14524 combined kind-edge shape: `WITH deleted AS (DELETE ...) INSERT
+#: INTO public.relation (cols) ...`. Named here so a failure in that statement
+#: keeps #10620's attribution (verb/table/columns) instead of falling into the
+#: "unrecognised shape" arm.
+_COMBINED_KIND_HEAD_RE = re.compile(
+    r"^WITH deleted AS \(DELETE FROM public\.(?P<table>\w+).*?\) "
+    r"INSERT INTO public\.\w+\s*\((?P<columns>[^)]*)\)", re.S)
 _UPDATE_SETS_RE = re.compile(
     r"^UPDATE\s+public\.\w+\s+SET\s+(?P<sets>.*?)\s+WHERE\s", re.S)
 #: One `column = <expression>` item of an UPDATE's SET list — the LHS only.
@@ -13092,6 +13417,13 @@ def _statement_attribution(statement: Statement, index: int, total: int) -> str:
     mis-paired line would report the WRONG column's value, which is worse than
     reporting none (#10620).
     """
+    combined = _COMBINED_KIND_HEAD_RE.match(statement.sql)
+    if combined is not None:
+        names = [c.strip().strip('"')
+                 for c in combined.group("columns").split(",")]
+        return (f"record statement {index}/{total}: WITH deleted "
+                f"(DELETE + INSERT) public.{combined.group('table')} "
+                f"columns({', '.join(names)}) params={len(statement.params)}")
     head = _STATEMENT_HEAD_RE.match(statement.sql)
     if head is None:
         return (f"record statement {index}/{total} (unrecognised shape; "
@@ -13137,7 +13469,9 @@ def _statement_attribution(statement: Statement, index: int, total: int) -> str:
 
 
 def _refuse_an_enumerated_replay(cursor: Any, org_id: str,
-                                 graph_id: str) -> None:
+                                 graph_id: str, *,
+                                 presence_checked: bool = False,
+                                 presence_row: Any = None) -> None:
     """Refuse an ENUMERATED replay on a graph whose positions are ISSUED (#9190).
 
     THE DEFECT THIS CLOSES. `replay()` numbers records by ENUMERATION —
@@ -13198,28 +13532,35 @@ def _refuse_an_enumerated_replay(cursor: Any, org_id: str,
     direction this guard may be quiet in is ABSENCE, because absence of a cursor
     row is exactly the pre-cutover state it exists to leave alone.
     """
-    try:
-        cursor.execute(CURSOR_PRESENCE_SQL, (org_id, graph_id))
-        row = cursor.fetchone()
-    except Exception as exc:
-        # ⛔ A FAILURE TO ASK IS NOT AN ANSWER — and it is not a crash either.
-        # The one shape that reaches here on a real deployment is a database the
-        # counter migration has not reached (`42P01`), and the remedy is a
-        # MIGRATION, not a retry of the replay; so the refusal names it rather
-        # than escaping as a bare driver error the caller would read as a lost
-        # write. Catching-and-continuing is not an option: a failed statement
-        # aborts the caller's transaction (`25P02`), so a "tolerated" miss would
-        # poison every statement after it.
-        raise RecordProjectionError(
-            f"an ENUMERATED replay could not be classified: reading "
-            f"public.{RECORD_CURSOR_TABLE} for org_id={org_id!r} "
-            f"graph_id={graph_id!r} failed ({_driver_fault(exc)}). Apply the "
-            f"ordinal-allocator migration (20261116000001_record_cursor_"
-            f"allocator.sql) to this database — this replay cannot tell a "
-            f"pre-cutover graph from an allocated one, and enumerating an "
-            f"allocated one would store the same record at a second position "
-            f"(#9190)"
-        ) from exc
+    if presence_checked:
+        # #14524: the combined tenant prologue already returned the cursor
+        # presence columns in its own round trip, so the enumerated replay does
+        # not pay a second one. Same row shape (`seq, mode`, or None for the
+        # pre-cutover absence) the separate probe returns.
+        row = presence_row
+    else:
+        try:
+            cursor.execute(CURSOR_PRESENCE_SQL, (org_id, graph_id))
+            row = cursor.fetchone()
+        except Exception as exc:
+            # ⛔ A FAILURE TO ASK IS NOT AN ANSWER — and it is not a crash either.
+            # The one shape that reaches here on a real deployment is a database the
+            # counter migration has not reached (`42P01`), and the remedy is a
+            # MIGRATION, not a retry of the replay; so the refusal names it rather
+            # than escaping as a bare driver error the caller would read as a lost
+            # write. Catching-and-continuing is not an option: a failed statement
+            # aborts the caller's transaction (`25P02`), so a "tolerated" miss would
+            # poison every statement after it.
+            raise RecordProjectionError(
+                f"an ENUMERATED replay could not be classified: reading "
+                f"public.{RECORD_CURSOR_TABLE} for org_id={org_id!r} "
+                f"graph_id={graph_id!r} failed ({_driver_fault(exc)}). Apply the "
+                f"ordinal-allocator migration (20261116000001_record_cursor_"
+                f"allocator.sql) to this database — this replay cannot tell a "
+                f"pre-cutover graph from an allocated one, and enumerating an "
+                f"allocated one would store the same record at a second position "
+                f"(#9190)"
+            ) from exc
     if row is None:
         return
     seq, mode = ((row["seq"], row["mode"]) if isinstance(row, Mapping)
@@ -13942,6 +14283,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
            live_write: bool = False,
            derived: Mapping[int, Mapping[str, Any]] | None = None,
            adaptive_turn_batches: bool = False,
+           insert_only_event_key: tuple[str, str, str] | None = None,
            ) -> ReplayReport:
     """Replay a journal into the record, on the CALLER's transaction.
 
@@ -14091,7 +14433,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                            start_seq=start_seq, position=position,
                            allocate=allocate,
                            carried_positions=carried_positions,
-                           live_write=live_write, derived=derived)
+                           live_write=live_write, derived=derived,
+                           insert_only_event_key=insert_only_event_key)
     except Exception as exc:
         # ⛔ MARK THE PHASE, NOT THE TYPE (#11783). Everything `replay_plan`
         # raises is raised BEFORE a single statement runs — that is what the
@@ -14143,15 +14486,36 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     # context the plan is applied in — plus the role gate that decides whether
     # the context can mean anything at all. Installed through the one public
     # `scope_connection` seam so both record doors share it (#9600).
-    cursor = scope_connection(conn, org_id)
+    # ⛔ THE PUBLIC `scope_connection` SEAM, NOT A PRIVATE BYPASS (#9600): tests
+    # and callers intercept this two-argument function to model or wrap the
+    # scope. The graph id rides a transient thread-local so the combined
+    # prologue can also return the cursor presence row in the same round trip;
+    # a seam override that does not populate it simply reports no prefetched
+    # presence, and the separate `CURSOR_PRESENCE_SQL` probe runs as before.
+    _previous_graph_hint = getattr(_SCOPE_CALL_STATE, "graph_id", None)
+    _SCOPE_CALL_STATE.graph_id = graph_id
+    if hasattr(_SCOPE_CALL_STATE, "info"):
+        del _SCOPE_CALL_STATE.info
+    try:
+        cursor = scope_connection(conn, org_id)
+        scope = getattr(_SCOPE_CALL_STATE, "info", None) or {}
+    finally:
+        _SCOPE_CALL_STATE.graph_id = _previous_graph_hint
+        if hasattr(_SCOPE_CALL_STATE, "info"):
+            del _SCOPE_CALL_STATE.info
     # ⛔ AN ENUMERATED REPLAY ASKS FIRST WHETHER THE COUNTER HAS ALREADY ISSUED
     # THIS GRAPH'S POSITIONS (#9190). `position=False` writes no position row and
     # `allocate=True` IS the allocator's arm, so neither is asked; a graph with no
     # cursor row replays unchanged. A `seeded` row is asked too — see
     # :func:`_refuse_an_enumerated_replay` for why the mode is the REMEDY and the
-    # row is the fact.
+    # row is the fact. #14524: a real driver connection's combined prologue
+    # already returned the presence row (``cursor_checked``), so the probe does
+    # not pay a second round trip there; the legacy doubles keep it.
     if position and not allocate and records:
-        _refuse_an_enumerated_replay(cursor, org_id, graph_id)
+        _refuse_an_enumerated_replay(
+            cursor, org_id, graph_id,
+            presence_checked=bool(scope.get("cursor_checked")),
+            presence_row=scope.get("cursor_row"))
     total = len(plan)
     allocated: list[int] = []
     decisions: list[tuple[int, str, str | None]] = []
@@ -14181,6 +14545,12 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 session_decisions.append(cursor.fetchone())
             elif isinstance(statement, _SourceAdoption):
                 statement.finish(cursor, org_id, graph_id)
+            elif isinstance(statement, _InsertOnlyEventStatement):
+                if cursor.rowcount == 0:
+                    raise OutcomeSinkCollisionError(
+                        f"Event {statement.event_id!r} already exists in public.event "
+                        f"for ({org_id!r}, {graph_id!r})"
+                    )
             elif isinstance(statement, _RelationUpsertStatement):
                 try:
                     rowcount = cursor.rowcount
@@ -14207,6 +14577,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         statement.tgt_id, statement.tgt_label or "untyped",
                         why)
         except Exception as exc:
+            if isinstance(exc, OutcomeSinkCollisionError):
+                raise
             # A NAMED allocator failure keeps its own class (retryable /
             # collision) so the caller can act on it — 40001/40P01/57014 are the
             # caller's to retry, 23505 is a defect to investigate. Anything else
@@ -14435,6 +14807,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
                 carried_positions: bool = False,
                 live_write: bool = False,
                 derived: Mapping[int, Mapping[str, Any]] | None = None,
+                insert_only_event_key: tuple[str, str, str] | None = None,
                 ) -> list[Statement]:
     """Every statement a full replay emits, in order, WITHOUT executing any.
 
@@ -14511,7 +14884,8 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
             plan.extend(mutations_for(
                 record, org_id=org_id, graph_id=graph_id,
                 columns=columns, refused=refused, live_write=live_write,
-                derived=(derived or {}).get(index), source_position=_SourceAllocation(index)))
+                derived=(derived or {}).get(index), source_position=_SourceAllocation(index),
+                insert_only_event_key=insert_only_event_key))
         if records:
             plan.append(allocation_statement(
                 org_id=org_id, graph_id=graph_id, records=records))
@@ -14539,7 +14913,8 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
             record, org_id=org_id, graph_id=graph_id,
             columns=columns, refused=refused, live_write=live_write,
             derived=(derived or {}).get(index),
-            source_position=start_seq + index if position else None))
+            source_position=start_seq + index if position else None,
+            insert_only_event_key=insert_only_event_key))
         if position:
             seq = (_carried_position(record, start_seq + index, index)
                    if carried_positions else start_seq + index)

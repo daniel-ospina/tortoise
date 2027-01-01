@@ -245,6 +245,7 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/hosted_api.py", "create_object", "points"),
     ("tortoise/hosted_api.py", "create_subject", "points"),
     ("tortoise/hosted_api.py", "create_point", "points"),
+    ("tortoise/hosted_api.py", "post_talking_point_outcome", "points"),
     ("tortoise/hosted_api.py", "create_api_key", "api_keys"),
     ("tortoise/hosted_api.py", "rotate_api_key", "api_keys"),
     # #16645: the POST document upload handler gates `points` before writing;

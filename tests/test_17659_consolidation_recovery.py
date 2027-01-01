@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from contextlib import closing
 
 import pytest
@@ -2007,3 +2008,137 @@ def test_expired_citation_owner_rotates_on_pre_lease_reservation_failure(tmp_pat
         assert pass2["proposals_cited"] == 1
         assert claims == [key_a, key_b]
         assert raw_a["from_id"] != raw_b["from_id"]
+
+
+def _read_journal_new_names(journal_path: str, start_offset: int) -> tuple[list[str], int]:
+    from tests._embedded import _GRAPH_NAME_RE
+
+    try:
+        size = os.path.getsize(journal_path)
+    except OSError:
+        return [], start_offset
+    if size <= start_offset:
+        return [], start_offset
+    try:
+        with open(journal_path, "rb") as fh:
+            fh.seek(start_offset)
+            chunk = fh.read(size - start_offset)
+    except OSError:
+        return [], start_offset
+    last_nl = chunk.rfind(b"\n")
+    if last_nl < 0:
+        return [], start_offset
+    complete = chunk[: last_nl + 1]
+    names: list[str] = []
+    for raw_line in complete.decode("utf-8", errors="replace").split("\n")[:-1]:
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        if line and len(line) <= 256 and _GRAPH_NAME_RE.fullmatch(line):
+            names.append(line)
+    return names, start_offset + len(complete)
+
+
+def _reclaim_journaled_server_graphs(state: dict) -> list[str]:
+    from tests._embedded import (
+        _drop_one_graph,
+        _journal_instance,
+        _owned_names,
+        _uri_instance_key,
+    )
+
+    jpath = state["journal_path"]
+    bound = _journal_instance(jpath)
+    target = _uri_instance_key(state["uri"])
+    if bound is not None and bound != target:
+        return []
+    pending = state.setdefault("pending", set())
+    try:
+        after_size = os.path.getsize(jpath)
+    except OSError:
+        return []
+    start_offset = state.get("offset", 0)
+    seen = state["seen"]
+    reclaimed = state.setdefault("reclaimed", set())
+    fresh: list[str] = []
+    if after_size > start_offset:
+        raw_names, new_offset = _read_journal_new_names(jpath, start_offset)
+        state["offset"] = new_offset
+        for name in raw_names:
+            reclaimed.discard(name)
+        fresh = [name for name in raw_names if name not in seen]
+    elif after_size < start_offset:
+        raw_names, new_offset = _read_journal_new_names(jpath, 0)
+        state["offset"] = new_offset
+        fresh = [name for name in raw_names if name not in seen and name not in reclaimed]
+    elif not pending:
+        return []
+    owned = sorted(_owned_names(fresh + list(pending), state["default_graph"]))
+    dropped: list[str] = []
+    for name in owned:
+        if _drop_one_graph(state["proj"], name, drop=True):
+            reclaimed.add(name)
+            pending.discard(name)
+            dropped.append(name)
+        else:
+            pending.add(name)
+    return dropped
+
+
+def _iter_server_graph_reclaim_state(uri: str):
+    if not uri:
+        yield None
+        return
+    from tortoise.config import is_db_uri, is_loopback_uri
+
+    if not is_db_uri(uri) or not is_loopback_uri(uri):
+        yield None
+        return
+    from tests._embedded import (
+        _journal_file,
+        _journal_instance,
+        _projection_host,
+        _sweep_proj,
+        _uri_default_graph_name,
+        _uri_instance_key,
+    )
+    from tortoise.projection import _is_loopback_host
+
+    jpath = _journal_file()
+    if not jpath:
+        yield None
+        return
+    bound = _journal_instance(jpath)
+    target = _uri_instance_key(uri)
+    if bound is not None and bound != target:
+        yield None
+        return
+    with _sweep_proj(uri) as proj:
+        if not _is_loopback_host(_projection_host(proj)):
+            yield None
+            return
+        init_names, init_offset = _read_journal_new_names(jpath, 0)
+        yield {
+            "uri": uri,
+            "journal_path": jpath,
+            "proj": proj,
+            "default_graph": _uri_default_graph_name(),
+            "seen": frozenset(init_names),
+            "reclaimed": set(),
+            "pending": set(),
+            "offset": init_offset,
+        }
+
+
+@pytest.fixture(scope="module")
+def _server_graph_reclaim_state():
+    yield from _iter_server_graph_reclaim_state(os.environ.get("TORTOISE_DB_URI", ""))
+
+
+@pytest.fixture(autouse=True)
+def _reclaim_per_test_server_graphs(_server_graph_reclaim_state):
+    if _server_graph_reclaim_state is None:
+        yield
+        return
+    try:
+        yield
+    finally:
+        _reclaim_journaled_server_graphs(_server_graph_reclaim_state)

@@ -270,7 +270,7 @@ class _FakeCursor:
         db.on_execute(sql, params)
         if sql == rp.TENANT_GUC_SQL:
             db.guc = params[0] if params else None
-            db._next_row = (db.guc, False)
+            db._next_row = (db.guc, False, None, None)
         elif sql == rp.TENANT_SCOPE_SQL:
             db._next_row = (db.guc, False)
         elif "EXISTS (SELECT 1 FROM public.point" in sql:
@@ -364,10 +364,12 @@ def _assert_scope_ran(db, org_id):
 
     sqls = [sql for sql, _params in db.executed]
     assert rp.TENANT_GUC_SQL in sqls, sqls
-    assert rp.TENANT_SCOPE_SQL in sqls, sqls
+    # #14524: the combined prologue carries the read-back + presence; the
+    # separate legacy TENANT_SCOPE_SQL is no longer issued on this path.
+    assert rp.TENANT_SCOPE_SQL not in sqls, sqls
     check_at = next(i for i, sql in enumerate(sqls)
                     if "EXISTS (SELECT 1 FROM public.point" in sql)
-    assert sqls.index(rp.TENANT_GUC_SQL) < sqls.index(rp.TENANT_SCOPE_SQL) < check_at
+    assert sqls.index(rp.TENANT_GUC_SQL) < check_at
     assert db.guc == org_id
 
 

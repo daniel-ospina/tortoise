@@ -306,10 +306,13 @@ class _SweepCursor:
         self._rows: list[tuple] = []
 
     def execute(self, sql, params=None):
-        if "set_config" in sql:
+        if "pg_roles" in sql:              # the scope READ-BACK: (tenant, bypassing)
+            # #14524 combined prologue carries set_config + pg_roles; the
+            # pre-change single-statement verify has no cursor columns.
+            self._rows = ([(self.conn.org, False, None, None)]
+                          if "set_config" in sql else [(self.conn.org, False)])
+        elif "set_config" in sql:
             self._rows = []                 # the GUC write itself returns nothing used
-        elif "pg_roles" in sql:            # the scope READ-BACK: (tenant, bypassing)
-            self._rows = [(self.conn.org, False)]
         elif "IS NULL" in sql:            # UNCUT_GRAPHS_SQL
             # ⛔ TWO COLUMNS: `(graph_id, counter_mode)` (#14624 review 1). The
             # fake answers the statement the code ACTUALLY runs — a fake left on

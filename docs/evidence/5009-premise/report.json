@@ -1,0 +1,4801 @@
+{
+  "encoder": [
+    "BAAI/bge-small-en-v1.5",
+    "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
+  ],
+  "summary": {
+    "verdict": "REFUTED",
+    "reason": "cheap miss share at or below 25%",
+    "total": 32,
+    "scoreable": 32,
+    "insufficient/total": 0.0625,
+    "insufficient": 2,
+    "insufficient/scoreable": 0.0625,
+    "recoverable/insufficient": 0.5,
+    "recoverable": 1,
+    "unscoreable/total": 0.0,
+    "unscoreable": 0,
+    "cheap": {
+      "sufficient": 30,
+      "accuracy": 0.9375,
+      "found": 36,
+      "required": 39,
+      "recall": 0.9230769230769231,
+      "wall_ms": 8177.823,
+      "median_ms": 189.261,
+      "p95_ms": 635.214,
+      "encode_calls": 32,
+      "generative_calls": 0,
+      "bytes": 213297
+    },
+    "deep": {
+      "sufficient": 31,
+      "accuracy": 0.96875,
+      "found": 37,
+      "required": 39,
+      "recall": 0.9487179487179487,
+      "wall_ms": 8232.424,
+      "median_ms": 228.082,
+      "p95_ms": 509.28,
+      "encode_calls": 32,
+      "generative_calls": 0,
+      "bytes": 1070693
+    }
+  },
+  "pairs": [
+    {
+      "question": "Where do I live?",
+      "gold": [
+        "residence:2"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "residence:2"
+        ],
+        "ms": 188.925,
+        "encode_calls": 1,
+        "bytes": 1188,
+        "ids": [
+          "residence:2",
+          "residence:1",
+          "employer:1",
+          "employer:2",
+          "diet:1",
+          "diet:2",
+          "ferry:1",
+          "local:3",
+          "ontology:67",
+          "cloud:4"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 1
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "residence:2"
+        ],
+        "ms": 186.873,
+        "encode_calls": 1,
+        "bytes": 8631,
+        "ids": [
+          "residence:2",
+          "residence:1",
+          "employer:1",
+          "employer:2",
+          "diet:1",
+          "diet:2",
+          "ferry:1",
+          "local:3",
+          "ontology:67",
+          "cloud:4",
+          "badge:1",
+          "packs:42",
+          "local:15",
+          "local:19",
+          "cloud:28",
+          "local:2",
+          "durability:10",
+          "ontology:139",
+          "cloud:9",
+          "local:29",
+          "ontology:105",
+          "local:5",
+          "ontology:162",
+          "ontology:163",
+          "ontology:1",
+          "allergy:1",
+          "cloud:6",
+          "cloud:11",
+          "local:4",
+          "ontology:86",
+          "cloud:14",
+          "ontology:29",
+          "cloud:3",
+          "packs:19",
+          "local:34",
+          "cloud:39",
+          "packs:32",
+          "ontology:58",
+          "packs:24",
+          "ontology:87"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 1
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What diet am I on?",
+      "gold": [
+        "diet:2"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "diet:2"
+        ],
+        "ms": 231.877,
+        "encode_calls": 1,
+        "bytes": 21791,
+        "ids": [
+          "diet:1",
+          "diet:2",
+          "allergy:1",
+          "ontology:67",
+          "ontology:148",
+          "employer:1",
+          "ontology:1",
+          "cloud:39",
+          "ontology:162",
+          "cloud:29",
+          "ontology:166",
+          "cloud:28",
+          "ontology:98",
+          "ontology:122",
+          "ontology:129",
+          "packs:34",
+          "ontology:163",
+          "residence:2",
+          "ontology:157",
+          "local:29",
+          "residence:1",
+          "ontology:44",
+          "employer:2",
+          "ontology:158",
+          "durability:20",
+          "ontology:113",
+          "ontology:127",
+          "local:49",
+          "ontology:24",
+          "ontology:171",
+          "ontology:167",
+          "packs:32",
+          "durability:51",
+          "cloud:3",
+          "ontology:160",
+          "ontology:139",
+          "packs:33",
+          "ontology:126",
+          "ontology:53",
+          "packs:2"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "diet:2"
+        ],
+        "ms": 222.801,
+        "encode_calls": 1,
+        "bytes": 3316,
+        "ids": [
+          "diet:1",
+          "diet:2",
+          "allergy:1",
+          "ontology:67",
+          "ontology:148",
+          "employer:1",
+          "ontology:1",
+          "cloud:39",
+          "ontology:162",
+          "cloud:29"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Who do I work for?",
+      "gold": [
+        "employer:2"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "employer:2"
+        ],
+        "ms": 255.793,
+        "encode_calls": 1,
+        "bytes": 1555,
+        "ids": [
+          "employer:1",
+          "employer:2",
+          "cloud:28",
+          "cloud:4",
+          "ontology:115",
+          "cloud:9",
+          "packs:42",
+          "local:3",
+          "residence:2",
+          "ontology:140"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "employer:2"
+        ],
+        "ms": 124.247,
+        "encode_calls": 1,
+        "bytes": 9411,
+        "ids": [
+          "employer:1",
+          "employer:2",
+          "cloud:28",
+          "cloud:4",
+          "ontology:115",
+          "cloud:9",
+          "packs:42",
+          "local:3",
+          "residence:2",
+          "ontology:140",
+          "ontology:129",
+          "residence:1",
+          "cloud:6",
+          "durability:50",
+          "ontology:105",
+          "ferry:1",
+          "packs:4",
+          "ontology:37",
+          "ontology:58",
+          "local:4",
+          "ontology:136",
+          "ontology:163",
+          "cloud:12",
+          "packs:24",
+          "cloud:5",
+          "ontology:56",
+          "cloud:8",
+          "cloud:13",
+          "diet:2",
+          "ontology:121",
+          "packs:36",
+          "local:29",
+          "durability:43",
+          "badge:1",
+          "cloud:22",
+          "diet:1",
+          "local:5",
+          "ontology:13",
+          "durability:45",
+          "ontology:61"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What is my badge number?",
+      "gold": [
+        "badge:1"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "badge:1"
+        ],
+        "ms": 169.319,
+        "encode_calls": 1,
+        "bytes": 27193,
+        "ids": [
+          "badge:1",
+          "durability:24",
+          "ontology:52",
+          "durability:50",
+          "cloud:6",
+          "cloud:28",
+          "ontology:109",
+          "ontology:56",
+          "packs:34",
+          "cloud:30",
+          "ontology:110",
+          "durability:21",
+          "ontology:71",
+          "ontology:157",
+          "cloud:3",
+          "durability:9",
+          "durability:29",
+          "packs:12",
+          "cloud:29",
+          "cloud:39",
+          "employer:1",
+          "ontology:98",
+          "packs:9",
+          "durability:30",
+          "durability:10",
+          "cloud:4",
+          "ontology:53",
+          "ontology:101",
+          "cloud:8",
+          "packs:18",
+          "durability:51",
+          "residence:1",
+          "durability:26",
+          "durability:8",
+          "ontology:58",
+          "employer:2",
+          "ontology:22",
+          "ontology:36",
+          "ontology:13",
+          "local:8"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 6
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "badge:1"
+        ],
+        "ms": 172.906,
+        "encode_calls": 1,
+        "bytes": 6320,
+        "ids": [
+          "badge:1",
+          "durability:24",
+          "ontology:52",
+          "durability:50",
+          "cloud:6",
+          "cloud:28",
+          "ontology:109",
+          "ontology:56",
+          "packs:34",
+          "cloud:30"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 6
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Which ferry do I take to the office?",
+      "gold": [
+        "ferry:1"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "ferry:1"
+        ],
+        "ms": 180.722,
+        "encode_calls": 1,
+        "bytes": 4842,
+        "ids": [
+          "ferry:1",
+          "local:15",
+          "local:2",
+          "architecture:18",
+          "employer:2",
+          "local:23",
+          "ontology:98",
+          "architecture:17",
+          "durability:30",
+          "durability:29"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 8
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "ferry:1"
+        ],
+        "ms": 304.708,
+        "encode_calls": 1,
+        "bytes": 28526,
+        "ids": [
+          "ferry:1",
+          "local:15",
+          "local:2",
+          "architecture:18",
+          "employer:2",
+          "local:23",
+          "ontology:98",
+          "architecture:17",
+          "durability:30",
+          "durability:29",
+          "residence:2",
+          "residence:1",
+          "architecture:7",
+          "employer:1",
+          "local:22",
+          "local:7",
+          "cloud:15",
+          "cloud:10",
+          "local:48",
+          "packs:42",
+          "local:3",
+          "local:9",
+          "local:40",
+          "local:41",
+          "local:5",
+          "durability:14",
+          "durability:57",
+          "local:19",
+          "local:18",
+          "local:28",
+          "cloud:12",
+          "ontology:93",
+          "local:43",
+          "ontology:162",
+          "cloud:23",
+          "cloud:18",
+          "cloud:9",
+          "cloud:25",
+          "local:25",
+          "cloud:2"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 8
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What am I allergic to?",
+      "gold": [
+        "allergy:1"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "allergy:1"
+        ],
+        "ms": 224.287,
+        "encode_calls": 1,
+        "bytes": 14125,
+        "ids": [
+          "allergy:1",
+          "diet:1",
+          "diet:2",
+          "cloud:28",
+          "employer:1",
+          "employer:2",
+          "cloud:6",
+          "cloud:39",
+          "cloud:4",
+          "ontology:101",
+          "ontology:98",
+          "durability:46",
+          "ontology:125",
+          "durability:50",
+          "residence:1",
+          "ontology:15",
+          "ontology:47",
+          "ontology:52",
+          "badge:1",
+          "ontology:67",
+          "ontology:24",
+          "ontology:168",
+          "cloud:30",
+          "residence:2",
+          "cloud:9",
+          "ontology:171",
+          "local:38",
+          "ontology:58",
+          "ontology:135",
+          "local:51",
+          "cloud:40",
+          "local:29",
+          "packs:42",
+          "durability:20",
+          "ontology:22",
+          "ontology:86",
+          "ontology:132",
+          "ontology:146",
+          "packs:26",
+          "architecture:7"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "allergy:1"
+        ],
+        "ms": 176.535,
+        "encode_calls": 1,
+        "bytes": 1759,
+        "ids": [
+          "allergy:1",
+          "diet:1",
+          "diet:2",
+          "cloud:28",
+          "employer:1",
+          "employer:2",
+          "cloud:6",
+          "cloud:39",
+          "cloud:4",
+          "ontology:101"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What did we decide about ingest retries last week?",
+      "gold": [
+        "ingest:1"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "ingest:1"
+        ],
+        "ms": 189.597,
+        "encode_calls": 1,
+        "bytes": 4321,
+        "ids": [
+          "ingest:1",
+          "cloud:29",
+          "allergy:1",
+          "diet:1",
+          "diet:2",
+          "durability:42",
+          "ontology:19",
+          "ontology:44",
+          "durability:12",
+          "durability:44"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 38
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "ingest:1"
+        ],
+        "ms": 119.522,
+        "encode_calls": 1,
+        "bytes": 20091,
+        "ids": [
+          "ingest:1",
+          "cloud:29",
+          "allergy:1",
+          "diet:1",
+          "diet:2",
+          "durability:42",
+          "ontology:19",
+          "ontology:44",
+          "durability:12",
+          "durability:44",
+          "cloud:26",
+          "ontology:67",
+          "ontology:93",
+          "ontology:76",
+          "ontology:82",
+          "packs:20",
+          "durability:20",
+          "ontology:98",
+          "ontology:73",
+          "ontology:96",
+          "durability:19",
+          "packs:32",
+          "durability:18",
+          "ontology:119",
+          "ontology:169",
+          "ontology:74",
+          "durability:46",
+          "ontology:141",
+          "durability:23",
+          "ontology:126",
+          "packs:21",
+          "durability:45",
+          "cloud:39",
+          "cloud:36",
+          "ontology:91",
+          "local:24",
+          "ontology:40",
+          "ontology:70",
+          "ontology:10",
+          "ontology:81"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 38
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What did Alice say about the Widget Co deal?",
+      "gold": [
+        "meeting:1"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "meeting:1"
+        ],
+        "ms": 114.138,
+        "encode_calls": 1,
+        "bytes": 28767,
+        "ids": [
+          "meeting:1",
+          "ontology:140",
+          "durability:50",
+          "employer:2",
+          "employer:1",
+          "ontology:125",
+          "cloud:3",
+          "durability:42",
+          "local:29",
+          "ontology:141",
+          "cloud:6",
+          "durability:52",
+          "architecture:13",
+          "durability:57",
+          "durability:53",
+          "ontology:148",
+          "ontology:67",
+          "cloud:4",
+          "durability:54",
+          "durability:51",
+          "ontology:150",
+          "ontology:19",
+          "ontology:13",
+          "packs:32",
+          "durability:55",
+          "ontology:103",
+          "cloud:39",
+          "ontology:168",
+          "durability:46",
+          "ontology:33",
+          "durability:20",
+          "durability:24",
+          "ontology:152",
+          "ontology:107",
+          "ontology:64",
+          "durability:4",
+          "durability:7",
+          "ontology:163",
+          "ontology:70",
+          "ingest:1"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 32
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "meeting:1"
+        ],
+        "ms": 170.51,
+        "encode_calls": 1,
+        "bytes": 1431,
+        "ids": [
+          "meeting:1",
+          "ontology:140",
+          "durability:50",
+          "employer:2",
+          "employer:1",
+          "ontology:125",
+          "cloud:3",
+          "durability:42",
+          "local:29",
+          "ontology:141"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 32
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What did Diego rule out as the cause of the Aurora slowdown?",
+      "gold": [
+        "meeting:2"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "meeting:2"
+        ],
+        "ms": 140.167,
+        "encode_calls": 1,
+        "bytes": 6882,
+        "ids": [
+          "meeting:2",
+          "mercury:2",
+          "durability:20",
+          "durability:52",
+          "durability:24",
+          "ontology:27",
+          "cloud:39",
+          "ontology:170",
+          "durability:29",
+          "durability:11"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "meeting:2"
+        ],
+        "ms": 136.89,
+        "encode_calls": 1,
+        "bytes": 37780,
+        "ids": [
+          "meeting:2",
+          "mercury:2",
+          "durability:20",
+          "durability:52",
+          "durability:24",
+          "ontology:27",
+          "cloud:39",
+          "ontology:170",
+          "durability:29",
+          "durability:11",
+          "durability:23",
+          "ontology:63",
+          "durability:22",
+          "ontology:65",
+          "ontology:13",
+          "durability:46",
+          "ontology:64",
+          "durability:15",
+          "ontology:163",
+          "durability:34",
+          "ontology:67",
+          "ingest:1",
+          "ontology:30",
+          "durability:14",
+          "ontology:93",
+          "durability:28",
+          "ontology:53",
+          "ontology:91",
+          "ontology:127",
+          "ontology:46",
+          "durability:18",
+          "ontology:101",
+          "ontology:140",
+          "ontology:175",
+          "ontology:40",
+          "ontology:19",
+          "ontology:149",
+          "ontology:145",
+          "allergy:1",
+          "ontology:1"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Before the retro, can you pull up the decisions from the Lumen refactor?",
+      "gold": [
+        "lumen:1",
+        "lumen:2"
+      ],
+      "deep": {
+        "outcome": "INSUFFICIENT",
+        "found": [],
+        "ms": 83.451,
+        "encode_calls": 1,
+        "bytes": 29586,
+        "ids": [
+          "ontology:107",
+          "durability:44",
+          "cloud:3",
+          "durability:7",
+          "cloud:6",
+          "durability:34",
+          "local:31",
+          "ontology:96",
+          "cloud:39",
+          "ontology:167",
+          "ontology:17",
+          "durability:56",
+          "durability:28",
+          "local:19",
+          "durability:9",
+          "ontology:57",
+          "local:29",
+          "ontology:126",
+          "ontology:103",
+          "packs:15",
+          "ontology:1",
+          "durability:38",
+          "ontology:13",
+          "durability:51",
+          "ontology:73",
+          "durability:50",
+          "cloud:13",
+          "cloud:18",
+          "durability:18",
+          "ontology:127",
+          "durability:8",
+          "durability:53",
+          "durability:52",
+          "durability:12",
+          "durability:22",
+          "ontology:20",
+          "local:42",
+          "ontology:46",
+          "cloud:26",
+          "cloud:30"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 101
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "INSUFFICIENT",
+        "found": [],
+        "ms": 131.886,
+        "encode_calls": 1,
+        "bytes": 6514,
+        "ids": [
+          "ontology:107",
+          "durability:44",
+          "cloud:3",
+          "durability:7",
+          "cloud:6",
+          "durability:34",
+          "local:31",
+          "ontology:96",
+          "cloud:39",
+          "ontology:167"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 101
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What is Team A's Mercury budget and who owns its launch checklist?",
+      "gold": [
+        "mercury:1",
+        "mercury:2"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "mercury:1",
+          "mercury:2"
+        ],
+        "ms": 153.324,
+        "encode_calls": 1,
+        "bytes": 10331,
+        "ids": [
+          "mercury:2",
+          "mercury:1",
+          "cloud:29",
+          "durability:29",
+          "ontology:58",
+          "durability:51",
+          "local:5",
+          "ontology:114",
+          "durability:7",
+          "durability:2"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 82
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "mercury:1",
+          "mercury:2"
+        ],
+        "ms": 191.152,
+        "encode_calls": 1,
+        "bytes": 48871,
+        "ids": [
+          "mercury:2",
+          "mercury:1",
+          "cloud:29",
+          "durability:29",
+          "ontology:58",
+          "durability:51",
+          "local:5",
+          "ontology:114",
+          "durability:7",
+          "durability:2",
+          "ontology:131",
+          "local:19",
+          "durability:30",
+          "cloud:30",
+          "durability:56",
+          "packs:37",
+          "durability:44",
+          "packs:32",
+          "ontology:13",
+          "ontology:104",
+          "cloud:8",
+          "cloud:39",
+          "durability:57",
+          "durability:52",
+          "ontology:165",
+          "durability:24",
+          "durability:50",
+          "local:3",
+          "durability:14",
+          "ontology:160",
+          "ontology:103",
+          "ontology:163",
+          "local:29",
+          "cloud:13",
+          "local:2",
+          "ontology:40",
+          "packs:42",
+          "local:49",
+          "cloud:37",
+          "ontology:106"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 82
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Which two companies have I worked for?",
+      "gold": [
+        "employer:1",
+        "employer:2"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "employer:1",
+          "employer:2"
+        ],
+        "ms": 103.423,
+        "encode_calls": 1,
+        "bytes": 9175,
+        "ids": [
+          "employer:1",
+          "employer:2",
+          "ontology:132",
+          "architecture:10",
+          "durability:50",
+          "badge:1",
+          "ontology:140",
+          "packs:36",
+          "ferry:1",
+          "ontology:125",
+          "local:29",
+          "ontology:118",
+          "ontology:160",
+          "cloud:8",
+          "durability:45",
+          "ontology:168",
+          "durability:51",
+          "durability:2",
+          "durability:43",
+          "residence:1",
+          "cloud:6",
+          "local:3",
+          "ontology:135",
+          "cloud:39",
+          "ontology:86",
+          "durability:29",
+          "local:44",
+          "residence:2",
+          "cloud:33",
+          "packs:19",
+          "diet:2",
+          "packs:5",
+          "ontology:13",
+          "durability:17",
+          "durability:30",
+          "allergy:1",
+          "diet:1",
+          "durability:24",
+          "packs:32",
+          "mercury:2"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 62
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "employer:1",
+          "employer:2"
+        ],
+        "ms": 250.339,
+        "encode_calls": 1,
+        "bytes": 1385,
+        "ids": [
+          "employer:1",
+          "employer:2",
+          "ontology:132",
+          "architecture:10",
+          "durability:50",
+          "badge:1",
+          "ontology:140",
+          "packs:36",
+          "ferry:1",
+          "ontology:125"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 62
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "How many anonymous teams can I create per day and what do I keep for recovery?",
+      "gold": [
+        "cloud:8",
+        "cloud:7"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:7",
+          "cloud:8"
+        ],
+        "ms": 450.33,
+        "encode_calls": 1,
+        "bytes": 6243,
+        "ids": [
+          "cloud:8",
+          "cloud:7",
+          "cloud:29",
+          "durability:51",
+          "cloud:31",
+          "durability:15",
+          "durability:48",
+          "cloud:30",
+          "durability:44",
+          "durability:52"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:7",
+          "cloud:8"
+        ],
+        "ms": 500.9,
+        "encode_calls": 1,
+        "bytes": 49022,
+        "ids": [
+          "cloud:8",
+          "cloud:7",
+          "cloud:29",
+          "durability:51",
+          "cloud:31",
+          "durability:15",
+          "durability:48",
+          "cloud:30",
+          "durability:44",
+          "durability:52",
+          "durability:56",
+          "durability:29",
+          "durability:22",
+          "durability:1",
+          "local:5",
+          "durability:34",
+          "ontology:58",
+          "cloud:36",
+          "durability:47",
+          "durability:2",
+          "durability:28",
+          "durability:7",
+          "durability:25",
+          "durability:3",
+          "cloud:6",
+          "packs:34",
+          "local:29",
+          "local:48",
+          "durability:41",
+          "durability:5",
+          "cloud:34",
+          "durability:9",
+          "durability:20",
+          "local:2",
+          "durability:6",
+          "durability:39",
+          "ontology:103",
+          "durability:14",
+          "durability:19",
+          "durability:4"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Which command shows the resolved configuration if my tools are missing?",
+      "gold": [
+        "cloud:16"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:16"
+        ],
+        "ms": 281.409,
+        "encode_calls": 1,
+        "bytes": 44104,
+        "ids": [
+          "durability:9",
+          "cloud:16",
+          "durability:51",
+          "local:42",
+          "durability:6",
+          "durability:56",
+          "cloud:39",
+          "cloud:22",
+          "durability:8",
+          "local:31",
+          "durability:14",
+          "durability:7",
+          "architecture:10",
+          "cloud:35",
+          "durability:29",
+          "packs:35",
+          "cloud:18",
+          "local:19",
+          "local:16",
+          "local:49",
+          "ontology:163",
+          "architecture:7",
+          "ontology:165",
+          "cloud:14",
+          "durability:57",
+          "cloud:26",
+          "durability:18",
+          "cloud:6",
+          "packs:24",
+          "local:22",
+          "cloud:11",
+          "ontology:1",
+          "local:18",
+          "durability:53",
+          "local:41",
+          "packs:34",
+          "durability:20",
+          "durability:28",
+          "durability:44",
+          "durability:15"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 91
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:16"
+        ],
+        "ms": 99.074,
+        "encode_calls": 1,
+        "bytes": 11514,
+        "ids": [
+          "durability:9",
+          "cloud:16",
+          "durability:51",
+          "local:42",
+          "durability:6",
+          "durability:56",
+          "cloud:39",
+          "cloud:22",
+          "durability:8",
+          "local:31"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 91
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "How can I refresh skills without overwriting my own agent instructions?",
+      "gold": [
+        "cloud:18"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:18"
+        ],
+        "ms": 187.779,
+        "encode_calls": 1,
+        "bytes": 2272,
+        "ids": [
+          "cloud:17",
+          "cloud:18",
+          "cloud:6",
+          "cloud:36",
+          "local:19",
+          "local:42",
+          "local:29",
+          "local:48",
+          "ontology:121",
+          "cloud:33"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:18"
+        ],
+        "ms": 151.864,
+        "encode_calls": 1,
+        "bytes": 31010,
+        "ids": [
+          "cloud:17",
+          "cloud:18",
+          "cloud:6",
+          "cloud:36",
+          "local:19",
+          "local:42",
+          "local:29",
+          "local:48",
+          "ontology:121",
+          "cloud:33",
+          "cloud:3",
+          "durability:9",
+          "ontology:17",
+          "durability:14",
+          "local:5",
+          "cloud:39",
+          "local:31",
+          "ontology:104",
+          "cloud:4",
+          "durability:56",
+          "ontology:75",
+          "ontology:58",
+          "cloud:5",
+          "ontology:20",
+          "durability:6",
+          "cloud:35",
+          "cloud:30",
+          "cloud:34",
+          "ontology:103",
+          "ontology:19",
+          "local:4",
+          "ontology:77",
+          "local:41",
+          "cloud:22",
+          "durability:33",
+          "packs:18",
+          "durability:29",
+          "ontology:13",
+          "durability:34",
+          "ontology:125"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Which package shares the top-level Python import name but lacks the bridge, and what version of Python does Tortoise require?",
+      "gold": [
+        "cloud:19"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:19"
+        ],
+        "ms": 608.785,
+        "encode_calls": 1,
+        "bytes": 24013,
+        "ids": [
+          "cloud:20",
+          "architecture:14",
+          "local:6",
+          "architecture:11",
+          "cloud:19",
+          "architecture:7",
+          "architecture:8",
+          "architecture:4",
+          "local:50",
+          "local:35",
+          "cloud:10",
+          "architecture:3",
+          "architecture:5",
+          "architecture:6",
+          "cloud:35",
+          "packs:38",
+          "local:20",
+          "architecture:18",
+          "cloud:15",
+          "cloud:18",
+          "cloud:24",
+          "packs:9",
+          "cloud:27",
+          "local:45",
+          "packs:37",
+          "durability:57",
+          "local:31",
+          "local:49",
+          "architecture:17",
+          "architecture:2",
+          "packs:1",
+          "cloud:34",
+          "local:27",
+          "local:22",
+          "architecture:1",
+          "cloud:32",
+          "cloud:14",
+          "architecture:12",
+          "cloud:2",
+          "cloud:25"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:19"
+        ],
+        "ms": 635.214,
+        "encode_calls": 1,
+        "bytes": 3324,
+        "ids": [
+          "cloud:20",
+          "architecture:14",
+          "local:6",
+          "architecture:11",
+          "cloud:19",
+          "architecture:7",
+          "architecture:8",
+          "architecture:4",
+          "local:50",
+          "local:35"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Where does init save my key and what can shadow it in a project directory?",
+      "gold": [
+        "cloud:21",
+        "cloud:22"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:21",
+          "cloud:22"
+        ],
+        "ms": 291.671,
+        "encode_calls": 1,
+        "bytes": 4197,
+        "ids": [
+          "cloud:22",
+          "cloud:21",
+          "cloud:11",
+          "cloud:6",
+          "durability:8",
+          "local:48",
+          "local:8",
+          "cloud:34",
+          "cloud:30",
+          "durability:7"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 108
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:21",
+          "cloud:22"
+        ],
+        "ms": 248.631,
+        "encode_calls": 1,
+        "bytes": 43848,
+        "ids": [
+          "cloud:22",
+          "cloud:21",
+          "cloud:11",
+          "cloud:6",
+          "durability:8",
+          "local:48",
+          "local:8",
+          "cloud:34",
+          "cloud:30",
+          "durability:7",
+          "durability:6",
+          "architecture:16",
+          "durability:24",
+          "cloud:13",
+          "durability:47",
+          "durability:9",
+          "cloud:33",
+          "local:15",
+          "local:20",
+          "durability:39",
+          "local:50",
+          "architecture:7",
+          "cloud:14",
+          "durability:57",
+          "ontology:99",
+          "cloud:7",
+          "local:39",
+          "cloud:5",
+          "durability:33",
+          "local:27",
+          "local:38",
+          "cloud:3",
+          "local:22",
+          "architecture:15",
+          "durability:56",
+          "ontology:88",
+          "durability:41",
+          "packs:35",
+          "cloud:24",
+          "durability:12"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 108
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "How do I check my installation on an air-gapped machine?",
+      "gold": [
+        "cloud:23"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:23"
+        ],
+        "ms": 408.658,
+        "encode_calls": 1,
+        "bytes": 32797,
+        "ids": [
+          "cloud:12",
+          "cloud:23",
+          "durability:7",
+          "local:50",
+          "architecture:13",
+          "cloud:15",
+          "local:6",
+          "cloud:39",
+          "cloud:3",
+          "cloud:26",
+          "durability:57",
+          "durability:6",
+          "cloud:17",
+          "local:5",
+          "durability:51",
+          "cloud:13",
+          "durability:29",
+          "local:14",
+          "local:31",
+          "local:17",
+          "packs:39",
+          "durability:8",
+          "ontology:107",
+          "cloud:16",
+          "local:13",
+          "ontology:88",
+          "ontology:103",
+          "architecture:10",
+          "durability:9",
+          "durability:24",
+          "local:19",
+          "ontology:1",
+          "durability:46",
+          "durability:22",
+          "local:49",
+          "cloud:20",
+          "durability:50",
+          "durability:14",
+          "durability:44",
+          "cloud:2"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 53
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:23"
+        ],
+        "ms": 434.545,
+        "encode_calls": 1,
+        "bytes": 4109,
+        "ids": [
+          "cloud:12",
+          "cloud:23",
+          "durability:7",
+          "local:50",
+          "architecture:13",
+          "cloud:15",
+          "local:6",
+          "cloud:39",
+          "cloud:3",
+          "cloud:26"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 53
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Does setting my API key turn on automatic transcript upload?",
+      "gold": [
+        "cloud:24"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:24"
+        ],
+        "ms": 285.53,
+        "encode_calls": 1,
+        "bytes": 8107,
+        "ids": [
+          "cloud:5",
+          "cloud:6",
+          "cloud:24",
+          "local:48",
+          "cloud:21",
+          "cloud:11",
+          "cloud:33",
+          "cloud:28",
+          "cloud:34",
+          "durability:37"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 111
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:24"
+        ],
+        "ms": 161.749,
+        "encode_calls": 1,
+        "bytes": 38849,
+        "ids": [
+          "cloud:5",
+          "cloud:6",
+          "cloud:24",
+          "local:48",
+          "cloud:21",
+          "cloud:11",
+          "cloud:33",
+          "cloud:28",
+          "cloud:34",
+          "durability:37",
+          "local:24",
+          "cloud:14",
+          "cloud:27",
+          "architecture:16",
+          "local:30",
+          "local:32",
+          "cloud:36",
+          "local:8",
+          "local:12",
+          "architecture:15",
+          "cloud:13",
+          "local:14",
+          "durability:39",
+          "durability:51",
+          "ontology:104",
+          "cloud:4",
+          "durability:57",
+          "cloud:10",
+          "durability:41",
+          "cloud:25",
+          "local:34",
+          "cloud:7",
+          "local:39",
+          "durability:8",
+          "cloud:12",
+          "packs:36",
+          "local:19",
+          "local:38",
+          "durability:33",
+          "durability:3"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 111
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Where does Pi keep deferred captures and how do I pick them up?",
+      "gold": [
+        "cloud:27"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:27"
+        ],
+        "ms": 288.837,
+        "encode_calls": 1,
+        "bytes": 63787,
+        "ids": [
+          "cloud:27",
+          "durability:22",
+          "cloud:26",
+          "cloud:25",
+          "durability:37",
+          "durability:39",
+          "local:32",
+          "cloud:24",
+          "local:40",
+          "local:31",
+          "durability:6",
+          "durability:14",
+          "durability:51",
+          "durability:20",
+          "local:48",
+          "ontology:68",
+          "durability:25",
+          "ontology:93",
+          "durability:41",
+          "durability:44",
+          "durability:57",
+          "durability:3",
+          "local:19",
+          "durability:23",
+          "packs:32",
+          "durability:7",
+          "durability:54",
+          "durability:34",
+          "ontology:99",
+          "ontology:107",
+          "local:30",
+          "durability:15",
+          "cloud:15",
+          "durability:19",
+          "cloud:34",
+          "durability:56",
+          "durability:26",
+          "local:17",
+          "local:29",
+          "cloud:29"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 67
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:27"
+        ],
+        "ms": 283.802,
+        "encode_calls": 1,
+        "bytes": 10750,
+        "ids": [
+          "cloud:27",
+          "durability:22",
+          "cloud:26",
+          "cloud:25",
+          "durability:37",
+          "durability:39",
+          "local:32",
+          "cloud:24",
+          "local:40",
+          "local:31"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 67
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What happens if I import a backup twice or the archive is corrupt?",
+      "gold": [
+        "cloud:35"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:35"
+        ],
+        "ms": 256.796,
+        "encode_calls": 1,
+        "bytes": 28658,
+        "ids": [
+          "cloud:35",
+          "durability:48",
+          "durability:44",
+          "durability:57",
+          "cloud:34",
+          "durability:37",
+          "local:40",
+          "durability:7",
+          "durability:19",
+          "durability:41"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 77
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:35"
+        ],
+        "ms": 385.416,
+        "encode_calls": 1,
+        "bytes": 62528,
+        "ids": [
+          "cloud:35",
+          "durability:48",
+          "durability:44",
+          "durability:57",
+          "cloud:34",
+          "durability:37",
+          "local:40",
+          "durability:7",
+          "durability:19",
+          "durability:41",
+          "ontology:83",
+          "durability:20",
+          "ontology:103",
+          "cloud:22",
+          "durability:51",
+          "durability:15",
+          "durability:39",
+          "durability:54",
+          "ontology:99",
+          "durability:56",
+          "local:22",
+          "durability:3",
+          "durability:22",
+          "cloud:26",
+          "durability:45",
+          "cloud:27",
+          "durability:1",
+          "durability:47",
+          "local:48",
+          "ontology:68",
+          "ontology:89",
+          "local:6",
+          "durability:43",
+          "ontology:81",
+          "local:12",
+          "ontology:107",
+          "durability:18",
+          "local:13",
+          "durability:25",
+          "durability:53"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 77
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Which optional packs are in the cloud catalog?",
+      "gold": [
+        "cloud:37"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:37"
+        ],
+        "ms": 302.431,
+        "encode_calls": 1,
+        "bytes": 21895,
+        "ids": [
+          "ontology:165",
+          "cloud:37",
+          "packs:1",
+          "local:44",
+          "packs:37",
+          "packs:9",
+          "local:3",
+          "cloud:38",
+          "local:46",
+          "packs:33",
+          "ontology:60",
+          "local:5",
+          "packs:44",
+          "packs:34",
+          "ontology:129",
+          "packs:36",
+          "durability:8",
+          "ontology:109",
+          "packs:6",
+          "packs:7",
+          "ontology:134",
+          "durability:52",
+          "durability:48",
+          "packs:40",
+          "local:47",
+          "ontology:128",
+          "local:19",
+          "architecture:10",
+          "ontology:110",
+          "durability:7",
+          "packs:2",
+          "packs:20",
+          "packs:41",
+          "ontology:163",
+          "ontology:131",
+          "ontology:122",
+          "packs:3",
+          "ontology:124",
+          "cloud:32",
+          "packs:38"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 101
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "cloud:37"
+        ],
+        "ms": 176.203,
+        "encode_calls": 1,
+        "bytes": 4586,
+        "ids": [
+          "ontology:165",
+          "cloud:37",
+          "packs:1",
+          "local:44",
+          "packs:37",
+          "packs:9",
+          "local:3",
+          "cloud:38",
+          "local:46",
+          "packs:33"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 101
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Where does Compose keep the credentials generated on first boot?",
+      "gold": [
+        "local:8"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:8"
+        ],
+        "ms": 253.015,
+        "encode_calls": 1,
+        "bytes": 2857,
+        "ids": [
+          "local:48",
+          "local:8",
+          "local:2",
+          "cloud:5",
+          "local:34",
+          "architecture:15",
+          "local:17",
+          "cloud:22",
+          "cloud:6",
+          "architecture:16"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 67
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:8"
+        ],
+        "ms": 337.306,
+        "encode_calls": 1,
+        "bytes": 49714,
+        "ids": [
+          "local:48",
+          "local:8",
+          "local:2",
+          "cloud:5",
+          "local:34",
+          "architecture:15",
+          "local:17",
+          "cloud:22",
+          "cloud:6",
+          "architecture:16",
+          "durability:51",
+          "cloud:21",
+          "durability:8",
+          "cloud:11",
+          "cloud:28",
+          "cloud:34",
+          "local:11",
+          "ontology:88",
+          "ontology:99",
+          "durability:57",
+          "architecture:18",
+          "durability:14",
+          "durability:24",
+          "local:39",
+          "local:14",
+          "durability:29",
+          "local:23",
+          "packs:36",
+          "cloud:13",
+          "durability:6",
+          "durability:9",
+          "durability:41",
+          "cloud:4",
+          "local:22",
+          "cloud:14",
+          "durability:7",
+          "cloud:12",
+          "local:7",
+          "ontology:103",
+          "durability:56"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 67
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "How many seconds of writes could a crash lose and what if the host disappears?",
+      "gold": [
+        "local:10"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:10"
+        ],
+        "ms": 433.86,
+        "encode_calls": 1,
+        "bytes": 52083,
+        "ids": [
+          "durability:22",
+          "durability:20",
+          "durability:23",
+          "durability:39",
+          "local:10",
+          "local:33",
+          "durability:57",
+          "durability:3",
+          "ontology:106",
+          "ontology:99",
+          "ontology:18",
+          "durability:52",
+          "ontology:59",
+          "durability:34",
+          "durability:19",
+          "durability:18",
+          "durability:14",
+          "durability:56",
+          "ontology:89",
+          "ontology:88",
+          "local:2",
+          "ontology:83",
+          "durability:7",
+          "ontology:103",
+          "local:21",
+          "ontology:170",
+          "durability:21",
+          "ontology:93",
+          "ontology:173",
+          "local:34",
+          "durability:28",
+          "durability:26",
+          "durability:33",
+          "ontology:55",
+          "durability:15",
+          "durability:2",
+          "durability:38",
+          "ontology:92",
+          "packs:28",
+          "cloud:23"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:10"
+        ],
+        "ms": 113.816,
+        "encode_calls": 1,
+        "bytes": 17359,
+        "ids": [
+          "durability:22",
+          "durability:20",
+          "durability:23",
+          "durability:39",
+          "local:10",
+          "local:33",
+          "durability:57",
+          "durability:3",
+          "ontology:106",
+          "ontology:99"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Can I still search without configuring an LLM provider?",
+      "gold": [
+        "local:16"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:16"
+        ],
+        "ms": 1198.902,
+        "encode_calls": 1,
+        "bytes": 2816,
+        "ids": [
+          "local:14",
+          "local:16",
+          "cloud:22",
+          "cloud:6",
+          "cloud:5",
+          "ontology:135",
+          "packs:9",
+          "cloud:23",
+          "local:24",
+          "local:28"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-stale-entries",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:16"
+        ],
+        "ms": 180.025,
+        "encode_calls": 1,
+        "bytes": 14399,
+        "ids": [
+          "local:14",
+          "local:16",
+          "cloud:22",
+          "cloud:6",
+          "cloud:5",
+          "ontology:135",
+          "packs:9",
+          "cloud:23",
+          "local:24",
+          "local:28",
+          "local:26",
+          "durability:9",
+          "durability:24",
+          "local:19",
+          "durability:50",
+          "cloud:14",
+          "durability:44",
+          "local:35",
+          "cloud:26",
+          "local:29",
+          "architecture:2",
+          "packs:2",
+          "cloud:2",
+          "ontology:117",
+          "local:36",
+          "local:23",
+          "durability:7",
+          "durability:6",
+          "local:30",
+          "durability:48",
+          "cloud:9",
+          "cloud:28",
+          "local:15",
+          "packs:39",
+          "packs:13",
+          "cloud:39",
+          "cloud:12",
+          "cloud:18",
+          "durability:29",
+          "architecture:5"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-stale-entries",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "How do I enable a password and append-only persistence on standalone FalkorDB?",
+      "gold": [
+        "local:18"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:18"
+        ],
+        "ms": 252.478,
+        "encode_calls": 1,
+        "bytes": 35705,
+        "ids": [
+          "local:17",
+          "local:19",
+          "local:9",
+          "local:8",
+          "local:33",
+          "local:48",
+          "durability:2",
+          "cloud:6",
+          "architecture:7",
+          "local:20",
+          "cloud:34",
+          "durability:51",
+          "durability:52",
+          "durability:24",
+          "cloud:28",
+          "local:28",
+          "local:18",
+          "ontology:99",
+          "local:7",
+          "cloud:5",
+          "local:12",
+          "local:11",
+          "ontology:88",
+          "local:40",
+          "durability:7",
+          "durability:9",
+          "architecture:16",
+          "durability:21",
+          "cloud:22",
+          "cloud:11",
+          "durability:3",
+          "architecture:15",
+          "durability:57",
+          "local:2",
+          "durability:6",
+          "local:27",
+          "cloud:4",
+          "cloud:10",
+          "architecture:8",
+          "durability:14"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 117
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "INSUFFICIENT",
+        "found": [],
+        "ms": 117.581,
+        "encode_calls": 1,
+        "bytes": 2162,
+        "ids": [
+          "local:17",
+          "local:19",
+          "local:9",
+          "local:8",
+          "local:33",
+          "local:48",
+          "durability:2",
+          "cloud:6",
+          "architecture:7",
+          "local:20"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 117
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What setup should a team use instead of sharing an embedded file, and why?",
+      "gold": [
+        "local:21"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:21"
+        ],
+        "ms": 118.631,
+        "encode_calls": 1,
+        "bytes": 5251,
+        "ids": [
+          "local:5",
+          "local:21",
+          "local:4",
+          "durability:7",
+          "cloud:34",
+          "local:48",
+          "local:19",
+          "durability:44",
+          "architecture:10",
+          "local:2"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:21"
+        ],
+        "ms": 123.964,
+        "encode_calls": 1,
+        "bytes": 31609,
+        "ids": [
+          "local:5",
+          "local:21",
+          "local:4",
+          "durability:7",
+          "cloud:34",
+          "local:48",
+          "local:19",
+          "durability:44",
+          "architecture:10",
+          "local:2",
+          "cloud:29",
+          "durability:39",
+          "durability:48",
+          "cloud:33",
+          "durability:25",
+          "durability:33",
+          "durability:57",
+          "durability:41",
+          "local:27",
+          "cloud:36",
+          "architecture:5",
+          "local:6",
+          "local:30",
+          "local:33",
+          "cloud:6",
+          "local:47",
+          "local:35",
+          "architecture:2",
+          "cloud:12",
+          "local:17",
+          "durability:52",
+          "cloud:22",
+          "durability:34",
+          "cloud:23",
+          "cloud:8",
+          "cloud:26",
+          "cloud:30",
+          "packs:36",
+          "cloud:2",
+          "durability:22"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Which records does Markdown directory indexing create and how can I enable metadata extraction?",
+      "gold": [
+        "local:25",
+        "local:26"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:25",
+          "local:26"
+        ],
+        "ms": 171.841,
+        "encode_calls": 1,
+        "bytes": 41332,
+        "ids": [
+          "local:42",
+          "local:25",
+          "local:26",
+          "local:41",
+          "ontology:79",
+          "durability:37",
+          "ontology:99",
+          "local:30",
+          "durability:25",
+          "ontology:30",
+          "ontology:81",
+          "ontology:64",
+          "packs:26",
+          "durability:35",
+          "ontology:83",
+          "durability:39",
+          "ontology:68",
+          "durability:12",
+          "durability:22",
+          "ontology:50",
+          "ontology:129",
+          "durability:21",
+          "ontology:63",
+          "ontology:85",
+          "ontology:71",
+          "ontology:35",
+          "local:28",
+          "local:19",
+          "packs:2",
+          "cloud:35",
+          "packs:36",
+          "architecture:10",
+          "ontology:61",
+          "ontology:89",
+          "durability:34",
+          "ontology:59",
+          "ontology:101",
+          "ontology:165",
+          "ontology:135",
+          "durability:41"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:25",
+          "local:26"
+        ],
+        "ms": 207.056,
+        "encode_calls": 1,
+        "bytes": 12609,
+        "ids": [
+          "local:42",
+          "local:25",
+          "local:26",
+          "local:41",
+          "ontology:79",
+          "durability:37",
+          "ontology:99",
+          "local:30",
+          "durability:25",
+          "ontology:30"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "What status do extracted claims start with and how do I promote them?",
+      "gold": [
+        "local:29"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:29"
+        ],
+        "ms": 173.314,
+        "encode_calls": 1,
+        "bytes": 6718,
+        "ids": [
+          "local:29",
+          "ontology:67",
+          "ontology:24",
+          "ontology:68",
+          "ontology:127",
+          "durability:51",
+          "ontology:81",
+          "ontology:32",
+          "ontology:62",
+          "durability:55"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 117
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-stale-entries",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:29"
+        ],
+        "ms": 509.28,
+        "encode_calls": 1,
+        "bytes": 46491,
+        "ids": [
+          "local:29",
+          "ontology:67",
+          "ontology:24",
+          "ontology:68",
+          "ontology:127",
+          "durability:51",
+          "ontology:81",
+          "ontology:32",
+          "ontology:62",
+          "durability:55",
+          "ontology:80",
+          "ontology:12",
+          "ontology:124",
+          "durability:1",
+          "cloud:26",
+          "ontology:40",
+          "durability:37",
+          "packs:34",
+          "ontology:58",
+          "ontology:53",
+          "durability:54",
+          "cloud:29",
+          "ontology:30",
+          "durability:43",
+          "ontology:52",
+          "packs:36",
+          "ontology:4",
+          "ontology:85",
+          "ontology:27",
+          "ontology:71",
+          "durability:44",
+          "ontology:78",
+          "ontology:126",
+          "ontology:168",
+          "ontology:1",
+          "ontology:70",
+          "durability:34",
+          "ontology:165",
+          "ontology:107",
+          "packs:38"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 117
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-stale-entries",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Why are my local stdio tool calls failing authentication?",
+      "gold": [
+        "local:38"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:38"
+        ],
+        "ms": 363.366,
+        "encode_calls": 1,
+        "bytes": 22331,
+        "ids": [
+          "local:38",
+          "local:39",
+          "local:37",
+          "architecture:17",
+          "architecture:16",
+          "cloud:28",
+          "cloud:10",
+          "cloud:24",
+          "architecture:18",
+          "architecture:6",
+          "cloud:22",
+          "local:30",
+          "local:9",
+          "local:48",
+          "cloud:5",
+          "cloud:25",
+          "local:8",
+          "architecture:15",
+          "durability:24",
+          "local:50",
+          "architecture:10",
+          "cloud:14",
+          "cloud:34",
+          "cloud:16",
+          "cloud:21",
+          "local:19",
+          "durability:8",
+          "local:15",
+          "architecture:7",
+          "local:20",
+          "cloud:6",
+          "cloud:11",
+          "architecture:3",
+          "packs:38",
+          "cloud:15",
+          "cloud:13",
+          "ontology:103",
+          "durability:41",
+          "local:42",
+          "cloud:27"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 58
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:38"
+        ],
+        "ms": 306.909,
+        "encode_calls": 1,
+        "bytes": 4377,
+        "ids": [
+          "local:38",
+          "local:39",
+          "local:37",
+          "architecture:17",
+          "architecture:16",
+          "cloud:28",
+          "cloud:10",
+          "cloud:24",
+          "architecture:18",
+          "architecture:6"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 58
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Does the backup command copy a snapshot when pointed at Docker, and what should I back up for replay?",
+      "gold": [
+        "local:40",
+        "local:41"
+      ],
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:40",
+          "local:41"
+        ],
+        "ms": 88.744,
+        "encode_calls": 1,
+        "bytes": 21041,
+        "ids": [
+          "local:40",
+          "local:11",
+          "durability:57",
+          "durability:37",
+          "durability:15",
+          "durability:51",
+          "durability:22",
+          "durability:44",
+          "local:41",
+          "durability:7"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:40",
+          "local:41"
+        ],
+        "ms": 325.802,
+        "encode_calls": 1,
+        "bytes": 63317,
+        "ids": [
+          "local:40",
+          "local:11",
+          "durability:57",
+          "durability:37",
+          "durability:15",
+          "durability:51",
+          "durability:22",
+          "durability:44",
+          "local:41",
+          "durability:7",
+          "durability:19",
+          "local:18",
+          "durability:14",
+          "durability:18",
+          "durability:39",
+          "durability:41",
+          "local:22",
+          "durability:48",
+          "durability:25",
+          "durability:56",
+          "durability:38",
+          "durability:34",
+          "local:4",
+          "cloud:26",
+          "local:2",
+          "local:19",
+          "local:12",
+          "cloud:34",
+          "ontology:99",
+          "local:48",
+          "durability:1",
+          "durability:20",
+          "cloud:24",
+          "local:6",
+          "durability:6",
+          "durability:23",
+          "durability:52",
+          "durability:3",
+          "ontology:83",
+          "cloud:27"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    },
+    {
+      "question": "Where do I install a custom expansion pack and what must I restart?",
+      "gold": [
+        "local:45"
+      ],
+      "deep": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:45"
+        ],
+        "ms": 205.935,
+        "encode_calls": 1,
+        "bytes": 17912,
+        "ids": [
+          "local:45",
+          "packs:33",
+          "packs:35",
+          "ontology:165",
+          "packs:36",
+          "durability:8",
+          "cloud:12",
+          "cloud:38",
+          "packs:6",
+          "durability:7",
+          "cloud:29",
+          "local:31",
+          "local:50",
+          "cloud:17",
+          "cloud:18",
+          "packs:34",
+          "local:46",
+          "local:6",
+          "packs:9",
+          "packs:1",
+          "architecture:7",
+          "packs:37",
+          "packs:24",
+          "packs:44",
+          "durability:24",
+          "cloud:16",
+          "durability:6",
+          "cloud:20",
+          "ontology:129",
+          "durability:9",
+          "packs:20",
+          "local:35",
+          "cloud:39",
+          "packs:38",
+          "ontology:41",
+          "local:44",
+          "durability:29",
+          "packs:2",
+          "cloud:13",
+          "durability:44"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 108
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      },
+      "cheap": {
+        "outcome": "SUFFICIENT",
+        "found": [
+          "local:45"
+        ],
+        "ms": 265.406,
+        "encode_calls": 1,
+        "bytes": 4503,
+        "ids": [
+          "local:45",
+          "packs:33",
+          "packs:35",
+          "ontology:165",
+          "packs:36",
+          "durability:8",
+          "cloud:12",
+          "cloud:38",
+          "packs:6",
+          "durability:7"
+        ],
+        "status": {
+          "status": "available",
+          "retrieval": "hybrid"
+        },
+        "leg_trace": [
+          {
+            "leg": "fts",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 108
+          },
+          {
+            "leg": "vector",
+            "ran": true,
+            "degraded": false,
+            "reason": "ok",
+            "count": 120,
+            "mechanism": "index"
+          },
+          {
+            "leg": "structural",
+            "ran": true,
+            "degraded": false,
+            "reason": "empty_results",
+            "count": 0
+          },
+          {
+            "leg": "valid_time",
+            "ran": true,
+            "degraded": false,
+            "reason": "no-prefer-latest-intent",
+            "count": 0
+          }
+        ]
+      }
+    }
+  ],
+  "prereg": "ca95afa746df4961d580bd2c730af02104da161f",
+  "corpus_sha256": "cf6d32a32bbcbce4f9e56592ef376aa3b74d03740e430bc9e50b39bfe86379f2",
+  "rows": 401,
+  "image": "falkordb/falkordb-server:v4.20.6",
+  "scope": "Public fixture and document index only. Depth-only recovery. No reader."
+}
