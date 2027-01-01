@@ -99523,6 +99523,7 @@ class TortoiseSDK:
         asked_relation: str | None = None,
         carrier_token: str | None = None,
         projected_sink: list[bool] | None = None,
+        target_label: str | None = None,
     ) -> bool:
         """Write a structural edge, honoring ``CacheFoldDenial`` record-first (#16385).
 
@@ -99548,8 +99549,17 @@ class TortoiseSDK:
                     and self._has_owned_by_path_in_record([to_id], [from_id])):
                 raise ValueError(
                     f"Circular ownership: {to_id} already owned by {from_id}")
+            _about_predicates: frozenset[str] = frozenset()
+            if target_label is not None:
+                from .projection.edges import _VALID_ABOUT_EDGE_PREDICATES
+
+                _about_predicates = _VALID_ABOUT_EDGE_PREDICATES
             try:
-                _created = proj.create_edge(from_id, to_id, relation)
+                if relation in _about_predicates:
+                    _created = proj.create_about_edge(
+                        from_id, to_id, relation, target_label=target_label)
+                else:
+                    _created = proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:
                 if asked_relation and asked_relation != relation:
                     _prefix = f"Unknown predicate: {relation}"
@@ -99611,6 +99621,11 @@ class TortoiseSDK:
                 to_id, by_id=True, by_eventId=True, by_url=True)
             if not targets:
                 targets = self._resolve_entity_in_record(to_id)
+        if target_label is not None:
+            targets = [t for t in targets if t.get("label") == target_label]
+            if not targets:
+                targets = [t for t in self._resolve_entity_in_record(to_id)
+                           if t.get("label") == target_label]
         if not sources or not targets:
             return False
         if relation == "aboutDocument":
