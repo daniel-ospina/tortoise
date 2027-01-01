@@ -9202,7 +9202,7 @@ def test_r11_crash_after_non_orphan_reopen_recovers_on_since_scan(tmp_path, monk
         sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
         fid = _add_point(graph, LIMIT, SRC_B)
         orig_update, orig_get = graph._update_point, graph._get_point
-        marked, timed_out = [], []
+        marked, r1_crashed = [], []
 
         def mark(pid, **kwargs):
             res = orig_update(pid, **kwargs)
@@ -9211,17 +9211,21 @@ def test_r11_crash_after_non_orphan_reopen_recovers_on_since_scan(tmp_path, monk
             return res
 
         def read_point(pid):
-            if marked and not timed_out and pid == fid:
-                timed_out.append(True)
-                raise TimeoutError("simulated timeout before orphan pin")
+            if marked and not r1_crashed and pid == fid:
+                r1_crashed.append(True)
+                raise Crash("simulated hard crash before orphan pin")
             return orig_get(pid)
 
         with monkeypatch.context() as patch:
             patch.setattr(graph, "_update_point", mark)
             patch.setattr(graph, "_get_point", read_point)
-            r1 = run_retrospective_reconciliation(graph)
-        assert r1["duplicates_folded"] == 0
+            with pytest.raises(Crash):
+                run_retrospective_reconciliation(graph)
         assert marked == [True]
+        assert r1_crashed == [True]
+        pre_r2 = mc._read_pair_progress(proj)
+        assert pre_r2.get("fold", {}).get("folded") == fid
+        assert pre_r2.get("fold", {}).get("recheck") is None
         # Verify no fold:<hash> orphan exists (non-orphan recovery path).
         orphans = proj.g.ro_query(
             "MATCH (w:ConsolidationWatermark) "
