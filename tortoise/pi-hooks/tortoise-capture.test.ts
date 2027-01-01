@@ -130,6 +130,7 @@ import {
   spoolSaturated,
   takedownClaim,
   TAKEDOWN_UNRESOLVED,
+  TAKEDOWN_RESTORED,
   reclaimSucceeded,
   disposeQuarantine,
   truncationMarker,
@@ -8368,7 +8369,7 @@ test("#14508: a takedown whose read-back fails RESTORES a regular claim", async 
     return;
   }
   const moved = takedownClaim(path, "contender");
-  assert.equal(moved, undefined, "an unreadable regular read-back must fail closed");
+  assert.equal(moved, TAKEDOWN_RESTORED, "an unreadable regular read-back must fail closed (restored)");
   assert.equal(existsSync(path), true, "the only copy of the claim must be RESTORED");
   chmodSync(path, 0o600);
   assert.equal(readFileSync(path, "utf8"), bytes, "the restored bytes are the holder's own");
@@ -8450,7 +8451,7 @@ test("#14508: a METADATA error during a takedown never reads as NON-regular", ()
     readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
     objectType: () => undefined,   // metadata error: UNKNOWN, not "non-regular"
   });
-  assert.equal(moved, undefined);
+  assert.equal(moved, TAKEDOWN_RESTORED);
   assert.equal(existsSync(path), true, "an UNKNOWN object type is honoured (restored)");
   assert.equal(readFileSync(path, "utf8"), bytes);
   assert.deepEqual(
@@ -8655,6 +8656,85 @@ test("#14508: reclaim attributes a failed restore truthfully", () => {
   assert.ok(vacant);
   assert.equal(vacant.reclaim(1100), "write_failed",
     "a vacant path with the claim preserved in quarantine is a WRITE FAILURE");
+});
+
+test("#14508: reclaim classifies a RESTORED unreadable claim, not as a takeover", () => {
+  // A read-back failure whose RESTORE SUCCEEDED must not be reported as a peer
+  // takeover (#14508 follow-up): the restored record is still OURS, so the
+  // outcome is `held` while its lease is unexpired and `write_failed` once expired.
+  // MUTATION THAT REDS THIS: return `undefined` from the restored arm (the
+  // pre-fix shape) — reclaim then answers `takeover` for every restored claim.
+  const spool = tmpSpool();
+  const mine = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 60,
+    reclaimTakedown: () => TAKEDOWN_RESTORED,
+  });
+  assert.ok(mine);
+  assert.equal(mine.reclaim(1030), "held", "an unexpired restored lease is still ours");
+  assert.equal(mine.reclaim(1100), "write_failed", "an expired restored lease must stop");
+  assert.equal(readDrainClaim(spool)?.token, mine.token);
+  mine.release();
+});
+
+test("#14508: a DISPLACED claim whose restore fails marks the vacant path UNRESOLVED", () => {
+  // `disposeQuarantine`'s both-restores-failed arm with a VACANT path must write
+  // the same `*.tmp-unresolved-*` marker as `takedownClaim` (#14508 follow-up):
+  // otherwise the NEXT acquire installs itself beside the preserved displaced claim.
+  // MUTATION THAT REDS THIS: keep the copy but write no marker — the acquire below
+  // acquires the vacant name.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const quarantine = join(spool, "drain.claim.tmp-take-9-displaced");
+  const peerBytes = "displaced-holder-bytes\n";
+  writeFileSync(quarantine, peerBytes);
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  assert.equal(
+    disposeQuarantine(quarantine, peerBytes, path, "<not ours>", refuse, refuse),
+    false,
+  );
+  assert.equal(readFileSync(quarantine, "utf8"), peerBytes, "the only copy is preserved");
+  assert.equal(existsSync(path), false, "the restore could not happen");
+  assert.ok(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
+    "the fail-closed marker was written for later contenders");
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const contender = acquireDrainClaim(spool, { leg: "python", nowMs: 2000, ttlMs: 10, state });
+  assert.equal(contender, undefined,
+    "a contender must not acquire beside the displaced unresolved claim");
+  assert.equal(state.unresolved, true);
+});
+
+test("#14508: the clear's unresolved restore marks the SAME pass as unresolved", () => {
+  // When the clear hits its failed-restore arm it writes the marker and returns
+  // `held` with the path vacant. The acquiring pass must report the unresolved
+  // sentence (`race.unresolved`), not the lost-race one — the same message the
+  // Python leg produces for the same spool state (#14508 follow-up).
+  // MUTATION THAT REDS THIS: fall through to `markRaced()` on the held arm.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  symlinkSync(join(spool, "target-never-followed"), path);
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const renameRefuses = (from: string, to: string): void => {
+    if (from.includes(".tmp-clear-")) refuse();
+    renameSync(from, to);
+  };
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 10, state,
+    clearClaimPath: (p: string) => clearUnusableClaimPath(
+      p, renameRefuses, refuse, undefined, () => undefined, () => true,
+    ),
+  });
+  assert.equal(claim, undefined);
+  assert.equal(state.unresolved, true, "the pass must report the unresolved state");
+  assert.equal(state.raced, false, "not a lost takeover race");
 });
 
 test("#14508: the holder line names WHO, UNTIL WHEN and WHERE", async () => {

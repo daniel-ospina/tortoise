@@ -8035,15 +8035,23 @@ export interface DrainClaim {
  */
 export const TAKEDOWN_UNRESOLVED = Symbol("tortoise.drain.takedown-unresolved");
 
+/** `takedownClaim`'s answer when an unreadable possible-live claim was RESTORED.
+ *  Distinct from `undefined` (gone / positively non-regular removed) so `reclaim`
+ *  can classify the RESTORED record instead of blaming a peer takeover for a
+ *  read-back failure whose restore SUCCEEDED (#14508 follow-up). Mirrors Python
+ *  `drain_claim._TAKEDOWN_RESTORED`. */
+export const TAKEDOWN_RESTORED = Symbol("tortoise.drain.takedown-restored");
+
 /** `takedownClaim`'s answers: the moved (quarantine, bytes) pair, `undefined` (the
- *  claim was gone / an unreadable NON-regular object was removed / an unreadable
- *  regular claim was RESTORED), or `TAKEDOWN_UNRESOLVED` — a possible live claim
- *  that could not be put back and is preserved in the quarantine. A caller must
- *  not read the last one as "a peer moved it first": `acquireDrainClaim` would
+ *  claim was gone / an unreadable NON-regular object was removed), `TAKEDOWN_RESTORED`
+ *  (an unreadable regular claim was put back), or `TAKEDOWN_UNRESOLVED` — a possible
+ *  live claim that could not be put back and is preserved in the quarantine. A caller
+ *  must not read the last one as "a peer moved it first": `acquireDrainClaim` would
  *  retry into the vacant name and win it (mirror of Python
  *  `drain_claim._TakedownUnresolved`, #14508 follow-up). */
 export type TakedownResult =
   | { quarantine: string; raw: string }
+  | typeof TAKEDOWN_RESTORED
   | typeof TAKEDOWN_UNRESOLVED
   | undefined;
 
@@ -8087,7 +8095,7 @@ export function takedownClaim(
       try { unlinkSync(quarantine); } catch { /* best effort */ }
       return undefined;
     }
-    if (restoreQuarantine(quarantine, path, seams.link, seams.move)) return undefined;
+    if (restoreQuarantine(quarantine, path, seams.link, seams.move)) return TAKEDOWN_RESTORED;
     // The restore did not happen: the copy is preserved in the quarantine and the
     // claim path may be VACANT. A caller must not retry into that name.
     if (!pathPresent(path)) markUnresolved(path, quarantine);
@@ -8148,6 +8156,10 @@ export function disposeQuarantine(
             move(quarantine, path);
             return false;
           } catch (renameErr) {
+            // Both restores failed with the path VACANT: the displaced (possibly
+            // live) claim is only in the quarantine and a later acquire must not
+            // win the vacancy beside it.
+            if (!pathPresent(path)) markUnresolved(path, quarantine);
             warn(
               `a displaced drain claim could not be restored at ${path} ` +
                 `(${code ?? String(err)}; rename: ${
@@ -8630,7 +8642,13 @@ export function acquireDrainClaim(
           // caller's `readDrainClaim` arm finds no record and would fall through to
           // its UNCLAIMED arm. Mark the lost race instead, so the caller fails CLOSED
           // and does not name a holder it cannot see.
-          if (!existsSync(path)) markRaced();
+          if (!pathPresent(path)) {
+            if (unresolvedQuarantinePresent(dir)) {
+              if (opts.state) opts.state.unresolved = true;
+            } else {
+              markRaced();
+            }
+          }
           return undefined;
         }
         // `gone` / `done`: the path changed, so RETRY — the next tick either installs
@@ -8655,7 +8673,7 @@ export function acquireDrainClaim(
         if (opts.state) opts.state.unresolved = true;
         return undefined;
       }
-      if (!moved) { markRaced(); continue; }  // a peer moved it first; the next attempt decides
+      if (!moved || moved === TAKEDOWN_RESTORED) { markRaced(); continue; }  // peer moved it / restored; next attempt decides
       if (!disposeQuarantine(moved.quarantine, moved.raw, path, raw)) {
         // We displaced a NEWER claim than the one we judged stale. It is
         // restored; give up this tick — and this is a LOST RACE, so the path may
@@ -8720,7 +8738,9 @@ export function acquireDrainClaim(
         // (#14423 cycle-7 review, P2 — the earlier Pi test called `linkSync`
         // directly, so reverting this line to `renameSync` left it green).
         const moved = (opts.takedown ?? takedownClaim)(path, token);
-        if (!moved || moved === TAKEDOWN_UNRESOLVED) return false;
+        if (!moved || moved === TAKEDOWN_UNRESOLVED || moved === TAKEDOWN_RESTORED) {
+          return false;
+        }
         if (moved.raw !== rawNow) {
           // We displaced a NEWER record than the one we judged — dispose puts it
           // back, and we are no longer the holder.
@@ -8790,6 +8810,11 @@ export function acquireDrainClaim(
         // The same CAS `renew` uses: move aside, compare the bytes we judged,
         // install with `link` so a peer that claimed in the window is never clobbered.
         const moved = (opts.reclaimTakedown ?? takedownClaim)(path, token);
+        if (moved === TAKEDOWN_RESTORED) {
+          // The unreadable regular claim was PUT BACK: classify the restored
+          // record rather than blaming a peer that does not exist.
+          return restoredLeaseState(path, token, at);
+        }
         if (moved === TAKEDOWN_UNRESOLVED) {
           // Path vacant -> the unresolved claim is preserved in quarantine; path
           // OCCUPIED -> someone else's record stands there (classify it, don't
@@ -8870,7 +8895,9 @@ export function acquireDrainClaim(
         // against a peer that replaces the record between the read above and the
         // rename below.
         const moved = (opts.takedown ?? takedownClaim)(path, token);
-        if (!moved || moved === TAKEDOWN_UNRESOLVED) return false;
+        if (!moved || moved === TAKEDOWN_UNRESOLVED || moved === TAKEDOWN_RESTORED) {
+          return false;
+        }
         if (moved.raw !== rawNow) {
           disposeQuarantine(moved.quarantine, moved.raw, path, "\u0000<not-ours>");
           return false;

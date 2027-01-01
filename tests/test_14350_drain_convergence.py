@@ -1077,7 +1077,8 @@ def test_a_TAKEDOWN_read_back_failure_restores_a_regular_claim(tmp_path, monkeyp
     monkeypatch.setattr(drain_claim, "_read_raw", refuse_quarantine)
     try:
         moved = drain_claim._takedown(path, "contender")
-        assert moved is None, "an unreadable regular read-back must fail closed"
+        assert moved is drain_claim._TAKEDOWN_RESTORED, (
+            "an unreadable regular read-back must fail closed (restored)")
         assert path.exists(), "the only copy of the claim must be RESTORED, not deleted"
         assert path.read_bytes() == original, "the restored bytes are the holder's own"
         assert not list(root.glob("drain.claim.tmp-take-*"))
@@ -1125,7 +1126,7 @@ def test_a_METADATA_error_during_TAKEDOWN_never_reads_as_NON_regular(
         moved = drain_claim._takedown(path, "contender")
     finally:
         monkeypatch.undo()
-    assert moved is None
+    assert moved is drain_claim._TAKEDOWN_RESTORED
     assert path.exists(), "an UNKNOWN object type is honoured (restored), not unlinked"
     assert path.read_bytes() == original
     assert not list(root.glob("drain.claim.tmp-take-*"))
@@ -1442,6 +1443,82 @@ def test_reclaim_attributes_a_failed_RESTORE_truthfully(tmp_path, monkeypatch):
         monkeypatch.undo()
     assert outcome == drain_claim.RECLAIM_TAKEOVER, repr(outcome)
     assert drain_claim.read_claim(root2)["token"] == "peer-token"
+
+
+def test_reclaim_after_a_RESTORED_read_back_classifies_the_restored_record(
+        tmp_path, monkeypatch):
+    """A read-back failure whose RESTORE SUCCEEDED must not be reported as a peer
+    takeover (#14508 follow-up): the restored record is still OURS, so the outcome
+    is HELD when its lease is unexpired and WRITE_FAILED once it has expired.
+
+    MUTATION THAT REDS THIS: return None from `_takedown`'s restored arm (the
+    pre-fix shape) — `reclaim` then answers TAKEOVER for every restored claim.
+    """
+    root = tmp_path / "spool"
+    claim = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=60.0)
+    assert claim is not None
+    real_read_raw = drain_claim._read_raw
+
+    def refuse_quarantine(p):
+        if ".tmp-take-" in Path(p).name:
+            return None
+        return real_read_raw(p)
+
+    monkeypatch.setattr(drain_claim, "_read_raw", refuse_quarantine)
+    try:
+        unexpired = claim.reclaim(now_s=1030.0)  # lease still live until 1060
+        expired = claim.reclaim(now_s=1100.0)    # lease expired
+    finally:
+        monkeypatch.undo()
+    assert unexpired == drain_claim.RECLAIM_HELD, repr(unexpired)
+    assert expired == drain_claim.RECLAIM_WRITE_FAILED, repr(expired)
+    assert drain_claim.read_claim(root)["token"] == claim.token
+    claim.release()
+
+
+def test_a_DISPLACED_claim_whose_RESTORE_fails_marks_the_path_UNRESOLVED(
+        tmp_path, monkeypatch):
+    """`_dispose_quarantine`'s both-restores-failed arm with a VACANT path must
+    write the same `*.tmp-unresolved-*` marker as `_takedown` (#14508 follow-up):
+    otherwise the next acquire finds a vacant path and installs itself beside the
+    displaced holder's preserved claim.
+
+    MUTATION THAT REDS THIS: keep the copy but write no marker — the fresh
+    `acquire` below acquires the vacant name.
+    """
+    root = tmp_path / "spool"
+    root.mkdir(parents=True)
+    path = drain_claim.claim_path(root)
+    quarantine = root / "drain.claim.tmp-take-5678-efgh"
+    peer_raw = b'{"token": "peer-token"}\n'
+    quarantine.write_bytes(peer_raw)
+    real_link, real_rename = os.link, os.rename
+
+    def link_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(28, "No space left on device")
+        return real_link(src, dst, *a, **kw)
+
+    def rename_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(30, "Read-only file system")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "link", link_fails)
+    monkeypatch.setattr(os, "rename", rename_fails)
+    try:
+        ours = drain_claim._dispose_quarantine(
+            quarantine, peer_raw, path, b"<the bytes we judged>")
+        assert ours is False
+        assert quarantine.exists() and quarantine.read_bytes() == peer_raw
+        assert not path.exists()
+        assert list(root.glob("drain.claim.tmp-unresolved-*")), (
+            "a vacant path with a preserved displaced claim needs the marker")
+        contender = drain_claim.acquire(root, leg="python", now=2000.0, ttl_s=10.0)
+        assert contender is None, (
+            "a contender must not acquire beside the displaced unresolved claim")
+    finally:
+        monkeypatch.undo()
 
 
 def test_a_TAKEDOWN_read_back_failure_unlinks_a_NON_regular_object(tmp_path):

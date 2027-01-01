@@ -345,6 +345,20 @@ class _TakedownUnresolved:
         self.quarantine = quarantine
 
 
+class _TakedownRestored:
+    """``_takedown``'s answer when an unreadable possible-live claim was RESTORED.
+
+    Distinct from ``None`` (already gone, or a positively non-regular object was
+    removed) so `reclaim` can classify the RESTORED record — ours? unexpired? —
+    instead of blaming a peer takeover for a read-back failure whose restore
+    SUCCEEDED (#14508 follow-up).
+    """
+    __slots__ = ()
+
+
+_TAKEDOWN_RESTORED = _TakedownRestored()
+
+
 def _unresolved_quarantine_present(path: Path) -> bool:
     """Whether an ACTIVE unresolved-takedown marker sits in the spool root.
 
@@ -549,7 +563,7 @@ def _restore_quarantine(quarantine: Path, path: Path) -> bool:
 
 
 def _takedown(path: Path, token: str) -> \
-        tuple[Path, bytes] | _TakedownUnresolved | None:
+        tuple[Path, bytes] | _TakedownUnresolved | _TakedownRestored | None:
     """Atomically MOVE the claim aside, so the comparison can be trusted.
 
     ⛔ THE READ-COMPARE-UNLINK SEQUENCE THIS REPLACES WAS RACY, and the race
@@ -568,10 +582,11 @@ def _takedown(path: Path, token: str) -> \
 
     Returns ``(quarantine_path, bytes)``, ``None`` when the claim was already
     gone (a peer moved it first, which is not a failure) or when an unreadable
-    object was positively identified as non-regular and removed, or
-    :class:`_TakedownUnresolved` when a possible live claim could not be put
-    back (the caller must fail closed — see that class). The caller MUST dispose
-    of a returned quarantine: :func:`_dispose_quarantine`.
+    object was positively identified as non-regular and removed,
+    :data:`_TAKEDOWN_RESTORED` when an unreadable possible-live claim was put
+    back, or :class:`_TakedownUnresolved` when it could not be put back (the
+    caller must fail closed — see that class). The caller MUST dispose of a
+    returned quarantine: :func:`_dispose_quarantine`.
     """
     # ⚠️ The `.tmp-` INFIX is load-bearing, not cosmetic: `capture_spool`'s
     # scratch sweeper deletes abandoned `*.tmp-*` files under the spool root by
@@ -604,7 +619,7 @@ def _takedown(path: Path, token: str) -> \
                 os.unlink(quarantine)
             return None
         if _restore_quarantine(quarantine, path):
-            return None
+            return _TAKEDOWN_RESTORED
         # The restore did not happen: the copy is preserved in the quarantine and
         # the claim path may be vacant. Callers must NOT read this as "a peer
         # moved it first" — `acquire` would retry into the vacant name and win it.
@@ -666,6 +681,10 @@ def _dispose_quarantine(quarantine: Path, data: bytes,
                     os.rename(quarantine, path)
                     return False
                 except OSError as rename_exc:
+                    # Both restores failed with the path VACANT: the displaced
+                    # (possibly live) claim is only in the quarantine and a later
+                    # acquire must not win the vacancy beside it.
+                    _mark_unresolved(path, quarantine)
                     print(
                         "tortoise.drain_claim: a displaced claim could not be "
                         f"restored ({exc}; rename: {rename_exc}) and is PRESERVED "
@@ -844,8 +863,9 @@ class DrainClaim:
         # 1. move the claim aside atomically, so no other process can judge the
         #    record we are about to compare against (see `_takedown`);
         moved = _takedown(self.path, self.token)
-        if moved is None or isinstance(moved, _TakedownUnresolved):
-            return False  # gone/peer-moved/unresolved: it is not ours to refresh
+        if moved is None or isinstance(
+                moved, (_TakedownUnresolved, _TakedownRestored)):
+            return False  # gone/peer-moved/unresolved/restored: not ours to refresh
         quarantine, data = moved
         if data != raw:
             # We displaced a NEWER record than the one we judged — `_takedown`
@@ -936,6 +956,10 @@ class DrainClaim:
         if not isinstance(current, dict) or current.get("token") != self.token:
             return RECLAIM_TAKEOVER  # a peer's record: their claim stands
         moved = _takedown(self.path, self.token)
+        if moved is _TAKEDOWN_RESTORED:
+            # The unreadable regular claim was PUT BACK: classify the restored
+            # record rather than blaming a peer that does not exist.
+            return _restored_lease_state(self.path, self.token, now)
         if isinstance(moved, _TakedownUnresolved):
             # Path vacant -> the unresolved claim is preserved in quarantine; path
             # OCCUPIED -> someone else's record stands there (classify it, don't
@@ -998,7 +1022,8 @@ class DrainClaim:
         if not isinstance(held, dict) or held.get("token") != self.token:
             return False  # not ours: leave it exactly where it is
         moved = _takedown(self.path, self.token)
-        if moved is None or isinstance(moved, _TakedownUnresolved):
+        if moved is None or isinstance(
+                moved, (_TakedownUnresolved, _TakedownRestored)):
             return False
         quarantine, data = moved
         if data != current:
@@ -1298,8 +1323,8 @@ def acquire(
                 # not be restored: fail CLOSED rather than retry into the vacant
                 # name (a successor beside it is the interleaving #14508 closes).
                 return None
-            if moved is None:
-                continue  # a peer moved it first; the next attempt decides
+            if moved is None or moved is _TAKEDOWN_RESTORED:
+                continue  # a peer moved it first / unreadable claim restored; retry decides
             quarantine, data = moved
             if not _dispose_quarantine(quarantine, data, path, existing):
                 # We displaced a NEWER claim than the one we judged stale (a
