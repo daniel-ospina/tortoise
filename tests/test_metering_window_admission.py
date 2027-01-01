@@ -131,6 +131,11 @@ SITE_LANES: dict[str, str] = {
     # failures of the surrounding accounting and audit work.
     "document_ingest_op": "tortoise/hosted_api.py",
     "document_ingest_metering": "tortoise/hosted_api.py",
+    # #17571: the talking-point outcome sink route's own swallow site.
+    # `_alert_meter_once` in `record_talking_point_outcome` absorbs post-commit
+    # metering failures into `_alert_unmetered("outcome_write_op", ...)` so a
+    # committed outcome write is never failed by bookkeeping.
+    "outcome_write_op": "tortoise/hosted_api.py",
 }
 
 _SUPABASE_URL = "https://n3981.test.supabase.co"
