@@ -421,6 +421,35 @@ class TestReviewRegressions:
         assert len(_held_against_graph(result)) == 1, result["held"]
         assert result["stats"]["held_against_graph"] == 1
 
+    def test_a_held_retained_point_cannot_be_minted_from_its_raw_ref(
+            self, monkeypatch):
+        """A retention rewrite changes `content`, not what the operator names."""
+        original = dedup_service.classify_consolidation
+
+        def _raise_for_retained(point, priors, **kwargs):
+            if "lease grace period" in str(point.get("content") or ""):
+                raise RuntimeError("classifier exploded")
+            return original(point, priors, **kwargs)
+
+        monkeypatch.setattr(dedup_service, "classify_consolidation",
+                            _raise_for_retained)
+        raw_content = "the lease grace period is policy"
+        quote = "the lease grace period is sized to thirty seconds"
+        embed = _embed(
+            points=[{"content": raw_content, "pointKind": "statement",
+                     "quote": quote}],
+            operators=[{"src": raw_content, "dst": "the lease grace period is policy",
+                        "op_type": "IMPL"}])
+        derived = self._derived_keys(embed)
+        result = v2.execute_embed(
+            embed, _armed_lookup(derived=derived, ran=derived), session_id="s1")
+        assert result["payload"]["points"] == []
+        assert result["payload"]["operators"] == []
+        assert result["stats"]["operator_endpoints_minted"] == 0
+        held = _held_against_graph(result)
+        assert len(held) == 1, result["held"]
+        assert held[0].get("operator", {}).get("src") == raw_content
+
     def test_a_same_named_committed_sibling_keeps_its_references(self):
         embed = _embed(
             entities=[
@@ -565,16 +594,22 @@ class TestCandidateDispositions:
         assert failed["candidate_dispositions"]["committed"] == {
             "entities": 0, "events": 0, "points": 0, "operators": 0}
 
-    def test_discarded_sums_both_vet_passes_and_is_None_if_either_is_absent(self):
+    def test_discarded_uses_applied_removals_and_is_None_if_either_is_absent(self):
         both = v2._candidate_dispositions({
-            "vet": {"s2": {"stats": {"discarded": 2}},
-                    "union": {"stats": {"discarded": 1}}}})
-        assert both["discarded"] == 3
+            "vet": {"s2": {"stats": {"discarded": 99}, "applied_discards": 2,
+                           "restored_from_prior": 0},
+                    "union": {"stats": {"discarded": 99},
+                              "applied_discards": 1,
+                              "restored_from_prior": 1}}})
+        # The verdict count (99) is ignored; a prior-pass removal that the
+        # later pass restored is subtracted (2 + 1 - 1).
+        assert both["discarded"] == 2
         assert both["discarded_source"] == "vet.s2+union"
         for vet in (
-            {"s2": {"stats": {"discarded": 2}}, "union": {}},
-            {"s2": {}, "union": {"stats": {"discarded": 1}}},
+            {"s2": {"applied_discards": 2}, "union": {}},
+            {"s2": {}, "union": {"applied_discards": 1}},
             {"s2": {}, "union": {}},
+            {"s2": {"stats": {"discarded": 2}}, "union": {"applied_discards": 1}},
         ):
             missing = v2._candidate_dispositions({"vet": vet})
             assert missing["discarded"] is None, vet

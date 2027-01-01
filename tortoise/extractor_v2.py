@@ -6277,11 +6277,14 @@ def _candidate_dispositions(result: object) -> dict:
       S5-Job-2 hold; ``identity`` is the #10997/#11653 unresolved-identity
       population). A record without a key falls back to (content, where) so a
       hand-built result cannot raise.
-    * ``discarded`` is READ from ``result["vet"]["s2"|"union"]["stats"]
-      ["discarded"]``, never recomputed: the two VET passes are disjoint, so
-      both ints are summed. ⛔ ``None`` when either pass did not report an int
-      (off-path, unreadable, or empty-conversation result) — NEVER 0 standing in
-      for an unmeasured door.
+    * ``discarded`` is READ from the two VET passes' ``applied_discards``
+      (what `apply_vet` actually removed, not VET's verdict count —
+      `stats["discarded"]` over-reports a DISCARD downgraded to KEEP) and
+      corrected for prior-pass removals present again in the later pass's
+      output (Rule 4 restore): ``sum(applied) - sum(restored_from_prior)``,
+      floored at 0. ⛔ ``None`` when either pass did not report an int
+      `applied_discards` (off-path, unreadable, or empty-conversation result) —
+      NEVER 0 standing in for an unmeasured door.
     """
     res = result if isinstance(result, Mapping) else {}
     stats = res.get("stats") if isinstance(res.get("stats"), Mapping) else {}
@@ -6306,18 +6309,24 @@ def _candidate_dispositions(result: object) -> dict:
     discarded_source: str | None = None
     vet = res.get("vet")
     if isinstance(vet, Mapping):
-        vals: list[int] = []
+        applied_vals: list[int] = []
+        restored_vals: list[int] = []
         complete = True
         for pass_name in ("s2", "union"):
             block = vet.get(pass_name)
-            pstats = block.get("stats") if isinstance(block, Mapping) else None
-            val = pstats.get("discarded") if isinstance(pstats, Mapping) else None
-            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            applied = block.get("applied_discards") if isinstance(block, Mapping) else None
+            restored = (block.get("restored_from_prior", 0)
+                        if isinstance(block, Mapping) else None)
+            if (isinstance(applied, bool) or not isinstance(applied, int)
+                    or applied < 0
+                    or isinstance(restored, bool)
+                    or not isinstance(restored, int) or restored < 0):
                 complete = False
                 break
-            vals.append(val)
+            applied_vals.append(applied)
+            restored_vals.append(restored)
         if complete:
-            discarded = sum(vals)
+            discarded = max(0, sum(applied_vals) - sum(restored_vals))
             discarded_source = "vet.s2+union"
     return {
         "committed": committed,
@@ -19355,7 +19364,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     #: norms of items held for an incomplete against-graph check — used to
     #: stop `_mint_endpoint` from resurrecting a held item as a minted Point.
     _ag_held_surfaces: set[str] = set()
+    _ag_held_surface_records: dict[str, dict] = {}
     _ag_held_entity_names: set[str] = set()
+    _ag_held_entity_records: dict[str, dict] = {}
     held: list[dict] = []
     held_drained: list[dict] = []
     from .ep_visibility import resolve_visible_ids as _resolve_embed_visible
@@ -19570,10 +19581,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             _reason = (
                 "against-graph entity check did not complete "
                 f"(lookup raised {type(_exc).__name__}: {_exc})")
-            _record_against_graph_hold(
+            _rec = _record_against_graph_hold(
                 "entities", content=name, ref=name, where=f"entity '{name}'",
                 reason=_reason, leg=_derive_entity_leg, item=e)
             _ag_held_entity_names.add(name)
+            _ag_held_entity_records[_norm(name)] = _rec
             if supersedes_collected:
                 warnings.append(
                     f"entity '{name[:60]}' supersedes={supersedes_ref[:60]!r} "
@@ -19636,10 +19648,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                                _candidate_query_text(_derive_entity_leg, name)))):
             # #10998: the absence-concluding ADD arm is held when this
             # candidate's own against-graph query was owed and did not run.
-            _record_against_graph_hold(
+            _rec = _record_against_graph_hold(
                 "entities", content=name, ref=name, where=f"entity '{name}'",
                 reason=_ag_hold_reason, leg=_derive_entity_leg, item=e)
             _ag_held_entity_names.add(name)
+            _ag_held_entity_records[_norm(name)] = _rec
             if supersedes_collected:
                 warnings.append(
                     f"entity '{name[:60]}' supersedes={supersedes_ref[:60]!r} "
@@ -19953,10 +19966,14 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             _reason = (
                 "against-graph event check did not complete "
                 f"(lookup raised {type(_exc).__name__}: {_exc})")
-            _record_against_graph_hold(
+            _rec = _record_against_graph_hold(
                 "events", content=content, ref=str(ev.get("ref") or content),
                 where="event", reason=_reason, leg="event", item=ev)
-            _ag_held_surfaces.add(_norm(content))
+            _ev_raw = str(ev.get("content", "")).strip()
+            for _surface in (content,
+                             _write_span(_ev_raw, _MAX_CONTENT), _ev_raw):
+                _ag_held_surfaces.add(_norm(_surface))
+                _ag_held_surface_records[_norm(_surface)] = _rec
             continue
         if _event_match is not None:
             eid = str(_event_match.get("id", "")) or eid
@@ -19968,11 +19985,15 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                     and _failure_policy.owed_but_unrun(
                         search,
                         _query_key("event", _event_query_text))):
-                _record_against_graph_hold(
+                _rec = _record_against_graph_hold(
                     "events", content=content,
                     ref=str(ev.get("ref") or content), where="event",
                     reason=_ag_hold_reason, leg="event", item=ev)
-                _ag_held_surfaces.add(_norm(content))
+                _ev_raw = str(ev.get("content", "")).strip()
+                for _surface in (content,
+                                 _write_span(_ev_raw, _MAX_CONTENT), _ev_raw):
+                    _ag_held_surfaces.add(_norm(_surface))
+                    _ag_held_surface_records[_norm(_surface)] = _rec
                 continue
             link_before_create.append(_failure_policy.created_record(
                 f"event '{content[:60]}'",
@@ -20105,10 +20126,21 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # #10998: hold the ADD arm's candidate instead of emitting it. Its
         # `supersedes` ref is CARRIED into the named skip-warning (#9906) so a
         # decision reversal is never silently dropped at a new door.
-        _record_against_graph_hold(
+        _rec = _record_against_graph_hold(
             "points", content=content, ref=str(p.get("ref") or content),
             where="point", reason=reason, leg="point", item=p)
-        _ag_held_surfaces.add(_norm(content))
+        # ⛔ The pre-retention/pre-clamp forms too: `_retain_dropped_state_value`
+        # can rewrite `content` (and `_write_span` can move a numeral cut), while
+        # the model's operator still names the raw text the mint pass will look
+        # up. Recording only the written text let the mint resurrect a held
+        # point as a new statement Point (review round 2). The module's
+        # `refused_value_contents` guard records both keys for the same reason.
+        _raw_point = str(p.get("content", "")).strip()
+        for _surface in (content,
+                         _write_span(_raw_point, _MAX_CONTENT),
+                         _raw_point):
+            _ag_held_surfaces.add(_norm(_surface))
+            _ag_held_surface_records[_norm(_surface)] = _rec
         _carry_fold_supersede(p, "", "the against-graph hold")
 
     _active_dedup_adjudicator = dedup_adjudicator
@@ -20987,26 +21019,28 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         content = _write_span(str(ref or "").strip(), _MAX_CONTENT)
         if not content:
             return ""
-        if (_norm(content) in _ag_held_surfaces
-                or _norm(str(ref or "")) in _ag_held_surfaces
-                or _norm(content) in _ag_held_entity_norms
-                or _norm(str(ref or "")) in _ag_held_entity_norms):
+        _mint_norms = {_norm(content), _norm(str(ref or ""))}
+        _mint_held_rec = next(
+            (_ag_held_surface_records[_n] for _n in _mint_norms
+             if _n in _ag_held_surface_records),
+            None)
+        if _mint_held_rec is None:
+            _mint_held_rec = next(
+                (_ag_held_entity_records[_n] for _n in _mint_norms
+                 if _n in _ag_held_entity_norms
+                 and _n in _ag_held_entity_records),
+                None)
+        if _mint_held_rec is not None:
             # #10998: the ref names an item this run already HELD because its
             # against-graph check did not complete — minting it here would put
             # the Point the hold withheld back into the payload one step later.
             # Preserve the EDGE on the held record (#2552/I2): holding the
             # endpoint alone would trade a duplicate for a lost operator edge.
             if operator is not None:
-                _norm_lookup = {_norm(content), _norm(str(ref or ""))}
-                for _rec in held:
-                    if _rec.get("kind") != _failure_policy.HOLD_AGAINST_GRAPH:
-                        continue
-                    if _norm(str(_rec.get("content") or "")) not in _norm_lookup:
-                        continue
-                    _ops = _rec.setdefault("operators", [])
-                    if dict(operator) not in _ops:
-                        _ops.append(dict(operator))
-                    _rec.setdefault("operator", dict(operator))
+                _ops = _mint_held_rec.setdefault("operators", [])
+                if dict(operator) not in _ops:
+                    _ops.append(dict(operator))
+                _mint_held_rec.setdefault("operator", dict(operator))
             warnings.append(
                 f"operator endpoint HELD not minted (#10998 S5 Job 2): {where} "
                 f"named {content[:60]!r}, which this run held because its "
@@ -21202,10 +21236,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             _reason = (
                 "against-graph check did not complete "
                 f"(classify_consolidation raised: {type(_exc).__name__}: {_exc})")
-            _record_against_graph_hold(
+            _rec = _record_against_graph_hold(
                 "points", content=content, ref=str(ref or content),
                 where=where, reason=_reason, leg="point", operator=operator)
-            _ag_held_surfaces.add(_norm(content))
+            for _surface in (content, str(ref or "").strip()):
+                _ag_held_surfaces.add(_norm(_surface))
+                _ag_held_surface_records[_norm(_surface)] = _rec
             warnings.append(
                 f"operator endpoint HELD not minted (#10998 S5 Job 2): {where} "
                 f"named {content[:60]!r} but the against-the-stored-graph check "
@@ -24306,12 +24342,31 @@ def _run_vet_pass(embed_list: dict, narrative: str, *, arbiter=None,
             arbiter=_s2_seam_arbiter(arbiter, allow_seam=allow_seam))
         new_list, apply_warnings = _vet_gate.apply_vet(
             embed_list, out["decisions"], prior=prior)
+        _applied = _vet_gate.applied_discards(
+            embed_list, new_list, out["decisions"])
+        # A prior-pass removal that is PRESENT in this pass's output (Rule 4
+        # restores an entity a later reference needs, or the gap review
+        # re-emitted it) is not a discarded candidate in the final census.
+        _restored = 0
+        if isinstance(prior, Mapping):
+            _prior_entities = prior.get("removed_entities")
+            if isinstance(_prior_entities, Mapping):
+                _present_after = _vet_gate._entity_map(new_list)
+                _restored += sum(
+                    1 for _name in _prior_entities
+                    if _name in _present_after)
         stats = {
             "stats": out["stats"],
             "batch": out["batch"],
             # the raw decisions ride the result so a discard is auditable and
             # its counterfactual is recoverable (no silent discard).
             "decisions": out["decisions"],
+            # #10998 review: the CENSUS reads what was APPLIED, not VET's
+            # verdict count (`stats["discarded"]`), which over-reports a
+            # downgraded DISCARD; `restored_from_prior` corrects the earlier
+            # pass's applied count for a Rule-4 restore.
+            "applied_discards": _applied,
+            "restored_from_prior": _restored,
         }
         pool = _vet_gate.removal_pool(embed_list, new_list)
         return (new_list, stats, list(out["warnings"]) + list(apply_warnings),
