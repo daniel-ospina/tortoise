@@ -567,8 +567,8 @@ def test_bm25_arm_keeps_the_newest_match_in_its_own_window():
     restamped = min(others)
     # Derive the "newer" stamp from the fresh row rather than freezing a
     # literal: a hardcoded date quietly expires and reds the d14 leg on the
-    # calendar date it passes (#9127). One hour later preserves both the tie's
-    # string comparison and the writer's own UTC suffix spelling.
+    # calendar date it passes (#9127, #17983). One hour later preserves both
+    # the tie's string comparison and the writer's own UTC suffix spelling.
     from datetime import datetime, timedelta
 
     fresh_stamp = graph.query(
