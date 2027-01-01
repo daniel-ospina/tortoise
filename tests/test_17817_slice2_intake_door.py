@@ -232,6 +232,14 @@ def test_accept_wait_is_bounded_by_the_remaining_transport_budget(
         raise ci.IntakeStoreUnavailable("late")
 
     monkeypatch.setattr(ha, "_capture_intake_accept_sync", _slow)
+    timeouts: list[float | None] = []
+    real_wait = asyncio.wait
+
+    async def _spy_wait(fs, *, timeout=None, **kw):
+        timeouts.append(timeout)
+        return await real_wait(fs, timeout=timeout, **kw)
+
+    monkeypatch.setattr(ha.asyncio, "wait", _spy_wait)
 
     body = ha.SessionRequest(session_id="s-bound", harness="pi",
                              conversation=[{"role": "user", "content": "hi"}])
@@ -248,11 +256,40 @@ def test_accept_wait_is_bounded_by_the_remaining_transport_budget(
     elapsed = time.monotonic() - started
     assert excinfo.value.status_code == 503
     assert excinfo.value.detail["code"] == "capture_intake_unavailable"
-    assert elapsed < 2.0, (
+    assert timeouts and timeouts[0] == pytest.approx(0.1, abs=0.05), (
+        f"the accept wait was not pinned to the remaining budget: {timeouts}")
+    assert elapsed < 0.6, (
         f"the accept waited {elapsed:.1f}s past a 0.1s budget — a 504 breach")
     assert counters.accept_failures == 1
     assert counters.last_accept_failure_code == "accept_budget_exceeded"
     assert counters.last_accept_failure_at is not None
+
+
+def test_exhausted_budget_refuses_without_reserving_or_submitting(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the reserve already spent: typed 503, ZERO submissions (review P2)."""
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
+    monkeypatch.setattr(ha, "_submit_off_loop",
+                        lambda *_a, **_k: pytest.fail(
+                            "submitted work with the transport budget spent"))
+    body = ha.SessionRequest(session_id="s-spent", harness="pi",
+                             conversation=[{"role": "user", "content": "hi"}])
+    # 0.02 s left: below the 0.5 s reserve.
+    request = types.SimpleNamespace(state=types.SimpleNamespace(
+        _wait_bound_t0=time.monotonic()
+        - (ha._mcp_auth._TRANSPORT_WAIT_BOUND_S - 0.02)))
+    with pytest.raises(ha.HTTPException) as excinfo:
+        asyncio.run(ha._capture_accept_into_intake(
+            body, request, _org(), resolved_session_id="s-spent"))
+    assert excinfo.value.status_code == 503
+    assert excinfo.value.detail["code"] == "capture_intake_unavailable"
+    assert counters.last_accept_failure_code == "accept_budget_exceeded"
+    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}, (
+        "a request with no budget still reserved an accept slot")
 
 
 def test_fast_accept_inside_the_budget_still_answers_202(
@@ -467,7 +504,7 @@ def test_accept_backlog_bound_refuses_fast(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
     monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {
-        ORG_ID: [(f"{ORG_ID}:{i}", time.monotonic())
+        ORG_ID: [f"{ORG_ID}:{i}"
                  for i in range(ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING)]})
 
     body = ha.SessionRequest(session_id="s-full", harness="pi",
@@ -480,9 +517,9 @@ def test_accept_backlog_bound_refuses_fast(monkeypatch: pytest.MonkeyPatch) -> N
     assert counters.accept_failures == 1
 
 
-def test_accept_pending_slots_are_per_tenant_and_expire(
+def test_accept_pending_slots_are_per_tenant_and_process_bounded(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """One stalled tenant cannot close another tenant's door (review P3)."""
+    """Per-tenant + process-wide caps; no TTL escape hatch (review P1/P3)."""
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_SEQ", 0)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
@@ -492,45 +529,141 @@ def test_accept_pending_slots_are_per_tenant_and_expire(
     with pytest.raises(ci.IntakeStoreUnavailable) as excinfo:
         ha._reserve_capture_intake_accept("org_other")
     assert getattr(excinfo.value, "code", None) == "accept_backlog_full"
-    # A DIFFERENT tenant still has room.
-    tok = ha._reserve_capture_intake_accept(ORG_ID)
-    ha._release_capture_intake_accept(tok)
-    # Stale reservations expire, so a permanently stuck worker cannot hold the
-    # door shut forever — and ANY tenant's reserve prunes the dead key
-    # (review P3: no process-lifetime dict entry per churned org).
-    stale = time.monotonic() - ha._CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S - 5.0
-    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {
-        "org_other": [(t, stale) for t in tokens]})
-    fresh = ha._reserve_capture_intake_accept("org_third")
-    ha._release_capture_intake_accept(fresh)
-    assert "org_other" not in ha._CAPTURE_INTAKE_ACCEPT_PENDING, (
-        "an expired tenant key survived another tenant's reserve")
+    # A DIFFERENT tenant still has room until the global cap is reached.
+    others = []
+    remaining_global = (ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING_GLOBAL
+                        - len(tokens))
+    for i in range(remaining_global):
+        others.append(ha._reserve_capture_intake_accept(f"org_spread_{i}"))
+    with pytest.raises(ci.IntakeStoreUnavailable) as excinfo:
+        ha._reserve_capture_intake_accept("org_fresh")
+    assert getattr(excinfo.value, "code", None) == "accept_backlog_full", (
+        "the process-wide physical accept cap was not enforced")
+    for tok in tokens + others:
+        ha._release_capture_intake_accept(tok)
     assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}
 
 
-def test_request_cancellation_cancels_a_queued_accept(
+def test_abandoned_queued_accept_holds_its_slot_until_dequeue(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cancelled request must not leave its QUEUED accept to stage a row."""
+    """A timed-out request's QUEUED accept holds its slot until a worker
+    dequeues it, then stages/writes NOTHING (review P1)."""
     import concurrent.futures as cf
 
-    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", ci.IntakeCounters())
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
-    fut = cf.Future()  # never started, never completes — a queued work item
-    monkeypatch.setattr(
-        ha, "_submit_off_loop", lambda _executor, _fn, *_a, **_k: fut)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_SEQ", 0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
+                        threading.Lock())
 
-    async def _drive():
-        task = asyncio.ensure_future(ha._capture_accept_record_bounded(
-            _org(), _payload("s-queued-cancel"), None))
-        await asyncio.sleep(0.05)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    def _accept(*_a, **_k):
+        raise AssertionError("an abandoned queued accept staged a row")
 
-    asyncio.run(_drive())
-    assert fut.cancelled(), (
-        "a cancelled request left its queued accept future alive to run later")
+    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _accept)
+    executor = cf.ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_EXECUTOR", executor)
+    release = threading.Event()
+    parked = threading.Event()
+
+    def _park():
+        parked.set()
+        release.wait(5.0)
+
+    executor.submit(_park)
+    try:
+        assert parked.wait(2.0)
+        # The single worker is parked, so the door's accept stays QUEUED.
+        request = types.SimpleNamespace(state=types.SimpleNamespace(
+            _wait_bound_t0=time.monotonic()
+            - (ha._mcp_auth._TRANSPORT_WAIT_BOUND_S - 0.8)))
+        body = ha.SessionRequest(session_id="s-queued", harness="pi",
+                                 conversation=[{"role": "user",
+                                                "content": "hi"}])
+        with pytest.raises(ha.HTTPException) as excinfo:
+            asyncio.run(ha._capture_accept_into_intake(
+                body, request, _org(), resolved_session_id="s-queued"))
+        assert excinfo.value.status_code == 503
+        assert excinfo.value.detail["code"] == "capture_intake_unavailable"
+        assert sum(len(v)
+                   for v in ha._CAPTURE_INTAKE_ACCEPT_PENDING.values()) == 1, (
+            "the admission slot was released while the queued work item still "
+            "retained its payload")
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
+    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}, (
+        "the dequeued abandoned accept leaked its admission slot")
+
+
+def test_repeated_timeouts_with_both_workers_parked_keep_queue_bounded(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Repeated bounded accept timeouts cannot grow the PHYSICAL executor
+    queue past the admission bound; the next request refuses fast (review P1)."""
+    import concurrent.futures as cf
+
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_SEQ", 0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
+                        threading.Lock())
+
+    def _accept(*_a, **_k):
+        raise AssertionError("an abandoned queued accept staged a row")
+
+    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _accept)
+    executor = cf.ThreadPoolExecutor(max_workers=2)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_EXECUTOR", executor)
+    release = threading.Event()
+    both_parked = threading.Barrier(3)
+
+    def _park():
+        both_parked.wait(5.0)
+        release.wait(5.0)
+
+    executor.submit(_park)
+    executor.submit(_park)
+    try:
+        both_parked.wait(5.0)
+        for i in range(ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING):
+            request = types.SimpleNamespace(state=types.SimpleNamespace(
+                _wait_bound_t0=time.monotonic()
+                - (ha._mcp_auth._TRANSPORT_WAIT_BOUND_S - 0.75)))
+            body = ha.SessionRequest(
+                session_id=f"s-sat-{i}", harness="pi",
+                conversation=[{"role": "user", "content": "hi"}])
+            with pytest.raises(ha.HTTPException) as excinfo:
+                asyncio.run(ha._capture_accept_into_intake(
+                    body, request, _org(),
+                    resolved_session_id=f"s-sat-{i}"))
+            assert excinfo.value.status_code == 503
+            assert counters.last_accept_failure_code == "accept_budget_exceeded"
+        assert sum(len(v) for v in
+                   ha._CAPTURE_INTAKE_ACCEPT_PENDING.values()) == (
+            ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING)
+        assert executor._work_queue.qsize() == (
+            ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING), (
+            "the physical accept queue exceeded the admission bound")
+        # The next request refuses FAST with zero new submissions.
+        body = ha.SessionRequest(session_id="s-sat-full", harness="pi",
+                                 conversation=[{"role": "user",
+                                                "content": "hi"}])
+        with pytest.raises(ha.HTTPException) as excinfo:
+            asyncio.run(ha._capture_accept_into_intake(
+                body, None, _org(), resolved_session_id="s-sat-full"))
+        assert excinfo.value.status_code == 503
+        assert counters.last_accept_failure_code == "accept_backlog_full"
+        assert executor._work_queue.qsize() == (
+            ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING)
+    finally:
+        release.set()
+        executor.shutdown(wait=True)
+    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}
 
 
 def test_unbound_request_still_uses_the_full_transport_budget(
@@ -549,6 +682,14 @@ def test_unbound_request_still_uses_the_full_transport_budget(
         raise ci.IntakeStoreUnavailable("late")
 
     monkeypatch.setattr(ha, "_capture_intake_accept_sync", _slow)
+    timeouts: list[float | None] = []
+    real_wait = asyncio.wait
+
+    async def _spy_wait(fs, *, timeout=None, **kw):
+        timeouts.append(timeout)
+        return await real_wait(fs, timeout=timeout, **kw)
+
+    monkeypatch.setattr(ha.asyncio, "wait", _spy_wait)
     body = ha.SessionRequest(session_id="s-unbound", harness="pi",
                              conversation=[{"role": "user", "content": "hi"}])
     started = time.monotonic()
@@ -559,17 +700,24 @@ def test_unbound_request_still_uses_the_full_transport_budget(
     finally:
         release.set()
     assert excinfo.value.status_code == 503
-    assert time.monotonic() - started < 2.0
+    assert timeouts and timeouts[0] == pytest.approx(0.2, abs=0.05), (
+        f"the unbound wait was not the full transport budget: {timeouts}")
+    assert time.monotonic() - started < 0.7
     assert counters.last_accept_failure_code == "accept_budget_exceeded"
 
 
 def test_request_cancellation_propagates_and_counts_no_accept_failure(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """Cancelling the REQUEST is a cancellation, not a door failure (P2)."""
+    """Cancelling the REQUEST is a cancellation, not a door failure — driven
+    through the CALLER so its failure-counter boundary is covered (review P2)."""
     counters = ci.IntakeCounters()
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_SEQ", 0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
+                        threading.Lock())
     release = threading.Event()
 
     def _slow(org, payload):
@@ -579,10 +727,13 @@ def test_request_cancellation_propagates_and_counts_no_accept_failure(
             position=0, depth=1, over_depth=False)
 
     monkeypatch.setattr(ha, "_capture_intake_accept_sync", _slow)
+    body = ha.SessionRequest(session_id="s-req-cancel", harness="pi",
+                             conversation=[{"role": "user",
+                                            "content": "hi"}])
 
     async def _drive():
-        task = asyncio.ensure_future(ha._capture_accept_record_bounded(
-            _org(), _payload("s-req-cancel"), None))
+        task = asyncio.ensure_future(ha._capture_accept_into_intake(
+            body, None, _org(), resolved_session_id="s-req-cancel"))
         await asyncio.sleep(0.05)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

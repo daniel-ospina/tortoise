@@ -621,6 +621,11 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_GATE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _CAPTURE_INTAKE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    # Queued accept wrappers dropped by `cancel_futures=True` never run, so
+    # their `finally` never releases: the process is tearing down, clear it.
+    with contextlib.suppress(Exception):
+        with _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
+            _CAPTURE_INTAKE_ACCEPT_PENDING.clear()
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -3941,45 +3946,41 @@ def _capture_intake_accept_failure_code(exc: BaseException) -> str:
     return "store_unavailable"
 
 
-#: #17817 review P2/P3: the Record accept lane's PENDING work is bounded PER
-#: TENANT (and expires), so neither an abandoned accept nor a hung store nor one
-#: stalled tenant can retain unbounded payloads or permanently close every other
-#: tenant's over-capacity door. A full lane refuses fast with the typed 503
-#: (class `accept_backlog_full`) the client already retries.
+#: #17817 review P1/P2: the Record accept lane's PHYSICAL work (queued +
+#: running) is bounded PER TENANT and PROCESS-WIDE, and a slot is held until
+#: the queued work item is actually dequeued or finishes — NOT until the
+#: concurrent future is cancelled. CPython's `Future.cancel()` runs done
+#: callbacks immediately while the `_WorkItem` (holding `payload` and the
+#: copied contextvars) stays in the executor queue until a worker dequeues it,
+#: so a cancel-triggered release would let repeated timeouts grow the physical
+#: queue without bound. A full lane refuses fast with the typed 503 (class
+#: `accept_backlog_full`) the client already retries; no TTL escape hatch,
+#: because expiry would reopen capacity while physical work is outstanding.
 _CAPTURE_INTAKE_ACCEPT_MAX_PENDING = 4
-_CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S = 60.0
-_CAPTURE_INTAKE_ACCEPT_PENDING: dict[str, list[tuple[str, float]]] = {}
+_CAPTURE_INTAKE_ACCEPT_MAX_PENDING_GLOBAL = 8
+_CAPTURE_INTAKE_ACCEPT_PENDING: dict[str, list[str]] = {}
 _CAPTURE_INTAKE_ACCEPT_PENDING_SEQ = 0
 _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK = threading.Lock()
+#: Returned by the worker wrapper when the request that submitted it is gone
+#: (timed out or cancelled) — no staging write, no intake row.
+_CAPTURE_INTAKE_ACCEPT_ABANDONED = object()
 
 
 def _reserve_capture_intake_accept(org_id: str) -> str:
-    """Reserve one pending slot for `org_id`; returns its release token."""
+    """Reserve one physical accept slot for `org_id`; returns its token."""
     global _CAPTURE_INTAKE_ACCEPT_PENDING_SEQ
     key = str(org_id or "unknown")
     with _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
-        now = time.monotonic()
-        cut = now - _CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S
-        # #17989 review P3: prune EVERY tenant's expired reservations here, not
-        # only this key's — a permanently stuck worker (or a tenant that stops
-        # calling) must not leak a dead dict entry for the process lifetime.
-        for other in list(_CAPTURE_INTAKE_ACCEPT_PENDING):
-            live_other = [e for e in _CAPTURE_INTAKE_ACCEPT_PENDING[other]
-                          if e[1] > cut]
-            if live_other:
-                _CAPTURE_INTAKE_ACCEPT_PENDING[other] = live_other
-            else:
-                _CAPTURE_INTAKE_ACCEPT_PENDING.pop(other, None)
-        live = [e for e in _CAPTURE_INTAKE_ACCEPT_PENDING.get(key, ())
-                if e[1] > cut]
-        if len(live) >= _CAPTURE_INTAKE_ACCEPT_MAX_PENDING:
-            _CAPTURE_INTAKE_ACCEPT_PENDING[key] = live
+        live = list(_CAPTURE_INTAKE_ACCEPT_PENDING.get(key, ()))
+        total = sum(len(v) for v in _CAPTURE_INTAKE_ACCEPT_PENDING.values())
+        if (len(live) >= _CAPTURE_INTAKE_ACCEPT_MAX_PENDING
+                or total >= _CAPTURE_INTAKE_ACCEPT_MAX_PENDING_GLOBAL):
             raise _IntakeAcceptRefused(
                 "accept_backlog_full",
                 "capture intake accept backlog is full — retry shortly")
         _CAPTURE_INTAKE_ACCEPT_PENDING_SEQ += 1
         token = f"{key}:{_CAPTURE_INTAKE_ACCEPT_PENDING_SEQ}"
-        live.append((token, now))
+        live.append(token)
         _CAPTURE_INTAKE_ACCEPT_PENDING[key] = live
         return token
 
@@ -3988,7 +3989,7 @@ def _release_capture_intake_accept(token: str) -> None:
     key, _sep, _seq = str(token or "").rpartition(":")
     with _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
         live = [e for e in _CAPTURE_INTAKE_ACCEPT_PENDING.get(key, ())
-                if e[0] != token]
+                if e != token]
         if live:
             _CAPTURE_INTAKE_ACCEPT_PENDING[key] = live
         else:
@@ -4006,22 +4007,28 @@ async def _capture_accept_record_bounded(org: dict, payload: dict, request):
       and whose backlog is the saturation itself, and never the capture pools
       (`_CAPTURE_EXECUTOR` runs long extractions, `_CAPTURE_WRITE_EXECUTOR` a
       capture burst);
-    * the lane's PENDING work is bounded PER TENANT
-      (`_CAPTURE_INTAKE_ACCEPT_MAX_PENDING`, expiring after
-      `_CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S`), so a hung store or an abandoned
-      accept cannot retain unbounded payloads and one tenant's stalled retries
-      cannot consume another tenant's pending allowance — a full lane refuses
-      fast with the typed retryable 503 (review P2/P3). The two WORKER threads
-      are still process-wide: a tenant whose store hangs can occupy both and
-      every other tenant's accept then bounds out with `accept_budget_exceeded`
-      (retryable, safe direction) for as long as the hang lasts.
+    * the lane's PHYSICAL work (queued + running) is bounded PER TENANT
+      (`_CAPTURE_INTAKE_ACCEPT_MAX_PENDING`) and PROCESS-WIDE
+      (`_CAPTURE_INTAKE_ACCEPT_MAX_PENDING_GLOBAL`), and the slot is held
+      until a worker dequeues/finishes the item — never released on future
+      cancellation — so a hung store, an abandoned accept or repeated timeouts
+      cannot retain unbounded payloads and one stalled tenant cannot consume
+      another tenant's allowance. A full lane refuses fast with the typed
+      retryable 503 (review P1/P2). The two WORKER threads are still
+      process-wide: a tenant whose store hangs can occupy both and every other
+      tenant's accept then bounds out (retryable, safe direction) for as long
+      as the hang lasts.
+    * the budget is checked BEFORE reserving or submitting (no 50 ms floor):
+      with nothing left after the reserve the door refuses immediately with
+      the typed 503 and never enqueues physical work (review P2).
     * the wait is bounded by what is LEFT of the transport budget (minus a
       reserve); with no bound binding (a direct caller, a test) it uses the FULL
       transport budget — an absent middleware must not silently disable the
-      bound (the same rule `_capture_ack_grace_s` keeps). On expiry a QUEUED
-      (never-started) accept is CANCELLED — nothing was staged, no row exists —
-      and the caller gets the typed retryable 503 INSIDE the bound instead of a
-      504 breach. A worker that already started cannot be cancelled (CPython);
+      bound (the same rule `_capture_ack_grace_s` keeps). On expiry or request
+      cancellation the submission is marked ABANDONED: a QUEUED (never-started)
+      accept sees the flag when a worker dequeues it and returns without
+      staging or writing a row, so nothing lands for a request that got no 202
+      (review P1). A worker that already started cannot be stopped (CPython);
       its row may still land, so a client retry of that 503 is NOT deduplicated
       at the accept layer (a fresh `item_id`) and can leave a second queued row
       for the same session — the stated residual, same class as the pre-existing
@@ -4029,57 +4036,105 @@ async def _capture_accept_record_bounded(org: dict, payload: dict, request):
       because the drain's capture is idempotent per session (`capture_ok`
       replay / `deferred_resume`).
     """
+    remaining = _capture_transport_remaining_s(request)
+    if remaining is None:
+        # #17989 review P2: `_capture_ack_grace_s`'s rule — a missing binding is
+        # NOT an excuse to drop the bound; use the full transport budget.
+        remaining = _mcp_auth._TRANSPORT_WAIT_BOUND_S
+    budget = remaining - _CAPTURE_INTAKE_ACCEPT_RESERVE_S
+    if budget <= 0:
+        # The reserve is already spent: refuse WITHOUT reserving or submitting
+        # — submitting here would enqueue physical work the caller can never
+        # see acknowledged, and let the outer middleware answer 504 instead.
+        raise _IntakeAcceptRefused(
+            "accept_budget_exceeded",
+            "capture intake accept exceeded the transport budget")
     token = _reserve_capture_intake_accept(org.get("org_id") or "unknown")
+    abandoned = threading.Event()
+
+    def _run_accept():
+        # Runs ONLY when a worker physically dequeues this item; the admission
+        # slot is released HERE (dequeue/completion), not on future cancel, so
+        # cancelled-but-queued work items keep holding it while they retain
+        # their payload in the executor queue (review P1).
+        try:
+            if abandoned.is_set():
+                return _CAPTURE_INTAKE_ACCEPT_ABANDONED
+            return _capture_intake_accept_sync(org, payload)
+        finally:
+            _release_capture_intake_accept(token)
+
     try:
-        cfut = _submit_off_loop(
-            _CAPTURE_INTAKE_EXECUTOR, _capture_intake_accept_sync, org, payload)
+        cfut = _submit_off_loop(_CAPTURE_INTAKE_EXECUTOR, _run_accept)
     except Exception as exc:  # pool shut down / broken — nothing was started
         _release_capture_intake_accept(token)
         raise _IntakeAcceptRefused(
             "store_unavailable",
             "capture intake accept could not be dispatched: "
             f"{type(exc).__name__}") from exc
-    cfut.add_done_callback(
-        lambda _f, _t=token: _release_capture_intake_accept(_t))
-    task = asyncio.ensure_future(asyncio.wrap_future(cfut))
+    # A plain loop future settled from the concurrent future's callback — NOT
+    # `asyncio.wrap_future`, whose cancellation chain would cancel `cfut` and
+    # skip `_run_accept` entirely (leaking the slot and retaining the queued
+    # payload with no dequeue hook). Cancelling the waiter never cancels the
+    # physical work item; the wrapper's `finally` owns the slot.
+    loop = asyncio.get_running_loop()
+    waiter: asyncio.Future = loop.create_future()
 
-    def _consume_late(t) -> None:
-        # An abandoned/shut-down task may settle after its awaiter is gone;
-        # retrieving its exception keeps "Future exception was never retrieved"
-        # out of the log (review P3).
-        if not t.cancelled():
-            t.exception()
+    def _on_cfut_done(f) -> None:
+        exc = None
+        if not f.cancelled():
+            exc = f.exception()  # retrieve always: no "exception was never" logs
+        else:
+            # The ONLY cancel source is an external executor shutdown (this door
+            # never cancels `cfut`): `shutdown(cancel_futures=True)` drains the
+            # queued item before cancelling it, so nothing is retained and the
+            # slot must not stay held. Idempotent with the wrapper's `finally`.
+            _release_capture_intake_accept(token)
 
-    task.add_done_callback(_consume_late)
-    remaining = _capture_transport_remaining_s(request)
-    if remaining is None:
-        # #17989 review P2: `_capture_ack_grace_s`'s rule — a missing binding is
-        # NOT an excuse to drop the bound; use the full transport budget.
-        remaining = _mcp_auth._TRANSPORT_WAIT_BOUND_S
-    budget = max(0.05, remaining - _CAPTURE_INTAKE_ACCEPT_RESERVE_S)
+        def _settle() -> None:
+            if waiter.done():
+                return
+            if abandoned.is_set():
+                waiter.set_result(_CAPTURE_INTAKE_ACCEPT_ABANDONED)
+            elif f.cancelled():
+                waiter.cancel()
+            elif exc is not None:
+                waiter.set_exception(exc)
+            else:
+                waiter.set_result(f.result())
+
+        try:
+            loop.call_soon_threadsafe(_settle)
+        except RuntimeError:  # loop already closed: nothing left to notify
+            pass
+
+    cfut.add_done_callback(_on_cfut_done)
     # `asyncio.wait` only raises CancelledError when THIS request is cancelled
-    # (it propagates naturally); an inner future cancellation surfaces through
-    # `task.result()` below and is converted to the typed 503.
+    # (it propagates naturally); an inner cancellation surfaces through
+    # `waiter.result()` below and is converted to the typed 503.
     try:
-        done, _ = await asyncio.wait({task}, timeout=budget)
+        done, _ = await asyncio.wait({waiter}, timeout=budget)
     except asyncio.CancelledError:
-        # #17989 review P3: the request is gone — do not let its QUEUED accept
-        # run later and stage a row for a request that never got a 202. Only a
-        # never-started future cancels; a running one may still land (stated
-        # residual above).
-        cfut.cancel()
+        # The request is gone — flag the queued item so it does not stage a row
+        # when a worker later dequeues it; its slot stays held until then.
+        abandoned.set()
         raise
     if not done:
-        cfut.cancel()  # only succeeds if it never started; running keeps going
+        abandoned.set()
         raise _IntakeAcceptRefused(
             "accept_budget_exceeded",
             "capture intake accept exceeded the transport budget")
     try:
-        return task.result()
+        result = waiter.result()
     except asyncio.CancelledError as exc:
         raise _IntakeAcceptRefused(
             "store_unavailable",
             "capture intake accept was cancelled before it ran") from exc
+    if result is _CAPTURE_INTAKE_ACCEPT_ABANDONED:
+        raise _IntakeAcceptRefused(
+            "accept_budget_exceeded",
+            "capture intake accept exceeded the transport budget")
+    return result
 
 
 async def _capture_accept_into_intake(body, request, org: dict,
