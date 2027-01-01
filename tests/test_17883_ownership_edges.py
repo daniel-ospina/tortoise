@@ -765,3 +765,250 @@ def test_inline_requires_both_result_and_typed_row(sdk, worker_store, monkeypatc
         cur.execute("SELECT tgt_label FROM public.relation WHERE org_id=%s AND graph_id=%s "
                     "AND rel_type='managedBy'", tenant)
         assert cur.fetchall() == [("Object",)]
+
+
+# ── R11 unified typed-endpoint regressions (F1-F4) ─────────────────────────
+
+
+def _evict_subject(sdk, subject_id):
+    sdk._get_proj().g.query(
+        "MATCH (s:Subject {id:$id}) DETACH DELETE s", params={"id": subject_id},
+    )
+
+
+def _create_same_id_object_and_evicted_subject(sdk, entity_id="bob"):
+    sdk.create_entity("object", "Bob Object", _server_id=entity_id)
+    sdk.create_entity("subject", "Bob Subject", _server_id=entity_id, subjectKind="naturalPerson")
+    _evict_subject(sdk, entity_id)
+
+
+@by_relation
+@pytest.mark.parametrize("cache_denied", [True, False])
+def test_evicted_subject_with_cached_same_id_object_jsonl(sdk, relation, cache_denied):
+    _create_same_id_object_and_evicted_subject(sdk, "bob")
+    with denied() if cache_denied else nullcontext():
+        ev_id = sdk.create_entity(
+            "event", "Review", eventKind="meeting", **{relation: "bob"},
+        )["node"]["id"]
+    recorded = [
+        (e["source_label"], e["src"], e["edge_type"], e["target_label"], e["tgt"])
+        for e in map(json.loads, Path(sdk._event_log_path).read_text().splitlines())
+        if e["type"] == "DirectEdgeCreated"
+    ]
+    assert recorded == [("Event", ev_id, relation, "Subject", "bob")]
+    proj = sdk._get_proj()
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert proj.g.ro_query(
+        f"MATCH (:Event {{id:$ev}})-[r:{relation}]->(t) RETURN labels(t)[0], t.id",
+        params={"ev": ev_id},
+    ).result_set == [["Subject", "bob"]]
+    assert proj.g.ro_query(
+        f"MATCH (:Event {{id:$ev}})-[r:{relation}]->(:Object {{id:'bob'}}) RETURN count(r)",
+        params={"ev": ev_id},
+    ).result_set == [[0]]
+
+
+@by_relation
+def test_evicted_subject_with_cached_same_id_object_postgres(sdk, worker_store, relation):
+    _, drain, cur, tenant = worker_store
+    _create_same_id_object_and_evicted_subject(sdk, "bob")
+    drain()
+    with denied():
+        ev_id = sdk.create_entity(
+            "event", "Review", eventKind="meeting", **{relation: "bob"},
+        )["node"]["id"]
+    cur.execute(
+        "SELECT src_label, src_key, rel_type, tgt_label, tgt_key FROM public.relation "
+        "WHERE org_id=%s AND graph_id=%s AND rel_type=%s",
+        (*tenant, relation),
+    )
+    assert cur.fetchall() == [("Event", ev_id, relation, "Subject", "bob")]
+
+
+@by_relation
+def test_resident_target_label_disambiguates_same_id_point_and_object(sdk, relation):
+    proj = sdk._get_proj()
+    proj.g.query("CREATE (:Point {id:'bob', content:'Bob claim', status:'live'})")
+    sdk.create_entity("object", "Bob Object", _server_id="bob")
+    sdk.create_entity("subject", "Bob Subject", _server_id="bob", subjectKind="naturalPerson")
+    ev_id = sdk.create_entity(
+        "event", "Review", eventKind="meeting", **{relation: "bob"},
+    )["node"]["id"]
+    assert proj.g.ro_query(
+        f"MATCH (:Event {{id:$ev}})-[r:{relation}]->(t) RETURN labels(t)[0], t.id",
+        params={"ev": ev_id},
+    ).result_set == [["Subject", "bob"]]
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert proj.g.ro_query(
+        f"MATCH (:Event {{id:$ev}})-[r:{relation}]->(t) RETURN labels(t)[0], t.id",
+        params={"ev": ev_id},
+    ).result_set == [["Subject", "bob"]]
+
+
+@by_relation
+def test_create_entity_refuses_non_subject_target_when_subject_absent(sdk, relation):
+    sdk.create_entity("object", "Bob Object", _server_id="bob")
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("event", "Review", eventKind="meeting", **{relation: "bob"})
+    assert error.value.edge[0] == relation and error.value.edge[2] == "bob"
+    assert not edges(sdk)
+
+
+def _substitute_descriptor(edge, mutation, alt_target, alt_event):
+    if mutation == "target":
+        return dict(edge, tgt=alt_target)
+    if mutation == "target_label":
+        return dict(edge, tgt_label="Object")
+    if mutation == "predicate":
+        return dict(edge, edge_type="ownedBy")
+    if mutation == "source":
+        return dict(edge, src=alt_event)
+    raise AssertionError(mutation)
+
+
+@pytest.mark.parametrize("mutation", ["target", "target_label", "predicate", "source"])
+def test_resident_confirmation_rejects_substituted_descriptor_jsonl(sdk, monkeypatch, mutation):
+    alice = sdk.create_entity("subject", "Alice")["node"]["id"]
+    mallory = sdk.create_entity("subject", "Mallory")["node"]["id"]
+    sdk.create_entity("object", "Alice Twin", _server_id=alice)
+    other_ev = sdk.create_entity("event", "Other", eventKind="meeting", _server_id="other-ev")["node"]["id"]
+    proj = sdk._get_proj()
+    record = proj._structural_edge_recorder
+    monkeypatch.setattr(
+        proj, "_structural_edge_recorder",
+        lambda edge: record(_substitute_descriptor(edge, mutation, mallory, other_ev)),
+    )
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("event", "Review", eventKind="meeting", _server_id="ev-main", managedBy=alice)
+    assert error.value.edge == ("managedBy", "ev-main", alice)
+    assert error.value.record_committed is True
+
+
+@pytest.mark.parametrize("mutation", ["target", "target_label", "predicate", "source"])
+def test_resident_confirmation_rejects_substituted_descriptor_postgres(
+    sdk, worker_store, monkeypatch, mutation,
+):
+    _, drain, _, _ = worker_store
+    alice = sdk.create_entity("subject", "Alice")["node"]["id"]
+    mallory = sdk.create_entity("subject", "Mallory")["node"]["id"]
+    sdk.create_entity("object", "Alice Twin", _server_id=alice)
+    other_ev = sdk.create_entity("event", "Other", eventKind="meeting", _server_id="other-ev")["node"]["id"]
+    drain()
+    proj = sdk._get_proj()
+    record = proj._structural_edge_recorder
+    monkeypatch.setattr(
+        proj, "_structural_edge_recorder",
+        lambda edge: record(_substitute_descriptor(edge, mutation, mallory, other_ev)),
+    )
+    with pytest.raises(WriteNotLandedError) as error:
+        sdk.create_entity("event", "Review", eventKind="meeting", _server_id="ev-main", managedBy=alice)
+    assert error.value.edge == ("managedBy", "ev-main", alice)
+    assert error.value.record_committed is True
+
+
+@pytest.mark.parametrize("cache_denied", [False, True])
+def test_cross_label_shared_id_non_cycle_jsonl(sdk, cache_denied):
+    sdk.create_entity("subject", "Bob", _server_id="bob", subjectKind="naturalPerson")
+    sdk.create_entity("object", "Project", _server_id="project")
+    assert sdk.link_entities("ownedBy", "bob", "project")["created"] is True
+    with denied() if cache_denied else nullcontext():
+        ev = sdk.create_entity(
+            "event", "Project Review", eventKind="meeting", _server_id="project", ownedBy="bob",
+        )["node"]["id"]
+    assert ev == "project"
+    with denied() if cache_denied else nullcontext(), pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", "project", "bob")
+    sdk.create_entity("object", "Mid Obj", _server_id="mid")
+    sdk.create_entity("event", "Mid Ev", eventKind="meeting", _server_id="mid")
+    sdk.create_entity("event", "Project 2", eventKind="meeting", _server_id="project2")
+    assert sdk.link_entities("ownedBy", "bob", "mid")["created"] is True
+    # Seed the legacy Event->Event edge directly so the test exercises typed cycle traversal.
+    sdk._get_proj().g.query(
+        "MATCH (a:Event {id:'mid'}), (b:Event {id:'project2'}) MERGE (a)-[:ownedBy]->(b)",
+    )
+    assert sdk._emit_event(
+        "DirectEdgeCreated",
+        id="mid->project2:ownedBy",
+        src="mid",
+        tgt="project2",
+        edge_type="ownedBy",
+        source_label="Event",
+        target_label="Event",
+    ) is True
+    with denied() if cache_denied else nullcontext():
+        assert sdk._create_structural_edge_with_denial(
+            "project2", "bob", "ownedBy", source_label="Event", target_label="Subject",
+            require_confirmation=True,
+        ) is True
+    proj = sdk._get_proj()
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    rebuilt = sorted(proj.g.ro_query(
+        "MATCH (s)-[:ownedBy]->(t) RETURN labels(s)[0], s.id, labels(t)[0], t.id",
+    ).result_set)
+    assert ["Subject", "bob", "Object", "project"] in rebuilt
+    assert ["Event", "project", "Subject", "bob"] in rebuilt
+    assert ["Event", "project2", "Subject", "bob"] in rebuilt
+
+
+@pytest.mark.parametrize("cache_denied", [False, True])
+def test_cross_label_shared_id_non_cycle_postgres(sdk, worker_store, cache_denied):
+    _, drain, cur, tenant = worker_store
+    sdk.create_entity("subject", "Bob", _server_id="bob", subjectKind="naturalPerson")
+    sdk.create_entity("object", "Project", _server_id="project")
+    assert sdk.link_entities("ownedBy", "bob", "project")["created"] is True
+    drain()
+    with denied() if cache_denied else nullcontext():
+        ev = sdk.create_entity(
+            "event", "Project Review", eventKind="meeting", _server_id="project", ownedBy="bob",
+        )["node"]["id"]
+    assert ev == "project"
+    drain()
+    with denied() if cache_denied else nullcontext(), pytest.raises(ValueError, match="Circular ownership"):
+        sdk.link_entities("ownedBy", "project", "bob")
+    cur.execute(
+        "SELECT src_label, src_key, tgt_label, tgt_key FROM public.relation "
+        "WHERE org_id=%s AND graph_id=%s AND rel_type='ownedBy'",
+        tenant,
+    )
+    rows = sorted(cur.fetchall())
+    assert ("Subject", "bob", "Object", "project") in rows
+    assert ("Event", "project", "Subject", "bob") in rows
+
+
+def test_reentrant_recorder_callback_not_filtered_by_outer_event_scope(sdk, monkeypatch):
+    alice = sdk.create_entity("subject", "Alice")["node"]["id"]
+    left = sdk.create_entity("object", "Left")["node"]["id"]
+    right = sdk.create_entity("object", "Right")["node"]["id"]
+    sdk.create_entity("object", "Twin", _server_id="same")
+    proj = sdk._get_proj()
+    record = proj._structural_edge_recorder
+    entered = False
+    nested_results = []
+
+    def reentrant(edge):
+        nonlocal entered
+        if not entered:
+            entered = True
+            nested_results.append(proj.create_edge(left, right, "related"))
+        return record(edge)
+
+    monkeypatch.setattr(proj, "_structural_edge_recorder", reentrant)
+    sdk.create_entity("event", "Review", eventKind="meeting", _server_id="same", managedBy=alice)
+    assert nested_results == [True]
+    assert proj.g.ro_query(
+        "MATCH (:Object {id:$left})-[r:related]->(:Object {id:$right}) RETURN count(r)",
+        params={"left": left, "right": right},
+    ).result_set == [[1]]
+    assert proj.g.ro_query(
+        "MATCH (:Event {id:'same'})-[r:managedBy]->(:Subject {id:$alice}) RETURN count(r)",
+        params={"alice": alice},
+    ).result_set == [[1]]
+    proj.rebuild_all(str(Path(sdk._event_log_path).parent), confirm_destructive=True)
+    assert proj.g.ro_query(
+        "MATCH (:Object {id:$left})-[r:related]->(:Object {id:$right}) RETURN count(r)",
+        params={"left": left, "right": right},
+    ).result_set == [[1]]
+    assert proj.g.ro_query(
+        "MATCH (:Event {id:'same'})-[r:managedBy]->(:Subject {id:$alice}) RETURN count(r)",
+        params={"alice": alice},
+    ).result_set == [[1]]

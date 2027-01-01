@@ -16258,6 +16258,59 @@ def _write_outcome_scope(
 _ENTITY_RELATIONS = ("authoredBy", "ownedBy", "managedBy")
 
 
+def _normalize_owned_by_endpoints(items) -> list[tuple[str | None, str]]:
+    """Normalize typed ``(label, key)`` pairs or bare string IDs for ownedBy traversal."""
+    out: set[tuple[str | None, str]] = set()
+    for item in items:
+        if isinstance(item, tuple) and len(item) == 2:
+            label, key = item
+            if isinstance(key, str) and key and (label is None or (isinstance(label, str) and label)):
+                out.add((label, key))
+        elif isinstance(item, str) and item:
+            out.add((None, item))
+    return sorted(out, key=lambda pair: (pair[0] or "", pair[1]))
+
+
+def _typed_cycle_endpoints(endpoints: list[dict]) -> list[tuple[str, str]]:
+    """Extract deduplicated ``(label, key)`` identities from resolved endpoint dicts."""
+    from .projection.edges import _descriptor_endpoint_key
+
+    out: set[tuple[str, str]] = set()
+    for end in endpoints:
+        label = end.get("label")
+        if not isinstance(label, str) or not label:
+            continue
+        props = end.get("properties") or {}
+        candidates = (
+            _descriptor_endpoint_key(end),
+            end.get("value"),
+            props.get("id"),
+            props.get("eventId") if label == "Event" else None,
+        )
+        for cand in candidates:
+            if isinstance(cand, str) and cand:
+                out.add((label, cand))
+    return sorted(out)
+
+
+class _InvocationWriteSink(list):
+    """Forward every write to an outer sink while isolating this create_edge call."""
+
+    def __init__(self, outer: list | None, scope: Any, active_call_var: Any) -> None:
+        super().__init__()
+        self._outer = outer
+        self._scope = scope
+        self._active_call_var = active_call_var
+        self.own: list = []
+
+    def append(self, item: Any) -> None:
+        super().append(item)
+        if self._outer is not None:
+            self._outer.append(item)
+        if self._scope.call_id is None or self._active_call_var.get() is self._scope.call_id:
+            self.own.append(item)
+
+
 def _record_sink_confirmed(sink: list | None) -> bool:
     """A requested synchronous record fold needs positive confirmation."""
     return sink is None or (bool(sink) and getattr(sink[-1], "applied", False) is True)
@@ -23791,8 +23844,24 @@ class TortoiseSDK:
                 out[f":{lbl}"] = dict(props)
         return out
 
-    def _resolve_entity_in_record(self, id_or_url: str) -> list[dict]:
+    def _resolve_entity_in_record(
+        self, id_or_url: str, *, only_label: str | None = None,
+    ) -> list[dict]:
         """Resolve *id_or_url* from the truth store in ``proj._resolve_entity`` shape (#16385)."""
+        if only_label is not None:
+            props = self._lookup_nodes_by_label_in_record(
+                [id_or_url], labels=(only_label,),
+            ).get((only_label, id_or_url))
+            if not props:
+                return []
+            key_name = "url" if only_label == "Source" and "id" not in props else "id"
+            val = props.get(key_name) or id_or_url
+            return [{
+                "label": only_label,
+                "key": key_name,
+                "value": val,
+                "properties": props,
+            }]
         hits = self._lookup_nodes_in_record(
             [id_or_url], labels=("Point", "Subject", "Object", "Event", "Source"),
         )
@@ -25413,70 +25482,127 @@ class TortoiseSDK:
         return self._mechanism_population_jsonl(set(sorted_ids), force=force)
 
     def _owned_by_path_pg(
-        self, pg_scope: tuple[str, str], starts: list[str], goals: list[str], *, max_hops: int,
+        self,
+        pg_scope: tuple[str, str],
+        starts: list[tuple[str | None, str]] | list[str],
+        goals: list[tuple[str | None, str]] | list[str],
+        *,
+        max_hops: int,
     ) -> bool:
-        """Postgres truth-store bounded ``ownedBy`` reachability check (#16385)."""
+        """Postgres truth-store bounded typed ``ownedBy`` reachability check (#16385)."""
+        norm_starts = _normalize_owned_by_endpoints(starts)
+        norm_goals = _normalize_owned_by_endpoints(goals)
+        if not norm_starts or not norm_goals or max_hops <= 0:
+            return False
+        start_labels = [lbl for lbl, _ in norm_starts]
+        start_keys = [key for _, key in norm_starts]
+        goal_labels = [lbl for lbl, _ in norm_goals]
+        goal_keys = [key for _, key in norm_goals]
         org_id, graph_id = pg_scope
         with self._scoped_pg_record(org_id) as (_conn, cur):
             cur.execute(
-                "WITH RECURSIVE walk(node_key, depth, path) AS ("
-                "    SELECT r.tgt_key, 1, ARRAY[r.src_key, r.tgt_key] "
+                "WITH RECURSIVE walk(node_label, node_key, depth, path) AS ("
+                "    SELECT r.tgt_label, r.tgt_key, 1, "
+                "           ARRAY[r.src_label || ':' || r.src_key, r.tgt_label || ':' || r.tgt_key] "
                 "    FROM public.relation r "
+                "    JOIN (SELECT * FROM unnest(%s::text[], %s::text[])) AS s(node_label, node_key) "
+                "      ON r.src_key = s.node_key "
+                "     AND (s.node_label IS NULL OR r.src_label = s.node_label) "
                 "    WHERE r.org_id = %s "
                 "      AND r.graph_id = %s "
                 "      AND r.rel_type = 'ownedBy' "
-                "      AND r.src_key = ANY(%s) "
                 "    UNION ALL "
-                "    SELECT r.tgt_key, w.depth + 1, w.path || r.tgt_key "
+                "    SELECT r.tgt_label, r.tgt_key, w.depth + 1, "
+                "           w.path || (r.tgt_label || ':' || r.tgt_key) "
                 "    FROM walk w "
                 "    JOIN public.relation r "
                 "      ON r.org_id = %s "
                 "     AND r.graph_id = %s "
                 "     AND r.rel_type = 'ownedBy' "
+                "     AND r.src_label = w.node_label "
                 "     AND r.src_key = w.node_key "
                 "    WHERE w.depth < %s "
-                "      AND NOT (r.tgt_key = ANY(w.path)) "
+                "      AND NOT ((r.tgt_label || ':' || r.tgt_key) = ANY(w.path)) "
                 ") "
-                "SELECT 1 FROM walk WHERE node_key = ANY(%s) LIMIT 1",
-                (org_id, graph_id, starts, org_id, graph_id, max_hops, goals),
+                "SELECT 1 "
+                "FROM walk w "
+                "JOIN (SELECT * FROM unnest(%s::text[], %s::text[])) AS g(node_label, node_key) "
+                "  ON w.node_key = g.node_key "
+                " AND (g.node_label IS NULL OR w.node_label = g.node_label) "
+                "LIMIT 1",
+                (
+                    start_labels,
+                    start_keys,
+                    org_id,
+                    graph_id,
+                    org_id,
+                    graph_id,
+                    max_hops,
+                    goal_labels,
+                    goal_keys,
+                ),
             )
             return bool(cur.fetchone())
 
     def _owned_by_path_jsonl(
-        self, starts: list[str], goals: set[str], *, max_hops: int,
+        self,
+        starts: list[tuple[str | None, str]] | list[str],
+        goals: set[tuple[str | None, str]] | list[tuple[str | None, str]] | set[str] | list[str],
+        *,
+        max_hops: int,
         force: bool = False,
     ) -> bool:
-        """JSONL truth-store bounded ``ownedBy`` reachability check (#16385)."""
+        """JSONL truth-store bounded typed ``ownedBy`` reachability check (#16385)."""
         if not getattr(self, "_event_log_path", None):
             return False
         if not force and not self._has_unprojected_jsonl_writes():
             return False
-        snap = self._journal_truth_snapshot()
+        norm_starts = _normalize_owned_by_endpoints(starts)
+        norm_goals = _normalize_owned_by_endpoints(goals)
+        if not norm_starts or not norm_goals or max_hops <= 0:
+            return False
+        snap = self._fresh_journal_fold().to_snapshot() if force else self._journal_truth_snapshot()
         token_map = self._snapshot_endpoint_tokens(snap)
-        adj: dict[str, set[str]] = {}
+        adj: dict[tuple[str, str], set[tuple[str, str]]] = {}
         for ed in snap.get("edges") or ():
             if ed.get("rel") != "ownedBy":
                 continue
             src = ed.get("src")
             tgt = ed.get("tgt")
-            if not (isinstance(src, str) and isinstance(tgt, str)):
+            src_label = ed.get("src_label")
+            tgt_label = ed.get("tgt_label")
+            if not (
+                isinstance(src, str)
+                and isinstance(tgt, str)
+                and isinstance(src_label, str)
+                and isinstance(tgt_label, str)
+            ):
                 continue
-            src_toks = token_map.get(
-                (ed.get("src_label"), src), set()) or {src}
-            tgt_toks = token_map.get(
-                (ed.get("tgt_label"), tgt), set()) or {tgt}
+            src_toks = token_map.get((src_label, src), set()) or {src}
+            tgt_toks = token_map.get((tgt_label, tgt), set()) or {tgt}
             for st in src_toks:
                 for tt in tgt_toks:
-                    adj.setdefault(st, set()).add(tt)
+                    adj.setdefault((src_label, st), set()).add((tgt_label, tt))
         if not adj:
             return False
-        visited: set[str] = set(starts)
-        frontier = set(starts)
+        frontier: set[tuple[str, str]] = set()
+        for lbl, key in norm_starts:
+            if lbl is not None:
+                frontier.add((lbl, key))
+            else:
+                for node in adj:
+                    if node[1] == key:
+                        frontier.add(node)
+        if not frontier:
+            return False
+        typed_goals = {(lbl, key) for lbl, key in norm_goals if lbl is not None}
+        untyped_goals = {key for lbl, key in norm_goals if lbl is None}
+        visited: set[tuple[str, str]] = set(frontier)
         for _ in range(max_hops):
-            next_frontier: set[str] = set()
+            next_frontier: set[tuple[str, str]] = set()
             for node in frontier:
                 for nbr in adj.get(node, ()):
-                    if nbr in goals:
+                    if nbr in typed_goals or nbr[1] in untyped_goals:
                         return True
                     if nbr not in visited:
                         visited.add(nbr)
@@ -25488,20 +25614,20 @@ class TortoiseSDK:
 
     def _has_owned_by_path_in_record(
         self,
-        start_ids: list[str],
-        goal_ids: list[str],
+        start_ids: list[tuple[str | None, str]] | list[str],
+        goal_ids: list[tuple[str | None, str]] | list[str],
         *,
         max_hops: int = 10,
         force: bool = False,
     ) -> bool:
-        """Return True if any path ``(s)-[:ownedBy*1..max_hops]->(g)`` exists in the truth store (#16385)."""
-        starts = sorted({str(x) for x in start_ids if isinstance(x, str) and x})
-        goals = {str(x) for x in goal_ids if isinstance(x, str) and x}
+        """Return True if any typed path ``(s)-[:ownedBy*1..max_hops]->(g)`` exists in the truth store (#16385)."""
+        starts = _normalize_owned_by_endpoints(start_ids)
+        goals = _normalize_owned_by_endpoints(goal_ids)
         if not starts or not goals or max_hops <= 0:
             return False
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
-            return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
+            return self._owned_by_path_pg(pg_scope, starts, goals, max_hops=max_hops)
         return self._owned_by_path_jsonl(
             starts, goals, max_hops=max_hops, force=force)
 
@@ -25691,7 +25817,7 @@ class TortoiseSDK:
                 return str(row[0])
         return None
 
-    def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict]) -> bool:
+    def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict], *, force: bool = True) -> bool:
         """Read-only cycle probe for ``ownedBy`` edges (#16385)."""
         for t in targets:
             for s in sources:
@@ -25703,10 +25829,10 @@ class TortoiseSDK:
                 )
                 if cycle.result_set and cycle.result_set[0][0]:
                     return True
-        tgt_vals = [t["value"] for t in targets if isinstance(t.get("value"), str)]
-        src_vals = [s["value"] for s in sources if isinstance(s.get("value"), str)]
+        tgt_nodes = _typed_cycle_endpoints(targets)
+        src_nodes = _typed_cycle_endpoints(sources)
         # A restored endpoint may still lack its recorded ownership edges.
-        return self._has_owned_by_path_in_record(tgt_vals, src_vals, force=True)
+        return self._has_owned_by_path_in_record(tgt_nodes, src_nodes, force=force)
 
     def _lookup_source_by_url_in_record(self, url: str) -> dict | None:
         """Look up a ``:Source`` by url/canonicalUrl/id in the truth store (#16385).
@@ -82089,7 +82215,8 @@ class TortoiseSDK:
             if target is None:
                 continue
             if not self._create_structural_edge_with_denial(
-                    canonical_id, target, relation, source_label=label, require_confirmation=True):
+                    canonical_id, target, relation, source_label=label,
+                    target_label="Subject", require_confirmation=True):
                 self._raise_unconfirmed_edge(canonical_id, target, relation)
 
     def _raise_unconfirmed_edge(
@@ -99604,17 +99731,31 @@ class TortoiseSDK:
         # Entity relationships are unindexed direct edges (idx defaults to zero).
         return (relation, source[1], target[1], *labels, 0) in state.edges
 
-    def _confirm_resident_edge(self, write) -> bool:
-        event = write.event
-        labels = (event["source_label"], event["target_label"])
+    def _confirm_resident_edge(
+        self, write, expected: tuple[str, str, str, str, str] | None = None,
+    ) -> bool:
+        event = getattr(write, "event", None)
+        if not isinstance(event, dict) or event.get("type") != "DirectEdgeCreated":
+            return False
+        actual = (
+            event.get("src"),
+            event.get("tgt"),
+            event.get("edge_type"),
+            event.get("source_label"),
+            event.get("target_label"),
+        )
+        if not all(isinstance(part, str) and part for part in actual):
+            return False
+        if expected is not None and actual != expected:
+            return False
+        src, tgt, rel, src_label, tgt_label = actual
+        labels = (src_label, tgt_label)
         if self._pg_record_scope() is None:
-            return write.appended and self._journal_edge_replays(
-                event["src"], event["tgt"], event["edge_type"], labels)
+            return bool(write.appended) and self._journal_edge_replays(src, tgt, rel, labels)
         from . import projection_worker
 
         def persisted():
-            return self._has_edge_in_record(
-                event["src"], event["tgt"], event["edge_type"], endpoint_labels=labels)
+            return self._has_edge_in_record(src, tgt, rel, endpoint_labels=labels)
 
         result = write.record
         present = persisted()
@@ -99640,6 +99781,7 @@ class TortoiseSDK:
         asked_relation: str | None = None,
         carrier_token: str | None = None,
         source_label: str | None = None,
+        target_label: str | None = None,
         require_confirmation: bool = False,
         projected_sink: list[bool] | None = None,
     ) -> bool:
@@ -99667,14 +99809,19 @@ class TortoiseSDK:
         _has_truth_store = (
             self._pg_record_scope() is not None or bool(self._event_log_path)
         )
+        if target_label is None and require_confirmation and relation in _ENTITY_RELATIONS:
+            target_label = "Subject"
         if carrier_token and relation != "hasMember":
             raise ValueError("Only hasMember edges carry choice bindings")
-        if _cache_denial is None and not verify_record and not carrier_token and not require_confirmation:
-            if (relation == "ownedBy"
-                    and from_id != to_id
-                    and self._has_owned_by_path_in_record([to_id], [from_id])):
-                raise ValueError(
-                    f"Circular ownership: {to_id} already owned by {from_id}")
+        if (
+            _cache_denial is None
+            and not verify_record
+            and not carrier_token
+            and not require_confirmation
+            and source_label is None
+            and target_label is None
+            and relation not in _ENTITY_RELATIONS
+        ):
             try:
                 _created = proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:
@@ -99702,9 +99849,11 @@ class TortoiseSDK:
         if checkpoint and checkpoint.matches(proj, from_id, to_id):
             raise RuntimeError("structural projection unavailable")
         from .projection.edges import (
+            _ACTIVE_EDGE_CALL,
             _VALID_EDGE_PREDICATES,
+            _descriptor_endpoint_key,
             _record_addressable,
-            _scoped_edge_source_label,
+            _scoped_edge_endpoints,
             about_document_target_reason,
         )
 
@@ -99721,6 +99870,7 @@ class TortoiseSDK:
                 f"with the verb as the Layer-3 label (#7852, #15144)."
             )
         resident = False
+        effective_target_label = target_label
         if relation == "tests" and (self._event_log_path or self._pg_record_scope() is not None):
             # A cache hit can predate a record-only revision of the kind.
             # Resolve both IDs together and validate every matching label.
@@ -99732,24 +99882,48 @@ class TortoiseSDK:
 
             sources, targets = endpoints(from_id), endpoints(to_id)
         else:
-            sources = proj._resolve_entity(
-                from_id, by_id=True, by_eventId=True, by_url=True, only_label=source_label)
-            if source_label is not None:
-                sources = [s for s in sources if s.get("label") == source_label]
-            targets = proj._resolve_entity(
-                to_id, by_id=True, by_eventId=True, by_url=True)
-            resident = bool(sources and targets)
-            if not sources and source_label is not None:
-                hit = self._lookup_nodes_by_label_in_record(
-                    [from_id], labels=(source_label,)).get((source_label, from_id))
-                if hit:
-                    key = "url" if source_label == "Source" and "id" not in hit else "id"
-                    sources = [{"label": source_label, "key": key,
-                                "value": hit.get(key) or from_id, "properties": hit}]
-            elif not sources:
-                sources = self._resolve_entity_in_record(from_id)
-            if not targets:
-                targets = self._resolve_entity_in_record(to_id)
+            def resolve_cache(node_id: str, only_label: str | None) -> list[dict]:
+                rows = proj._resolve_entity(
+                    node_id, by_id=True, by_eventId=True, by_url=True, only_label=only_label)
+                if only_label is not None:
+                    rows = [r for r in rows if r.get("label") == only_label]
+                return rows
+
+            sources = resolve_cache(from_id, source_label)
+            source_resident = bool(sources)
+            if not sources:
+                sources = self._resolve_entity_in_record(from_id, only_label=source_label)
+
+            effective_target_label = target_label
+            if effective_target_label is not None:
+                targets = resolve_cache(to_id, effective_target_label)
+                target_resident = bool(targets)
+                if not targets:
+                    targets = self._resolve_entity_in_record(to_id, only_label=effective_target_label)
+            elif relation in _ENTITY_RELATIONS:
+                # Prefer Subject across cache and record before untyped fallback
+                # so Object->Object ownedBy and KindPairViolationError keep working when no Subject exists.
+                targets = resolve_cache(to_id, "Subject")
+                if targets:
+                    target_resident = True
+                    effective_target_label = "Subject"
+                else:
+                    subject_record = self._resolve_entity_in_record(to_id, only_label="Subject")
+                    if subject_record:
+                        targets = subject_record
+                        target_resident = False
+                        effective_target_label = "Subject"
+                    else:
+                        targets = resolve_cache(to_id, None)
+                        target_resident = bool(targets)
+                        if not targets:
+                            targets = self._resolve_entity_in_record(to_id)
+            else:
+                targets = resolve_cache(to_id, None)
+                target_resident = bool(targets)
+                if not targets:
+                    targets = self._resolve_entity_in_record(to_id)
+            resident = source_resident and target_resident
         if not sources or not targets:
             return False
         if relation == "aboutDocument":
@@ -99766,9 +99940,24 @@ class TortoiseSDK:
                         "cannot survive `rebuild_all` (#5206), so accepting "
                         "it loses it silently.")
         if relation == "ownedBy" and self._probe_owned_by_cycle(
-                proj, sources, targets):
+                proj, sources, targets,
+                force=not resident or _cache_denial is not None or require_confirmation):
             raise ValueError(
                 f"Circular ownership: {to_id} already owned by {from_id}")
+        if (
+            _cache_denial is None
+            and not require_confirmation
+            and resident
+            and not verify_record
+            and not carrier_token
+        ):
+            with _scoped_edge_endpoints(
+                proj, from_id, to_id, relation, source_label, effective_target_label,
+            ):
+                if proj.create_edge(from_id, to_id, relation):
+                    return True
+            if not _has_truth_store:
+                return False
         pairs = [
             (s, t)
             for s in sources
@@ -99825,21 +100014,49 @@ class TortoiseSDK:
                 # The projection records its own MERGE. Check that write without
                 # emitting a second record or hiding outcomes from an outer scope.
                 if not _has_truth_store:
-                    with _scoped_edge_source_label(source_label):
+                    with _scoped_edge_endpoints(
+                        proj, from_id, to_id, relation, source_label, effective_target_label,
+                    ):
                         return proj.create_edge(from_id, to_id, relation)
+                expected = {
+                    (
+                        _descriptor_endpoint_key(s),
+                        _descriptor_endpoint_key(t),
+                        relation,
+                        s["label"],
+                        t["label"],
+                    )
+                    for s, t in pairs
+                }
                 outer = _active_write_outcome_sinks.get()
-                writes = outer[0] if outer and outer[0] is not None else []
+                outer_writes = outer[0] if outer and outer[0] is not None else None
                 records = outer[1] if outer and outer[1] is not None else []
-                start = len(writes)
-                with _write_outcome_scope(writes, records), _scoped_edge_source_label(source_label):
-                    if not proj.create_edge(from_id, to_id, relation):
-                        return False
-                for write in writes[start:]:
-                    if ((source_label is not None and write.event.get("source_label") != source_label)
-                            or not self._confirm_resident_edge(write)):
+                with _scoped_edge_endpoints(
+                    proj, from_id, to_id, relation, source_label, effective_target_label,
+                ) as scope:
+                    sink = _InvocationWriteSink(outer_writes, scope, _ACTIVE_EDGE_CALL)
+                    with _write_outcome_scope(sink, records):
+                        if not proj.create_edge(from_id, to_id, relation):
+                            return False
+                confirmed: set[tuple[str, str, str, str, str]] = set()
+                for write in sink.own:
+                    event = getattr(write, "event", None)
+                    actual = (
+                        (
+                            event.get("src"),
+                            event.get("tgt"),
+                            event.get("edge_type"),
+                            event.get("source_label"),
+                            event.get("target_label"),
+                        )
+                        if isinstance(event, dict)
+                        else None
+                    )
+                    if actual not in expected or not self._confirm_resident_edge(write, actual):
                         self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[write])
-                if len(writes) == start:
-                    self._raise_unconfirmed_edge(from_id, to_id, relation, writes=[])
+                    confirmed.add(actual)
+                if confirmed != expected:
+                    self._raise_unconfirmed_edge(from_id, to_id, relation, writes=sink.own)
                 return True
             if verify_record and proj.create_edge(from_id, to_id, relation):
                 return True
@@ -99847,14 +100064,16 @@ class TortoiseSDK:
                 return False
         confirm_record = require_confirmation or bool(carrier_token) or relation in ("consideredIn", "selectedIn")
         for s, t in pairs:
+            src_key = _descriptor_endpoint_key(s)
+            tgt_key = _descriptor_endpoint_key(t)
             _edge_sink: list | None = (
                 [] if confirm_record and self._pg_record_scope() is not None else None)
             _rc = self._emit_event(
                 "DirectEdgeCreated",
                 record_sink=_edge_sink,
-                id=f"{s['value']}->{t['value']}:{relation}",
-                src=s["value"],
-                tgt=t["value"],
+                id=f"{src_key}->{tgt_key}:{relation}",
+                src=src_key,
+                tgt=tgt_key,
                 edge_type=relation,
                 source_label=s["label"],
                 target_label=t["label"],
@@ -99864,9 +100083,9 @@ class TortoiseSDK:
             if require_confirmation:
                 if (_rc is not True or not _record_sink_confirmed(_edge_sink)
                         or (confirm_jsonl and not self._journal_edge_replays(
-                            s["value"], t["value"], relation, (s["label"], t["label"])))
+                            src_key, tgt_key, relation, (s["label"], t["label"])))
                         or (_edge_sink is not None and not self._has_edge_in_record(
-                            s["value"], t["value"], relation, endpoint_labels=(s["label"], t["label"])))):
+                            src_key, tgt_key, relation, endpoint_labels=(s["label"], t["label"])))):
                     if _rc is True:
                         self._mark_cache_skipped_write()
                     self._raise_unconfirmed_edge(from_id, to_id, relation, writes=_ws)
