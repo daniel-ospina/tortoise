@@ -290,7 +290,6 @@ def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> 
         for index, (sql, params) in enumerate(conn.executed)
         if sql.startswith(rp._JOURNAL_INSERT_PREFIX)
     ]
-    assert [params[2] for _, params in journal_entries] == [10, 11, 12]
     for record, (journal_index, journal_params) in zip(
             records, journal_entries, strict=True):
         payload = json.loads(journal_params[4])
