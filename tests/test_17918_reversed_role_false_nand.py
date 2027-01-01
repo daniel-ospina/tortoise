@@ -173,9 +173,11 @@ def test_reversed_role_pair_still_reaches_the_semantic_rung():
 
 
 def test_memory_consolidation_callers_keep_their_contract():
-    """The retrospective path calls `stated_opposition` at :1763 and :1931:
-    a true same-direction opposition still classifies and confirms, while the
-    confirmation caller refuses a proposal for a reversed-role pair."""
+    """The retrospective path reaches `stated_opposition` through
+    `memory_consolidation._classify_reconciliation_pair` and
+    `_confirm_reconciliation_verdict`: a true same-direction opposition still
+    classifies and confirms, while the confirmation caller refuses a proposal for
+    a reversed-role pair."""
     a = {"content": "Alice does supervise Bob"}
     b = {"content": "Alice does not supervise Bob"}
     verdict = _classify_reconciliation_pair(a, b, shared_anchor_names=set())

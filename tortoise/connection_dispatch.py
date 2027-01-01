@@ -7276,7 +7276,7 @@ def _localised_refutation(answer_a: Sequence[str],
     exactly ONE side (a cue on both sides is one statement spelled two ways —
     *"not cheap"* / *"fails to be cheap"* — a restatement, not a rebuttal).
     *"The battery is replaceable"* vs *"The battery is not replaceable"* leaves
-    ``()`` on both sides ⇒ ``contradiction``.
+    ``('battery', 'replaceable')`` on both sides ⇒ ``contradiction``.
 
     ⛔ **THE REMAINDERS ARE ORDERED, NOT TOKEN BAGS** (#17918). Comparing unordered
     token sets made the argument roles invisible: *"Alice does supervise Bob"* and
