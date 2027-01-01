@@ -184,6 +184,207 @@ def test_a_declared_hierarchy_fixes_the_predicate():
     assert edges[0].write_path == "structural"
 
 
+def test_a_declared_hierarchy_matches_a_bare_or_case_variant_kind():
+    """#11608 gap 1: the declared-hierarchy branch matches a LEGAL kind spelling.
+
+    The oracle matches on the declared side's exact namespaced lowerCamel
+    spelling (``dev:theme``); the payload kind arrives in whatever spelling the
+    write gate admitted — namespaced, bare, or a case variant. Comparing raw
+    kinds with ``==`` silently missed the declaration on every spelling but one
+    and wrote the story's ``related`` with no drop row and no warning.
+
+    Mutation: restore the single raw-kind candidate and every row but the first
+    plans ``related``. The namespace control pins that the relaxed match is the
+    ONE ``_kind_spelling_eq`` rule (bare vs namespaced, case-folded, never
+    across namespaces).
+    """
+    declared = (DeclaredHierarchy(
+        pack="dev", path="Theme \u2192 Epic", predicate="hasPart",
+        from_kind="dev:theme", to_kind="dev:epic",
+        write_path="structural"),)
+    for src_kind, dst_kind in (
+        ("dev:theme", "dev:epic"),
+        ("theme", "epic"),
+        ("dev:Theme", "dev:Epic"),
+        ("DEV:THEME", "Dev:Epic"),
+    ):
+        index = {
+            "quarry": [("obj-theme", src_kind)],
+            "auth table": [("obj-epic", dst_kind)],
+        }
+        edges, drops = plan_relation_edges(
+            [{"src": "quarry", "dst": "auth table", "predicate": "related"}],
+            index, declared=declared)
+        assert not drops, (src_kind, dst_kind, drops)
+        assert len(edges) == 1, (src_kind, dst_kind, edges)
+        assert edges[0].predicate == "hasPart", (src_kind, dst_kind, edges[0])
+        assert edges[0].declared_by == "dev", (src_kind, dst_kind, edges[0])
+    # A kind in ANOTHER namespace is a different kind — never matched across.
+    other_ns = {
+        "quarry": [("obj-theme", "other:theme")],
+        "auth table": [("obj-epic", "dev:epic")],
+    }
+    edges, drops = plan_relation_edges(
+        [{"src": "quarry", "dst": "auth table", "predicate": "related"}],
+        other_ns, declared=declared)
+    assert not drops, drops
+    assert [(e.predicate, e.declared_by) for e in edges] == [("related", None)], edges
+
+
+def test_a_multi_kind_endpoint_is_payload_order_independent():
+    """#11608 gap 2: one node carrying two kinds plans the SAME edge in any order.
+
+    Layer-1 identity is ``(name, kind)`` but two Object-kind writes under one
+    name collapse onto ONE graph node, so ``entity_index`` records that node
+    twice with two kinds in payload order. ``_entity_kind`` picked the first
+    recorded kind, so the same capture planned the declared ``hasPart`` when the
+    declared kind was listed first and the story's ``dependsOn`` when it was
+    not. Every recorded kind is now tried against the declaration, and only
+    exactly ONE declared kind pair may match.
+
+    Mutation: return ``kinds[0]``'s single appends-order kind and the two orders
+    disagree.
+    """
+    declared = (DeclaredHierarchy(
+        pack="dev", path="Theme \u2192 Epic", predicate="hasPart",
+        from_kind="dev:theme", to_kind="dev:epic",
+        write_path="structural"),)
+    plans = []
+    for holders in (
+        [("obj-x", "core:organization"), ("obj-x", "dev:theme")],
+        [("obj-x", "dev:theme"), ("obj-x", "core:organization")],
+    ):
+        index = {
+            "quarry": list(holders),
+            "auth table": [("obj-epic", "dev:epic")],
+        }
+        edges, drops = plan_relation_edges(
+            [{"src": "quarry", "dst": "auth table",
+              "predicate": "dependsOn"}],
+            index, declared=declared)
+        assert not drops, (holders, drops)
+        plans.append([(e.src_id, e.dst_id, e.predicate, e.write_path)
+                      for e in edges])
+    assert plans[0] == plans[1] == [
+        ("obj-x", "obj-epic", "hasPart", "structural")], plans
+
+
+def test_an_ambiguous_declared_kind_pair_is_not_guessed():
+    """#11608: a bare kind matching TWO declared kind pairs falls through.
+
+    ``theme`` is declared by two namespaces here; neither pair can be chosen
+    without guessing, so the plan writes the story's own verb. A namespaced
+    spelling denotes exactly one pair and still lands the declared predicate.
+    """
+    declared = (
+        DeclaredHierarchy(
+            pack="dev", path="Theme \u2192 Epic", predicate="hasPart",
+            from_kind="dev:theme", to_kind="dev:epic",
+            write_path="structural"),
+        DeclaredHierarchy(
+            pack="other", path="Theme \u2192 Epic", predicate="hasPart",
+            from_kind="other:theme", to_kind="other:epic",
+            write_path="structural"),
+    )
+    bare = {
+        "quarry": [("obj-theme", "theme")],
+        "auth table": [("obj-epic", "epic")],
+    }
+    edges, drops = plan_relation_edges(
+        [{"src": "quarry", "dst": "auth table", "predicate": "related"}],
+        bare, declared=declared)
+    assert not drops, drops
+    assert [(e.predicate, e.declared_by) for e in edges] == [("related", None)], edges
+    namespaced = {
+        "quarry": [("obj-theme", "dev:theme")],
+        "auth table": [("obj-epic", "dev:epic")],
+    }
+    edges, drops = plan_relation_edges(
+        [{"src": "quarry", "dst": "auth table", "predicate": "related"}],
+        namespaced, declared=declared)
+    assert not drops, drops
+    assert [(e.predicate, e.declared_by) for e in edges] == [("hasPart", "dev")], edges
+
+
+def test_a_held_entity_never_yields_a_relation_edge():
+    """#10998 x #11237: an entity held against the graph has no node to edge to.
+
+    Two things have to hold for the S5-Job-2 hold to keep the relation channel
+    honest: the emitter drops a relation naming a held entity (never minting the
+    endpoint — #10999), and the write leg refuses any endpoint absent from the
+    index of nodes this capture wrote, so no dangling Object→Object edge can be
+    written. The control arm (a RESOLVED lookup where the entity commits) proves
+    the relation is carried and planned when the node does exist.
+    """
+    from tortoise import extractor_v2 as v2
+
+    held, committed = "HeldOrg", "Committed Type"
+
+    def _key(leg: str, text: str) -> str:
+        return v2._query_key(leg, v2._candidate_query_text(leg, text))
+
+    def _counts(keys: list[str]) -> dict[str, int]:
+        out = {leg: 0 for leg in ("object", "subject", "event", "point")}
+        for key in keys:
+            leg = key.split(":", 1)[0]
+            out[leg] = out.get(leg, 0) + 1
+        return out
+
+    def _lookup(ran: list[str]) -> dict:
+        derived = [_key("object", held), _key("object", committed)]
+        return {
+            "mode": "real", "degraded": False, "reason": None,
+            "searchable": True, "entities": [], "points": [], "events": [],
+            "queries_run": len(ran),
+            "query_coverage": {"derived": _counts(derived),
+                               "ran": _counts(ran), "failed": _counts([])},
+            "query_results": {"derived": derived, "ran": list(ran),
+                              "failed": []},
+        }
+
+    embed = {
+        "entities": [{"name": held, "kind": "core:org"},
+                     {"name": committed, "kind": "core:org"}],
+        "events": [], "points": [], "operators": [], "chain_notes": [],
+        "link_before_create": [],
+        "relations": [{"src": held, "dst": committed,
+                       "predicate": "related"}],
+    }
+    # Armed: the held entity's own derived query was owed and did not run.
+    armed = v2.execute_embed(
+        embed, _lookup([_key("object", committed)]), session_id="s1")
+    assert [e["name"] for e in armed["payload"]["entities"]] == [committed]
+    assert any(h.get("kind") == "against_graph" and h.get("content") == held
+               for h in armed["held"]), armed["held"]
+    assert armed["relations"] == [], armed["relations"]
+    assert any(held in w and "does not resolve" in w
+               for w in armed["warnings"]), armed["warnings"]
+    held_index = {e["name"]: [("obj-committed", "core:org")]
+                  for e in armed["payload"]["entities"]}
+    assert plan_relation_edges(armed["relations"], held_index) == ([], [])
+    # And the write leg itself refuses a relation still naming the held entity
+    # (a producer that carried it): no edge to a node this capture never wrote.
+    edges, drops = plan_relation_edges(
+        [{"src": held, "dst": committed, "predicate": "related"}], held_index)
+    assert edges == [], edges
+    assert len(drops) == 1, drops
+    assert held in drops[0].reason and "names no entity" in drops[0].reason, drops
+
+    # Control: a RESOLVED lookup commits both entities and carries the edge.
+    derived = [_key("object", held), _key("object", committed)]
+    resolved = v2.execute_embed(embed, _lookup(derived), session_id="s2")
+    assert len(resolved["payload"]["entities"]) == 2
+    assert len(resolved["relations"]) == 1, resolved["relations"]
+    full_index = {
+        e["name"]: [(f"obj-{i}", "core:org")]
+        for i, e in enumerate(resolved["payload"]["entities"])
+    }
+    edges, drops = plan_relation_edges(resolved["relations"], full_index)
+    assert not drops, drops
+    assert len(edges) == 1, edges
+    assert edges[0].src_id != edges[0].dst_id, edges[0]
+
+
 def test_two_meanings_over_one_pair_are_COUNTED_as_a_fold():
     """A landed edge's absorbed meaning is RECORDED, so the totals reconcile.
 

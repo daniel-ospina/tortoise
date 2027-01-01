@@ -412,8 +412,8 @@ class RelationDrop:
     reason: str
 
 
-def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
-    """``(id, kind)`` for an endpoint name — the CALLER'S PRECONDITION holds.
+def _entity_kinds(entity_index: dict, name: str) -> tuple[str, tuple[str, ...]]:
+    """``(id, kinds)`` for an endpoint name — the CALLER'S PRECONDITION holds.
 
     ⛔ ``name`` is guaranteed to resolve to exactly ONE id, because every caller
     runs :func:`_endpoint_reason` first and that function is where both
@@ -428,11 +428,32 @@ def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
     have (agent-infra#3442 rule 3; #11548 review F2). The ambiguity decision is
     therefore HERE-absent by design, and a caller that skipped the check fails
     loudly (``StopIteration``) instead of writing an edge to a guessed node.
+
+    ``kinds`` is **every** recorded non-empty kind for that one node, sorted
+    (case-folded, then verbatim) so the answer does not depend on the order the
+    payload listed them (#11608) — one name written twice with two kinds lands
+    on ONE Object node, and picking the first recorded kind made the plan a
+    function of payload order. A node recorded with no kind yields ``()``.
     """
     holders = entity_index.get(name) or ()
     hid = next(hid for hid, _kind in holders if hid)
-    kind = next((k for i, k in holders if i == hid and k), None)
-    return hid, kind
+    kinds = tuple(sorted(
+        {k.strip() for i, k in holders
+         if i == hid and isinstance(k, str) and k.strip()},
+        key=lambda k: (k.casefold(), k)))
+    return hid, kinds
+
+
+def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
+    """``(id, kind)`` for an endpoint name — the FIRST of `_entity_kinds`'s order.
+
+    Deterministic and payload-order independent (#11608): the single-kind callers
+    (the orientation legs) read the sorted-first kind instead of the first one
+    appended. A caller that must consider every kind the node carries (the
+    declared-hierarchy match) reads :func:`_entity_kinds` directly.
+    """
+    hid, kinds = _entity_kinds(entity_index, name)
+    return hid, (kinds[0] if kinds else None)
 
 
 def _predicate_in_plan(edges: list[RelationEdge], *,
@@ -1299,12 +1320,14 @@ def _participates_in_orientation(
     }
 
 
-def _containment_kind_eq(left: object, right: object) -> bool:
+def _kind_spelling_eq(left: object, right: object) -> bool:
     """One kind spelling, tolerating ONLY a bare vs namespaced spelling.
 
     ``product`` matches ``product-strategy:product``; ``core:Product`` does NOT
     (two different namespaces are different kinds even when the local name
     collides — matching it re-predicated a real ``core:Product`` capture).
+    Case-insensitive: the write gate admits case variants of a declared kind and
+    the projection stores the spelling verbatim.
     """
     a = str(left or "").strip().casefold()
     b = str(right or "").strip().casefold()
@@ -1315,6 +1338,45 @@ def _containment_kind_eq(left: object, right: object) -> bool:
     if ":" in a and ":" in b:
         return False
     return a.rpartition(":")[2] == b.rpartition(":")[2]
+
+
+def _containment_kind_eq(left: object, right: object) -> bool:
+    """One kind spelling, tolerating ONLY a bare vs namespaced spelling.
+
+    ``product`` matches ``product-strategy:product``; ``core:Product`` does NOT
+    (two different namespaces are different kinds even when the local name
+    collides — matching it re-predicated a real ``core:Product`` capture).
+    Delegates to :func:`_kind_spelling_eq` — ONE rule, kept under this name for
+    the containment arm and its existing callers.
+    """
+    return _kind_spelling_eq(left, right)
+
+
+def _declared_kind_spellings(kinds: tuple[str, ...],
+                             declared) -> tuple[str, ...]:
+    """The DECLARED hierarchy kind spellings ``kinds`` can denote, sorted.
+
+    ``pack_hierarchy.plan_hierarchy_edges`` matches on the declared side's own
+    namespaced lowerCamel spelling (``dev:theme``), while a payload kind arrives
+    in any spelling the write gate admits — namespaced, bare (``theme``) or a
+    case variant (``dev:Theme``) — and a one-node/many-kinds endpoint carries
+    several (#11608). Each candidate kind is mapped onto the declared kinds it
+    is equivalent to under :func:`_kind_spelling_eq` (bare vs namespaced,
+    case-folded, never across namespaces), so the ORACLE still does the
+    matching and no second kind table is introduced: the declared spellings come
+    from ``declared`` itself.
+    """
+    declared_kinds: list[str] = []
+    for entry in declared or ():
+        for dk in (entry.from_kind, entry.to_kind):
+            if dk and dk not in declared_kinds:
+                declared_kinds.append(dk)
+    out: list[str] = []
+    for kind in kinds:
+        for dk in declared_kinds:
+            if _kind_spelling_eq(kind, dk) and dk not in out:
+                out.append(dk)
+    return tuple(sorted(out))
 
 
 #: Sentinel for `_containment_orientation(..., declarations=...)`: OMITTED means
@@ -1943,8 +2005,10 @@ def plan_relation_edges(
         # Where the twin wrote NOTHING (refused, or routed to a writer this leg
         # does not call) this statement is the only carrier of the fact, and it
         # falls through to be planned like any other `dependsOn`.
-        src_id, src_kind = _entity_kind(endpoints, src)
-        dst_id, dst_kind = _entity_kind(endpoints, dst)
+        src_id, src_kinds = _entity_kinds(endpoints, src)
+        dst_id, dst_kinds = _entity_kinds(endpoints, dst)
+        src_kind = src_kinds[0] if src_kinds else None
+        dst_kind = dst_kinds[0] if dst_kinds else None
 
         # #14936 (Owner Decision 1, 2026-12-16): `memberOf` (member -> group)
         # normalises onto `hasPart` (group -> member) by reversing its endpoints
@@ -1954,6 +2018,7 @@ def plan_relation_edges(
             _orig_src_kind, _orig_dst_kind = src_kind, dst_kind
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
+            src_kinds, dst_kinds = dst_kinds, src_kinds
             try:
                 from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
             except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
@@ -2019,6 +2084,7 @@ def plan_relation_edges(
         if orientation is not None:
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
+            src_kinds, dst_kinds = dst_kinds, src_kinds
         else:
             managed = (
                 None if _abstain_ownership
@@ -2031,12 +2097,14 @@ def plan_relation_edges(
                 orientation = managed
                 src_id, dst_id = dst_id, src_id
                 src_kind, dst_kind = dst_kind, src_kind
+                src_kinds, dst_kinds = dst_kinds, src_kinds
             else:
                 participates = _participates_in_orientation(predicate, src_kind, dst_kind)
                 if participates is not None:
                     orientation = participates
                     src_id, dst_id = dst_id, src_id
                     src_kind, dst_kind = dst_kind, src_kind
+                    src_kinds, dst_kinds = dst_kinds, src_kinds
                 elif (declared_pairs is not None and containment_rows
                       and (semantics is None or not semantics.strip()
                            or semantics.strip().casefold() == "haspart")):
@@ -2047,13 +2115,41 @@ def plan_relation_edges(
                         if orientation is not None:
                             src_id, dst_id = dst_id, src_id
                             src_kind, dst_kind = dst_kind, src_kind
+                            src_kinds, dst_kinds = dst_kinds, src_kinds
         if orientation is None and _member_of_orientation is not None:
             orientation = _member_of_orientation
 
         # ── 1. a DECLARED hierarchy over the stated pair wins ──────────────
-        planned = plan_hierarchy_edges(
-            [(src_kind, src_id, dst_kind, dst_id)], registry,
-            declared=declared_edges) if declared_edges else []
+        # ⛔ `#11608`: the ORACLE matches on the declared side's exact namespaced
+        # spelling, while the candidate kinds carry whatever spelling the payload
+        # landed with (namespaced, bare, any case — all admitted by the write
+        # gate) and a one-node/many-kinds endpoint carries more than one. Passing
+        # one kind straight through silently missed the declaration on a legal
+        # spelling AND made the plan a function of payload order. Every recorded
+        # kind is therefore mapped onto the declared spellings it can denote and
+        # ALL candidate pairs are offered to the oracle, which still decides. A
+        # match is used only when exactly ONE declared kind pair matched — two
+        # declared pairs through spelling ambiguity is never guessed through and
+        # falls through to the story's own verb.
+        planned = []
+        if declared_edges:
+            _src_spellings = _declared_kind_spellings(src_kinds, declared_edges)
+            _dst_spellings = _declared_kind_spellings(dst_kinds, declared_edges)
+            # Which declared kind PAIRS these candidates denote — read from the
+            # declarations, not from the oracle's output, because the oracle
+            # dedups two declarations of the same predicate before returning and
+            # a spelling ambiguity would then look like a single match.
+            _matched_pairs = tuple(dict.fromkeys(
+                (d.from_kind, d.to_kind) for d in declared_edges
+                if d.from_kind in _src_spellings
+                and d.to_kind in _dst_spellings))
+            if len(_matched_pairs) == 1:
+                _candidates = [(fk, src_id, tk, dst_id)
+                               for fk in _src_spellings for tk in _dst_spellings
+                               if fk == _matched_pairs[0][0]
+                               and tk == _matched_pairs[0][1]]
+                planned = plan_hierarchy_edges(
+                    _candidates, registry, declared=declared_edges)
         if planned:
             # ⛔ ONE statement, at most ONE accounted outcome. A pack may declare
             # a kind pair on BOTH legs, and `plan_hierarchy_edges` returns one
