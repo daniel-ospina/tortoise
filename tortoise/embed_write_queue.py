@@ -68,14 +68,17 @@ _FORK_LOCK = threading.Lock()
 #: Bounded state for the deferred-write freshness guard (#16529):
 #:
 #: * `_WRITE_GEN` is keyed by `(label, key)` and holds
-#:   ``[generation, outstanding_refs]``. A reference is taken by
-#:   :func:`deferred_generation` (when a deferred item is submitted) and
-#:   released by :func:`release_deferred_generation` (when that item lands or is
-#:   declined); the entry is dropped at zero refs, so the map is bounded by the
-#:   number of OUTSTANDING deferred items (bounded by the queue size), never by
-#:   the universe of nodes a long-lived server has written. Evicting by cap was
-#:   wrong: an evicted key read generation 0, so an older deferred item matched
-#:   it and overwrote a newer fallback vector.
+#:   ``[current_generation, outstanding_refs, last_completed, pending_tokens]``
+#:   (#17955). A claim appends its token to ``pending_tokens`` and takes a
+#:   reference; :func:`release_deferred_generation` removes it and drops the
+#:   entry at zero pending claims, so the map is bounded by the number of
+#:   OUTSTANDING writes (bounded by the queue size), never by the universe of
+#:   nodes a long-lived server has written. ``failed=True`` removes a claim
+#:   whose row write rolled back before commit, restoring the prior
+#:   authoritative token (``max(last_completed, pending[-1])``); a normal
+#:   release keeps a completed newer token authoritative while older work is
+#:   still pending. Evicting by cap was wrong: an evicted key read generation 0,
+#:   so an older deferred item matched it and overwrote a newer fallback vector.
 #: * the write locks are a FIXED striped table, not one lock per key: a
 #:   per-key dict would itself grow without bound. 64 stripes keep unrelated
 #:   entities from stalling each other in practice with a constant footprint.
@@ -130,6 +133,43 @@ def key_guard(label: str, key_value: str) -> Any:
     return _key_lock((label, key_value))
 
 
+def _current_generation_unlocked(entry: list[Any] | None) -> int | None:
+    """Latest authoritative token in a ``[current, refs, completed, pending]`` entry."""
+    if entry is None:
+        return None
+    pending = entry[3]
+    completed = entry[2]
+    newest_pending = pending[-1] if pending else None
+    if completed is None:
+        return newest_pending
+    if newest_pending is None:
+        return completed
+    return max(completed, newest_pending)
+
+
+def is_current_generation(label: str, key_value: str,
+                          generation: int | None) -> bool:
+    """Whether ``generation`` is still the key's latest claimed write token.
+
+    Used by deferred landers (the #17955 record-column path) that check
+    freshness under :func:`key_guard` before writing, mirroring
+    :func:`apply_deferred_embedding`'s process-local ordering guard.
+    """
+    if generation is None:
+        return True
+    with _WRITE_GEN_LOCK:
+        current = _current_generation_unlocked(
+            _WRITE_GEN.get((label, key_value)))
+    return current is not None and generation == current
+
+
+def current_deferred_generation(label: str, key_value: str) -> int | None:
+    """The latest authoritative token for a key, or ``None`` (#17955)."""
+    with _WRITE_GEN_LOCK:
+        return _current_generation_unlocked(
+            _WRITE_GEN.get((label, key_value)))
+
+
 def deferred_generation(label: str, key_value: str) -> int:
     """Claim the next write token for one node (call BEFORE clear/MERGE).
 
@@ -148,24 +188,50 @@ def deferred_generation(label: str, key_value: str) -> int:
     with _key_lock(key), _WRITE_GEN_LOCK:
         entry = _WRITE_GEN.get(key)
         if entry is None:
-            entry = [0, 0]
+            # [current, refs, last_completed, pending_tokens]
+            entry = [0, 0, None, []]
             _WRITE_GEN[key] = entry
         token = next(_GEN_SEQ)
-        entry[0] = token
         entry[1] += 1
+        entry[3].append(token)
+        entry[0] = _current_generation_unlocked(entry) or 0
         return token
 
 
-def release_deferred_generation(label: str, key_value: str) -> None:
-    """Drop one outstanding deferred item's reference to a key's generation."""
+def release_deferred_generation(
+        label: str, key_value: str, *,
+        generation: int | None = None, failed: bool = False) -> None:
+    """Drop one outstanding deferred item's reference to a key's generation.
+
+    ``generation`` names the claim being released (preferred so concurrent
+    claims cannot release someone else's token). ``failed=True`` means that
+    claim's row write FAILED/rolled back before commit, so the key's prior
+    authoritative token is restored rather than leaving the failed newer token
+    permanently newest (which would silently strand an older committed
+    deferred vector). A normal release retains the released token as the
+    latest completed marker while an older claim is still outstanding.
+    """
     key = (label, key_value)
     with _WRITE_GEN_LOCK:
         entry = _WRITE_GEN.get(key)
         if entry is None:
             return
-        entry[1] -= 1
-        if entry[1] <= 0:
+        pending = entry[3]
+        released_token = generation
+        if generation is not None:
+            if generation in pending:
+                pending.remove(generation)
+        elif pending:
+            released_token = pending.pop()
+        if released_token is not None and not failed:
+            completed = entry[2]
+            if completed is None or released_token > completed:
+                entry[2] = released_token
+        entry[1] = len(pending)
+        if not pending:
             del _WRITE_GEN[key]
+            return
+        entry[0] = _current_generation_unlocked(entry) or 0
 
 
 def reset_repair_hint() -> None:

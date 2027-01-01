@@ -17438,6 +17438,13 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 owner = current_load_owner()
             reference = time.monotonic()
             exempted = False
+
+            # A deferred capture can arrive directly or via the generic
+            # dispatcher, which strips whitespace before looking up the name.
+            target = arguments.get("name") if self.name == "tortoise_write_tool" else self.name
+            pool = ("mcp-capture" if isinstance(target, str) and target.strip() == "capture_session"
+                    else "write")
+
             def _run_on_write_lane():
                 # Mark already on the interactive-write bulkhead so `_quota_gated`
                 # runs inline instead of paying a second thread hop onto
@@ -17459,7 +17466,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                     result = await _mon.run_control_plane_call(
                         submitted,
                         op=f"mcp.write.{self.name}",
-                        pool="write",
+                        pool=pool,
                         timeout=bound,
                     )
                     break
@@ -17487,7 +17494,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                         result = await _mon.reawait_control_plane_call(
                             exc.in_flight,
                             op=f"mcp.write.{self.name}",
-                            pool="write",
+                            pool=pool,
                             timeout=bound,
                         )
                         break

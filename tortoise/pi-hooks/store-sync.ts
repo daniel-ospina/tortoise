@@ -78,20 +78,24 @@
  *    deliberately not capped: examination is O(1) per file, and a cap there
  *    would starve later files behind an alphabetically-early backlog.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
-  existsSync,
+  mkdirSync,
   openSync,
-  readFileSync,
+  fstatSync,
+  unlinkSync,
+  writeFileSync,
   readdirSync,
   readSync,
   statSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 
 import {
   buildCapturePayload,
+  MAX_TURNS,
+  REQUEST_TIMEOUT_MS,
   deriveMachineId,
   extractTurns,
   loadProjectRouting,
@@ -124,6 +128,8 @@ export const MAX_ATTEMPTS = BACKOFF_MS.length;
  *  work without limit. The remainder is drained by the NEXT run, by design. */
 export const MAX_FILES_PER_RUN = 50;
 export const MAX_REQUESTS_PER_RUN = 200;
+const SWEEP_BUDGET_MS = 30_000;
+const SATURATION_LIMIT = 2;
 
 /** HTTP codes that will never succeed for the same bytes. Retrying them
  *  forever is the head-of-line block piece 11 exists to end. */
@@ -196,6 +202,8 @@ export interface ScanResult {
   headerSha?: string;
   /** Parsed entries: complete lines only. */
   entries: Array<Record<string, unknown>>;
+  window: WindowEntry[];
+  turns: Turn[];
   /** Index in `entries` of the header (0 for a well-formed Pi file). */
   headerIndex: number;
   partial: boolean;
@@ -205,46 +213,106 @@ export interface ScanResult {
 /** Read a session file from byte 0 as entries. Used to build the turn WINDOW
  *  (a window is a whole-file property: a branch can be abandoned by a later
  *  entry, which no incremental delta can reveal on its own). */
-export function scanSessionFile(path: string): ScanResult {
-  const buf = readFileSync(path);
-  const chunk = readCompleteLines(buf, 0);
+export function scanSessionFile(path: string, expired = () => false): ScanResult {
   const entries: Array<Record<string, unknown>> = [];
+  const messages = new Map<Record<string, unknown>, { offset: number; length: number }>();
+  const turns: Turn[] = [];
   let headerIndex = -1;
   let headerId: string | undefined;
   let headerSha: string | undefined;
-  let seen = 0;
-  // Re-derive line offsets so the header sha is over the header LINE, not the
-  // whole prefix.
-  const lines = buf.toString("utf8").split("\n");
-  for (const raw of lines) {
-    seen += Buffer.byteLength(raw, "utf8") + 1;
-    if (seen > chunk.nextOffset) break; // the partial tail (or EOF)
-    const t = raw.trim();
-    if (!t) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(t);
-    } catch {
-      continue; // a malformed interior line is skipped; it cannot be re-read
+  let nextOffset = 0;
+  const fd = openSync(path, "r");
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  let parts: Buffer[] = [];
+  let position = 0;
+  try {
+    // Read the opening snapshot even if the writer keeps appending.
+    const { size, dev, ino, mtimeMs } = fstatSync(fd);
+    while (position < size) {
+      if (expired()) throw new SweepBudgetExpired();
+      const length = readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
+      if (!length) break;
+      const chunk = buffer.subarray(0, length);
+      let start = 0;
+      while (start < length) {
+        const newline = chunk.indexOf(0x0a, start);
+        if (newline < 0) {
+          parts.push(Buffer.from(chunk.subarray(start)));
+          break;
+        }
+        const tail = chunk.subarray(start, newline);
+        const line = parts.length ? Buffer.concat([...parts, tail]) : tail;
+        parts = [];
+        start = newline + 1;
+        const offset = nextOffset;
+        nextOffset = position + start;
+        const text = line.toString("utf8").trim();
+        if (!text) continue;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          continue;
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        const rec = parsed as Record<string, unknown>;
+        const entry = {
+          id: rec.id,
+          parentId: rec.parentId,
+          type: rec.type,
+          timestamp: rec.timestamp,
+          firstKeptEntryId: rec.firstKeptEntryId,
+          cwd: rec.type === "session" ? rec.cwd : undefined,
+        };
+        if (headerIndex === -1 && rec.type === "session") {
+          headerIndex = entries.length;
+          if (typeof rec.id === "string" && rec.id) headerId = rec.id;
+          headerSha = createHash("sha256").update(text).digest("hex");
+        }
+        const message = rec.message as Record<string, unknown> | undefined;
+        if (rec.type === "message" && (message?.role === "user" || message?.role === "assistant")) {
+          messages.set(entry, { offset, length: nextOffset - offset - 1 });
+        }
+        entries.push(entry);
+      }
+      position += length;
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-    const rec = parsed as Record<string, unknown>;
-    if (headerIndex === -1 && rec.type === "session") {
-      headerIndex = entries.length;
-      if (typeof rec.id === "string" && rec.id) headerId = rec.id;
-      headerSha = createHash("sha256").update(t).digest("hex");
+    // Only materialize captured text after the active branch is known.
+    const window = activeBranch(entries);
+    for (let i = window.length - 1; i >= 0 && turns.length < MAX_TURNS; i -= 1) {
+      if (expired()) throw new SweepBudgetExpired();
+      const span = messages.get(window[i].entry);
+      if (!span) continue;
+      const line = Buffer.allocUnsafe(span.length);
+      let read = 0;
+      while (read < line.length) {
+        if (expired()) throw new SweepBudgetExpired();
+        const count = readSync(fd, line, read, Math.min(buffer.length, line.length - read), span.offset + read);
+        if (!count) throw new Error("session changed during scan");
+        read += count;
+      }
+      const record = JSON.parse(line.toString("utf8").trim());
+      if (record?.id !== window[i].id) throw new Error("session changed during scan");
+      const [turn] = extractTurns([record]);
+      if (turn) turns.push(turn);
     }
-    entries.push(rec);
+    const after = fstatSync(fd);
+    // Growth past the opening snapshot is ordinary: a live Pi session appends
+    // while we scan, and this scan only ever reads [0, size). A shrink or a
+    // same-size in-place rewrite means the bytes behind the cursor are not the
+    // file we indexed, so refuse those instead.
+    if (after.size < size || after.dev !== dev || after.ino !== ino
+        || (after.size === size && after.mtimeMs !== mtimeMs)) {
+      throw new Error("session changed during scan");
+    }
+    turns.reverse();
+    return { headerId, headerSha, entries, window, turns, headerIndex, partial: nextOffset < position, nextOffset };
+  } finally {
+    closeSync(fd);
   }
-  return {
-    headerId,
-    headerSha,
-    entries,
-    headerIndex,
-    partial: chunk.partial,
-    nextOffset: chunk.nextOffset,
-  };
 }
+
+class SweepBudgetExpired extends Error {}
 
 export interface WindowEntry {
   id?: string;
@@ -477,6 +545,7 @@ export interface SyncOptions {
   files?: string[];
   maxFiles?: number;
   maxRequests?: number;
+  budgetMs?: number;
   apiKey?: string;
   apiUrl?: string;
   fetchImpl?: FetchLike;
@@ -524,6 +593,7 @@ export interface RunReceipt {
   dropped: number;
   deadLettered: number;
   requests: number;
+  stopped?: "already_running" | "budget" | "saturated";
   cursorRecovered?: string;
   cursorWriteError?: string;
   deadLetters: DeadLetter[];
@@ -531,30 +601,49 @@ export interface RunReceipt {
   dryRun: boolean;
 }
 
-function defaultListFiles(root: string): string[] {
-  const out: string[] = [];
-  const walk = (dir: string, depth: number): void => {
-    if (depth > 3) return;
-    let names: string[];
+function* defaultListFiles(
+  root: string,
+  expired: () => boolean,
+  after: string[] = [],
+): Generator<string> {
+  // Resume in directory traversal order, skipping completed subtrees without
+  // opening them. Wrap once so a changed or initially oversized file is retried.
+  const boundary = after.join("\0");
+  function* walk(dir: string, depth: number, prefix: string, wrap: boolean): Generator<string> {
+    if (depth > 3 || expired()) return;
+    let entries;
     try {
-      names = readdirSync(dir).sort();
+      entries = readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
-    for (const name of names) {
-      const full = join(dir, name);
-      let st;
-      try {
-        st = statSync(full);
-      } catch {
-        continue;
+    entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const entry of entries) {
+      if (expired()) return;
+      const key = prefix + entry.name;
+      if (wrap && key > boundary) return;
+      const full = join(dir, entry.name);
+      const directory = entry.isDirectory() || (entry.isSymbolicLink() && statDirectory(full));
+      if (directory) {
+        const nextPrefix = key + "\0";
+        if (wrap || key > boundary || boundary.startsWith(nextPrefix)) {
+          yield* walk(full, depth + 1, nextPrefix, wrap);
+        }
+      } else if (entry.name.endsWith(".jsonl") && (wrap || key > boundary)) {
+        yield full;
       }
-      if (st.isDirectory()) walk(full, depth + 1);
-      else if (name.endsWith(".jsonl")) out.push(full);
     }
-  };
-  walk(root, 0);
-  return out;
+  }
+  yield* walk(root, 0, "", false);
+  if (boundary && !expired()) yield* walk(root, 0, "", true);
+}
+
+function statDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** Classify a response for the cursor decision. Only a 2xx advances it. */
@@ -575,10 +664,48 @@ export function classifyStatus(status: number | undefined): "advance" | "permane
   return "retain"; // 5xx / anything else: the moment, not the bytes
 }
 
+/**
+ * Publish our unique claim before looking for any live peer. A later
+ * contender must see an active sweep's claim. Simultaneous contenders can
+ * both defer, which is safe because the next invocation can retry.
+ */
+function claimSweep(cursorDir: string): (() => void) | undefined {
+  mkdirSync(cursorDir, { recursive: true, mode: 0o700 });
+  const name = `.sweep-${process.pid}-${randomUUID()}.lock`;
+  const path = join(cursorDir, name);
+  writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+  const release = () => unlinkSync(path);
+  let acquired = false;
+  try {
+    for (const other of readdirSync(cursorDir)) {
+      if (other === name) continue;
+      // The CLI owns its claim across the Python drains and worker startup.
+      // Our own published claim continues to protect the cursor if it crashes.
+      if (other === process.env.TORTOISE_STORE_SYNC_PARENT_CLAIM
+          && other.startsWith(`.sweep-${process.ppid}-`)) continue;
+      const match = /^\.sweep-([1-9]\d*)-[0-9a-f-]{36}\.lock$/.exec(other);
+      if (!match) continue;
+      try {
+        process.kill(Number(match[1]), 0);
+        return undefined;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ESRCH") return undefined;
+      }
+      // This claim's unique name is never reused by another process.
+      try {
+        unlinkSync(join(cursorDir, other));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
+    acquired = true;
+    return release;
+  } finally {
+    if (!acquired) release();
+  }
+}
+
 export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
-  const now = options.now ?? (() => Date.now());
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
-  const log = options.log ?? (() => {});
   const dryRun = options.dryRun === true;
   const receipt: RunReceipt = {
     files: [],
@@ -594,6 +721,41 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
     dryRun,
   };
 
+  let release: (() => void) | undefined;
+  if (!dryRun) {
+    try {
+      release = claimSweep(options.cursorDir);
+    } catch (err) {
+      // Match the Python twin: an unwritable cursor dir is a reported
+      // cursorWriteError, never a thrown stack with no receipt.
+      receipt.cursorWriteError = err instanceof Error ? err.message : String(err);
+      return receipt;
+    }
+    if (!release) {
+      receipt.stopped = "already_running";
+      return receipt;
+    }
+  }
+  try {
+    return await sweep(options, receipt);
+  } finally {
+    release?.();
+  }
+}
+
+async function sweep(options: SyncOptions, receipt: RunReceipt): Promise<RunReceipt> {
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
+  const log = options.log ?? (() => {});
+  const { dryRun } = receipt;
+  const deadline = performance.now() + (options.budgetMs ?? SWEEP_BUDGET_MS);
+  const remaining = () => Math.floor(deadline - performance.now());
+  const expired = () => {
+    if (remaining() > 0) return false;
+    receipt.stopped ??= "budget";
+    return true;
+  };
+  let saturation = 0;
   const loaded = loadCursor(options.cursorDir);
   if (loaded.recovered && loaded.error) {
     receipt.cursorRecovered = loaded.error;
@@ -629,9 +791,8 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
   }
 
   const excludeSessionId = options.excludeSessionId;
-  const candidates = (options.files ?? defaultListFiles(options.sessionDir))
-    .filter((p) => existsSync(p))
-    .filter((p) => !excludeSessionId || !p.includes(excludeSessionId));
+  const candidates = options.files ?? defaultListFiles(options.sessionDir, expired, state.scanAfter);
+  let lastPath: string | undefined;
   const maxFiles = options.maxFiles ?? MAX_FILES_PER_RUN;
   const maxRequests = options.maxRequests ?? MAX_REQUESTS_PER_RUN;
 
@@ -640,8 +801,11 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
   // would re-examine the same up-to-date prefix forever and starve the tail.
   let shippedThisRun = 0;
   for (const path of candidates) {
+    if (receipt.stopped || expired()) break;
     if (receipt.requests >= maxRequests) break;
     if (shippedThisRun >= maxFiles) break;
+    if (excludeSessionId && path.includes(excludeSessionId)) continue;
+    lastPath = path;
     // Progress is persisted PER FILE: the enclosing CLI kills the worker on a
     // timeout, and a single end-of-run save would discard every advance made
     // before the kill — the sweep would then never get past its first file.
@@ -688,11 +852,13 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
     }
     let scan: ScanResult;
     try {
-      scan = scanSessionFile(path);
+      scan = scanSessionFile(path, expired);
     } catch (err) {
+      if (err instanceof SweepBudgetExpired) break;
       receipt.errors.push(`${path}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
+    if (expired()) break;
     // The FULL scan is authoritative for the plan: it can find a session header
     // that is not the first line, which the header-only read cannot — and it is
     // the only place that knows where the last COMPLETE line ends, which is the
@@ -772,8 +938,7 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
       writeGraphPresent: fileRouting?.writeGraphPresent,
       writeGraph: fileRouting?.writeGraph ?? null,
     };
-    const window = activeBranch(scan.entries);
-    const turns = windowTurns(window);
+    const { window, turns } = scan;
     const priorDelivered = prior?.delivered ?? 0;
     if (!turns.length) {
       // Nothing shippable yet (only a user message so far, or an empty
@@ -970,10 +1135,11 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
     // schedule from 0 — otherwise every restart pays the full budget again.
     const startAttempt = Math.min(prior?.failures ?? 0, BACKOFF_MS.length - 1);
     for (let i = startAttempt; i < BACKOFF_MS.length; i += 1) {
-      if (receipt.requests >= maxRequests) break;
+      const timeout = Math.min(REQUEST_TIMEOUT_MS, remaining());
+      if (expired() || receipt.requests >= maxRequests) break;
       attempts += 1;
       receipt.requests += 1;
-      const res = await postCapture(fileCfg, payload, (options.fetchImpl ?? (fetch as unknown)) as never);
+      const res = await postCapture(fileCfg, payload, (options.fetchImpl ?? (fetch as unknown)) as never, timeout);
       lastStatus = res.ok ? 200 : res.status;
       lastError = res.ok ? undefined : res.detail;
       decision = classifyStatus(res.ok ? 200 : res.status);
@@ -1011,8 +1177,21 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
         i = Math.max(i - 1, 0);
         continue;
       }
+      const overloaded = lastStatus === 429 || lastStatus === 503 || lastStatus === 504
+        || (lastStatus === undefined && lastError?.startsWith("timed out"));
+      saturation = overloaded ? saturation + 1 : 0;
+      if (overloaded && (saturation >= SATURATION_LIMIT || (!res.ok && res.retry_after_s))) {
+        receipt.stopped = "saturated";
+        break;
+      }
       if (decision !== "retain" || res.ok) break;
-      if (i < BACKOFF_MS.length - 1) await sleep(BACKOFF_MS[i]);
+      if (i < BACKOFF_MS.length - 1 && receipt.requests < maxRequests) {
+        if (BACKOFF_MS[i] >= remaining()) {
+          receipt.stopped = "budget";
+          break;
+        }
+        await sleep(BACKOFF_MS[i]);
+      }
     }
 
     if (decision === "advance") {
@@ -1090,6 +1269,8 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
       continue;
     }
 
+    if (!attempts) break;
+
     // Retained: the cursor does NOT move. The batch survives the restart, and
     // the attempt counter is persisted so N restarts do not multiply retries
     // (piece 11) — the next run starts its schedule where this one left off
@@ -1126,7 +1307,14 @@ export async function runStoreSync(options: SyncOptions): Promise<RunReceipt> {
   if (!dryRun) {
     // `prune` drops rows for session files that no longer exist, so the cursor
     // store cannot grow without bound and every checkpoint stays O(live files).
-    const saved = saveCursor(options.cursorDir, state, { prune: true });
+    if (!options.files) {
+      if ((receipt.stopped === "budget" || receipt.stopped === "saturated") && lastPath) {
+        state.scanAfter = relative(options.sessionDir, lastPath).split(sep);
+      } else if (!receipt.stopped) {
+        delete state.scanAfter;
+      }
+    }
+    const saved = saveCursor(options.cursorDir, state, { prune: !receipt.stopped });
     if (!saved.ok) receipt.cursorWriteError = saved.error;
   }
   receipt.deadLetters = readDeadLetters(options.cursorDir);

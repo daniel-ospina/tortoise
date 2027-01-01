@@ -166,7 +166,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from ._record_errors import StaleSourceRevisionError, _RetryableAnalyticTxError
+from ._record_errors import StaleSourceRevisionError, _AppendVetoedError, _RetryableAnalyticTxError
 
 LOGGER = logging.getLogger(__name__)
 _ANALYTIC_PRE_WRITE_GUARD: ContextVar[Callable[[Mapping[str, Any]], None] | None] = ContextVar(
@@ -990,7 +990,7 @@ def write(event: Mapping[str, Any], *,
                 _session_delivery.reset(session_token)
                 _source_delivery.reset(token)
     except Exception as exc:
-        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
+        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError, _AppendVetoedError)):
             if not journal_skipped and log is not None and event.get("event_id"):
                 _rb_ev_id = str(event["event_id"])
                 _rb_ok = _rollback_uncommitted_journal_event(log, _rb_ev_id)

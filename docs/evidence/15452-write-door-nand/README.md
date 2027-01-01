@@ -110,14 +110,20 @@ as parity. The seam compares `answer` sets (`tokens − subject_vocab −
 ANSWER_FILLER`), because a scope already knows both sides share a subject; the door
 has no subject vocabulary and compares the FULL statements, so it is stricter.
 Measured divergence: *"Renewal is replaceable"* / *"The Acme renewal is not
-replaceable"* is `contradiction` inside a scope and `False` at the door. One named
-recall gap follows from that strictness, and it is **left open rather than papered
-over**:
+replaceable"* is `contradiction` inside a scope and `False` at the door. Two named
+recall gaps are **left open rather than papered over** — the first follows from that
+strictness, the second from the ordered comparison the door uses (`#17918`):
 
 - a contest stated with extra content on one side (`…causes deadline slips in
   checkout` / `…does not cause deadline slips`) does not localise.
+- a contest whose remainders hold the SAME tokens in a different order does not
+  localise (`#17918`): the remainders are compared IN ORDER, because a token bag
+  cannot see which side is the subject and which the object — *"Red is the right
+  palette"* / *"The right palette is not red"* is `(False, frozenset())`. The
+  ordered comparison is what stops a reversed-role pair (*"Alice does supervise
+  Bob"* / *"Bob does not supervise Alice"*) from being announced as a NAND.
 
-✅ The SECOND gap this section carried — contractions — is now CLOSED, and by the fix
+✅ The THIRD gap this section carried — contractions — is now CLOSED, and by the fix
 this paragraph named rather than by a drive-by: `#15645` expands contractions in the
 SHARED tokeniser (`CONTRACTIONS` + the general `n't` arm, applied by `_tokenise`, which
 feeds `_content_tokens`), so `can't` is `can · not` for every cue consumer instead of
