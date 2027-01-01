@@ -565,9 +565,27 @@ def test_bm25_arm_keeps_the_newest_match_in_its_own_window():
         graph, QUERY, limit=25, excluded_statuses=()) if pid != fresh]
     assert others, "FIXTURE NOT REACHED: no look-alike to restamp"
     restamped = min(others)
+    # Derive the "newer" stamp from the fresh row rather than freezing a
+    # literal: a hardcoded date quietly expires and reds the d14 leg on the
+    # calendar date it passes (#9127). One hour later preserves both the tie's
+    # string comparison and the writer's own UTC suffix spelling.
+    from datetime import datetime, timedelta
+
+    fresh_stamp = graph.query(
+        "MATCH (n:Point {id:$i}) RETURN n.updatedAt",
+        params={"i": fresh},
+    ).result_set[0][0]
+    restamped_stamp = (
+        datetime.fromisoformat(fresh_stamp) + timedelta(hours=1)
+    ).isoformat()
+    assert restamped_stamp > fresh_stamp, (
+        "the derived restamp must sort NEWER than the fresh point's updatedAt "
+        f"under the tie's string comparison: {restamped_stamp!r} vs "
+        f"{fresh_stamp!r}"
+    )
     graph.query(
-        "MATCH (n:Point {id:$i}) SET n.updatedAt = '2027-01-01T00:00:00Z'",
-        params={"i": restamped})
+        "MATCH (n:Point {id:$i}) SET n.updatedAt = $t",
+        params={"i": restamped, "t": restamped_stamp})
     ids2 = [pid for pid, _ in run_bm25_query(
         graph, QUERY, limit=5, excluded_statuses=())]
     assert ids2 and ids2[0] == restamped, (
