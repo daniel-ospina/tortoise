@@ -7,6 +7,10 @@ class StaleSourceRevisionError(RuntimeError):
     """A fenced analytic write was refused because a newer source revision exists."""
 
 
+class OutcomeSinkRecordUnavailableError(RuntimeError):
+    """A transactional outcome write required a record-owned ordinal, but none was active."""
+
+
 class _RetryableAnalyticTxError(RuntimeError):
     """A retryable PG error occurred on a borrowed analytic transaction.
 

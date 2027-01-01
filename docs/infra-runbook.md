@@ -1007,6 +1007,9 @@ The body carries
             "code": "capture_capacity_saturated", "retry_after": 30,
             "intake": {"enabled": true, "accepted": 0, "completed": 0, "failed": 0,
                        "rearmed": 0, "deferred": 0, "enrolled": 0,
+                       "accept_failures": 0,
+                       "last_accept_failure_at": null,
+                       "last_accept_failure_code": null,
                        "rearm_failures": 0,
                        "last_failure_at": null, "last_failure_code": null,
                        "last_failure_status": null},
@@ -1028,7 +1031,15 @@ tenants; the full text is in the drain's server-side log line, #14707 review F1)
 terminal — a row parked on an org condition (quota, recording off) is put back in the queue after
 `CAPTURE_INTAKE_REARM_AFTER_S` (30 min for the first three re-arms, then the single slow tier
 `CAPTURE_INTAKE_REARM_SLOW_AFTER_S`, 6 h — two tiers, measured from `failed_at`, not a doubling curve). `deferred` counts
-conditions requeued WITHOUT spending an attempt (a busy box, not a broken item) and `enrolled` counts
+conditions put back WITHOUT spending an attempt (a busy box, not a broken item) — and read it as a
+DEFERRAL EVENT count, not a turn count: a drain pass that yields under host pressure bumps it without
+claiming or requeuing any row (one tenant + a 60 s sweep climbs it about once a minute while
+`completed` stays flat, which is the signature of a saturated host; #17817). `accept_failures` /
+`last_accept_failure_at` / `last_accept_failure_code` are the over-capacity ACCEPT door's own fault
+channel: a `503 capture_intake_unavailable` that could not land a `202`, counted separately from
+`failed` (which counts PARKED drain items) and published as a curated class only — so `accepted: 0`
+beside breached `/v1/sessions` requests reads as "the door ran and failed" rather than "the door
+never ran". `enrolled` counts
 accepted turns recovered from the staging volume by the recovery pass — a non-zero `enrolled` means a
 queue index was lost (a rebuild, a restart) and the bodies rebuilt it. A parked turn is also answerable
 per tenant at the `status_url` the `202` returned (`extraction.phase: "failed"` with a scrubbed reason
@@ -1040,6 +1051,19 @@ not store faults — this is the counter that separates them.
 ⛔ **It is REPORTED, never folded into `status`** — the same rule as `wait_bound_breaches`. A full
 gate refuses `POST /v1/sessions` while every other route (including `/health`) is healthy; restarting
 the process would neither drain the extractions holding the slots nor clear a burst of arrivals.
+
+**`/health.capture_stages` (#17817, Task 8)** is the capture ACK path's own stage attribution — the
+`write_stages` block only sees the RECORD side, so a `record_write` p95 of ~2 s beside a caller-visible
+10 s ack could not say where the rest went. It carries a bounded rolling window (`n` cumulative;
+p50/p95/max from the latest 128 samples) for: `impl_entry` (transport budget already spent when the
+handler reached the capture door), `capture_total` / `gate_only_total` (the door's own wall time,
+one POPULATION per door arm so a fast passing preflight and a full capture never share one
+percentile window; `errors` counts refusals and errors — the gate_only SUCCESS sentinel is not an
+error), `gates` / `gates_preflight` (entry gates to the first-write
+boundary), and per record leg `session_queue` / `session_run`, `event_queue` / `event_run`,
+`source_queue` / `source_run` plus `embedding_run` — the QUEUE half being the capture-write pool's
+wait before the worker starts (shared by 16 admitted captures against 4 workers). Additive and
+reported only, never folded into `status`.
 
 Four properties, because each is a different misread:
 

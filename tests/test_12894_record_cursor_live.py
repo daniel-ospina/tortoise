@@ -743,7 +743,7 @@ def test_the_replay_path_keeps_its_idempotent_position_write(schema, tenant, app
     """
     org, graph = tenant
     with app.cursor() as cur:
-        cur.execute(rp.TENANT_GUC_SQL, (org,))
+        cur.execute(rp.TENANT_GUC_SQL, (org, graph))
         cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org,))
     rp.replay([RECORD], app, org_id=org, graph_id=graph, start_seq=1)
     rp.replay([RECORD], app, org_id=org, graph_id=graph, start_seq=1)
@@ -2360,6 +2360,187 @@ def test_a_divergent_journal_position_is_refused_not_renumbered(
         "the refused write left a position row behind")
     assert _counter(schema, org, graph) == (3, "active"), (
         "the refused write did not roll the allocation back")
+
+
+def test_the_combined_prologue_runs_one_round_trip_on_real_postgres(
+        schema, tenant, app):
+    """#14524: ONE blocking call carries set_config + read-back + posture + cursor.
+
+    A counting wrapper around a real app-role connection proves the combined
+    SQL is valid against Postgres, that its cold row is decoded, and that the
+    legacy separate verify (`TENANT_SCOPE_SQL`) and presence probe
+    (`CURSOR_PRESENCE_SQL`) are NOT executed.
+    """
+    org, graph = tenant
+    record = {
+        "type": "PointAdded",
+        "ts": "2026-01-01T00:00:00Z",
+        "id": "p-14524-prologue",
+        "point": {"id": "p-14524-prologue", "content": "round trip",
+                  "pointKind": "claim"},
+    }
+    executed: list[str] = []
+
+    class _CountingCursor:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, params=None):
+            executed.append(sql)
+            return self._inner.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    class _CountingConnection:
+        autocommit = False
+
+        def cursor(self):
+            return _CountingCursor(app.cursor())
+
+        def __getattr__(self, name):
+            return getattr(app, name)
+
+    conn = _CountingConnection()
+    policy = rp.replay_plan([record], org_id=org, graph_id=graph, start_seq=1,
+                            live_write=True)
+    report = rp.replay([record], conn, org_id=org, graph_id=graph,
+                       start_seq=1, position=True, live_write=True)
+    app.commit()
+    assert report.events == 1
+    assert executed[0] == rp.TENANT_GUC_SQL
+    assert rp.TENANT_SCOPE_SQL not in executed
+    assert rp.CURSOR_PRESENCE_SQL not in executed
+    assert executed[1:] == [statement.sql for statement in policy], (
+        "the combined prologue must be followed by replay_plan's statements in "
+        f"their declared order: {[sql[:60] for sql in executed]}")
+
+
+def test_the_combined_kind_relation_sync_moves_a_stale_edge_on_real_postgres(
+        schema, tenant, app):
+    """#14524: the one-statement kind-edge DELETE+INSERT CTE keeps the semantics.
+
+    A point's kind revision must delete the stale HAS_KIND edge and insert the
+    new one in a single round trip — not two.
+    """
+    from tortoise.skos_kind_resolver import resolve_kind_concept_id
+
+    org, graph = tenant
+    statement_cid = resolve_kind_concept_id("statement", table="point")
+    observation_cid = resolve_kind_concept_id("observation", table="point")
+    with schema.cursor() as cur:
+        cur.execute(
+            "INSERT INTO public.concept_scheme "
+            "(org_id, graph_id, id, slug, role, title) "
+            "VALUES (%s, %s, 'scheme-14524', 'scheme-14524', 'kind', 'Kind') "
+            "ON CONFLICT DO NOTHING", (org, graph))
+        for cid in (statement_cid, observation_cid):
+            cur.execute(
+                "INSERT INTO public.node_identity "
+                "(org_id, graph_id, node_label, node_key) "
+                "VALUES (%s, %s, 'Concept', %s) ON CONFLICT DO NOTHING",
+                (org, graph, cid))
+            cur.execute(
+                "INSERT INTO public.concept "
+                "(org_id, graph_id, node_key, id, scheme_id, slug, pref_label) "
+                "VALUES (%s, %s, %s, %s, 'scheme-14524', %s, %s) "
+                "ON CONFLICT DO NOTHING",
+                (org, graph, cid, cid, cid, cid))
+    point_id = "p-14524-kind"
+    rp.replay([{
+        "type": "PointAdded", "ts": "2026-01-01T00:00:00Z", "id": point_id,
+        "point": {"id": point_id, "content": "c", "pointKind": "statement"},
+    }], app, org_id=org, graph_id=graph, start_seq=1, live_write=True)
+    rp.replay([{
+        "type": "PointRevised", "ts": "2026-01-02T00:00:00Z", "id": point_id,
+        "pointKind": "observation",
+    }], app, org_id=org, graph_id=graph, start_seq=2, live_write=True)
+    app.commit()
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT tgt_key FROM public.relation WHERE org_id = %s AND "
+            "graph_id = %s AND rel_type = 'HAS_KIND' AND src_key = %s",
+            (org, graph, point_id))
+        targets = [row[0] for row in cur.fetchall()]
+    assert targets == [observation_cid], targets
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT kind_concept_id FROM public.point WHERE org_id = %s AND "
+            "graph_id = %s AND node_key = %s", (org, graph, point_id))
+        assert cur.fetchone()[0] == observation_cid
+
+
+def test_a_divergent_record_in_a_live_write_batch_leaves_only_its_rows_unwritten(
+        schema, tenant, app, monkeypatch):
+    """#14524 acceptance: a batch of live writes with ONE diverging record.
+
+    #14524's fix reduces per-record round trips WITHOUT batching records into
+    one transaction, so the cutover divergence guard stays per-record: the
+    diverging write's allocation rolls back and it leaves no layer or position
+    rows, while its neighbours in the same batch still apply.
+    """
+    org, graph = tenant
+    _append_positions(schema, org, graph, [1, 2, 3])
+    _seed_and_arm(app, org, graph, 3)
+    _arm_door(monkeypatch, flag=True)
+
+    def record(point_id: str) -> dict:
+        return {
+            "type": "PointAdded",
+            "ts": "2026-01-01T00:00:00Z",
+            "id": point_id,
+            "point": {"id": point_id, "content": f"claim {point_id}",
+                      "pointKind": "claim"},
+        }
+
+    good_a = rw.write_live_record(record("p-14524-a"), durable=True, seq=4,
+                                  tenant=(org, graph))
+    assert good_a is not None and good_a.applied, good_a
+    diverging = rw.write_live_record(record("p-14524-b"), durable=True, seq=99,
+                                     tenant=(org, graph))
+    assert diverging is not None and not diverging.applied, (
+        f"the divergent record applied instead of refusing: {diverging!r}")
+    good_c = rw.write_live_record(record("p-14524-c"), durable=True, seq=5,
+                                  tenant=(org, graph))
+    assert good_c is not None and good_c.applied, good_c
+
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT node_key FROM public.point "
+            "WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s) "
+            "ORDER BY node_key",
+            (org, graph, ["p-14524-a", "p-14524-b", "p-14524-c"]))
+        point_keys = [row[0] for row in cur.fetchall()]
+    assert point_keys == ["p-14524-a", "p-14524-c"], (
+        f"exactly the non-diverging records must have rows, got {point_keys}")
+    assert [row[0] for row in _journal_rows(schema, org, graph)] == [1, 2, 3, 4, 5]
+    assert _counter(schema, org, graph) == (5, "active"), (
+        "the divergent write changed the counter or its rollback did not land")
+
+
+def test_a_real_autocommit_connection_is_refused_before_the_plan(
+        schema, tenant):
+    """#14524: the combined `set_config` + read-back is one simple-query message.
+
+    Postgres wraps that message in one implicit transaction in autocommit mode,
+    so the in-message read-back would pass while the NEXT statement saw the GUC
+    discarded. The driver flag is refused BEFORE any statement runs (proved on a
+    real autocommit psycopg2 handle, not a double).
+    """
+    import psycopg2
+
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+
+    org, graph = tenant
+    conn = psycopg2.connect(_app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    conn.autocommit = True
+    try:
+        with pytest.raises(rp.RecordProjectionError, match="AUTOCOMMIT"):
+            rp.replay([RECORD], conn, org_id=org, graph_id=graph)
+    finally:
+        conn.close()
+    assert _journal_rows(schema, org, graph) == [], (
+        "an autocommit replay executed plan statements before refusing")
 
 
 # ── (3d-bis) THE FOURTH DIVERGENCE CAUSE: no fault required ────────────────
