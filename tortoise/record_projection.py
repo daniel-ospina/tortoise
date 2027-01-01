@@ -181,6 +181,7 @@ __all__ = [
     "TURNS_SNAPSHOT_OPTIONAL_KEYS",
     "TURNS_SNAPSHOT_UNATTESTABLE_KEYS",
     "JournalPositionCollision",
+    "OutcomeSinkCollisionError",
     "RecordProjectionError",
     "RecordStatementError",
     "RefusedJournalOperation",
@@ -813,6 +814,15 @@ def _is_real_driver_connection(raw: Any) -> bool:
     return module.startswith(("psycopg2", "psycopg"))
 
 
+#: Optional capability a DB-API bridge can declare on the connection when it
+#: cannot carry a multi-statement simple query WITH bind parameters in one round
+#: trip. psycopg2 supports it (it client-side-interpolates params and sends one
+#: simple query); psycopg3's extended protocol and single-statement bridges
+#: (PGlite's `query` RPC) reject it with `42601 cannot insert multiple commands
+#: into a prepared statement`.
+SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY = "supports_multi_statement_simple_query"
+
+
 def _is_psycopg3(raw: Any) -> bool:
     """Is `raw` a psycopg v3 connection (extended protocol by default)?
 
@@ -824,6 +834,29 @@ def _is_psycopg3(raw: Any) -> bool:
     """
     module = type(raw).__module__ or ""
     return module == "psycopg" or module.startswith(("psycopg.", "psycopg3"))
+
+
+def _supports_combined_prologue(raw: Any) -> bool:
+    """Can `raw` carry set_config + verify as one parameterized simple query?
+
+    A bridge that cannot says so explicitly via
+    :data:`SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY` (PGlite does, and psycopg3
+    is detected by module). Real psycopg2 — the production record driver —
+    takes the combined one-round-trip form (#14524); a non-driver test double
+    keeps the historical combined path unless it declares otherwise, while
+    single-statement bridges fall back to the pre-#14524 two statements
+    (#18008).
+    """
+    if raw is None:
+        return True
+    declared = getattr(raw, SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY, None)
+    if declared is not None:
+        return bool(declared)
+    if _is_psycopg3(raw):
+        return False
+    # Real psycopg2 (client-side interpolation + simple query) and non-driver
+    # test doubles keep the combined form.
+    return True
 
 
 def _posture_cache_eligible(raw: Any) -> bool:
@@ -4225,6 +4258,10 @@ def _record_only_keys_for(label: str) -> frozenset[str]:
 # ════════════════════════════════════════════════════════════════════════════
 
 
+class OutcomeSinkCollisionError(RecordProjectionError):
+    """An insert-only outcome Event collided with an existing public.event row."""
+
+
 @dataclass(frozen=True)
 class Statement:
     """One parameterized SQL statement plus its parameters."""
@@ -5866,6 +5903,13 @@ def _upsert_statement(
     return Statement(sql, tuple(params),
                      param_columns=tuple(param_columns),
                      columns=tuple(param_columns) if exact else None)
+
+
+@dataclass(frozen=True)
+class _InsertOnlyEventStatement(Statement):
+    """An Option B-tx insert-only Event statement (`ON CONFLICT DO NOTHING`)."""
+
+    event_id: str = ""
 
 
 def _prefer_source_id(org_id: str, graph_id: str, key: str, fallback: _SqlExpr) -> _SqlExpr:
@@ -9959,6 +10003,7 @@ def mutations_for(
     derived: Mapping[str, Any] | None = None,
     live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
+    insert_only_event_key: tuple[str, str, str] | None = None,
 ) -> list[Statement]:
     """The Postgres mutations for ONE journal record. **Total by construction.**
 
@@ -10020,6 +10065,7 @@ def mutations_for(
             record, org_id=org_id, graph_id=graph_id,
             columns=columns, refused=refused, derived=derived,
             source_position=source_position, session_gate=session_gate, live_write=live_write,
+            insert_only_event_key=insert_only_event_key,
         ),
         *_narrative_statements(record, org_id, graph_id, gate=session_gate),
         # #10017 step 7: the raw-turn carrier's HOME home — one `public.point`
@@ -10967,6 +11013,7 @@ def _declared_mutations(
     live_write: bool = False,
     source_position: int | _SourceAllocation | None = None,
     session_gate: _SqlExpr | None = None,
+    insert_only_event_key: tuple[str, str, str] | None = None,
 ) -> list[Statement]:
     """The mutation :data:`RECORD_MUTATIONS` declares for ONE record."""
     columns = columns if columns is not None else table_columns()
@@ -11415,15 +11462,34 @@ def _declared_mutations(
                 "WHERE org_id = %s AND graph_id = %s AND node_key = %s"
             )
             _node_src_params = (org_id, graph_id, resolved_key)
+        _use_insert_only = (
+            record_type == "EventRecorded"
+            and node.table == "event"
+            and isinstance(resolved_key, str)
+            and insert_only_event_key == (org_id, graph_id, resolved_key)
+        )
+        _node_stmt = _upsert_statement(
+            org_id, graph_id, node, resolved_key, col_values,
+            tail, insert_only=_use_insert_only,
+            skip_unbound=node.table == "source",
+            document=record_type == "DocumentCreated",
+            gate=session_gate if node.table == "session" else None,
+        )
+        if _use_insert_only:
+            _node_stmt = _InsertOnlyEventStatement(
+                sql=_node_stmt.sql,
+                params=_node_stmt.params,
+                param_columns=_node_stmt.param_columns,
+                columns=_node_stmt.columns,
+                adaptive=_node_stmt.adaptive,
+                event_id=resolved_key,
+            )
         return [
             *registration,
             _identity_statement(org_id, graph_id, node, resolved_key, live_write=live_write,
                                 skip_unbound=node.table == "source",
                                 gate=session_gate if node.table == "session" else None),
-            _upsert_statement(org_id, graph_id, node, resolved_key, col_values,
-                              tail, skip_unbound=node.table == "source",
-                              document=record_type == "DocumentCreated",
-                              gate=session_gate if node.table == "session" else None),
+            _node_stmt,
             # AFTER the identity + node upsert: an edge endpoint must already
             # be in `node_identity` or the composite FK refuses the insert.
             *_kind_concept_relation_statements(
@@ -12728,10 +12794,12 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
     warm = cached is not _ROLE_POSTURE_MISSING
     prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
     legacy_verify_ran = False
-    if raw is not None and _is_psycopg3(raw):
-        # psycopg3's extended protocol rejects multi-statement + binds; keep
-        # the pre-#14524 two-statement prologue for it (correctness over one
-        # round trip; the production record driver is psycopg2).
+    if not _supports_combined_prologue(raw):
+        # Single-statement drivers (psycopg3's extended protocol, PGlite's
+        # prepared `query` RPC, or a bridge declaring the capability False)
+        # reject multi-statement + binds; keep the pre-#14524 two-statement
+        # prologue for them (correctness over one round trip; the production
+        # record driver is psycopg2).
         cursor.execute(_TENANT_SET_SQL, (org_id,))
         if warm:
             cursor.execute(TENANT_SCOPE_VERIFY_SQL)
@@ -13944,6 +14012,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
            live_write: bool = False,
            derived: Mapping[int, Mapping[str, Any]] | None = None,
            adaptive_turn_batches: bool = False,
+           insert_only_event_key: tuple[str, str, str] | None = None,
            ) -> ReplayReport:
     """Replay a journal into the record, on the CALLER's transaction.
 
@@ -14093,7 +14162,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                            start_seq=start_seq, position=position,
                            allocate=allocate,
                            carried_positions=carried_positions,
-                           live_write=live_write, derived=derived)
+                           live_write=live_write, derived=derived,
+                           insert_only_event_key=insert_only_event_key)
     except Exception as exc:
         # ⛔ MARK THE PHASE, NOT THE TYPE (#11783). Everything `replay_plan`
         # raises is raised BEFORE a single statement runs — that is what the
@@ -14204,6 +14274,12 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 session_decisions.append(cursor.fetchone())
             elif isinstance(statement, _SourceAdoption):
                 statement.finish(cursor, org_id, graph_id)
+            elif isinstance(statement, _InsertOnlyEventStatement):
+                if cursor.rowcount == 0:
+                    raise OutcomeSinkCollisionError(
+                        f"Event {statement.event_id!r} already exists in public.event "
+                        f"for ({org_id!r}, {graph_id!r})"
+                    )
             elif isinstance(statement, _RelationUpsertStatement):
                 try:
                     rowcount = cursor.rowcount
@@ -14230,6 +14306,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         statement.tgt_id, statement.tgt_label or "untyped",
                         why)
         except Exception as exc:
+            if isinstance(exc, OutcomeSinkCollisionError):
+                raise
             # A NAMED allocator failure keeps its own class (retryable /
             # collision) so the caller can act on it — 40001/40P01/57014 are the
             # caller's to retry, 23505 is a defect to investigate. Anything else
@@ -14458,6 +14536,7 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
                 carried_positions: bool = False,
                 live_write: bool = False,
                 derived: Mapping[int, Mapping[str, Any]] | None = None,
+                insert_only_event_key: tuple[str, str, str] | None = None,
                 ) -> list[Statement]:
     """Every statement a full replay emits, in order, WITHOUT executing any.
 
@@ -14534,7 +14613,8 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
             plan.extend(mutations_for(
                 record, org_id=org_id, graph_id=graph_id,
                 columns=columns, refused=refused, live_write=live_write,
-                derived=(derived or {}).get(index), source_position=_SourceAllocation(index)))
+                derived=(derived or {}).get(index), source_position=_SourceAllocation(index),
+                insert_only_event_key=insert_only_event_key))
         if records:
             plan.append(allocation_statement(
                 org_id=org_id, graph_id=graph_id, records=records))
@@ -14562,7 +14642,8 @@ def replay_plan(records: Sequence[Mapping[str, Any]], *, org_id: str,
             record, org_id=org_id, graph_id=graph_id,
             columns=columns, refused=refused, live_write=live_write,
             derived=(derived or {}).get(index),
-            source_position=start_seq + index if position else None))
+            source_position=start_seq + index if position else None,
+            insert_only_event_key=insert_only_event_key))
         if position:
             seq = (_carried_position(record, start_seq + index, index)
                    if carried_positions else start_seq + index)

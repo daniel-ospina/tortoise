@@ -7129,8 +7129,10 @@ _SERVER_MANAGED_EMBEDDING_MARKERS = frozenset({
 #: the parameter and silently suppress the outcome (the capture would then treat
 #: every turn as unrecorded and fall back to the graph — the safe direction, but
 #: a silent one), so it is reserved like the rest. ``write_sink`` (#14111) is the same KIND of name — an append-only OUTCOME sink, NOT a write target (one physical line on purpose: this file's line count is itself pinned by the doc corpus's ``sdk.py:`` cites, so a paragraph here moves every one of them and buys nothing one line does not). `live_write.write` settles the destination BEFORE the parameter is read and its only use is `write_sink.append(write)`, so no caller value can redirect a write: the harm is REINTERPRETATION — a caller prop binds the parameter at the splat, so the chokepoint's verdict lands in the CALLER's value instead of the sink the caller named, silently for a list and as an ``AttributeError`` at the append for anything else (after the journal line committed, so the door's ``except`` turns it into a WARNING). Proven by ``test_a_caller_write_sink_prop_is_not_bound_as_the_internal_sink``.
-_RESERVED_EMIT_CALL_PROPS = ("type_", "new_content", "self", "aboutLinks",
-                            "record_sink", "write_sink", "_defer_graph_events")
+_RESERVED_EMIT_CALL_PROPS = (
+    "type_", "new_content", "self", "aboutLinks", "record_sink", "write_sink",
+    "_defer_graph_events", "_before_durable_write", "_pg_lock_point_ids",
+)
 
 
 def _drop_reserved_emit_props(props: dict) -> list[str]:
@@ -16109,24 +16111,14 @@ def _cache_fold_disclosure_payload() -> dict:
     ``member unresolved`` / ``{}`` and no hint why.
     """
     try:
-        from .allowance_gate import cache_fold_skipped_denial
+        from .allowance_gate import (
+            build_cache_fold_disclosure,
+            cache_fold_skipped_denial,
+        )
     except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
         return {}
     denial = cache_fold_skipped_denial()
-    if denial is None:
-        return {}
-    # NON-consuming (#17485): a composite door's nested writes and the outer
-    # door (and the MCP `_quota_gated` seam after it) all read the same marker.
-    # It is cleared at the next write boundary (door entry / gate publish).
-    return {
-        "residency": "record-only",
-        "cache_fold_denied": True,
-        "used_mb": (int(denial.used) if float(denial.used).is_integer()
-                    else denial.used),
-        "limit_mb": (int(denial.limit) if float(denial.limit).is_integer()
-                     else denial.limit),
-        "cache_fold": denial.as_dict(),
-    }
+    return build_cache_fold_disclosure(denial)
 
 
 def _has_pending_cache_fold_denial() -> bool:
@@ -22424,6 +22416,31 @@ class TortoiseSDK:
         once per reader. Outside a scope (and for a mismatched tenant inside
         one) it borrows an ephemeral scoped connection and closes it on exit.
         """
+        from . import record_writer as _rw
+
+        _active_tx = _rw._ANALYTIC_TX_CONN.get()
+        if (
+            _active_tx is not None
+            and _active_tx[1] == org_id
+            and self._pg_record_scope() == (_active_tx[1], _active_tx[2])
+        ):
+            conn = _active_tx[0]
+            cur = conn.cursor()
+            try:
+                cur.execute("SAVEPOINT tortoise_scoped_read")
+                try:
+                    yield conn, cur
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        cur.execute("ROLLBACK TO SAVEPOINT tortoise_scoped_read")
+                        cur.execute("RELEASE SAVEPOINT tortoise_scoped_read")
+                    raise
+                else:
+                    cur.execute("RELEASE SAVEPOINT tortoise_scoped_read")
+            finally:
+                with contextlib.suppress(Exception):
+                    cur.close()
+            return
         stack = getattr(self, "_pg_scope_stack", None)
         holder = stack[-1] if stack else None
         if holder is not None and holder.get("conn") is not None:
@@ -22566,15 +22583,25 @@ class TortoiseSDK:
         consumed while its cache write deliberately rides through, so a caller is
         not told `record-only` about a node that was written.
         """
-        log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
-        if log is not None:
-            log.mark_cache_skipped()
+        def _persist_marker() -> None:
+            log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
+            if log is not None:
+                log.mark_cache_skipped()
+            else:
+                self._cache_skipped_writes = True
+            if skipped:
+                self._mark_graph_partial_on_fold_denial(
+                    getattr(self, "_proj", None), record_carrier=record_carrier)
+
+        from . import record_writer as _rw
+
+        _active_tx = _rw._ANALYTIC_TX_CONN.get()
+        if _active_tx is not None and self._pg_record_scope() == (_active_tx[1], _active_tx[2]):
+            _active_tx[3].append(_persist_marker)
         else:
-            self._cache_skipped_writes = True
+            _persist_marker()
         if not skipped:
             return
-        self._mark_graph_partial_on_fold_denial(
-            getattr(self, "_proj", None), record_carrier=record_carrier)
         # #17485 — remember the verdict for THIS write so the door can disclose it.
         try:
             from .allowance_gate import note_cache_fold_skipped
@@ -26926,13 +26953,25 @@ class TortoiseSDK:
                     project=self._write_record_projection,
                     scope_label="sdk._emit_event")
         except Exception as exc:
-            from ._record_errors import _AppendVetoedError
+            from ._record_errors import (
+                OutcomeSinkRecordUnavailableError,
+                _AppendVetoedError,
+            )
             from .connectors.analytic_base import StaleSourceRevisionError
+            from .record_projection import OutcomeSinkCollisionError
             from .record_writer import _RetryableAnalyticTxError
 
             if isinstance(exc, _AppendVetoedError):
                 return None
-            if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
+            if isinstance(
+                exc,
+                (
+                    StaleSourceRevisionError,
+                    _RetryableAnalyticTxError,
+                    OutcomeSinkCollisionError,
+                    OutcomeSinkRecordUnavailableError,
+                ),
+            ):
                 raise
             # The graph mutation already succeeded — a log-write failure must
             # not crash the caller or pretend the write failed. Rebuild parity
@@ -82629,12 +82668,26 @@ class TortoiseSDK:
                         label, id_val, _ce_denied_sync,
                     )
                 self._mark_cache_skipped_write()
-                _logger.warning(
-                    "create_entity(%s): the DERIVED cache DECLINED %s (#16385) — %s. "
-                    "The record holds %s; FalkorDB fold skipped.",
-                    label, id_val,
-                    getattr(_ce_cache_denial, "detail", _ce_cache_denial),
-                    _ce_ev_name)
+                from . import record_writer as _rw
+
+                _warn_detail = getattr(_ce_cache_denial, "detail", _ce_cache_denial)
+
+                def _warn_skipped_fold(
+                    _label=label, _id_val=id_val, _detail=_warn_detail, _ev_name=_ce_ev_name,
+                ) -> None:
+                    _logger.warning(
+                        "create_entity(%s): the DERIVED cache DECLINED %s (#16385) — %s. "
+                        "The record holds %s; FalkorDB fold skipped.",
+                        _label, _id_val, _detail, _ev_name)
+
+                _active_tx_w = _rw._ANALYTIC_TX_CONN.get()
+                if (
+                    _active_tx_w is not None
+                    and self._pg_record_scope() == (_active_tx_w[1], _active_tx_w[2])
+                ):
+                    _active_tx_w[3].append(_warn_skipped_fold)
+                else:
+                    _warn_skipped_fold()
                 _skip_keys = {"type", "ts", "object_kind", "subject_kind",
                               "document_kind", "_skos_inferred",
                               "provenance_source_url", "provenance_source_kind"}
@@ -91162,16 +91215,22 @@ class TortoiseSDK:
         return self._connection_report(texts, exclude_ids=exclude_ids,
                                        limit=limit)
 
-    @staticmethod
-    def _nudges_from(connections: dict, *, limit: int = 3) -> list[dict]:
+    @classmethod
+    def _nudges_from(cls, connections: dict, *, limit: int = 3) -> list[dict]:
         """The legacy ``nudges`` list, derived from ONE structured report.
 
         ``nudges`` is in ``INGEST_CONTRACT.md`` §2.2's response key set, so the
         key stays — but it is now a VIEW of ``connections.stored`` rather than a
         second, independently-worded scan. Two spellings of one advisory is how
         the ``#11796`` placeholder stayed unexamined.
+
+        ⛔ Classmethod, not staticmethod (#18004): naming the module global
+        ``TortoiseSDK`` here broke every write when a test monkeypatched
+        ``tortoise.sdk.TortoiseSDK`` to a factory lambda (e.g. the CLI harness
+        in ``test_16784_decide_goal_discovery.py``). ``cls`` binds the real
+        class of the instance regardless of the module attribute.
         """
-        return TortoiseSDK._nudge_projection(connections, limit=limit)
+        return cls._nudge_projection(connections, limit=limit)
 
     @staticmethod
     def _nudge_projection(connections: dict, *, limit: int = 3,
@@ -96510,9 +96569,9 @@ class TortoiseSDK:
         # reserved ACTOR keys (`initiated_by` and siblings), which the sanitizer
         # would also have stripped. Drop them all, as `_create_entity` drops
         # point/payload on its own route.
-        for _emit_name in (*_RESERVED_ENVELOPE_PROPS, *_RESERVED_EMIT_CALL_PROPS,
-                           *_RESERVED_ACTOR_PROPS):
-            ev.pop(_emit_name, None)
+        _drop_reserved_emit_props(ev)
+        for _actor_key in _keys_matching_names(ev, _RESERVED_ACTOR_PROPS):
+            ev.pop(_actor_key, None)
         # #5140 P1: the documents METER KEY is not caller-writable IN THE
         # DEMOTION DIRECTION. Runs BEFORE the journal append below, so a
         # refused write leaves no record to replay.
