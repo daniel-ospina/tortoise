@@ -145,15 +145,24 @@ def _clarify_attention_item(
 
 def _provider_items(
     sdk: Any, *, graph_id: str | None, hosted: bool, visibility: Any,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     out: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     for name, spec in list(_ATTENTION_SOURCES.items()):
         try:
             raw = spec["lister"](
                 sdk, visibility=visibility, graph_id=graph_id, hosted=hosted
             )
-        except Exception:
+        except Exception as exc:
+            errors.append({"source": name, "error": type(exc).__name__})
             continue
+        available_actions = [
+            action
+            for action, handler_key in (
+                ("confirm", "confirm"), ("snooze", "snooze"),
+            )
+            if callable(spec.get(handler_key))
+        ]
         rows = raw.get("items") if isinstance(raw, Mapping) else raw
         for row in rows or ():
             if not isinstance(row, Mapping):
@@ -162,7 +171,7 @@ def _provider_items(
             item.setdefault("source", name)
             item.setdefault("kind", name)
             item.setdefault("title", item.get("summary") or item.get("id"))
-            item.setdefault("actions", ["confirm", "snooze"])
+            item["actions"] = list(available_actions)
             item.setdefault("owner", None)
             item.setdefault("routed_to", item.get("owner"))
             item.setdefault(
@@ -177,7 +186,7 @@ def _provider_items(
             if not _is_clarify_item_visible(item, visibility=visibility):
                 continue
             out.append(item)
-    return out
+    return out, errors
 
 
 def list_attention_items(
@@ -213,11 +222,10 @@ def list_attention_items(
         items.append(_clarify_attention_item(
             sdk, item, graph_id=graph_id, hosted=hosted
         ))
-    items.extend(
-        _provider_items(
-            sdk, graph_id=graph_id, hosted=hosted, visibility=visibility
-        )
+    provider_rows, provider_errors = _provider_items(
+        sdk, graph_id=graph_id, hosted=hosted, visibility=visibility
     )
+    items.extend(provider_rows)
     items.sort(
         key=lambda it: (
             -float(it.get("voi_score") or 0.0),
@@ -243,6 +251,8 @@ def list_attention_items(
         "cap": cap,
         "daily_cap": DEFAULT_ATTENTION_CAP,
         "workspace_url": url,
+        "provider_errors": provider_errors,
+        "degraded": bool(provider_errors),
         "read_only": True,
     }
 

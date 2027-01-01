@@ -184,12 +184,17 @@ def list_link_suggestions(
     arm = (kind or "all").strip().lower()
     if arm not in ("all", "connections", "cross_lens"):
         raise ValueError("kind must be 'all', 'connections' or 'cross_lens'")
+    if threshold is not None:
+        threshold = float(threshold)
+        if not (0.0 <= threshold <= 1.0):
+            raise ValueError("threshold must be 0.0-1.0")
     cap = max(1, min(int(limit), 200))
     out: dict[str, Any] = {"kind": arm, "read_only": True}
     total = 0
     if arm in ("all", "connections"):
         conn = sdk._review_link_candidates(
-            kind="connections", mode=mode, scope=scope, limit=cap
+            kind="connections", mode=mode, scope=scope, limit=cap,
+            threshold=threshold,
         )
         conn = dict(conn or {})
         for section in ("add", "prune"):
@@ -241,17 +246,14 @@ def review_reconciliation(
     cap = max(1, min(int(limit), 100))
     merge_entity: dict[str, Any] = {"items": [], "count": 0}
     merge_content: dict[str, Any] = {"items": [], "count": 0}
-    merge_errors: list[str] = []
-    for key, arm, slot in (
-        ("entity", "entity", merge_entity),
-        ("content", "content", merge_content),
-    ):
-        try:
-            res = list_merge_candidates(sdk, candidate_type=arm, limit=cap)
-            slot.update(res)
-        except Exception as exc:
-            merge_errors.append(f"{key}: {type(exc).__name__}")
-            slot["error"] = f"{type(exc).__name__}: {exc}"
+    # A scan failure must propagate: an empty queue is a measurement, never a
+    # stub (#12047), and the MCP/hosted wrapper scrubs the propagated error.
+    merge_entity.update(
+        list_merge_candidates(sdk, candidate_type="entity", limit=cap)
+    )
+    merge_content.update(
+        list_merge_candidates(sdk, candidate_type="content", limit=cap)
+    )
     drift = list_drift(
         sdk, limit=cap, graph_id=graph_id, hosted=hosted, visibility=visibility
     )
@@ -275,8 +277,6 @@ def review_reconciliation(
             f"- drift: {row.get('entity_name') or row.get('entity_id')} — "
             f"{row.get('headline')} (reality {row.get('reality_confidence')})"
         )
-    for err in merge_errors:
-        lines.append(f"- merge scan unavailable ({err})")
     text = "\n".join(lines)
     return {
         "summary": text,

@@ -826,6 +826,45 @@ def test_partial_identity_source_and_scoped_read_verification_redaction(seeded):
     assert state["llr"] < full["llr"]
     assert hidden_sid not in json.dumps(state)
 
+    # Verification-only corroboration (no stored source identity) also fails
+    # closed under a scope rather than disclosing its hidden verification count.
+    old3 = sdk.create_entity(
+        "object", "Verification Only 17545 v1",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    goal3 = sdk.create_entity(
+        "object", "Goal for Verification Only 17545", objectKind="core:goal",
+        status="live",
+    )["node"]["id"]
+    sdk.link_entities("addresses", old3, goal3, direction="->")
+    for idx, tier in enumerate(("T1", "T1", "T2"), start=1):
+        src = sdk.register_source(
+            f"https://docs.example.test/verification-only-17545/{idx}",
+            "document", title=f"Verification spec {idx}", credibilityTier=tier,
+        )
+        sid = src.get("id") or src.get("url")
+        sdk._get_proj().g.query(
+            "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+            "WHERE s.id=$sid OR s.url=$sid MERGE (o)-[:references]->(s)",
+            params={"oid": old3, "sid": sid},
+        )
+    new3 = sdk.create_entity(
+        "object", "Verification Only 17545 v2",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    first3 = sdk.supersede_knowledge(old3, new3)
+    assert first3["superseded"] is False
+    verif_only = sdk.corroborate_supersession(old3, new3, verifications=1)
+    assert verif_only["superseded"] is False
+    raw3 = _raw_props(sdk, old3)
+    assert json.loads(str(raw3.get("supersessionSources") or "[]")) == []
+    assert int(raw3.get("supersessionVerifications") or 0) == 1
+    with ep_visibility_scope(frozenset({old3, new3})):
+        state3 = read_visible_supersession_state(
+            sdk._get_proj(), raw3, visibility=None
+        )
+    assert state3 is None
+
 
 def test_cross_lens_pool_keeps_url_less_source_unfiltered(seeded):
     _door, _s, sdk = seeded
@@ -843,6 +882,156 @@ def test_cross_lens_pool_keeps_url_less_source_unfiltered(seeded):
     assert pool[pid]["source_id"] == "src_no_url_17545"
     assert pool[pid]["source"] == "src_no_url_17545"
     assert pool[pid]["sourceKind"] == "document"
+
+
+def test_list_link_suggestions_threshold_validated_and_forwarded(seeded, monkeypatch):
+    _door, _s, sdk = seeded
+    with pytest.raises(ValueError):
+        sdk.list_link_suggestions(kind="connections", threshold=2.0)
+    with pytest.raises(ValueError):
+        sdk._review_link_candidates(kind="connections", threshold=-0.1)
+    seen: dict = {}
+
+    def fake_review(kind="connections", **kwargs):
+        seen["kind"] = kind
+        seen.update(kwargs)
+        return {"add": [], "prune": []}
+
+    monkeypatch.setattr(sdk, "_review_link_candidates", fake_review)
+    sdk.list_link_suggestions(
+        kind="connections", mode="both", limit=5, threshold=0.93
+    )
+    assert seen["threshold"] == 0.93
+    assert seen["limit"] == 5
+
+    seen_conn: dict = {}
+
+    def fake_conn(**kwargs):
+        seen_conn.update(kwargs)
+        return {"add": [], "prune": []}
+
+    monkeypatch.undo()
+    monkeypatch.setattr(sdk, "_review_connections", fake_conn)
+    sdk._review_link_candidates(
+        kind="connections", mode="add", limit=3, threshold=0.88
+    )
+    assert seen_conn["similarity_threshold"] == 0.88
+    assert seen_conn["add_limit"] == 3
+
+
+def test_review_reconciliation_propagates_scrubbed_scan_failure(seeded, monkeypatch):
+    door, _s, sdk = seeded
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("connection failed at bolt://secret-host:9999")
+
+    monkeypatch.setattr(
+        type(sdk), "_review_link_candidates", boom
+    )
+    with pytest.raises(RuntimeError):
+        sdk.review_reconciliation(limit=5)
+    _, err = door.call("tortoise_read_tool", {
+        "name": "review_reconciliation", "arguments": {"limit": 5},
+    })
+    assert err.get("error") or err.get("code")
+    assert "secret-host" not in json.dumps(err)
+
+
+def test_reconcile_visible_rows_drops_hidden_flat_and_detail_ids(seeded, monkeypatch):
+    _door, _s, sdk = seeded
+    hidden_id = "hidden-row-id-17545"
+
+    def fake_review(kind="connections", **kwargs):
+        if kind == "dedup":
+            return [{
+                "id": "visible-row-17545",
+                "existing_id": hidden_id,
+                "name": "leaked row",
+            }]
+        return {
+            "add": [{
+                "from": "visible-from-17545",
+                "to": "visible-to-17545",
+                "detail": {"via": hidden_id},
+            }],
+            "prune": [],
+        }
+
+    monkeypatch.setattr(sdk, "_review_link_candidates", fake_review)
+    scope = frozenset({
+        "visible-row-17545", "visible-from-17545", "visible-to-17545",
+    })
+    with ep_visibility_scope(scope):
+        merges = sdk.list_merge_candidates(candidate_type="content", limit=10)
+        links = sdk.list_link_suggestions(
+            kind="connections", mode="both", limit=10
+        )
+    assert merges["items"] == []
+    assert links["connections"]["add"] == []
+
+
+def test_attention_provider_visibility_actions_and_error_reporting(seeded):
+    _door, _s, sdk = seeded
+    e1 = sdk.create_entity(
+        "object", "Provider Visible 17545", objectKind="core:Project",
+    )["node"]["id"]
+    e2 = sdk.create_entity(
+        "object", "Provider Hidden 17545", objectKind="core:Project",
+    )["node"]["id"]
+    from tortoise.attention_stream import (
+        register_attention_source,
+        reset_attention_sources,
+    )
+
+    def _lister(_sdk, **_kwargs):
+        return [
+            {
+                "id": "provider_visible_17545",
+                "entity_ids": [e1],
+                "voi_score": 0.9,
+                "confidence": 0.8,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_17545",
+                "entity_ids": [e2],
+                "voi_score": 0.99,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+        ]
+
+    def _confirm(_sdk, _item_id, **_kwargs):
+        return {"confirmed": True}
+
+    def _broken_lister(_sdk, **_kwargs):
+        raise RuntimeError("provider unavailable at postgres://secret")
+
+    register_attention_source(
+        "confirm_only", lister=_lister, confirm=_confirm
+    )
+    register_attention_source(
+        "broken_provider", lister=_broken_lister, confirm=_confirm
+    )
+    try:
+        with ep_visibility_scope(frozenset({e1})):
+            listed = sdk.list_attention_items(limit=5)
+        ids = [it["id"] for it in listed["items"]]
+        assert "provider_visible_17545" in ids
+        assert "provider_hidden_17545" not in ids
+        visible = next(
+            it for it in listed["items"] if it["id"] == "provider_visible_17545"
+        )
+        assert visible["actions"] == ["confirm"]
+        assert listed["degraded"] is True
+        assert any(
+            err["source"] == "broken_provider"
+            and err["error"] == "RuntimeError"
+            for err in listed["provider_errors"]
+        )
+        assert "postgres://secret" not in json.dumps(listed)
+    finally:
+        reset_attention_sources()
 
 
 def test_add_drift_evidence_durable_and_per_attachment(tmp_path):

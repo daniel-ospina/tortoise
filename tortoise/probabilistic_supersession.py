@@ -2598,17 +2598,17 @@ def read_visible_supersession_state(
     verifications = int(node_props.get("supersessionVerifications") or 0)
 
     visible_verifications = verifications
-    if has_scope and stored_sources:
+    if has_scope:
         visible_sources = [
             _redact_source_for_scope(s, visibility=visibility, vis_set=vis_set)
             for s in stored_sources
             if _source_is_visible(s, visibility=visibility, vis_set=vis_set)
         ]
-        if len(visible_sources) < len(stored_sources):
-            # Restricted sources contributed to this transition!
-            # Re-evaluate strictly on caller-visible sources (or suppress if none visible).
-            # Hidden-attributable verification counts are unavailable without
-            # per-source attribution, so fail closed to zero.
+        hidden_sources = len(visible_sources) < len(stored_sources)
+        # Verification-only corroboration carries no source identity to filter;
+        # any stored verification count is hidden-attributable under a scope
+        # until per-source verification attribution exists. Fail closed.
+        if verifications > 0 or hidden_sources:
             visible_verifications = 0
             if not visible_sources and not outgoing_locked:
                 return None

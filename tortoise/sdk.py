@@ -47103,6 +47103,14 @@ class TortoiseSDK:
         if kind == "connections":
             extra = {} if limit is None else {
                 "add_limit": limit, "prune_limit": limit}
+            if threshold is not None:
+                threshold = float(threshold)
+                if not (0.0 <= threshold <= 1.0):
+                    raise ValueError(
+                        f"review_link_candidates: threshold must be 0.0-1.0, "
+                        f"got {threshold!r}"
+                    )
+                extra["similarity_threshold"] = threshold
             return self._review_connections(mode=mode, scope=scope, **extra)
         if kind == "dedup":
             extra = {} if limit is None else {"limit": limit}
