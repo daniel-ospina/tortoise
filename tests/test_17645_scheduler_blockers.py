@@ -24,6 +24,7 @@ import pytest
 
 from tests.fake_control_plane import FakeControlPlane
 from tortoise import consolidation_scheduler as cs
+from tortoise import memory_consolidation as mc
 from tortoise import supabase_control as sc
 
 T0 = datetime(2026, 12, 29, tzinfo=UTC)
@@ -957,7 +958,7 @@ def test_observation_under_deadline_sets_actual_read_timeout(monkeypatch):
     obs = cs._run_observation_bounded(
         cs.observe_graph_readonly, a, T0, cp, 0.75)
     assert obs == cs.Observation("completed_empty")
-    assert timeouts and all(t == 750 for t in timeouts)
+    assert timeouts and all(isinstance(t, int) and 0 < t <= 750 for t in timeouts)
 
 
 def test_hosted_sweep_isolated_from_boot_worker_and_bounded_under_stall(
@@ -1038,3 +1039,213 @@ def test_hosted_sweep_isolated_from_boot_worker_and_bounded_under_stall(
     assert _row(cp, "g_a")["last_outcome"] == "unavailable"
     assert _row(cp, "g_a")["last_error_class"] == "observation_timeout"
     assert _row(cp, "g_b")["last_outcome"] == "completed_observed"
+
+
+def test_expired_observation_stops_remaining_graph_queries_and_releases_slot(
+        monkeypatch):
+    """RC8B: after the observation deadline, the abandoned worker must stop
+    issuing graph queries and release its bounded-pool slot promptly rather
+    than walking the remaining Object nodes."""
+    import time
+    from types import SimpleNamespace
+
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    pool = cs._BoundedObservationPool(1)
+    monkeypatch.setattr(cs, "_OBSERVATION_POOL", pool)
+
+    calls = []
+    altitude_calls = []
+
+    class _Graph:
+        def ro_query(self, cypher, params=None, timeout=None):
+            calls.append((time.monotonic(), cypher, timeout))
+            if "MATCH (o:Object)" in cypher:
+                time.sleep(0.9)
+                return SimpleNamespace(result_set=[
+                    [f"o{i}", {"altitude": "spine"}
+                     if i % 2 else {"objectKind": "custom:Widget"}]
+                    for i in range(200)
+                ])
+            if "MATCH (m:Meta" in cypher:
+                time.sleep(0.005)
+            return SimpleNamespace(result_set=[])
+
+    class _Proj:
+        def __init__(self):
+            self.g = _Graph()
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    proj = _Proj()
+    real_resolve = mc._resolve_altitude
+
+    def resolve(props, *, reg=None, proj=None):
+        altitude_calls.append(1)
+        return real_resolve(props, reg=reg, proj=proj)
+
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status", lambda _cp, _org, **_kw: (
+        {"id": "g_a", "namespace": "ns_a", "deleted_at": None}, False))
+    monkeypatch.setattr(cs, "_open_write_free_projection", lambda ns: proj)
+    monkeypatch.setattr(mc, "_resolve_altitude", resolve)
+
+    obs = cs._run_observation_bounded(
+        cs.observe_graph_readonly, a, T0, cp, 0.8)
+    assert obs == cs.Observation("unavailable", "observation_timeout")
+    acquired = False
+    deadline = time.monotonic() + 0.8
+    while time.monotonic() < deadline:
+        if pool._slots.acquire(blocking=False):
+            acquired = True
+            pool._slots.release()
+            break
+        time.sleep(0.01)
+    assert acquired, "pool slot was not released promptly after timeout"
+    assert len(calls) == 2, [c[1] for c in calls]
+    assert len(altitude_calls) == 0
+    assert proj.closed is True
+
+
+def test_per_query_timeout_tracks_remaining_observation_budget(monkeypatch):
+    """RC8B: each graph query gets the remaining wall budget, not a fresh
+    full observation timeout."""
+    import time
+    from types import SimpleNamespace
+
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    calls = []
+
+    class _Graph:
+        def ro_query(self, cypher, params=None, timeout=None):
+            calls.append((time.monotonic(), timeout))
+            time.sleep(0.03)
+            return SimpleNamespace(result_set=[])
+
+    class _Proj:
+        def __init__(self):
+            self.g = _Graph()
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status", lambda _cp, _org, **_kw: (
+        {"id": "g_a", "namespace": "ns_a", "deleted_at": None}, False))
+    monkeypatch.setattr(cs, "_open_write_free_projection", lambda ns: _Proj())
+    start = time.monotonic()
+    deadline = start + 0.5
+    obs = cs._run_observation_bounded(
+        cs.observe_graph_readonly, a, T0, cp, 0.5)
+    assert obs == cs.Observation("completed_empty")
+    assert len(calls) >= 2
+    timeouts = [t for _, t in calls]
+    assert all(isinstance(t, int) and 0 < t <= 500 for t in timeouts)
+    assert timeouts[-1] < timeouts[0] - 20
+    for called_at, timeout in calls:
+        remaining_ms = int((deadline - called_at) * 1000)
+        assert timeout <= max(1, remaining_ms + 15)
+
+
+def test_timed_out_observation_ignores_late_result_and_closes_projection(
+        monkeypatch):
+    """RC8B: a late worker returns nothing to scheduling state, stops its
+    remaining queries, and still closes the projection safely."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    class _Graph:
+        def ro_query(self, cypher, params=None, timeout=None):
+            calls.append(cypher)
+            if len(calls) == 1:
+                entered.set()
+                release.wait(timeout=2)
+            return SimpleNamespace(result_set=[])
+
+    class _Proj:
+        def __init__(self):
+            self.g = _Graph()
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    proj = _Proj()
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status", lambda _cp, _org, **_kw: (
+        {"id": "g_a", "namespace": "ns_a", "deleted_at": None}, False))
+    monkeypatch.setattr(cs, "_open_write_free_projection", lambda ns: proj)
+
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(
+            cs.run_due_sweep, cp=cp, roster=[a],
+            observe=cs.observe_graph_readonly, now=T0,
+            window_seconds=WINDOW, worker_id="w1",
+            mode=cs.OBSERVATION_MODE, observation_timeout_s=0.2, env={})
+        assert entered.wait(timeout=2)
+        summary = fut.result(timeout=3)
+    assert summary["graphs"][0]["error_class"] == "observation_timeout"
+    assert _row(cp, "g_a")["last_outcome"] == "unavailable"
+    assert _row(cp, "g_a")["last_error_class"] == "observation_timeout"
+    assert _row(cp, "g_a")["last_completed_at"] is None
+
+    release.set()
+    deadline = time.monotonic() + 1.0
+    while not proj.closed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert proj.closed is True
+    assert len(calls) == 1
+    assert _row(cp, "g_a")["last_outcome"] == "unavailable"
+    assert _row(cp, "g_a")["last_completed_at"] is None
+
+
+def test_bounded_observation_success_path_unchanged(monkeypatch):
+    """RC8B: a normal bounded observation still reaches the same outcome and
+    closes the projection."""
+    from types import SimpleNamespace
+
+    cp = FakeControlPlane()
+    a = _seed_tenant(cp, "org-a", "g_a", "ns_a")
+    timeouts = []
+
+    class _Graph:
+        def ro_query(self, cypher, params=None, timeout=None):
+            timeouts.append(timeout)
+            if "MATCH (o:Object)" in cypher:
+                rows = [["o1", {"name": "Goal", "altitude": "spine"}]]
+            elif "count(DISTINCT p)" in cypher:
+                rows = [[1, 1]]
+            else:
+                rows = []
+            return SimpleNamespace(result_set=rows)
+
+    class _Proj:
+        def __init__(self):
+            self.g = _Graph()
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    proj = _Proj()
+    monkeypatch.setattr(cs, "_list_graph_names_write_free", lambda: {"ns_a"})
+    monkeypatch.setattr(sc, "_default_graph_row_with_status", lambda _cp, _org, **_kw: (
+        {"id": "g_a", "namespace": "ns_a", "deleted_at": None}, False))
+    monkeypatch.setattr(cs, "_open_write_free_projection", lambda ns: proj)
+
+    obs = cs._run_observation_bounded(
+        cs.observe_graph_readonly, a, T0, cp, 0.5)
+    assert obs == cs.Observation("completed_observed")
+    assert timeouts and all(isinstance(t, int) and 0 < t <= 500 for t in timeouts)
+    assert proj.closed is True
