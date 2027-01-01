@@ -28,7 +28,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -42,6 +42,7 @@ MIGRATION_FILES = (
     "20261229010000_memory_consolidation_overdue.sql",
     "20261229020000_memory_consolidation_sweep_cursor.sql",
     "20261229030000_memory_consolidation_eligibility.sql",
+    "20261231180000_memory_consolidation_overdue_deadline.sql",
 )
 
 _RUN = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
@@ -433,6 +434,91 @@ def test_concurrent_first_cursor_insert_returns_cursor_moved_no_unique_error(
     assert rb["reason"] == "cursor_moved", rb
     assert rb["after_org_id"] == "org-cur-a"
     assert rb["after_graph_id"] == "g-cur-a"
+
+
+def test_overdue_deadline_stays_fixed_while_failures_advance_retry_clock(
+        schema, tenant):
+    """#17957: successful completion sets observation_due_at; repeated failed
+    attempts advance retry due_at but not the daily deadline; at one full
+    window past the missed deadline the flag fires even with a recent failed
+    outcome inside the trailing window, and successful recovery advances it."""
+    org, ga, ns = tenant["org"], tenant["a"], tenant["ns_a"]
+    t0 = datetime.fromisoformat("2026-12-29T00:00:00+00:00")
+    w = 86400
+    with schema.cursor() as cur:
+        cur.execute(
+            "SELECT claim_memory_consolidation_window(%s, %s, %s, "
+            "'w1', 'tok-1', 300, %s, %s) AS r", (org, ga, ns, w, t0))
+        assert cur.fetchone()[0]["claimed"] is True
+        cur.execute(
+            "SELECT complete_memory_consolidation_window(%s, %s, %s, "
+            "'tok-1', 'completed_empty', NULL, %s, NULL, false, %s) AS r",
+            (org, ga, ns, w, t0 + timedelta(seconds=10)))
+        assert cur.fetchone()[0]["completed"] is True
+        cur.execute(
+            "SELECT observation_due_at, due_at "
+            "FROM public.memory_consolidation_schedule "
+            "WHERE org_id = %s AND graph_id = %s", (org, ga))
+        obs_due, due = cur.fetchone()
+        deadline = t0 + timedelta(seconds=10 + w)
+        assert obs_due == deadline and due == deadline
+
+        # First failure: retry due moves to deadline+70s; observation deadline
+        # stays at the missed daily deadline.
+        cur.execute(
+            "SELECT claim_memory_consolidation_window(%s, %s, %s, "
+            "'w2', 'tok-2', 300, %s, %s) AS r",
+            (org, ga, ns, w, deadline))
+        assert cur.fetchone()[0]["claimed"] is True
+        cur.execute(
+            "SELECT complete_memory_consolidation_window(%s, %s, %s, "
+            "'tok-2', 'unavailable', 'observation_timeout', %s, 60, false, %s) AS r",
+            (org, ga, ns, w, deadline + timedelta(seconds=10)))
+        assert cur.fetchone()[0]["completed"] is True
+        cur.execute(
+            "SELECT observation_due_at, due_at "
+            "FROM public.memory_consolidation_schedule "
+            "WHERE org_id = %s AND graph_id = %s", (org, ga))
+        obs_due, due = cur.fetchone()
+        assert obs_due == deadline
+        assert due == deadline + timedelta(seconds=70)
+
+        threshold = deadline + timedelta(seconds=w)
+        # Pre-boundary refusal.
+        cur.execute(
+            "SELECT flag_memory_consolidation_overdue(%s, %s, %s, "
+            "'operator:test', %s, %s) AS r",
+            (org, ga, ns, w, threshold - timedelta(seconds=1)))
+        pre = cur.fetchone()[0]
+        assert pre["flagged"] is False and pre["reason"] == "not_yet_overdue"
+        # Exact boundary: flagged despite the failed outcome in the window.
+        cur.execute(
+            "SELECT flag_memory_consolidation_overdue(%s, %s, %s, "
+            "'operator:test', %s, %s) AS r",
+            (org, ga, ns, w, threshold))
+        flagged = cur.fetchone()[0]
+        assert flagged["flagged"] is True and flagged["overdue"] is True
+        assert flagged["overdue_count"] == 1
+        assert datetime.fromisoformat(
+            flagged["observation_due_at"].replace("Z", "+00:00")) == deadline
+        assert datetime.fromisoformat(
+            flagged["overdue_after"].replace("Z", "+00:00")) == threshold
+        # Successful recovery resets the deadline to recovery + window.
+        recover_at = threshold + timedelta(minutes=5)
+        cur.execute(
+            "SELECT claim_memory_consolidation_window(%s, %s, %s, "
+            "'w3', 'tok-3', 300, %s, %s) AS r",
+            (org, ga, ns, w, recover_at))
+        assert cur.fetchone()[0]["claimed"] is True
+        cur.execute(
+            "SELECT complete_memory_consolidation_window(%s, %s, %s, "
+            "'tok-3', 'completed_observed', NULL, %s, NULL, false, %s) AS r",
+            (org, ga, ns, w, recover_at))
+        assert cur.fetchone()[0]["completed"] is True
+        cur.execute(
+            "SELECT observation_due_at FROM public.memory_consolidation_schedule "
+            "WHERE org_id = %s AND graph_id = %s", (org, ga))
+        assert cur.fetchone()[0] == recover_at + timedelta(seconds=w)
 
 
 def test_overdue_flag_waiting_through_due_plus_window_flags_fresh(

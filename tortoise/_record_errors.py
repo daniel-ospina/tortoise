@@ -25,3 +25,7 @@ class _RetryableAnalyticTxError(RuntimeError):
         )
         self.reason = reason
         self.cause = cause
+
+
+class _AppendVetoedError(RuntimeError):
+    """Raised when a pre-write CAS guard vetoes a durable append or replay."""

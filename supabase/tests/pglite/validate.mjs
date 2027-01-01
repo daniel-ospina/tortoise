@@ -817,6 +817,14 @@ const suites = [
   // planner proof for the journal probes. NOTE: this list is EXPLICIT, not a
   // glob — add the entry in the same commit as the file.
   '20261226000000_capacity_census.sql',  // #17427
+  // #17956 — capacity_census() material-active org calibration: raw touched
+  // counts preserved, material_active_orgs_7d counts only >=100 journal
+  // events/7d (boundary 99 vs 100), lifetime stored_bytes does not make an
+  // idle org material but still contributes to deu_total, per-org material
+  // flags, calibration constant, service_role-only grants and 2s timeout.
+  // NOTE: this list is EXPLICIT, not a glob — add the entry in the same commit
+  // as the file.
+  '20261231235900_capacity_census_material_active.sql',  // #17956
   // #2639 — the durable connector sync job queue: enqueue -> SKIP LOCKED claim
   // -> lease expiry recovery -> retry/backoff -> dead-letter -> atomic cursor
   // completion, per-tenant isolation, fencing and health/lag metrics, driven
@@ -843,6 +851,10 @@ const suites = [
   // anchor insert, repeat preserves first_seen_at, namespace identity refusal
   // and service_role-only grants + RLS. NOTE: this list is EXPLICIT, not a glob.
   '20261229030000_memory_consolidation_eligibility.sql',  // #17644
+  // #17957 — independent daily observation deadline (separate from retry
+  // backoff), overdue flag threshold/recovery/capped/lease/fallback parity.
+  // NOTE: this list is EXPLICIT, not a glob — add the entry in the same commit.
+  '20261231180000_memory_consolidation_overdue_deadline.sql',  // #17957
   // #17666 — atomic connected-agent grant PATCH/DELETE RPC and POST-body
   // OAuth client batch lookup RPC (least-privilege grants, field-scoped
   // ON CONFLICT preserving label/last_used_at/paused, atomic rollback on

@@ -382,6 +382,23 @@ class TestBatchedMultiPairVerification:
         assert verdict["choice"].get("budget_exhausted") is True
         assert out["stats"]["escalate_budget_exhausted"] is True
 
+    def test_bound_confirm_uses_submitter_budget_and_leaves_worker_isolated(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        model = _BatchModel(single_reply="Basic")
+        items = [("part_of:SSO", "Basic includes SSO.", ["Basic", "none"], "Basic")]
+
+        def confirm():
+            return llm_choice.confirm_batch(items, model=model)["part_of:SSO"]
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with llm_choice.confirm_budget_gate(lambda: False):
+                bound = llm_choice.bind_confirm_budget_context(confirm)
+                answer, meta = pool.submit(bound).result()
+                assert answer is None and meta["confirm_held"] and not model.calls
+            pool.submit(confirm).result()
+            assert len(model.calls) == 1
+
     def test_r8_3_confirm_batch_enforces_confirm_budget_gate_and_cancellation(self) -> None:
         """Batched confirmations honor active reservation, pre-cancel binding, and mid-flight cancel."""
         nli_labels = ["contradiction", "entailment", "neutral", "replacement"]

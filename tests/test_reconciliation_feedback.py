@@ -336,3 +336,67 @@ def test_proposed_merge_requires_a_new_receipt(rest_env, stale):
             assert submit(client, item, "merge", target_id=survivor)["undo_id"]
     finally:
         sdk.close()
+
+
+def test_proposed_merge_race_into_same_survivor_leaves_proposal_open(rest_env, monkeypatch):
+    from tortoise import memory_consolidation as mc
+    from tortoise.memory_consolidation import _upsert_clarify_item
+
+    client, seed, _ = rest_env
+    sdk = seed()
+    try:
+        candidate, survivor = [
+            sdk.create_entity("object", name, objectKind="core:plan")["node"]["id"]
+            for name in ("Plan race A", "Plan race B")
+        ]
+        _upsert_clarify_item(
+            sdk._get_proj(),
+            item_id="merge-race",
+            kind="merge_entities",
+            summary="Duplicate",
+            confidence=0.5,
+            impact=1,
+            voi_score=1,
+            entity_ids=[candidate, survivor],
+            source_ids=[],
+            payload={"candidate_id": candidate, "survivor_id": survivor},
+            pattern_key="merge",
+            now_iso="2026-12-27T00:00:00Z",
+        )
+        original = mc._apply_clarify_action
+        raced = []
+
+        def concurrent_merge(store, item, *, receipt, require_fresh_merge=False):
+            if not raced and item["id"] == "merge-race":
+                raced.append(True)
+                store._approve_merge(candidate, action="merge", target_id=survivor)
+            return original(
+                store, item, receipt=receipt, require_fresh_merge=require_fresh_merge,
+            )
+
+        monkeypatch.setattr(mc, "_apply_clarify_action", concurrent_merge)
+        response = client.post(
+            URL + "/feedback",
+            json={
+                "id": "merge-race",
+                "kind": "held",
+                "verdict": "merge",
+                "target_id": survivor,
+            },
+        )
+        assert raced == [True]
+        assert response.status_code == 422, response.text
+        rows = (
+            sdk._get_proj()
+            .g.ro_query("MATCH (f:ReconciliationFeedback) RETURN f.snapshot")
+            .result_set
+        )
+        assert not rows
+        status = (
+            sdk._get_proj()
+            .g.ro_query("MATCH (c:ConsolidationClarify {id:'merge-race'}) RETURN c.status")
+            .result_set
+        )
+        assert status == [["open"]]
+    finally:
+        sdk.close()

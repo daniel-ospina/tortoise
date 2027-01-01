@@ -1379,6 +1379,19 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             stores=NO_LIVE_VECTOR,  # returns Statements; the caller executes them
         ),
     ),
+    (
+        "tortoise.dedup_service::record_claim_seed_ids",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/dedup_service.py::record_claim_seed_ids` — a compatibility ADAPTER "
+            "that only forwards to `record_claim_seeds(...).ids` and stores nothing. "
+            "`record_claim_seeds` is a RETRIEVAL seed (FTS/pgvector reads), not a graph "
+            "store; the instrument's match is the forwarded `embedding=` keyword argument "
+            "in the adapter's call, which `_EMBED_WRITE` reads as a property write",
+            "#17490",
+            stores=NO_LIVE_VECTOR,  # forwards to a retrieval helper; no store clause
+        ),
+    ),
 )
 
 #: The register, frozen. `module::symbol` → :class:`WriterClass`; the same key the instrument uses.

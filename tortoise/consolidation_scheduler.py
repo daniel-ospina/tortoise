@@ -809,7 +809,7 @@ def run_due_sweep(
             (graph.org_id, graph.graph_id, graph.graph_namespace))
         if entry is None or entry.get("overdue"):
             return
-        if entry.get("bucket") not in ("unknown", "failed"):
+        if entry.get("bucket") not in ("unknown", "failed", "capped"):
             return
         # The pre-sweep snapshot's lease_live and local overdue_after are NOT
         # authoritative at claim time. Compare raw lease expiry against the
@@ -830,7 +830,8 @@ def run_due_sweep(
         updated.update({
             "overdue": True,
             "owner": owner_name,
-            "next_retry_at": at_now.isoformat(),
+            "next_retry_at": _next_retry_at_iso(
+                _parse_iso_dt(entry.get("due_at")), at_now),
         })
         report = {
             "window_start": (at_now - timedelta(seconds=window)).isoformat(),
@@ -1069,6 +1070,7 @@ _SCHEDULE_COLUMNS = [
     "graph_id",
     "graph_namespace",
     "due_at",
+    "observation_due_at",
     "window_seconds",
     "claim_token",
     "claimed_by",
@@ -1166,6 +1168,13 @@ def _parse_iso_dt(value: object) -> datetime | None:
     except ValueError:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _next_retry_at_iso(due_dt: datetime | None, ref_now: datetime) -> str:
+    """Actual next retry: the retry clock when future, else due now."""
+    if due_dt is not None and due_dt > ref_now:
+        return due_dt.isoformat()
+    return ref_now.isoformat()
 
 
 def _coverage_bucket(
@@ -1269,12 +1278,16 @@ def observation_window_report(
     schedule outcome: completed_empty / completed_observed / capped / failed /
     unknown. ``unknown`` (no observation outcome in the window, or a roster
     graph with no schedule row at all) is DISTINCT from ``overdue``: overdue
-    requires ONE FULL WINDOW PAST DUE (#17644) —
+    requires ONE FULL WINDOW PAST the independent daily observation deadline
+    (#17957) — never the retry clock (``due_at`` advances on failures):
 
-        due_base = schedule.due_at when a valid schedule row exists,
-                   else eligibility.first_seen_at (never scheduled);
-        overdue  <=> now >= due_base + window
-                    and no live lease and the window outcome is unknown/failed.
+        observation_due_at = schedule.observation_due_at when present,
+                             else last_completed_at + window (legacy rows),
+                             else eligibility.first_seen_at (never completed/
+                             never scheduled);
+        overdue  <=> now >= observation_due_at + window
+                    and no live lease and the window outcome is not a
+                    successful completed observation.
 
     Every overdue entry carries the accountable owner and the next retry
     instant. Eligibility anchors are durably recorded for missing graphs from
@@ -1364,31 +1377,41 @@ def observation_window_report(
         lease_live = False
         due_dt = None
         lease_dt = None
+        last_completed_dt = None
+        obs_due_dt = None
         if row is not None:
             lease_dt = _parse_iso_dt(row.get("lease_expires_at"))
             lease_live = lease_dt is not None and lease_dt > ref_now
             due_dt = _parse_iso_dt(row.get("due_at"))
+            last_completed_dt = _parse_iso_dt(row.get("last_completed_at"))
+            obs_due_dt = _parse_iso_dt(row.get("observation_due_at"))
         anchor = anchors.get(key)
         eligible_since = (
             anchor.get("first_seen_at") if anchor is not None else None)
-        # One full window PAST DUE: schedule due_at when scheduled, else the
-        # durable eligibility anchor for a never-scheduled graph.
-        due_base = due_dt if due_dt is not None else eligible_since
+        # #17957: the missed-observation clock is independent of retry
+        # backoff. Only a successful observation advances observation_due_at.
+        if row is None:
+            daily_due = eligible_since
+        elif obs_due_dt is not None:
+            daily_due = obs_due_dt
+        elif last_completed_dt is not None:
+            daily_due = last_completed_dt + timedelta(seconds=window)
+        elif eligible_since is not None:
+            daily_due = eligible_since
+        else:
+            daily_due = due_dt
         overdue_after = (
-            due_base + timedelta(seconds=window)
-            if due_base is not None else None
+            daily_due + timedelta(seconds=window)
+            if daily_due is not None else None
         )
         overdue = bool(
-            bucket in ("unknown", "failed")
+            bucket in ("unknown", "failed", "capped")
             and not lease_live
             and not row_missing_partial
             and overdue_after is not None
             and ref_now >= overdue_after
         )
-        if due_dt is not None and due_dt > ref_now:
-            next_retry_at = due_dt.isoformat()
-        else:
-            next_retry_at = ref_now.isoformat()
+        next_retry_at = _next_retry_at_iso(due_dt, ref_now)
         entries.append({
             "org_id": graph.org_id,
             "graph_id": graph.graph_id,
@@ -1403,6 +1426,8 @@ def observation_window_report(
             "last_applied": None if row is None else row.get("last_applied"),
             "attempts": None if row is None else row.get("attempts"),
             "due_at": None if due_dt is None else due_dt.isoformat(),
+            "observation_due_at": (daily_due.isoformat()
+                                   if daily_due is not None else None),
             "eligible_since": (eligible_since.isoformat()
                                if eligible_since is not None else None),
             "overdue_after": (overdue_after.isoformat()

@@ -169,6 +169,7 @@ from typing import Any
 from ._record_errors import (
     OutcomeSinkRecordUnavailableError,
     StaleSourceRevisionError,
+    _AppendVetoedError,
     _RetryableAnalyticTxError,
 )
 
@@ -1018,7 +1019,15 @@ def write(event: Mapping[str, Any], *,
             )
         except ImportError:
             _OutcomeCollision = ()
-        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError, _OutcomeCollision)):
+        if isinstance(
+            exc,
+            (
+                StaleSourceRevisionError,
+                _RetryableAnalyticTxError,
+                _AppendVetoedError,
+                _OutcomeCollision,
+            ),
+        ):
             if not journal_skipped and log is not None and event.get("event_id"):
                 _rb_ev_id = str(event["event_id"])
                 _rb_ok = _rollback_uncommitted_journal_event(log, _rb_ev_id)
