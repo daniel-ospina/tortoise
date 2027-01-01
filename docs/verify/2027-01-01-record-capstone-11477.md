@@ -120,12 +120,10 @@ what measures that on a pooler instead of on a direct connection.
 **Harness.** `test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused`
 (module-scoped `armed` + function-scoped `pooler` fixture). With `TEST_RECORD_POOLER_URI` unset the
 fixture starts a real PgBouncer in transaction mode against the armed record on an ephemeral loopback
-port (`pool_mode=transaction`, `default_pool_size=1`, `auth_type=scram-sha-256`), gives the
-non-bypassing `tortoise_record_app` role a throwaway loopback credential for the duration
-(`ALTER ROLE … LOGIN PASSWORD …`, restored to its PRIOR role attributes at teardown — the fixture
-snapshots `rolcanlogin`/`rolpassword` from `pg_authid` before the mint so it cannot destroy an
-ops-provisioned credential), and removes the container and temp dir in `finally`. The credential
-files are `0600` in a `0700` dir and the container runs as the invoking uid (`--user`), so no
+port (`pool_mode=transaction`, `default_pool_size=1`, `auth_type=scram-sha-256`). Each run creates
+a separate non-bypassing login that inherits `tortoise_record_app` privileges and drops it during
+teardown, along with the pooler container and temp dir. Concurrent runs use distinct credentials
+without altering the shared application role. The credential files are `0600` in a `0700` dir and the container runs as the invoking uid (`--user`), so no
 world-readable copy of the throwaway secret exists. With `TEST_RECORD_POOLER_URI` set it drives that
 pooler instead and does not assert a pool mode it does not control; in BOTH branches it requires a
 probe to land on the scoped transaction's `pg_backend_pid()` and FAILS if none does (a misconfigured
@@ -134,7 +132,8 @@ direct DSN, or a pool that never multiplexes, is a red, not a vacuous pass).
 **Assertions** (measured green):
 
 1. `SHOW CONFIG` on the pooler's admin console: `pool_mode=transaction`, `default_pool_size=1`.
-2. Through the pooler, scoped to tenant A via the production `record_projection.scope_connection`:
+2. Through the pooler, scope to tenant B and verify that its freshly seeded point is visible.
+   Then scope to tenant A via the production `record_projection.scope_connection`:
    cross-tenant read of tenant B's point returns **0 rows** without error; tenant A sees its own
    rows (`>= 1`) — so the empty cross-tenant read is a boundary, not an empty table.
 3. The scoped transaction **commits** (as production `replay()` does); a fresh client that installs
@@ -147,7 +146,7 @@ direct DSN, or a pool that never multiplexes, is a red, not a vacuous pass).
 
 ```console
 $ … pytest tests/test_9567_record_capstone.py -q -k D9 -p no:randomly
-2 passed, 25 deselected in 10.59s
+2 passed, 25 deselected in 15.27s
 ```
 
 **Falsifier 1 observed RED — session-scoped tenant GUC** (mutation on a disposable `/tmp` copy,

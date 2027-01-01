@@ -2453,10 +2453,8 @@ class Pooler:
 def pooler(armed):
     """A REAL transaction-mode pooler, or the supplied `TEST_RECORD_POOLER_URI`.
 
-    G1's reason (#9567): a transaction-mode pooler loses session-scoped state
-    between transactions — PgBouncer's own feature map lists `SET`/`RESET` as
-    **never** compatible with transaction pooling — so a session-scoped `SET`
-    would hand the next tenant an unscoped (silently empty) read. The deployed
+    G1's reason (#9567): session-scoped state is unsafe across transactions
+    in transaction pooling. The deployed
     posture is `set_config('app.current_org_id', $1, true)` (transaction-local,
     #9554 §3), which is mode-independent; this fixture is what MEASURES that on
     a pooler instead of on a direct connection.
@@ -2488,35 +2486,25 @@ def pooler(armed):
     admin_user = f"pgbadmin{uuid.uuid4().hex[:6]}"
     admin_password = uuid.uuid4().hex[:_POOLER_SECRET_LEN]
 
-    # The app role ships NOLOGIN with no credential (the migration's posture),
-    # but ops provision LOGIN + a password on the real record (role comment in
-    # `20261025000001_record_tenancy_role_and_guc.sql`; `docs/infra-runbook.md`).
-    # Snapshot the prior attributes first and restore THEM at teardown, so this
-    # fixture can never destroy an ops-provisioned credential. The pooler has to
-    # authenticate to the SERVER as the role, so it gets a throwaway loopback
-    # credential for this test only. Never on argv: the ini and userlist are
-    # mounted as files.
-    with armed.conn.cursor() as cur:
-        cur.execute(
-            "SELECT rolcanlogin, rolpassword FROM pg_authid WHERE rolname = %s",
-            (RECORD_APP_ROLE,),
-        )
-        prior = cur.fetchone()
-        prior_login = bool(prior and prior[0])
-        prior_password = prior[1] if prior else None
-        cur.execute(
-            pgsql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
-                pgsql.Identifier(RECORD_APP_ROLE), pgsql.Literal(password)))
-
+    # Role credentials are cluster-wide. Give each run its own login with
+    # inherited app privileges so concurrent runs never rotate a shared password.
+    login = f"record_pooler_{uuid.uuid4().hex}"
     name: str | None = None
     workdir: str | None = None
     try:
+        with armed.conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("CREATE ROLE {} LOGIN INHERIT NOBYPASSRLS PASSWORD {} IN ROLE {}").format(
+                    pgsql.Identifier(login),
+                    pgsql.Literal(password),
+                    pgsql.Identifier(RECORD_APP_ROLE),
+                )
+            )
         listen_port = _free_loopback_port()
         # A 0700 dir under /tmp, not pytest's tmp_path: the container runs as
         # the INVOKING uid (`--user`, below — pgbouncer refuses only root), so it
         # reads the mounted auth file without the file being world-readable. The
-        # credential it carries is a throwaway loopback one, minted above and
-        # restored to its prior role attributes at teardown.
+        # credential belongs to the per-run login removed at teardown.
         workdir = tempfile.mkdtemp(prefix="pgb-11477-")
         os.chmod(workdir, 0o700)
         ini = Path(workdir) / "pgbouncer.ini"
@@ -2540,7 +2528,7 @@ def pooler(armed):
             encoding="utf-8",
         )
         userlist.write_text(
-            f'"{RECORD_APP_ROLE}" "{password}"\n'
+            f'"{login}" "{password}"\n'
             f'"{admin_user}" "{admin_password}"\n',
             encoding="utf-8",
         )
@@ -2564,7 +2552,7 @@ def pooler(armed):
             "the throwaway PgBouncer would not start — the D9-pooler leg needs a "
             f"real transaction-mode pooler, not a skip: {start.stderr.strip()!r}")
 
-        dsn = (f"postgresql://{RECORD_APP_ROLE}:{password}@127.0.0.1:{listen_port}"
+        dsn = (f"postgresql://{login}:{password}@127.0.0.1:{listen_port}"
                f"/{dbname}?sslmode=disable")
         admin_dsn = (f"postgresql://{admin_user}:{admin_password}@127.0.0.1:{listen_port}"
                      "/pgbouncer?sslmode=disable")
@@ -2595,14 +2583,7 @@ def pooler(armed):
         if workdir:
             shutil.rmtree(workdir, ignore_errors=True)
         with armed.conn.cursor() as cur:
-            # Restore BOTH attributes from the snapshot, including a stored
-            # password on a NOLOGIN (locked) role — `PASSWORD NULL` in that
-            # branch would still discard an ops-provisioned credential.
-            cur.execute(
-                pgsql.SQL("ALTER ROLE {} {} PASSWORD {}").format(
-                    pgsql.Identifier(RECORD_APP_ROLE),
-                    pgsql.SQL("LOGIN") if prior_login else pgsql.SQL("NOLOGIN"),
-                    pgsql.Literal(prior_password)))
+            cur.execute(pgsql.SQL("DROP ROLE IF EXISTS {}").format(pgsql.Identifier(login)))
 
 
 def test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(
@@ -2661,6 +2642,15 @@ def test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refu
     conn = psycopg2.connect(pooler.dsn)
     scoped_pid: int | None = None
     try:
+        cur = rp.scope_connection(conn, org_b)
+        cur.execute(
+            "SELECT id FROM public.point WHERE org_id=%s AND graph_id=%s AND id=%s",
+            (org_b, graph_b, f"p-{tag}"),
+        )
+        assert cur.fetchone() == (f"p-{tag}",), (
+            "through the pooler, tenant B cannot see its freshly seeded point")
+        conn.rollback()
+
         cur = rp.scope_connection(conn, org_a)
         cur.execute("SELECT pg_backend_pid()")
         scoped_pid = int(cur.fetchone()[0])
