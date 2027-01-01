@@ -126,11 +126,15 @@ def _declaration_cache_key(proj: Any, g: Any) -> str:
     )
 
 
-def _declaration_is_partial(proj: Any, g: Any) -> bool:
+def _declaration_is_partial(proj: Any, g: Any, *, fresh: bool = False) -> bool:
     """Is the graph's declared known-hot set partial? Missing telemetry is quiet.
 
     Gated on ``TORTOISE_RESIDENCY``: with the flag off the read path reads no
     declaration anywhere (#7952 §17.2), so this probe stays off too.
+
+    ``fresh`` bypasses the short TTL cache. The cache is acceptable for the
+    advisory health banner, but a fallback decision that would otherwise serve
+    a hollow graph after an eviction must read the CURRENT declaration.
     """
     from .residency import read_declaration, residency_enabled
 
@@ -138,10 +142,11 @@ def _declaration_is_partial(proj: Any, g: Any) -> bool:
         return False
     key = _declaration_cache_key(proj, g)
     now = time.monotonic()
-    with _DECLARATION_CACHE_LOCK:
-        hit = _DECLARATION_CACHE.get(key)
-    if hit is not None and now - hit[0] < _DECLARATION_TTL_S:
-        return hit[1]
+    if not fresh:
+        with _DECLARATION_CACHE_LOCK:
+            hit = _DECLARATION_CACHE.get(key)
+        if hit is not None and now - hit[0] < _DECLARATION_TTL_S:
+            return hit[1]
     try:
         partial = bool(read_declaration(g).partial)
     except Exception:
@@ -177,7 +182,7 @@ def _derive(*, sdk: Any, org: Mapping[str, Any]) -> dict[str, Any]:
     return _status()
 
 
-def declaration_is_partial(sdk: Any) -> bool:
+def declaration_is_partial(sdk: Any, *, fresh: bool = False) -> bool:
     """Whether the graph's residency declaration is PARTIAL (#18042).
 
     The same probe ``projection_status`` uses (gated on ``TORTOISE_RESIDENCY``,
@@ -190,7 +195,7 @@ def declaration_is_partial(sdk: Any) -> bool:
         g = getattr(proj, "g", None) if proj is not None else None
         if g is None:
             return False
-        return _declaration_is_partial(proj, g)
+        return _declaration_is_partial(proj, g, fresh=fresh)
     except Exception:
         return False
 

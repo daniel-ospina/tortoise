@@ -202,6 +202,12 @@ def test_missing_option_is_not_fabricated_when_the_record_lacks_it(journal_sdk, 
     ids = _seed_decision(sdk)
     from tortoise.sense_making import decision_argument_graph
 
+    # The option is still a ranked candidate (the ranking seam is fed the
+    # pre-deletion row set): this exercises a metadata miss, not a candidate
+    # that was already dropped from the ranking.
+    ranking = sdk._rank_options(ids["decision"])
+    assert ids["opt_b"] in {r["option_id"] for r in ranking["options"]}
+
     _evict_from_falkor(sdk, [ids["opt_a"], ids["opt_b"], ids["claim"]])
     sdk._mark_cache_skipped_write()
     from tortoise.projection_eviction import _declare_partial_residency
@@ -222,6 +228,7 @@ def test_missing_option_is_not_fabricated_when_the_record_lacks_it(journal_sdk, 
         if line.strip() and ids["opt_b"] not in line
     ]
     journal.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    monkeypatch.setattr(sdk, "_rank_options", lambda _did, **_kw: ranking)
 
     graph = decision_argument_graph(sdk, ids["decision"])
     option_ids = {o["option_id"] for o in graph["options"]}
@@ -230,6 +237,91 @@ def test_missing_option_is_not_fabricated_when_the_record_lacks_it(journal_sdk, 
     # The criterion still faults in, so the view is not hollow.
     assert any(n["id"] == ids["claim"] for n in graph["nodes"])
     assert graph["residency"] == "faulted-in"
+
+
+def test_complete_declaration_cache_cannot_hide_a_partial_eviction(journal_sdk, monkeypatch):
+    """A cached COMPLETE declaration must not keep serving a hollow graph after eviction."""
+    sdk = journal_sdk
+    ids = _seed_decision(sdk)
+    from tortoise.sense_making import decision_argument_graph
+
+    # Mark the journal record-backed BEFORE residency is armed so the initial
+    # healthy read sees a COMPLETE declaration and populates the short-TTL cache.
+    sdk._mark_cache_skipped_write()
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    healthy = decision_argument_graph(sdk, ids["decision"])
+    assert healthy.get("residency") is None
+
+    # Evict ONLY the argument rows: decision Event and both options stay
+    # resident, so the fault-in decision depends entirely on the declaration.
+    _evict_from_falkor(sdk, [ids["claim"], ids["op_sup"], ids["op_ref"]])
+    from tortoise.projection_eviction import _declare_partial_residency
+
+    _declare_partial_residency(sdk._get_proj().g)
+
+    faulted = decision_argument_graph(sdk, ids["decision"])
+    assert _topology(faulted) == _topology(healthy)
+    assert faulted["residency"] == "faulted-in"
+
+
+def test_record_relation_failure_after_option_hydration_is_not_a_hollow_success(
+    journal_sdk, monkeypatch,
+):
+    """A record relation read failure propagates instead of returning an incomplete 200."""
+    import types
+
+    from tortoise import record_serve
+    from tortoise import sense_making as sm
+
+    sdk = journal_sdk
+    ids = _seed_decision(sdk)
+    store = _FakePgStore()
+    store.from_graph(sdk)
+
+    class _RelationFailingCursor(_FakePgCursor):
+        def execute(self, sql, params=()):
+            if "FROM public.relation" in " ".join(sql.split()):
+                raise RuntimeError("relation read failed")
+            return super().execute(sql, params)
+
+    class _Conn:
+        def cursor(self):
+            return _RelationFailingCursor(store)
+
+        def close(self):
+            return None
+
+    @contextlib.contextmanager
+    def _scoped(_org_id):
+        yield _Conn(), _RelationFailingCursor(store)
+
+    pg_sdk = types.SimpleNamespace(
+        _scoped_pg_record=_scoped,
+        _lookup_nodes_by_label_in_record=lambda *a, **k: {},
+        _journal_truth_snapshot=sdk._journal_truth_snapshot,
+    )
+    monkeypatch.setattr(
+        sm, "_decision_record_source",
+        lambda _sdk: sm._DecisionRecordSource(pg_sdk, "pg", ("org-1", "graph-1")),
+    )
+    # Option metadata hydrates successfully from the record; the relation arm
+    # is the leg that fails.
+    monkeypatch.setattr(
+        record_serve, "read_nodes_batch",
+        lambda conn, *, org_id, graph_id, label, keys, cur=None, **kw: {
+            key: dict(store.nodes[(label, key)])
+            for key in keys if (label, key) in store.nodes
+        },
+    )
+    _evict_from_falkor(sdk, [ids["opt_a"], ids["opt_b"], ids["claim"]])
+    sdk._mark_cache_skipped_write()
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    from tortoise.projection_eviction import _declare_partial_residency
+
+    _declare_partial_residency(sdk._get_proj().g)
+
+    with pytest.raises(RuntimeError, match="relation read failed"):
+        sm.decision_argument_graph(sdk, ids["decision"])
 
 
 def test_route_decision_view_is_complete_under_eviction_partial_cache(tmp_path, monkeypatch):

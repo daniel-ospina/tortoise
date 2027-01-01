@@ -4698,8 +4698,10 @@ class _DecisionRecordSource:
     #17511): Postgres (`sdk._truth_store_source()` → ``"pg"``) and the local
     JSONL journal snapshot (``"jsonl"``). Node props and the journal fold are
     cached on the instance, which lives for ONE read call — never across calls.
-    Every read is fail-quiet: an unreachable record leaves the hot answer
-    standing rather than failing the request.
+    A record that cannot answer must not be reported as a complete graph: the
+    caller only reaches the record when the hot cache could not prove its
+    answer complete, so record reads propagate their failure (→ 5xx / degraded)
+    instead of returning a silently hollow 200.
     """
 
     def __init__(self, sdk: Any, kind: str, scope: Any) -> None:
@@ -4723,13 +4725,12 @@ class _DecisionRecordSource:
         self,
         wanted: Sequence[tuple[str, str]],
         *,
-        strict: bool = False,
+        strict: bool = True,
     ) -> dict[tuple[str, str], dict[str, Any]]:
         """Hydrate `(label, key)` coords from the record — batched per label.
 
-        ``strict`` re-raises a record read failure instead of swallowing it,
-        for callers (the decision Event's own lookup) where an infrastructure
-        error must not be reported as "no such decision".
+        ``strict`` (default) lets a record read failure propagate so the caller
+        cannot serve a silently incomplete decision graph.
         """
         missing: list[tuple[str, str]] = []
         for label, key in wanted:
@@ -4808,10 +4809,7 @@ class _DecisionRecordSource:
         if remaining and self.kind == "pg":
             lookup = getattr(self.sdk, "_lookup_nodes_by_label_in_record", None)
             if callable(lookup):
-                try:
-                    hits = lookup(remaining, labels=_RECORD_LABEL_TUPLE)
-                except Exception:
-                    hits = {}
+                hits = lookup(remaining, labels=_RECORD_LABEL_TUPLE)
                 for (label, key), props in (hits or {}).items():
                     if (key in remaining and key not in out
                             and isinstance(props, dict) and props):
@@ -4940,13 +4938,9 @@ class _DecisionRecordSource:
         if types:
             sql += " AND rel_type = ANY(%s)"
             params.append(list(types))
-        try:
-            with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
-                cur.execute(sql, tuple(params))
-                rows = cur.fetchall()
-        except Exception:
-            logger.debug("decision graph record relation read failed", exc_info=True)
-            return []
+        with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
         return [r for r in (_record_relation_row(raw) for raw in rows or ()) if r]
 
     def relations_from_point(
@@ -4968,20 +4962,16 @@ class _DecisionRecordSource:
                     and r["tgt_label"] in _RECORD_EPISTEMIC_LABEL_SET)
             ]
         org_id, graph_id = self.scope
-        try:
-            with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
-                cur.execute(
-                    _RECORD_RELATION_SELECT +
-                    "WHERE org_id = %s AND graph_id = %s "
-                    "AND src_label = 'Point' AND src_key = ANY(%s) "
-                    "AND rel_type = ANY(%s) AND tgt_label = ANY(%s)",
-                    (org_id, graph_id, points, list(types),
-                     list(_RECORD_LABEL_TUPLE)),
-                )
-                rows = cur.fetchall()
-        except Exception:
-            logger.debug("decision graph record operator read failed", exc_info=True)
-            return []
+        with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+            cur.execute(
+                _RECORD_RELATION_SELECT +
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND src_label = 'Point' AND src_key = ANY(%s) "
+                "AND rel_type = ANY(%s) AND tgt_label = ANY(%s)",
+                (org_id, graph_id, points, list(types),
+                 list(_RECORD_LABEL_TUPLE)),
+            )
+            rows = cur.fetchall()
         return [r for r in (_record_relation_row(raw) for raw in rows or ()) if r]
 
     # ── read-model arms ──
@@ -5029,18 +5019,14 @@ class _DecisionRecordSource:
             ]
         else:
             org_id, graph_id = self.scope
-            try:
-                with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
-                    cur.execute(
-                        _RECORD_RELATION_SELECT +
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND rel_type = 'mitigated_by' AND src_key = ANY(%s)",
-                        (org_id, graph_id, ops),
-                    )
-                    raw_rows = cur.fetchall()
-            except Exception:
-                logger.debug("decision graph record mitigation read failed", exc_info=True)
-                return {}
+            with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    _RECORD_RELATION_SELECT +
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = 'mitigated_by' AND src_key = ANY(%s)",
+                    (org_id, graph_id, ops),
+                )
+                raw_rows = cur.fetchall()
             rows = [r for r in (_record_relation_row(raw) for raw in raw_rows or ()) if r]
         props_by = self.read_nodes([(r["tgt_label"], r["tgt"]) for r in rows])
         from .weights import point_confidence_from_record_props
@@ -5088,20 +5074,16 @@ class _DecisionRecordSource:
             ]
         else:
             org_id, graph_id = self.scope
-            try:
-                with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
-                    cur.execute(
-                        _RECORD_RELATION_SELECT +
-                        "WHERE org_id = %s AND graph_id = %s "
-                        "AND rel_type IN ('references', 'extractedFrom') "
-                        "AND ((src_label = 'Source' AND tgt_key = ANY(%s)) "
-                        "  OR (tgt_label = 'Source' AND src_key = ANY(%s)))",
-                        (org_id, graph_id, claims, claims),
-                    )
-                    raw_rows = cur.fetchall()
-            except Exception:
-                logger.debug("decision graph record source read failed", exc_info=True)
-                return []
+            with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    _RECORD_RELATION_SELECT +
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type IN ('references', 'extractedFrom') "
+                    "AND ((src_label = 'Source' AND tgt_key = ANY(%s)) "
+                    "  OR (tgt_label = 'Source' AND src_key = ANY(%s)))",
+                    (org_id, graph_id, claims, claims),
+                )
+                raw_rows = cur.fetchall()
             rows = [r for r in (_record_relation_row(raw) for raw in raw_rows or ()) if r]
         wanted: list[tuple[str, str]] = []
         for row in rows:
@@ -5322,7 +5304,10 @@ def _record_declaration_partial(sdk: Any) -> bool:
     try:
         from .sense_making_health import declaration_is_partial
 
-        return declaration_is_partial(sdk)
+        # A cached COMPLETE read can go stale when eviction flips the marker to
+        # PARTIAL; the fallback decision must use the CURRENT declaration or a
+        # decision whose options stayed resident serves a hollow graph (#18042).
+        return declaration_is_partial(sdk, fresh=True)
     except Exception:
         return False
 
