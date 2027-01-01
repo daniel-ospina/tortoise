@@ -240,15 +240,18 @@ class TestAgainstGraphHold:
 
     def test_H4_owed_is_not_merely_uncovered(self):
         content = "the underived claim still commits"
-        # A resolved lookup with no derived query for this candidate (the
-        # foreign/underived shape): the gate must not hold it, and identity
-        # reports it as unchecked.
-        search = _armed_lookup(derived=[], ran=[])
-        assert fp.lookup_state(search) == fp.LOOKUP_RESOLVED
+        sibling = "a sibling claim whose query is owed"
+        # An ARMED lookup (searchable, partial) with an owed sibling but NO
+        # derived query for this candidate (the foreign/underived shape): the
+        # gate must be armed and still not hold it — only an OWED key is held.
+        search = _armed_lookup(derived=[_key("point", sibling)], ran=[])
+        assert fp.lookup_state(search) == fp.LOOKUP_PARTIAL
+        assert fp.against_graph_armed(search)[0] is True
         embed = _embed(points=[{"content": content, "pointKind": "statement"}])
         result = v2.execute_embed(embed, search, session_id="s1")
         assert [p["content"] for p in result["payload"]["points"]] == [content]
         assert result["held"] == []
+        assert result["stats"]["held_against_graph"] == 0
         report = v2._identity_report(search, embed)
         assert report["unresolved"]["points"] >= 1, report
         assert report["state"] == fp.LOOKUP_PARTIAL
