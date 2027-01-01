@@ -77372,7 +77372,10 @@ async def post_talking_point_outcome(
             _state["worker"] = "scheduled"
 
         write_task = asyncio.create_task(
-            _write_offload(_with_sdk_lease(_run_write_unit), op="outcome_sink.write"),
+            _write_offload(
+                _with_sdk_lease(_run_write_unit),
+                op="write.post_talking_point_outcome",
+            ),
         )
         try:
             result = await asyncio.shield(write_task)
