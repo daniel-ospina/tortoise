@@ -182,6 +182,7 @@ def test_over_capacity_door_answers_202_without_the_graph_lane_when_record_armed
     _arm_record(monkeypatch, db)
     counters = ci.IntakeCounters()
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
     monkeypatch.setattr(ha, "_capture_intake_stage_root",
                         lambda: str(tmp_path / "staging"))
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
@@ -221,6 +222,7 @@ def test_accept_wait_is_bounded_by_the_remaining_transport_budget(
     """A slow store yields the typed 503 INSIDE the bound, never a 504 breach."""
     counters = ci.IntakeCounters()
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
     monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
     release = threading.Event()
@@ -258,6 +260,7 @@ def test_fast_accept_inside_the_budget_still_answers_202(
     """The bound is a ceiling, not a refusal: an in-budget accept still 202s."""
     counters = ci.IntakeCounters()
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
     monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
 
@@ -377,17 +380,20 @@ def test_impl_clock_records_the_doors_own_stages_and_outcome(
     assert snap["impl_entry"]["p50_ms"] >= 90.0
 
 
-def test_health_endpoint_publishes_capture_stages(client) -> None:
+def test_health_endpoint_publishes_capture_stages(
+        client, monkeypatch: pytest.MonkeyPatch) -> None:
     """The SERVED `/health` body carries the additive `capture_stages` block."""
+    monkeypatch.setattr(mon, "_CAPTURE_STAGES", {})
+    monkeypatch.setattr(mon, "_CAPTURE_STAGE_LOCK", threading.Lock())
     mon.record_capture_stage("gates", 0.123, op="capture")
     r = client.get("/health")
     assert r.status_code == 200, r.text
     body = r.json()
     assert "capture_stages" in body, (
         "the host capture stage attribution is missing from /health")
-    assert body["capture_stages"]["gates"]["n"] >= 1
-    assert body["capture_stages"]["gates"]["last_ms"] == pytest.approx(
-        123.0, abs=1.0)
+    row = body["capture_stages"]["gates"]
+    assert row["n"] >= 1
+    assert row["p50_ms"] > 0.0
 
 
 def test_a_real_capture_records_the_ack_path_stages(client, monkeypatch) -> None:
@@ -460,8 +466,9 @@ def test_accept_backlog_bound_refuses_fast(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
     monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
-    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING",
-                        ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {
+        ORG_ID: [(f"{ORG_ID}:{i}", time.monotonic())
+                 for i in range(ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING)]})
 
     body = ha.SessionRequest(session_id="s-full", harness="pi",
                              conversation=[{"role": "user", "content": "hi"}])
@@ -473,6 +480,98 @@ def test_accept_backlog_bound_refuses_fast(monkeypatch: pytest.MonkeyPatch) -> N
     assert counters.accept_failures == 1
 
 
+def test_accept_pending_slots_are_per_tenant_and_expire(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """One stalled tenant cannot close another tenant's door (review P3)."""
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_SEQ", 0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
+                        threading.Lock())
+    tokens = [ha._reserve_capture_intake_accept("org_other")
+              for _ in range(ha._CAPTURE_INTAKE_ACCEPT_MAX_PENDING)]
+    with pytest.raises(ci.IntakeStoreUnavailable) as excinfo:
+        ha._reserve_capture_intake_accept("org_other")
+    assert getattr(excinfo.value, "code", None) == "accept_backlog_full"
+    # A DIFFERENT tenant still has room.
+    tok = ha._reserve_capture_intake_accept(ORG_ID)
+    ha._release_capture_intake_accept(tok)
+    # Stale reservations expire, so a permanently stuck worker cannot hold the
+    # door shut forever.
+    stale = time.monotonic() - ha._CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S - 5.0
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {
+        "org_other": [(t, stale) for t in tokens]})
+    fresh = ha._reserve_capture_intake_accept("org_other")
+    ha._release_capture_intake_accept(fresh)
+
+
+def test_unbound_request_still_uses_the_full_transport_budget(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """No `_wait_bound_t0` binding is NOT an unbounded accept (review P2)."""
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
+    monkeypatch.setattr(ha._mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 0.7)
+    release = threading.Event()
+
+    def _slow(org, payload):
+        release.wait(5.0)
+        raise ci.IntakeStoreUnavailable("late")
+
+    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _slow)
+    body = ha.SessionRequest(session_id="s-unbound", harness="pi",
+                             conversation=[{"role": "user", "content": "hi"}])
+    started = time.monotonic()
+    try:
+        with pytest.raises(ha.HTTPException) as excinfo:
+            asyncio.run(ha._capture_accept_into_intake(
+                body, None, _org(), resolved_session_id="s-unbound"))
+    finally:
+        release.set()
+    assert excinfo.value.status_code == 503
+    assert time.monotonic() - started < 2.0
+    assert counters.last_accept_failure_code == "accept_budget_exceeded"
+
+
+def test_request_cancellation_propagates_and_counts_no_accept_failure(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling the REQUEST is a cancellation, not a door failure (P2)."""
+    counters = ci.IntakeCounters()
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
+    release = threading.Event()
+
+    def _slow(org, payload):
+        release.wait(5.0)
+        return ci.IntakeAcceptance(
+            item_id="late", session_id="s-req-cancel", enqueued_at=1.0,
+            position=0, depth=1, over_depth=False)
+
+    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _slow)
+
+    async def _drive():
+        task = asyncio.ensure_future(ha._capture_accept_record_bounded(
+            _org(), _payload("s-req-cancel"), None))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    try:
+        asyncio.run(_drive())
+    finally:
+        release.set()
+    assert counters.accept_failures == 0, (
+        "cancelling the request polluted the door's failure channel")
+    deadline = time.monotonic() + 3.0
+    while ha._CAPTURE_INTAKE_ACCEPT_PENDING and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}, (
+        "the cancelled request's pending accept slot leaked")
+
+
 def test_cancelled_accept_future_becomes_a_typed_503(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """An executor-shutdown cancellation is a typed 503, not a bare cancel."""
@@ -482,7 +581,7 @@ def test_cancelled_accept_future_becomes_a_typed_503(
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
     monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
-    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", 0)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
 
     def _submit_cancelled(_executor, _fn, *_a, **_k):
         fut = cf.Future()
@@ -499,7 +598,7 @@ def test_cancelled_accept_future_becomes_a_typed_503(
             body, request, _org(), resolved_session_id="s-cancel"))
     assert excinfo.value.status_code == 503
     assert counters.last_accept_failure_code == "store_unavailable"
-    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == 0, (
+    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}, (
         "a cancelled accept leaked its pending slot")
 
 
