@@ -9641,3 +9641,203 @@ def test_r12_duplicate_fold_and_preserved_folds_entry_preserves_recheck_and_clea
         assert _review_state(g_ok, fid) == ("merge", sid, True)
     finally:
         g_ok.close()
+
+
+def _read_journal_new_names(journal_path: str, start_offset: int) -> tuple[list[str], int]:
+    try:
+        size = os.path.getsize(journal_path)
+    except OSError:
+        return [], start_offset
+    if size <= start_offset:
+        return [], start_offset
+    try:
+        with open(journal_path, "rb") as fh:
+            fh.seek(start_offset)
+            chunk = fh.read(size - start_offset)
+    except OSError:
+        return [], start_offset
+    last_nl = chunk.rfind(b"\n")
+    if last_nl < 0:
+        return [], start_offset
+    complete = chunk[: last_nl + 1]
+    names = [line.strip() for line in complete.decode("utf-8", errors="ignore").splitlines() if line.strip()]
+    return names, start_offset + len(complete)
+
+
+def _reclaim_journaled_server_graphs(state: dict, before_offset: int) -> list[str]:
+    from tests._embedded import (
+        _drop_one_graph,
+        _journal_instance,
+        _owned_names,
+        _read_journal_file,
+        _uri_instance_key,
+    )
+
+    jpath = state["journal_path"]
+    bound = _journal_instance(jpath)
+    target = _uri_instance_key(state["uri"])
+    if bound is not None and bound != target:
+        return []
+    try:
+        after_size = os.path.getsize(jpath)
+    except OSError:
+        return []
+    if after_size == before_offset:
+        return []
+    if after_size > before_offset:
+        raw_names, _ = _read_journal_new_names(jpath, before_offset)
+    else:
+        raw_names = _read_journal_file(jpath)
+    seen = state["seen"]
+    fresh = [name for name in raw_names if name not in seen]
+    seen.update(raw_names)
+    owned = sorted(_owned_names(fresh, state["default_graph"]))
+    dropped: list[str] = []
+    for name in owned:
+        if _drop_one_graph(state["proj"], name, drop=True):
+            dropped.append(name)
+    return dropped
+
+
+@pytest.fixture(scope="module")
+def _server_graph_reclaim_state():
+    uri = os.environ.get("TORTOISE_DB_URI", "")
+    if not uri:
+        yield None
+        return
+    from tortoise.config import is_db_uri
+
+    if not is_db_uri(uri):
+        yield None
+        return
+    from tests._embedded import (
+        _journal_file,
+        _journal_instance,
+        _projection_host,
+        _read_journal_file,
+        _sweep_proj,
+        _uri_default_graph_name,
+        _uri_instance_key,
+    )
+    from tortoise.projection import _is_loopback_host
+
+    jpath = _journal_file()
+    if not jpath:
+        yield None
+        return
+    bound = _journal_instance(jpath)
+    target = _uri_instance_key(uri)
+    if bound is not None and bound != target:
+        yield None
+        return
+    with _sweep_proj(uri) as proj:
+        if not _is_loopback_host(_projection_host(proj)):
+            yield None
+            return
+        yield {
+            "uri": uri,
+            "journal_path": jpath,
+            "proj": proj,
+            "default_graph": _uri_default_graph_name(),
+            "seen": set(_read_journal_file(jpath)),
+        }
+
+
+@pytest.fixture(autouse=True)
+def _reclaim_per_test_server_graphs(_server_graph_reclaim_state):
+    if _server_graph_reclaim_state is None:
+        yield
+        return
+    jpath = _server_graph_reclaim_state["journal_path"]
+    try:
+        before_offset = os.path.getsize(jpath)
+    except OSError:
+        before_offset = 0
+    try:
+        yield
+    finally:
+        _reclaim_journaled_server_graphs(_server_graph_reclaim_state, before_offset)
+
+
+def test_read_journal_new_names_reads_complete_delta_only(tmp_path):
+    jpath = tmp_path / "journal.txt"
+    jpath.write_bytes(b"test_test_one\ntest_test_two\n")
+    names, off1 = _read_journal_new_names(str(jpath), 0)
+    assert names == ["test_test_one", "test_test_two"]
+    assert off1 == len(b"test_test_one\ntest_test_two\n")
+
+    assert _read_journal_new_names(str(jpath), off1) == ([], off1)
+
+    with open(jpath, "ab") as fh:
+        fh.write(b"test_test_three\ntorn_without_nl")
+    names2, off2 = _read_journal_new_names(str(jpath), off1)
+    assert names2 == ["test_test_three"]
+    assert off2 == off1 + len(b"test_test_three\n")
+
+    assert _read_journal_new_names(str(jpath), off2) == ([], off2)
+
+    with open(jpath, "ab") as fh:
+        fh.write(b"\n")
+    names3, off3 = _read_journal_new_names(str(jpath), off2)
+    assert names3 == ["torn_without_nl"]
+    assert off3 == os.path.getsize(jpath)
+
+    # Shrunk / truncated offset returns empty delta without advancing.
+    assert _read_journal_new_names(str(jpath), off3 + 10) == ([], off3 + 10)
+
+
+def test_reclaim_journaled_server_graphs_respects_ownership_default_seen_and_binding(
+    tmp_path, monkeypatch
+):
+    import tests._embedded as emb
+
+    jpath = tmp_path / "journal.txt"
+    jpath.write_text("test_test_seen_1\n", encoding="utf-8")
+    before = jpath.stat().st_size
+    calls: list[tuple[str, bool]] = []
+
+    def fake_drop(_proj, graph_name: str, *, drop: bool) -> bool:
+        calls.append((graph_name, drop))
+        return True
+
+    monkeypatch.setattr(emb, "_drop_one_graph", fake_drop)
+    monkeypatch.setattr(emb, "_journal_instance", lambda _p: "127.0.0.1:32768")
+    monkeypatch.setattr(emb, "_uri_instance_key", lambda _u: "127.0.0.1:32768")
+
+    state = {
+        "uri": "docker://localhost:32768/tortoise_test_matrix",
+        "journal_path": str(jpath),
+        "proj": object(),
+        "default_graph": "tortoise_test_matrix",
+        "seen": {"test_test_seen_1"},
+    }
+
+    with open(jpath, "a", encoding="utf-8") as fh:
+        fh.write(
+            "test_test_seen_1\n"
+            "tortoise_test_matrix\n"
+            "tortoise\n"
+            "prod_graph_keep\n"
+            "test_test_fresh_2\n"
+            "test_test_fresh_1\n"
+        )
+    dropped = _reclaim_journaled_server_graphs(state, before)
+    assert dropped == ["test_test_fresh_1", "test_test_fresh_2"]
+    assert calls == [("test_test_fresh_1", True), ("test_test_fresh_2", True)]
+
+    # Truncation falls back to full file read while preserving seen protection.
+    calls.clear()
+    before_trunc = jpath.stat().st_size
+    jpath.write_text("test_test_seen_1\ntest_test_after_trunc\n", encoding="utf-8")
+    assert jpath.stat().st_size < before_trunc
+    assert _reclaim_journaled_server_graphs(state, before_trunc) == ["test_test_after_trunc"]
+    assert calls == [("test_test_after_trunc", True)]
+
+    # Mismatched journal instance binding skips reclamation entirely.
+    calls.clear()
+    before_mismatch = jpath.stat().st_size
+    with open(jpath, "a", encoding="utf-8") as fh:
+        fh.write("test_test_mismatch_1\n")
+    monkeypatch.setattr(emb, "_journal_instance", lambda _p: "127.0.0.1:9999")
+    assert _reclaim_journaled_server_graphs(state, before_mismatch) == []
+    assert calls == []
