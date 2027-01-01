@@ -6615,11 +6615,11 @@ class _EntityHandlers:
         try:
             if _writes_embedding:
                 # Decide before claiming a generation or clearing a vector.
-                # MERGE preserves even a legacy empty string. Only null adopts a name.
+                # MERGE preserves even a legacy empty string; only null adopts a name.
+                # A matching surviving name still lands refreshed vectors (#4524).
                 rows = self.g.query(
                     "MATCH (s:Subject {id:$key}) "
-                    "WHERE (s.name IS NOT NULL AND s.name <> $name) "
-                    "OR s.embedding IS NOT NULL RETURN s.id",
+                    "WHERE s.name IS NOT NULL AND s.name <> $name RETURN s.id",
                     params={"key": sid, "name": name},
                 ).result_set
                 if rows:

@@ -1735,8 +1735,9 @@ from tortoise.record_projection import replay_plan, to_dollar_placeholders
 records, derived = [], {}
 variants = ["Block \\U0001ccd6", "q\\u0301\\U000113ce", "\\U000105d2\\u0307"]
 for key, second_name, initial, later in [
-    ("keep", "River", [1, 0], [0, 1]), ("fill", "River", None, [1, 0]),
-    ("reject", "Ocean", None, [0, 1]), ("retain", "Ocean", [1, 0], [0, 1]),
+    ("keep", "River", [1, 0], None), ("refresh", "River", [1, 0], [0, 1]),
+    ("fill", "River", None, [1, 0]), ("reject", "Ocean", None, [0, 1]),
+    ("retain", "Ocean", [1, 0], [0, 1]),
 ]:
     for name, vector, source, aliases in [
         ("River", initial, "first", ["Team ➊.", "Group Ⅱ.", "Room ².", "The\\u00a0東.", "Cafe\\u0301.", "#➋", *variants]),
@@ -1777,7 +1778,7 @@ from tortoise.entity_visibility import filter_scoped_entity_payload
 
 rows = json.load(sys.stdin)
 assert {r["node_key"] for r in rows} == {
-    "keep", "fill", "reject", "retain", "scalar", "orphan", "duplicate", "escaped",
+    "keep", "refresh", "fill", "reject", "retain", "scalar", "orphan", "duplicate", "escaped",
 }
 for row in rows:
     assert row["name"] == "River"
@@ -1795,7 +1796,12 @@ for row in rows:
         assert props["aliases"] == ["Brook"] and props["_aliasText"] == "Brook", props
         original, added = ["Brook"], []
     else:
-        assert row["embedding"] == (None if row["node_key"] == "reject" else [1, 0] + [0] * 382)
+        expected_vec = (
+            None if row["node_key"] == "reject"
+            else [0, 1] + [0] * 382 if row["node_key"] == "refresh"
+            else [1, 0] + [0] * 382
+        )
+        assert row["embedding"] == expected_vec, (row["node_key"], row["embedding"])
         original = ["Team ➊.", "Group Ⅱ.", "Room ².", "The 東.", "Cafe\\u0301.", "#➋",
                     "Block \\U0001ccd6", "q\\u0301\\U000113ce", "\\U000105d2\\u0307"]
         added = ["Delta"]

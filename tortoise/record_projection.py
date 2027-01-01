@@ -5881,8 +5881,9 @@ def _upsert_statement(
         if subject_registration is not None and column == "name":
             return "name = COALESCE(subject.name, EXCLUDED.name)"
         if subject_registration is not None and column == "embedding":
-            return ("embedding = CASE WHEN subject.name IS NULL THEN EXCLUDED.embedding "
-                    "WHEN subject.name = EXCLUDED.name THEN COALESCE(subject.embedding, EXCLUDED.embedding) "
+            return ("embedding = CASE "
+                    "WHEN subject.name IS NULL OR subject.name = EXCLUDED.name "
+                    "THEN COALESCE(EXCLUDED.embedding, subject.embedding) "
                     "ELSE subject.embedding END")
         if node.table == "event" and _ev_stale_sql is not None:
             if column == "event_status" and _ev_is_analytic is not None:

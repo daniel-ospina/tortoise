@@ -199,9 +199,9 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
                 assert cur.fetchone() == (1.0,)
             apply([first], 8, {0: {"embedding": [0.0, 1.0] + [0.0] * 382}})
             with conn.cursor() as cur:
-                cur.execute("SELECT embedding->0 FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                cur.execute("SELECT embedding->0, embedding->1 FROM public.subject WHERE org_id = %s AND graph_id = %s "
                             "AND node_key = 'unicode'", tenant)
-                assert cur.fetchone() == (1.0,)
+                assert cur.fetchone() == (0.0, 1.0)
 
                 # A rejected legacy spelling can still own the admitted key's provenance.
                 long_alias = "a" * 117
@@ -259,15 +259,19 @@ def test_postgres_subject_remention(birth, mutate, invalid, executor):
                                1: {"embedding": [0.0, 1.0] + [0.0] * 382}})
             _check_unicode_scope(record_serve.read_node(conn, **scope, label="Subject", key="scope"))
             with conn.cursor() as cur:
-                cur.execute("SELECT embedding->0 FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                cur.execute("SELECT embedding->0, embedding->1 FROM public.subject WHERE org_id = %s AND graph_id = %s "
                             "AND node_key = 'scope'", tenant)
-                assert cur.fetchone() == (1.0,)
+                assert cur.fetchone() == (0.0, 1.0)
                 # Apply the word limit to a legacy spelling before compatibility normalization.
                 cur.execute("UPDATE public.subject SET props = props || %s::jsonb "
                             "WHERE org_id = %s AND graph_id = %s AND node_key = 'scope'",
                             (json.dumps({"aliases": ["➊ " * 9]}), *tenant))
-            apply([dict(scoped[0], aliases=["New"])], 15, {})
+            apply([dict(scoped[0], aliases=["New"])], 15, {0: {"embedding": None}})
             assert record_serve.read_node(conn, **scope, label="Subject", key="scope")["aliases"] == ["New"]
+            with conn.cursor() as cur:
+                cur.execute("SELECT embedding->0, embedding->1 FROM public.subject WHERE org_id = %s AND graph_id = %s "
+                            "AND node_key = 'scope'", tenant)
+                assert cur.fetchone() == (0.0, 1.0)
             apply(_scalar_alias_events(), 16, {})
             _check_scalar_alias(record_serve.read_node(conn, **scope, label="Subject", key="scalar"))
 
@@ -570,16 +574,23 @@ def _check_python_readers(tmp_path, events, check):
 
 
 @pytest.mark.parametrize("denied", [False, True])
-@pytest.mark.parametrize("second", ["Ocean", "River"])
-@pytest.mark.parametrize("established", [False, True])
-def test_subject_vector_survives_remention(tmp_path, monkeypatch, denied, second, established):
+@pytest.mark.parametrize("established,second,refresh,expected_kind", [
+    (False, "Ocean", True, None),
+    (False, "River", True, "river"),
+    (True, "Ocean", True, "river"),
+    (True, "River", True, "other"),
+    (True, "River", False, "river"),
+])
+def test_subject_vector_survives_remention(
+    tmp_path, monkeypatch, denied, established, second, refresh, expected_kind,
+):
     from tortoise.projection import entities
 
     river = [1.0, 0.0] + [0.0] * 382
     other = [0.0, 1.0] + [0.0] * 382
     first_vector = river if established else None
-    next_vector = river if not established and second == "River" else other
-    expected = river if established or second == "River" else None
+    next_vector = None if not refresh else (river if not established and second == "River" else other)
+    expected = {"river": river, "other": other, None: None}[expected_kind]
     events = [dict(type="SubjectAdded", id="vector", name=name, embedding=vector)
               for name, vector in [("River", first_vector), (second, next_vector)]]
     monkeypatch.setattr(entities, "_derived_mirror_required", lambda *a, **kw: True)
@@ -628,3 +639,128 @@ def test_only_nameless_stubs_adopt_the_registration_vector(tmp_path, monkeypatch
             patch = subject_registration_props({"name": old_name}, event)
             assert (patch.get("name", old_name), patch.get("embedding")) == expected
             assert (name, list(stored) if stored is not None else None) == expected
+
+
+def test_subject_remention_embedding_overwrite_parity(tmp_path, monkeypatch):
+    """Same-name SubjectAdded refreshes vectors without regressing #17886 parity."""
+    import hashlib
+    import math
+
+    import numpy as np
+
+    from tortoise import record_projection
+    from tortoise.embeddings import EMBEDDING_DIM
+    from tortoise.projection import entities
+
+    def unit_vec(tag: str) -> list[float]:
+        raw = hashlib.sha256(f"tortoise-17886-{tag}".encode()).digest()
+        buf = (raw * (EMBEDDING_DIM // len(raw) + 1))[:EMBEDDING_DIM]
+        vec = [(byte / 255.0) - 0.5 for byte in buf]
+        norm = math.sqrt(sum(x * x for x in vec))
+        return [x / norm for x in vec]
+
+    vec0 = unit_vec("0")
+    vec_rejected = unit_vec("rejected")
+    vec1 = unit_vec("1")
+    events = [
+        dict(type="SubjectAdded", id="sub-vec-parity", name="River", canonical_name="river",
+             subject_kind="org", aliases=["Brook"],
+             aliasSources=encode_alias_sources([dict(alias="Brook", sources=["public"])]),
+             embedding=vec0, ts="2026-12-01T00:00:00Z"),
+        dict(type="SubjectAdded", id="sub-vec-parity", name="Ocean", canonical_name="ocean",
+             status=read_caller_status("archived"), aliases=["Sea", "BROOK"],
+             aliasSources=encode_alias_sources([
+                 dict(alias="Sea", sources=["private"]),
+                 dict(alias="BROOK", sources=["private"]),
+             ]),
+             embedding=vec_rejected, ts="2026-12-01T00:00:01Z"),
+        dict(type="SubjectAdded", id="sub-vec-parity", name="River",
+             aliases=["Delta"],
+             aliasSources=encode_alias_sources([dict(alias="Delta", sources=["public"])]),
+             embedding=vec1, ts="2026-12-01T00:00:02Z"),
+        dict(type="SubjectAdded", id="sub-vec-parity", name="River",
+             aliases=["Creek"],
+             aliasSources=encode_alias_sources([dict(alias="Creek", sources=["public"])]),
+             embedding=None, ts="2026-12-01T00:00:03Z"),
+    ]
+    sequence = [vec0, vec_rejected, vec1, None]
+    monkeypatch.setattr(entities, "_derived_mirror_required", lambda *a, **kw: True)
+    monkeypatch.setattr(entities, "_defer_derived_embedding_allowed", lambda name: False)
+    idx = {"n": 0}
+
+    def encode(*args, **kwargs):
+        value = sequence[idx["n"]]
+        idx["n"] += 1
+        return None if value is None else list(value)
+
+    monkeypatch.setattr("tortoise.derived_embedding.encode", encode)
+
+    def check_parity(props, *, label: str, expected_vec: list[float], kind_key: str) -> None:
+        assert props["name"] == "River", label
+        assert props["canonical_name"] == "river", label
+        assert props.get("status") is None, label
+        assert props.get(kind_key) == "org", label
+        assert props["aliases"] == ["Brook", "Sea", "Delta", "Creek"], label
+        assert alias_source_map(props["aliasSources"]) == {
+            "brook": ["public"],
+            "sea": ["private"],
+            "delta": ["public"],
+            "creek": ["public"],
+        }, label
+        assert filter_scoped_entity_payload(props, visible_ids={"public"})["aliases"] == [
+            "Brook", "Delta", "Creek",
+        ], label
+        assert filter_scoped_entity_payload(props, visible_ids={"private"})["aliases"] == [
+            "Sea",
+        ], label
+        np.testing.assert_allclose(
+            np.asarray(props["embedding"], dtype=float),
+            np.asarray(expected_vec, dtype=float),
+            rtol=1e-5, atol=1e-6,
+            err_msg=f"{label} embedding did not match expected vector",
+        )
+
+    plan = record_projection.replay_plan(
+        [events[2]], org_id="org", graph_id="graph", derived={0: {"embedding": vec1}},
+    )
+    assert any(
+        "WHEN subject.name IS NULL OR subject.name = EXCLUDED.name "
+        "THEN COALESCE(EXCLUDED.embedding, subject.embedding) "
+        "ELSE subject.embedding END" in stmt.sql
+        for stmt in plan
+    ), "SubjectAdded replay_plan must refresh same-name embeddings and preserve on NULL"
+
+    key = ("Subject", "sub-vec-parity")
+    with closing(TortoiseSDK(str(tmp_path / "parity.db"),
+                             event_log_path=str(tmp_path / "events.jsonl"))) as sdk:
+        proj = sdk._get_proj()
+        for i, event in enumerate(events):
+            sdk._apply_and_journal(proj, event)
+            if i == 1:
+                stored_after_mismatch = proj.g.ro_query(
+                    "MATCH (s:Subject {id:'sub-vec-parity'}) RETURN s.name, s.embedding",
+                ).result_set[0]
+                assert stored_after_mismatch[0] == "River"
+                np.testing.assert_allclose(
+                    np.asarray(stored_after_mismatch[1], dtype=float),
+                    np.asarray(vec0, dtype=float),
+                    rtol=1e-5, atol=1e-6,
+                )
+        assert idx["n"] == len(sequence)
+        live_props = proj.g.ro_query(
+            "MATCH (s:Subject {id:'sub-vec-parity'}) RETURN properties(s)",
+        ).result_set[0][0]
+        check_parity(live_props, label="falkordb-live", expected_vec=vec1, kind_key="subjectKind")
+
+        idx["n"] = 0
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert idx["n"] == len(sequence)
+        rebuilt_props = proj.g.ro_query(
+            "MATCH (s:Subject {id:'sub-vec-parity'}) RETURN properties(s)",
+        ).result_set[0][0]
+        check_parity(rebuilt_props, label="falkordb-rebuild", expected_vec=vec1, kind_key="subjectKind")
+
+        flat = sdk._lookup_nodes_by_label_in_record(["sub-vec-parity"], labels=("Subject",))[key]
+        check_parity(flat, label="jsonl-node", expected_vec=vec1, kind_key="subject_kind")
+        typed = fold_events(sdk._get_event_log().read_all()).typed_nodes[key]
+        check_parity(typed, label="journal-fold", expected_vec=vec1, kind_key="subject_kind")
