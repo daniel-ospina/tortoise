@@ -1,0 +1,278 @@
+"""#14524 — the live record write's blocking server round trips, counted.
+
+The issue's baseline (measured on `origin/main` before this change, one live
+record, pooled connection):
+
+| record type | prologue | presence probe | plan statements | commit | total |
+|---|---|---|---|---|---|
+| `PointRevised` | 2 | 1 | 2 | 1 | **6** |
+| `PointAdded` | 2 | 1 | 3 | 1 | **7** |
+
+The fixture here matches the issue's three-statement `PointAdded` shape (no
+`pointKind`), so its baseline is the quoted 7. A kind-carrying `PointAdded`
+adds the `#16839` kind-edge pair: on the pre-#14524 tree that fixture emitted
+5 plan statements and cost 3 prologue + 5 plan + 1 commit = **9** round trips;
+this head emits one combined CTE statement and costs **6**.
+
+WHAT THIS FILE PINS, and what would red if it regressed:
+
+1. **The counted calls moved.** One instrumented cursor drives
+   `record_projection.replay` with a real-driver-shaped combined-prologue row
+   and counts every `execute` plus the caller's `commit` for one record. The
+   assertion is against the issue's baseline numbers, so re-splitting the
+   prologue, re-adding the separate cursor probe, or re-emitting the kind-edge
+   DELETE and INSERT as two round trips reddens it.
+2. **No reordering rode along.** For a multi-record batch the executed sequence
+   equals `replay_plan`'s declaration byte for byte, journal positions stay the
+   contiguous enumeration (`start_seq + index`), and each record's own mutations
+   still precede its position row. This is the "fewer round trips, not a batch"
+   arm the issue explicitly allows — invariants (1)-(5) of the issue stay
+   per-record and are untouched by construction; the per-record divergence-guard
+   outcome is exercised on real Postgres in
+   `tests/test_12894_record_cursor_live.py`.
+"""
+from __future__ import annotations
+
+from tortoise import record_projection as rp
+
+ORG = "org-14524"
+GRAPH = "graph-14524"
+
+#: The issue's measured baseline (pooled), one record, including its commit.
+_BASELINE_14524 = {"PointRevised": 6, "PointAdded": 7}
+#: The pre-#14524 cost of the kind-carrying PointAdded fixture below: 3
+#: prologue + 5 plan statements (identity, point, kind DELETE, kind INSERT,
+#: journal) + 1 commit = 9.
+_BASELINE_KIND_POINT_ADDED = 9
+
+
+class _InstrumentedCursor:
+    """Answers the combined prologue like a real driver, records every call."""
+
+    def __init__(self, conn: _InstrumentedConnection) -> None:
+        self._conn = conn
+        self._sql = ""
+        self.rowcount = 1
+
+    def execute(self, sql: str, params=None) -> None:
+        self._sql = sql
+        values = list(params) if params is not None else None
+        self._conn.executed.append((sql, values))
+        if sql == rp.TENANT_GUC_SQL and values:
+            self._conn.guc = values[0]
+        if sql.startswith(rp._JOURNAL_INSERT_PREFIX):
+            self._conn.journals.append(values)
+
+    def fetchone(self):
+        if self._sql == rp.TENANT_GUC_SQL:
+            # tenant, bypassing, cursor_seq, cursor_mode — the COLD combined row.
+            return (self._conn.guc, False, self._conn.cursor_seq,
+                    self._conn.cursor_mode)
+        return (self._conn.guc,)
+
+    def fetchall(self):
+        return []
+
+    def close(self) -> None:
+        pass
+
+
+class _InstrumentedConnection:
+    """A pooled-shaped connection: no connect count, one commit per record."""
+
+    autocommit = False
+
+    def __init__(self) -> None:
+        self.executed: list[tuple[str, list | None]] = []
+        self.journals: list[list | None] = []
+        self.guc = None
+        self.cursor_seq = None
+        self.cursor_mode = None
+        self.commit_calls = 0
+
+    def cursor(self) -> _InstrumentedCursor:
+        return _InstrumentedCursor(self)
+
+    def commit(self) -> None:
+        self.commit_calls += 1
+
+
+def _record(kind: str, point_id: str, *, point_kind: str | None = None) -> dict:
+    if kind == "PointAdded":
+        point = {"id": point_id, "content": f"claim {point_id}"}
+        if point_kind is not None:
+            point["pointKind"] = point_kind
+        return {
+            "type": "PointAdded",
+            "ts": "2026-01-01T00:00:00Z",
+            "id": point_id,
+            "point": point,
+        }
+    return {
+        "type": "PointRevised",
+        "ts": "2026-01-01T00:00:00Z",
+        "id": point_id,
+        "new_content": f"revised {point_id}",
+    }
+
+
+def _count_one_record(record: dict):
+    conn = _InstrumentedConnection()
+    report = rp.replay([record], conn, org_id=ORG, graph_id=GRAPH,
+                       start_seq=1, position=True, live_write=True)
+    conn.commit()
+    calls = len(conn.executed) + conn.commit_calls
+    return calls, report, conn
+
+
+def test_one_record_write_beats_the_14524_round_trip_baseline() -> None:
+    for kind in ("PointRevised", "PointAdded"):
+        calls, report, conn = _count_one_record(_record(kind, f"p-{kind}"))
+
+        assert calls < _BASELINE_14524[kind], (
+            f"{kind}: {calls} blocking server calls is not below the #14524 "
+            f"baseline of {_BASELINE_14524[kind]} — the prologue / presence "
+            f"probe / plan statements were not collapsed: "
+            f"{[sql[:70] for sql, _ in conn.executed]}")
+        # The exact new counts: 1 combined prologue + plan + 1 commit.
+        expected_plan = 2 if kind == "PointRevised" else 3
+        assert calls == expected_plan + 2, (
+            f"{kind}: expected 1 prologue + {expected_plan} plan + 1 commit, "
+            f"got {calls}: {[sql[:70] for sql, _ in conn.executed]}")
+        # The two legacy prologue/probe statements are GONE on this shape.
+        executed_sql = [sql for sql, _ in conn.executed]
+        assert rp.TENANT_SCOPE_SQL not in executed_sql
+        assert rp.CURSOR_PRESENCE_SQL not in executed_sql
+        assert executed_sql[0] == rp.TENANT_GUC_SQL
+        assert report.events == 1
+        assert len(conn.journals) == 1
+
+    # PointAdded's kind-edge DELETE+INSERT is one round trip carrying both
+    # statements, not two. This fixture carries `pointKind`, so it has 4 plan
+    # statements (6 calls) against a pre-#14524 cost of 9 calls.
+    kind_calls_total, _, conn = _count_one_record(
+        _record("PointAdded", "p-kind", point_kind="statement"))
+    assert kind_calls_total < _BASELINE_KIND_POINT_ADDED
+    assert kind_calls_total == 6, kind_calls_total
+    kind_calls = [sql for sql, _ in conn.executed
+                  if "HAS_KIND" in sql or "WITH deleted AS (" in sql]
+    assert len(kind_calls) == 1, kind_calls
+    assert "DELETE FROM public.relation" in kind_calls[0]
+    assert "INSERT INTO public.relation" in kind_calls[0]
+    # A failure in the combined CTE keeps #10620 attribution.
+    from tortoise import record_projection as _rp
+    plan = _rp.replay_plan(
+        [_record("PointAdded", "p-kind-attr", point_kind="statement")],
+        org_id=ORG, graph_id=GRAPH, live_write=True)
+    combined = next(s for s in plan if s.sql.startswith("WITH deleted AS ("))
+    attribution = _rp._statement_attribution(combined, 1, len(plan))
+    assert "DELETE + INSERT" in attribution and "public.relation" in attribution
+    assert "columns(" in attribution and "params=" in attribution
+
+
+def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> None:
+    records = [
+        _record("PointAdded", "p-batch-1"),
+        _record("PointAdded", "p-batch-2"),
+        _record("PointRevised", "p-batch-1"),
+    ]
+    conn = _InstrumentedConnection()
+    rp.replay(records, conn, org_id=ORG, graph_id=GRAPH, start_seq=10,
+              position=True, live_write=True)
+
+    plan = rp.replay_plan(records, org_id=ORG, graph_id=GRAPH, start_seq=10,
+                          live_write=True)
+    # Exactly the prologue followed by the declared plan: no statement moved,
+    # none was dropped, none was invented.
+    assert conn.executed[1:] == [
+        (statement.sql, list(statement.params)) for statement in plan]
+    # Journal positions are the caller's contiguous watermark in order.
+    assert [journal[2] for journal in conn.journals] == [10, 11, 12]
+    # Each record's own mutations precede its position row (journal-first
+    # ordering is preserved per record, not batched ahead of all of them).
+    journal_indices = [index for index, (sql, _) in enumerate(conn.executed)
+                       if sql.startswith(rp._JOURNAL_INSERT_PREFIX)]
+    first_record_node = next(index for index, (sql, params) in
+                             enumerate(conn.executed)
+                             if "INSERT INTO public.node_identity" in sql
+                             and "p-batch-1" in (params or []))
+    assert first_record_node < journal_indices[0] < journal_indices[1]
+
+
+def test_live_timeout_bounds_are_one_round_trip_with_ordered_params() -> None:
+    """#14524: `_bound_live_transaction` sends both bounds in one SELECT.
+
+    A fake with `info` (driver identity) makes `_seed_savepoint_supported` true,
+    so the real `_bound_live_transaction` code path runs. Reverting to two
+    executes or swapping the parameter order reds this.
+    """
+    from tortoise import record_writer as rw
+
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _Conn:
+        info = object()
+        autocommit = False
+
+        def __init__(self):
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _Conn()
+    rw._bound_live_transaction(conn, statement_timeout_ms=5000, lock_timeout_ms=2500)
+    assert len(conn.executed) == 1, conn.executed
+    sql, params = conn.executed[0]
+    assert sql == (
+        "SELECT set_config('lock_timeout', %s, true), "
+        "set_config('statement_timeout', %s, true)")
+    assert params == ["2500", "5000"]
+
+
+def test_psycopg3_connection_keeps_the_two_statement_prologue() -> None:
+    """psycopg3's extended protocol rejects multi-statement + binds (42601).
+
+    The combined one-round-trip prologue is psycopg2-only; a psycopg v3
+    connection must still scope correctly through the two legacy statements.
+    """
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            return None
+
+    class _Psycopg3Connection:
+        autocommit = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    _Psycopg3Connection.__module__ = "psycopg"
+    conn = _Psycopg3Connection()
+    rp.scope_connection(conn, ORG)
+    sqls = [sql for sql, _ in conn.executed]
+    assert sqls == [rp._TENANT_SET_SQL, rp.TENANT_SCOPE_SQL], sqls

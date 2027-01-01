@@ -5758,18 +5758,21 @@ def _bound_live_transaction(
                 "skipping transaction-local live timeout bounds on autocommit connection"
             )
         return
+    # #14524: both transaction-local bounds ride ONE statement/round trip.
+    # Two independent `set_config` calls in one SELECT are order-free (different
+    # GUCs) and still transaction-local; splitting them into two statements cost
+    # the live write a second blocking round trip on every record.
+    settings: list[str] = []
+    params: list[str] = []
     if lock_timeout_ms is not None and lock_timeout_ms > 0:
-        with connection.cursor() as cur:
-            cur.execute(
-                "SELECT set_config('lock_timeout', %s, true)",
-                (str(int(lock_timeout_ms)),),
-            )
+        settings.append("set_config('lock_timeout', %s, true)")
+        params.append(str(int(lock_timeout_ms)))
     if statement_timeout_ms is not None and statement_timeout_ms > 0:
+        settings.append("set_config('statement_timeout', %s, true)")
+        params.append(str(int(statement_timeout_ms)))
+    if settings:
         with connection.cursor() as cur:
-            cur.execute(
-                "SELECT set_config('statement_timeout', %s, true)",
-                (str(int(statement_timeout_ms)),),
-            )
+            cur.execute("SELECT " + ", ".join(settings), tuple(params))
 
 
 def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
