@@ -173,8 +173,14 @@ __all__ = [
     "RECORD_MUTATIONS",
     "RECORD_ONLY_TIER",
     "ROLE_POSTURE_SQL",
+    "SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY",
     "TENANT_GUC",
+    "TENANT_GUC_PROLOGUE_SQLS",
+    "TENANT_GUC_PROLOGUE_WARM_SQLS",
+    "TENANT_GUC_SCOPE_SQL",
+    "TENANT_GUC_SCOPE_WARM_SQL",
     "TENANT_GUC_SQL",
+    "TENANT_GUC_WARM_SQL",
     "TENANT_SCOPE_SQL",
     "THE_RECORD_TABLES",
     "TURNS_RECORD_TYPE",
@@ -12862,13 +12868,16 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
     """
     raw = _raw_connection(conn) if conn is not None else None
     cacheable = raw is not None and _posture_cache_eligible(raw)
-    if (raw is not None and _is_real_driver_connection(raw)
-            and bool(getattr(raw, "autocommit", False))):
-        # Real driver only (inheritance check, so application subclasses are
-        # caught). The combined message's read-back would pass in one implicit
-        # transaction while the next plan statement saw the GUC discarded, and
-        # the legacy two-statement path would only discover the loss after the
-        # first statement. Refuse the driver flag up front.
+    # ⛔ REFUSE AUTOCOMMIT ON THE SAME PREDICATE THAT CHOOSES THE PROLOGUE
+    # (#18007, #18008). A real driver (inheritance check, so application
+    # subclasses are caught) OR any handle that declares the combined
+    # multi-statement capability would get a read-back that runs in ONE implicit
+    # transaction — passing there while the next plan statement saw the GUC
+    # discarded — and the legacy two-statement path would only discover the
+    # loss after the first statement. Refuse the flag up front.
+    if (raw is not None and bool(getattr(raw, "autocommit", False))
+            and (_is_real_driver_connection(raw)
+                 or _supports_combined_prologue(raw))):
         raise RecordProjectionError(
             f"the tenant GUC {TENANT_GUC!r} cannot be installed: this connection "
             "is in AUTOCOMMIT mode, where a transaction-local set_config is "

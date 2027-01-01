@@ -249,6 +249,17 @@ def test_scope_only_paths_never_reference_the_allocator_table() -> None:
     assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL
     assert conn.executed[0][1] == [ORG]
 
+    # An EMPTY enumerated replay is a no-op: it consumes no cursor presence row,
+    # so it must not pay the presence probe either — a zero-record call would
+    # otherwise raise `42P01` on this same pre-migration database.
+    conn.executed.clear()
+    report = rp.replay([], conn, org_id=ORG, graph_id=GRAPH, start_seq=1,
+                       position=True, live_write=True)
+    assert report.events == 0
+    assert conn.executed, "an empty replay issued no scope statement at all"
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL
+    assert conn.executed[0][1] == [ORG]
+
 
 def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> None:
     records = [
@@ -533,3 +544,131 @@ def test_single_statement_bridge_declares_no_combined_prologue() -> None:
             pass
 
     assert rp._supports_combined_prologue(_Psycopg2Connection()) is True
+
+
+def test_unknown_driver_keeps_the_two_statement_prologue() -> None:
+    """#18007: the default is POSITIVE inheritance, not "not psycopg3".
+
+    A driver the module does not recognise — a wrapper, a new driver family, a
+    plain DB-API object — executes one parameterized statement per call and
+    rejects the combined message with `42601 cannot insert multiple commands
+    into a prepared statement`. Reverting the default to a permissive `return
+    True` would leave every other test in the suite green, so this pins it.
+    """
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            if self._sql == rp.TENANT_SCOPE_VERIFY_SQL:
+                return (self._conn.tenant,)
+            return None
+
+    class _UnknownDriver:
+        autocommit = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _UnknownDriver()
+    assert rp._supports_combined_prologue(conn) is False
+    rp.scope_connection(conn, ORG)
+    sqls = [sql for sql, _ in conn.executed]
+    assert sqls == [rp._TENANT_SET_SQL, rp.TENANT_SCOPE_SQL], sqls
+    assert rp.TENANT_GUC_SCOPE_SQL not in sqls
+
+
+def test_warm_scope_only_prologue_is_the_one_a_pooled_handle_pays() -> None:
+    """#18007: the scope-only WARM form runs on a real driver's second call.
+
+    `TENANT_GUC_SCOPE_WARM_SQL` selects only `tenant` (no `pg_roles` join, no
+    `record_cursor`), so the decoder supplies the cached posture and reports
+    `cursor_checked=False`. Only a real psycopg2 connection is memoized, which
+    is why a double's second call has to be modelled on the driver class
+    instead of `Psycopg2ConnectionDouble`.
+    """
+    import psycopg2.extensions
+
+    assert rp._decode_scope_row(("o",), warm=True, with_cursor=False) == (
+        "o", rp._POSTURE_NEEDS_LEGACY, False, None)
+
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_GUC_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            if self._sql == rp.TENANT_GUC_SCOPE_WARM_SQL:
+                return (self._conn.tenant,)
+            return None
+
+    class _CombinedPsycopg2Connection(psycopg2.extensions.connection):
+        autocommit = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _CombinedPsycopg2Connection()
+    rp.scope_connection(conn, ORG)
+    assert conn.executed == [(rp.TENANT_GUC_SCOPE_SQL, [ORG])], conn.executed
+    conn.executed.clear()
+    rp.scope_connection(conn, ORG)
+    assert conn.executed == [
+        (rp.TENANT_GUC_SCOPE_WARM_SQL, [ORG])], conn.executed
+    assert rp.TENANT_SCOPE_SQL not in [sql for sql, _ in conn.executed]
+
+
+def test_autocommit_is_refused_on_a_handle_declaring_the_combined_capability() -> None:
+    """#18007: the refusal uses the SAME predicate that picks the prologue.
+
+    A non-psycopg handle that declares `supports_multi_statement_simple_query`
+    would be sent the combined message — whose read-back runs in one implicit
+    transaction — while the driver-only refusal let it through, so autocommit
+    would silently lose the GUC for every following plan statement.
+    """
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, params))
+
+        def fetchone(self):
+            raise AssertionError("an autocommit handle reached a fetch")
+
+    class _DeclaringHandle:
+        autocommit = True
+        supports_multi_statement_simple_query = True
+
+        def __init__(self):
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _DeclaringHandle()
+    with pytest.raises(rp.RecordProjectionError, match="AUTOCOMMIT"):
+        rp.scope_connection(conn, ORG)
+    assert conn.executed == [], (
+        f"an autocommit handle reached a statement: {conn.executed!r}")
