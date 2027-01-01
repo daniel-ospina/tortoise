@@ -109,6 +109,7 @@ import {
   CAPTURE_RECORDING_DISABLED_CODE,
   CAPTURE_STATE_CONFLICT_CODE,
   drainClaimPathFor,
+  drainClaimHolderLine,
   DRAIN_CLAIM_VERSION,
   claimIsStale,
   quarantineEntry,
@@ -8340,6 +8341,89 @@ test("#14350: a displaced claim is RESTORED, never disposed of", async () => {
   assert.equal(disposeQuarantine(ours.quarantine, ours.raw, path, successor), true);
   assert.equal(existsSync(path), false, "a claim we judged IS dropped");
   assert.equal(existsSync(ours.quarantine), false);
+});
+
+test("#14508: a takedown whose read-back fails RESTORES a regular claim", async (t) => {
+  if (process.getuid && process.getuid() === 0) return t.skip("root reads mode-000");
+  // `takedownClaim` renames the claim aside and reads it back. A regular file
+  // whose read fails (EMFILE/EIO/EACCES after a mode drift) may be a LIVE holder's
+  // claim, and the rename vacated the path — unlinking the quarantine destroyed
+  // the only copy and handed the path to the next contender (#14508).
+  // MUTATION THAT REDS THIS: unlink the quarantine whenever the read-back throws.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const bytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "live-holder", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: 1000, expires_at: 1600,
+  })}\n`;
+  writeFileSync(path, bytes);
+  chmodSync(path, 0o000);
+  let readable = true;
+  try { readFileSync(path, "utf8"); } catch { readable = false; }
+  if (readable) {
+    chmodSync(path, 0o600);
+    return;
+  }
+  const moved = takedownClaim(path, "contender");
+  assert.equal(moved, undefined, "an unreadable regular read-back must fail closed");
+  assert.equal(existsSync(path), true, "the only copy of the claim must be RESTORED");
+  chmodSync(path, 0o600);
+  assert.equal(readFileSync(path, "utf8"), bytes, "the restored bytes are the holder's own");
+  assert.equal(readDrainClaim(spool)?.token, "live-holder");
+  assert.deepEqual(
+    readdirSync(spool).filter((n) => n.includes(".tmp-take-")), [],
+    "no quarantine residue left behind",
+  );
+});
+
+test("#14518: a reclaim whose refresh WRITE fails keeps the lease when it is still ours", async () => {
+  // A failed WRITE is not "not ours": the Python leg re-reads the claim and keeps
+  // draining, while this leg returned false unconditionally and the caller warned
+  // that a peer took the spool — a cause nothing observed (#14518).
+  // MUTATION THAT REDS THIS: return false in reclaim's catch instead of re-reading.
+  const spool = tmpSpool();
+  const mine = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(mine);
+  assert.equal(mine.renew(1100), false, "renew refuses the lapsed lease");
+  // A DIRECTORY at the exact scratch path reclaim will write makes the refresh
+  // write fail deterministically (the token is known).
+  const tmpPath = join(spool, `drain.claim.tmp-${process.pid}-${mine.token}`);
+  mkdirSync(tmpPath);
+  assert.equal(mine.reclaim(1100), true, "a failed write is not a peer takeover");
+  assert.equal(readDrainClaim(spool)?.token, mine.token, "the claim record is still ours");
+  rmSync(tmpPath, { recursive: true, force: true });
+  mine.release();
+});
+
+test("#14508: the holder line names WHO, UNTIL WHEN and WHERE", async () => {
+  // MUTATION THAT REDS THIS: drop the lease deadline or the claim path from the
+  // Pi holder line (the pre-fix sentence).
+  const spool = tmpSpool();
+  // No `nowMs`: the pass reads the wall clock, so the claim must be live now.
+  const claim = acquireDrainClaim(spool, { leg: "pi" });
+  assert.ok(claim);
+  writeSpoolEntry(spool, snapshot("sess-holder-line"));
+  try {
+    const { fetchImpl } = mockFetch([{ ok: true }]);
+    const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+    assert.equal(summary.heldByClaim, true);
+    const line = String(summary.claimHolder);
+    assert.ok(line.includes(`pid ${process.pid}`), line);
+    assert.ok(line.includes("(pi leg)"), line);
+    assert.match(line, /, lease to \d{2}:\d{2}:\d{2}Z/);
+    assert.ok(line.includes(`(${join(spool, "drain.claim")})`), line);
+  } finally {
+    claim.release();
+  }
+  const noLeg = drainClaimHolderLine(
+    { token: "t", leg: "", expires_at: 1e30 }, spool,
+  );
+  assert.equal(
+    noLeg,
+    `another drainer holds this spool: an unnamed process — nothing attempted ` +
+      `(${join(spool, "drain.claim")})`,
+  );
 });
 
 test("#14350: reclaim re-arms OUR lapsed lease and refuses a peer's", async () => {

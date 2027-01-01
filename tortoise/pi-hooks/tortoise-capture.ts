@@ -1,4 +1,8 @@
-// tortoise-hook-version: 51
+// tortoise-hook-version: 52
+// Generation 52 (#14508, #14518): the drain claim takedown restores a regular
+// claim whose read-back failed instead of deleting the only copy, `reclaim`
+// treats a failed write as "re-read the claim" rather than blaming a peer, and
+// the holder line now carries the lease deadline and claim path like Python's.
 // Generation 48 (#11674) covers the storage-deferred and processing-paused
 // backlog modes from #17698 (05d55bc804).
 //
@@ -6437,10 +6441,7 @@ export async function flushSpool(
     if (record) {
       const summary = emptyFlushSummary();
       summary.heldByClaim = true;
-      const who = typeof record.pid === "number" ? `pid ${record.pid}` : "an unnamed process";
-      const leg = typeof record.leg === "string" ? ` (${record.leg} leg)` : "";
-      summary.claimHolder =
-        `another drainer holds this spool${leg}: ${who} — nothing attempted`;
+      summary.claimHolder = drainClaimHolderLine(record, dir);
       return summary;
     }
     // ⛔ AN UNCLEARABLE OBSTRUCTION IS NOT A HOLDER (checked BEFORE the
@@ -7635,6 +7636,58 @@ export function drainClaimPathFor(dir: string): string {
   return join(dir, DRAIN_CLAIM_FILE);
 }
 
+/**
+ * The operator sentence naming WHO holds the drain claim, until WHEN, and WHERE
+ * the claim file is. Mirrors `drain_claim.DrainClaimHeld.line(root)` byte for
+ * byte — both legs share one spool and one claim file, and a divergence is the
+ * defect #14508 names: the Pi leg used to omit the lease deadline and the path
+ * (the only parts that say when the spool frees and where the claim lives) and
+ * rendered an empty `leg` as " ( leg)" where Python renders nothing.
+ *
+ * Absurd-but-finite timestamps omit the lease rather than throw, matching the
+ * Python guard around `time.gmtime` (the record is honoured by the staleness
+ * rules, so the line is built on every pass over such a claim).
+ */
+export function drainClaimHolderLine(
+  record: Partial<DrainClaimRecord>, dir: string,
+): string {
+  const pid = record.pid;
+  const who = typeof pid === "number" && Number.isInteger(pid)
+    ? `pid ${pid}` : "an unnamed process";
+  const legValue = record.leg;
+  const leg = typeof legValue === "string" && legValue ? ` (${legValue} leg)` : "";
+  let until = "";
+  const expires = record.expires_at;
+  if (typeof expires === "number" && Number.isFinite(expires)) {
+    const date = new Date(expires);
+    if (!Number.isNaN(date.getTime())) {
+      const clock = /T(\d{2}:\d{2}:\d{2})/.exec(date.toISOString());
+      if (clock) until = `, lease to ${clock[1]}Z`;
+    }
+  }
+  return `another drainer holds this spool${leg}: ${who}${until} — nothing attempted ` +
+    `(${drainClaimPathFor(dir)})`;
+}
+
+/** The token on the claim record at `path`, or `undefined` when unreadable.
+ *
+ * Mirrors Python `drain_claim._claim_still_ours`: a failed refresh WRITE is not
+ * evidence that a peer took the claim over, so the caller re-reads the record
+ * instead of blaming a takeover (#14518). Deliberately does NOT require a
+ * finite `expires_at` (the Python reader does not either).
+ */
+function claimRecordToken(path: string): string | undefined {
+  try {
+    if (!lstatSync(path).isFile()) return undefined;
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const token = (parsed as Record<string, unknown>).token;
+    return typeof token === "string" ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Read the parsed claim, or `undefined`. The SURFACE (drain line, tests).
  *
  * ⛔ THE TOLERANCE HERE IS A SAFETY PROPERTY, not convenience (review finding).
@@ -7814,7 +7867,20 @@ export function takedownClaim(
   try {
     raw = readFileSync(quarantine, "utf8");
   } catch {
-    try { unlinkSync(quarantine); } catch { /* best effort */ }
+    // ⛔ The rename already vacated `path`, so the quarantined object is the
+    // ONLY copy of whatever was there. A REGULAR file whose read failed
+    // (EMFILE/EIO/EACCES after a mode drift) may be a LIVE holder's claim:
+    // deleting it destroys that claim and hands the path to the next contender
+    // (two holders for up to ttl/3, silently — #14508). Put a regular file back
+    // and fail closed; only a non-regular object (directory/FIFO/socket/symlink)
+    // cannot be a claim record and is removed.
+    let regular = false;
+    try { regular = lstatSync(quarantine).isFile(); } catch { /* gone */ }
+    if (regular) {
+      restoreQuarantine(quarantine, path);
+    } else {
+      try { unlinkSync(quarantine); } catch { /* best effort */ }
+    }
     return undefined;
   }
   return { quarantine, raw };
@@ -8491,7 +8557,13 @@ export function acquireDrainClaim(
           // Put back the record we moved aside: never lose a lease to a failed refresh.
           try { linkSync(moved.quarantine, path); } catch { /* a fourth holder has it */ }
           try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
-          return false;
+          // ⛔ A FAILED WRITE IS NOT "NOT OURS" (#14518; Python's
+          // `DrainClaim.reclaim` returns `_claim_still_ours` here). Blaming a
+          // peer that does not exist aborted a pass that still owns the spool
+          // and parked the claim with a live pid, so every later pass read
+          // `heldByClaim` for up to the full lease.
+          const still = claimRecordToken(path);
+          return still === token;
         }
         try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
         renewedAt = at;

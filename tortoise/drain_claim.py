@@ -466,9 +466,20 @@ def _takedown(path: Path, token: str) -> tuple[Path, bytes] | None:
     except (FileNotFoundError, OSError):
         return None
     data = _read_raw(quarantine)
-    if data is None:  # pragma: no cover — a rename we cannot read back
-        with contextlib.suppress(OSError):
-            os.unlink(quarantine)
+    if data is None:
+        # ⛔ `_read_raw` answers ``None`` for a NON-REGULAR object AND for a
+        # REGULAR file whose read failed (`EMFILE`, `EIO`, `EACCES` after a mode
+        # drift). The rename already vacated ``path``, so this quarantined object
+        # is the ONLY copy of whatever was there: a regular file may be a LIVE
+        # holder's claim, and unlinking it destroyed that claim and handed the
+        # path to the next contender (two holders for up to ``TTL/3``, silently;
+        # #14508). Put a regular back and fail closed; only an object that cannot
+        # be a claim record (a directory, FIFO, socket, or symlink) is removed.
+        if _lstat_is_regular(quarantine):
+            _restore_quarantine(quarantine, path)
+        else:
+            with contextlib.suppress(OSError):
+                os.unlink(quarantine)
         return None
     return quarantine, data
 

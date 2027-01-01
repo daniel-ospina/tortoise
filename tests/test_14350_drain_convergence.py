@@ -961,6 +961,58 @@ def test_a_DISPLACED_claim_is_PRESERVED_when_its_restore_FAILS(tmp_path, monkeyp
         "with the path free the displaced claim is renamed BACK, not left aside")
 
 
+def test_a_TAKEDOWN_read_back_failure_restores_a_regular_claim(tmp_path, monkeypatch):
+    """#14508: `_read_raw` answers None for a non-regular object AND for a REGULAR
+    file whose read failed (EMFILE/EIO/EACCES after a mode drift). The rename has
+    already vacated the claim path, so the quarantine is the ONLY copy: unlinking
+    it destroyed a live holder's claim and handed the path to the next contender.
+
+    MUTATION THAT REDS THIS: unlink the quarantine whenever `_read_raw` returns
+    None (the pre-fix arm) — the claim bytes vanish and the next acquire wins.
+    """
+    root = tmp_path / "spool"
+    claim = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=60.0)
+    assert claim is not None
+    path = drain_claim.claim_path(root)
+    original = path.read_bytes()
+    real_read_raw = drain_claim._read_raw
+
+    def refuse_quarantine(p):
+        if ".tmp-take-" in Path(p).name:
+            return None
+        return real_read_raw(p)
+
+    monkeypatch.setattr(drain_claim, "_read_raw", refuse_quarantine)
+    try:
+        moved = drain_claim._takedown(path, "contender")
+        assert moved is None, "an unreadable regular read-back must fail closed"
+        assert path.exists(), "the only copy of the claim must be RESTORED, not deleted"
+        assert path.read_bytes() == original, "the restored bytes are the holder's own"
+        assert not list(root.glob("drain.claim.tmp-take-*"))
+        # …and the claim is NOT handed over: a successor sees a live holder.
+        other = drain_claim.acquire(root, leg="pi", now=1001.0, ttl_s=60.0)
+        assert other is None, "the restored claim must still block a successor"
+        assert drain_claim.read_claim(root)["token"] == claim.token
+    finally:
+        monkeypatch.undo()
+    claim.release()
+
+
+def test_a_TAKEDOWN_read_back_failure_unlinks_a_NON_regular_object(tmp_path):
+    """The other half of #14508: an object that cannot be a claim record (here a
+    symlink) is removed as an object so it cannot wedge the claim path."""
+    root = tmp_path / "spool"
+    root.mkdir(parents=True)
+    path = drain_claim.claim_path(root)
+    target = tmp_path / "outside"
+    target.write_text("keep", encoding="utf-8")
+    path.symlink_to(target)
+    assert drain_claim._takedown(path, "contender") is None
+    assert not path.exists()
+    assert not list(root.glob("drain.claim.tmp-take-*"))
+    assert target.read_text(encoding="utf-8") == "keep", "the link target is untouched"
+
+
 def test_a_FUTURE_version_claim_is_unattributable_not_reinterpreted(tmp_path):
     """The version field is load-bearing: a record this build does not understand
     must be staled out (then re-verifiable by expiry), never read with today's
@@ -1651,6 +1703,80 @@ def test_the_HEALTH_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
     assert "claim_unavailable_reason" in written["pi"], (
         "key-existence, not truthiness: a JSON null reason is KEPT by the self-heal "
         "on both legs, not dropped: " + repr(written["pi"]))
+
+
+def test_the_HOLDER_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
+    """#14508: one shared spool and one claim file, so the operator sentence
+    naming WHO holds it, UNTIL WHEN and WHERE must be the same words on both
+    legs. The Pi leg used to omit the lease deadline and path and rendered an
+    empty `leg` as ` ( leg)`; the health-line parity pin never covered this
+    sentence.
+
+    MUTATION THAT REDS THIS: drop the lease/path from the Pi line, or change
+    either leg's leg-suffix predicate or wording.
+    """
+    from tests.test_capture_spool import _node_that_can_strip_ts
+
+    node = _node_that_can_strip_ts()
+    ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
+    driver = tmp_path / "holder-parity.mjs"
+    driver.write_text(
+        'import { drainClaimHolderLine } from "' + ext + '";\n'
+        "const jobs = JSON.parse(process.argv[2]);\n"
+        "console.log(JSON.stringify(jobs.map((j) =>\n"
+        "  drainClaimHolderLine(j.record, j.dir))));\n",
+        encoding="utf-8",
+    )
+    cases = [
+        ("live", {
+            "version": drain_claim.CLAIM_VERSION, "token": "t", "leg": "pi",
+            "pid": 4242, "host": "box", "started_at": _ms(1000.0),
+            "expires_at": _ms(1600.0),
+        }),
+        ("unnamed", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                      "expires_at": _ms(1600.0)}),
+        ("empty-leg", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                        "leg": "", "pid": 7, "expires_at": _ms(1600.0)}),
+        ("nonstring-leg", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                            "leg": 7, "pid": 7, "expires_at": _ms(1600.0)}),
+        ("float-pid", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                        "leg": "python", "pid": 7.5,
+                        "expires_at": _ms(1600.0)}),
+        ("absurd-lease", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                           "leg": "python", "pid": 11, "expires_at": 1e30}),
+        ("no-lease", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                       "leg": "python", "pid": 11}),
+    ]
+    jobs = []
+    py_lines: list[str] = []
+    for i, (_label, record) in enumerate(cases):
+        pi_root = tmp_path / f"pi{i}"
+        py_root = tmp_path / f"py{i}"
+        for root in (pi_root, py_root):
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "drain.claim").write_text(json.dumps(record), encoding="utf-8")
+        jobs.append({"dir": str(pi_root), "record": record})
+        py_lines.append(drain_claim.DrainClaimHeld(record).line(py_root))
+    proc = subprocess.run(
+        [node, "--experimental-strip-types", str(driver), json.dumps(jobs)],
+        capture_output=True, text=True, timeout=120, cwd=str(REPO),
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    pi_lines = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def _norm(lines: list[str]) -> list[str]:
+        return [ln.replace(str(tmp_path / "pi"), "<root>").replace(
+            str(tmp_path / "py"), "<root>") for ln in lines]
+
+    assert _norm(pi_lines) == _norm(py_lines), (
+        "the two legs describe the SAME claim with different words:\n  pi: "
+        + repr(_norm(pi_lines)) + "\n  py: " + repr(_norm(py_lines)))
+    rendered = dict(zip([c[0] for c in cases], _norm(py_lines), strict=True))
+    assert "(pi leg)" in rendered["live"] and ", lease to " in rendered["live"]
+    assert rendered["live"].endswith("drain.claim)")
+    assert "leg)" not in rendered["empty-leg"]
+    assert "lease to" not in rendered["absurd-lease"]
+    assert "pid 7.5" not in rendered["float-pid"] and "unnamed process" in rendered["float-pid"]
 
 
 def test_every_VERDICT_carries_the_durable_claim_fact(tmp_path):
