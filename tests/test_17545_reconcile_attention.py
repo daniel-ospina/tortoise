@@ -362,6 +362,31 @@ def test_list_merge_link_suggestions_and_review_reconciliation(seeded, monkeypat
     assert _graph_counts(sdk) == before_review
 
 
+def test_list_merge_candidates_keeps_visible_external_id_pair_under_scope(seeded):
+    _door, _s, sdk = seeded
+    shared = [{"provider": "github", "id": "repo-17545"}]
+    a = sdk.create_entity(
+        "object", "External Match Alpha 17545", objectKind="core:Project",
+        props={"externalIds": shared},
+    )["node"]["id"]
+    b = sdk.create_entity(
+        "object", "External Match Beta 17545", objectKind="core:Project",
+        props={"externalIds": shared},
+    )["node"]["id"]
+    raw = sdk.list_merge_candidates(candidate_type="entity", limit=50)
+    pair = {a, b}
+    assert any(
+        pair <= {row.get("candidate_id"), row.get("existing_id")}
+        for row in raw["items"]
+    )
+    with ep_visibility_scope(frozenset(pair)):
+        scoped = sdk.list_merge_candidates(candidate_type="entity", limit=50)
+    assert any(
+        pair <= {row.get("candidate_id"), row.get("existing_id")}
+        for row in scoped["items"]
+    )
+
+
 def test_list_link_suggestions_prune_redacts_hidden_operator(seeded):
     _door, _s, sdk = seeded
     archived = sdk._create_point(

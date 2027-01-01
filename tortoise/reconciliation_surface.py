@@ -46,26 +46,32 @@ _ROW_ID_KEYS = (
 )
 
 
+_DETAIL_ID_KEYS = (
+    *_ROW_ID_KEYS,
+    "stale_endpoint", "contested_endpoint", "successor",
+)
+
+
 def _row_ids(value: Any) -> list[str]:
-    """Collect every identifier-bearing string in a row, including nested detail."""
+    """Collect graph identifiers named by a row (top-level and ``detail``).
+
+    External-handle metadata such as ``matched_external_ids`` entries carries
+    provider handles (``{"provider": ..., "id": ...}``), not graph node ids, and
+    must never cause a visible entity row to be dropped.
+    """
+    if not isinstance(value, Mapping):
+        return []
     out: list[str] = []
-
-    def _walk(obj: Any) -> None:
-        if isinstance(obj, Mapping):
-            for key, val in obj.items():
-                if (
-                    key in _ROW_ID_KEYS
-                    and isinstance(val, str)
-                    and val
-                    and val != "direct"
-                ):
-                    out.append(val)
-                _walk(val)
-        elif isinstance(obj, (list, tuple)):
-            for item in obj:
-                _walk(item)
-
-    _walk(value)
+    for key in _ROW_ID_KEYS:
+        val = value.get(key)
+        if isinstance(val, str) and val and val != "direct":
+            out.append(val)
+    detail = value.get("detail")
+    if isinstance(detail, Mapping):
+        for key in _DETAIL_ID_KEYS:
+            val = detail.get(key)
+            if isinstance(val, str) and val and val != "direct":
+                out.append(val)
     return out
 
 
@@ -470,7 +476,9 @@ def _unmerge_preview(
     graph = sdk._get_proj().g
     vis = resolve_visible_ids()
     if vis is not None:
-        if merged_id is not None and not _is_visible_to_caller(str(merged_id)):
+        if merged_id is not None and not _is_visible_to_caller(
+            str(merged_id), vis_set=vis
+        ):
             raise ValueError(
                 f"No recorded merge provenance receipt found for entity {merged_id!r}"
             )
