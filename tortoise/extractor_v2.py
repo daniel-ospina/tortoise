@@ -5614,6 +5614,9 @@ def search_graph(sdk, embed_list: dict, story: str, *,
 
     Returns:
         {"mode": str, "degraded": bool, "reason": str|None,
+         "searchable": bool,  # #10998: a real graph client answered; the
+                              # S5-Job-2 against-graph gate is armed only when
+                              # this is true AND lookup_state != resolved.
          "entities": [{id, name, kind}],
          "entities_unresolved": [str]  # #12296: spellings the D-1 fold WITHHELD
                                        # (present only on that PARTIAL exit). A
@@ -5658,7 +5661,10 @@ def search_graph(sdk, embed_list: dict, story: str, *,
                                        # the leg added a row.
          "events": [{id, content, kind}], "queries_run": int,
          "query_coverage": {"derived"|"ran"|"failed": {leg: int}},
-         "query_results": {"ran": [key], "failed": [key]}}
+         "query_results": {"derived": [key], "ran": [key], "failed": [key]}}
+                              # #10998: `derived` is the query KEY list, so a
+                              # consumer can ask which owed query never ran
+                              # without re-deriving against a changed list.
 
     ⛔ ``degraded`` is NOT the completeness signal (#5095). It means the search
     never got through its FIRST query, so a degraded result carries ZERO priors;
@@ -5669,6 +5675,11 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     question this function could not previously answer.
     """
     mode = resolve_backend_mode()
+    # #10998: `searchable` is a FACT about this run's client + backend, not a
+    # label: `_is_searchable_backend` consults the env label when the client is
+    # None, so a URI-configured box with `sdk=None` would otherwise report a
+    # real backend it cannot query. The `sdk is not None` conjunct closes that.
+    searchable = sdk is not None and _is_searchable_backend(mode, sdk)
     # `query_coverage` / `query_results` are present on EVERY return path, zeroed
     # here: the documented shape is what a caller indexes, and these two paths are
     # exactly the unresolved ones — a KeyError on the unresolved shape would be the
@@ -5685,10 +5696,11 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # the zeroed shape would state a measured absence on the two paths where the
     # measurement was most completely skipped — the inversion §4.4 I1 is about.
     empty = {"mode": mode, "degraded": True, "reason": None,
+             "searchable": searchable,
              "entities": [], "points": [], "events": [], "queries_run": 0,
              "point_query_groups": [],
              "query_coverage": {"derived": {}, "ran": {}, "failed": {}},
-             "query_results": {"ran": [], "failed": []},
+             "query_results": {"derived": [], "ran": [], "failed": []},
              "structural_prior": {"entities": 0, "seeds_capped": False,
                                   "rows": 0, "rows_capped": False,
                                   "error": None, "ran": False}}
@@ -5706,6 +5718,16 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         return empty
 
     queries = _derive_queries(embed_list, story)
+    # #10998: the derived KEY list is what makes "owed" answerable without
+    # re-deriving against a different candidate list. `query_coverage.derived`
+    # is len() of these keys per leg — one home, never a second computation.
+    derived_keys_by_leg: dict[str, list[str]] = {
+        leg: [k for k in (_query_key(leg, q) for q in qs) if k]
+        for leg, qs in queries.items()
+    }
+    derived_keys: list[str] = [
+        k for leg in queries for k in derived_keys_by_leg[leg]
+    ]
     # Bound the query budget deterministically.
     budget = max_queries
     # ── #15700 Rung 2 — the CLAIM leg gets its own reservation ─────────────
@@ -5730,7 +5752,8 @@ def search_graph(sdk, embed_list: dict, story: str, *,
     # reachable incomplete shape, and the reason `failure_policy.lookup_state`
     # reads these counters rather than the single `degraded` bit.
     coverage: dict[str, dict[str, int]] = {
-        "derived": {leg: len(qs) for leg, qs in queries.items()},
+        "derived": {leg: len(derived_keys_by_leg.get(leg, []))
+                    for leg in queries},
         "ran": {leg: 0 for leg in queries},
         "failed": {leg: 0 for leg in queries},
     }
@@ -5983,6 +6006,7 @@ def search_graph(sdk, embed_list: dict, story: str, *,
             structural["report"]["error"] = degraded
         return {
             "mode": mode, "degraded": True, "reason": degraded,
+            "searchable": searchable,
             "entities": entities,
             "points": list(results["points"].values()),
             "point_query_groups": point_groups,
@@ -5993,7 +6017,7 @@ def search_graph(sdk, embed_list: dict, story: str, *,
             # reported rather than omitted, so a reader can tell "reported as
             # zero" from "not reported".
             "query_coverage": coverage,
-            "query_results": {"ran": [], "failed": []},
+            "query_results": {"derived": derived_keys, "ran": [], "failed": []},
             # #15456: reported on BOTH exits so a reader never has to infer
             # whether the traversal leg ran — which is why `error` is set above
             # rather than left `None` on this exit.
@@ -6001,13 +6025,15 @@ def search_graph(sdk, embed_list: dict, story: str, *,
         }
     out = {
         "mode": mode, "degraded": False, "reason": reason,
+        "searchable": searchable,
         "entities": entities,
         "points": list(results["points"].values()),
         "point_query_groups": point_groups,
         "events": list(results["events"].values()),
         "queries_run": q_run,
         "query_coverage": coverage,
-        "query_results": {"ran": ran_keys, "failed": failed_keys},
+        "query_results": {"derived": derived_keys, "ran": ran_keys,
+                          "failed": failed_keys},
         # #15456: the structural prior leg's own record — SIX members, every one
         # present on every exit (`entities`, `seeds_capped`, `rows`, `rows_capped`,
         # `error`, `ran`). `error` is the fail-open report: the capture proceeds on
@@ -6236,6 +6262,72 @@ def _identity_report(search: dict, candidates: dict) -> dict:
     return _failure_policy.plan_identity(
         search, candidates=counts, unresolved=unresolved)
 
+
+
+def _candidate_dispositions(result: object) -> dict:
+    """The three-way candidate census: committed, held, discarded.
+
+    ⛔ NOT one "skipped" number. Each count answers a different question and a
+    caller must be able to tell "did not commit because its check did not
+    complete" (held) from "was removed by VET" (discarded) from "reached the
+    payload" (committed — the write itself is S6's).
+
+    * ``committed`` is read from ``result["stats"]``'s payload section counts.
+    * ``held`` is an IDENTITY count per kind (``against_graph`` is the #10998
+      S5-Job-2 hold; ``identity`` is the #10997/#11653 unresolved-identity
+      population). A record without a key falls back to (content, where) so a
+      hand-built result cannot raise.
+    * ``discarded`` is READ from ``result["vet"]["s2"|"union"]["stats"]
+      ["discarded"]``, never recomputed: the two VET passes are disjoint, so
+      both ints are summed. ⛔ ``None`` when either pass did not report an int
+      (off-path, unreadable, or empty-conversation result) — NEVER 0 standing in
+      for an unmeasured door.
+    """
+    res = result if isinstance(result, Mapping) else {}
+    stats = res.get("stats") if isinstance(res.get("stats"), Mapping) else {}
+    committed: dict[str, int] = {}
+    for section in ("entities", "events", "points", "operators"):
+        value = stats.get(section, 0)
+        committed[section] = (value if isinstance(value, int)
+                              and not isinstance(value, bool) and value >= 0
+                              else 0)
+    held_by_kind: dict[str, set] = {"identity": set(), "against_graph": set()}
+    held = res.get("held")
+    if isinstance(held, list):
+        for rec in held:
+            if not isinstance(rec, Mapping):
+                continue
+            bucket = ("against_graph"
+                      if rec.get("kind") == _failure_policy.HOLD_AGAINST_GRAPH
+                      else "identity")
+            key = rec.get("key") or (rec.get("content"), rec.get("where"))
+            held_by_kind[bucket].add(key)
+    discarded: int | None = None
+    discarded_source: str | None = None
+    vet = res.get("vet")
+    if isinstance(vet, Mapping):
+        vals: list[int] = []
+        complete = True
+        for pass_name in ("s2", "union"):
+            block = vet.get(pass_name)
+            pstats = block.get("stats") if isinstance(block, Mapping) else None
+            val = pstats.get("discarded") if isinstance(pstats, Mapping) else None
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                complete = False
+                break
+            vals.append(val)
+        if complete:
+            discarded = sum(vals)
+            discarded_source = "vet.s2+union"
+    return {
+        "committed": committed,
+        "held": {
+            "identity": len(held_by_kind["identity"]),
+            "against_graph": len(held_by_kind["against_graph"]),
+        },
+        "discarded": discarded,
+        "discarded_source": discarded_source,
+    }
 
 
 def _round_robin_points(search: dict, cap: int = 40) -> list[dict]:
@@ -19251,12 +19343,75 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # acceptance ("the held count returns to zero"), which is why the two are
     # never collapsed into one number (#10997 review round 3).
     _lookup = _failure_policy.lookup_state(search)
+    # #10998 S5 Job 2: the against-the-stored-graph gate. Armed only for a
+    # searchable graph whose lookup did NOT resolve; a candidate whose own
+    # derived query was owed and did not run is HELD on its ADD arm, never
+    # committed. `_lookup` is intentionally separate: `#10997`'s mint gate
+    # fires on any non-resolved lookup, whereas this gate is per-candidate and
+    # only for the absence-concluding arm.
+    _ag_armed, _ag_why = _failure_policy.against_graph_armed(search)
+    _ag_hold_reason = (f"{_ag_why}; derived query did not run"
+                       if _ag_why else "derived query did not run")
+    #: norms of items held for an incomplete against-graph check — used to
+    #: stop `_mint_endpoint` from resurrecting a held item as a minted Point.
+    _ag_held_surfaces: set[str] = set()
+    _ag_held_entity_names: set[str] = set()
     held: list[dict] = []
     held_drained: list[dict] = []
     from .ep_visibility import resolve_visible_ids as _resolve_embed_visible
 
     _hold_visible_ids = _resolve_embed_visible()
     _hold_scope_ids = _hold_scope_ids_for(embed_list, session_id, edus)
+
+    def _record_against_graph_hold(section: str, *, content: str, ref: str,
+                                   where: str, reason: str, leg: str,
+                                   item: Mapping | None = None,
+                                   operator: Mapping | None = None) -> dict:
+        """Record ONE item HELD because its against-graph check did not complete.
+
+        The record is the I2 floor: the candidate's own text, section, reason,
+        ref and anchor are preserved so the loss is reconstructable, and it is
+        never persisted in `identity_hold` (its drain mints Points; an
+        against-graph hold is re-checked by a later capture). One identity key
+        per (leg, normalized text) keeps duplicate candidate rows from
+        inflating the census.
+        """
+        key = f"{_failure_policy.HOLD_AGAINST_GRAPH}:{leg}:{_norm(content)}"
+        for existing in held:
+            if existing.get("key") == key:
+                if operator is not None:
+                    ops = existing.setdefault("operators", [])
+                    if dict(operator) not in ops:
+                        ops.append(dict(operator))
+                    existing.setdefault("operator", dict(operator))
+                return existing
+        rec: dict = {
+            "kind": _failure_policy.HOLD_AGAINST_GRAPH,
+            "section": section,
+            "content": content,
+            "ref": ref or content,
+            "where": where,
+            "reason": reason,
+            "session_ref": session_id,
+            "persisted": False,
+            "scope_ids": list(_hold_scope_ids),
+            "key": key,
+        }
+        anchor: dict = {}
+        if isinstance(item, Mapping):
+            _quote = _write_span(str(item.get("quote") or "").strip(), _MAX_QUOTE)
+            if _quote:
+                anchor["quote"] = _quote
+            _turn = item.get("source_turn_id")
+            if _turn not in (None, ""):
+                anchor["source_turn_id"] = _turn
+        if anchor:
+            rec["anchor"] = anchor
+        if operator is not None:
+            rec["operator"] = dict(operator)
+            rec["operators"] = [dict(operator)]
+        held.append(rec)
+        return rec
 
     # ── entities (dependency order 1) ─────────────────────────────────────
     payload_entities: list[dict] = []
@@ -19400,9 +19555,26 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         supersedes_ref = str(e.get("supersedes") or "").strip()
         supersedes_collected = bool(supersedes_ref and supersedes_ref
                                     not in ("null", "None", ""))
-        existing, match_mode = _find_existing_entity(
-            idx["entities"], name, kind,
-            allow_goal_value=not supersedes_collected)
+        _entity_leg = _leg_for_entity_kind(kind)
+        try:
+            existing, match_mode = _find_existing_entity(
+                idx["entities"], name, kind,
+                allow_goal_value=not supersedes_collected)
+        except Exception as _exc:  # noqa: BLE001, RUF100 — per-item hold, not batch loss
+            _reason = (
+                "against-graph entity check did not complete "
+                f"(lookup raised {type(_exc).__name__}: {_exc})")
+            _record_against_graph_hold(
+                "entities", content=name, ref=name, where=f"entity '{name}'",
+                reason=_reason, leg=_entity_leg, item=e)
+            _ag_held_surfaces.add(_norm(name))
+            _ag_held_entity_names.add(name)
+            if supersedes_collected:
+                warnings.append(
+                    f"entity '{name[:60]}' supersedes={supersedes_ref[:60]!r} "
+                    "dropped at the against-graph hold with no committed node "
+                    "— skipped (fail-open; the hold is named, never silent)")
+            continue
         emit_name = name
         if existing and match_mode == "goal_value":
             canonical_name = str(existing.get("name") or "").strip()
@@ -19452,6 +19624,24 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "key": f"{_HELD_ENTITY_KIND}\0{name}",
             })
             continue
+        if (not existing and match_mode != "ambiguous" and _ag_armed
+                and _failure_policy.owed_but_unrun(
+                    search,
+                    _query_key(_entity_leg,
+                               _candidate_query_text(_entity_leg, name)))):
+            # #10998: the absence-concluding ADD arm is held when this
+            # candidate's own against-graph query was owed and did not run.
+            _record_against_graph_hold(
+                "entities", content=name, ref=name, where=f"entity '{name}'",
+                reason=_ag_hold_reason, leg=_entity_leg, item=e)
+            _ag_held_surfaces.add(_norm(name))
+            _ag_held_entity_names.add(name)
+            if supersedes_collected:
+                warnings.append(
+                    f"entity '{name[:60]}' supersedes={supersedes_ref[:60]!r} "
+                    "dropped at the against-graph hold with no committed node "
+                    "— skipped (fail-open; the hold is named, never silent)")
+            continue
         if existing and match_mode == "goal_value" and emit_name != name:
             _rename_entry = {
                 "id": str(existing.get("id") or ""),
@@ -19474,7 +19664,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                                 "matched its normalised name or kind namespace) — "
                                 "created with the explicit kind (link-before-"
                                 "create cannot disambiguate)")
-            _entity_leg = _leg_for_entity_kind(kind)
             link_before_create.append(_failure_policy.created_record(
                 f"entity '{name}'",
                 query_ran=_candidate_covered(
@@ -19610,8 +19799,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # `embed_list` itself is never rewritten in place (the caller still owns it).
     held_refs_stripped = 0
     held_operators_dropped = 0
-    if _entity_holds:
-        _held_names: set[str] = set(_entity_holds)
+    if _entity_holds or _ag_held_entity_names:
+        _held_names: set[str] = set(_entity_holds) | set(_ag_held_entity_names)
         _kept_events, _ev_stripped = _strip_carriers(
             embed_list.get("events"), _held_names)
         _kept_points, _pt_stripped = _strip_carriers(
@@ -19738,14 +19927,38 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             continue
         event_contents.add(n)
         eid = _content_id("ev", content)
-        for ex in idx["events"]:
-            if _norm(ex.get("content", "")) == n:
-                eid = str(ex.get("id", "")) or eid
-                link_before_create.append({
-                    "searched_for": f"event '{content[:60]}'", "found": True,
-                    "note": f"existing {eid} — connect, do not re-create"})
-                break
+        _event_match = None
+        try:
+            for ex in idx["events"]:
+                if _norm(ex.get("content", "")) == n:
+                    _event_match = ex
+                    break
+        except Exception as _exc:  # noqa: BLE001, RUF100 — per-item hold
+            _reason = (
+                "against-graph event check did not complete "
+                f"(lookup raised {type(_exc).__name__}: {_exc})")
+            _record_against_graph_hold(
+                "events", content=content, ref=str(ev.get("ref") or content),
+                where="event", reason=_reason, leg="event", item=ev)
+            _ag_held_surfaces.add(_norm(content))
+            continue
+        if _event_match is not None:
+            eid = str(_event_match.get("id", "")) or eid
+            link_before_create.append({
+                "searched_for": f"event '{content[:60]}'", "found": True,
+                "note": f"existing {eid} — connect, do not re-create"})
         else:
+            if (_ag_armed
+                    and _failure_policy.owed_but_unrun(
+                        search,
+                        _query_key("event",
+                                   _candidate_query_text("event", content)))):
+                _record_against_graph_hold(
+                    "events", content=content,
+                    ref=str(ev.get("ref") or content), where="event",
+                    reason=_ag_hold_reason, leg="event", item=ev)
+                _ag_held_surfaces.add(_norm(content))
+                continue
             link_before_create.append(_failure_policy.created_record(
                 f"event '{content[:60]}'",
                 query_ran=_candidate_covered(
@@ -19873,9 +20086,20 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             "content": str(p.get("content") or ""),
             "supersedes_kind": str(p.get("supersedes_kind") or "").strip().lower()})
 
+    def _hold_point_against_graph(p: dict, content: str, reason: str) -> None:
+        # #10998: hold the ADD arm's candidate instead of emitting it. Its
+        # `supersedes` ref is CARRIED into the named skip-warning (#9906) so a
+        # decision reversal is never silently dropped at a new door.
+        _record_against_graph_hold(
+            "points", content=content, ref=str(p.get("ref") or content),
+            where="point", reason=reason, leg="point", item=p)
+        _ag_held_surfaces.add(_norm(content))
+        _carry_fold_supersede(p, "", "the against-graph hold")
+
     _active_dedup_adjudicator = dedup_adjudicator
     _verdicts_by_norm: dict[str, dict] = {}
     _det_by_idx: dict[int, Any] = {}
+    _det_errors_by_idx: dict[int, str] = {}
     if (
         _active_dedup_adjudicator is None
         and adjudicate_model is not None
@@ -19944,15 +20168,20 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "tier": str(_p.get("tier") or ""),
                 **({"source_ref": _cs} if _cs else {}),
             }
-            _det = _adj_resolve_claim(
-                _cand_row, idx["points"], mode=_AdjCallerMode.EXTRACTION,
-                entity_mentions=_ab,
-                merge_flagged=bool(_merge_verdict_keys(
-                    str(_p.get("name") or _rc).strip()) & merge_flagged),
-                multi_source=bool(embed_list.get("_multi_source")),
-                current_date=_wv or session_date,
-                adjudicator=None,
-            )
+            try:
+                _det = _adj_resolve_claim(
+                    _cand_row, idx["points"], mode=_AdjCallerMode.EXTRACTION,
+                    entity_mentions=_ab,
+                    merge_flagged=bool(_merge_verdict_keys(
+                        str(_p.get("name") or _rc).strip()) & merge_flagged),
+                    multi_source=bool(embed_list.get("_multi_source")),
+                    current_date=_wv or session_date,
+                    adjudicator=None,
+                )
+            except Exception as _exc:  # noqa: BLE001, RUF100 — hold this item
+                _det_errors_by_idx[_pi] = f"{type(_exc).__name__}: {_exc}"
+                _seen_adj_norms.add(_nk)
+                continue
             _det_by_idx[_pi] = _det
             if _det.outcome is not _AdjDedupOutcome.NEW:
                 _seen_adj_norms.add(_nk)
@@ -20290,6 +20519,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # `classify_consolidation` twice, keeping #5329/#10626 vocabulary-gap
         # census counts at 1x (matching `adjudicate_model=None`) instead of
         # inflating them 2x.
+        if _pi in _det_errors_by_idx:
+            _hold_point_against_graph(
+                p, content,
+                "against-graph check did not complete "
+                f"(classify_consolidation raised: {_det_errors_by_idx[_pi]})")
+            continue
         if _pi in _det_by_idx and (
             _det_by_idx[_pi].outcome is not DedupOutcome.NEW
             or not (
@@ -20299,28 +20534,35 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         ):
             decision = _det_by_idx[_pi]
         else:
-            decision = resolve_claim(
-                {"content": content, "about_entities": about_list,
-                 "search_keys": search_keys, "when": when_valid,
-                 "tier": str(p.get("tier") or ""),
-                 **({"source_ref": _cand_source} if _cand_source else {})},
-                idx["points"], mode=CallerMode.EXTRACTION,
-                entity_mentions=about_list,
-                # Probe with the SAME key `_merge_flagged_contents` emits
-                # (`_merge_verdict_keys`): the un-clipped content, and the item
-                # text VET actually keyed on (`name or content`). A single clipped
-                # `n` here silently drops the verdict for any candidate over
-                # `_MAX_CONTENT`, and for any point item that also carries a
-                # `name`.
-                merge_flagged=bool(_merge_verdict_keys(
-                    str(p.get("name") or _raw_content).strip()) & merge_flagged),
-                multi_source=bool(embed_list.get("_multi_source")),
-                current_date=when_valid or session_date,
-                adjudicator=(
-                    dedup_adjudicator
-                    if dedup_adjudicator is not None
-                    else (_active_dedup_adjudicator if n in _verdicts_by_norm else None)
-                ))
+            try:
+                decision = resolve_claim(
+                    {"content": content, "about_entities": about_list,
+                     "search_keys": search_keys, "when": when_valid,
+                     "tier": str(p.get("tier") or ""),
+                     **({"source_ref": _cand_source} if _cand_source else {})},
+                    idx["points"], mode=CallerMode.EXTRACTION,
+                    entity_mentions=about_list,
+                    # Probe with the SAME key `_merge_flagged_contents` emits
+                    # (`_merge_verdict_keys`): the un-clipped content, and the item
+                    # text VET actually keyed on (`name or content`). A single clipped
+                    # `n` here silently drops the verdict for any candidate over
+                    # `_MAX_CONTENT`, and for any point item that also carries a
+                    # `name`.
+                    merge_flagged=bool(_merge_verdict_keys(
+                        str(p.get("name") or _raw_content).strip()) & merge_flagged),
+                    multi_source=bool(embed_list.get("_multi_source")),
+                    current_date=when_valid or session_date,
+                    adjudicator=(
+                        dedup_adjudicator
+                        if dedup_adjudicator is not None
+                        else (_active_dedup_adjudicator if n in _verdicts_by_norm else None)
+                    ))
+            except Exception as _exc:  # noqa: BLE001, RUF100 — hold this item
+                _hold_point_against_graph(
+                    p, content,
+                    "against-graph check did not complete "
+                    f"(classify_consolidation raised: {type(_exc).__name__}: {_exc})")
+                continue
         # #15428: the decision RECORD — see `consolidation_decisions` above. One
         # row per adjudicated candidate, whichever way it went (ADD included: a
         # silent pair is an ADD, and "ADD over N priors" is the answer the
@@ -20446,6 +20688,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                                 "value change)"})
         else:
             reason = "NEW"
+            if (_ag_armed
+                    and _failure_policy.owed_but_unrun(
+                        search,
+                        _query_key("point",
+                                   _candidate_query_text("point", content)))):
+                _hold_point_against_graph(p, content, _ag_hold_reason)
+                continue
             link_before_create.append(_failure_policy.created_record(
                 f"point '{content[:60]}'",
                 query_ran=_candidate_covered(
@@ -20718,6 +20967,30 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         content = _write_span(str(ref or "").strip(), _MAX_CONTENT)
         if not content:
             return ""
+        if (_norm(content) in _ag_held_surfaces
+                or _norm(str(ref or "")) in _ag_held_surfaces):
+            # #10998: the ref names an item this run already HELD because its
+            # against-graph check did not complete — minting it here would put
+            # the Point the hold withheld back into the payload one step later.
+            # Preserve the EDGE on the held record (#2552/I2): holding the
+            # endpoint alone would trade a duplicate for a lost operator edge.
+            if operator is not None:
+                _norm_lookup = {_norm(content), _norm(str(ref or ""))}
+                for _rec in held:
+                    if _rec.get("kind") != _failure_policy.HOLD_AGAINST_GRAPH:
+                        continue
+                    if _norm(str(_rec.get("content") or "")) not in _norm_lookup:
+                        continue
+                    _ops = _rec.setdefault("operators", [])
+                    if dict(operator) not in _ops:
+                        _ops.append(dict(operator))
+                    _rec.setdefault("operator", dict(operator))
+            warnings.append(
+                f"operator endpoint HELD not minted (#10998 S5 Job 2): {where} "
+                f"named {content[:60]!r}, which this run held because its "
+                "against-the-stored-graph check did not complete — no statement "
+                "Point is fabricated for it")
+            return ""
         # The `point_ids` clause is a WARNING fix, not a resolution fix: an
         # operator naming an already-emitted point resolves through `_resolve`
         # before minting is ever reached, and this guard runs on the truncated
@@ -20897,11 +21170,25 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # only UPDATE is checked.
         from tortoise.dedup_service import CallerMode, resolve_claim
 
-        _decision = resolve_claim(
-            {"content": content, "about_entities": [], "search_keys": [],
-             "when": None, "tier": ""},
-            idx["points"], mode=CallerMode.EXTRACTION,
-            entity_mentions=None, current_date=session_date)
+        try:
+            _decision = resolve_claim(
+                {"content": content, "about_entities": [], "search_keys": [],
+                 "when": None, "tier": ""},
+                idx["points"], mode=CallerMode.EXTRACTION,
+                entity_mentions=None, current_date=session_date)
+        except Exception as _exc:  # noqa: BLE001, RUF100 — hold this item + edge
+            _reason = (
+                "against-graph check did not complete "
+                f"(classify_consolidation raised: {type(_exc).__name__}: {_exc})")
+            _record_against_graph_hold(
+                "points", content=content, ref=str(ref or content),
+                where=where, reason=_reason, leg="point", operator=operator)
+            _ag_held_surfaces.add(_norm(content))
+            warnings.append(
+                f"operator endpoint HELD not minted (#10998 S5 Job 2): {where} "
+                f"named {content[:60]!r} but the against-the-stored-graph check "
+                f"raised ({type(_exc).__name__}: {_exc}) — held with its edge")
+            return ""
         # #15428: same record, same reasons — the mint is a second
         # `classify_consolidation` caller and a diagnostic that covered only one
         # of them would report a partial decision set as the whole one.
@@ -21736,6 +22023,14 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             ]
         except Exception:
             held = []
+    _ag_held_count = len({
+        r.get("key") or (r["content"], r["where"]) for r in held
+        if r.get("kind") == _failure_policy.HOLD_AGAINST_GRAPH})
+    if _ag_held_count:
+        warnings.append(
+            f"S5 Job 2 HOLD (#10998): {_ag_held_count} candidate(s) were HELD, "
+            "not committed — their against-the-stored-graph check did not "
+            "complete (not minted, not dropped)")
     if held:
         _held_ids = {r.get("key") or (r["content"], r["where"]) for r in held}
         # #11653: HOW MANY, AND WHY, per reason. `held` now carries two classes —
@@ -21761,14 +22056,20 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # entity record there would re-mint a claim for a node), so counting them
         # as "persisted=False" compressions would report a store failure that
         # never happened.
+        _ag_held = [r for r in held
+                    if r.get("kind") == _failure_policy.HOLD_AGAINST_GRAPH]
         _endpoint_holds = [r for r in held
-                           if r.get("kind") != _HELD_ENTITY_KIND]
+                           if r.get("kind") not in (
+                               _HELD_ENTITY_KIND,
+                               _failure_policy.HOLD_AGAINST_GRAPH)]
         _entity_held = [r for r in held if r.get("kind") == _HELD_ENTITY_KIND]
         _persisted = sum(1 for r in _endpoint_holds if r.get("persisted"))
-        if hold_store is None:
+        if not _endpoint_holds and not _entity_held and not _ag_held:
+            _carried = ""
+        elif hold_store is None:
             _carried = "; NOT carried forward — no hold store was supplied"
         elif not _endpoint_holds:
-            _carried = ""  # only ENTITY holds: nothing endpoint-side was carried
+            _carried = ""  # only ENTITY / against-graph holds
         elif _persisted == len(_endpoint_holds):
             _carried = ("; carried in the hold store for the next run against "
                         "this graph")
@@ -21783,6 +22084,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"; {len(_entity_held)} ENTITY hold(s) are NOT carried forward "
                 "by this store — an entity's durable home is the Clarify "
                 "entity_hold queue (#17488; this store's drain mints points)")
+        if _ag_held and _endpoint_holds:
+            _carried += (
+                f"; {len(_ag_held)} against-graph HOLD(s) are NOT persisted — "
+                "that check is re-run on the next capture, not drained from "
+                "this store")
         warnings.append(
             f"S3 HOLD (#10997): {len(_held_ids)} candidate(s) held — identity "
             f"UNRESOLVED ({_why_text}); run lookup was {_lookup} — not minted "
@@ -21838,6 +22144,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             # ref named by two operators is ONE held item (one store key).
             "held": len({r.get("key") or (r["content"], r["where"])
                          for r in held}),
+            # #10998: the S5-Job-2 against-graph holds, counted separately from
+            # the identity holds so the three-way census cannot collapse them.
+            "held_against_graph": len({
+                r.get("key") or (r["content"], r["where"]) for r in held
+                if r.get("kind") == _failure_policy.HOLD_AGAINST_GRAPH}),
             # #11653: the ENTITY half of the same population, and the reasons
             # behind the whole set — the census the issue asks for, so "a run
             # held N entities" is a number the run carries rather than a claim
@@ -24788,6 +25099,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 "identity": _identity_report(
                     {"mode": resolve_backend_mode(), "degraded": True,
                      "reason": "no conversation content"}, {}),
+                # #10998: the three-way census is always present on BOTH exits;
+                # this hand-enumerated return carries the honest zeros + None.
+                "candidate_dispositions": _candidate_dispositions({}),
                 "chain_enforcer": {"notes": [], "stats": {
                     "items_checked": 0, "violations": 0,
                     "rewired": 0, "warned": 0}}}
@@ -26991,6 +27305,10 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # count is the input the next slice (I1's create gate) reads.
     result["identity"] = _identity_report(search, complete_list)
     _id = result["identity"]
+    _ag_held_n = int((result.get("stats") or {}).get("held_against_graph") or 0)
+    _ag_held_clause = (
+        f" — {_ag_held_n} candidate(s) were HELD, not committed"
+        if _ag_held_n else "")
     if _id["state"] != _failure_policy.LOOKUP_RESOLVED:
         # The denominator is the ATTRIBUTED classes (entities / events / points) —
         # the ones a query can establish or fail to. `operators` and `retractions`
@@ -27015,7 +27333,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             result.setdefault("warnings", []).append(
                 f"S3 identity {_id['state']}{_reason}: the existing-item lookup "
                 f"did not run for {_id['unresolved_total']} of {_denominator} "
-                f"candidate(s)")
+                f"candidate(s){_ag_held_clause}")
         elif _id["state"] == _failure_policy.LOOKUP_PARTIAL:
             # The other shape, and it is ordinary rather than broken: the budget
             # can cut only the trailing STORY-TOPIC queries, which follow every
@@ -27025,7 +27343,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             result.setdefault("warnings", []).append(
                 f"S3 identity {_id['state']}{_reason}: part of the lookup did "
                 f"not run or did not complete, but every candidate's own query "
-                f"ran — no candidate was left unchecked")
+                f"ran — no candidate was left unchecked{_ag_held_clause}")
         elif (_id["state"] == _failure_policy.LOOKUP_UNRESOLVED
                 and _denominator == 0):
             # ⛔ The guard is the SENTENCE's own precondition, not merely the
@@ -27065,7 +27383,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             result.setdefault("warnings", []).append(
                 f"S3 identity {_id['state']}{_reason}: the lookup did not run, "
                 f"and this run proposed no candidate whose identity it could "
-                f"have established")
+                f"have established{_ag_held_clause}")
         else:
             # ⛔ Deliberately NOT a catch-all that reuses one of the three
             # sentences above: a state added to `failure_policy.LOOKUP_STATES`
@@ -27096,7 +27414,9 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 f"S3 identity {_id['state']}{_reason}: this warning describes no "
                 f"sentence for that state with these counters; the run carries "
                 f"unresolved_total={_id['unresolved_total']} of "
-                f"{_denominator} candidate(s)")
+                f"{_denominator} candidate(s){_ag_held_clause}")
+    # #10998: the three-way candidate census — always present, both exits.
+    result["candidate_dispositions"] = _candidate_dispositions(result)
     result["errors"] = errors
     if resolution_records:
         result["resolution"] = resolution_records   # D3 evidence surface
