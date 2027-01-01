@@ -8853,6 +8853,71 @@ test("#14508: a marker published BETWEEN scan and link withdraws the claim", () 
     "the marker stays");
 });
 
+test("#14508: the post-publication withdrawal leaves a PEER's replacement claim alone", () => {
+  // The withdrawal is a token CAS (not a bare unlinkSync): if a peer legitimately
+  // replaced the claim between our link and our re-check, the peer's record must
+  // survive (#14508 follow-up).
+  // MUTATION THAT REDS THIS: replace the CAS-withdraw with `unlinkSync(path)` —
+  // the peer's replacement claim is deleted.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const peerBytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "peer-token", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: 2000, expires_at: 4000,
+  })}\n`;
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 60, state,
+    afterLink: () => {
+      writeFileSync(path, peerBytes);   // a peer replaced our claim
+      const q = join(spool, `drain.claim.tmp-take-${process.pid}-x`);
+      writeFileSync(q, "displaced-claim-bytes\n");
+      writeFileSync(join(spool, `drain.claim.tmp-unresolved-${process.pid}-x`), `${q}\n`);
+    },
+  });
+  assert.equal(claim, undefined, "fail closed");
+  assert.equal(readFileSync(path, "utf8"), peerBytes,
+    "a peer's replacement claim must survive the withdrawal");
+  assert.equal(state.unresolved, true, "the state is marked unresolved");
+});
+
+test("#14508: the UNRESOLVED marker is PUBLISHED BEFORE the restore", () => {
+  // A marker written only AFTER a failed restore leaves a window in which a
+  // contender's `linkSync` lands unseen (#14508 follow-up). Drive a contender from
+  // inside the restore attempt: the marker must already exist and block it.
+  // MUTATION THAT REDS THIS: create the marker only after a failed restore.
+  const spool = tmpSpool();
+  const stale = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 10 });
+  assert.ok(stale);
+  const seen: { markerBeforeRestore?: boolean; contender?: unknown } = {};
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const taker = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 2000, ttlMs: 10, state,
+    acquireTakedown: (p: string, token: string) => takedownClaim(p, token, {
+      readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+      lstat: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+      link: () => {
+        seen.markerBeforeRestore = readdirSync(spool).some((n) => n.includes(".tmp-unresolved-"));
+        seen.contender = acquireDrainClaim(spool, { leg: "python", nowMs: 2001, ttlMs: 10 });
+        refuse();
+      },
+      move: refuse,
+    }),
+  });
+  assert.equal(taker, undefined);
+  assert.equal(seen.markerBeforeRestore, true,
+    "the marker must exist BEFORE the restore is attempted");
+  assert.equal(seen.contender, undefined,
+    "a contender arriving in the restore window must be blocked by the marker");
+  assert.equal(state.unresolved, true);
+});
+
 test("#14508: the holder line names WHO, UNTIL WHEN and WHERE", async () => {
   // MUTATION THAT REDS THIS: drop the lease deadline or the claim path from the
   // Pi holder line (the pre-fix sentence).

@@ -1463,6 +1463,94 @@ def test_an_INTEGRAL_FLOAT_pid_is_read_the_SAME_on_both_legs():
     ) is True, "the integral float pid must feed the dead-holder rule"
 
 
+def test_a_HUGE_pid_is_ALIVE_on_BOTH_legs(tmp_path):
+    """A corrupt/foreign record with an enormous numeric pid must not raise: the
+    unprovable answer on both legs is ALIVE (not stale) (#14508 follow-up).
+
+    MUTATION THAT REDS THIS: catch only OSError in `pid_alive` — `acquire` and
+    `claim_is_stale` raise OverflowError on `10**30`.
+    """
+    record = {
+        "version": drain_claim.CLAIM_VERSION, "token": "t", "leg": "pi",
+        "pid": 10**30, "host": "box", "boot_id": "boot-1",
+        "started_at": 0.0, "expires_at": 9999999999999.0,
+    }
+    assert drain_claim.pid_alive(10**30) is True
+    assert drain_claim.claim_is_stale(
+        record, now_s=1.0, host="box", boot_id="boot-1",
+    ) is False
+    root = tmp_path / "spool"
+    root.mkdir()
+    drain_claim.claim_path(root).write_text(json.dumps(record), encoding="utf-8")
+    assert drain_claim.acquire(root, leg="python", ttl_s=10.0, now=1.0) is None, (
+        "a huge-pid live-looking claim must read as HELD, not crash the acquire")
+    # …and the Pi leg agrees on the same record (node probe of the real export).
+    from tests.test_capture_spool import _node_that_can_strip_ts
+
+    node = _node_that_can_strip_ts()
+    ext = (REPO / "tortoise" / "pi-hooks" / "tortoise-capture.ts").as_uri()
+    driver = tmp_path / "huge-pid.mjs"
+    driver.write_text(
+        'import { claimIsStale } from "' + ext + '";\n'
+        "const rec = JSON.parse(process.argv[2]);\n"
+        "console.log(JSON.stringify(claimIsStale(rec, "
+        "  { nowMs: 1000, host: 'box', bootId: 'boot-1' })));\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, "--experimental-strip-types", str(driver), json.dumps(record)],
+        capture_output=True, text=True, timeout=120, cwd=str(REPO),
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    assert proc.stdout.strip().splitlines()[-1].strip() == "false", proc.stdout
+
+
+def test_the_UNRESOLVED_marker_is_PUBLISHED_BEFORE_the_restore(tmp_path, monkeypatch):
+    """The marker must exist BEFORE the restore is attempted: a marker written only
+    after a failed restore leaves a window in which a contender's `link` lands
+    unseen (#14508 follow-up). This drives a contender inside the restore window.
+
+    MUTATION THAT REDS THIS: create the marker only after a failed restore.
+    """
+    root = tmp_path / "spool"
+    stale = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=10.0)
+    assert stale is not None
+    real_read_raw = drain_claim._read_raw
+    real_link = os.link
+    real_rename = os.rename
+    seen: dict = {}
+
+    def read_fails(p):
+        if ".tmp-take-" in Path(p).name:
+            return None
+        return real_read_raw(p)
+
+    def link_probe(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            seen["marker"] = list(root.glob("drain.claim.tmp-unresolved-*"))
+            seen["contender"] = drain_claim.acquire(
+                root, leg="pi", now=2000.0, ttl_s=10.0)
+            raise OSError(28, "No space left on device")
+        return real_link(src, dst, *a, **kw)
+
+    def rename_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(30, "Read-only file system")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(drain_claim, "_read_raw", read_fails)
+    monkeypatch.setattr(os, "link", link_probe)
+    monkeypatch.setattr(os, "rename", rename_fails)
+    try:
+        taker = drain_claim.acquire(root, leg="pi", now=2000.0, ttl_s=10.0)
+    finally:
+        monkeypatch.undo()
+    assert taker is None
+    assert seen["marker"], "the marker must be published BEFORE the restore attempt"
+    assert seen["contender"] is None, (
+        "a contender arriving in the restore window must be blocked by the marker")
+
+
 def test_a_CORRUPT_marker_never_deletes_a_path_outside_its_quarantine(tmp_path):
     """A marker's payload is UNTRUSTED: age-cleanup must never unlink a path it
     merely READ from a corrupt marker (#14508 follow-up).
@@ -2434,6 +2522,11 @@ def test_the_HOLDER_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
         ("integral-float-pid", {"version": drain_claim.CLAIM_VERSION, "token": "t",
                                  "leg": "python", "pid": 4242.0,
                                  "expires_at": _ms(1600.0)}),
+        # A JSON integer outside float range: Python `_finite` must answer None (no
+        # OverflowError) and JS parses it as Infinity, so both omit the lease.
+        ("overflow-int-lease", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                                "leg": "python", "pid": 11,
+                                "expires_at": 10**400}),
         ("no-lease", {"version": drain_claim.CLAIM_VERSION, "token": "t",
                        "leg": "python", "pid": 11}),
     ]
@@ -2476,6 +2569,8 @@ def test_the_HOLDER_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
     assert "pid 9007199254740991" in rendered["max-safe-pid"]
     assert "pid 4242" in rendered["integral-float-pid"], (
         "an integral JSON float pid must name the same holder on both legs")
+    assert "lease to" not in rendered["overflow-int-lease"], (
+        "an out-of-float-range expires_at omits the lease on both legs")
 
 
 def test_every_VERDICT_carries_the_durable_claim_fact(tmp_path):
