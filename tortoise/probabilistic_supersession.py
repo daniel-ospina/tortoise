@@ -1090,17 +1090,24 @@ def evaluate_and_record_supersession(
         )
 
     prior_visible = [src for src in prior_sources if _source_visible(src)]
-    new_sources = fetch_node_sources(
-        proj, new_id, _node_gid=new_gid, visibility=visibility, vis_set=vis_set
+    # Fetch the full source set for persisted state, then derive the visible
+    # subset separately: hidden sources attached to ``new_id`` must survive a
+    # scoped write and still count in the authoritative evaluation.
+    all_new_sources = fetch_node_sources(proj, new_id, _node_gid=new_gid)
+    visible_new_sources = (
+        [src for src in all_new_sources if _source_visible(src)]
+        if has_scope else all_new_sources
     )
     extra_visible = [
         src for src in list(extra_sources or ()) if _source_visible(src)
     ]
-    merged_sources = _dedup_sources([*prior_visible, *new_sources, *extra_visible])
-    # Preserve prior evidence hidden from the active caller scope so a scoped
-    # write never deletes unseen state; only visible additions are merged in.
+    merged_sources = _dedup_sources(
+        [*prior_visible, *visible_new_sources, *extra_visible]
+    )
+    # Preserve prior and hidden edge-attached evidence so a scoped write never
+    # deletes unseen state; only visible additions are merged in visibly.
     persisted_sources = _dedup_sources(
-        [*prior_sources, *new_sources, *extra_visible]
+        [*prior_sources, *all_new_sources, *extra_visible]
     )
     total_verifications = prior_verifications + max(0, int(extra_verifications or 0))
     # A scoped caller's response never discloses a prior verification count
@@ -1110,15 +1117,12 @@ def evaluate_and_record_supersession(
         max(0, int(extra_verifications or 0))
         if has_scope else total_verifications
     )
-    evaluation = evaluate_supersession_band(
-        target_grounding=grounding,
-        target_locked_in=target_locked_in,
-        challenge_sources=merged_sources,
-        challenge_verifications=visible_verifications,
-        explicit_lock_in=explicit_lock_in,
-        challenge_is_decision=challenge_is_decision,
-    )
     if has_scope:
+        # The authoritative decision/stored state always uses the full-evidence
+        # view (including hidden target grounding and hidden challenge sources);
+        # the scoped evaluation below exists only to redact caller-facing fields
+        # and is forced guarded so a hidden target source cannot turn a visible
+        # view into a low-grounding immediate-settle response.
         persisted_grounding, persisted_locked_in = fetch_node_grounding(
             proj, old_id, _node_gid=old_gid
         )
@@ -1130,7 +1134,24 @@ def evaluate_and_record_supersession(
             explicit_lock_in=explicit_lock_in,
             challenge_is_decision=challenge_is_decision,
         )
+        evaluation = evaluate_supersession_band(
+            target_grounding=grounding,
+            target_locked_in=target_locked_in,
+            challenge_sources=merged_sources,
+            challenge_verifications=visible_verifications,
+            explicit_lock_in=explicit_lock_in,
+            challenge_is_decision=challenge_is_decision,
+            force_guarded=True,
+        )
     else:
+        evaluation = evaluate_supersession_band(
+            target_grounding=grounding,
+            target_locked_in=target_locked_in,
+            challenge_sources=persisted_sources,
+            challenge_verifications=total_verifications,
+            explicit_lock_in=explicit_lock_in,
+            challenge_is_decision=challenge_is_decision,
+        )
         persisted_evaluation = evaluation
 
     transition_id = make_transition_id(old_id, new_id)
@@ -1159,7 +1180,7 @@ def evaluate_and_record_supersession(
         "sources_json": persisted_sources_json,
         "verifications": total_verifications,
     }
-    if evaluation["band"] == BAND_SETTLED:
+    if persisted_evaluation["band"] == BAND_SETTLED:
         if has_scope:
             metadata = {
                 **metadata,

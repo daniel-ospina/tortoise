@@ -558,8 +558,13 @@ def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
         inner = ps.corroborate_supersession(
             sdk, old, new, sources=[hidden_sid]
         )
+    # Hidden challenge sources attached to new_id are preserved in the stored
+    # evidence view (so a scoped write never deletes unseen evidence) but never
+    # appear in the caller's response or visible counts.
     stored = str(_raw_props(sdk, old).get("supersessionSources") or "")
-    assert hidden_sid not in stored
+    assert hidden_sid in stored
+    assert hidden_sid not in json.dumps(res)
+    assert hidden_sid not in json.dumps(inner)
     assert res["superseded"] is False
     assert res["corroboration_count"] == 0
     assert res["band"] == first["band"]
@@ -606,6 +611,15 @@ def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
     assert hidden_sid in str(
         _raw_props(sdk, old).get("supersessionSources") or ""
     )
+
+    # Hiding the target's grounding sources must not turn the visible
+    # low-grounding check into an immediate-settle action (P1 fail-open).
+    old_status_before = _raw_props(sdk, old).get("status")
+    with ep_visibility_scope(frozenset({old, new})):
+        narrow = sdk.corroborate_supersession(old, new)
+    assert narrow["superseded"] is False
+    assert narrow["band"] != "settled"
+    assert _raw_props(sdk, old).get("status") == old_status_before
 
     survivor = sdk.create_entity(
         "object", "Visible Survivor 17545", objectKind="core:Project",
