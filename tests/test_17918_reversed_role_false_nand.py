@@ -7,7 +7,7 @@ although both statements can hold. `_localised_refutation` compared UNORDERED
 token sets and so lost who supervises whom.
 
 The fix compares the cue-removed remainders IN ORDER. The lexical-overlap
-heuristic is exactly what HANS (McCoy et al., NAACL 2019, P19-1334) shows fails
+heuristic is exactly what HANS (McCoy et al., ACL 2019, P19-1334) shows fails
 once word order carries the argument structure; a pair whose remaining tokens
 are in a different order is left to the semantic rung instead of being announced
 as a contradiction here.

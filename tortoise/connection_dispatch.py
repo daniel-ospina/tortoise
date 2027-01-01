@@ -63,8 +63,8 @@ type                    candidate search / constraint / decision
    inconclusive and goes to the unified four-way question (:data:`TRIAGE_LABELS`),
    then to ``held`` (:func:`triage_pairs`, :func:`_triage_one`). ⛔ There is NO
    negation-cue arm in this path: :func:`_localised_refutation` is reached only
-   from the public :func:`stated_opposition` door, never from triage — a token set
-   cannot tell *"a different statement"* from *"a competing one"*, and the
+   from the public :func:`stated_opposition` door, never from triage — a token
+   comparison cannot tell *"a different statement"* from *"a competing one"*, and the
    measured cost of pretending otherwise was 27 of 30 legitimate real-captured
    contradictions lost (#14911 audit). The cosine number is computed
    and REPORTED beside every pair (:data:`BASELINE_COSINE_TAU`) so the eval's
@@ -7241,7 +7241,8 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
       present but not scoping over a disputed proposition (``rather than``,
       ``not only``);
     * a cue that DECLARES a partner (:data:`CUE_PARTNERS`) takes that partner
-      with it (``no longer``), so the pair's answers reduce to the same set.
+      with it (``no longer``), so the pair's answers reduce to the same remainder
+      sequence.
 
     Order matters for both, so this reads the token SEQUENCE — a set cannot see
     adjacency. The member set is :data:`NEGATION_CUES` (the narrower one the
@@ -7282,7 +7283,7 @@ def _localised_refutation(answer_a: Sequence[str],
     *"Bob does not supervise Alice"* reduce to the same set ``{alice, supervise,
     bob}`` and fired a NAND even though the two statements say opposite directions
     and can BOTH hold. The lexical-overlap heuristic is exactly what HANS (McCoy et
-    al., NAACL 2019, `P19-1334`) shows breaks once word order carries the argument
+    al., ACL 2019, `P19-1334`) shows breaks once word order carries the argument
     structure, so the comparison keeps the token ORDER and only the declared cues
     are removed from each side. A differently-ordered remainder is refused,
     leaving the pair to the semantic rung rather than announcing a false NAND.

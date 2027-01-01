@@ -412,8 +412,9 @@ NAND_BATCH = {
 }
 
 #: A MINIMAL PAIR — one answer, one side negated. This is the only contradiction
-#: shape a token set can decide, and it is what the deterministic arm is scoped
-#: to (``_localised_refutation``).
+#: shape a token sequence can decide, and it is what the deterministic arm is
+#: scoped to (``_localised_refutation``, which compares the cue-removed remainders
+#: in order since ``#17918``).
 #:
 #: ⛔ ``NAND_BATCH`` above is NOT one: its two answers are two DIFFERENT
 #: statements — after a one-sided negation cue is removed the remainders are still
