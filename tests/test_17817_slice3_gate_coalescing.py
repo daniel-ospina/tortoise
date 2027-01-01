@@ -170,25 +170,41 @@ def test_single_flight_replaces_a_finished_task_under_its_key() -> None:
     async def _run() -> None:
         ha._reset_gate_flights_for_tests()
         loop = asyncio.get_running_loop()
+        key = ("race",)
+        replacement_started = asyncio.Event()
+        release = asyncio.Event()
+        calls: list[str] = []
+        replacements: list[asyncio.Task] = []
 
-        async def _one():
-            return 1
-
-        done = loop.create_task(_one())
-        await done
-        # The window before the settle callback runs: a done task still named
-        # under the key. The next caller must start a FRESH flight, not reuse it.
-        ha._GATE_FLIGHTS.setdefault(loop, {})[("race",)] = done
-        calls: list[int] = []
-
-        async def _new():
-            calls.append(1)
+        async def _replacement():
+            calls.append("replacement")
+            replacement_started.set()
+            await release.wait()
             return 2
 
-        assert await ha._single_flight(("race",), _new) == 2
-        assert calls == [1], "a finished flight was reused as a cached result"
-        await asyncio.sleep(0)
-        assert ("race",) not in ha._GATE_FLIGHTS.get(loop, {})
+        async def _unexpected():
+            calls.append("unexpected")
+            return 3
+
+        async def _one():
+            # Queue the replacement caller before this task queues its settle
+            # callback. It finds a finished flight whose cleanup is queued.
+            replacements.append(loop.create_task(
+                ha._single_flight(key, _replacement)))
+            return 1
+
+        assert await ha._single_flight(key, _one) == 1
+        try:
+            await asyncio.wait_for(replacement_started.wait(), timeout=1)
+            waiter = loop.create_task(ha._single_flight(key, _unexpected))
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+            replacement_results = await asyncio.gather(*replacements)
+        assert replacement_results == [2]
+        assert await waiter == 2
+        assert calls == ["replacement"]
+        assert key not in ha._GATE_FLIGHTS.get(loop, {})
 
     asyncio.run(_run())
 
@@ -244,32 +260,27 @@ def test_gate_resolution_coalesces_per_org_and_graph(monkeypatch) -> None:
         monkeypatch.setattr(ha, "_graph_offload", _offload)
 
         def _resolve(org):
-            resolves.append((org.get("org_id"), org.get("graph_id")))
-            return True, "team", {"capture_extract": True}
+            graph = org["graph_id"]
+            resolves.append((org["org_id"], graph))
+            return graph == "g1", "team", {"capture_extract": True}
 
         monkeypatch.setattr(ha, "_capture_gate_resolution", _resolve)
 
         org = {"org_id": "o1", "graph_id": "g1"}
         tasks = [asyncio.create_task(ha._session_recording_allowed_off_loop(org))
                  for _ in range(4)]
-        for _ in range(100):
-            if offloads:
-                break
-            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        other = asyncio.create_task(ha._session_recording_allowed_off_loop(
+            {**org, "graph_id": "g2"}))
+        await asyncio.sleep(0)
         release.set()
         results = await asyncio.gather(*tasks)
-        assert offloads.count("session_recording_allowed") == 1
-        assert resolves == [("o1", "g1")]
-        assert all(r == (True, "team", {"capture_extract": True})
-                   for r in results)
+        assert await other == (False, "team", {"capture_extract": True})
+        assert offloads == ["session_recording_allowed"] * 2
+        assert sorted(resolves) == [("o1", "g1"), ("o1", "g2")]
+        assert results == [(True, "team", {"capture_extract": True})] * 4
         assert results[0][2] is not results[1][2], (
             "waiters shared the mutable onboarding state dict")
-
-        # A different graph_id is a DIFFERENT key (the recording override reads
-        # org + graph_id), so it is not served from the first flight.
-        await ha._session_recording_allowed_off_loop(
-            {"org_id": "o1", "graph_id": "g2"})
-        assert resolves[-1] == ("o1", "g2")
 
     asyncio.run(_run())
 
@@ -280,48 +291,38 @@ def test_points_count_read_coalesces_and_never_caches_a_verdict(monkeypatch) -> 
 
     async def _run() -> None:
         ha._reset_gate_flights_for_tests()
-        counts: list[int] = []
+        scans: list[str] = []
+        offloads: list[str] = []
         release = asyncio.Event()
 
-        monkeypatch.setattr(quota, "count_org_usage",
-                            lambda *a, **k: (counts.append(1), 42)[1])
+        def _count(org, resource, *, sdk):
+            scans.append(sdk._graph_name)
+            return {"org_o1_g1": 42, "org_o1_g2": 17}[sdk._graph_name]
+
+        monkeypatch.setattr(quota, "count_org_usage", _count)
 
         async def _offload(fn, *, op=None, timeout=None):
-            counts.append(-1)
+            offloads.append(op)
             await release.wait()
             return fn()
 
         monkeypatch.setattr(ha, "_graph_offload", _offload)
         sdk = types.SimpleNamespace(_graph_name="org_o1_g1", _namespace="o1")
+        other = types.SimpleNamespace(_graph_name="org_o1_g2", _namespace="o1")
         tasks = [asyncio.create_task(ha._capture_points_count_off_loop("o1", sdk))
                  for _ in range(5)]
-        for _ in range(100):
-            if counts:
-                break
-            await asyncio.sleep(0)
-        release.set()
-        results = await asyncio.gather(*tasks)
-        assert results == [42] * 5
-        assert counts.count(1) == 1 and counts.count(-1) == 1, (
-            "the concurrent count burst ran more than one scan")
-
-        # A later call re-reads (no TTL cache; #16804's rule preserved).
-        counts.clear()
-        assert await ha._capture_points_count_off_loop("o1", sdk) == 42
-        assert counts.count(1) == 1
-
-        # A different resolved SDK graph is a different key (#8906/#10180).
-        counts.clear()
-        release.clear()
-        other = types.SimpleNamespace(_graph_name="org_o1_g2", _namespace="o1")
-        t_other = asyncio.create_task(
+        await asyncio.sleep(0)
+        other_task = asyncio.create_task(
             ha._capture_points_count_off_loop("o1", other))
-        for _ in range(100):
-            if counts:
-                break
-            await asyncio.sleep(0)
+        await asyncio.sleep(0)
         release.set()
-        assert await t_other == 42
+        assert await asyncio.gather(*tasks) == [42] * 5
+        assert await other_task == 17
+        assert sorted(scans) == ["org_o1_g1", "org_o1_g2"]
+        assert len(offloads) == 2
+
+        assert await ha._capture_points_count_off_loop("o1", sdk) == 42
+        assert scans[2:] == ["org_o1_g1"]
 
     asyncio.run(_run())
 
@@ -341,7 +342,8 @@ def test_extraction_allowance_coalesces_on_closed_inputs(monkeypatch) -> None:
             checked.append((carried.get("org_id"),
                             carried.get("max_extraction_tokens"),
                             carried.get("_extraction_is_monthly"), allow_pause))
-            return None
+            return ("monthly", None) if (
+                carried["max_extraction_tokens"] == 100) else None
 
         monkeypatch.setattr(quota, "check_extraction_allowance", _allowance)
 
@@ -353,20 +355,14 @@ def test_extraction_allowance_coalesces_on_closed_inputs(monkeypatch) -> None:
         carried = {"org_id": "o1", "tier": "pro", "max_extraction_tokens": 100}
         tasks = [asyncio.create_task(ha._check_extraction_off_loop(
             carried, op="check", allow_pause=True)) for _ in range(4)]
-        for _ in range(100):
-            if checked:
-                break
-            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        other = asyncio.create_task(ha._check_extraction_off_loop(
+            {**carried, "max_extraction_tokens": 200}, op="check", allow_pause=True))
+        await asyncio.sleep(0)
         release.set()
-        assert await asyncio.gather(*tasks) == [None] * 4
-        assert len(checked) == 1, (
-            "concurrent extraction-allowance checks were not coalesced")
-
-        # Different token cap is a different key (never share across caps).
-        other = {**carried, "max_extraction_tokens": 200}
-        assert await ha._check_extraction_off_loop(
-            other, op="check", allow_pause=True) is None
-        assert checked[-1][1] == 200
+        assert await asyncio.gather(*tasks) == [("monthly", None)] * 4
+        assert await other is None
+        assert sorted(checked) == [("o1", 100, None, True), ("o1", 200, None, True)]
 
     asyncio.run(_run())
 

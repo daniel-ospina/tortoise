@@ -41,6 +41,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from contextvars import ContextVar
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
@@ -5297,7 +5298,7 @@ def _start_capture_ack_prep(fn):
     the live-write authorization the door's decorator opened is stripped: the
     prep only scrubs/embeds (reads + external HTTP), never a graph write.
     """
-    box: dict[str, Any] = {}
+    prep = Future()
     ctx = contextvars.copy_context()
     try:
         from .projection import _CACHE_WRITE_AUTHORIZED
@@ -5307,35 +5308,32 @@ def _start_capture_ack_prep(fn):
         pass
 
     def _run() -> None:
+        if not prep.set_running_or_notify_cancel():
+            return
         try:
-            box["result"] = ctx.run(fn)
+            result = ctx.run(fn)
         except BaseException as exc:
-            box["error"] = exc
+            prep.set_exception(exc)
+        else:
+            prep.set_result(result)
 
-    thread = threading.Thread(
-        target=_run, name="capture-ack-prep", daemon=True)
-    thread.start()
-    return thread, box
-
-
-def _join_capture_ack_prep(prep):
-    thread, box = prep
-    thread.join()
-    if "error" in box:
-        raise box["error"]
-    return box["result"]
+    threading.Thread(target=_run, name="capture-ack-prep", daemon=True).start()
+    return prep
 
 
 def _discard_capture_ack_prep(prep):
-    """Join a prep left running when the primary write already failed."""
-    if prep is None:
+    if prep is None or prep.cancel():
         return
-    thread, box = prep
-    thread.join()
-    if "error" in box:
-        _logger.warning(
-            "capture ACK prep failed while a primary capture error was "
-            "already propagating: %r", box["error"])
+
+    def _log_failure(done):
+        if (error := done.exception()) is not None:
+            _logger.warning(
+                "capture ACK prep failed while a primary capture error was "
+                "already propagating: %r", error)
+
+    # A running embedder owns its timeout. Report any late error without
+    # holding the capture-write worker on the failed request.
+    prep.add_done_callback(_log_failure)
 
 
 @_declares_live_write_lane("_write_session_and_turns")
@@ -5754,8 +5752,7 @@ def _write_session_and_turns(
     # #17817 (Slice 3): the turn-text prep (scrub -> optional enrich -> embed)
     # does not depend on the Session record append or the :Session graph MERGE,
     # and both of those are network/DB waits on this worker. Start the prep on
-    # a per-call thread so it overlaps them; leave no unjoined prep behind if
-    # either required write aborts first.
+    # a per-call thread so it overlaps them.
     _ack_prep = None
     if enrich_fn is None and (texts_and_counts is None or embed_fn is not None):
         def _prepare_turn_prep():
@@ -5866,7 +5863,7 @@ def _write_session_and_turns(
     # — so that branch is the live path for every caller.
     if _ack_prep is not None:
         turn_texts, redaction_counts, embedding_texts, turn_embs = (
-            _join_capture_ack_prep(_ack_prep))
+            _ack_prep.result())
     else:
         if texts_and_counts is None:
             turn_texts, redaction_counts = _capture_turn_texts_with_redactions(turns)

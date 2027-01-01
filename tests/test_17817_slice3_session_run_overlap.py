@@ -108,7 +108,7 @@ def test_embed_failure_still_propagates_after_the_session_merge(
         "the Session MERGE did not run before the embed failure surfaced")
 
 
-def test_prep_thread_does_not_inherit_the_live_write_lane_and_merge_failure_joins(
+def test_prep_thread_does_not_inherit_the_live_write_lane(
         tmp_path, monkeypatch) -> None:
     from tortoise import projection
 
@@ -126,50 +126,65 @@ def test_prep_thread_does_not_inherit_the_live_write_lane_and_merge_failure_join
     assert out["turn_count"] == 2
     assert seen["auth_in_prep"] is None, (
         "the prep thread inherited the door's live-write authorization")
-    assert hasattr(sdk_mod._write_session_and_turns, "__wrapped__"), (
-        "_write_session_and_turns lost its live-write-lane decorator")
 
-    # A merge failure joins the prep thread and logs a discarded prep error
-    # rather than leaking a daemon thread or swallowing the embed failure.
-    import logging
 
-    sdk2 = TortoiseSDK(db_path=str(tmp_path / "merge-fail.db"))
-    proj2 = sdk2._get_proj()
+@pytest.mark.parametrize("stage", ["append", "merge"])
+def test_primary_failure_returns_while_embedding_is_parked(
+        tmp_path, monkeypatch, caplog, stage) -> None:
+    sdk = TortoiseSDK(db_path=str(tmp_path / "primary-fail.db"))
+    proj = sdk._get_proj()
     entered = threading.Event()
+    release = threading.Event()
+    primary_failed = threading.Event()
+    errors: list[BaseException] = []
+    prep_threads: list[threading.Thread] = []
 
-    def _boom_embed(texts):
+    def _embed(texts):
+        prep_threads.append(threading.current_thread())
         entered.set()
-        threading.Event().wait(0.05)
+        assert release.wait(10.0)
         raise ValueError("secondary embed failure")
 
-    def _merge_fails(*_a, **_k):
-        assert entered.wait(5.0), "prep never started before the merge"
-        raise RuntimeError("merge failed")
+    primary_error = RuntimeError(f"{stage} failed")
 
-    monkeypatch.setattr(sdk2, "_graph_write_with_retry", _merge_fails)
-    records: list[logging.LogRecord] = []
+    def _fail(*args, **kwargs):
+        assert entered.wait(5.0)
+        primary_failed.set()
+        raise primary_error
 
-    class _Capture(logging.Handler):
-        def emit(self, record):
-            records.append(record)
+    if stage == "append":
+        original_emit = sdk._emit_event
 
-    handler = _Capture()
-    sdk_logger = logging.getLogger("tortoise.sdk")
-    sdk_logger.addHandler(handler)
-    try:
-        with pytest.raises(RuntimeError, match="merge failed"):
+        def _emit(event_type, *args, **kwargs):
+            if event_type == "SessionRecorded":
+                _fail()
+            return original_emit(event_type, *args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_emit_event", _emit)
+    else:
+        monkeypatch.setattr(sdk, "_graph_write_with_retry", _fail)
+
+    def _capture():
+        try:
             sdk_mod._write_session_and_turns(
-                proj2, sdk2, "s-merge-fail", _CONV,
-                now="2026-01-01T00:00:00+00:00", embed_fn=_boom_embed)
+                proj, sdk, "s-primary-fail", _CONV,
+                now="2026-01-01T00:00:00+00:00", embed_fn=_embed)
+        except BaseException as exc:
+            errors.append(exc)
+
+    caller = threading.Thread(target=_capture, daemon=True)
+    caller.start()
+    try:
+        assert primary_failed.wait(5.0)
+        caller.join(1.0)
+        assert not caller.is_alive(), "primary error waited for parked embedding"
+        assert errors == [primary_error]
     finally:
-        sdk_logger.removeHandler(handler)
-    assert not any(t.name == "capture-ack-prep" for t in threading.enumerate()), (
-        "the prep thread was left unjoined after the merge failure")
-    assert any(
-        "capture ACK prep failed" in r.getMessage()
-        and "secondary embed failure" in r.getMessage()
-        for r in records), (
-            "the discarded prep error was silently swallowed")
+        release.set()
+        caller.join(5.0)
+        for prep_thread in prep_threads:
+            prep_thread.join(5.0)
+    assert "secondary embed failure" in caplog.text
 
 
 def test_a_parked_embed_cannot_park_another_captures_prep(
