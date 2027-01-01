@@ -852,11 +852,9 @@ def _supports_combined_prologue(raw: Any) -> bool:
     declared = getattr(raw, SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY, None)
     if declared is not None:
         return bool(declared)
-    if _is_psycopg3(raw):
-        return False
     # Real psycopg2 (client-side interpolation + simple query) and non-driver
     # test doubles keep the combined form.
-    return True
+    return not _is_psycopg3(raw)
 
 
 def _posture_cache_eligible(raw: Any) -> bool:
