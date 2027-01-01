@@ -8,6 +8,14 @@ staleness bound later, with no code change at all (#9127 recurred four times in
 Every such fixture derives its stamp from the clock through this module.
 `tests/test_9127_freshness_fixture_guard.py` refuses a literal ISO instant in a
 freshness-bound field, so the class cannot come back one fixture at a time.
+
+The mirror image is a stamp that must sit in the FUTURE — "stamp this row
+newer than the row just written", "probe the graph after this record's end"
+(#17983). Those expire the same way, one calendar date later: `2027-01-01`
+was "the future" until the clock reached it, and then it was the past. Derive
+such a stamp from the record it must beat (the row's own `updatedAt`, the
+writer's own `validTo`) instead of a calendar literal — that is both
+clock-free and format-preserving.
 """
 from __future__ import annotations
 
