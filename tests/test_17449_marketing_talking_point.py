@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -1176,6 +1177,26 @@ def test_talking_points_allowed_scope_ids_accepts_verified_alias_and_rejects_for
         sdk.close()
 
 
+def _exempt_from_uri_redirect(monkeypatch) -> None:
+    """Add this module's stem to TORTOISE_TEST_NO_REDIRECT (#18046).
+
+    Epic #1647's docker-lane redirect rewrites an explicit ``graph_name``
+    onto a session+path-hashed ``test_graph_<hex>`` name whenever
+    ``TORTOISE_DB_URI`` is in the ambient env — which every CI shard and
+    ``tools/test_lane.py`` export. The hosted public-``graph_id`` contract
+    below is ABOUT the literal canonical namespace ``org_<org_id>_g_<hex>``
+    binding a credential, so that rewrite makes the assertions a fiction.
+    ``TORTOISE_TEST_NO_REDIRECT`` is the documented seam
+    (``tests/test_org_graph_open_tripwire.py``); it is read at construction
+    time, so this must run before any SDK is built.
+    """
+    stems = {s.strip() for s in
+             os.environ.get("TORTOISE_TEST_NO_REDIRECT", "").split(",")
+             if s.strip()}
+    stems.add(Path(__file__).stem)
+    monkeypatch.setenv("TORTOISE_TEST_NO_REDIRECT", ",".join(sorted(stems)))
+
+
 def test_hosted_and_selfhost_talking_points_public_graph_id_and_sanitized_403(
     tmp_path, monkeypatch,
 ):
@@ -1186,6 +1207,8 @@ def test_hosted_and_selfhost_talking_points_public_graph_id_and_sanitized_403(
     import tortoise.supabase_control as supabase_control
     import tortoise.talking_points as tp
     from tortoise import selfhost_api
+
+    _exempt_from_uri_redirect(monkeypatch)
 
     org_id = "o1"
     pub_gid = "g_0123456789abcdef"
