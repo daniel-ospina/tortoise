@@ -653,6 +653,20 @@ export const DRAIN_CLAIM_TTL_MS = 120_000;
  */
 export const DRAIN_CLAIM_VERSION = 2;
 
+/** The four answers a `DrainClaim.reclaim` can give (mirror of the Python
+ *  `RECLAIM_*` constants in `tortoise/drain_claim.py`). A boolean could not
+ *  carry them: a failed refresh WRITE and a peer TAKEOVER both stop the pass, and
+ *  collapsing them told the operator "a peer took it over" for a cause nothing
+ *  observed (#14518 follow-up), while answering "still ours" let the pass resume
+ *  draining on an EXPIRED on-disk lease a contender may already have taken. */
+export type ReclaimOutcome = "rearmed" | "held" | "takeover" | "write_failed";
+
+/** Whether a `ReclaimOutcome` lets the pass continue: a fresh lease (`rearmed`)
+ *  or a still-ours, still-UNEXPIRED restored lease (`held`). */
+export function reclaimSucceeded(outcome: ReclaimOutcome): boolean {
+  return outcome === "rearmed" || outcome === "held";
+}
+
 export interface DrainClaimRecord {
   version: number;
   token: string;
@@ -2274,6 +2288,12 @@ export interface FlushSummary {
    *  it over after our refresh was missed). Recorded rather than thrown: the
    *  correct response — stop being the second drainer — has already happened. */
   lostClaim?: boolean;
+  /** ⛔ WHY the pass lost its claim, so a WRITE FAILURE is distinguishable from a
+   *  peer TAKEOVER (#14518 follow-up): `"write_failed"` means the restored record
+   *  was still ours but its lease had expired and the refresh could not be
+   *  published; `"takeover"` means the record was not ours. Mirrors the Python
+   *  leg's `lost_claim_reason`. */
+  lostClaimReason?: "takeover" | "write_failed";
   /** #14350: the claim could not be CREATED (an unwritable spool root), so this
    *  pass ran WITHOUT the cross-process exclusion. Never a silent state. */
   claimUnavailable?: boolean;
@@ -6433,7 +6453,8 @@ export async function flushSpool(
   // and therefore run the pass UNCLAIMED beside a peer that is mid-install, i.e.
   // the two-drainer defect R1 states cannot happen. The Python twin fails closed
   // here: ANY `None` from `acquire` becomes `held_by_claim` (`capture_spool.py`).
-  const race: { raced: boolean; obstruction?: string } = { raced: false };
+  const race: { raced: boolean; unresolved?: boolean; obstruction?: string } =
+    { raced: false };
   const claim = acquireDrainClaim(dir, { leg: "pi", state: race });
   const heldClaim = claim !== undefined;
   if (!claim) {
@@ -6452,6 +6473,20 @@ export async function flushSpool(
     // — the permanent block #14350 forbids. The reason NAMES the object, in the
     // same words the Python leg uses, because both legs write the same
     // `status.json` for the same spool (R6).
+    // ⛔ AN UNRESOLVED TAKEDOWN IS NOT "NOBODY": a possible live claim could not
+    // be restored and is preserved in the quarantine with the path vacant. A
+    // contender must fail CLOSED rather than win the vacant name beside it
+    // (#14508 follow-up). Checked BEFORE the obstruction arm: there is no
+    // obstruction record to name, and running unclaimed would be the two-drainer
+    // defect.
+    if (race.unresolved) {
+      const summary = emptyFlushSummary();
+      summary.heldByClaim = true;
+      summary.claimHolder =
+        "a claim could not be restored and is preserved in the quarantine " +
+        "(holder unknown) — nothing attempted";
+      return summary;
+    }
     if (race.obstruction) {
       const summary = await flushSpoolPass(cfg, opts, undefined);
       summary.claimUnavailable = true;
@@ -6727,8 +6762,13 @@ async function flushSpoolPass(
       // this pass would attempt nothing, forever. `reclaim` re-arms it with the same
       // compare-and-swap and only while the record is OURS; a real takeover still
       // stops us (#14423 merge-gate review, mirrored from the Python leg).
-      if (!claim.reclaim()) {
+      // ⛔ A failed REFRESH WRITE with an expired restored lease is its own answer
+      // (`write_failed`), not a takeover — and it must NOT resume the pass (#14518
+      // follow-up: a contender can take an expired record at the same clock).
+      const outcome = claim.reclaim();
+      if (!reclaimSucceeded(outcome)) {
         summary.lostClaim = true;
+        summary.lostClaimReason = outcome === "write_failed" ? "write_failed" : "takeover";
         summary.stopped ??= "claim";
         summary.remaining += 1;
         continue;
@@ -7677,14 +7717,89 @@ export function drainClaimHolderLine(
  * finite `expires_at` (the Python reader does not either).
  */
 function claimRecordToken(path: string): string | undefined {
+  const token = readClaimRecordAt(path)?.token;
+  return typeof token === "string" ? token : undefined;
+}
+
+/** The parsed claim object at `path`, or `undefined` when unreadable/non-regular.
+ *
+ * Mirrors Python `drain_claim._read_raw` + JSON decode: the lstat gate keeps a FIFO
+ * from blocking, and the parse requires a non-array object. Used by the failed-
+ * refresh accounting (ours? still unexpired?) — deliberately does NOT require a
+ * finite `expires_at` (the caller applies its own clock test).
+ */
+function readClaimRecordAt(path: string): Record<string, unknown> | undefined {
   try {
     if (!lstatSync(path).isFile()) return undefined;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    const token = (parsed as Record<string, unknown>).token;
-    return typeof token === "string" ? token : undefined;
+    return parsed as Record<string, unknown>;
   } catch {
     return undefined;
+  }
+}
+
+/** Whether `path` is a REGULAR file: `true`, `false`, or `undefined` when UNKNOWN.
+ *
+ * ⛔ THREE ANSWERS, NOT A BOOLEAN (mirror of Python `drain_claim._object_is_regular`,
+ * #14508 follow-up): an `lstat` that fails with a metadata error
+ * (EIO/EMFILE/EACCES) is NOT evidence of the object's type, and a boolean answered
+ * `false` for it — so a read error followed by a transient metadata error read as
+ * "not a claim record" and `unlinkSync`ed the only copy of a regular claim.
+ * `false` is returned ONLY for a positive lstat answer that the object is not
+ * regular, or for ENOENT (nothing left to preserve); `undefined` is UNKNOWN and is
+ * handled like a possible regular claim (honoured, never unlinked).
+ */
+function objectIsRegular(path: string): boolean | undefined {
+  try {
+    return lstatSync(path).isFile();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+    return undefined;
+  }
+}
+
+/** Non-throwing lexists (lstat, so a symlink counts as present — no follow). */
+function pathPresent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an UNRESOLVED takedown marker sits in the spool root.
+ *
+ * `markUnresolved` writes one when a takedown moved a possible live claim aside and
+ * could not put it back while the claim path was vacant (#14508 follow-up). While
+ * one exists `acquireDrainClaim` fails CLOSED: a contender must not win the vacant
+ * name beside a claim whose bytes are preserved in the quarantine. A normal in-flight
+ * takedown (`*.tmp-take-*`) does NOT write a marker — the CAS window it opens is
+ * one a peer is meant to win. An unlistable root answers `false` here deliberately:
+ * the write path that follows reports it as an unavailable claim (run UNCLAIMED),
+ * matching `capture_spool.py`'s documented arm for a root that cannot hold a claim. */
+function unresolvedQuarantinePresent(dir: string): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return false;
+  }
+  return names.some((n) => n.startsWith(`${DRAIN_CLAIM_FILE}.tmp-unresolved-`));
+}
+
+/** Leave the fail-closed marker `unresolvedQuarantinePresent` reads. Matches the
+ *  scratch sweeper's `*.tmp-*` glob (nothing outlives the process forever) but is
+ *  NOT a `.tmp-take-` name: an ordinary takedown must not block the peer that wins
+ *  its CAS window. Best effort — a root that refuses this create refuses the next
+ *  contender's link too. */
+function markUnresolved(path: string, quarantine: string): void {
+  const marker = `${path}.tmp-unresolved-${process.pid}-${randomToken()}`;
+  try {
+    writeFileSync(marker, `${quarantine}\n`, { flag: "wx", mode: 0o600 });
+  } catch {
+    /* best effort */
   }
 }
 
@@ -7823,8 +7938,9 @@ export interface DrainClaim {
    *  a scan longer than the TTL expired our OWN claim and every later pass attempted
    *  nothing, forever (#14423 merge-gate review). Ownership, not the clock, decides:
    *  the record on disk must still carry OUR token, and the re-arm is the same
-   *  compare-and-swap `renew` uses, so a real takeover still wins. */
-  reclaim(nowMs?: number): boolean;
+   *  compare-and-swap `renew` uses, so a real takeover still wins. Returns one of
+   *  four `ReclaimOutcome`s; only `reclaimSucceeded` ones let the caller continue. */
+  reclaim(nowMs?: number): ReclaimOutcome;
   /** Give the claim up. `false` means we no longer held it. */
   release(): boolean;
 }
@@ -7850,9 +7966,32 @@ export interface DrainClaim {
  * `acquireDrainClaim`, so exporting is the only way to test the real bytes
  * rather than an asserted-away claim.
  */
+export const TAKEDOWN_UNRESOLVED = Symbol("tortoise.drain.takedown-unresolved");
+
+/** `takedownClaim`'s answers: the moved (quarantine, bytes) pair, `undefined` (the
+ *  claim was gone / an unreadable NON-regular object was removed / an unreadable
+ *  regular claim was RESTORED), or `TAKEDOWN_UNRESOLVED` — a possible live claim
+ *  that could not be put back and is preserved in the quarantine. A caller must
+ *  not read the last one as "a peer moved it first": `acquireDrainClaim` would
+ *  retry into the vacant name and win it (mirror of Python
+ *  `drain_claim._TakedownUnresolved`, #14508 follow-up). */
+export type TakedownResult =
+  | { quarantine: string; raw: string }
+  | typeof TAKEDOWN_UNRESOLVED
+  | undefined;
+
 export function takedownClaim(
   path: string, token: string,
-): { quarantine: string; raw: string } | undefined {
+  //: TEST seams with the module defaults, for the same reason `restoreQuarantine`
+  //: takes them: the unreadable/metadata-error arms cannot be built portably from
+  //: the filesystem alone (the metadata error in particular).
+  seams: {
+    readRaw?: (p: string) => string;
+    objectType?: (p: string) => boolean | undefined;
+    link?: (from: string, to: string) => void;
+    move?: (from: string, to: string) => void;
+  } = {},
+): TakedownResult {
   // ⚠️ The `.tmp-` INFIX is load-bearing: `sweepStaleTempFiles` collects
   // abandoned `*.tmp-*` files by mtime, and a taker killed between the rename and
   // the disposal would otherwise leave a file in the spool root nothing ever
@@ -7865,23 +8004,27 @@ export function takedownClaim(
   }
   let raw: string;
   try {
-    raw = readFileSync(quarantine, "utf8");
+    raw = (seams.readRaw ?? ((p: string) => readFileSync(p, "utf8")))(quarantine);
   } catch {
     // ⛔ The rename already vacated `path`, so the quarantined object is the
     // ONLY copy of whatever was there. A REGULAR file whose read failed
     // (EMFILE/EIO/EACCES after a mode drift) may be a LIVE holder's claim:
     // deleting it destroys that claim and hands the path to the next contender
     // (two holders for up to ttl/3, silently — #14508). Put a regular file back
-    // and fail closed; only a non-regular object (directory/FIFO/socket/symlink)
-    // cannot be a claim record and is removed.
-    let regular = false;
-    try { regular = lstatSync(quarantine).isFile(); } catch { /* gone */ }
-    if (regular) {
-      restoreQuarantine(quarantine, path);
-    } else {
+    // and fail closed; only an object POSITIVELY identified as non-regular
+    // (directory/FIFO/socket/symlink) is removed. A metadata error is NOT proof
+    // of type: `objectIsRegular` is tri-state and `undefined` (unknown) is
+    // honoured like a possible regular claim — never unlinked.
+    const kind = (seams.objectType ?? objectIsRegular)(quarantine);
+    if (kind === false) {
       try { unlinkSync(quarantine); } catch { /* best effort */ }
+      return undefined;
     }
-    return undefined;
+    if (restoreQuarantine(quarantine, path, seams.link, seams.move)) return undefined;
+    // The restore did not happen: the copy is preserved in the quarantine and the
+    // claim path may be VACANT. A caller must not retry into that name.
+    if (!pathPresent(path)) markUnresolved(path, quarantine);
+    return TAKEDOWN_UNRESOLVED;
   }
   return { quarantine, raw };
 }
@@ -8255,6 +8398,11 @@ export function acquireDrainClaim(
      *  `acquire` is `held_by_claim`. */
     state?: {
       raced: boolean;
+      /** ⛔ Set when an UNRESOLVED takedown claims path is empty because a possible
+       *  live claim could not be restored and is preserved in the quarantine (or a
+       *  like marker is already present). The caller must fail CLOSED: a contender
+       *  must not win the vacant name beside that claim (#14508 follow-up). */
+      unresolved?: boolean;
       /** ⛔ Set when SOMETHING sits at the claim path that is not a claim record and
        *  cannot be cleared (a non-empty directory, a FIFO, a device). `undefined`
        *  cannot carry this: the caller must answer it DIFFERENTLY from both "a
@@ -8280,7 +8428,15 @@ export function acquireDrainClaim(
      *  and our install) can be driven from this leg instead of only inferred. */
     takedown?: (
       path: string, token: string,
-    ) => { quarantine: string; raw: string } | undefined;
+    ) => TakedownResult;
+    /** ⛔ TEST SEAM for the ACQUIRE LOOP's own takedown — distinct from `takedown`
+     *  above, which the not-ours-release test expects NOT to fire while acquiring a
+     *  stale claim. The in-loop UNRESOLVED arm (a takedown whose restore fails must
+     *  not retry into the now-vacant name) cannot be driven from the real filesystem
+     *  without injecting the restore refusal. */
+    acquireTakedown?: (
+      path: string, token: string,
+    ) => TakedownResult;
     /** ⛔ TEST SEAM for the OBSTRUCTION CLEAR's window — the same reason `takedown`
      *  exists above. `clearUnusableClaimPath` takes a `rename` seam already, and a
      *  test can only stand inside the window that opens between the caller's look
@@ -8308,6 +8464,12 @@ export function acquireDrainClaim(
     // about to run can only report the broken spool. Run UNCLAIMED rather than
     // hide that report (the false-PASS direction is the worse error) — and say
     // so on the summary.
+    return undefined;
+  }
+  // An UNRESOLVED takedown marker with the path vacant may still have a LIVE
+  // holder behind it: fail closed so no contender wins the vacant name beside it.
+  if (unresolvedQuarantinePresent(dir)) {
+    if (opts.state) opts.state.unresolved = true;
     return undefined;
   }
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -8399,7 +8561,13 @@ export function acquireDrainClaim(
         continue;
       }
       // ATOMIC TAKEDOWN, then verify in quarantine — see `takedownClaim`.
-      const moved = takedownClaim(path, token);
+      const moved = (opts.acquireTakedown ?? takedownClaim)(path, token);
+      if (moved === TAKEDOWN_UNRESOLVED) {
+        // A possible live claim is preserved in the quarantine and could not be
+        // restored: fail CLOSED rather than retry into the vacant name.
+        if (opts.state) opts.state.unresolved = true;
+        return undefined;
+      }
       if (!moved) { markRaced(); continue; }  // a peer moved it first; the next attempt decides
       if (!disposeQuarantine(moved.quarantine, moved.raw, path, raw)) {
         // We displaced a NEWER claim than the one we judged stale. It is
@@ -8465,7 +8633,7 @@ export function acquireDrainClaim(
         // (#14423 cycle-7 review, P2 — the earlier Pi test called `linkSync`
         // directly, so reverting this line to `renameSync` left it green).
         const moved = (opts.takedown ?? takedownClaim)(path, token);
-        if (!moved) return false;
+        if (!moved || moved === TAKEDOWN_UNRESOLVED) return false;
         if (moved.raw !== rawNow) {
           // We displaced a NEWER record than the one we judged — dispose puts it
           // back, and we are no longer the holder.
@@ -8494,9 +8662,9 @@ export function acquireDrainClaim(
           // A failed WRITE is not "not ours" (review finding): reporting it as a
           // lost claim aborts a pass that still owns the spool AND parks the claim
           // with a live pid, so every later pass reads `heldByClaim` for up to the
-          // full lease while the operator is told a peer took it. Put ours BACK.
-          try { linkSync(moved.quarantine, path); } catch { /* a peer has it */ }
-          try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
+          // full lease while the operator is told a peer took it. Put ours BACK
+          // through the one restore that never deletes the only copy.
+          restoreQuarantine(moved.quarantine, path);
           const still = readDrainClaim(dir);
           return !!still && still.token === token;
         }
@@ -8509,32 +8677,33 @@ export function acquireDrainClaim(
         if (at - renewedAt < ttlMs / 3) return true;
         return this.renew(at);
       },
-      reclaim(nowMsArg?: number): boolean {
+      reclaim(nowMsArg?: number): ReclaimOutcome {
         const at = nowMsArg ?? Date.now();
         let rawNow: string;
         try {
-          if (!lstatSync(path).isFile()) return false;
+          if (!lstatSync(path).isFile()) return "takeover";
           rawNow = readFileSync(path, "utf8");
         } catch {
-          return false;
+          return "takeover";
         }
         let parsed: unknown;
         try {
           parsed = JSON.parse(rawNow);
         } catch {
-          return false;
+          return "takeover";
         }
         if (!parsed || typeof parsed !== "object"
             || (parsed as Record<string, unknown>).token !== token) {
-          return false;  // a peer's record: their claim stands
+          return "takeover";  // a peer's record: their claim stands
         }
         // The same CAS `renew` uses: move aside, compare the bytes we judged,
         // install with `link` so a peer that claimed in the window is never clobbered.
         const moved = takedownClaim(path, token);
-        if (!moved) return false;
+        if (moved === TAKEDOWN_UNRESOLVED) return "write_failed";
+        if (!moved) return "takeover";
         if (moved.raw !== rawNow) {
           disposeQuarantine(moved.quarantine, moved.raw, path, rawNow);
-          return false;
+          return "takeover";
         }
         const fresh: DrainClaimRecord = {
           ...record,
@@ -8554,20 +8723,27 @@ export function acquireDrainClaim(
             try { unlinkSync(tmpPath); } catch { /* best effort */ }
           }
         } catch {
-          // Put back the record we moved aside: never lose a lease to a failed refresh.
-          try { linkSync(moved.quarantine, path); } catch { /* a fourth holder has it */ }
-          try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
-          // ⛔ A FAILED WRITE IS NOT "NOT OURS" (#14518; Python's
-          // `DrainClaim.reclaim` returns `_claim_still_ours` here). Blaming a
-          // peer that does not exist aborted a pass that still owns the spool
-          // and parked the claim with a live pid, so every later pass read
-          // `heldByClaim` for up to the full lease.
-          const still = claimRecordToken(path);
-          return still === token;
+          // Put back the record we moved aside: never lose a lease to a failed
+          // refresh, through the one restore that never deletes the only copy.
+          restoreQuarantine(moved.quarantine, path);
+          // ⛔ A FAILED WRITE IS NOT "NOT OURS" (#14518), AND IT IS NOT A
+          // TAKEOVER EITHER (#14518 follow-up). The restore puts the OLD record
+          // back — ours, but with its OLD `expires_at`. If that lease has already
+          // expired, a contender at this clock can take it over while this pass
+          // drains beside it, so the pass may proceed ONLY when the restored
+          // lease is still OURS and UNEXPIRED. Keep the write failure distinct
+          // so the operator is not told a peer took it over.
+          const restored = readClaimRecordAt(path);
+          if (!restored || restored.token !== token) return "takeover";
+          const expires = restored.expires_at;
+          if (typeof expires === "number" && Number.isFinite(expires) && at < expires) {
+            return "held";
+          }
+          return "write_failed";
         }
         try { unlinkSync(moved.quarantine); } catch { /* best effort */ }
         renewedAt = at;
-        return true;
+        return "rearmed";
       },
       release(): boolean {
         // ⛔ A NOT-OURS RELEASE TOUCHES NOTHING — it reads and compares BEFORE it
@@ -8600,7 +8776,7 @@ export function acquireDrainClaim(
         // against a peer that replaces the record between the read above and the
         // rename below.
         const moved = (opts.takedown ?? takedownClaim)(path, token);
-        if (!moved) return false;
+        if (!moved || moved === TAKEDOWN_UNRESOLVED) return false;
         if (moved.raw !== rawNow) {
           disposeQuarantine(moved.quarantine, moved.raw, path, "\u0000<not-ours>");
           return false;
@@ -9786,8 +9962,14 @@ function reportFlush(
   }
   if (summary.lostClaim) {
     warn(
-      "spool flush: this pass no longer held the drain claim (a peer took it over) " +
-        "— stopped rather than drain twice",
+      summary.lostClaimReason === "write_failed"
+        // A failed refresh WRITE is not a peer takeover: the restored record was
+        // still ours, but its lease had expired, so resuming would let a
+        // contender take it over beside this pass (#14518 follow-up).
+        ? "spool flush: the drain claim lease expired and its refresh could not be " +
+          "written — stopped rather than drain beside a peer"
+        : "spool flush: this pass no longer held the drain claim (a peer took it over) " +
+          "— stopped rather than drain twice",
     );
   }
   if ((summary.heldUnresolvedDestination ?? 0) > 0) {

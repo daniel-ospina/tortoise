@@ -7510,7 +7510,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
     52,
-    "786944d40264b672a148d2dcc845b8fb8a225117955ee9b1eee834d3e6e108be",
+    "c7f1137055d036d22907b3c8871f19fc7a6c23d7e1ece9e2d918f4135fa5eddd",
 )
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
@@ -7910,8 +7910,10 @@ _GENERATION_DIGESTS = {
     50: "b88a1fd54a0297fb3938c370a55ab1a317c009973d26b7e6cb928bb887e14773",
     # Generation 51 (#17757): Cross-harness idle floor.
     51: "b1292339370a47d0ea2d30e29b2a626ac152a8f61459fa0993fa092935d834fc",
-    # Generation 52 (#14508, #14518): drain claim integrity and holder line parity.
-    52: "786944d40264b672a148d2dcc845b8fb8a225117955ee9b1eee834d3e6e108be",
+    # Generation 52 (#14508, #14518): drain claim integrity and holder line parity
+    # (plus the review follow-up: an unexpired restored lease vs a write failure,
+    # and only unlinking POSITIVELY identified non-regular objects).
+    52: "c7f1137055d036d22907b3c8871f19fc7a6c23d7e1ece9e2d918f4135fa5eddd",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

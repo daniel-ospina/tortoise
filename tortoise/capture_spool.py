@@ -842,6 +842,11 @@ class FlushSummary:
     #: correct response is to stop being the second drainer, which the pass has
     #: already done.
     lost_claim: bool = False
+    #: ⛔ WHY it stopped, so a WRITE FAILURE is not reported as a peer takeover
+    #: (review follow-up to #14518): `"takeover"` (the record is not ours) or
+    #: `"write_failed"` (ours, but the lease had expired and the refresh write
+    #: could not be published). Mirrors the Pi leg's `lostClaimReason`.
+    lost_claim_reason: str | None = None
     #: #14350: the claim could not be CREATED, so this pass ran WITHOUT the
     #: cross-process exclusion. Never a silent state — see
     #: `tortoise.drain_claim.DrainClaimUnavailable` — and never a silent WORRY
@@ -6713,6 +6718,26 @@ def flush_spool(
                 claim.release()
 
 
+def _claim_lost_outcome(claim) -> str | None:
+    """Reclaim a lapsed lease after ``renew`` refused; ``None`` = the pass continues.
+
+    A failed refresh WRITE must be distinguishable from a peer TAKEOVER (review
+    follow-up to #14518): the three answers are ``None`` when the lease is ours
+    again or still unexpired, otherwise the ``drain_claim`` reason
+    (``"takeover"`` / ``"write_failed"``) so the operator line names the cause
+    that actually happened instead of blaming a peer nobody observed.
+    """
+    from tortoise import drain_claim
+
+    reclaim = getattr(claim, "reclaim", None)
+    if not callable(reclaim):
+        return drain_claim.RECLAIM_TAKEOVER
+    outcome = reclaim()
+    if drain_claim.reclaim_succeeded(outcome):
+        return None
+    return outcome if isinstance(outcome, str) else drain_claim.RECLAIM_TAKEOVER
+
+
 def _flush_claimed(
     root: Path,
     post: PostFn,
@@ -6850,10 +6875,12 @@ def _flush_claimed(
         # merge-gate review). `reclaim` re-arms it with the same compare-and-swap, and
         # only while the record on disk is OURS: a real takeover still wins and still
         # stops us. `lost_claim` is set only when NEITHER answers.
-        if (claim is not None and not claim.renew_if_due()
-                and not (callable(getattr(claim, "reclaim", None)) and claim.reclaim())):
-            summary.lost_claim = True
-            break
+        if claim is not None and not claim.renew_if_due():
+            lost_reason = _claim_lost_outcome(claim)
+            if lost_reason is not None:
+                summary.lost_claim = True
+                summary.lost_claim_reason = lost_reason
+                break
         try:
             _flush_one(root, meta, sid, summary, batch_post or post, now_ms,
                        only_session_id, exclude_session_id, bounds,
@@ -6915,11 +6942,12 @@ def _flush_claimed(
             # Same rule as the top of the loop: a lease that lapsed during OUR own
             # work (here, a bounded run of capacity yields) is re-armed when the record
             # on disk is still ours; a real takeover still stops us.
-            if (claim is not None and not claim.renew()
-                    and not (callable(getattr(claim, "reclaim", None))
-                             and claim.reclaim())):
-                summary.lost_claim = True
-                break
+            if claim is not None and not claim.renew():
+                lost_reason = _claim_lost_outcome(claim)
+                if lost_reason is not None:
+                    summary.lost_claim = True
+                    summary.lost_claim_reason = lost_reason
+                    break
             summary.capacity_stopped = False
             continue  # same index: retry THIS entry
         index += 1

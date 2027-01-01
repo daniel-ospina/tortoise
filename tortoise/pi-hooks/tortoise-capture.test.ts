@@ -129,6 +129,8 @@ import {
   spoolEntryBytes,
   spoolSaturated,
   takedownClaim,
+  TAKEDOWN_UNRESOLVED,
+  reclaimSucceeded,
   disposeQuarantine,
   truncationMarker,
   warnIfCredentialStoreIsReadable,
@@ -8377,11 +8379,16 @@ test("#14508: a takedown whose read-back fails RESTORES a regular claim", async 
   );
 });
 
-test("#14518: a reclaim whose refresh WRITE fails keeps the lease when it is still ours", async () => {
-  // A failed WRITE is not "not ours": the Python leg re-reads the claim and keeps
-  // draining, while this leg returned false unconditionally and the caller warned
-  // that a peer took the spool — a cause nothing observed (#14518).
-  // MUTATION THAT REDS THIS: return false in reclaim's catch instead of re-reading.
+test("#14518: a reclaim whose refresh WRITE fails resumes ONLY on an UNEXPIRED lease", async () => {
+  // A failed WRITE is not "not ours", and it is not a peer TAKEOVER either
+  // (#14518 + review follow-up): the restore puts the OLD record back — ours, but
+  // with its OLD `expires_at`. If that lease has EXPIRED, a contender at the same
+  // clock can take it over while this pass drains beside it, so the pass may proceed
+  // only when the restored lease is still unexpired, and a write failure must stay
+  // distinguishable from a takeover.
+  // MUTATION THAT REDS THIS: return `still === token` on the failed-write arm (the
+  // pre-fix shape) — the expired-lease arm reports success and the competing
+  // acquisition below wins a claim the first pass believes it still holds.
   const spool = tmpSpool();
   const mine = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
   assert.ok(mine);
@@ -8390,10 +8397,117 @@ test("#14518: a reclaim whose refresh WRITE fails keeps the lease when it is sti
   // write fail deterministically (the token is known).
   const tmpPath = join(spool, `drain.claim.tmp-${process.pid}-${mine.token}`);
   mkdirSync(tmpPath);
-  assert.equal(mine.reclaim(1100), true, "a failed write is not a peer takeover");
-  assert.equal(readDrainClaim(spool)?.token, mine.token, "the claim record is still ours");
-  rmSync(tmpPath, { recursive: true, force: true });
-  mine.release();
+  try {
+    assert.equal(
+      mine.reclaim(1100), "write_failed",
+      "a failed write on an EXPIRED lease is not a takeover and does not re-arm",
+    );
+    assert.equal(reclaimSucceeded("write_failed"), false, "the pass must NOT resume");
+    const onDisk = readDrainClaim(spool);
+    assert.equal(onDisk?.token, mine.token, "the restored record is still ours");
+    assert.ok((onDisk?.expires_at ?? 0) <= 1100, "…and it is the EXPIRED record");
+    // A contender at the SAME clock time can take the expired record over.
+    const peer = acquireDrainClaim(spool, { leg: "python", nowMs: 1100, ttlMs: 60 });
+    assert.ok(peer, "the restored expired lease is stale to a contender");
+    assert.equal(readDrainClaim(spool)?.token, peer.token);
+    peer.release();
+  } finally {
+    rmSync(tmpPath, { recursive: true, force: true });
+  }
+  // The safe arm: a failed write while the restored lease is still UNEXPIRED
+  // keeps the lease and lets the pass continue.
+  const spool2 = tmpSpool();
+  const live = acquireDrainClaim(spool2, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(live);
+  const tmpPath2 = join(spool2, `drain.claim.tmp-${process.pid}-${live.token}`);
+  mkdirSync(tmpPath2);
+  try {
+    assert.equal(live.reclaim(1030), "held", "an unexpired restored lease may continue");
+    assert.equal(reclaimSucceeded("held"), true);
+    assert.equal(readDrainClaim(spool2)?.token, live.token, "the claim record is still ours");
+  } finally {
+    rmSync(tmpPath2, { recursive: true, force: true });
+    live.release();
+  }
+});
+
+test("#14508: a METADATA error during a takedown never reads as NON-regular", () => {
+  // A read-back failure followed by a METADATA error is not proof the object is
+  // non-regular (#14508 follow-up): `objectIsRegular` is tri-state, and UNKNOWN
+  // (`undefined`) is honoured like a possible regular claim (restored, never
+  // unlinked).
+  // MUTATION THAT REDS THIS: treat an lstat throw as `false` (the boolean version) —
+  // the quarantine is unlinked and the only copy of the claim is gone.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const bytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "live-holder", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: 1000, expires_at: 1600,
+  })}\n`;
+  writeFileSync(path, bytes);
+  const moved = takedownClaim(path, "contender", {
+    readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+    objectType: () => undefined,   // metadata error: UNKNOWN, not "non-regular"
+  });
+  assert.equal(moved, undefined);
+  assert.equal(existsSync(path), true, "an UNKNOWN object type is honoured (restored)");
+  assert.equal(readFileSync(path, "utf8"), bytes);
+  assert.deepEqual(
+    readdirSync(spool).filter((n) => n.includes(".tmp-take-")), [],
+    "no quarantine residue left behind",
+  );
+});
+
+test("#14508: a takedown whose RESTORE fails blocks contenders while unresolved", () => {
+  // The read-back fails AND the restore cannot happen: the only copy sits in the
+  // quarantine and the claim path is VACANT. That must not become a successor: the
+  // acquirer fails closed instead of retrying into the vacant name, and a fresh
+  // contender is blocked while the unresolved marker exists (#14508 follow-up).
+  // MUTATION THAT REDS THIS: return `undefined` from the unreadable branch (the
+  // pre-fix shape) — `acquireDrainClaim` retries, wins the vacant name, and a
+  // second contender acquires beside the unresolved claim.
+  const spool = tmpSpool();
+  const stale = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 10 });
+  assert.ok(stale);
+  const path = join(spool, "drain.claim");
+  const original = readFileSync(path, "utf8");
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const takedownWithRefusedRestore = (p: string, token: string) =>
+    takedownClaim(p, token, {
+      readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+      objectType: () => true,
+      link: refuse,
+      move: refuse,
+    });
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const taker = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 2000, ttlMs: 10, state,
+    acquireTakedown: takedownWithRefusedRestore,
+  });
+  assert.equal(taker, undefined, "the acquirer must fail closed, not win the vacant name");
+  assert.equal(state.unresolved, true, "the unresolved outcome is marked for the caller");
+  const quarantines = readdirSync(spool).filter((n) => n.includes(".tmp-take-"));
+  assert.equal(quarantines.length, 1, "the only copy is preserved in the quarantine");
+  assert.equal(readFileSync(join(spool, quarantines[0]), "utf8"), original);
+  assert.equal(existsSync(path), false, "the restore could not happen");
+  assert.ok(
+    readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
+    "the fail-closed marker was left for contenders",
+  );
+  assert.notEqual(TAKEDOWN_UNRESOLVED, undefined);
+  // A FRESH contender is blocked while the unresolved claim sits in quarantine.
+  const state2: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const rival = acquireDrainClaim(spool, {
+    leg: "python", nowMs: 2001, ttlMs: 10, state: state2,
+  });
+  assert.equal(rival, undefined, "a contender must not acquire beside the unresolved claim");
+  assert.equal(state2.unresolved, true);
+  assert.equal(readDrainClaim(spool), undefined, "no claim was installed");
 });
 
 test("#14508: the holder line names WHO, UNTIL WHEN and WHERE", async () => {
@@ -8440,14 +8554,14 @@ test("#14350: reclaim re-arms OUR lapsed lease and refuses a peer's", async () =
   const mine = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
   assert.ok(mine);
   assert.equal(mine.renew(1100), false, "renew refuses an expired lease");
-  assert.equal(mine.reclaim(1100), true, "…but our OWN lapsed lease is re-armable");
+  assert.equal(mine.reclaim(1100), "rearmed", "…but our OWN lapsed lease is re-armable");
   const armed = readDrainClaim(spool);
   assert.equal(armed?.token, mine.token);
   assert.equal(armed?.expires_at, 1100 + 60, "re-armed from NOW, in ms");
   // A peer's record is never re-armed.
   const peer = acquireDrainClaim(spool, { leg: "python", nowMs: 2000, ttlMs: 60 });
   assert.ok(peer, "the re-armed lease expired, so a peer may take over");
-  assert.equal(mine.reclaim(2001), false, "a peer's claim must never be re-armed");
+  assert.equal(mine.reclaim(2001), "takeover", "a peer's claim must never be re-armed");
   assert.equal(readDrainClaim(spool)?.token, peer.token);
   peer.release();
 });

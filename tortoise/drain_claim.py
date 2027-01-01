@@ -141,6 +141,21 @@ RENEW_FRACTION = 3.0
 #: best-effort, and the next hook fire retries.
 ACQUIRE_ATTEMPTS = 2
 
+#: The four answers a :meth:`DrainClaim.reclaim` can give. A BOOLEAN could not:
+#: a failed refresh WRITE and a real peer takeover both stop the pass, and
+#: collapsing them told the operator "a peer took it over" for a cause nothing
+#: observed (#14518 follow-up), while answering "still ours" let the pass
+#: RESUME draining on an EXPIRED on-disk lease a contender may already take.
+RECLAIM_REARMED = "rearmed"       # a fresh lease was published
+RECLAIM_HELD = "held"             # write failed, restored lease still OURS + unexpired
+RECLAIM_TAKEOVER = "takeover"     # the record is not ours (a peer owns it)
+RECLAIM_WRITE_FAILED = "write_failed"  # ours, but expired and could not be refreshed
+
+
+def reclaim_succeeded(outcome: str) -> bool:
+    """Whether a :meth:`DrainClaim.reclaim` answer lets the pass continue."""
+    return outcome in (RECLAIM_REARMED, RECLAIM_HELD)
+
 
 def claim_path(root: Path) -> Path:
     """``<spool>/drain.claim`` — the ONE definition of the path."""
@@ -283,19 +298,84 @@ def _read_raw(path: Path) -> bytes | None:
         return None
 
 
-def _lstat_is_regular(path: Path) -> bool:
-    """Whether ``path`` is a REGULAR file, without reading a byte of it.
+def _object_is_regular(path: Path) -> bool | None:
+    """Whether ``path`` is a REGULAR file: ``True``, ``False``, or ``None``.
 
     :func:`_read_raw` answers ``None`` for a non-regular object AND for a regular
     file whose read failed, and those two facts must not be collapsed when the
     question is "may I delete this?" (#14480 review, F3). ``lstat`` still succeeds
     for a regular file this process cannot read (it needs search permission on the
     directory, not read permission on the file), so this is the discriminator.
+
+    ⛔ THREE ANSWERS, NOT A BOOLEAN (review follow-up to #14508): an ``lstat`` that
+    fails with a metadata error (``EIO``/``EMFILE``/``EACCES``) is **not evidence
+    of the object's type**, and the boolean version answered ``False`` for it — so
+    a read error followed by a transient metadata error read as "not a claim
+    record" and `unlink`ed the only copy of a regular claim. ``False`` is returned
+    ONLY for a positive ``lstat`` answer that the object is not regular, or for
+    ``ENOENT`` (nothing left to preserve); ``None`` means UNKNOWN and is handled
+    like a possible regular claim (honour it, never unlink).
     """
     try:
         return stat.S_ISREG(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+class _TakedownUnresolved:
+    """``_takedown``'s THIRD answer: a possible live claim it could NOT put back.
+
+    When the read-back fails and :func:`_restore_quarantine` answers ``False``,
+    the object is preserved in the quarantine and the claim path may be VACANT.
+    The caller must FAIL CLOSED: a ``None`` here would read as "a peer moved it
+    first", and ``acquire``'s retry would immediately win the vacant name with
+    create-if-absent — a successor beside the unresolved claim, the interleaving
+    #14508 tracks (review follow-up).
+    """
+    __slots__ = ("quarantine",)
+
+    def __init__(self, quarantine: Path) -> None:
+        self.quarantine = quarantine
+
+
+def _unresolved_quarantine_present(path: Path) -> bool:
+    """Whether an UNRESOLVED takedown marker sits in the spool root.
+
+    :func:`_mark_unresolved` writes one when a takedown moved a possible live
+    claim aside and could not put it back while the claim path was vacant
+    (#14508 follow-up). While it exists, ``acquire`` fails CLOSED: a contender
+    must not win the vacant name beside a claim whose bytes are preserved in the
+    quarantine. A normal in-flight takedown (``*.tmp-take-*``) does NOT write a
+    marker — the CAS window it opens is one a peer is meant to win.
+
+    An unlistable root answers ``False`` here deliberately: the write path that
+    follows reports it as :class:`DrainClaimUnavailable` (run UNCLAIMED and say
+    so), which is the documented behaviour for a root that cannot hold a claim.
+    """
+    try:
+        return any(entry.name.startswith(f"{path.name}.tmp-unresolved-")
+                   for entry in path.parent.iterdir())
     except OSError:
         return False
+
+
+def _mark_unresolved(path: Path, quarantine: Path) -> None:
+    """Leave the fail-closed marker :func:`_unresolved_quarantine_present` reads.
+
+    Matches the scratch sweeper's ``*.tmp-*`` glob (so nothing outlives the
+    process forever) but is NOT a ``.tmp-take-`` name: an ordinary takedown must
+    not block the peer that wins its CAS window. Best effort — a filesystem that
+    refuses this create will also refuse the next contender's ``link``.
+    """
+    marker = path.with_name(
+        f"{path.name}.tmp-unresolved-{os.getpid()}-{secrets.token_hex(4)}")
+    try:
+        with open(marker, "x", encoding="utf-8") as fh:
+            fh.write(f"{quarantine}\n")
+    except OSError:
+        return
 
 
 def claim_path_unreadable(root: Path) -> bool:
@@ -432,7 +512,8 @@ def _restore_quarantine(quarantine: Path, path: Path) -> bool:
     return True
 
 
-def _takedown(path: Path, token: str) -> tuple[Path, bytes] | None:
+def _takedown(path: Path, token: str) -> \
+        tuple[Path, bytes] | _TakedownUnresolved | None:
     """Atomically MOVE the claim aside, so the comparison can be trusted.
 
     ⛔ THE READ-COMPARE-UNLINK SEQUENCE THIS REPLACES WAS RACY, and the race
@@ -449,9 +530,12 @@ def _takedown(path: Path, token: str) -> tuple[Path, bytes] | None:
     caller compares bytes it provably owns the moment of, not bytes that could
     have been replaced underneath it.
 
-    Returns ``(quarantine_path, bytes)``, or ``None`` when the claim was already
-    gone (a peer moved it first, which is not a failure). The caller MUST dispose
-    of the quarantine: :func:`_dispose_quarantine`.
+    Returns ``(quarantine_path, bytes)``, ``None`` when the claim was already
+    gone (a peer moved it first, which is not a failure) or when an unreadable
+    object was positively identified as non-regular and removed, or
+    :class:`_TakedownUnresolved` when a possible live claim could not be put
+    back (the caller must fail closed — see that class). The caller MUST dispose
+    of a returned quarantine: :func:`_dispose_quarantine`.
     """
     # ⚠️ The `.tmp-` INFIX is load-bearing, not cosmetic: `capture_spool`'s
     # scratch sweeper deletes abandoned `*.tmp-*` files under the spool root by
@@ -473,14 +557,24 @@ def _takedown(path: Path, token: str) -> tuple[Path, bytes] | None:
         # is the ONLY copy of whatever was there: a regular file may be a LIVE
         # holder's claim, and unlinking it destroyed that claim and handed the
         # path to the next contender (two holders for up to ``TTL/3``, silently;
-        # #14508). Put a regular back and fail closed; only an object that cannot
-        # be a claim record (a directory, FIFO, socket, or symlink) is removed.
-        if _lstat_is_regular(quarantine):
-            _restore_quarantine(quarantine, path)
-        else:
+        # #14508). Put a regular back and fail closed; only an object POSITIVELY
+        # identified as non-regular (a directory, FIFO, socket, or symlink) is
+        # removed. A metadata error is NOT proof of type: `_object_is_regular` is
+        # tri-state and answers ``None`` (unknown) for it, which is treated like a
+        # regular claim — never unlinked.
+        kind = _object_is_regular(quarantine)
+        if kind is False:
             with contextlib.suppress(OSError):
                 os.unlink(quarantine)
-        return None
+            return None
+        if _restore_quarantine(quarantine, path):
+            return None
+        # The restore did not happen: the copy is preserved in the quarantine and
+        # the claim path may be vacant. Callers must NOT read this as "a peer
+        # moved it first" — `acquire` would retry into the vacant name and win it.
+        if not os.path.lexists(path):
+            _mark_unresolved(path, quarantine)
+        return _TakedownUnresolved(quarantine)
     return quarantine, data
 
 
@@ -567,6 +661,37 @@ def _ttl_third_hint() -> str:
     finds a comment that describes a different constant than the one in the file.
     """
     return f"{DEFAULT_TTL_S / RENEW_FRACTION:.0f} s"
+
+
+def _restored_lease_state(path: Path, token: str, now_s: float) -> str:
+    """Classify the record at ``path`` after a FAILED refresh WRITE.
+
+    The refresh restored the record it moved aside, so the question is whether
+    that restored lease still entitles THIS pass to keep draining. Three answers
+    keep a write failure distinguishable from a peer takeover (both once returned
+    ``False`` and the operator was told "a peer took it over"):
+
+    * :data:`RECLAIM_HELD` — the record is OURS and its lease has NOT expired at
+      ``now_s``: the un-refreshed lease is still valid, the same rule `renew`
+      applies on a failed write;
+    * :data:`RECLAIM_WRITE_FAILED` — the record is OURS but its lease HAS expired:
+      no fresh lease was published, so a contender at this clock time can take it
+      over; the pass must STOP without blaming a peer;
+    * :data:`RECLAIM_TAKEOVER` — the path is missing, unreadable, or not ours.
+    """
+    raw = _read_raw(path)
+    if raw is None:
+        return RECLAIM_TAKEOVER
+    try:
+        record = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return RECLAIM_TAKEOVER
+    if not isinstance(record, dict) or record.get("token") != token:
+        return RECLAIM_TAKEOVER
+    expires = _finite(record.get("expires_at"))
+    if expires is not None and now_s * TIMESTAMP_UNIT_MS < expires:
+        return RECLAIM_HELD
+    return RECLAIM_WRITE_FAILED
 
 
 def _claim_still_ours(path: Path, token: str) -> bool:
@@ -683,8 +808,8 @@ class DrainClaim:
         # 1. move the claim aside atomically, so no other process can judge the
         #    record we are about to compare against (see `_takedown`);
         moved = _takedown(self.path, self.token)
-        if moved is None:
-            return False  # a peer moved it first: it is no longer ours to refresh
+        if moved is None or isinstance(moved, _TakedownUnresolved):
+            return False  # gone/peer-moved/unresolved: it is not ours to refresh
         quarantine, data = moved
         if data != raw:
             # We displaced a NEWER record than the one we judged — `_takedown`
@@ -701,11 +826,12 @@ class DrainClaim:
             return False
         except OSError:
             # The write failed. Put the record we moved aside BACK (never lose a
-            # lease to a failed refresh) and report honestly from the path.
-            with contextlib.suppress(OSError):
-                os.link(quarantine, self.path)
-            with contextlib.suppress(OSError):
-                os.unlink(quarantine)
+            # lease to a failed refresh) and report honestly from the path. A
+            # restore that itself fails must PRESERVE the quarantine (never unlink
+            # the only copy) — `_restore_quarantine` is the one implementation of
+            # that rule; the next `_claim_still_ours` then sees nothing and answers
+            # False (fail closed).
+            _restore_quarantine(quarantine, self.path)
             return _claim_still_ours(self.path, self.token)
         _dispose_quarantine(quarantine, data, self.path, raw)
         # ⛔ `_issued_at` is NOT advanced: it is when this claim was ACQUIRED, and
@@ -722,7 +848,7 @@ class DrainClaim:
             return True
         return self.renew(now)
 
-    def reclaim(self, now_s: float | None = None) -> bool:
+    def reclaim(self, now_s: float | None = None) -> str:
         """Re-arm a lease that lapsed while WE were still the holder.
 
         ⛔ THIS EXISTS BECAUSE :meth:`renew` CANNOT DO IT, AND THE DIFFERENCE IS A
@@ -743,43 +869,54 @@ class DrainClaim:
         work rather than being taken. The re-arm is the SAME compare-and-swap
         ``renew`` uses — takedown-aside, byte compare, ``os.link`` install — so a
         peer that took over in the meantime wins (its record is restored, we return
-        ``False``), and the caller stops exactly as before.
+        :data:`RECLAIM_TAKEOVER`), and the caller stops exactly as before.
 
-        ``True`` means the lease is ours again; ``False`` means it is not (a peer
-        holds it, or the spool cannot be written).
+        Returns one of :data:`RECLAIM_REARMED`, :data:`RECLAIM_HELD`,
+        :data:`RECLAIM_TAKEOVER`, :data:`RECLAIM_WRITE_FAILED`; only the first two
+        let the caller continue (`reclaim_succeeded`).
+
+        ⛔ A FAILED REFRESH WRITE WITH AN EXPIRED LEASE IS ITS OWN ANSWER, not a
+        success and not a takeover (review follow-up to #14518). The restore puts
+        the OLD record back, which is ours — but when its lease has already
+        expired, a contender at the same clock time can take it over while this
+        pass drains beside it. The pass may proceed ONLY when it still holds an
+        unexpired lease (:data:`RECLAIM_HELD`) or published a fresh one
+        (:data:`RECLAIM_REARMED`).
         """
         now = self.clock() if now_s is None else now_s
         raw = _read_raw(self.path)
         if raw is None:
-            return False
+            return RECLAIM_TAKEOVER
         try:
             current = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            return False
+            return RECLAIM_TAKEOVER
         if not isinstance(current, dict) or current.get("token") != self.token:
-            return False  # a peer's record: their claim stands
+            return RECLAIM_TAKEOVER  # a peer's record: their claim stands
         moved = _takedown(self.path, self.token)
+        if isinstance(moved, _TakedownUnresolved):
+            return RECLAIM_WRITE_FAILED  # possible live claim preserved, not ours
         if moved is None:
-            return False  # a peer moved it first
+            return RECLAIM_TAKEOVER  # a peer moved it first
         quarantine, data = moved
         if data != raw:
             _dispose_quarantine(quarantine, data, self.path, raw)
-            return False
+            return RECLAIM_TAKEOVER
         try:
             _write_claim_linked(self.path, self.record(now))
         except FileExistsError:
             _dispose_quarantine(quarantine, data, self.path, raw)
-            return False
+            return RECLAIM_TAKEOVER
         except OSError:
-            with contextlib.suppress(OSError):
-                os.link(quarantine, self.path)
-            with contextlib.suppress(OSError):
-                os.unlink(quarantine)
-            return _claim_still_ours(self.path, self.token)
+            # The write failed. Put back what we moved aside (through the one
+            # restore that never deletes the only copy) and classify the result:
+            # only an unexpired restored lease of OURS may continue the pass.
+            _restore_quarantine(quarantine, self.path)
+            return _restored_lease_state(self.path, self.token, now)
         _dispose_quarantine(quarantine, data, self.path, raw)
         self._issued_at = self._issued_at or now
         self._renewed_at = now
-        return True
+        return RECLAIM_REARMED
 
     def release(self) -> bool:
         """Give the claim up. ``False`` means we no longer held it.
@@ -811,7 +948,7 @@ class DrainClaim:
         if not isinstance(held, dict) or held.get("token") != self.token:
             return False  # not ours: leave it exactly where it is
         moved = _takedown(self.path, self.token)
-        if moved is None:
+        if moved is None or isinstance(moved, _TakedownUnresolved):
             return False
         quarantine, data = moved
         if data != current:
@@ -938,9 +1075,11 @@ def _clear_unusable_claim_path(path: Path) -> str:
         # the same thing as an unclearable path.
         _dispose_quarantine(quarantine, landed, path, b"<not a claim we judged>")
         return _CLEAR_HELD
-    if _lstat_is_regular(quarantine):
-        # ⛔ A REGULAR FILE WE COULD NOT READ IS A POSSIBLE HOLDER, NOT JUNK. `landed`
-        # is `None` for TWO different facts and only one of them says "drop it":
+    if _object_is_regular(quarantine) is not False:
+        # ⛔ A REGULAR FILE WE COULD NOT READ IS A POSSIBLE HOLDER, NOT JUNK — and
+        # so is one whose metadata could not be read (``None``/unknown is NOT proof
+        # of type). `landed` is `None` for TWO different facts and only one of them
+        # says "drop it":
         # "not a regular file" (a symlink/FIFO/socket/device — corruption, safe to
         # remove) and "a regular file whose bytes could not be had" (`EMFILE`, `EIO`,
         # `EACCES` after a mode drift). The second is a peer's claim that arrived in
@@ -1023,6 +1162,11 @@ def acquire(
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
     except OSError as exc:
         raise DrainClaimUnavailable(str(exc)) from exc
+    # An unresolved takedown quarantine with the path vacant is a claim that may
+    # still have a LIVE holder (#14508 follow-up): fail closed so no contender wins
+    # the vacant name beside it.
+    if _unresolved_quarantine_present(path):
+        return None
     for _ in range(ACQUIRE_ATTEMPTS):
         now_s = clock() if now is None else now
         token = secrets.token_hex(8)
@@ -1095,6 +1239,11 @@ def acquire(
             # previous read-compare-unlink let two contenders delete each other's
             # fresh claims (review finding).
             moved = _takedown(path, token)
+            if isinstance(moved, _TakedownUnresolved):
+                # A possible live claim is preserved in the quarantine and could
+                # not be restored: fail CLOSED rather than retry into the vacant
+                # name (a successor beside it is the interleaving #14508 closes).
+                return None
             if moved is None:
                 continue  # a peer moved it first; the next attempt decides
             quarantine, data = moved
