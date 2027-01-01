@@ -2595,15 +2595,14 @@ def pooler(armed):
         if workdir:
             shutil.rmtree(workdir, ignore_errors=True)
         with armed.conn.cursor() as cur:
-            if prior_login:
-                cur.execute(
-                    pgsql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
-                        pgsql.Identifier(RECORD_APP_ROLE),
-                        pgsql.Literal(prior_password)))
-            else:
-                cur.execute(
-                    pgsql.SQL("ALTER ROLE {} NOLOGIN PASSWORD NULL").format(
-                        pgsql.Identifier(RECORD_APP_ROLE)))
+            # Restore BOTH attributes from the snapshot, including a stored
+            # password on a NOLOGIN (locked) role — `PASSWORD NULL` in that
+            # branch would still discard an ops-provisioned credential.
+            cur.execute(
+                pgsql.SQL("ALTER ROLE {} {} PASSWORD {}").format(
+                    pgsql.Identifier(RECORD_APP_ROLE),
+                    pgsql.SQL("LOGIN") if prior_login else pgsql.SQL("NOLOGIN"),
+                    pgsql.Literal(prior_password)))
 
 
 def test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(

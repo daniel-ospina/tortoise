@@ -46,6 +46,8 @@ afterwards): at the top of the measured region, on the measured graph,
 `measured_proj.g.query("CREATE (:X {id:'cache-only-11477'})")` (lane `None`, non-DDL).
 
 ```console
+$ … pytest tests/test_9567_record_capstone.py -q \
+  -k test_D3_order_no_cache_write_precedes_the_captures_first_journal_append_and_record -p no:randomly
 E   AssertionError: 1 mutating cache statement(s) ran with no journal append and no APPLIED record write behind them — the cache-only path D3 forbids (0 declared schema-ddl warm-up statement(s) excluded): [0] "CREATE (:X {id:'cache-only-11477'})" (lane=None, in_fold=None)
 E   assert not [(0, Door(door='cache', event_type=None, event_id=None, lane=None, in_fold=None, statement="CREATE (:X {id:'cache-only-11477'})", outcome=None))]
 #9567 D3 write-order census: journal=16 record=16 fold=3 cache=51 cache-with-no-declared-lane=7 cache-schema-ddl-warmup=0
@@ -79,6 +81,7 @@ in `tortoise/projection/edges.py`, skip the record carrier for `wasDerivedFrom`
 (`if predicate != "wasDerivedFrom": self._record_structural_edges(...)`).
 
 ```console
+$ … pytest tests/test_9567_record_capstone.py -q -k test_D6_all_four -p no:randomly
 E   AssertionError: R5 edge family 'structural ownedBy/hasPart/dependsOn/wasDerivedFrom' is missing predicates in the record against this run's baseline: missing=['wasDerivedFrom']; before={'ownedBy': 0, 'hasPart': 0, 'dependsOn': 0, 'wasDerivedFrom': 0}; after={'ownedBy': 1, 'hasPart': 1, 'dependsOn': 1, 'wasDerivedFrom': 0}
 1 failed, 26 deselected in 9.91s
 ```
@@ -95,6 +98,8 @@ $ … pytest tests/test_9567_record_capstone.py -q -k test_D7_the_narrative_read
 `tortoise/record_projection.py`.
 
 ```console
+$ … pytest tests/test_9567_record_capstone.py -q \
+  -k test_D7_the_narrative_reads_back_from_the_record_only -p no:randomly
 E   AssertionError: the record APPLIED the narrative carrier but emitted zero statements
 E   assert 0 >= 1
 1 failed, 26 deselected in 9.56s
@@ -149,6 +154,7 @@ $ … pytest tests/test_9567_record_capstone.py -q -k D9 -p no:randomly
 restored byte-exact): `_TENANT_SET_SQL` `set_config('{TENANT_GUC}', %s, true)` → `false`.
 
 ```console
+$ … pytest tests/test_9567_record_capstone.py -q -k D9_pooler -p no:randomly
 E   AssertionError: the pooled backend carried a tenant GUC across transactions: app.current_org_id='org-9567-capstone-13a64595' on a client that installed no scope — a session SET, or a pooler that kept session state, would hand the next tenant the previous one's rows
 E   assert 'org-9567-capstone-13a64595' in (None, '')
 1 failed, 26 deselected in 8.93s
@@ -164,6 +170,7 @@ byte-exact): `public.point`'s `point_app_tenant` policy `USING (org_id = current
 `USING (true)` (the `WITH CHECK` left intact).
 
 ```console
+$ … pytest tests/test_9567_record_capstone.py -q -k D9_pooler -p no:randomly
 E   AssertionError: through the pooler, tenant A read tenant B's point — the tenant predicate did not survive the pooler
 E   assert 1 == 0
 1 failed, 26 deselected in 7.58s
