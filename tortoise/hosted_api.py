@@ -619,6 +619,8 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_REFUSAL_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _CAPTURE_GATE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _CAPTURE_INTAKE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -3646,6 +3648,43 @@ def _capture_intake_record_armed() -> bool:
     return _capture_intake_record_dsn() is not None
 
 
+def _capture_intake_record_store_for_org(org: dict):
+    """The Record intake store for a REQUEST org, with NO SDK/projection open.
+
+    #17817: the over-capacity ACCEPT DOOR (`_capture_intake_accept_sync`) used to
+    # open a whole SDK + projection (`_data_sdk(org)` -> `sdk._get_proj()`) only
+    # to read back the very tenant pair the request had already resolved
+    # (`_resolve_record_tenant`, the same answer `_bind_record_tenant` puts on
+    # the SDK). On the saturation path this door exists for, that open is a
+    # GRAPH-LANE submission + a cold projection attach — the exact resources the
+    # saturated box has none of — and its failure (or its queue wait) is what
+    # turned the one door that must answer `202` fast into a `504`/`503`.
+
+    Returns ``None`` when the record is NOT armed: the graph store
+    (`GraphIntakeStore`) genuinely needs the projection, so that path keeps
+    opening the SDK. Raises :class:`_IntakeStoreUnavailable` when the record IS
+    armed and this request cannot name a usable `(org_id, graph_id)` tenant —
+    fail closed, never a graph write for a record-backed deployment
+    (`#14712`).
+    """
+    dsn = _capture_intake_record_dsn()
+    if dsn is None:
+        return None
+    from tortoise import record_writer
+
+    # `record_tenant_effective` applies the same precedence the seam does
+    # (`carried > scope > env pair`), so a direct/service credential whose pair
+    # lives in the process env resolves here exactly as `_bind_record_tenant`
+    # resolves it for the SDK.
+    tenant = record_writer.record_tenant_effective(_resolve_record_tenant(org))
+    if not record_writer.is_usable_tenant(tenant):
+        raise _IntakeStoreUnavailable(
+            "capture intake record store unavailable: the record is armed but "
+            "no (org_id, graph_id) record tenant is bound to this request")
+    return _RecordIntakeStore(org_id=str(tenant[0]), graph_id=str(tenant[1]),
+                              dsn=dsn)
+
+
 def _capture_intake_store_for_proj(proj):
     """The intake store for this projection: RECORD when armed, else GRAPH.
 
@@ -3755,7 +3794,7 @@ def _capture_intake_open_sdk(org: dict) -> TortoiseSDK:
 
 
 def _capture_intake_accept_sync(org: dict, payload: dict):
-    """Write the intake row. Runs OFF the event loop (one SDK open + one write).
+    """Write the intake row. Runs OFF the event loop (one staging write + one row).
 
     ⛔ EVERY failure becomes :class:`_IntakeStoreUnavailable`, which the caller
     turns into a retryable 503 — never into a 2xx. The client prunes its spool
@@ -3763,12 +3802,24 @@ def _capture_intake_accept_sync(org: dict, payload: dict):
     `tortoise-capture.ts`'s `landed` band is `200 <= status < 300`), so
     acknowledging an item that was not stored is a destroyed conversation
     (#10479).
+
+    #17817: a Record-armed deployment names the store straight from the
+    request's own tenant (`_capture_intake_record_store_for_org`) — no
+    `_data_sdk` open, no `_get_proj()` projection attach on the graph lane. The
+    unarmed graph-only path is unchanged and still opens the projection: its
+    store writes a graph row.
     """
     sdk = None
     try:
-        sdk = _data_sdk(org)
-        proj = sdk._get_proj()
-        return _capture_intake_for_proj(proj).accept(
+        store = _capture_intake_record_store_for_org(org)
+        if store is None:
+            sdk = _data_sdk(org)
+            proj = sdk._get_proj()
+            store = _capture_intake_store_for_proj(proj)
+        queue = _CaptureIntakeQueue(
+            store=store, counters=_CAPTURE_INTAKE_COUNTERS,
+            stage_root=_capture_intake_stage_root)
+        return queue.accept(
             org_id=org.get("org_id") or "unknown",
             graph=_data_graph_name(org),
             session_id=str(payload.get("session_id") or ""),
@@ -3781,6 +3832,8 @@ def _capture_intake_accept_sync(org: dict, payload: dict):
             graph_id=(str(org["graph_id"]) if org.get("graph_id") else None),
             default_graph_id=(str(org["default_graph_id"])
                               if org.get("default_graph_id") else None))
+    except _IntakeStoreUnavailable:
+        raise
     except Exception as exc:  # noqa: BLE001, RUF100 - ONE fault class for the caller
         raise _IntakeStoreUnavailable(
             f"capture intake store unavailable: {type(exc).__name__}: {exc}"
@@ -3845,6 +3898,75 @@ def _capture_intake_ack(body, org: dict, acceptance,
     return JSONResponse(status_code=202, content=verb)
 
 
+def _capture_transport_remaining_s(request) -> float | None:
+    """Seconds left on this request's transport wait bound, or None if unbound.
+
+    Anchored on ``_wait_bound_t0`` — the arrival instant `WaitBoundMiddleware`
+    stores on the scope and `_capture_ack_grace_s` already reads — so a bound
+    derived from it sits INSIDE the budget the caller experiences rather than
+    starting a fresh one at an arbitrary interior point.
+    """
+    t0 = getattr(getattr(request, "state", None), "_wait_bound_t0", None)
+    if not isinstance(t0, (int, float)):
+        return None
+    return _mcp_auth._TRANSPORT_WAIT_BOUND_S - (time.monotonic() - t0)
+
+
+#: Curated classes for the over-capacity ACCEPT door's refusals. Published on
+#: `/health.capture.intake.last_accept_failure_code` (a CLASS, never raw text —
+#: that body is public and process-wide across tenants).
+_CAPTURE_INTAKE_ACCEPT_FAILURE_CODES = (
+    "accept_budget_exceeded", "store_unavailable")
+
+
+def _capture_intake_accept_failure_code(exc: BaseException) -> str:
+    """The curated class of one failed 202-door accept."""
+    if (isinstance(exc, _IntakeStoreUnavailable)
+            and "transport budget" in str(exc)):
+        return "accept_budget_exceeded"
+    return "store_unavailable"
+
+
+async def _capture_accept_record_bounded(org: dict, payload: dict, request):
+    """Run the Record-armed intake accept OFF the graph lane, inside the bound.
+
+    #17817: the over-capacity door runs exactly when the box is saturated, so
+    # every wait it takes must fit the caller's transport budget:
+
+    * it rides its OWN tiny lane (`_CAPTURE_INTAKE_EXECUTOR`), never the graph
+      lane (`_graph_offload`) whose bound is the ~20-30 s cold-start allowance
+      and whose backlog is the saturation itself, and never the capture pools
+      (`_CAPTURE_EXECUTOR` runs long extractions, `_CAPTURE_WRITE_EXECUTOR` a
+      capture burst);
+    * the wait is bounded by what is LEFT of the transport budget (minus a
+      reserve), so a store that does not answer in time yields the typed
+      retryable 503 INSIDE the bound instead of a 504 breach. The worker keeps
+      running (ABANDON, never cancel — the row may still land, and a retry is
+      idempotent through the capture key), which is the same doctrine
+      `WaitBoundMiddleware` and `_cp_offload` follow.
+    """
+    try:
+        cfut = _submit_off_loop(
+            _CAPTURE_INTAKE_EXECUTOR, _capture_intake_accept_sync, org, payload)
+    except Exception as exc:  # pool shut down / broken — nothing was started
+        raise _IntakeStoreUnavailable(
+            "capture intake accept could not be dispatched: "
+            f"{type(exc).__name__}") from exc
+    task = asyncio.ensure_future(asyncio.wrap_future(cfut))
+    remaining = _capture_transport_remaining_s(request)
+    if remaining is None:
+        return await task
+    budget = max(0.05, remaining - _CAPTURE_INTAKE_ACCEPT_RESERVE_S)
+    done, _ = await asyncio.wait({task}, timeout=budget)
+    if not done:
+        # Consume a late exception so the abandoned task cannot warn.
+        task.add_done_callback(
+            lambda t: None if t.cancelled() else t.exception())
+        raise _IntakeStoreUnavailable(
+            "capture intake accept exceeded the transport budget")
+    return task.result()
+
+
 async def _capture_accept_into_intake(body, request, org: dict,
                                       resolved_session_id: str | None = None) -> JSONResponse:
     """Accept an over-capacity capture: durable row first, then the 202."""
@@ -3864,9 +3986,17 @@ async def _capture_accept_into_intake(body, request, org: dict,
         # would write another duplicate row: the door slowest exactly when it
         # exists to answer fast (#14707 review P2). The intake store IS FalkorDB
         # work, so it rides the graph pool through the seam that owns that lane.
-        acceptance = await _graph_offload(
-            functools.partial(_capture_intake_accept_sync, org, payload),
-            op="capture_intake.accept")
+        # #17817: a RECORD-ARMED deployment's accept is NOT graph work (no SDK
+        # open, no projection, one staging file + one row), so it runs on its
+        # own lane inside the remaining transport budget — the graph lane is
+        # exactly what is saturated when this door fires.
+        if _capture_intake_record_dsn() is not None:
+            acceptance = await _capture_accept_record_bounded(
+                org, payload, request)
+        else:
+            acceptance = await _graph_offload(
+                functools.partial(_capture_intake_accept_sync, org, payload),
+                op="capture_intake.accept")
     except (_IntakeStoreUnavailable, HTTPException) as exc:
         # ⛔ THE ONE REFUSAL THIS DESIGN MAY PRODUCE, and it is the safe
         # direction: we could not store the turn, so the caller must keep it.
@@ -3886,6 +4016,12 @@ async def _capture_accept_into_intake(body, request, org: dict,
         # than closed with a fallback that would let an org overspend.
         _logger.warning("capture intake accept failed org=%r: %s",
                         org.get("org_id"), exc)
+        # #17817: the door's own failure channel. Without it a refused accept
+        # was a server log line only, so `/health.capture.intake.accepted: 0`
+        # could not be told apart from a door that never ran.
+        with contextlib.suppress(Exception):
+            _CAPTURE_INTAKE_COUNTERS.note_accept_failure(
+                _capture_intake_accept_failure_code(exc), time.time())
         raise HTTPException(
             status_code=503,
             detail={"code": "capture_intake_unavailable",
@@ -4237,7 +4373,16 @@ async def _capture_intake_sweep(interval: float) -> None:
             for key in list(_CAPTURE_INTAKE_TENANTS):
                 if trickle_pick is not None and key == trickle_pick[1]:
                     continue
+                if (key in _CAPTURE_INTAKE_DRAINERS
+                        or _capture_intake_in_cooldown(key, now)):
+                    # Not a host-pressure skip: a live drainer counts its OWN
+                    # deferral and a cooldown tenant is parked on an org
+                    # verdict. Counting either here inflated `deferred`.
+                    continue
                 _capture_intake_note_overload_deferred(key, now)
+                # #17817: one bump per DEFERRED tenant pass. A tenant already
+                # draining (its own drain counts it) or parked on an org
+                # cooldown (not host pressure) is not a deferral event.
                 _CAPTURE_INTAKE_COUNTERS.bump("deferred")
             if trickle_pick is not None:
                 _, t_key, t_org, t_graph = trickle_pick
@@ -14572,6 +14717,9 @@ def _capture_health() -> dict:
                 "intake": {"enabled": None, "accepted": None,
                            "completed": None, "failed": None, "rearmed": None,
                            "deferred": None, "enrolled": None,
+                           "accept_failures": None,
+                           "last_accept_failure_at": None,
+                           "last_accept_failure_code": None,
                            "rearm_failures": None,
                            "last_failure_at": None,
                            "last_failure_code": None,
@@ -14613,8 +14761,23 @@ def _capture_health() -> dict:
         "rearmed": _ic.rearmed,
         # Conditions put back without charging an attempt. A steady climb here
         # with `failed` flat is a busy box, not a broken item — the distinction
-        # the condition/fault split is for.
+        # the condition/fault split is for. ⛔ #17817: a deferral EVENT, not a
+        # turn count — a drain pass that yields under host pressure bumps it
+        # without claiming or requeuing any row (`CaptureIntake.defer` bumps it
+        # too). One tenant + a 60 s sweep climbs it once a minute while
+        # `completed` stays flat; that is the signature of a saturated host.
         "deferred": _ic.deferred,
+        # The over-capacity ACCEPT door's own fault channel (#17817): a 503 that
+        # could not land a 202, by curated class (never raw text). Separate from
+        # `failed` (PARKED drain items) so `accepted: 0` beside breached
+        # `/v1/sessions` requests reads as "the door ran and failed" rather than
+        # "the door never ran".
+        "accept_failures": _ic.accept_failures,
+        "last_accept_failure_at": (
+            None if _ic.last_accept_failure_at is None
+            else datetime.fromtimestamp(
+                _ic.last_accept_failure_at, UTC).isoformat()),
+        "last_accept_failure_code": _ic.last_accept_failure_code,
         # Staged bodies re-enrolled into the queue index by the recovery pass —
         # i.e. accepted turns a rebuild/restart had orphaned and this process
         # recovered (#14712).
@@ -16077,6 +16240,11 @@ async def health():
     except Exception as exc:  # a monitoring read must never 5xx
         write_stages = {"error": f"write_stages unreadable: "
                                  f"{type(exc).__name__}"}
+    try:
+        capture_stages = _monitoring.capture_stage_latency_snapshot()
+    except Exception as exc:  # a monitoring read must never 5xx
+        capture_stages = {"error": f"capture_stages unreadable: "
+                                   f"{type(exc).__name__}"}
     return {"status": "ok" if (db.get("ok") and watcher["ok"] and record["ok"])
             else "degraded",
             # ⛔ Its OWN key, not `degraded_reasons` — that name is taken by
@@ -16172,7 +16340,12 @@ async def health():
             # folded into `status` — see `_capacity_health`'s docstring.
             "capacity": _capacity_health(),
             "write_pool": write_pool,
-            "write_stages": write_stages}
+            "write_stages": write_stages,
+            # #17817 (Task 8): the capture ACK path's own stage attribution —
+            # gates / preflight / record-leg queue+run / embedding / impl totals.
+            # Additive, REPORTED (never folded into `status`), same shape as
+            # `write_stages` (bounded window for p50/p95/max; `n` cumulative).
+            "capture_stages": capture_stages}
 
 
 @app.get("/health/ready")
@@ -33667,6 +33840,17 @@ _CAPTURE_REFUSAL_LOOKUP_BOUND_S = 0.1
 #: response is released (last-error persistence, incident filing).
 _CAPTURE_REFUSAL_BOOKKEEPING_BOUND_S = 0.25
 
+#: #17817: the over-capacity INTAKE ACCEPT door's own lane (Record-armed).
+#: It exists for the busy box, so it must never queue behind the graph lane
+#: (saturated), the capture pools (long extractions / capture bursts) or the
+#: gate lane (an unbounded control-plane await). Two workers are enough: the
+#: Record accept is one staging file write + one row INSERT.
+_CAPTURE_INTAKE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="tortoise-capture-intake")
+#: Transport-budget reserve kept back from the accept's wait bound so the 503
+#: is BUILT and SENT inside the caller's bound rather than racing it.
+_CAPTURE_INTAKE_ACCEPT_RESERVE_S = 0.5
+
 
 # #17817 (Task 2-4): NETWORK-PHASE ATTRIBUTION — what this plane can and cannot
 # claim about a stage's time.
@@ -34139,6 +34323,11 @@ def _capture_refusal_clock(fn):
     `_capture_session_impl`, so the contract pins that assert on that function
     (`test_10000_turns_record_only`, `test_13084_ram_cap`,
     `test_13829_cache_cap_at_fold`) keep naming the real door.
+
+    #17817 (Task 8): the same wrapper also publishes the capture door's own
+    time on `/health.capture_stages` — `impl_total` (this frame's wall time, per
+    `gate_only`/`capture`) and `impl_entry` (how much of the transport budget
+    was already spent when the handler reached the capture door).
     """
     @functools.wraps(fn)
     async def run(body, request, org, slot, *args, **kwargs):
@@ -34146,11 +34335,37 @@ def _capture_refusal_clock(fn):
         if state is None and args:
             # `state` is the 5th positional parameter (index 0 of `args`).
             state = args[0]
+        gate_only = kwargs.get("gate_only")
+        if gate_only is None and len(args) > 3:
+            gate_only = args[3]
+        label = "gate_only" if gate_only else "capture"
+        started = time.monotonic()
         try:
-            return await fn(body, request, org, slot, *args, **kwargs)
+            remaining = _capture_transport_remaining_s(request)
+            if remaining is not None:
+                _monitoring.record_capture_stage(
+                    "impl_entry",
+                    _mcp_auth._TRANSPORT_WAIT_BOUND_S - remaining,
+                    op=label)
+        except Exception:  # pragma: no cover - measurement never fails a capture
+            pass
+        try:
+            result = await fn(body, request, org, slot, *args, **kwargs)
         except HTTPException as exc:
             _stamp_capture_refusal_clock(state, exc)
+            _monitoring.record_capture_stage(
+                "impl_total", time.monotonic() - started, op=label,
+                outcome="refused")
             raise
+        except BaseException:
+            _monitoring.record_capture_stage(
+                "impl_total", time.monotonic() - started, op=label,
+                outcome="error")
+            raise
+        else:
+            _monitoring.record_capture_stage(
+                "impl_total", time.monotonic() - started, op=label)
+            return result
     return run
 
 
@@ -34235,6 +34450,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # auth, the dependency stack, queueing for the loop) is banked as
     # `pre_handler`, and every stage below is measured from it.
     _mark_capture_stage(STAGE_CAPTURE_GATES)
+    # #17817 (Task 8): the GATES phase's own clock — entry to the first-write
+    # boundary / the gate-only stop. Published per invocation on
+    # `/health.capture_stages` so the over-capacity preflight (`gate_only`) and
+    # the real capture each attribute their gate time (probe, quota, limits,
+    # ingest admit, check_turns), which is the part `/health.write_stages` never
+    # sees.
+    _capture_gates_started = time.monotonic()
 
     from tortoise.quota import (
         MAX_SESSION_TURNS,
@@ -35040,6 +35262,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         except ControlPlaneOffloadError as exc:
             raise _graph_unavailable(exc) from None
     if gate_only:
+        _monitoring.record_capture_stage(
+            "gates_preflight", time.monotonic() - _capture_gates_started,
+            op="gate_only")
         raise _CaptureEntryGatesSatisfied()
 
     # Optional frontmatter-metadata validation (#1362) — warn-only, gated by
@@ -35178,6 +35403,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # itself. It covers everything the client's "accepted" depends on: the
     # Session MERGE + turn Points, the Event mint and the `:Source`.
     _mark_capture_stage(STAGE_CAPTURE_WRITE)
+    _monitoring.record_capture_stage(
+        "gates", time.monotonic() - _capture_gates_started, op="capture")
     # #13722: the ACK-critical record write rides the dedicated capture-WRITE
     # lane, not `_CAPTURE_EXECUTOR` — long extractions parked on the extraction
     # pool can no longer starve `capture_write`.
@@ -35239,7 +35466,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             # "embedding_run" keeps the leg/_run shape the other writes use.
             # A bare "embedding" key is the vector-property name the
             # writer census reads as a stored vector (#11641 row 2).
-            write_ms["embedding_run"] = round((time.monotonic() - start) * 1000, 1)
+            embed_s = time.monotonic() - start
+            write_ms["embedding_run"] = round(embed_s * 1000, 1)
+            # #17817: also publish it on the rolling `/health.capture_stages`
+            # surface — the refused-request log line was the ONLY reader, and
+            # the operator's /health could not attribute the ack path at all.
+            _monitoring.record_capture_stage(
+                "embedding_run", embed_s, op="capture_write")
 
     def _log_slow_record(pending=None):
         if attempt is None or not attempt.transport_refused():
@@ -35256,18 +35489,29 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             pending.add_done_callback(log_times)
 
     async def _record_write(leg, fn, /, *args, **kwargs):
-        if attempt is None:
-            return await _run_off_loop(_CAPTURE_WRITE_EXECUTOR, fn, *args, **kwargs)
+        # #17817: the wait BEFORE a record leg STARTS (`queued` -> `_run`) is the
+        # capture-write pool's queue time — invisible to `write_stages`, whose
+        # samples only begin inside the worker. Publishing both phases on
+        # `/health.capture_stages` is what separates "the write is slow" from
+        # "sixteen admitted captures are queued behind four workers".
         queued = time.monotonic()
 
         def _run():
             start = time.monotonic()
-            write_ms[leg + "_queue"] = round((start - queued) * 1000, 1)
+            queue_s = start - queued
+            write_ms[leg + "_queue"] = round(queue_s * 1000, 1)
+            _monitoring.record_capture_stage(
+                leg + "_queue", queue_s, op="capture_write")
             try:
                 return fn(*args, **kwargs)
             finally:
-                write_ms[leg + "_run"] = round((time.monotonic() - start) * 1000, 1)
+                run_s = time.monotonic() - start
+                write_ms[leg + "_run"] = round(run_s * 1000, 1)
+                _monitoring.record_capture_stage(
+                    leg + "_run", run_s, op="capture_write")
 
+        if attempt is None:
+            return await _run_off_loop(_CAPTURE_WRITE_EXECUTOR, _run)
         future = None
         try:
             future = attempt.submit_status(_CAPTURE_WRITE_EXECUTOR, _run)
