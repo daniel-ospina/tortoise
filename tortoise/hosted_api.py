@@ -22844,8 +22844,7 @@ async def _capture_session_probe_off_loop(org: dict, session_id: str):
             params={"sid": session_id},
         ).result_set[0]
 
-    proj, session_row = await _run_off_loop(
-        _CAPTURE_GATE_READ_EXECUTOR, _probe)
+    proj, session_row = await _capture_gate_read_off_loop(_probe)
     return sdk, proj, session_row
 
 
@@ -34144,6 +34143,11 @@ _CAPTURE_GATE_READ_EXECUTOR = ThreadPoolExecutor(
     thread_name_prefix="tortoise-capture-gate-read")
 
 
+async def _capture_gate_read_off_loop(fn, /, *args, **kwargs):
+    """Run ONE capture-gate blocking read on the dedicated gate-read lane."""
+    return await _run_off_loop(_CAPTURE_GATE_READ_EXECUTOR, fn, *args, **kwargs)
+
+
 # #17817 (Task 2-4): NETWORK-PHASE ATTRIBUTION — what this plane can and cannot
 # claim about a stage's time.
 #
@@ -34980,8 +34984,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     record_enabled = _capture_journal is not None and sdk._pg_record_scope() is not None
     if record_enabled:
         try:
-            rows = await _run_off_loop(
-                _CAPTURE_GATE_READ_EXECUTOR,
+            rows = await _capture_gate_read_off_loop(
                 sdk._truth_store_value_rows, session_id, labels=("Session",),
                 graph_rows_empty=not session_row[0])
             record = rows.get(":Session")
@@ -35172,8 +35175,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     if work:
         branch = (body.metadata or {}).get("branch_id")
         try:
-            extraction = await _run_off_loop(
-                _CAPTURE_GATE_READ_EXECUTOR,
+            extraction = await _capture_gate_read_off_loop(
                 work.plan, extraction, session_existed, prior_capture_extractor, branch,
                 legacy=(lambda turns: _checkpoint.legacy_window(proj, session_id, turns)) if (
                     prior_capture_ok is True and prior_capture_extractor == "v2") else None,
@@ -35531,8 +35533,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # time — that would spend the org's window twice for one turn and turn the
     # drain's own re-entry into the `ingest_rate_limited` it just accepted.
     if not ingest_charged:
-        charge_bytes = await _run_off_loop(
-            _CAPTURE_GATE_READ_EXECUTOR, capture_ingest_charge_bytes, body)
+        charge_bytes = await _capture_gate_read_off_loop(
+            capture_ingest_charge_bytes, body)
         admission = commit_ingest_admit(org.get("org_id"), charge_bytes)
         if not admission.allowed:
             raise _ingest_rate_limited(admission, resource="capture_ingest_bytes")

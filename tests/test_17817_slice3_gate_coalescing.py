@@ -366,10 +366,18 @@ def test_extraction_allowance_coalesces_on_closed_inputs(monkeypatch) -> None:
         other = asyncio.create_task(ha._check_extraction_off_loop(
             {**carried, "max_extraction_tokens": 200}, op="check", allow_pause=True))
         await asyncio.sleep(0)
+        unpaused = asyncio.create_task(ha._check_extraction_off_loop(
+            carried, op="check", allow_pause=False))
+        await asyncio.sleep(0)
         release.set()
         assert await asyncio.gather(*tasks) == [("monthly", None)] * 4
         assert await other is None
-        assert sorted(checked) == [("o1", 100, None, True), ("o1", 200, None, True)]
+        assert await unpaused == ("monthly", None)
+        assert sorted(checked) == [
+            ("o1", 100, None, False),
+            ("o1", 100, None, True),
+            ("o1", 200, None, True),
+        ]
 
     asyncio.run(_run())
 
@@ -413,3 +421,34 @@ def test_probe_runs_on_the_dedicated_gate_read_executor(monkeypatch) -> None:
         {"org_id": "o1"}, "s-probe-thread"))
     assert seen["thread"].startswith("tortoise-capture-gate-read"), (
         f"the probe ran on {seen['thread']!r}, not the dedicated gate-read lane")
+
+
+def test_dispose_capture_executor_shuts_down_gate_read_lane(monkeypatch) -> None:
+    ha = _ha()
+    executed: list[str] = []
+
+    class _FakeExecutor:
+        def __init__(self, name: str):
+            self.name = name
+
+        def shutdown(self, **kwargs):
+            if kwargs == {"wait": False, "cancel_futures": True}:
+                executed.append(self.name)
+
+    names = [
+        "_CAPTURE_EXECUTOR", "_CAPTURE_VOCAB_EXECUTOR",
+        "_CAPTURE_WRITE_EXECUTOR", "_ONBOARDING_WRITE_EXECUTOR",
+        "_WEBSITE_SEED_EXECUTOR", "_AUDIT_EXECUTOR", "_METERING_EXECUTOR",
+        "_INTERACTIVE_WRITE_EXECUTOR", "_SESSION_COMMIT_EXECUTOR",
+        "_DOCUMENT_INGEST_EXECUTOR", "_CAPTURE_REFUSAL_EXECUTOR",
+        "_CAPTURE_GATE_EXECUTOR", "_CAPTURE_GATE_READ_EXECUTOR",
+        "_CAPTURE_INTAKE_EXECUTOR",
+    ]
+    for name in names:
+        monkeypatch.setattr(ha, name, _FakeExecutor(name))
+
+    ha._dispose_capture_executor()
+
+    assert sorted(executed) == sorted(names), (
+        "shutdown must cancel queued work on every capture lane, including the "
+        "dedicated gate-read lane")
