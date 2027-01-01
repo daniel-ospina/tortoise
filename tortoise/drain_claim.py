@@ -141,6 +141,11 @@ RENEW_FRACTION = 3.0
 #: best-effort, and the next hook fire retries.
 ACQUIRE_ATTEMPTS = 2
 
+#: An unresolved-takedown marker older than this has outlived every lease it was
+#: honouring; mirrors `capture_spool._sweep_stale_temp_files`'s default bound so
+#: the acquire-path block cannot outlive the sweeper that would collect it.
+_UNRESOLVED_MARKER_MAX_AGE_S = 300.0
+
 #: The four answers a :meth:`DrainClaim.reclaim` can give. A BOOLEAN could not:
 #: a failed refresh WRITE and a real peer takeover both stop the pass, and
 #: collapsing them told the operator "a peer took it over" for a cause nothing
@@ -341,7 +346,7 @@ class _TakedownUnresolved:
 
 
 def _unresolved_quarantine_present(path: Path) -> bool:
-    """Whether an UNRESOLVED takedown marker sits in the spool root.
+    """Whether an ACTIVE unresolved-takedown marker sits in the spool root.
 
     :func:`_mark_unresolved` writes one when a takedown moved a possible live
     claim aside and could not put it back while the claim path was vacant
@@ -353,12 +358,43 @@ def _unresolved_quarantine_present(path: Path) -> bool:
     An unlistable root answers ``False`` here deliberately: the write path that
     follows reports it as :class:`DrainClaimUnavailable` (run UNCLAIMED and say
     so), which is the documented behaviour for a root that cannot hold a claim.
+
+    ⛔ BOUNDED, NOT PERMANENT (review): a marker whose quarantine file is gone
+    proves nothing is preserved any more, and one older than
+    :data:`_UNRESOLVED_MARKER_MAX_AGE_S` (the scratch sweeper's own bound) has
+    outlived every lease it was honouring — the sweeper runs only on the capture
+    WRITE path, so a box with a backlog and no new captures would otherwise be
+    blocked forever by a marker nothing collects. At that point the marker (and
+    its quarantine) are dropped and the block ends.
     """
     try:
-        return any(entry.name.startswith(f"{path.name}.tmp-unresolved-")
-                   for entry in path.parent.iterdir())
+        entries = list(path.parent.iterdir())
     except OSError:
         return False
+    now = time.time()
+    for entry in entries:
+        if not entry.name.startswith(f"{path.name}.tmp-unresolved-"):
+            continue
+        try:
+            fresh = now - entry.stat().st_mtime <= _UNRESOLVED_MARKER_MAX_AGE_S
+        except OSError:
+            return True  # cannot age it: keep honouring it (fail closed)
+        quarantine: Path | None = None
+        try:
+            raw = entry.read_text(encoding="utf-8").strip()
+            quarantine = Path(raw) if raw else None
+        except (OSError, UnicodeDecodeError):
+            quarantine = None
+        gone = quarantine is not None and not os.path.lexists(quarantine)
+        if not fresh or gone:
+            with contextlib.suppress(OSError):
+                entry.unlink()
+            if quarantine is not None and not fresh:
+                with contextlib.suppress(OSError):
+                    os.unlink(quarantine)
+            continue
+        return True
+    return False
 
 
 def _mark_unresolved(path: Path, quarantine: Path) -> None:
@@ -888,7 +924,11 @@ class DrainClaim:
         now = self.clock() if now_s is None else now_s
         raw = _read_raw(self.path)
         if raw is None:
-            return RECLAIM_TAKEOVER
+            # A vacant path with an ACTIVE unresolved marker is the failed-restore
+            # state, not a peer takeover: keep the cause truthful.
+            return (RECLAIM_WRITE_FAILED
+                    if _unresolved_quarantine_present(self.path)
+                    else RECLAIM_TAKEOVER)
         try:
             current = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -897,7 +937,12 @@ class DrainClaim:
             return RECLAIM_TAKEOVER  # a peer's record: their claim stands
         moved = _takedown(self.path, self.token)
         if isinstance(moved, _TakedownUnresolved):
-            return RECLAIM_WRITE_FAILED  # possible live claim preserved, not ours
+            # Path vacant -> the unresolved claim is preserved in quarantine; path
+            # OCCUPIED -> someone else's record stands there (classify it, don't
+            # blanket-blame the write).
+            if not os.path.lexists(self.path):
+                return RECLAIM_WRITE_FAILED
+            return _restored_lease_state(self.path, self.token, now)
         if moved is None:
             return RECLAIM_TAKEOVER  # a peer moved it first
         quarantine, data = moved
@@ -913,9 +958,10 @@ class DrainClaim:
             # The write failed. Put back what we moved aside (through the one
             # restore that never deletes the only copy) and classify the result:
             # only an unexpired restored lease of OURS may continue the pass.
-            if not _restore_quarantine(quarantine, self.path) \
-                    and not os.path.lexists(self.path):
+            restored_ok = _restore_quarantine(quarantine, self.path)
+            if not restored_ok and not os.path.lexists(self.path):
                 _mark_unresolved(self.path, quarantine)
+                return RECLAIM_WRITE_FAILED
             return _restored_lease_state(self.path, self.token, now)
         _dispose_quarantine(quarantine, data, self.path, raw)
         self._issued_at = self._issued_at or now
@@ -1107,6 +1153,10 @@ def _clear_unusable_claim_path(path: Path) -> str:
         # the copy aside: `_restore_quarantine` `rename`s it back, so the holder
         # keeps holding instead of being swept up minutes later.
         if not _restore_quarantine(quarantine, path):
+            if not os.path.lexists(path):
+                # The copy is the ONLY one and the path is vacant: leave the
+                # fail-closed marker so a later acquire cannot win the vacancy.
+                _mark_unresolved(path, quarantine)
             print(
                 f"tortoise.drain_claim: the unreadable claim at {path} could not be "
                 "put back; it is left in the quarantine and this pass must not run "

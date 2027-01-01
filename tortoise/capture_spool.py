@@ -6632,6 +6632,7 @@ def flush_spool(
         from tortoise.drain_claim import DEFAULT_TTL_S as _CLAIM_TTL_S
         from tortoise.drain_claim import (
             DrainClaimUnavailable,
+            _unresolved_quarantine_present,
             acquire,
             claim_path,
             holder,
@@ -6700,7 +6701,18 @@ def flush_spool(
             # None and `None.line(root)` raise AttributeError — on the routine
             # contention path, where the hook's stderr is discarded (review finding).
             held = holder(root)
-            summary.claim_holder = held.line(root) if held is not None else None
+            if held is not None:
+                summary.claim_holder = held.line(root)
+            elif _unresolved_quarantine_present(claim_path(root)):
+                # ⛔ The Pi leg's sentence for the same state (R6): a claim that
+                # could not be restored is preserved in the quarantine and there
+                # is no readable holder to name — answering the generic "another
+                # drainer holds this spool" named a holder nobody observed.
+                summary.claim_holder = (
+                    "a claim could not be restored and is preserved in the quarantine "
+                    "(holder unknown) — nothing attempted")
+            else:
+                summary.claim_holder = None
             return summary
     try:
         return _flush_claimed(

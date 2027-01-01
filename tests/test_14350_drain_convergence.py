@@ -1215,6 +1215,235 @@ def test_a_METADATA_error_during_the_CLEAR_never_reads_as_junk(tmp_path, monkeyp
     assert fifo.exists(), "an UNKNOWN object type is never unlinked"
 
 
+def test_a_CLEAR_whose_RESTORE_fails_marks_the_claim_UNRESOLVED(tmp_path, monkeypatch):
+    """The clear path's FAILED restore must leave the same fail-closed marker as
+    `_takedown` (#14508 follow-up): without it this pass answers HELD while the
+    NEXT acquire finds a vacant path and wins it beside the preserved claim.
+
+    MUTATION THAT REDS THIS: discard `_restore_quarantine`'s answer in the clear
+    (no marker; the fresh `acquire` below wins the vacant path).
+    """
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no mkfifo on this platform")
+    root = tmp_path / "spool"
+    root.mkdir(parents=True)
+    fifo = drain_claim.claim_path(root)
+    os.mkfifo(fifo)
+    real_read_raw = drain_claim._read_raw
+    real_link, real_rename = os.link, os.rename
+
+    def read_fails(p):
+        if ".tmp-clear-" in Path(p).name:
+            return None
+        return real_read_raw(p)
+
+    def link_fails(src, dst, *a, **kw):
+        if ".tmp-clear-" in Path(src).name:
+            raise OSError(28, "No space left on device")
+        return real_link(src, dst, *a, **kw)
+
+    def rename_fails(src, dst, *a, **kw):
+        if ".tmp-clear-" in Path(src).name:
+            raise OSError(30, "Read-only file system")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(drain_claim, "_read_raw", read_fails)
+    monkeypatch.setattr(drain_claim, "_object_is_regular", lambda p: True)
+    monkeypatch.setattr(os, "link", link_fails)
+    monkeypatch.setattr(os, "rename", rename_fails)
+    try:
+        outcome = drain_claim._clear_unusable_claim_path(fifo)
+        assert outcome == drain_claim._CLEAR_HELD
+        assert not fifo.exists(), "the restore could not happen"
+        assert list(root.glob("drain.claim.tmp-clear-*")), (
+            "the only copy is preserved in the quarantine")
+        assert list(root.glob("drain.claim.tmp-unresolved-*")), (
+            "the fail-closed marker was written for later contenders")
+        # A contender cannot acquire while the unresolved claim sits in quarantine.
+        rival = drain_claim.acquire(root, leg="python", now=2000.0, ttl_s=10.0)
+        assert rival is None
+    finally:
+        monkeypatch.undo()
+
+
+def test_an_UNRESOLVED_marker_never_wedges_the_drain_forever(tmp_path, monkeypatch):
+    """The scratch sweeper runs only on the capture WRITE path, so an idle box
+    would be blocked forever by a marker nothing collects. The acquire path
+    re-verifies it: a marker whose quarantine is gone, or older than the sweeper
+    bound, is dropped and the drain proceeds (#14508 follow-up).
+
+    MUTATION THAT REDS THIS: block on any `*.tmp-unresolved-*` name with no
+    re-verification (the pre-check shape).
+    """
+    root = tmp_path / "spool"
+    stale = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=10.0)
+    assert stale is not None
+    real_read_raw = drain_claim._read_raw
+    real_link, real_rename = os.link, os.rename
+
+    def read_fails(p):
+        if ".tmp-take-" in Path(p).name:
+            return None
+        return real_read_raw(p)
+
+    def link_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(28, "No space left on device")
+        return real_link(src, dst, *a, **kw)
+
+    def rename_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(30, "Read-only file system")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(drain_claim, "_read_raw", read_fails)
+    monkeypatch.setattr(os, "link", link_fails)
+    monkeypatch.setattr(os, "rename", rename_fails)
+    try:
+        assert drain_claim.acquire(root, leg="pi", now=2000.0, ttl_s=10.0) is None
+        assert list(root.glob("drain.claim.tmp-unresolved-*")), (
+            "the unresolved state was reached")
+        # 1) the quarantine vanishes -> the marker proves nothing is preserved.
+        for q in root.glob("drain.claim.tmp-take-*"):
+            q.unlink()
+        resumed = drain_claim.acquire(root, leg="python", now=2001.0, ttl_s=10.0)
+        assert resumed is not None, "a marker whose quarantine is gone must not block"
+        assert not list(root.glob("drain.claim.tmp-unresolved-*"))
+        # 2) a marker older than the sweeper bound is dropped (with its quarantine).
+        assert drain_claim.acquire(root, leg="python", now=3000.0, ttl_s=10.0) is None
+        markers = list(root.glob("drain.claim.tmp-unresolved-*"))
+        assert markers, "the second unresolved state was reached"
+        old = time.time() - drain_claim._UNRESOLVED_MARKER_MAX_AGE_S - 60.0
+        os.utime(markers[0], (old, old))
+        resumed2 = drain_claim.acquire(root, leg="python", now=3001.0, ttl_s=10.0)
+        assert resumed2 is not None, "an aged marker must not block the drain forever"
+        assert not list(root.glob("drain.claim.tmp-unresolved-*"))
+        assert not list(root.glob("drain.claim.tmp-take-*"))
+        resumed2.release()
+    finally:
+        monkeypatch.undo()
+
+
+def test_the_UNRESOLVED_claim_is_NAMED_on_the_operator_line(tmp_path, monkeypatch):
+    """The unresolved state is NOT "another drainer holds this spool" — no holder
+    was observed. The line carries the same sentence as the Pi leg (R6).
+
+    MUTATION THAT REDS THIS: leave `claim_holder` as None (the generic line).
+    """
+    root = _spool(tmp_path, sessions=1)
+    stale = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=10.0)
+    assert stale is not None
+    real_read_raw = drain_claim._read_raw
+    real_link, real_rename = os.link, os.rename
+
+    def read_fails(p):
+        if ".tmp-take-" in Path(p).name:
+            return None
+        return real_read_raw(p)
+
+    def link_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(28, "No space left on device")
+        return real_link(src, dst, *a, **kw)
+
+    def rename_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(30, "Read-only file system")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(drain_claim, "_read_raw", read_fails)
+    monkeypatch.setattr(os, "link", link_fails)
+    monkeypatch.setattr(os, "rename", rename_fails)
+    try:
+        assert drain_claim.acquire(root, leg="pi", now=2000.0, ttl_s=10.0) is None
+    finally:
+        monkeypatch.undo()
+    assert list(root.glob("drain.claim.tmp-unresolved-*"))
+
+    posts: list[str] = []
+
+    def post(payload):
+        posts.append(payload["session_id"])
+        return PostOutcome(ok=True, status=200, body={})
+
+    summary = flush_spool(root, post, now=2000.0)
+    assert summary.held_by_claim is True
+    assert posts == []
+    assert summary.claim_holder == (
+        "a claim could not be restored and is preserved in the quarantine "
+        "(holder unknown) — nothing attempted")
+
+
+def test_reclaim_attributes_a_failed_RESTORE_truthfully(tmp_path, monkeypatch):
+    """The failed-restore arms must not invert attribution (#14508 follow-up):
+    a vacant path with the unresolved claim preserved is a WRITE FAILURE (not "a
+    peer took it over"), and an occupied path holding a peer's record is a
+    TAKEOVER (not a write failure).
+
+    MUTATION THAT REDS THIS: return TAKEOVER unconditionally on a failed restore
+    (the pre-fix shape) or WRITE_FAILED whenever `_takedown` answers unresolved.
+    """
+    # (a) failed write + failed restore -> write_failed, marker written.
+    root = tmp_path / "spool"
+    claim = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=60.0)
+    assert claim is not None
+    path = drain_claim.claim_path(root)
+    blocker = path.with_name(f"drain.claim.tmp-{os.getpid()}-{claim.token}")
+    blocker.mkdir()
+    real_link, real_rename = os.link, os.rename
+
+    def link_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(28, "No space left on device")
+        return real_link(src, dst, *a, **kw)
+
+    def rename_fails(src, dst, *a, **kw):
+        if ".tmp-take-" in Path(src).name:
+            raise OSError(30, "Read-only file system")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "link", link_fails)
+    monkeypatch.setattr(os, "rename", rename_fails)
+    try:
+        outcome = claim.reclaim(now_s=1100.0)
+    finally:
+        monkeypatch.undo()
+        blocker.rmdir()
+    assert outcome == drain_claim.RECLAIM_WRITE_FAILED, repr(outcome)
+    assert not path.exists()
+    assert list(root.glob("drain.claim.tmp-unresolved-*"))
+    for leftover in list(root.glob("drain.claim.tmp-take-*")) \
+            + list(root.glob("drain.claim.tmp-unresolved-*")):
+        leftover.unlink()
+
+    # (b) `_takedown` unresolved while a PEER's record now occupies the path ->
+    # takeover, not "write_failed".
+    root2 = tmp_path / "spool-b"
+    claim2 = drain_claim.acquire(root2, leg="python", now=2000.0, ttl_s=60.0)
+    assert claim2 is not None
+    path2 = drain_claim.claim_path(root2)
+    peer_raw = json.dumps({
+        "version": drain_claim.CLAIM_VERSION, "token": "peer-token", "leg": "pi",
+        "pid": os.getpid(), "host": drain_claim._host(),
+        "boot_id": drain_claim._boot_id(),
+        "started_at": 3000.0 * drain_claim.TIMESTAMP_UNIT_MS,
+        "expires_at": 3060.0 * drain_claim.TIMESTAMP_UNIT_MS,
+    }).encode()
+
+    def torn_takedown(_path, _token):
+        # A fourth process installed its record while our restore could not run.
+        path2.write_bytes(peer_raw)
+        return drain_claim._TakedownUnresolved(path2)
+
+    monkeypatch.setattr(drain_claim, "_takedown", torn_takedown)
+    try:
+        outcome = claim2.reclaim(now_s=2061.0)
+    finally:
+        monkeypatch.undo()
+    assert outcome == drain_claim.RECLAIM_TAKEOVER, repr(outcome)
+    assert drain_claim.read_claim(root2)["token"] == "peer-token"
+
+
 def test_a_TAKEDOWN_read_back_failure_unlinks_a_NON_regular_object(tmp_path):
     """The other half of #14508: an object that cannot be a claim record (here a
     symlink) is removed as an object so it cannot wedge the claim path."""
