@@ -28,6 +28,7 @@ from tortoise.canonical_drift import (
     encode_official_state,
     evaluate_entity_drift,
     fetch_entity_signals,
+    read_visible_drift_state,
     register_canonical_system,
     register_writeback_adapter,
     reset_canonical_systems,
@@ -687,12 +688,59 @@ def test_partial_identity_source_and_scoped_read_verification_redaction(seeded):
         credibilityTier="T1",
     )
     url_only_id = url_only.get("id") or url_only.get("url")
+    sdk._get_proj().g.query(
+        "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+        "WHERE s.url=$url MERGE (o)-[:references]->(s)",
+        params={"oid": new, "url": url_only_url},
+    )
     with ep_visibility_scope(frozenset({old, new, url_only_url})):
         purl = sdk.corroborate_supersession(
             old, new, sources=[url_only_url], verifications=0
         )
-    assert purl["corroboration_count"] >= 1
+    assert purl["corroboration_count"] == 1
     assert url_only_id not in json.dumps(purl)
+    stored_sources = json.loads(
+        str(_raw_props(sdk, old).get("supersessionSources") or "[]")
+    )
+    assert len(stored_sources) == 1
+    assert _raw_props(sdk, old).get("supersessionLLR") == purl["llr"]
+
+    # add_drift_evidence reuses a URL-visible / id-hidden Source without
+    # rejecting it or leaking the hidden id.
+    canonical_eid = _canonical_entity(
+        sdk, "Partial Canonical 17545", "DEAL-PARTIAL-17545"
+    )
+    obs = _days_ago(0.5)
+    with ep_visibility_scope(frozenset({canonical_eid, url_only_url})):
+        evidence = sdk.add_drift_evidence(
+            canonical_eid, stance="contradicts", text="Deal was cancelled",
+            source_url=url_only_url, tier="T1", observed_at=obs,
+        )
+    assert url_only_id not in json.dumps(evidence)
+    assert evidence["source_id"] != url_only_id
+    assert evidence["evidence_counts"]["contradicting"] == 1
+
+    # Provenance tier inheritance works with URL-only Source visibility.
+    prov_eid = _canonical_entity(
+        sdk, "Partial Provenance 17545", "DEAL-PARTIAL-PROV"
+    )
+    prov_pid = sdk.create_entity(
+        "point", "Deal cancelled with inherited provenance tier",
+        pointKind="statement", status="live", dedup=False,
+        observedAt=obs, driftEvidenceStance="contradicts",
+        contradictsOfficialState=True, confirmsOfficialState=False,
+    )["node"]["id"]
+    sdk.link_entities("aboutObject", prov_pid, prov_eid)
+    sdk.link_entities("references", prov_pid, url_only_id)
+    with ep_visibility_scope(frozenset({prov_eid, prov_pid, url_only_url})):
+        prov_state = read_visible_drift_state(
+            sdk._get_proj(),
+            {**_raw_props(sdk, prov_eid), "id": prov_eid},
+            labels=["Object"],
+        )
+    assert prov_state is not None
+    assert prov_state["evidence_counts"]["contradicting"] == 1
+    assert prov_state["contradicting_signals"][0]["credibility_tier"] == "T1"
 
     # ── Scoped read hides hidden-source verification counts ──
     old2 = sdk.create_entity(

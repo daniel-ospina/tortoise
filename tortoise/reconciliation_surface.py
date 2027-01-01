@@ -329,10 +329,7 @@ def _enrich_supersession_sources(
     vis_set: frozenset[str] | None = None,
 ) -> list[Any]:
     """Resolve source ids/urls to their :Source props so credibility tiers count."""
-    from .probabilistic_supersession import (
-        _redact_source_for_scope,
-        _source_is_visible,
-    )
+    from .probabilistic_supersession import _source_is_visible
 
     proj = sdk._get_proj()
     out: list[Any] = []
@@ -342,11 +339,9 @@ def _enrich_supersession_sources(
             if _source_is_visible(
                 entry, visibility=visibility, vis_set=vis_set
             ):
-                out.append(
-                    _redact_source_for_scope(
-                        entry, visibility=visibility, vis_set=vis_set
-                    )
-                )
+                # Keep canonical identities intact for persisted/evaluation
+                # dedup; response redaction happens in the evaluation layer.
+                out.append(entry)
             continue
         key = str(raw or "").strip()
         if not key:
@@ -366,11 +361,7 @@ def _enrich_supersession_sources(
             # be the visible one; redact the hidden counterpart rather than
             # discarding visible evidence.
             if _source_is_visible(props, visibility=visibility, vis_set=vis_set):
-                out.append(
-                    _redact_source_for_scope(
-                        props, visibility=visibility, vis_set=vis_set
-                    )
-                )
+                out.append(props)
         elif _is_visible_to_caller(key, visibility=visibility, vis_set=vis_set):
             out.append(key)
     return out

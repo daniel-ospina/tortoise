@@ -275,16 +275,29 @@ def _source_llr(src: Any) -> float:
 
 def _dedup_sources(sources: Iterable[Any]) -> list[dict[str, Any]]:
     seen: dict[str, dict[str, Any]] = {}
+    aliases: dict[str, str] = {}
     for idx, raw in enumerate(sources or ()):
+        keys = _source_identity_values(raw)
         key = _source_key(raw, idx)
-        if key in seen:
+        if key not in keys:
+            keys.append(key)
+        existing = next(
+            (aliases[k] for k in keys if k in aliases), None
+        )
+        if existing is not None:
+            for k in keys:
+                aliases.setdefault(k, existing)
             continue
         if isinstance(raw, Mapping):
             entry = dict(raw)
             entry.setdefault("id", key)
-            seen[key] = entry
         elif isinstance(raw, str) and raw.strip():
-            seen[key] = {"id": raw.strip()}
+            entry = {"id": raw.strip()}
+        else:
+            continue
+        seen[key] = entry
+        for k in keys:
+            aliases[k] = key
     return list(seen.values())
 
 

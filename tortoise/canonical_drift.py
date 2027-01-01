@@ -1712,10 +1712,25 @@ def _inherit_provenance_from_sources(
     best_tier: str | None = None
     freshest_raw: str | None = None
     freshest_dt: datetime | None = None
+    from .probabilistic_supersession import (
+        _redact_source_for_scope,
+        _source_is_visible,
+    )
+
+    has_scope = visibility is not None or vis_set is not None
     for sid, sp in rows:
-        if not sid or not _is_visible_to_caller(str(sid), visibility=visibility, vis_set=vis_set):
+        if not sid:
             continue
         props = dict(sp or {})
+        props.setdefault("id", str(sid))
+        if has_scope:
+            if not _source_is_visible(
+                props, visibility=visibility, vis_set=vis_set
+            ):
+                continue
+            props = _redact_source_for_scope(
+                props, visibility=visibility, vis_set=vis_set
+            )
         tier = _signal_declared_tier(props)
         if tier and (
             best_tier is None or TIER_ORDER.get(tier, 99) < TIER_ORDER.get(best_tier, 99)
@@ -2810,17 +2825,37 @@ def add_drift_evidence(
 
     # Reuse an existing Source as provenance only; never mutate its tier/title/
     # clock because a shared document URL belongs to every prior attachment.
+    from .probabilistic_supersession import _source_is_visible
+
     source_rows = proj.g.ro_query(
         "MATCH (s:Source) WHERE s.id = $key OR s.url = $key "
-        "RETURN coalesce(s.id, s.url) AS sid LIMIT 1",
+        "RETURN properties(s) LIMIT 1",
         params={"key": url},
     ).result_set
+    has_scope = visibility is not None or vis_set is not None
     if source_rows and source_rows[0] and source_rows[0][0]:
-        source_id = str(source_rows[0][0])
-        if (visibility is not None or vis_set is not None) and not _is_visible_to_caller(
-            source_id, visibility=visibility, vis_set=vis_set
+        src_props = dict(source_rows[0][0] or {})
+        src_props.setdefault("id", url)
+        if has_scope and not _source_is_visible(
+            src_props, visibility=visibility, vis_set=vis_set
         ):
             raise ValueError(f"Source not found: {url!r}")
+        source_id = str(
+            src_props.get("id") or src_props.get("url") or url
+        )
+        response_source_id = source_id
+        if has_scope:
+            for cand in (
+                src_props.get("id"), src_props.get("url"),
+                src_props.get("canonicalUrl"), url,
+            ):
+                if cand and _is_visible_to_caller(
+                    str(cand), visibility=visibility, vis_set=vis_set
+                ):
+                    response_source_id = str(cand)
+                    break
+            else:
+                response_source_id = url
     else:
         registered = sdk.register_source(
             url,
@@ -2834,6 +2869,9 @@ def add_drift_evidence(
             or ((registered or {}).get("node") or {}).get("id")
             or url
         )
+        response_source_id = source_id
+        if has_scope:
+            response_source_id = url
 
     point_props: dict[str, Any] = {
         "pointKind": "evidence",
@@ -2904,7 +2942,7 @@ def add_drift_evidence(
     return {
         "entity_id": canonical,
         "signal_id": signal_id,
-        "source_id": source_id,
+        "source_id": response_source_id,
         "source_url": url,
         "stance": stance_clean,
         "text": text_clean,
