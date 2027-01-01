@@ -26,7 +26,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from tests._freshness import fresh_iso
 from tortoise import (
@@ -315,9 +315,14 @@ def test_graph_storage_reading_ttl_memo_caches_invalidates_and_never_caches_faul
     from tests.fake_control_plane import FakeControlPlane
 
     fake = FakeControlPlane()
+    # The cached view is evicted once `now()` reaches the period end
+    # (`_graph_storage_cache_get`), so the window must bracket the clock: a
+    # fixed end quietly expired on its own calendar date and redded the memo
+    # assertions with no code change (#9127, #17983).
+    clock = datetime.now(UTC)
     fixed = metering.MeteringPeriod(
-        start=datetime(2026, 12, 1, tzinfo=UTC),
-        end=datetime(2027, 1, 1, tzinfo=UTC),
+        start=clock - timedelta(days=15),
+        end=clock + timedelta(days=15),
     )
     now_mono = [1000.0]
 
