@@ -640,6 +640,17 @@ def _org_over_rehydration_budget(org_id: str) -> bool:
         return False
 
 
+#: Relations whose live writers stamp ``idx`` and may legitimately mint parallel
+#: edges between the same endpoints (operator slots). Every other relationship is
+#: minted BARE by its live writer while ``public.relation`` stores ``idx=0`` — so
+#: an idx-keyed MERGE would create a parallel twin beside a resident bare edge
+#: (#18001 review: CONTAINS, direct IMPL/NAND, mitigated_by, CORRECTS …).
+#: ``IMPL``/``NAND``/``hasPart`` are idx-keyed ONLY when the source endpoint is
+#: the operator Point; a mitigation's ``(m)-[:IMPL]->(op)`` is bare and has the
+#: operator as target. ``INPUT`` is idx-keyed when the target is the operator.
+_IDX_KEYED_OPERATOR_RELS = frozenset({"IMPL", "NAND", "hasPart", "INPUT"})
+
+
 def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                          key: str, max_neighbors: int | None = None,
                          timeout_s: float | None = None, conn: Any = None,
@@ -817,9 +828,6 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
             ]
         if merge_relations_by_endpoints:
             from .cache_projection import ProjectionPlan, relation_statement
-            from .projection.edges import STRUCTURAL_WRITE_PREDICATES
-
-            _bare_rels = set(STRUCTURAL_WRITE_PREDICATES) | {"extractedFrom"}
 
             def _is_operator(coord):
                 node = nodes_by_coord.get(coord)
@@ -828,14 +836,21 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                     props.get("op_type") is not None)
 
             def _by_endpoints(rel):
-                # Structural-lane edges are minted live as BARE relationships
-                # (no `idx`), while public.relation always carries idx=0 — an
-                # idx-keyed MERGE would mint a parallel twin beside a resident
-                # live edge. Operator edges DO key on idx, so they keep the
-                # standard statement.
-                return (rel.rel_type in _bare_rels
-                        and not _is_operator((rel.src_label, rel.src_key))
-                        and not _is_operator((rel.tgt_label, rel.tgt_key)))
+                # Default to the endpoint-only MERGE: the live writers mint
+                # nearly every relationship BARE (no `idx`), while
+                # public.relation stores idx=0 — an idx-keyed MERGE would mint
+                # a parallel twin beside a resident live edge. Only live
+                # OPERATOR-SLOT edges carry a real identity idx and can have
+                # parallel same-type edges between one pair, so those alone
+                # keep the standard idx-keyed statement. Direction pins the
+                # side the operator sits on: typed operator edges have the
+                # operator as SOURCE (a mitigation's `(m)-[:IMPL]->(op)` is
+                # bare, operator as TARGET); INPUT has the operator as TARGET.
+                if rel.rel_type not in _IDX_KEYED_OPERATOR_RELS:
+                    return True
+                if rel.rel_type == "INPUT":
+                    return not _is_operator((rel.tgt_label, rel.tgt_key))
+                return not _is_operator((rel.src_label, rel.src_key))
 
             _node_plan = record_plan(written_nodes, ())
             _rel_stmts = tuple(

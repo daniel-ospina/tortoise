@@ -5308,6 +5308,7 @@ jobs:
             tests/test_16228_direct_edge_endpoint_types.py \
             tests/test_17507_cold_structural_edges.py \
             tests/test_17511_cold_endpoint_doors.py \
+            tests/test_18001_supersede_structural_edges.py \
             tests/test_17645_scheduler_postgres.py \
             tests/test_17666_connected_agent_pg_concurrency.py \
             tests/test_17703_oauth_signup_pg.py \

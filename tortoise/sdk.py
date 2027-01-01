@@ -39812,6 +39812,7 @@ class TortoiseSDK:
             max_neighbors=_SUPERSEDE_HYDRATE_MAX_NEIGHBORS,
             timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
             enforce_budget=False,
+            record_usage=False,
             merge_relations_by_endpoints=True,
         )
         if old_res.truncated:
@@ -39831,6 +39832,7 @@ class TortoiseSDK:
                 key=new_id, max_neighbors=0,
                 timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
                 enforce_budget=False,
+                record_usage=False,
                 merge_relations_by_endpoints=True,
             )
             if not new_res.hydrated or not _resident(new_id):
@@ -41277,8 +41279,21 @@ class TortoiseSDK:
                     )
                     transferred += 1
                     continue
-                _attrs = {k: v for k, v in rdict.items()
-                          if k in DIRECT_EDGE_ATTR_KEYS}
+                # #8622: anchor BOTH endpoints on their resolved labels. An
+                # unresolvable label means the endpoint is not an epistemic
+                # node (a raw/legacy edge the write path itself refuses), so
+                # the transfer cannot be performed.
+                if new_label is None or tid_label is None:
+                    # #18001: an unresolvable endpoint cannot be re-anchored;
+                    # leave the old edge in place rather than delete it (the
+                    # old shape deleted it unconditionally, losing the edge).
+                    # Skip BEFORE emission: a DirectEdgeRepoint descriptor is
+                    # a move claim, so journalling one for an edge that stays
+                    # on old makes journal-rebuild diverge from live (review
+                    # finding on PR #18017).
+                    continue
+                _keep = {k: v for k, v in rdict.items()
+                         if k in DIRECT_EDGE_ATTR_KEYS}
                 # EMIT-BEFORE-TRANSFER: the REPOINT descriptor (plan §4.4 —
                 # A10's pass-2b repoint apply consumes it post-rebuild).
                 # Flat descriptor shape (REVIEW-FIX P2: match
@@ -41291,35 +41306,11 @@ class TortoiseSDK:
                         src=(tid if direction == "in" else new_id),
                         tgt=(new_id if direction == "in" else tid),
                         edge_type=rtype,
-                        **{k: v for k, v in _attrs.items()},
+                        **_keep,
                     )
                 # MERGE-collapse (count()==1 twin guard): the MERGE matches
                 # the bare pattern; if the target edge already exists it
-                # converges instead of duplicating. rtype is validated
-                # IMPL/NAND (from the query) — interpolated into the MERGE
-                # pattern (FalkorDB requires ONE relationship type per
-                # MERGE pattern).
-                # MERGE (bare) then SET separately — MERGE+SET in ONE
-                # statement matches the full pattern (attrs included) and
-                # creates a PARALLEL edge on attribute change; the two-
-                # statement form collapses to one edge and last-writer-wins
-                # on attrs (the plan's no-parallel-direct-edges contract).
-                # Two-step MERGE (FalkorDB quirk — same as create_direct_edge):
-                # MATCH the existing nodes, then MERGE the edge between them
-                # (never creates duplicate nodes; collapses to one edge).
-                # #8622: anchor BOTH endpoints on their resolved labels. An
-                # unresolvable label means the endpoint is not an epistemic
-                # node (a raw/legacy edge the write path itself refuses), so
-                # the transfer cannot be performed — the delete-leg below still
-                # runs, mirroring the pre-#7902 "no such endpoint" outcome
-                # WITHOUT the silent hope that a :Point match existed.
-                if new_label is None or tid_label is None:
-                    # #18001: an unresolvable endpoint cannot be re-anchored;
-                    # leave the old edge in place rather than delete it (the
-                    # old shape deleted it unconditionally, losing the edge).
-                    continue
-                _keep = {k: v for k, v in rdict.items()
-                         if k in DIRECT_EDGE_ATTR_KEYS}
+                # converges instead of duplicating.
                 # #18001: ONE atomic statement — MATCH(old edge)+MATCH(new
                 # successor) -> MERGE the new edge -> carry attrs -> DELETE the
                 # old edge by identity. A missing successor matches no row, so
@@ -41590,29 +41581,22 @@ class TortoiseSDK:
                     # gate above was the whole of that loss.
                     # ⛔ The target is addressed the way the rest of the tree
                     # addresses it, and the scheme is a property of the OBSERVED
-                    # LABEL (`ID_ADDRESSED_TARGET_ADDRESSING`): a Point/Subject/
-                    # Object by its own `id`, an `Event` by its `eventId` (the
-                    # meeting guard can give two distinct Events one `id`, so `id`
-                    # names no Event identity; `eventId` is what the record files an
-                    # Event under), Point-first via the fold's own `EPISTEMIC_LABELS`
-                    # order — the SAME rule the 2a-DIRECT leg above applies to a far
-                    # endpoint, #8622 — and a `:Source` by
-                    # its `url` — a Source's identity IS its url, and BOTH replay
-                    # routes already resolve one that way (`resolve_structural_target(
-                    # by_url=True)`; `relation.tgt_key`). A name key is unavailable
-                    # by construction: a Point has no `name`, and `wasDerivedFrom`'s
-                    # target label is not a function of the rel (ONTOLOGY §3.2 says
-                    # Object->Object; the writers type-check nothing). The label
-                    # rides `target_label`, which is what that field means on the
-                    # structural route.
+                    # LABEL (`ID_ADDRESSED_TARGET_ADDRESSING`): every epistemic
+                    # label — Point/Subject/Object/Event/Source — by its own
+                    # `id` (Event since #15734, Source since #15702 slice 2),
+                    # resolved Point-first via the fold's own `EPISTEMIC_LABELS`
+                    # order — the SAME rule the 2a-DIRECT leg above applies to a
+                    # far endpoint, #8622. The label rides `target_label`, which
+                    # is what that field means on the structural route; the
+                    # record resolves the row by that label's identity key
+                    # (`_endpoint_resolution`). A name key is unavailable by
+                    # construction: a Point has no `name`, and `wasDerivedFrom`'s
+                    # target label is not a function of the rel (ONTOLOGY §3.2
+                    # says Object->Object; the writers type-check nothing).
                     # SKIP (never half-journal) a target with NO addressable label
-                    # and no url — filing a descriptor for it would make the record
-                    # RICHER than the graph. Same reason, same helper as the 2a
-                    # leg's label resolution. ⚠️ An earlier revision of this arm
-                    # skipped `:Source` on the claim that a source target "cannot be
-                    # addressed"; it can — by url, on both routes — and the skip
-                    # is what left the edge moved live and present on NEITHER
-                    # rebuild (measured, review P1).
+                    # — filing a descriptor for it would make the record RICHER
+                    # than the graph. Same reason, same helper as the 2a leg's
+                    # label resolution.
                     id_keyed = id_addressed_target(row[2], target_props)
                     if id_keyed is not None:
                         target_label, target_key = id_keyed

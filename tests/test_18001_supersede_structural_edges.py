@@ -38,6 +38,7 @@ from pathlib import Path
 
 import pytest
 
+from tortoise import cache_rehydrate, usage_signal
 from tortoise.projection.edges import (
     DERIVABLE_STRUCTURAL_RELS,
     ID_ADDRESSED_STRUCTURAL_RELS,
@@ -85,7 +86,7 @@ def _target_nodes(sdk):
         "aboutEvent": sdk._create_event("E", eventKind="meeting")["id"],
         "aboutPoint": sdk._create_point("statement", "p2")["id"],
         "aboutDocument": sdk._create_document("Doc", "page")["id"],
-        "aboutSource": sdk._create_subject("S2")["id"],
+        "aboutSource": sdk.register_source("https://18001.test/source", "web")["id"],
         "aboutAction": sdk._create_point("statement", "p3")["id"],
         "references": sdk._create_object("O2")["id"],
         "consideredIn": sdk._create_event("D", eventKind="decision")["id"],
@@ -187,6 +188,11 @@ def test_supersede_moves_every_declared_structural_predicate_and_replays(
 
     expected = {(rel, tgt) for rel, tgt in targets.items()}
     assert _outgoing(proj, old) == expected
+    # aboutSource is exercised against a real :Source target (not a Subject).
+    assert proj.g.query(
+        "MATCH (:Point {id:$p})-[:aboutSource]->(s:Source) RETURN s.id",
+        params={"p": old},
+    ).result_set == [[targets["aboutSource"]]]
 
     out = sdk._supersede_point(old, new, _bypass_probabilistic_gate=True)
     assert out["invalidated"] is True
@@ -341,3 +347,294 @@ def test_record_armed_supersede_moves_edges_when_endpoints_are_evicted(
             os.environ.pop(record_env, None)
         else:
             os.environ[record_env] = old_dsn
+
+
+def _fake_record_helpers():
+    from tests.test_16698_cache_rehydrate import (
+        _FakeRecord,
+        _install_record,
+        _object_row,
+        _point_row,
+        _relation,
+    )
+
+    return _FakeRecord, _install_record, _object_row, _point_row, _relation
+
+
+def test_supersede_hydrates_cold_record_edge_before_transfer(
+        tmp_path, monkeypatch):
+    """DB-free regression for root cause 2 (#18001).
+
+    The hot cache can hold old/new while the far endpoint and its edge are only
+    in the record. `_supersede_point` must hydrate them before transfer so the
+    structural edge moves and journals its `DirectEdgeRepoint`, and the repair
+    must not record serve usage.
+    """
+    (FakeRecord, install_record, object_row, point_row,
+     relation) = _fake_record_helpers()
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"), event_log_path=str(journal))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        obj = sdk._create_object("cold object")["id"]
+        assert sdk._create_edge("aboutObject", old, obj)["created"] is True
+        proj = sdk._get_proj()
+        proj.g.query("MATCH (n:Object {id:$id}) DETACH DELETE n",
+                     params={"id": obj})
+        assert _outgoing(proj, old) == set()
+
+        record = FakeRecord(
+            rows={
+                ("Point", old): point_row(old, "old"),
+                ("Point", new): point_row(new, "new"),
+                ("Object", obj): object_row(obj, "cold object"),
+            },
+            relations=[
+                relation("Point", old, "Object", obj, rel_type="aboutObject"),
+            ],
+        )
+        install_record(monkeypatch, record)
+        serves: list = []
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(tmp_path / "usage.jsonl"))
+        monkeypatch.setattr(usage_signal, "record_serves",
+                            lambda *a, **k: serves.append((a, k)))
+
+        real_hydrate = sdk._hydrate_supersede_cache
+        calls: list = []
+
+        def _hydrate_with_record_scope(*args, **kwargs):
+            calls.append((args, kwargs))
+            with monkeypatch.context() as m:
+                m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+                real_hydrate(*args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_hydrate_supersede_cache",
+                            _hydrate_with_record_scope)
+        out = sdk._supersede_point(
+            old, new, _bypass_probabilistic_gate=True)
+        assert calls, "_supersede_point must repair the cache before transfer"
+        assert out["invalidated"] is True
+        assert ("aboutObject", obj) in _outgoing(proj, new)
+        assert ("aboutObject", obj) not in _outgoing(proj, old)
+        reps = [
+            e for e in _records(journal)
+            if e.get("type") == "DirectEdgeRepoint"
+            and e.get("edge_type") == "aboutObject"
+        ]
+        assert len(reps) == 1, reps
+        assert serves == [], "supersede cache repair must not record serve usage"
+    finally:
+        sdk.close()
+
+
+def test_hydrate_supersede_cache_rehydrates_cold_old_and_new_seeds(
+        tmp_path, monkeypatch):
+    """Both the retired point closure and a cold successor seed rehydrate,
+    and neither hydration call records serve usage (record_usage=False)."""
+    (FakeRecord, install_record, object_row, point_row,
+     relation) = _fake_record_helpers()
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        obj = sdk._create_object("obj")["id"]
+        dep = sdk._create_point("statement", "dep", status="live")["id"]
+        proj = sdk._get_proj()
+        proj.g.query("MATCH (n) WHERE n.id IN $ids DETACH DELETE n",
+                     params={"ids": [old, new, obj, dep]})
+
+        record = FakeRecord(
+            rows={
+                ("Point", old): point_row(old, "old"),
+                ("Point", new): point_row(new, "new"),
+                ("Point", dep): point_row(dep, "dep"),
+                ("Object", obj): object_row(obj, "obj"),
+            },
+            relations=[
+                relation("Point", old, "Object", obj, rel_type="aboutObject"),
+                relation("Point", old, "Point", dep, rel_type="dependsOn"),
+            ],
+        )
+        install_record(monkeypatch, record)
+        serves: list = []
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL", "1")
+        monkeypatch.setenv("TORTOISE_USAGE_SIGNAL_PATH", str(tmp_path / "usage.jsonl"))
+        monkeypatch.setattr(usage_signal, "record_serves",
+                            lambda *a, **k: serves.append((a, k)))
+        monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+
+        sdk._hydrate_supersede_cache(proj, old, new)
+
+        for pid in (old, new):
+            assert proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN count(n)",
+                params={"id": pid},
+            ).result_set[0][0] == 1, pid
+        assert ("aboutObject", obj) in _outgoing(proj, old)
+        assert ("dependsOn", dep) in _outgoing(proj, old)
+        assert serves == [], serves
+    finally:
+        sdk.close()
+
+
+def test_cache_repair_does_not_duplicate_bare_live_edges_or_collapse_idx_slots(
+        tmp_path, monkeypatch):
+    """Endpoint-only merge is the DEFAULT (CONTAINS, direct IMPL, mitigated_by
+    are all bare live edges), while real operator-slot edges still key on idx."""
+    (FakeRecord, install_record, _object_row, point_row,
+     relation) = _fake_record_helpers()
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        session_id = "session-18001"
+        p = "point-18001-p"
+        q = "point-18001-q"
+        op = "point-18001-op"
+        proj = sdk._get_proj()
+        proj.g.query(
+            "CREATE (s:Session {id:$s}) "
+            "CREATE (p:Point {id:$p, content:'p'}) "
+            "CREATE (q:Point {id:$q, content:'q'}) "
+            "CREATE (op:Point {id:$op, content:'op', is_operator:true, "
+            "op_type:'IMPL'}) "
+            "CREATE (s)-[:CONTAINS]->(p) "
+            "CREATE (p)-[:IMPL]->(q) "
+            "CREATE (op)-[:mitigated_by]->(p)",
+            params={"s": session_id, "p": p, "q": q, "op": op},
+        )
+        rels = [
+            relation("Session", session_id, "Point", p, rel_type="CONTAINS"),
+            relation("Point", p, "Point", q, rel_type="IMPL"),
+            relation("Point", op, "Point", p, rel_type="mitigated_by"),
+            relation("Point", op, "Point", p, rel_type="IMPL"),
+        ]
+        slot1 = relation("Point", op, "Point", p, rel_type="IMPL")
+        slot1["idx"] = 1
+        rels.append(slot1)
+        record = FakeRecord(
+            rows={
+                ("Session", session_id): {"id": session_id, "props": {}},
+                ("Point", p): point_row(p, "p"),
+                ("Point", q): point_row(q, "q"),
+                ("Point", op): point_row(
+                    op, "op", props={"is_operator": True, "op_type": "IMPL"}),
+            },
+            relations=rels,
+        )
+        install_record(monkeypatch, record)
+
+        res = cache_rehydrate.hydrate_node_closure(
+            proj, org_id="org1", graph_id="g1", label="Point", key=p,
+            timeout_s=10.0, enforce_budget=False, record_usage=False,
+            merge_relations_by_endpoints=True,
+        )
+        assert res.hydrated is True and res.truncated is False, res
+
+        def _count(cypher: str, **params) -> int:
+            return proj.g.query(cypher, params=params).result_set[0][0]
+
+        assert _count(
+            "MATCH (:Session {id:$s})-[r:CONTAINS]->(:Point {id:$p}) RETURN count(r)",
+            s=session_id, p=p) == 1
+        assert _count(
+            "MATCH (:Point {id:$p})-[r:IMPL]->(:Point {id:$q}) RETURN count(r)",
+            p=p, q=q) == 1
+        assert _count(
+            "MATCH (:Point {id:$op})-[r:mitigated_by]->(:Point {id:$p}) RETURN count(r)",
+            op=op, p=p) == 1
+        slots = proj.g.query(
+            "MATCH (:Point {id:$op})-[r:IMPL]->(:Point {id:$p}) "
+            "RETURN collect(r.idx)",
+            params={"op": op, "p": p},
+        ).result_set[0][0]
+        assert sorted(slots) == [0, 1], slots
+    finally:
+        sdk.close()
+
+
+def test_supersede_missing_successor_preserves_old_edges_atomically(
+        tmp_path, monkeypatch):
+    """If the successor disappears after the guard, the atomic MATCH+MATCH
+    move leaves every old edge intact instead of deleting it after a no-op MERGE."""
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        obj = sdk._create_object("obj")["id"]
+        dep = sdk._create_point("statement", "dep", status="live")["id"]
+        other = sdk._create_point("statement", "other", status="live")["id"]
+        assert sdk._create_edge("aboutObject", old, obj)["created"] is True
+        assert sdk._create_edge("dependsOn", old, dep)["created"] is True
+        assert sdk._create_direct_edge(
+            "IMPL", old, other, label="kept")["created"] is True
+        op_out = sdk._create_operator("IMPL", other, [old])
+        op_id = op_out.get("operator_id") or op_out["id"]
+        proj = sdk._get_proj()
+
+        def _evict_successor(proj_arg, old_id, new_id):
+            proj_arg.g.query(
+                "MATCH (n:Point {id:$id}) DETACH DELETE n",
+                params={"id": new_id},
+            )
+
+        monkeypatch.setattr(sdk, "_hydrate_supersede_cache", _evict_successor)
+        out = sdk._supersede_point(
+            old, new, _bypass_probabilistic_gate=True)
+        assert out["invalidated"] is True
+        assert out["edges_transferred"] == 0, out
+        assert ("aboutObject", obj) in _outgoing(proj, old)
+        assert ("dependsOn", dep) in _outgoing(proj, old)
+        assert ("IMPL", other) in _outgoing(proj, old)
+        assert ("INPUT", op_id) in _outgoing(proj, old)
+        assert proj.g.query(
+            "MATCH (:Point {id:$op})-[r:IMPL]->(:Point {id:$old}) RETURN count(r)",
+            params={"op": op_id, "old": old},
+        ).result_set[0][0] == 1
+        assert proj.g.query(
+            "MATCH (n:Point {id:$new}) RETURN count(n)",
+            params={"new": new},
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_unresolvable_far_endpoint_preserves_edge_and_skips_repoint_descriptor(
+        tmp_path):
+    """A direct IMPL to a non-epistemic far endpoint stays on old and is NOT
+    journalled as a move (previously journaled before the guard, diverging
+    live from rebuild)."""
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"), event_log_path=str(journal))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        proj = sdk._get_proj()
+        proj.g.query(
+            "MATCH (o:Point {id:$o}) "
+            "CREATE (raw:RawFragment {id:'raw-18001'}) "
+            "CREATE (o)-[:IMPL]->(raw)",
+            params={"o": old},
+        )
+        out = sdk._supersede_point(
+            old, new, _bypass_probabilistic_gate=True)
+        assert out["invalidated"] is True
+        assert out["edges_transferred"] == 0, out
+        assert proj.g.query(
+            "MATCH (:Point {id:$old})-[:IMPL]->(r:RawFragment {id:'raw-18001'}) "
+            "RETURN count(r)",
+            params={"old": old},
+        ).result_set[0][0] == 1
+        assert proj.g.query(
+            "MATCH (:Point {id:$new})-[:IMPL]->(r:RawFragment {id:'raw-18001'}) "
+            "RETURN count(r)",
+            params={"new": new},
+        ).result_set[0][0] == 0
+        reps = [
+            e for e in _records(journal)
+            if e.get("type") == "DirectEdgeRepoint"
+            and e.get("edge_type") == "IMPL"
+        ]
+        assert reps == [], reps
+    finally:
+        sdk.close()

@@ -15287,16 +15287,17 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     value is the accurate one; the self-loop is reported under `edges_dropped`
     with the reason "self-loop on the old node". It counts every PRIMARY row
     the write removes from old, INCLUDING the delete-only rows (`edges_dropped`:
-    a self-loop, or a far endpoint that is the successor / carries none of the
-    four epistemic labels) that the writer also books as "transferred" while
-    creating nothing. The 2a-INPUT
+    a self-loop, or a far endpoint that is the successor) that the writer also
+    books as "transferred" while creating nothing. The 2a-INPUT
     mirrors are removed from old but excluded from this count (and from
     `edges_transferred`), because the writer's own counter excludes them.
     It is therefore NOT "the edges that arrive at the successor": those are
     `edges_created_at_new` + `edges_already_present_at_new`.
     `edges_remaining_at_old` is the complementary count — the edges incident to
     old that the write neither repoints nor removes (e.g. `related`, `TAGGED`,
-    `aboutSource`, an inbound `CORRECTS`, an `alreadyDecided` operator edge via
+    an inbound `CORRECTS`, an `alreadyDecided` operator edge, or a direct
+    IMPL/NAND whose far endpoint carries none of the four epistemic labels and
+    is therefore preserved at old by the writer — all reported via
     `edges_kept_attached`). Without it a caller cannot read the residual blast
     radius from any field. The `CORRECTS` edge the write ADDS is not included
     (it does not exist yet) — see `corrects_edge`.
@@ -15519,10 +15520,10 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # repoint MERGE anchors on the label that ACTUALLY resolved each endpoint
     # (#8622 / #7902): a direct IMPL/NAND may connect ANY two of
     # :Point/:Subject/:Object/:Event (owner ruling #7813), so a far endpoint
-    # carrying any of the four is transferred to the successor. Only a far
-    # endpoint with NONE of them is a genuine delete-only — the writer's
-    # transfer needs a label to anchor on, cannot match, and the delete-leg
-    # removes the old edge.
+    # carrying any of the four is transferred to the successor. A far endpoint
+    # with NONE of them cannot be re-anchored, and since #18001 the writer
+    # PRESERVES that old edge (no delete, no repoint descriptor) — reported as
+    # kept_attached / still remaining at old, not dropped.
     seen_direct: set = set()
     for direction in ("out", "in"):
         if direction == "out":
@@ -15543,28 +15544,34 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             seen_direct.add(rid)
             if tid in op_ids:
                 continue  # operator target — owned by 2a, never repointed
-            handled_old_edge_ids.add(rid)
             if tid == old_id:
+                handled_old_edge_ids.add(rid)
                 dropped.append({"type": rtype, "other": tid,
                                 "reason": "self-loop on the old node — its repoint is "
                                           "undone by the writer's in-pass delete-only"})
             elif tid == new_id:
+                handled_old_edge_ids.add(rid)
                 dropped.append({"type": rtype, "other": tid,
                                 "reason": "far endpoint IS the successor — delete-only"})
             elif not (set(t_labels or ()) & set(EPISTEMIC_LABELS)):
                 # #8622: the writer transferred this edge before #8622 only
                 # when the far endpoint was a :Point. It now resolves the
-                # label that carries the endpoint and transfers it — so a
-                # non-Point epistemic endpoint is NOT a drop. What remains
-                # delete-only is an endpoint carrying none of the four
-                # (a raw/legacy edge the write path itself refuses): the
-                # repoint has no label to anchor on, so nothing is created.
-                dropped.append({"type": rtype, "other": tid,
-                                "reason": "far endpoint carries none of "
-                                          ":Point/:Subject/:Object/:Event — the "
-                                          "repoint MERGE cannot match (old edge "
-                                          "removed)"})
+                # label that carries an epistemic endpoint and transfers it —
+                # so a non-Point epistemic endpoint is NOT a drop. A far
+                # endpoint carrying none of the four cannot be re-anchored;
+                # since #18001 the writer leaves that old edge in place (no
+                # delete, no repoint descriptor), so it is kept_attached and
+                # still counted by edges_remaining_at_old.
+                kept.append({
+                    "type": rtype,
+                    "from": old_id if direction == "out" else tid,
+                    "to": tid if direction == "out" else old_id,
+                    "reason": "far endpoint carries none of "
+                              ":Point/:Subject/:Object/:Event — the repoint "
+                              "cannot be anchored; old edge preserved",
+                })
             else:
+                handled_old_edge_ids.add(rid)
                 merged.append((
                     (rtype, direction, t_internal),
                     {"type": rtype,
