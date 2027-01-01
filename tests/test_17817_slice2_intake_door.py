@@ -559,8 +559,17 @@ def test_abandoned_queued_accept_holds_its_slot_until_dequeue(
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
                         threading.Lock())
 
-    def _accept(*_a, **_k):
-        raise AssertionError("an abandoned queued accept staged a row")
+    staged: list[str] = []
+
+    def _accept(org, payload):
+        # A side-effect recorder, NOT a raise: an exception inside the worker
+        # is captured in the concurrent future and swallowed, so a raising stub
+        # let this file stay green with the abandonment guard deleted (review
+        # P2). The list is asserted on the TEST thread after the queue drains.
+        staged.append(str(payload.get("session_id")))
+        return ci.IntakeAcceptance(
+            item_id="unexpected", session_id=str(payload.get("session_id")),
+            enqueued_at=1.0, position=0, depth=1, over_depth=False)
 
     monkeypatch.setattr(ha, "_capture_intake_accept_sync", _accept)
     executor = cf.ThreadPoolExecutor(max_workers=1)
@@ -594,6 +603,9 @@ def test_abandoned_queued_accept_holds_its_slot_until_dequeue(
     finally:
         release.set()
         executor.shutdown(wait=True)
+    assert staged == [], (
+        "the abandoned queued accept ran when a worker dequeued it and staged "
+        "a row for a request that got no 202")
     assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}, (
         "the dequeued abandoned accept leaked its admission slot")
 
@@ -613,8 +625,13 @@ def test_repeated_timeouts_with_both_workers_parked_keep_queue_bounded(
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
                         threading.Lock())
 
-    def _accept(*_a, **_k):
-        raise AssertionError("an abandoned queued accept staged a row")
+    staged: list[str] = []
+
+    def _accept(org, payload):
+        staged.append(str(payload.get("session_id")))
+        return ci.IntakeAcceptance(
+            item_id="unexpected", session_id=str(payload.get("session_id")),
+            enqueued_at=1.0, position=0, depth=1, over_depth=False)
 
     monkeypatch.setattr(ha, "_capture_intake_accept_sync", _accept)
     executor = cf.ThreadPoolExecutor(max_workers=2)
@@ -663,7 +680,41 @@ def test_repeated_timeouts_with_both_workers_parked_keep_queue_bounded(
     finally:
         release.set()
         executor.shutdown(wait=True)
+    assert staged == [], (
+        "a timed-out queued accept ran later and staged a row")
     assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}
+
+
+def test_gates_preflight_stage_is_recorded_by_a_real_over_capacity_door(
+        client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The REAL gate_only preflight records `gates_preflight` (review P3)."""
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(mon, "_CAPTURE_STAGES", {})
+    monkeypatch.setattr(mon, "_CAPTURE_STAGE_LOCK", threading.Lock())
+    monkeypatch.setattr(ha, "_capture_intake_kick", lambda *_a, **_k: None)
+    _saturated(monkeypatch)
+
+    def _fast(org, payload):
+        return ci.IntakeAcceptance(
+            item_id="item-preflight", session_id=str(payload.get("session_id")),
+            enqueued_at=1.0, position=0, depth=1, over_depth=False)
+
+    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _fast)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    r = client.post("/v1/sessions", json={
+        "session_id": "s-slice2-preflight",
+        "harness": "pi",
+        "conversation": [
+            {"role": "user", "content": "preflight gate attribution"},
+        ],
+    })
+    assert r.status_code == 202, r.text
+    snap = mon.capture_stage_latency_snapshot()
+    assert snap.get("gates_preflight", {}).get("n", 0) >= 1, (
+        f"the gate_only preflight stage was not recorded: {sorted(snap)}")
+    assert snap.get("gate_only_total", {}).get("n", 0) >= 1
+    assert snap["gate_only_total"]["errors"] == 0, (
+        "the passing gate_only sentinel was counted as an error")
 
 
 def test_unbound_request_still_uses_the_full_transport_budget(
