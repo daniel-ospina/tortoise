@@ -1445,6 +1445,67 @@ def test_reclaim_attributes_a_failed_RESTORE_truthfully(tmp_path, monkeypatch):
     assert drain_claim.read_claim(root2)["token"] == "peer-token"
 
 
+def test_a_RENAME_error_during_TAKEDOWN_is_not_reported_as_a_peer_takeover(
+        tmp_path, monkeypatch):
+    """A metadata/IO error while moving the claim aside leaves the record at the
+    path untouched — it is NOT "a peer moved it first", so `reclaim` must classify
+    the record at the path (HELD while our lease is live), not answer TAKEOVER
+    (#14508 follow-up).
+
+    MUTATION THAT REDS THIS: catch every OSError from `os.rename` as `None` (the
+    pre-fix shape) — reclaim then reports RECLAIM_TAKEOVER.
+    """
+    root = tmp_path / "spool"
+    claim = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=60.0)
+    assert claim is not None
+    path = drain_claim.claim_path(root)
+    real_rename = os.rename
+
+    def rename_fails(src, dst, *a, **kw):
+        if str(src) == str(path) and ".tmp-take-" in str(dst):
+            raise OSError(5, "Input/output error")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "rename", rename_fails)
+    try:
+        outcome = claim.reclaim(now_s=1030.0)
+    finally:
+        monkeypatch.undo()
+    assert outcome == drain_claim.RECLAIM_HELD, repr(outcome)
+    assert drain_claim.read_claim(root)["token"] == claim.token
+    claim.release()
+
+
+def test_an_UNRESOLVED_marker_written_MID_ACQUIRE_blocks_the_RETRY(
+        tmp_path, monkeypatch):
+    """The marker is re-checked on EVERY acquire attempt (#14508 follow-up): a
+    marker written between attempts must not let the next `link` install into the
+    now-vacant path beside the preserved quarantine.
+
+    MUTATION THAT REDS THIS: check the marker only once before the loop — attempt
+    2 installs a fresh claim into the vacant path.
+    """
+    root = tmp_path / "spool"
+    stale = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=10.0)
+    assert stale is not None
+    path = drain_claim.claim_path(root)
+
+    def takedown_then_marker(p, token):
+        quarantine = p.with_name(f"{p.name}.tmp-take-{os.getpid()}-{token}")
+        os.rename(p, quarantine)
+        drain_claim._mark_unresolved(p, quarantine)
+        return None  # "a peer moved it first" -> acquire retries
+
+    monkeypatch.setattr(drain_claim, "_takedown", takedown_then_marker)
+    try:
+        contender = drain_claim.acquire(root, leg="pi", now=2000.0, ttl_s=10.0)
+    finally:
+        monkeypatch.undo()
+    assert contender is None, "the retry must not install beside the unresolved claim"
+    assert not path.exists()
+    assert list(root.glob("drain.claim.tmp-unresolved-*"))
+
+
 def test_reclaim_after_a_RESTORED_read_back_classifies_the_restored_record(
         tmp_path, monkeypatch):
     """A read-back failure whose RESTORE SUCCEEDED must not be reported as a peer
@@ -2267,6 +2328,21 @@ def test_the_HOLDER_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
                         "expires_at": _ms(1600.0)}),
         ("absurd-lease", {"version": drain_claim.CLAIM_VERSION, "token": "t",
                            "leg": "python", "pid": 11, "expires_at": 1e30}),
+        # ⛔ THE BOUNDARY CASES the Pi leg's `Date` range and safe-integer formatting
+        # agree on with Python (#14508 follow-up): outside |ms| <= 8.64e15 the lease
+        # is omitted on BOTH legs, and a pid outside the safe-integer range is
+        # unnamed on BOTH.
+        ("beyond-js-date", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                             "leg": "python", "pid": 11, "expires_at": 1e16}),
+        ("js-date-max", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                          "leg": "python", "pid": 11,
+                          "expires_at": 8640000000000000}),
+        ("huge-pid", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                       "leg": "python", "pid": 10**22,
+                       "expires_at": _ms(1600.0)}),
+        ("max-safe-pid", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                           "leg": "python", "pid": (1 << 53) - 1,
+                           "expires_at": _ms(1600.0)}),
         ("no-lease", {"version": drain_claim.CLAIM_VERSION, "token": "t",
                        "leg": "python", "pid": 11}),
     ]
@@ -2300,6 +2376,13 @@ def test_the_HOLDER_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
     assert "leg)" not in rendered["empty-leg"]
     assert "lease to" not in rendered["absurd-lease"]
     assert "pid 7.5" not in rendered["float-pid"] and "unnamed process" in rendered["float-pid"]
+    assert "lease to" not in rendered["beyond-js-date"], (
+        "beyond JS Date's range both legs omit the lease")
+    assert ", lease to 00:00:00Z" in rendered["js-date-max"], (
+        "at the JS Date bound both legs print the same clock")
+    assert "unnamed process" in rendered["huge-pid"], (
+        "a pid outside the JS safe-integer range is unnamed on both legs")
+    assert "pid 9007199254740991" in rendered["max-safe-pid"]
 
 
 def test_every_VERDICT_carries_the_durable_claim_fact(tmp_path):

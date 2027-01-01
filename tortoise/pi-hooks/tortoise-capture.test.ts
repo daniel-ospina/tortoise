@@ -131,6 +131,7 @@ import {
   takedownClaim,
   TAKEDOWN_UNRESOLVED,
   TAKEDOWN_RESTORED,
+  TAKEDOWN_UNMOVED,
   reclaimSucceeded,
   disposeQuarantine,
   truncationMarker,
@@ -8460,7 +8461,7 @@ test("#14508: a METADATA error during a takedown never reads as NON-regular", ()
   );
 });
 
-test("#14508: a takedown whose RESTORE fails blocks contenders while unresolved", () => {
+test("#14508: a takedown whose RESTORE fails blocks contenders while unresolved", async () => {
   // The read-back fails AND the restore cannot happen: the only copy sits in the
   // quarantine and the claim path is VACANT. That must not become a successor: the
   // acquirer fails closed instead of retrying into the vacant name, and a fresh
@@ -8509,6 +8510,17 @@ test("#14508: a takedown whose RESTORE fails blocks contenders while unresolved"
   assert.equal(rival, undefined, "a contender must not acquire beside the unresolved claim");
   assert.equal(state2.unresolved, true);
   assert.equal(readDrainClaim(spool), undefined, "no claim was installed");
+  // ⛔ AND THE OPERATOR SENTENCE FOR THE SAME SPOOL STATE IS THE UNRESOLVED ONE
+  // (mirror of Python's report-time check, R6) — not the lost-race sentence.
+  writeSpoolEntry(spool, snapshot("sess-unresolved"));
+  const { fetchImpl } = mockFetch([{ ok: true }]);
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+  assert.equal(summary.heldByClaim, true);
+  assert.equal(
+    summary.claimHolder,
+    "a claim could not be restored and is preserved in the quarantine " +
+      "(holder unknown) — nothing attempted",
+  );
 });
 
 test("#14508: a METADATA error during the CLEAR never reads as junk", () => {
@@ -8656,6 +8668,44 @@ test("#14508: reclaim attributes a failed restore truthfully", () => {
   assert.ok(vacant);
   assert.equal(vacant.reclaim(1100), "write_failed",
     "a vacant path with the claim preserved in quarantine is a WRITE FAILURE");
+
+  // A MOVE error leaves the record untouched at the path: classify it from disk
+  // (held while unexpired), never blame a peer takeover.
+  const spool3 = tmpSpool();
+  const unmoved = acquireDrainClaim(spool3, {
+    leg: "pi", nowMs: 1000, ttlMs: 60,
+    reclaimTakedown: () => TAKEDOWN_UNMOVED,
+  });
+  assert.ok(unmoved);
+  assert.equal(unmoved.reclaim(1030), "held",
+    "a rename error is not a peer takeover: the untouched record is still ours");
+  assert.equal(unmoved.reclaim(1100), "write_failed");
+});
+
+test("#14508: an UNRESOLVED marker written MID-ACQUIRE blocks the retry", () => {
+  // The marker is re-checked on EVERY acquire attempt (#14508 follow-up): a marker
+  // written between attempts must not let the next `linkSync` install into the
+  // now-vacant path beside the preserved quarantine.
+  // MUTATION THAT REDS THIS: check the marker only once before the loop — attempt 2
+  // installs a fresh claim into the vacant path.
+  const spool = tmpSpool();
+  const stale = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 10 });
+  assert.ok(stale);
+  const path = join(spool, "drain.claim");
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const contender = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 2000, ttlMs: 10, state,
+    acquireTakedown: (p: string, token: string) => {
+      const quarantine = `${p}.tmp-take-${process.pid}-${token}`;
+      renameSync(p, quarantine);
+      const marker = `${p}.tmp-unresolved-${process.pid}-${token}`;
+      writeFileSync(marker, `${quarantine}\n`, { flag: "wx", mode: 0o600 });
+      return undefined;  // "a peer moved it first" -> the loop retries
+    },
+  });
+  assert.equal(contender, undefined, "the retry must not install beside the unresolved claim");
+  assert.equal(state.unresolved, true);
+  assert.equal(existsSync(path), false);
 });
 
 test("#14508: reclaim classifies a RESTORED unreadable claim, not as a takeover", () => {

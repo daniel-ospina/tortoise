@@ -146,6 +146,12 @@ ACQUIRE_ATTEMPTS = 2
 #: the acquire-path block cannot outlive the sweeper that would collect it.
 _UNRESOLVED_MARKER_MAX_AGE_S = 300.0
 
+#: The JS Date range (ms) and JS safe-integer bound — the holder line formats the
+#: SAME sentence on both legs, so both apply the same numeric bounds before
+#: formatting a pid or a lease clock (#14508 follow-up).
+_MAX_JS_DATE_MS = 8.64e15
+_MAX_SAFE_PID = (1 << 53) - 1
+
 #: The four answers a :meth:`DrainClaim.reclaim` can give. A BOOLEAN could not:
 #: a failed refresh WRITE and a real peer takeover both stop the pass, and
 #: collapsing them told the operator "a peer took it over" for a cause nothing
@@ -359,6 +365,17 @@ class _TakedownRestored:
 _TAKEDOWN_RESTORED = _TakedownRestored()
 
 
+class _TakedownUnmoved:
+    """``_takedown``'s answer when the claim could not be MOVED aside (a rename
+    error other than ENOENT). The record is still at ``path`` untouched, so callers
+    that classify ownership (``reclaim``) must read it rather than report a peer
+    takeover (#14508 follow-up)."""
+    __slots__ = ()
+
+
+_TAKEDOWN_UNMOVED = _TakedownUnmoved()
+
+
 def _unresolved_quarantine_present(path: Path) -> bool:
     """Whether an ACTIVE unresolved-takedown marker sits in the spool root.
 
@@ -563,7 +580,7 @@ def _restore_quarantine(quarantine: Path, path: Path) -> bool:
 
 
 def _takedown(path: Path, token: str) -> \
-        tuple[Path, bytes] | _TakedownUnresolved | _TakedownRestored | None:
+        tuple[Path, bytes] | _TakedownUnresolved | _TakedownRestored | _TakedownUnmoved | None:
     """Atomically MOVE the claim aside, so the comparison can be trusted.
 
     ⛔ THE READ-COMPARE-UNLINK SEQUENCE THIS REPLACES WAS RACY, and the race
@@ -598,8 +615,13 @@ def _takedown(path: Path, token: str) -> \
     quarantine = path.with_name(f"{path.name}.tmp-take-{os.getpid()}-{token}")
     try:
         os.rename(path, quarantine)
-    except (FileNotFoundError, OSError):
-        return None
+    except FileNotFoundError:
+        return None  # already gone (a peer moved/released it)
+    except OSError:
+        # A metadata/IO error while moving is NOT "a peer moved it first": the
+        # record is still at `path` untouched, so a caller must not blame a
+        # takeover for it (fail closed, classify from the path).
+        return _TAKEDOWN_UNMOVED
     data = _read_raw(quarantine)
     if data is None:
         # ⛔ `_read_raw` answers ``None`` for a NON-REGULAR object AND for a
@@ -864,8 +886,8 @@ class DrainClaim:
         #    record we are about to compare against (see `_takedown`);
         moved = _takedown(self.path, self.token)
         if moved is None or isinstance(
-                moved, (_TakedownUnresolved, _TakedownRestored)):
-            return False  # gone/peer-moved/unresolved/restored: not ours to refresh
+                moved, (_TakedownUnresolved, _TakedownRestored, _TakedownUnmoved)):
+            return False  # gone/peer-moved/unresolved/restored/unmoved: not ours to refresh
         quarantine, data = moved
         if data != raw:
             # We displaced a NEWER record than the one we judged — `_takedown`
@@ -956,9 +978,10 @@ class DrainClaim:
         if not isinstance(current, dict) or current.get("token") != self.token:
             return RECLAIM_TAKEOVER  # a peer's record: their claim stands
         moved = _takedown(self.path, self.token)
-        if moved is _TAKEDOWN_RESTORED:
-            # The unreadable regular claim was PUT BACK: classify the restored
-            # record rather than blaming a peer that does not exist.
+        if moved is _TAKEDOWN_RESTORED or moved is _TAKEDOWN_UNMOVED:
+            # The unreadable regular claim was PUT BACK, or it could not be moved
+            # aside at all: classify the record at the path rather than blaming a
+            # peer that does not exist.
             return _restored_lease_state(self.path, self.token, now)
         if isinstance(moved, _TakedownUnresolved):
             # Path vacant -> the unresolved claim is preserved in quarantine; path
@@ -1023,7 +1046,7 @@ class DrainClaim:
             return False  # not ours: leave it exactly where it is
         moved = _takedown(self.path, self.token)
         if moved is None or isinstance(
-                moved, (_TakedownUnresolved, _TakedownRestored)):
+                moved, (_TakedownUnresolved, _TakedownRestored, _TakedownUnmoved)):
             return False
         quarantine, data = moved
         if data != current:
@@ -1243,10 +1266,12 @@ def acquire(
         raise DrainClaimUnavailable(str(exc)) from exc
     # An unresolved takedown quarantine with the path vacant is a claim that may
     # still have a LIVE holder (#14508 follow-up): fail closed so no contender wins
-    # the vacant name beside it.
-    if _unresolved_quarantine_present(path):
-        return None
+    # the vacant name beside it. ⛔ Re-checked on EVERY attempt (not just once
+    # before the loop): a marker written between attempts must not let the next
+    # `link` install into the now-vacant path.
     for _ in range(ACQUIRE_ATTEMPTS):
+        if _unresolved_quarantine_present(path):
+            return None
         now_s = clock() if now is None else now
         token = secrets.token_hex(8)
         tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{token}")
@@ -1323,8 +1348,8 @@ def acquire(
                 # not be restored: fail CLOSED rather than retry into the vacant
                 # name (a successor beside it is the interleaving #14508 closes).
                 return None
-            if moved is None or moved is _TAKEDOWN_RESTORED:
-                continue  # a peer moved it first / unreadable claim restored; retry decides
+            if moved is None or isinstance(moved, (_TakedownRestored, _TakedownUnmoved)):
+                continue  # a peer moved it first / claim restored or unmoved; retry decides
             quarantine, data = moved
             if not _dispose_quarantine(quarantine, data, path, existing):
                 # We displaced a NEWER claim than the one we judged stale (a
@@ -1372,11 +1397,18 @@ class DrainClaimHeld:
 
     def line(self, root: Path) -> str:
         """One operator-readable sentence naming WHO holds it and until when."""
-        who = f"pid {self.pid}" if self.pid is not None else "an unnamed process"
+        pid = self.pid
+        who = (f"pid {pid}"
+               if pid is not None and abs(pid) <= _MAX_SAFE_PID
+               else "an unnamed process")
         leg = f" ({self.leg} leg)" if self.leg else ""
         expires = self.expires_at
         until = ""
-        if expires is not None:
+        # ⛔ THE SAME NUMERIC BOUNDS AS THE PI LEG: `Date` is invalid outside
+        # |ms| <= 8.64e15 (Python's gmtime happily formats years up to ~1e19), so
+        # without the bound the two legs print/omit the lease differently for the
+        # same corrupt record (#14508 follow-up).
+        if expires is not None and abs(expires) * TIMESTAMP_UNIT_MS <= _MAX_JS_DATE_MS:
             # ⛔ GUARDED: `time.gmtime` raises on an out-of-range instant, and this
             # line is the OPERATOR surface for a face we could not judge. A record
             # with a finite but absurd `expires_at` (1e30) is honoured by rule 2
