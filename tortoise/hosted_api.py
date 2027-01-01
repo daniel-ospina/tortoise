@@ -9342,11 +9342,16 @@ async def _lifespan(app):
                 # than once in a process (this repo's own suite does), and shutting a
                 # process-global singleton down from a lifespan poisons every later
                 # `submit()` with "cannot schedule new futures after shutdown".
+                _watcher_still_polling = False
                 with suppress(Exception):
                     _watcher = _WATCHER
                     if _watcher is not None:
                         _watcher.stop()
-                if _coordination.shared_armed():
+                        _polling_probe = getattr(_watcher, "is_polling", None)
+                        _watcher_still_polling = bool(
+                            callable(_polling_probe) and _polling_probe())
+                if (_coordination.shared_armed()
+                        and not _watcher_still_polling):
                     with suppress(Exception):
                         _coordination.release_daemon_lease_sync(
                             "daemon_step:backup watcher poll")

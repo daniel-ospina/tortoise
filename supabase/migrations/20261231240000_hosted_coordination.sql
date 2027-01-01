@@ -1,5 +1,5 @@
 -- ============================================================================
--- Migration 20261231200000: shared cross-machine coordination for hosted Fly
+-- Migration 20261231240000: shared cross-machine coordination for hosted Fly
 -- machines (#17954)
 -- ----------------------------------------------------------------------------
 -- The hosted API runs more than one Fly machine (and may run more than one

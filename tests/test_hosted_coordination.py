@@ -369,27 +369,38 @@ def test_lock_acquire_retries_once_with_same_owner_after_lost_response():
 
     shared.rpc_value = flaky
     lock = hc.SharedLock("retry-key", ttl_s=30, wait_s=0, client=shared)
-    asyncio.run(lock.acquire())
-    assert lock.locked is True
-    asyncio.run(lock.release())
+
+    async def run():
+        await lock.acquire()
+        assert lock.locked is True
+        await lock.release()
+        assert shared.tables["hosted_coordination_locks"] == []
+
+    asyncio.run(run())
 
 
 def test_lock_renew_extends_a_held_lease_and_rejects_a_foreign_owner():
     shared = FakeControlPlane()
     lock = hc.SharedLock("renew-key", ttl_s=30, wait_s=0, client=shared)
-    asyncio.run(lock.acquire())
-    row = shared.tables["hosted_coordination_locks"][0]
-    before = row["expires_at"]
-    owner = lock._owner
-    # Live renewal by the owner extends expires_at.
-    assert hc._renew_sync("renew-key", owner, 60, shared) is True
-    assert shared.tables["hosted_coordination_locks"][0]["expires_at"] > before
-    # A foreign owner cannot renew.
-    assert hc._renew_sync("renew-key", "other-host:1:zzz", 60, shared) is False
-    # An expired lease cannot be renewed either.
-    row["expires_at"] = _past()
-    assert hc._renew_sync("renew-key", owner, 30, shared) is False
-    asyncio.run(lock.release())
+
+    async def run():
+        await lock.acquire()
+        row = shared.tables["hosted_coordination_locks"][0]
+        before = row["expires_at"]
+        owner = lock._owner
+        # Live renewal by the owner extends expires_at.
+        assert hc._renew_sync("renew-key", owner, 60, shared) is True
+        assert (shared.tables["hosted_coordination_locks"][0]["expires_at"]
+                > before)
+        # A foreign owner cannot renew.
+        assert hc._renew_sync(
+            "renew-key", "other-host:1:zzz", 60, shared) is False
+        # An expired lease cannot be renewed either.
+        row["expires_at"] = _past()
+        assert hc._renew_sync("renew-key", owner, 30, shared) is False
+        await lock.release()
+
+    asyncio.run(run())
 
 
 def test_daemon_lease_renews_for_same_process_and_excludes_other_owner():

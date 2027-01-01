@@ -11,7 +11,7 @@ The Supabase control plane is already the shared store for the hosted lane and
 already carries the single-use consent-token register (`consent_token.py`,
 migration `20261030000001`). Using the same Postgres/PostgREST seam adds no new
 dependency, no new credential and no FalkorDB working-set RAM. The backing
-tables and atomic RPCs are `supabase/migrations/20261231200000_hosted_coordination.sql`.
+tables and atomic RPCs are `supabase/migrations/20261231240000_hosted_coordination.sql`.
 
 WHY LEASE ROWS, NOT `pg_advisory_lock`
 --------------------------------------
@@ -230,6 +230,12 @@ def _release_sync(lock_key: str, owner: str, client: Any) -> bool:
     )
 
 
+def _consume_task_result(task: asyncio.Task) -> None:
+    """Mark a task's exception retrieved so a cancelled heartbeat is quiet."""
+    with contextlib.suppress(Exception, asyncio.CancelledError):
+        task.exception()
+
+
 def _acquire_with_retry(lock_key: str, owner: str, ttl_s: int,
                         client: Any) -> bool:
     """Acquire, retrying once with the SAME owner on a transport failure.
@@ -354,6 +360,7 @@ class SharedLock:
                     self._owner_task = asyncio.current_task()
                     self._held = True
                     self._renew_task = asyncio.create_task(self._renew_loop())
+                    self._renew_task.add_done_callback(_consume_task_result)
                     return True
                 if loop.time() >= deadline:
                     raise CoordinationUnavailable(
@@ -380,9 +387,9 @@ class SharedLock:
         task = self._renew_task
         self._renew_task = None
         if task is not None:
+            # Cancel only (see `_guarded_step`): awaiting a never-started
+            # cancelled child while releasing can livelock the event loop.
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
         owner = self._owner or ""
         self._owner = None
         try:

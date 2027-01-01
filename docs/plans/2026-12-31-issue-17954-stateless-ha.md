@@ -47,7 +47,7 @@ because the store never answered.
 ## Delivered in this increment ($0, no spend change)
 
 1. **Control-plane shared coordination store** — migration
-   `supabase/migrations/20261231200000_hosted_coordination.sql`:
+   `supabase/migrations/20261231240000_hosted_coordination.sql`:
    - `hosted_coordination_kv` + `hosted_kv_put` / `hosted_kv_consume` /
      `hosted_kv_get` (atomic single-use consume via `DELETE ... RETURNING`);
    - `hosted_coordination_locks` + `hosted_lock_acquire` / `hosted_lock_release`
@@ -84,8 +84,9 @@ because the store never answered.
      the deferred async tool and the sync dispatch tier.
    - Shared-lock acquisition retries once with the same owner token after a
      transport failure (a lost response cannot leak a lease), and a cancelled
-     wait releases only if its in-flight acquire actually succeeded.
-   - A SQL-level PGlite suite (`supabase/tests/20261231200000_hosted_coordination.sql`)
+     wait schedules an owner-fenced release on the executor (a harmless false
+     when its in-flight acquire did not commit).
+   - A SQL-level PGlite suite (`supabase/tests/20261231240000_hosted_coordination.sql`)
      pins privilege hygiene, single-use consume, expiry, owner-fenced
      release/renewal and takeover, and structural atomicity.
 4. **Multi-machine ledger** — `tortoise/worker_topology.py::MULTI_MACHINE_GUARDS`

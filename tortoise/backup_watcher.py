@@ -2264,6 +2264,7 @@ class WatcherThread:
         # daemon lease), so two Fly machines do not file duplicate incidents.
         self._poll_gate = poll_gate
         self._poll_after: Callable[[bool], None] | None = None
+        self._polling = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._watchdog: threading.Thread | None = None
@@ -2275,6 +2276,10 @@ class WatcherThread:
     def set_poll_after(self, poll_after: Callable[[bool], None] | None) -> None:
         """Install the post-poll hook (stops the lease renewal heartbeat)."""
         self._poll_after = poll_after
+
+    def is_polling(self) -> bool:
+        """True while a poll is in flight (the lease must not be released)."""
+        return self._polling
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="backup-watcher", daemon=True)
@@ -2288,10 +2293,12 @@ class WatcherThread:
         while not self._stop.is_set():
             if self._poll_gate is None or self._poll_gate():
                 polled = False
+                self._polling = True
                 try:
                     self._watcher.poll()
                     polled = True
                 finally:
+                    self._polling = False
                     if self._poll_after is not None:
                         with contextlib.suppress(Exception):
                             self._poll_after(polled)

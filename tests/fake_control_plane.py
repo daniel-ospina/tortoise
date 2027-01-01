@@ -157,7 +157,7 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     # (the #4243 class: the fake accepting what PostgREST 400s).
     ("oauth_consent_tickets", "expires_at"),
     ("oauth_consent_tickets", "redeemed_at"),
-    # #17954 (migration 20261231200000): shared cross-machine coordination.
+    # #17954 (migration 20261231240000): shared cross-machine coordination.
     ("hosted_coordination_kv", "expires_at"),
     ("hosted_coordination_kv", "created_at"),
     ("hosted_coordination_locks", "acquired_at"),
@@ -4770,8 +4770,11 @@ class FakeControlPlane:
                     raise RuntimeError("hosted_kv_put: ttl must be positive")
                 with self._patch_lock:
                     rows = self.tables.setdefault("hosted_coordination_kv", [])
-                    rows[:] = [r for r in rows
-                               if _ts(r["expires_at"]) > now]
+                    _expired = sorted(
+                        (r for r in rows if _ts(r["expires_at"]) <= now),
+                        key=lambda r: _ts(r["expires_at"]))
+                    for _r in _expired[:200]:
+                        rows.remove(_r)
                     existing = next(
                         (r for r in rows
                          if r.get("scope") == scope
@@ -4837,8 +4840,11 @@ class FakeControlPlane:
                 with self._patch_lock:
                     rows = self.tables.setdefault(
                         "hosted_coordination_locks", [])
-                    rows[:] = [r for r in rows
-                               if _ts(r["expires_at"]) > now]
+                    _expired = sorted(
+                        (r for r in rows if _ts(r["expires_at"]) <= now),
+                        key=lambda r: _ts(r["expires_at"]))
+                    for _r in _expired[:200]:
+                        rows.remove(_r)
                     existing = next(
                         (r for r in rows if r.get("lock_key") == key), None)
                     expires = (now + _coord_dt.timedelta(seconds=float(ttl))).isoformat()

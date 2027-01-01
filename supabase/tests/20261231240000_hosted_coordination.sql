@@ -1,5 +1,5 @@
 -- ============================================================================
--- SQL-level verification for migration 20261231200000 (#17954)
+-- SQL-level verification for migration 20261231240000 (#17954)
 -- Shared cross-machine coordination: KV single-use store + lease locks.
 --
 -- WHAT THIS SUITE IS FOR. The migration's whole value is that single-use and
