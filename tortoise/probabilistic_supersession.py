@@ -664,9 +664,16 @@ def _parse_stored_sources(raw: Any) -> list[dict[str, Any]]:
 def _serialize_sources(sources: list[dict[str, Any]]) -> str:
     compact = []
     for s in sources:
-        entry: dict[str, Any] = {"id": str(s.get("id") or s.get("url") or "")}
-        if not entry["id"]:
-            continue
+        entry: dict[str, Any] = {}
+        for key in ("id", "url", "canonicalUrl", "canonical_url"):
+            val = s.get(key)
+            if isinstance(val, str) and val.strip():
+                entry[key] = val.strip()
+        if not entry:
+            fallback = str(s.get("id") or s.get("url") or "")
+            if not fallback:
+                continue
+            entry["id"] = fallback
         for k in ("credibilityTier", "credibility_tier", "sourceKind", "source_kind"):
             if s.get(k):
                 entry[k] = s[k]
@@ -2685,9 +2692,20 @@ def strip_hidden_supersession_props(
         return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
 
     stored_sources = _parse_stored_sources(props.get("supersessionSources"))
+    redacted_sources: list[dict[str, Any]] = []
+    changed = False
     for src in stored_sources:
-        sid = str(src.get("id") or "")
-        if sid and not _is_visible_to_caller(sid, visibility=visibility, vis_set=vis_set):
+        if not _source_is_visible(src, visibility=visibility, vis_set=vis_set):
             return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+        clean = _redact_source_for_scope(
+            src, visibility=visibility, vis_set=vis_set
+        )
+        if isinstance(clean, Mapping) and dict(clean) != dict(src):
+            changed = True
+        redacted_sources.append(clean if isinstance(clean, Mapping) else src)
+    if changed:
+        out = dict(props)
+        out["supersessionSources"] = _serialize_sources(redacted_sources)
+        return out
 
     return props

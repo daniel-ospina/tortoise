@@ -704,6 +704,29 @@ def test_partial_identity_source_and_scoped_read_verification_redaction(seeded):
     )
     assert len(stored_sources) == 1
     assert _raw_props(sdk, old).get("supersessionLLR") == purl["llr"]
+    assert any(
+        value == url_only_url for value in stored_sources[0].values()
+    )
+    from tortoise.probabilistic_supersession import (
+        read_visible_supersession_state,
+        strip_hidden_supersession_props,
+    )
+    raw_after_partial = _raw_props(sdk, old)
+    with ep_visibility_scope(frozenset({old, new, url_only_url})):
+        same_scope_state = read_visible_supersession_state(
+            sdk._get_proj(), raw_after_partial, visibility=None
+        )
+        stripped_partial = strip_hidden_supersession_props(
+            dict(raw_after_partial)
+        )
+    assert same_scope_state is not None
+    assert same_scope_state["corroboration_count"] == 1
+    assert url_only_id not in json.dumps(stripped_partial)
+    assert any(
+        value == url_only_url
+        for item in json.loads(stripped_partial["supersessionSources"])
+        for value in item.values()
+    )
 
     # add_drift_evidence reuses a URL-visible / id-hidden Source without
     # rejecting it or leaking the hidden id.

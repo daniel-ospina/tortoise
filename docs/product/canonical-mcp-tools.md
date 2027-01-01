@@ -52,7 +52,6 @@ read-only `rank_options`, `#16596` visibility redaction, and `#329` CLI-only
 `index`/`mine` are preserved.
 status: approved · principal: daniel-ospina · issue #17543 · decisions AD-6, AD-6b, AD-6e, AD-6g, AD-6h · date: 2026-12-27.
 
-
 **Amended 2026-12-27 (#17545 — Symmetric Probabilistic Drift Evidence + Deferred `reconcile` & `attention` Toolsets, owner-approved AD-6i / AD-5):**
 The deferred MCP surface grows from 4 toolsets / 26 tools to **6 toolsets / 38
 tools**. `reconcile` (10 tools: `list_merge_candidates`, `list_link_suggestions`,
