@@ -66,6 +66,8 @@ def test_strict_decision_bars(unknown, failed, saved, expected):
 
 
 def test_the_frozen_registration_is_reproducible_after_the_lane_commit_is_gone(monkeypatch):
+    import json
+
     from tools import tiering_premise
 
     monkeypatch.setattr(tiering_premise, "_resolvable", lambda ref: False)  # dead lane SHA
@@ -73,10 +75,51 @@ def test_the_frozen_registration_is_reproducible_after_the_lane_commit_is_gone(m
     assert digest == CORPUS_SHA256 and len(rows) == 401 and len(questions) == 32
 
     frozen = tiering_premise._frozen
-    monkeypatch.setattr(tiering_premise, "_frozen", lambda ref, path: (
-        frozen(ref, path) + " extra" if path.endswith(".md") else frozen(ref, path)))
+
+    def altered(match, change):
+        def read(ref, name):
+            text = frozen(ref, name)
+            return change(text) if match(name) else text
+        return read
+
+    monkeypatch.setattr(tiering_premise, "_frozen", altered(
+        lambda n: n.endswith("prereg.json"), lambda t: json.dumps(
+            json.loads(t) | {"bars": "weakened"})))
+    with pytest.raises(ValueError, match="frozen preregistration"):
+        corpus("f" * 40)
+
+    monkeypatch.setattr(tiering_premise, "_frozen", altered(
+        lambda n: n.endswith(".md"), lambda t: t + " extra"))
     with pytest.raises(ValueError, match="Corpus differs"):
         corpus("f" * 40)
+
+
+def test_the_preregistered_question_floor_is_enforced(monkeypatch):
+    import hashlib
+    import json
+
+    from tools import tiering_premise
+
+    frozen = tiering_premise._frozen
+    monkeypatch.setattr(tiering_premise, "_resolvable", lambda ref: False)
+
+    def spec_edited(change):
+        def read(ref, name):
+            text = frozen(ref, name)
+            if name == "docs/evidence/5009-premise/prereg.json":
+                spec = json.loads(text)
+                spec["questions"] = change(spec["questions"])
+                text = json.dumps(spec)
+            return text
+        return read
+
+    for questions in (lambda q: q[:23], lambda q: [*q[:23], q[0]]):
+        monkeypatch.setattr(tiering_premise, "_frozen", spec_edited(questions))
+        spec = json.loads(tiering_premise._frozen(None, "docs/evidence/5009-premise/prereg.json"))
+        monkeypatch.setattr(tiering_premise, "PREREG_SHA256", hashlib.sha256(
+            json.dumps(spec, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+        with pytest.raises(ValueError, match="at least 24 distinct questions"):
+            corpus("f" * 40)
 
 
 def test_public_search_keeps_nested_trace_separate_and_propagates_real_failure():
