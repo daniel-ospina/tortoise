@@ -7401,10 +7401,11 @@ def stated_opposition(text_a: object, text_b: object, *,
     seq_a, cue_a = decide(text_a)
     seq_b, cue_b = decide(text_b)
     # ⛔ A REMAINDER OF NOTHING ASSERTS NOTHING. With both sides reducing to cues
-    # alone (empty text, or `"not"`), `_localised_refutation` sees `∅ == ∅` and
-    # fires — announcing a NAND between two statements that say nothing. The seam's
-    # own callers cannot reach it (a scope needs two content-bearing assertions);
-    # this function is public and takes caller/graph text, so it refuses here.
+    # alone (empty text, or `"not"`), no NAND may be announced between two
+    # statements that say nothing. `_localised_refutation` refuses an empty
+    # remainder itself (#17918); this is the public door's own pre-filter, kept
+    # because the seam's callers cannot reach the shape (a scope needs two
+    # content-bearing assertions) while this function takes caller/graph text.
     if not ((frozenset(seq_a) | frozenset(seq_b)) - cue_a - cue_b):
         return False, frozenset()
     fired, cues = _localised_refutation(seq_a, seq_b, cue_a, cue_b)
