@@ -62006,11 +62006,21 @@ class TortoiseSDK:
         entries: list[dict] = []
         for e in edges:
             frm, to, rel, via = e["from"], e["to"], e["relation"], e["via"]
+            # Redact a mediating operator outside the caller scope: endpoints
+            # can remain visible while the bridge Point itself is hidden
+            # (#16596 / §8), and its id must never surface in detail.via.
+            via_detail = (
+                {"via": via}
+                if vis is None
+                or via == "direct"
+                or (isinstance(via, str) and is_id_visible(via, vis))
+                else {}
+            )
             if frozenset((frm, to)) in contradictory:
                 entries.append({
                     "from": frm, "to": to, "relation": rel,
                     "issue": "contradictory", "suggested_action": "review",
-                    "detail": {"via": via, "reason": "pair is both IMPL- and NAND-linked"},
+                    "detail": {**via_detail, "reason": "pair is both IMPL- and NAND-linked"},
                 })
             # Prefer the stale endpoint that HAS a CORRECTS successor (so
             # the actionable re-point surfaces); otherwise the first stale
@@ -62038,14 +62048,14 @@ class TortoiseSDK:
                         "re-point" if pid in successors
                         else "prune" if word_ended else "review"),
                     "detail": {
-                        "via": via, "stale_endpoint": pid,
+                        **via_detail, "stale_endpoint": pid,
                         "status": display_status,
                         **({"successor": successors[pid]} if pid in successors else {}),
                     },
                 })
             for pid in (frm, to):
                 if pid in contested:
-                    detail = {"via": via, "contested_endpoint": pid,
+                    detail = {**via_detail, "contested_endpoint": pid,
                               "reason": contested[pid]["reason"]}
                     if "variance" in contested[pid]:
                         detail["variance"] = contested[pid]["variance"]

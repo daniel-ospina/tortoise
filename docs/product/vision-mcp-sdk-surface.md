@@ -281,7 +281,7 @@ honest form, and the per-name completeness check is deferred to Phase 0.3b.
 **40 rows**, of which the table's rows 1–2 are the `Tortoise(...)` constructor and
 `close()`.
 
-**The SDK count is 48 and the MCP count is 8** (26 at the 2026-09-21 ruling; 27 since #3540,
+**The SDK count is 40 and the MCP count is 28** (26 at the 2026-09-21 ruling; 27 since #3540,
 2026-10-17; 28 since #15195, 2026-12-07). Start from the approved canonical MCP list of
 **23**. The owner's 2026-09-21 ruling added `graph_set_recording` — an unplaced tool — bringing the
 approved surface to **24**. The beta target then adds four, drops three and splits one:

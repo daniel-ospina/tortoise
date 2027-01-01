@@ -2885,12 +2885,20 @@ def add_drift_evidence(
     classification = classify_signal_against_official(
         signal_props, binding.get("official_state"), binding, canonical
     )
+    # Include the just-created attachment in the scoped refresh while keeping
+    # every pre-existing hidden signal filtered out.
+    refresh_visible_ids = visible_ids
+    if visibility is None and (vis_set is not None or visible_ids is not None):
+        refresh_visible_ids = sorted(
+            {str(x) for x in (vis_set or ())}
+            | {str(canonical), str(signal_id), str(source_id)}
+        )
     refreshed = read_visible_drift_state(
         proj,
         {**props, "id": canonical},
         labels=labels,
         visibility=visibility,
-        visible_ids=visible_ids,
+        visible_ids=refresh_visible_ids,
         now=ref_now,
     ) or {}
     return {

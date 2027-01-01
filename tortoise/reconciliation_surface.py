@@ -41,8 +41,32 @@ from .sense_making import build_workspace_url
 
 _ROW_ID_KEYS = (
     "id", "candidate_id", "existing_id", "target_id", "survivor_id", "merged_id",
-    "from", "to", "from_id", "to_id", "src", "dst",
+    "from", "to", "from_id", "to_id", "src", "dst", "via", "operator_id",
+    "operatorId", "peer_id", "dependent_id", "entity_id", "source_id",
 )
+
+
+def _row_ids(value: Any) -> list[str]:
+    """Collect every identifier-bearing string in a row, including nested detail."""
+    out: list[str] = []
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, Mapping):
+            for key, val in obj.items():
+                if (
+                    key in _ROW_ID_KEYS
+                    and isinstance(val, str)
+                    and val
+                    and val != "direct"
+                ):
+                    out.append(val)
+                _walk(val)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                _walk(item)
+
+    _walk(value)
+    return out
 
 
 def _visible_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -54,12 +78,10 @@ def _visible_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for row in rows:
         if not isinstance(row, Mapping):
             continue
-        ids = [
-            str(row.get(key))
-            for key in _ROW_ID_KEYS
-            if isinstance(row.get(key), str) and row.get(key)
-        ]
-        if any(not _is_visible_to_caller(eid, vis_set=vis) for eid in ids):
+        if any(
+            not _is_visible_to_caller(eid, vis_set=vis)
+            for eid in _row_ids(row)
+        ):
             continue
         out.append(dict(row))
     return out

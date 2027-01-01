@@ -240,6 +240,20 @@ def test_drift_visibility_scoping_hidden_evidence_never_moves_confidence(seeded)
                 observed_at=obs,
             )
 
+    # A scoped write reports the new attachment (and only it) in the refresh.
+    with ep_visibility_scope(frozenset({eid})):
+        scoped_write = sdk.add_drift_evidence(
+            eid, stance="contradicts", text="Scoped contradiction",
+            source_url="https://evidence.example.test/scoped-write",
+            tier="T1", observed_at=obs,
+        )
+        assert scoped_write["has_drift"] is True
+        assert scoped_write["status"] == "drift"
+        assert scoped_write["evidence_counts"] == {
+            "contradicting": 1, "confirming": 0,
+        }
+        assert scoped_write["reality_confidence"] < 1.0
+
 
 # ── 2. Tier gating and deferred tool catalog ────────────────────────────────
 
@@ -346,6 +360,30 @@ def test_list_merge_link_suggestions_and_review_reconciliation(seeded, monkeypat
     assert "drawer=clarify" in review["workspace_url"]
     # #438: none of the read arms writes.
     assert _graph_counts(sdk) == before_review
+
+
+def test_list_link_suggestions_prune_redacts_hidden_operator(seeded):
+    _door, _s, sdk = seeded
+    archived = sdk._create_point(
+        "statement", "Archived endpoint 17545", status="archived", dedup=False,
+    )["id"]
+    live = sdk._create_point(
+        "statement", "Live endpoint 17545", status="live", dedup=False,
+    )["id"]
+    operator_id = sdk._create_operator("IMPL", archived, [live])["id"]
+
+    raw = sdk.list_link_suggestions(
+        kind="connections", mode="prune", limit=50
+    )
+    assert operator_id in json.dumps(raw)
+
+    with ep_visibility_scope(frozenset({archived, live})):
+        scoped = sdk.list_link_suggestions(
+            kind="connections", mode="prune", limit=50
+        )
+    assert operator_id not in json.dumps(scoped)
+    scoped_rows = scoped["connections"].get("prune") or []
+    assert scoped_rows and all("via" not in row["detail"] for row in scoped_rows)
 
 
 # ── 4. Write surfaces ───────────────────────────────────────────────────────
