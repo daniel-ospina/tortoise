@@ -41,6 +41,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from contextvars import ContextVar
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
@@ -5289,6 +5290,74 @@ def _session_success_retries(sdk, session_record):
     yield pending_record
 
 
+_CAPTURE_ACK_PREP_MAX_WORKERS = 4
+# A primary-write failure returns before a parked embed finishes, so an
+# unbounded per-call thread could outlive the 4-worker capture-write pool.
+# Each live helper holds one permit until it actually exits.
+_CAPTURE_ACK_PREP_PERMITS = threading.BoundedSemaphore(_CAPTURE_ACK_PREP_MAX_WORKERS)
+
+
+def _start_capture_ack_prep(fn):
+    """Run one capture ACK turn-prep pass on a per-call daemon thread (#17817).
+
+    When a prep permit is free, the helper overlaps the required durable
+    writes; when all permits are in use, returns None so the caller writes the
+    Session first and runs the prep inline after the MERGE — durable writes
+    never wait on a saturated prep lane. The permit caps live helpers even
+    when a primary write fails and returns before a parked helper finishes.
+    The context is copied so the `background_capture` embed-lane classification
+    survives on the helper, and the live-write authorization the door's
+    decorator opened is stripped: the prep only scrubs/embeds (reads + external
+    HTTP), never a graph write.
+    """
+    prep = Future()
+    ctx = contextvars.copy_context()
+    try:
+        from .projection import _CACHE_WRITE_AUTHORIZED
+
+        ctx.run(_CACHE_WRITE_AUTHORIZED.set, None)
+    except Exception:  # pragma: no cover - projection always exports it
+        pass
+
+    def _run() -> None:
+        try:
+            if not prep.set_running_or_notify_cancel():
+                return
+            try:
+                result = ctx.run(fn)
+            except BaseException as exc:
+                prep.set_exception(exc)
+            else:
+                prep.set_result(result)
+        finally:
+            _CAPTURE_ACK_PREP_PERMITS.release()
+
+    if not _CAPTURE_ACK_PREP_PERMITS.acquire(blocking=False):
+        return None
+    try:
+        threading.Thread(
+            target=_run, name="capture-ack-prep", daemon=True).start()
+    except BaseException:
+        _CAPTURE_ACK_PREP_PERMITS.release()
+        raise
+    return prep
+
+
+def _discard_capture_ack_prep(prep):
+    if prep is None or prep.cancel():
+        return
+
+    def _log_failure(done):
+        if (error := done.exception()) is not None:
+            _logger.warning(
+                "capture ACK prep failed while a primary capture error was "
+                "already propagating: %r", error)
+
+    # A running embedder owns its timeout. Report any late error without
+    # holding the capture-write worker on the failed request.
+    prep.add_done_callback(_log_failure)
+
+
 @_declares_live_write_lane("_write_session_and_turns")
 def _write_session_and_turns(
     proj,
@@ -5702,16 +5771,41 @@ def _write_session_and_turns(
     repair_success = session_record.get("capture_ok") is True
     confirm_session = cache_fold_denial is not None or deferred_lane is not None or repair_success
     session_sink = [] if confirm_session else None
-    sdk._emit_event("SessionRecorded", record_sink=session_sink, **session_record)
-    if repair_success and (not session_sink or not _capture_record_landed(session_sink[0])):
-        for retry in _session_success_retries(sdk, session_record):
-            session_sink = []
-            sdk._emit_event("SessionRecorded", record_sink=session_sink, **retry)
-            if session_sink and _capture_record_landed(session_sink[0]):
-                # If every write fails, the graph and trailing counter still
-                # need the original completion, including its diagnostic.
-                session_record = retry
-                break
+    # #17817 (Slice 3): the turn-text prep (scrub -> optional enrich -> embed)
+    # does not depend on the Session record append or the :Session graph MERGE,
+    # and both of those are network/DB waits on this worker. Start the prep on
+    # a per-call thread so it overlaps them; if the prep lane is saturated the
+    # helper is skipped and the prep runs inline after the MERGE below.
+    _ack_prep = None
+    if enrich_fn is None and (texts_and_counts is None or embed_fn is not None):
+        def _prepare_turn_prep():
+            if texts_and_counts is None:
+                t_texts, t_counts = _capture_turn_texts_with_redactions(turns)
+            else:
+                t_texts, t_counts = texts_and_counts
+            if embed_fn is not None:
+                embs = embed_fn(t_texts)
+            elif turn_embs is not None:
+                embs = turn_embs
+            else:
+                embs = [None] * len(t_texts)
+            return t_texts, t_counts, None, embs
+
+        _ack_prep = _start_capture_ack_prep(_prepare_turn_prep)
+    try:
+        sdk._emit_event("SessionRecorded", record_sink=session_sink, **session_record)
+        if repair_success and (not session_sink or not _capture_record_landed(session_sink[0])):
+            for retry in _session_success_retries(sdk, session_record):
+                session_sink = []
+                sdk._emit_event("SessionRecorded", record_sink=session_sink, **retry)
+                if session_sink and _capture_record_landed(session_sink[0]):
+                    # If every write fails, the graph and trailing counter still
+                    # need the original completion, including its diagnostic.
+                    session_record = retry
+                    break
+    except BaseException:
+        _discard_capture_ack_prep(_ack_prep)
+        raise
     # #7405 (audit G8): the `:Session` MERGE rides the bounded write retry.
     # Before this a rebuild's per-query abort raised out of this writer BEFORE
     # the turn store below, so the capture lost the whole session — row and
@@ -5778,7 +5872,11 @@ def _write_session_and_turns(
     repair_session = session_sink is not None and (
         not session_sink or not _capture_record_landed(session_sink[0]))
     if cache_fold_denial is None or repair_session:
-        merge_session()
+        try:
+            merge_session()
+        except BaseException:
+            _discard_capture_ack_prep(_ack_prep)
+            raise
 
     # The stored text is the WRITER'S OWN definition (#4911's scrubber runs
     # there), and the vector is derived from it, so the two cannot describe
@@ -5786,44 +5884,49 @@ def _write_session_and_turns(
     # a caller that has already computed the pair. NO caller passes it today —
     # the sync SDK lane and the hosted lane both take the recompute branch below
     # — so that branch is the live path for every caller.
-    if texts_and_counts is None:
-        turn_texts, redaction_counts = _capture_turn_texts_with_redactions(turns)
+    if _ack_prep is not None:
+        turn_texts, redaction_counts, embedding_texts, turn_embs = (
+            _ack_prep.result())
     else:
-        turn_texts, redaction_counts = texts_and_counts
-    # #8488 scope 1: the text the vector describes. ``None`` (flag OFF, or an
-    # enrichment that returned nothing) means embed the raw stored text —
-    # byte-identical to pre-#8488. A list of the SAME length (flag ON) is the
-    # ``embeddingText``: embedded here, stored + journalled by
-    # ``_write_capture_turns``, and attested by ``stamp_journal_embedding``.
-    embedding_texts: list[str] | None = None
-    if enrich_fn is not None:
-        # Fail-soft at the SEAM too (review P2): this runs AFTER the caller's
-        # :Session MERGE, so an exception here would leave a committed Session
-        # with zero turns — the same after-the-write class `_write_capture_turns`
-        # guards its length check against. ``enrich_fn`` is caller-supplied and
-        # the module's stated posture is that enrichment is never fatal.
-        try:
-            _enriched = enrich_fn(turn_texts)
-        except Exception:  # noqa: BLE001, RUF100
-            _logger.warning(
-                "context enrichment failed — embedding the raw stored turn "
-                "text (#8488)", exc_info=True)
-            _enriched = None
-        if _enriched is not None and len(_enriched) == len(turn_texts):
-            embedding_texts = list(_enriched)
-        elif _enriched is not None:
-            # #8488 review round 2 (P2): ``None`` is the documented "the arm did
-            # not run" answer; only a non-None list of the wrong length is an
-            # anomaly.
-            _logger.warning(
-                "context enrichment returned %d rows for %d turns — embedding "
-                "the raw stored text instead (#8488)",
-                len(_enriched), len(turn_texts))
-    texts_to_embed = embedding_texts if embedding_texts is not None else turn_texts
-    if embed_fn is not None:
-        turn_embs = embed_fn(texts_to_embed)
-    elif turn_embs is None:
-        turn_embs = [None] * len(texts_to_embed)
+        if texts_and_counts is None:
+            turn_texts, redaction_counts = _capture_turn_texts_with_redactions(turns)
+        else:
+            turn_texts, redaction_counts = texts_and_counts
+        # #8488 scope 1: the text the vector describes. ``None`` (flag OFF, or an
+        # enrichment that returned nothing) means embed the raw stored text —
+        # byte-identical to pre-#8488. A list of the SAME length (flag ON) is the
+        # ``embeddingText``: embedded here, stored + journalled by
+        # ``_write_capture_turns``, and attested by ``stamp_journal_embedding``.
+        embedding_texts: list[str] | None = None
+        if enrich_fn is not None:
+            # Fail-soft at the SEAM too (review P2): this runs AFTER the caller's
+            # :Session MERGE, so an exception here would leave a committed Session
+            # with zero turns — the same after-the-write class `_write_capture_turns`
+            # guards its length check against. ``enrich_fn`` is caller-supplied and
+            # the module's stated posture is that enrichment is never fatal.
+            try:
+                _enriched = enrich_fn(turn_texts)
+            except Exception:  # noqa: BLE001, RUF100
+                _logger.warning(
+                    "context enrichment failed — embedding the raw stored turn "
+                    "text (#8488)", exc_info=True)
+                _enriched = None
+            if _enriched is not None and len(_enriched) == len(turn_texts):
+                embedding_texts = list(_enriched)
+            elif _enriched is not None:
+                # #8488 review round 2 (P2): ``None`` is the documented "the arm did
+                # not run" answer; only a non-None list of the wrong length is an
+                # anomaly.
+                _logger.warning(
+                    "context enrichment returned %d rows for %d turns — embedding "
+                    "the raw stored text instead (#8488)",
+                    len(_enriched), len(turn_texts))
+        texts_to_embed = (embedding_texts if embedding_texts is not None
+                          else turn_texts)
+        if embed_fn is not None:
+            turn_embs = embed_fn(texts_to_embed)
+        elif turn_embs is None:
+            turn_embs = [None] * len(texts_to_embed)
     prior_counts = []
     redacted_total = _write_capture_turns(
         proj, sdk, session_id, turns, now=now, turn_embs=turn_embs,

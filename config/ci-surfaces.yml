@@ -4397,6 +4397,8 @@ surfaces:
   - test_17758_empty_prior_guard.py
   - test_17817_a6_embedding_integrity.py
   - test_17817_slice1_bounded_execution.py
+  - test_17817_slice3_gate_coalescing.py
+  - test_17817_slice3_session_run_overlap.py
   - test_17844_mcp_get.py
   - test_17885_decision_menu.py
   # #9879: atomic point write — embedded/SDK concurrency, the overlapping
