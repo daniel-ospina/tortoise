@@ -63,8 +63,8 @@ type                    candidate search / constraint / decision
    inconclusive and goes to the unified four-way question (:data:`TRIAGE_LABELS`),
    then to ``held`` (:func:`triage_pairs`, :func:`_triage_one`). ⛔ There is NO
    negation-cue arm in this path: :func:`_localised_refutation` is reached only
-   from the public :func:`stated_opposition` door, never from triage — a token set
-   cannot tell *"a different statement"* from *"a competing one"*, and the
+   from the public :func:`stated_opposition` door, never from triage — a token
+   comparison cannot tell *"a different statement"* from *"a competing one"*, and the
    measured cost of pretending otherwise was 27 of 30 legitimate real-captured
    contradictions lost (#14911 audit). The cosine number is computed
    and REPORTED beside every pair (:data:`BASELINE_COSINE_TAU`) so the eval's
@@ -7241,7 +7241,8 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
       present but not scoping over a disputed proposition (``rather than``,
       ``not only``);
     * a cue that DECLARES a partner (:data:`CUE_PARTNERS`) takes that partner
-      with it (``no longer``), so the pair's answers reduce to the same set.
+      with it (``no longer``), so the pair's answers reduce to the same remainder
+      sequence.
 
     Order matters for both, so this reads the token SEQUENCE — a set cannot see
     adjacency. The member set is :data:`NEGATION_CUES` (the narrower one the
@@ -7262,20 +7263,30 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     return frozenset(found)
 
 
-def _localised_refutation(answer_a: frozenset[str],
-                          answer_b: frozenset[str],
+def _localised_refutation(answer_a: Sequence[str],
+                          answer_b: Sequence[str],
                           cue_a: frozenset[str],
                           cue_b: frozenset[str]) -> tuple[bool, frozenset[str]]:
     """Whether two answers are ONE answer with a refutation, and the cue(s) that say so.
 
-    ⛔ This is the ONLY thing a token set can decide about contradiction, and the
-    rule is narrow on purpose: remove each side's NEGATION cues
+    ⛔ This is the ONLY thing a token sequence can decide about contradiction, and
+    the rule is narrow on purpose: remove each side's NEGATION cues
     (:data:`NEGATION_CUES` — the declared refutation set minus the manner/preference
     adverbs) and the REMAINDERS must be EQUAL, with the cue on
     exactly ONE side (a cue on both sides is one statement spelled two ways —
     *"not cheap"* / *"fails to be cheap"* — a restatement, not a rebuttal).
     *"The battery is replaceable"* vs *"The battery is not replaceable"* leaves
-    ``{}`` on both sides ⇒ ``contradiction``.
+    ``('battery', 'replaceable')`` on both sides ⇒ ``contradiction``.
+
+    ⛔ **THE REMAINDERS ARE ORDERED, NOT TOKEN BAGS** (#17918). Comparing unordered
+    token sets made the argument roles invisible: *"Alice does supervise Bob"* and
+    *"Bob does not supervise Alice"* reduce to the same set ``{alice, supervise,
+    bob}`` and fired a NAND even though the two statements say opposite directions
+    and can BOTH hold. The lexical-overlap heuristic is exactly what HANS (McCoy et
+    al., ACL 2019, `P19-1334`) shows breaks once word order carries the argument
+    structure, so the comparison keeps the token ORDER and only the declared cues
+    are removed from each side. A differently-ordered remainder is refused,
+    leaving the pair to the semantic rung rather than announcing a false NAND.
 
     ⛔ Why the earlier rule — *"the answers differ AND a cue is present"* — could
     not stand, measured rather than argued: ``answer`` is a token BAG, so *differ*
@@ -7302,7 +7313,12 @@ def _localised_refutation(answer_a: frozenset[str],
     if bool(cue_a) == bool(cue_b):
         return False, frozenset()
     cues = cue_a | cue_b
-    if (answer_a - cues) != (answer_b - cues):
+    remainder_a = tuple(t for t in answer_a if t not in cues)
+    remainder_b = tuple(t for t in answer_b if t not in cues)
+    # ⛔ ORDER IS MEANING (#17918): a swapped subject/object leaves the same tokens
+    # in a different order and must not localise. Empty remainders assert nothing;
+    # `stated_opposition` also refuses them before this call.
+    if not remainder_a or remainder_a != remainder_b:
         return False, frozenset()
     return True, cues
 
@@ -7316,9 +7332,12 @@ def stated_opposition(text_a: object, text_b: object, *,
     one statement with a refutation on exactly one side: each side's negation cues
     are removed and the REMAINDERS MUST BE EQUAL (:func:`_localised_refutation`,
     :data:`NEGATION_CUES`) — *"the battery is replaceable"* / *"the battery is not
-    replaceable"* reduces to the SAME remainder on both sides (``{'battery',
-    'replaceable'}``) ⇒ ``True``. ⛔ The test is remainder EQUALITY, never emptiness;
-    an empty remainder is refused outright below.
+    replaceable"* reduces to the SAME remainder on both sides (``('battery',
+    'replaceable')``) ⇒ ``True``. ⛔ The remainders are compared IN ORDER (#17918),
+    so a subject/object swap under negation (*"Alice does supervise Bob"* /
+    *"Bob does not supervise Alice"*) is refused rather than announced as a NAND.
+    ⛔ The test is remainder EQUALITY, never emptiness; an empty remainder is refused
+    outright below.
 
     ⛔ What this is NOT, measured twice by review (``#15452``): **not** the seam's
     `answer` comparison. :func:`question_scope` compares `tokens − subject_vocab −
@@ -7326,9 +7345,10 @@ def stated_opposition(text_a: object, text_b: object, *,
     takes raw STATEMENTS and has no subject vocabulary, so it is STRICTER. Measured
     divergence: *"Renewal is replaceable"* / *"The Acme renewal is not replaceable"*
     is ``contradiction`` inside a scope and ``False`` here. That is a known recall
-    gap (with contractions, one of two named in
-    `docs/evidence/15452-write-door-nand/README.md`) — it is not "the same rule"
-    and must not be described as such.
+    gap (the first of the two OPEN gaps named in
+    `docs/evidence/15452-write-door-nand/README.md`; the third gap there,
+    contractions, is closed) — it is not "the same rule" and must not be
+    described as such.
 
     ⛔ WHY THIS EXISTS AS A SEAM RATHER THAN A BOOLEAN IN ONE CALLER (``#15452``).
     The write door carried its OWN, second contradiction rule — a substring test
@@ -7381,14 +7401,14 @@ def stated_opposition(text_a: object, text_b: object, *,
     seq_a, cue_a = decide(text_a)
     seq_b, cue_b = decide(text_b)
     # ⛔ A REMAINDER OF NOTHING ASSERTS NOTHING. With both sides reducing to cues
-    # alone (empty text, or `"not"`), `_localised_refutation` sees `∅ == ∅` and
-    # fires — announcing a NAND between two statements that say nothing. The seam's
-    # own callers cannot reach it (a scope needs two content-bearing assertions);
-    # this function is public and takes caller/graph text, so it refuses here.
+    # alone (empty text, or `"not"`), no NAND may be announced between two
+    # statements that say nothing. `_localised_refutation` refuses an empty
+    # remainder itself (#17918); this is the public door's own pre-filter, kept
+    # because the seam's callers cannot reach the shape (a scope needs two
+    # content-bearing assertions) while this function takes caller/graph text.
     if not ((frozenset(seq_a) | frozenset(seq_b)) - cue_a - cue_b):
         return False, frozenset()
-    fired, cues = _localised_refutation(
-        frozenset(seq_a), frozenset(seq_b), cue_a, cue_b)
+    fired, cues = _localised_refutation(seq_a, seq_b, cue_a, cue_b)
     return fired, cues
 
 

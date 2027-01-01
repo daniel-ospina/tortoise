@@ -417,9 +417,15 @@ def test_supersede_does_not_inherit_a_declaration_onto_a_fabricated_end(lane):
     assert sdk.get_historical_knowledge(
         old["id"], "2025-01-01")["chain"][0]["valid_to_precision"] == "day"
     # …and it agrees with what the SAME declaration reads on the successor's own
-    # start: `None`, because that bound names no instant.
+    # start: `None`, because that bound names no instant. The probe sits ONE DAY
+    # PAST the end the writer actually stamped, derived from that stored bound
+    # rather than a calendar literal: a fixed date silently lands INSIDE `old`'s
+    # window once the wall clock passes it, two windows then cover the instant,
+    # and the reply is `ambiguous` with no `valid_point` (#9127, #17983).
+    probe = datetime.datetime.fromisoformat(
+        props["validTo"]) + datetime.timedelta(days=1)
     assert sdk.get_historical_knowledge(
-        new["id"], "2027-01-01")["valid_point"]["valid_from_precision"] is None
+        new["id"], probe.isoformat())["valid_point"]["valid_from_precision"] is None
 
 
 def test_supersede_stamps_no_precision_when_the_end_is_the_writer_clock(lane):

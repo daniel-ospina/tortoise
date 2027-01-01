@@ -32,6 +32,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -143,6 +144,38 @@ class _BoundedObservationPool:
 _OBSERVATION_POOL = _BoundedObservationPool(OBSERVATION_MAX_WORKERS)
 _OBSERVATION_TIMEOUT_CTX: contextvars.ContextVar[float | None] = (
     contextvars.ContextVar("memory_consolidation_observation_timeout", default=None))
+
+
+@dataclass(frozen=True)
+class _ObservationBudget:
+    deadline: float
+    cancel: threading.Event
+
+
+class _ObservationCancelled(BaseException):
+    """Cooperative expiry signal that broad ``except Exception`` must not swallow."""
+
+
+_OBSERVATION_BUDGET_CTX: contextvars.ContextVar[_ObservationBudget | None] = (
+    contextvars.ContextVar("memory_consolidation_observation_budget", default=None))
+
+
+def _remaining_budget_ms(
+        deadline: float | None, cancel: threading.Event | None) -> int | None:
+    if cancel is not None and cancel.is_set():
+        raise _ObservationCancelled("observation cancelled")
+    if deadline is None:
+        return None
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise _ObservationCancelled("observation deadline expired")
+    return remaining_ms
+
+
+def _raise_if_observation_cancelled() -> None:
+    budget = _OBSERVATION_BUDGET_CTX.get()
+    if budget is not None:
+        _remaining_budget_ms(budget.deadline, budget.cancel)
 
 
 def _consume_future_exception(future: concurrent.futures.Future) -> None:
@@ -351,12 +384,62 @@ def _list_graph_names_write_free() -> set[str] | None:
                 proj.close()
 
 
-class _TimedGraph:
-    """Forward ro_query with a bounded explicit server query timeout when supported."""
+class _BudgetedRows:
+    """Result rows that check the observation deadline during iteration."""
 
-    def __init__(self, inner, timeout_ms: int):
+    __slots__ = ("_cancel", "_deadline", "_rows")
+
+    def __init__(self, rows, deadline: float | None,
+                 cancel: threading.Event | None):
+        self._rows = () if rows is None else rows
+        self._deadline = deadline
+        self._cancel = cancel
+
+    def __iter__(self):
+        for row in self._rows:
+            _remaining_budget_ms(self._deadline, self._cancel)
+            yield row
+
+    def __getitem__(self, index):
+        _remaining_budget_ms(self._deadline, self._cancel)
+        return self._rows[index]
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __bool__(self):
+        return bool(self._rows)
+
+
+class _BudgetedResult:
+    """Wrap a graph query result so its rows stop on observation expiry."""
+
+    __slots__ = ("_result", "_rows")
+
+    def __init__(self, result, deadline: float | None,
+                 cancel: threading.Event | None):
+        self._result = result
+        self._rows = _BudgetedRows(
+            getattr(result, "result_set", ()), deadline, cancel)
+
+    @property
+    def result_set(self):
+        return self._rows
+
+    def __getattr__(self, name):
+        return getattr(self._result, name)
+
+
+class _TimedGraph:
+    """Forward ro_query with the remaining observation budget as server timeout."""
+
+    def __init__(self, inner, timeout_ms: int, *,
+                 deadline: float | None = None,
+                 cancel: threading.Event | None = None):
         self._inner = inner
-        self._timeout_ms = timeout_ms
+        self._timeout_ms = max(1, min(600_000, int(timeout_ms)))
+        self._deadline = deadline
+        self._cancel = cancel
         accepts = False
         try:
             params = inspect.signature(inner.ro_query).parameters
@@ -366,17 +449,35 @@ class _TimedGraph:
             accepts = False
         self._accepts_timeout = accepts
 
+    def _chosen_timeout_ms(self, timeout) -> int:
+        chosen = self._timeout_ms if timeout is None else max(1, int(timeout))
+        remaining_ms = _remaining_budget_ms(self._deadline, self._cancel)
+        if remaining_ms is not None:
+            chosen = min(chosen, remaining_ms)
+        return max(1, min(600_000, chosen))
+
     def ro_query(self, cypher, params=None, timeout=None):
-        chosen = self._timeout_ms if timeout is None else timeout
+        chosen = self._chosen_timeout_ms(timeout)
         if self._accepts_timeout:
-            return self._inner.ro_query(cypher, params=params, timeout=chosen)
-        return self._inner.ro_query(cypher, params=params)
+            result = self._inner.ro_query(
+                cypher, params=params, timeout=chosen)
+        else:
+            result = self._inner.ro_query(cypher, params=params)
+        if self._deadline is None and self._cancel is None:
+            return result
+        return _BudgetedResult(result, self._deadline, self._cancel)
 
 
 class _TimedObservationProjection:
-    def __init__(self, inner, timeout_ms: int):
+    def __init__(self, inner, timeout_ms: int, *,
+                 deadline: float | None = None,
+                 cancel: threading.Event | None = None):
         self._inner = inner
-        self.g = _TimedGraph(inner.g, timeout_ms)
+        if deadline is None:
+            deadline = time.monotonic() + max(
+                1, min(600_000, int(timeout_ms))) / 1000.0
+        self.g = _TimedGraph(
+            inner.g, timeout_ms, deadline=deadline, cancel=cancel)
 
     def close(self):
         return None
@@ -432,15 +533,18 @@ def observe_graph_readonly(
         measure_spine_connectedness,
     )
 
+    _raise_if_observation_cancelled()
     listed = _list_graph_names_write_free()
     if listed is None:
         return Observation("unavailable", "graph_probe_failed")
     if graph.graph_namespace not in listed:
         return Observation("unavailable", "graph_not_listed")
 
+    _raise_if_observation_cancelled()
     guard = _graph_identity_guard(cp, graph)
     if guard is not None:
         return guard
+    _raise_if_observation_cancelled()
 
     proj = None
     try:
@@ -450,7 +554,16 @@ def observe_graph_readonly(
         proj = _open_write_free_projection(graph.graph_namespace)
         read_proj = proj
         deadline_s = _OBSERVATION_TIMEOUT_CTX.get()
-        if deadline_s is not None and float(deadline_s) > 0:
+        budget = _OBSERVATION_BUDGET_CTX.get()
+        if budget is not None:
+            timeout_ms = max(
+                1, min(600_000, int(float(deadline_s) * 1000))
+                if deadline_s is not None and float(deadline_s) > 0
+                else max(1, int((budget.deadline - time.monotonic()) * 1000)))
+            read_proj = _TimedObservationProjection(
+                proj, timeout_ms,
+                deadline=budget.deadline, cancel=budget.cancel)
+        elif deadline_s is not None and float(deadline_s) > 0:
             timeout_ms = max(1, min(600_000, int(float(deadline_s) * 1000)))
             read_proj = _TimedObservationProjection(proj, timeout_ms)
         spend = _read_monthly_spend_usd(read_proj, now)
@@ -580,23 +693,34 @@ def _run_observation_bounded(
     is IGNORED (its future has no completion side effect), so the sweep moves
     to the next graph with no late state overwrite and no unbounded threads.
     """
+    timeout_s = max(0.0, float(timeout_s))
+    deadline = time.monotonic() + timeout_s
+    cancel = threading.Event()
+    budget = _ObservationBudget(deadline=deadline, cancel=cancel)
+
     def _call():
-        token = _OBSERVATION_TIMEOUT_CTX.set(timeout_s)
+        timeout_token = _OBSERVATION_TIMEOUT_CTX.set(timeout_s)
+        budget_token = _OBSERVATION_BUDGET_CTX.set(budget)
         try:
             return observer(graph, step_now, cp)
         finally:
-            _OBSERVATION_TIMEOUT_CTX.reset(token)
+            _OBSERVATION_BUDGET_CTX.reset(budget_token)
+            _OBSERVATION_TIMEOUT_CTX.reset(timeout_token)
 
     try:
         future = _OBSERVATION_POOL.submit(_call)
     except RuntimeError:
         return Observation("unavailable", "observation_pool_exhausted")
-    done, _ = concurrent.futures.wait([future], timeout=timeout_s)
+    remaining = max(0.0, deadline - time.monotonic())
+    done, _ = concurrent.futures.wait([future], timeout=remaining)
     if not done:
+        cancel.set()
         future.add_done_callback(_consume_future_exception)
         return Observation("unavailable", "observation_timeout")
     try:
         result = future.result()
+    except _ObservationCancelled:
+        return Observation("unavailable", "observation_timeout")
     except Exception as exc:  #  - per-graph guard
         return Observation("failed", type(exc).__name__)
     return result if isinstance(result, Observation) else Observation(
@@ -809,7 +933,7 @@ def run_due_sweep(
             (graph.org_id, graph.graph_id, graph.graph_namespace))
         if entry is None or entry.get("overdue"):
             return
-        if entry.get("bucket") not in ("unknown", "failed"):
+        if entry.get("bucket") not in ("unknown", "failed", "capped"):
             return
         # The pre-sweep snapshot's lease_live and local overdue_after are NOT
         # authoritative at claim time. Compare raw lease expiry against the
@@ -830,7 +954,8 @@ def run_due_sweep(
         updated.update({
             "overdue": True,
             "owner": owner_name,
-            "next_retry_at": at_now.isoformat(),
+            "next_retry_at": _next_retry_at_iso(
+                _parse_iso_dt(entry.get("due_at")), at_now),
         })
         report = {
             "window_start": (at_now - timedelta(seconds=window)).isoformat(),
@@ -1069,6 +1194,7 @@ _SCHEDULE_COLUMNS = [
     "graph_id",
     "graph_namespace",
     "due_at",
+    "observation_due_at",
     "window_seconds",
     "claim_token",
     "claimed_by",
@@ -1166,6 +1292,13 @@ def _parse_iso_dt(value: object) -> datetime | None:
     except ValueError:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _next_retry_at_iso(due_dt: datetime | None, ref_now: datetime) -> str:
+    """Actual next retry: the retry clock when future, else due now."""
+    if due_dt is not None and due_dt > ref_now:
+        return due_dt.isoformat()
+    return ref_now.isoformat()
 
 
 def _coverage_bucket(
@@ -1269,12 +1402,16 @@ def observation_window_report(
     schedule outcome: completed_empty / completed_observed / capped / failed /
     unknown. ``unknown`` (no observation outcome in the window, or a roster
     graph with no schedule row at all) is DISTINCT from ``overdue``: overdue
-    requires ONE FULL WINDOW PAST DUE (#17644) —
+    requires ONE FULL WINDOW PAST the independent daily observation deadline
+    (#17957) — never the retry clock (``due_at`` advances on failures):
 
-        due_base = schedule.due_at when a valid schedule row exists,
-                   else eligibility.first_seen_at (never scheduled);
-        overdue  <=> now >= due_base + window
-                    and no live lease and the window outcome is unknown/failed.
+        observation_due_at = schedule.observation_due_at when present,
+                             else last_completed_at + window (legacy rows),
+                             else eligibility.first_seen_at (never completed/
+                             never scheduled);
+        overdue  <=> now >= observation_due_at + window
+                    and no live lease and the window outcome is not a
+                    successful completed observation.
 
     Every overdue entry carries the accountable owner and the next retry
     instant. Eligibility anchors are durably recorded for missing graphs from
@@ -1364,31 +1501,41 @@ def observation_window_report(
         lease_live = False
         due_dt = None
         lease_dt = None
+        last_completed_dt = None
+        obs_due_dt = None
         if row is not None:
             lease_dt = _parse_iso_dt(row.get("lease_expires_at"))
             lease_live = lease_dt is not None and lease_dt > ref_now
             due_dt = _parse_iso_dt(row.get("due_at"))
+            last_completed_dt = _parse_iso_dt(row.get("last_completed_at"))
+            obs_due_dt = _parse_iso_dt(row.get("observation_due_at"))
         anchor = anchors.get(key)
         eligible_since = (
             anchor.get("first_seen_at") if anchor is not None else None)
-        # One full window PAST DUE: schedule due_at when scheduled, else the
-        # durable eligibility anchor for a never-scheduled graph.
-        due_base = due_dt if due_dt is not None else eligible_since
+        # #17957: the missed-observation clock is independent of retry
+        # backoff. Only a successful observation advances observation_due_at.
+        if row is None:
+            daily_due = eligible_since
+        elif obs_due_dt is not None:
+            daily_due = obs_due_dt
+        elif last_completed_dt is not None:
+            daily_due = last_completed_dt + timedelta(seconds=window)
+        elif eligible_since is not None:
+            daily_due = eligible_since
+        else:
+            daily_due = due_dt
         overdue_after = (
-            due_base + timedelta(seconds=window)
-            if due_base is not None else None
+            daily_due + timedelta(seconds=window)
+            if daily_due is not None else None
         )
         overdue = bool(
-            bucket in ("unknown", "failed")
+            bucket in ("unknown", "failed", "capped")
             and not lease_live
             and not row_missing_partial
             and overdue_after is not None
             and ref_now >= overdue_after
         )
-        if due_dt is not None and due_dt > ref_now:
-            next_retry_at = due_dt.isoformat()
-        else:
-            next_retry_at = ref_now.isoformat()
+        next_retry_at = _next_retry_at_iso(due_dt, ref_now)
         entries.append({
             "org_id": graph.org_id,
             "graph_id": graph.graph_id,
@@ -1403,6 +1550,8 @@ def observation_window_report(
             "last_applied": None if row is None else row.get("last_applied"),
             "attempts": None if row is None else row.get("attempts"),
             "due_at": None if due_dt is None else due_dt.isoformat(),
+            "observation_due_at": (daily_due.isoformat()
+                                   if daily_due is not None else None),
             "eligible_since": (eligible_since.isoformat()
                                if eligible_since is not None else None),
             "overdue_after": (overdue_after.isoformat()

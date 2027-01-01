@@ -1007,6 +1007,9 @@ The body carries
             "code": "capture_capacity_saturated", "retry_after": 30,
             "intake": {"enabled": true, "accepted": 0, "completed": 0, "failed": 0,
                        "rearmed": 0, "deferred": 0, "enrolled": 0,
+                       "accept_failures": 0,
+                       "last_accept_failure_at": null,
+                       "last_accept_failure_code": null,
                        "rearm_failures": 0,
                        "last_failure_at": null, "last_failure_code": null,
                        "last_failure_status": null},
@@ -1028,7 +1031,15 @@ tenants; the full text is in the drain's server-side log line, #14707 review F1)
 terminal — a row parked on an org condition (quota, recording off) is put back in the queue after
 `CAPTURE_INTAKE_REARM_AFTER_S` (30 min for the first three re-arms, then the single slow tier
 `CAPTURE_INTAKE_REARM_SLOW_AFTER_S`, 6 h — two tiers, measured from `failed_at`, not a doubling curve). `deferred` counts
-conditions requeued WITHOUT spending an attempt (a busy box, not a broken item) and `enrolled` counts
+conditions put back WITHOUT spending an attempt (a busy box, not a broken item) — and read it as a
+DEFERRAL EVENT count, not a turn count: a drain pass that yields under host pressure bumps it without
+claiming or requeuing any row (one tenant + a 60 s sweep climbs it about once a minute while
+`completed` stays flat, which is the signature of a saturated host; #17817). `accept_failures` /
+`last_accept_failure_at` / `last_accept_failure_code` are the over-capacity ACCEPT door's own fault
+channel: a `503 capture_intake_unavailable` that could not land a `202`, counted separately from
+`failed` (which counts PARKED drain items) and published as a curated class only — so `accepted: 0`
+beside breached `/v1/sessions` requests reads as "the door ran and failed" rather than "the door
+never ran". `enrolled` counts
 accepted turns recovered from the staging volume by the recovery pass — a non-zero `enrolled` means a
 queue index was lost (a rebuild, a restart) and the bodies rebuilt it. A parked turn is also answerable
 per tenant at the `status_url` the `202` returned (`extraction.phase: "failed"` with a scrubbed reason
@@ -1040,6 +1051,19 @@ not store faults — this is the counter that separates them.
 ⛔ **It is REPORTED, never folded into `status`** — the same rule as `wait_bound_breaches`. A full
 gate refuses `POST /v1/sessions` while every other route (including `/health`) is healthy; restarting
 the process would neither drain the extractions holding the slots nor clear a burst of arrivals.
+
+**`/health.capture_stages` (#17817, Task 8)** is the capture ACK path's own stage attribution — the
+`write_stages` block only sees the RECORD side, so a `record_write` p95 of ~2 s beside a caller-visible
+10 s ack could not say where the rest went. It carries a bounded rolling window (`n` cumulative;
+p50/p95/max from the latest 128 samples) for: `impl_entry` (transport budget already spent when the
+handler reached the capture door), `capture_total` / `gate_only_total` (the door's own wall time,
+one POPULATION per door arm so a fast passing preflight and a full capture never share one
+percentile window; `errors` counts refusals and errors — the gate_only SUCCESS sentinel is not an
+error), `gates` / `gates_preflight` (entry gates to the first-write
+boundary), and per record leg `session_queue` / `session_run`, `event_queue` / `event_run`,
+`source_queue` / `source_run` plus `embedding_run` — the QUEUE half being the capture-write pool's
+wait before the worker starts (shared by 16 admitted captures against 4 workers). Additive and
+reported only, never folded into `status`.
 
 Four properties, because each is a different misread:
 
@@ -1394,7 +1418,13 @@ The body carries
                            "collect_ms":{"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
                            "wait_ms":   {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
                            "encode_ms": {"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
-                           "batch_size":{"n": 0, "window": 0, "p50": null, "p95": null, "max": null}},
+                           "batch_size":{"n": 0, "window": 0, "p50": null, "p95": null, "max": null},
+                           "query_cache": {"entries": 0, "bytes": 0,
+                                           "max_entries": 512, "max_bytes": 10000000,
+                                           "ttl_s": 300.0, "cache_hits": 0,
+                                           "cache_misses": 0, "evictions": 0,
+                                           "expired": 0},
+                           "adaptive_zero_timer_batches": 0},
                "latency_stale": false,
                "backings": {"inprocess": {"max_wait_ms": 0.0,  "selected": true,
                                           "latency": null, "latency_stale": false},
@@ -1423,16 +1453,23 @@ and the write lane alone yields under host CPU overload (`cpu-steal` / `cgroup-t
 `load-above-cpus`) for at most `TORTOISE_EMBED_WRITE_YIELD_MS` on the collector condition variable.
 Its counters/timings never mix into the query-only `latency` block.
 
-**`write_lane.async_queue` (#16529) is the bounded async write-embedding queue's additive
+**`write_lane.async_queue` (#16529, extended #17955) is the bounded async write-embedding queue's additive
 block**, nested inside `write_lane` so `_EMBED_SEAM_HEALTH_KEYS` is unchanged. It is OFF by
 default (`enabled: false`, the synchronous write path is byte-for-byte untouched). With
 `TORTOISE_EMBED_WRITE_ASYNC=1` the derived `:Subject` / `:Object` folds defer their encode
 to one daemon consumer draining through `encode_texts` (so queries still preempt, chunks
 stay bounded, the host-overload yield still applies, and `TORTOISE_EMBED_WRITE_BACKING=external`
-still serves writes off the shared query collector). ⚠️ **Scope — the derived graph fold only.**
-When the record is armed, the record's own derived `object`/`subject` column
-(`record_writer.derived_embedding_columns`) is NOT deferred by this slice: it still encodes on
-the live record write. The async hook defers the derived graph fold only. The deferred submission happens AFTER the
+still serves writes off the shared query collector). **#17955 extends the deferred set to the
+record's DERIVED embedding columns** for `SubjectAdded`, `ObjectRegistered`, and `EventRecorded`
+when the record owns the vector (the graph mirror is retired) and the `#5008` text gate admits it:
+the record row is written with `embedding = NULL` first and a post-commit async job lands the
+vector through a tenant-scoped, freshness-guarded `UPDATE`, metered on
+`async_queue.enqueued/completed/failed`. ⚠️ **Required-sync residual, deliberate:** `:Point`
+truth vectors (`PointAdded`/`OperatorAdded`/`TurnsRecorded`) and `PointRevised` stay synchronous
+because #5004 presence-is-ownership, #4194 capture read-your-writes, and #4208 revise semantics
+require the vector before the write returns; `DocumentCreated`/`SourceCreated`/`SourceVersioned`
+also stay synchronous because a source URL-variant/owner write resolves to a different row key
+than the raw record key. The audit is recorded on #17955. The deferred submission happens AFTER the
 derived fold's `MERGE`, so the deferred write finds its node; a process-local per-node write
 generation lets a synchronous fallback bump the counter so an older deferred vector skips the
 overwrite rather than clobbering it (cross-process writes are not covered by that guard). The queue is
@@ -1514,8 +1551,16 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WRITE_CHUNK_SIZE` | `8` | Max texts per write chunk, clamped `1..TORTOISE_EMBED_MAX_BATCH`. |
 | `TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE` | on | Yield the write lane under host CPU starvation (`cpu-steal`, `cgroup-throttled`, `load-above-cpus`); never throttles queries. Monitoring errors fail open. |
 | `TORTOISE_EMBED_WRITE_YIELD_MS` | `250` | Bounded per-chunk host-overload yield; an arriving query wakes it immediately. |
-| `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529); unset/falsy preserves the synchronous write default. Only derived `:Subject`/`:Object` folds defer; record-truth vectors are never deferred, and the record's derived object/subject column still encodes inline when the record is armed. |
+| `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529/#17955); unset/falsy preserves the synchronous write default. Deferred: derived `:Subject`/`:Object` folds and (when the graph mirror is retired and the #5008 gate allows the text) the record's derived `subject`/`object`/`event` columns. Point truth, turns, PointRevised, and source/document columns remain synchronous — see §4.1.1e. |
 | `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`) and the fold answers with a synchronous encode (no repair hint for that submit-time decline — §4.1.1e). |
+| `TORTOISE_EMBED_QUERY_CACHE_MAX_ENTRIES` | `512` | Bounded query-embed LRU/TTL cache entry cap (#17955). Keyed by backing identity (URL/model/format/pooling or local model identity) + whitespace-normalised query; a hit answers with no network RTT. |
+| `TORTOISE_EMBED_QUERY_CACHE_TTL_S` | `300` | TTL for a cached query embedding; `0` disables caching. |
+| `TORTOISE_EMBED_QUERY_CACHE_MAX_BYTES` | `10000000` | Estimated-memory cap for the query-embed cache (RSS bound). |
+| `TORTOISE_EMBED_COALESCE_IDLE_BATCHES` | `3` | Consecutive singleton query batches before adaptive zero-timer firing removes the fixed collection window; a multi-ticket batch resets it (`0` disables). |
+| `TORTOISE_EMBED_EXTERNAL_CONNECT_TIMEOUT_S` | `2` | Connect-timeout ceiling for external HTTP embed calls (always additionally capped by the remaining request budget). |
+| `TORTOISE_EMBED_EXTERNAL_CIRCUIT_FAILURES` | `3` | Consecutive eligible external failures/timeouts before the circuit opens (`0` disables); an open circuit fails fast with no network call and recovers after a half-open probe. |
+| `TORTOISE_EMBED_EXTERNAL_CIRCUIT_COOLDOWN_S` | `5` | Seconds an open external circuit refuses calls before allowing a probe. |
+| `TORTOISE_EMBED_EXTERNAL_FAST_DECLINE_S` | `0.15` | Remaining query-embed budget below which an external call declines fast WITHOUT opening a request (cache hit still wins); calibrated above the measured ~139 ms p50 external RTT. `0` disables. |
 
 All of them are re-read **per call**, so a test or an in-process bulk job can retarget the seam
 without a restart — except `TORTOISE_EMBED_WRITE_QUEUE_MAX`, which is read when the process-wide

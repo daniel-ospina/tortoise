@@ -208,6 +208,10 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # #9066: `_seed_established_spine_graph` is reused by five tests; same
     # per-path redirect derivation as test_website_seed above.
     "test_w3a_business_spine_ui.py": {"w3a_spine": "redirect-derived per-path"},
+    # #17659/#17694: `_open(tmp_path)` is reused across 100+ tests; keeping the
+    # non-test literal preserves the URI redirect's per-path derivation instead
+    # of collapsing every test in the file onto one server graph.
+    "test_17659_consolidation_recovery.py": {"worker17659": "redirect-derived per-path"},
     # 2026-08-28 merge-reconciliation: #1785/#1816 files use the 'registry'
     # literal (session/extraction tests) — routed so the markers gate passes
     # repo-wide.
