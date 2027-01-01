@@ -3901,6 +3901,22 @@ assert len(_SECRET_RULE_HINTS) == len(_SECRET_SHAPES), (
     "_SECRET_RULE_HINTS must stay index-aligned with _SECRET_SHAPES"
 )
 
+#: Python `re.IGNORECASE` folds three non-ASCII characters onto ASCII letters
+#: that `str.lower()` does NOT: ``İ`` (U+0130) and ``ı`` (U+0131) onto ``i``,
+#: and ``ſ`` (U+017F) onto ``s``. The hint prefilter must fold AT LEAST as
+#: widely as `re`'s own case-insensitive matching, or a credential spelled with
+#: one of them would skip its rule and leak (found in #18021 review). Translate
+#: BEFORE `lower()` so the search copy is a superset of every `(?i)` rule's
+#: matching; a case-sensitive rule only pays an extra hit.
+_PREFILTER_CASE_MAP = str.maketrans({
+    "\u0130": "i", "\u0131": "i", "\u017f": "s",
+})
+
+
+def _prefilter_fold(text: str) -> str:
+    """The lowercase search copy the hint prefilter matches against."""
+    return text.translate(_PREFILTER_CASE_MAP).lower()
+
 #: Every kind the table can emit — the acceptance surface #4911 requires a test
 #: to cover, one sample value per entry. Ordered as the table is applied.
 CREDENTIAL_KINDS: tuple[str, ...] = tuple(
@@ -3956,10 +3972,10 @@ def _redact_secrets(
         return text, {}
     counts: dict[str, int] = {}
     out = text
-    # The per-rule anchors are checked against the CURRENT text's lowercase —
+    # The per-rule anchors are checked against the CURRENT text's folded copy —
     # recomputed after a rule rewrites `out`, so a replacement string can never
     # hide a later rule's required literal from its own prefilter.
-    lowered = out.lower()
+    lowered = _prefilter_fold(out)
     for (kind, pattern, repl), hints in zip(
             _SECRET_SHAPES, _SECRET_RULE_HINTS, strict=True):
         if hints and not any(hint in lowered for hint in hints):
@@ -3975,7 +3991,7 @@ def _redact_secrets(
             out, n = _replace_spans(out, spans, _REDACTION_VALUE.format(kind=kind))
         if n:
             counts[kind] = counts.get(kind, 0) + n
-            lowered = out.lower()
+            lowered = _prefilter_fold(out)
     return out, counts
 
 
