@@ -123,7 +123,7 @@ strictness, the second from the ordered comparison the door uses (`#17918`):
   ordered comparison is what stops a reversed-role pair (*"Alice does supervise
   Bob"* / *"Bob does not supervise Alice"*) from being announced as a NAND.
 
-✅ The OTHER gap this section carried — contractions — is now CLOSED, and by the fix
+✅ The THIRD gap this section carried — contractions — is now CLOSED, and by the fix
 this paragraph named rather than by a drive-by: `#15645` expands contractions in the
 SHARED tokeniser (`CONTRACTIONS` + the general `n't` arm, applied by `_tokenise`, which
 feeds `_content_tokens`), so `can't` is `can · not` for every cue consumer instead of

@@ -418,7 +418,7 @@ NAND_BATCH = {
 #:
 #: ⛔ ``NAND_BATCH`` above is NOT one: its two answers are two DIFFERENT
 #: statements — after a one-sided negation cue is removed the remainders are still
-#: different, so no token set can decide it (``answer_overlap`` is not the test:
+#: different, so no token comparison can decide it (``answer_overlap`` is not the test:
 #: the minimal pair below is equally disjoint and IS decided). The arm that used
 #: to fire on it fired on *"the answers differ"*, which is true of any two
 #: different sentences. Measured over ``#14911``'s corpus: 5 firings, 3 of them in

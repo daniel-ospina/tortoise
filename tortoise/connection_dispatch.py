@@ -7345,9 +7345,10 @@ def stated_opposition(text_a: object, text_b: object, *,
     takes raw STATEMENTS and has no subject vocabulary, so it is STRICTER. Measured
     divergence: *"Renewal is replaceable"* / *"The Acme renewal is not replaceable"*
     is ``contradiction`` inside a scope and ``False`` here. That is a known recall
-    gap (with contractions, one of two named in
-    `docs/evidence/15452-write-door-nand/README.md`) — it is not "the same rule"
-    and must not be described as such.
+    gap (the first of the two OPEN gaps named in
+    `docs/evidence/15452-write-door-nand/README.md`; the third gap there,
+    contractions, is closed) — it is not "the same rule" and must not be
+    described as such.
 
     ⛔ WHY THIS EXISTS AS A SEAM RATHER THAN A BOOLEAN IN ONE CALLER (``#15452``).
     The write door carried its OWN, second contradiction rule — a substring test
