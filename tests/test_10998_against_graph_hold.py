@@ -378,6 +378,78 @@ class TestAgainstGraphHold:
             "identity": 0, "against_graph": 0}
 
 
+class TestReviewRegressions:
+    """Regressions surfaced by the fresh-context review on PR #18015."""
+
+    @staticmethod
+    def _derived_keys(embed: dict) -> list[str]:
+        queries = v2._derive_queries(embed, "")
+        return [k for leg, qs in queries.items() for q in qs
+                if (k := v2._query_key(leg, q))]
+
+    def test_an_over_cap_point_still_uses_its_derived_query_key(self):
+        content = "start " + "a" * 900 + " " + "x" * 300 + " end"
+        assert len(content) > 1000
+        embed = _embed(points=[{"content": content, "pointKind": "statement"}])
+        derived = self._derived_keys(embed)
+        assert derived
+        result = v2.execute_embed(
+            embed, _armed_lookup(derived=derived, ran=[]), session_id="s1")
+        assert result["payload"]["points"] == []
+        assert len(_held_against_graph(result)) == 1, result["held"]
+        assert result["stats"]["held_against_graph"] == 1
+
+    def test_an_over_cap_event_still_uses_its_derived_query_key(self):
+        content = "event start " + "b" * 900 + " " + "y" * 300 + " event end"
+        assert len(content) > 1000
+        embed = _embed(events=[{"content": content}])
+        derived = self._derived_keys(embed)
+        assert derived
+        result = v2.execute_embed(
+            embed, _armed_lookup(derived=derived, ran=[]), session_id="s1")
+        assert result["payload"]["events"] == []
+        assert len(_held_against_graph(result)) == 1, result["held"]
+        assert result["stats"]["held_against_graph"] == 1
+
+    def test_a_case_variant_subject_kind_checks_the_leg_that_was_derived(self):
+        embed = _embed(entities=[{"name": "Beta Team", "kind": "core:Team"}])
+        derived = self._derived_keys(embed)
+        assert derived
+        result = v2.execute_embed(
+            embed, _armed_lookup(derived=derived, ran=[]), session_id="s1")
+        assert result["payload"]["entities"] == []
+        assert len(_held_against_graph(result)) == 1, result["held"]
+        assert result["stats"]["held_against_graph"] == 1
+
+    def test_a_same_named_committed_sibling_keeps_its_references(self):
+        embed = _embed(
+            entities=[
+                {"name": "Shared", "kind": "core:project"},
+                {"name": "Shared", "kind": "core:team"},
+            ],
+            points=[{
+                "content": "a claim about Shared",
+                "pointKind": "statement",
+                "about_entities": ["Shared"],
+                "slots": {"subject": [{"name": "Shared",
+                                       "kind": "core:team"}]},
+            }],
+            operators=[{"src": "Shared", "dst": "a claim about Shared",
+                        "op_type": "IMPL"}])
+        derived = self._derived_keys(embed)
+        ran = [k for k in derived if k.startswith("subject:")
+               or k.startswith("point:")]
+        result = v2.execute_embed(
+            embed, _armed_lookup(derived=derived, ran=ran), session_id="s1")
+        assert [e["name"] for e in result["payload"]["entities"]] == ["Shared"]
+        assert len(_held_against_graph(result)) == 1, result["held"]
+        committed = result["payload"]["points"][0]
+        assert committed["about_entities"] == ["Shared"], committed
+        assert committed.get("slots"), committed
+        assert result["stats"]["held_entity_refs_stripped"] == 0
+        assert result["stats"]["held_entity_operators_dropped"] == 0
+
+
 class TestPerItemClassifierRaise:
     def test_H10_point_loop_raise_holds_only_that_candidate(self, monkeypatch):
         original = dedup_service.classify_consolidation

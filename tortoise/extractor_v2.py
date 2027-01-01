@@ -19556,6 +19556,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         supersedes_collected = bool(supersedes_ref and supersedes_ref
                                     not in ("null", "None", ""))
         _entity_leg = _leg_for_entity_kind(kind)
+        # ⛔ The query KEY is the one `_derive_queries` built: it routes on the
+        # RAW model kind (`#5202` canonicalises the spelling AFTER derivation).
+        # Using the canonical leg here made a case-variant Subject kind ask
+        # `subject:...` against a lookup that derived `object:...`, so
+        # `owed_but_unrun` missed the owed query and committed unchecked.
+        _derive_entity_leg = _leg_for_entity_kind(e.get("kind"))
         try:
             existing, match_mode = _find_existing_entity(
                 idx["entities"], name, kind,
@@ -19566,8 +19572,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"(lookup raised {type(_exc).__name__}: {_exc})")
             _record_against_graph_hold(
                 "entities", content=name, ref=name, where=f"entity '{name}'",
-                reason=_reason, leg=_entity_leg, item=e)
-            _ag_held_surfaces.add(_norm(name))
+                reason=_reason, leg=_derive_entity_leg, item=e)
             _ag_held_entity_names.add(name)
             if supersedes_collected:
                 warnings.append(
@@ -19627,14 +19632,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if (not existing and match_mode != "ambiguous" and _ag_armed
                 and _failure_policy.owed_but_unrun(
                     search,
-                    _query_key(_entity_leg,
-                               _candidate_query_text(_entity_leg, name)))):
+                    _query_key(_derive_entity_leg,
+                               _candidate_query_text(_derive_entity_leg, name)))):
             # #10998: the absence-concluding ADD arm is held when this
             # candidate's own against-graph query was owed and did not run.
             _record_against_graph_hold(
                 "entities", content=name, ref=name, where=f"entity '{name}'",
-                reason=_ag_hold_reason, leg=_entity_leg, item=e)
-            _ag_held_surfaces.add(_norm(name))
+                reason=_ag_hold_reason, leg=_derive_entity_leg, item=e)
             _ag_held_entity_names.add(name)
             if supersedes_collected:
                 warnings.append(
@@ -19667,8 +19671,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             link_before_create.append(_failure_policy.created_record(
                 f"entity '{name}'",
                 query_ran=_candidate_covered(
-                    search, _entity_leg,
-                    _candidate_query_text(_entity_leg, name))))
+                    search, _derive_entity_leg,
+                    _candidate_query_text(_derive_entity_leg, name))))
         lifecycle = str(e.get("lifecycle", "") or "").strip()
         # #2164 (final-review P2): the warning must not lie. The Layer-1
         # payload (entities merge by (name, kind) — there is no Object
@@ -19797,10 +19801,18 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     #
     # ⛔ Non-mutating: carriers this pass does not touch stay byte-identical and
     # `embed_list` itself is never rewritten in place (the caller still owns it).
+    _surviving_entity_norms = {
+        _norm(str(e.get("name") or "")) for e in payload_entities}
+    _ag_held_entity_norms = {
+        _norm(n) for n in _ag_held_entity_names
+        if _norm(n) not in _surviving_entity_norms}
+    _effective_ag_held_entity_names = {
+        n for n in _ag_held_entity_names if _norm(n) in _ag_held_entity_norms}
     held_refs_stripped = 0
     held_operators_dropped = 0
-    if _entity_holds or _ag_held_entity_names:
-        _held_names: set[str] = set(_entity_holds) | set(_ag_held_entity_names)
+    if _entity_holds or _effective_ag_held_entity_names:
+        _held_names: set[str] = (set(_entity_holds)
+                                 | set(_effective_ag_held_entity_names))
         _kept_events, _ev_stripped = _strip_carriers(
             embed_list.get("events"), _held_names)
         _kept_points, _pt_stripped = _strip_carriers(
@@ -19909,6 +19921,10 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if not isinstance(ev, dict):
             warnings.append(f"non-dict event entry {ev!r} skipped")
             continue
+        # ⛔ The query key is built from the SAME pre-clamp value
+        # `_derive_queries` used (`#10998` review: a >1000-char event whose
+        # key was asked post-clamp missed its derived key and committed).
+        _event_query_text = _candidate_query_text("event", ev.get("content"))
         content = str(ev.get("content", "")).strip()[:_MAX_CONTENT]
         if not content:
             continue
@@ -19951,8 +19967,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             if (_ag_armed
                     and _failure_policy.owed_but_unrun(
                         search,
-                        _query_key("event",
-                                   _candidate_query_text("event", content)))):
+                        _query_key("event", _event_query_text))):
                 _record_against_graph_hold(
                     "events", content=content,
                     ref=str(ev.get("ref") or content), where="event",
@@ -19962,7 +19977,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             link_before_create.append(_failure_policy.created_record(
                 f"event '{content[:60]}'",
                 query_ran=_candidate_covered(
-                    search, "event", _candidate_query_text("event", content))))
+                    search, "event", _event_query_text)))
         event_ids[n] = eid
         ev_entry = {
             "id": eid, "eventKind": ekind.rsplit(":", 1)[-1] if ":" in ekind else ekind,
@@ -20688,17 +20703,22 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                                 "value change)"})
         else:
             reason = "NEW"
+            # ⛔ The queried candidate is the PRE-write text: `_derive_queries`
+            # ran on the raw content, before `_write_span` clamped it to
+            # `_MAX_CONTENT` and before `_retain_dropped_state_value` rewrote
+            # it. Asking about the written text missed the derived key for a
+            # >1000-char or retained point and committed unchecked (#10998
+            # review).
+            _point_query_text = _candidate_query_text("point", _raw_content)
             if (_ag_armed
                     and _failure_policy.owed_but_unrun(
-                        search,
-                        _query_key("point",
-                                   _candidate_query_text("point", content)))):
+                        search, _query_key("point", _point_query_text))):
                 _hold_point_against_graph(p, content, _ag_hold_reason)
                 continue
             link_before_create.append(_failure_policy.created_record(
                 f"point '{content[:60]}'",
                 query_ran=_candidate_covered(
-                    search, "point", _candidate_query_text("point", content))))
+                    search, "point", _point_query_text)))
         # #2552 (op_04): collect an explicit point-level ``supersedes`` ref
         # (the DECISION-REVERSAL channel — a NEW decision/claim replaces a
         # prior-session one). Resolution runs after the loop against the S3
@@ -20968,7 +20988,9 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if not content:
             return ""
         if (_norm(content) in _ag_held_surfaces
-                or _norm(str(ref or "")) in _ag_held_surfaces):
+                or _norm(str(ref or "")) in _ag_held_surfaces
+                or _norm(content) in _ag_held_entity_norms
+                or _norm(str(ref or "")) in _ag_held_entity_norms):
             # #10998: the ref names an item this run already HELD because its
             # against-graph check did not complete — minting it here would put
             # the Point the hold withheld back into the payload one step later.
