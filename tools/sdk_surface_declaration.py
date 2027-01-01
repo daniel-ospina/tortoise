@@ -6,7 +6,7 @@ WHAT IT CHECKS
     tool reconciles that declaration against the two things it can be wrong about, in BOTH
     directions each:
 
-      1. THE OWNER'S DOCUMENT (`docs/product/beta-sdk-surface.md` rows 1-37) — the contract.
+      1. THE OWNER'S DOCUMENT (`docs/product/beta-sdk-surface.md` rows 1-49) — the contract.
          A name in `__all__` that the owner did not approve, or an approved name dropped
          from `__all__`, is a CONTRACT violation. This must never be red; it is what makes
          the declaration the owner's list rather than a re-derivation.
@@ -24,7 +24,7 @@ WHY BOTH DIRECTION-2 CHECKS FAIL, HONESTLY (#10034 rework)
     pending + 140 backlog), the manifest was cut from `approved | backlog`, and "there is
     a method I never approved" became indistinguishable from "there is a method the
     migration has not removed yet" at the exact place the line has to be held. The
-    approved target has to be the 37 alone, and the gap has to be REPORTED, not absorbed.
+    approved target has to be the 49 alone, and the gap has to be REPORTED, not absorbed.
 
     So today this gate is RED — by design, with every offender named. That is the historical
     state of #4282 at draft time: 49 approved entries, 48 live methods, all 49 approved method rows
@@ -115,7 +115,7 @@ def _read(path: Path) -> str:
 def approved_from_doc(path: Path | None = None) -> list[str]:
     """The 49 approved names, read from the owner's document — the authority, not a copy.
 
-    Refuses unless the table yields rows numbered 1..37 contiguously, each with a distinct
+    Refuses unless the table yields rows numbered 1..49 contiguously, each with a distinct
     name. A partial read would make the declaration look padded (or the document look
     amended); a check that cannot read its evidence must not report success.
     """
@@ -177,7 +177,7 @@ def load_declaration(path: Path | None = None) -> dict:
     for banned in ("OFF_SURFACE", "APPROVED_PENDING"):
         if hasattr(module, banned):
             raise DeclarationUnreadable(
-                f"{path} declares `{banned}` — the declaration is the APPROVED 37 and may "
+                f"{path} declares `{banned}` — the declaration is the APPROVED 49 and may "
                 "not also carry a ledger of what exists (that would bless the surplus, "
                 "#10044). The baseline of what exists lives in "
                 f"{BASELINE_DOC.relative_to(ROOT)}."

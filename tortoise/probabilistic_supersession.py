@@ -2691,6 +2691,11 @@ def strip_hidden_supersession_props(
     if target_id and not _is_visible_to_caller(str(target_id), visibility=visibility, vis_set=vis_set):
         return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
 
+    if int(props.get("supersessionVerifications") or 0) > 0:
+        # Verification-only corroboration is hidden-attributable under a scope
+        # (mirrors read_visible_supersession_state's fail-closed rule).
+        return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+
     stored_sources = _parse_stored_sources(props.get("supersessionSources"))
     redacted_sources: list[dict[str, Any]] = []
     changed = False

@@ -17,6 +17,7 @@ from typing import Any
 
 from .memory_consolidation import (
     _is_clarify_item_visible,
+    _is_id_admitted,
     _load_visible_clarify_item,
     batch_accept_clarify_items,
     list_clarify_queue,
@@ -25,6 +26,126 @@ from .memory_consolidation import (
 from .sense_making import build_workspace_url
 
 DEFAULT_ATTENTION_CAP = 5
+
+_PROVIDER_ID_KEYS = (
+    "entity_id", "entityId", "candidate_id", "candidateId", "existing_id",
+    "target_id", "targetId", "source_id", "sourceId", "claim_id", "peer_id",
+    "dependent_id", "owner_id",
+)
+_PROVIDER_STATIC_ROUTE_TOKENS = frozenset({
+    "map", "clarify", "workspace", "supersession", "drift", "sources",
+})
+_PROVIDER_OUTPUT_KEYS = frozenset({
+    "id", "source", "kind", "title", "summary", "confidence", "impact",
+    "voi_score", "entity_ids", "owner", "routed_to", "owner_route",
+    "workspace_url", "actions", "status", "snoozed_until",
+    "requires_target", "reason", "details", "evidence", "metadata",
+    "created_at", "updated_at", "due_at", *_PROVIDER_ID_KEYS,
+})
+
+
+def _provider_route_tokens() -> frozenset[str]:
+    from .sense_making import _WORKSPACE_ROUTE_ALIASES
+
+    return _PROVIDER_STATIC_ROUTE_TOKENS | frozenset(
+        _WORKSPACE_ROUTE_ALIASES
+    ) | frozenset(_WORKSPACE_ROUTE_ALIASES.values())
+
+
+def _provider_key_is_id(key: str) -> bool:
+    return (
+        key in _PROVIDER_ID_KEYS
+        or key in ("entity_ids", "source_ids", "survivor_id", "from_id", "to_id")
+        or key.endswith("_id")
+        or (len(key) > 2 and key.endswith("Id"))
+    )
+
+
+def _provider_url_visible(url: str, *, visibility: Any = None) -> bool:
+    from urllib.parse import parse_qs, unquote, urlsplit
+
+    route_tokens = _provider_route_tokens()
+    parts = urlsplit(url)
+    path = parts.fragment or parts.path
+    query_str = parts.query
+    if "?" in path:
+        path, frag_query = path.split("?", 1)
+        query_str = f"{query_str}&{frag_query}" if query_str else frag_query
+    segments = [unquote(seg) for seg in path.split("/") if seg]
+    candidate_ids: list[str] = []
+    if "map" in segments:
+        after = segments[segments.index("map") + 1:]
+        if len(after) >= 2:
+            candidate_ids.append(after[-1])
+        elif after and after[0] not in route_tokens:
+            candidate_ids.append(after[0])
+    elif segments and segments[-1] not in route_tokens:
+        candidate_ids.append(segments[-1])
+    query = parse_qs(query_str)
+    for key, values in query.items():
+        if key == "graph":
+            continue
+        if _provider_key_is_id(key) or key == "entity":
+            candidate_ids.extend(values)
+    for token in candidate_ids:
+        if token in route_tokens:
+            continue
+        if not _is_id_admitted(token, visibility=visibility):
+            return False
+    return True
+
+
+def _provider_nested_ids_visible(value: Any, *, visibility: Any = None) -> bool:
+    if isinstance(value, Mapping):
+        for key, val in value.items():
+            if _provider_key_is_id(str(key)):
+                vals = val if isinstance(val, (list, tuple)) else [val]
+                if any(
+                    isinstance(item, str) and item
+                    and not _is_id_admitted(item, visibility=visibility)
+                    for item in vals
+                ):
+                    return False
+            if (
+                key == "workspace_url" and isinstance(val, str) and val
+                and not _provider_url_visible(val, visibility=visibility)
+            ):
+                return False
+            if not _provider_nested_ids_visible(val, visibility=visibility):
+                return False
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if not _provider_nested_ids_visible(item, visibility=visibility):
+                return False
+    return True
+
+
+def _provider_item_visible(item: Mapping[str, Any], *, visibility: Any = None) -> bool:
+    """Provider rows pass the same scope rules and cannot smuggle extra ids."""
+    if not _is_clarify_item_visible(item, visibility=visibility):
+        return False
+    return _provider_nested_ids_visible(item, visibility=visibility)
+
+
+def _project_provider_item(
+    row: Mapping[str, Any], name: str, actions: Sequence[str],
+) -> dict[str, Any]:
+    item = {k: v for k, v in row.items() if k in _PROVIDER_OUTPUT_KEYS}
+    item.setdefault("source", name)
+    item.setdefault("kind", name)
+    item.setdefault("title", item.get("summary") or item.get("id"))
+    item["actions"] = list(actions)
+    item.setdefault("owner", None)
+    item.setdefault("routed_to", item.get("owner"))
+    item.setdefault(
+        "owner_route",
+        {"owner": item.get("owner"), "basis": "provider", "queue": name},
+    )
+    item.setdefault("confidence", 0.0)
+    item.setdefault("impact", 0.0)
+    item.setdefault("voi_score", 0.0)
+    item.setdefault("entity_ids", [])
+    return item
 
 #: ``name -> {"lister": fn, "confirm": fn|None, "snooze": fn|None}``
 _ATTENTION_SOURCES: dict[str, dict[str, Any]] = {}
@@ -167,25 +288,11 @@ def _provider_items(
         for row in rows or ():
             if not isinstance(row, Mapping):
                 continue
-            item = dict(row)
-            item.setdefault("source", name)
-            item.setdefault("kind", name)
-            item.setdefault("title", item.get("summary") or item.get("id"))
-            item["actions"] = list(available_actions)
-            item.setdefault("owner", None)
-            item.setdefault("routed_to", item.get("owner"))
-            item.setdefault(
-                "owner_route",
-                {"owner": item.get("owner"), "basis": "provider",
-                 "queue": name},
-            )
-            item.setdefault("confidence", 0.0)
-            item.setdefault("impact", 0.0)
-            item.setdefault("voi_score", 0.0)
-            item.setdefault("entity_ids", [])
-            if not _is_clarify_item_visible(item, visibility=visibility):
+            if not _provider_item_visible(row, visibility=visibility):
                 continue
-            out.append(item)
+            out.append(
+                _project_provider_item(row, name, available_actions)
+            )
     return out, errors
 
 
@@ -275,7 +382,7 @@ def _find_provider_item(
             if str(row.get("id") or "") != str(item_id):
                 continue
             candidate = dict(row)
-            if not _is_clarify_item_visible(candidate, visibility=visibility):
+            if not _provider_item_visible(candidate, visibility=visibility):
                 continue
             return name, candidate
     return None

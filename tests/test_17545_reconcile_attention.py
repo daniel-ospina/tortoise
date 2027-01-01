@@ -863,7 +863,10 @@ def test_partial_identity_source_and_scoped_read_verification_redaction(seeded):
         state3 = read_visible_supersession_state(
             sdk._get_proj(), raw3, visibility=None
         )
+        stripped3 = strip_hidden_supersession_props(dict(raw3))
     assert state3 is None
+    assert "supersessionBand" not in stripped3
+    assert "supersessionVerifications" not in stripped3
 
 
 def test_cross_lens_pool_keeps_url_less_source_unfiltered(seeded):
@@ -988,14 +991,86 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
             {
                 "id": "provider_visible_17545",
                 "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/#/map/data-model/"
+                    f"{e1}?graph=g_abcd1234ef567890&product=beta-sdk"
+                ),
                 "voi_score": 0.9,
                 "confidence": 0.8,
                 "impact": 0.9,
+                "secret_field": "must not surface",
             },
             {
                 "id": "provider_hidden_17545",
                 "entity_ids": [e2],
                 "voi_score": 0.99,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_hidden_flat_17545",
+                "entity_ids": [e1],
+                "entity_id": e2,
+                "voi_score": 0.98,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_nested_hidden_17545",
+                "entity_ids": [e1],
+                "metadata": {"entity_ids": [e2]},
+                "voi_score": 0.97,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_query_hidden_17545",
+                "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/#/map/goals?entityId=" + e2
+                ),
+                "voi_score": 0.96,
+                "confidence": 0.9,
+                "impact": 0.9,
+            },
+            {
+                "id": "provider_route_only_goals_17545",
+                "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/#/map/goals"
+                    "?graph=g_abcd1234ef567890"
+                ),
+                "voi_score": 0.7,
+                "confidence": 0.8,
+                "impact": 0.8,
+            },
+            {
+                "id": "provider_route_only_work_17545",
+                "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/#/map/work"
+                    "?graph=g_abcd1234ef567890"
+                ),
+                "voi_score": 0.65,
+                "confidence": 0.8,
+                "impact": 0.8,
+            },
+            {
+                "id": "provider_route_only_spine_17545",
+                "entity_ids": [e1],
+                "workspace_url": (
+                    "https://dash.example.test/#/map/spine"
+                    "?graph=g_abcd1234ef567890"
+                ),
+                "voi_score": 0.6,
+                "confidence": 0.8,
+                "impact": 0.8,
+            },
+            {
+                "id": "provider_hidden_url_17545",
+                "entity_ids": [e1],
+                "workspace_url": "https://dash.example.test/#/map/" + e2,
+                "voi_score": 0.97,
                 "confidence": 0.9,
                 "impact": 0.9,
             },
@@ -1019,10 +1094,19 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
         ids = [it["id"] for it in listed["items"]]
         assert "provider_visible_17545" in ids
         assert "provider_hidden_17545" not in ids
+        assert "provider_hidden_flat_17545" not in ids
+        assert "provider_hidden_url_17545" not in ids
+        assert "provider_nested_hidden_17545" not in ids
+        assert "provider_query_hidden_17545" not in ids
+        assert "provider_route_only_goals_17545" in ids
+        assert "provider_route_only_work_17545" in ids
+        assert "provider_route_only_spine_17545" in ids
         visible = next(
             it for it in listed["items"] if it["id"] == "provider_visible_17545"
         )
         assert visible["actions"] == ["confirm"]
+        assert "graph=g_abcd1234ef567890" in visible["workspace_url"]
+        assert "secret_field" not in json.dumps(listed)
         assert listed["degraded"] is True
         assert any(
             err["source"] == "broken_provider"
