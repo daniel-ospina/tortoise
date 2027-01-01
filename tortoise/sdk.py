@@ -91215,16 +91215,22 @@ class TortoiseSDK:
         return self._connection_report(texts, exclude_ids=exclude_ids,
                                        limit=limit)
 
-    @staticmethod
-    def _nudges_from(connections: dict, *, limit: int = 3) -> list[dict]:
+    @classmethod
+    def _nudges_from(cls, connections: dict, *, limit: int = 3) -> list[dict]:
         """The legacy ``nudges`` list, derived from ONE structured report.
 
         ``nudges`` is in ``INGEST_CONTRACT.md`` §2.2's response key set, so the
         key stays — but it is now a VIEW of ``connections.stored`` rather than a
         second, independently-worded scan. Two spellings of one advisory is how
         the ``#11796`` placeholder stayed unexamined.
+
+        ⛔ Classmethod, not staticmethod (#18004): naming the module global
+        ``TortoiseSDK`` here broke every write when a test monkeypatched
+        ``tortoise.sdk.TortoiseSDK`` to a factory lambda (e.g. the CLI harness
+        in ``test_16784_decide_goal_discovery.py``). ``cls`` binds the real
+        class of the instance regardless of the module attribute.
         """
-        return TortoiseSDK._nudge_projection(connections, limit=limit)
+        return cls._nudge_projection(connections, limit=limit)
 
     @staticmethod
     def _nudge_projection(connections: dict, *, limit: int = 3,
