@@ -887,6 +887,36 @@ def test_cross_lens_pool_keeps_url_less_source_unfiltered(seeded):
     assert pool[pid]["sourceKind"] == "document"
 
 
+def test_review_reconciliation_explicit_visibility_policy_filters_merges(
+    seeded, monkeypatch,
+):
+    _door, _s, sdk = seeded
+    from tortoise.reconciliation_surface import review_reconciliation
+
+    class _Policy:
+        allowed_ids = frozenset({"visible-row-17545"})
+
+        def allows_node(self, node_id):
+            return node_id in self.allowed_ids
+
+    def fake_review(kind="connections", **kwargs):
+        if kind == "dedup":
+            return [{
+                "id": "visible-row-17545",
+                "existing_id": "hidden-row-17545",
+                "name": "secret hidden row",
+            }]
+        return {"add": [], "prune": []}
+
+    monkeypatch.setattr(sdk, "_review_link_candidates", fake_review)
+    res = review_reconciliation(
+        sdk, limit=10, visibility=_Policy()
+    )
+    assert res["merge_candidates"]["entity"]["items"] == []
+    assert "hidden-row-17545" not in res["summary"]
+    assert "secret hidden row" not in res["summary"]
+
+
 def test_list_link_suggestions_threshold_validated_and_forwarded(seeded, monkeypatch):
     _door, _s, sdk = seeded
     with pytest.raises(ValueError):
@@ -1189,6 +1219,26 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
         )
         with ep_visibility_scope(frozenset({e1})):
             listed = sdk.list_attention_items(limit=5)
+            assert _provider_item_visible({
+                "id": "nested-entity-dict",
+                "entity_ids": [e1, {"id": e2}],
+            }) is False
+            assert _provider_item_visible({
+                "id": "nested-owner-route",
+                "entity_ids": [e1],
+                "owner_route": {"owner": e2},
+            }) is False
+            assert _provider_item_visible({
+                "id": "nested-owner",
+                "entity_ids": [e1],
+                "owner": e2,
+            }) is False
+            assert _provider_url_visible(
+                "https://dash.example.test/" + e2 + "#/map/data-model/" + e1
+            ) is False
+            assert _provider_url_visible(
+                "https://dash.example.test/#data-model?id=" + e2
+            ) is False
             assert _provider_item_visible({
                 "id": "nested-url-map",
                 "entity_ids": [e1],

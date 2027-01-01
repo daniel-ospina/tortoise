@@ -37,7 +37,7 @@ _PROVIDER_STATIC_ROUTE_TOKENS = frozenset({
 })
 _PROVIDER_OUTPUT_KEYS = frozenset({
     "id", "source", "kind", "title", "summary", "confidence", "impact",
-    "voi_score", "entity_ids", "owner", "routed_to", "owner_route",
+    "voi_score", "entity_ids", "owner", "routed_to",
     "workspace_url", "actions", "status", "snoozed_until",
     "requires_target", "reason", "created_at", "updated_at", "due_at",
     *_PROVIDER_ID_KEYS,
@@ -71,32 +71,36 @@ def _provider_url_visible(url: str, *, visibility: Any = None) -> bool:
         parts = urlsplit(url)
     except ValueError:
         return False
-    fragment = parts.fragment
-    query_str = parts.query
-    if fragment and not fragment.startswith("/") and "/" not in fragment:
-        if "=" in fragment:
-            query_str = f"{query_str}&{fragment}" if query_str else fragment
-            fragment = ""
-        else:
-            # A plain hash anchor (e.g. #section-2) carries no graph id, but
-            # the URL's own query string still has to be validated.
-            fragment = ""
-    path = fragment if fragment else parts.path
-    if "?" in path:
-        path, frag_query = path.split("?", 1)
-        query_str = f"{query_str}&{frag_query}" if query_str else frag_query
-    segments = [unquote(seg) for seg in path.split("/") if seg]
+
+    def _collect_path(path_str: str) -> None:
+        for seg in path_str.split("/"):
+            if seg:
+                candidate_ids.append(unquote(seg))
+
+    def _collect_query(query_str: str) -> None:
+        if not query_str:
+            return
+        for key, values in parse_qs(query_str).items():
+            if key == "graph":
+                continue
+            if key == "id" or key == "entity" or _provider_key_is_id(key):
+                candidate_ids.extend(values)
+
     candidate_ids: list[str] = []
-    if "map" in segments:
-        candidate_ids.extend(segments[segments.index("map") + 1:])
-    else:
-        candidate_ids.extend(segments)
-    query = parse_qs(query_str)
-    for key, values in query.items():
-        if key == "graph":
-            continue
-        if key == "id" or _provider_key_is_id(key):
-            candidate_ids.extend(values)
+    _collect_path(parts.path)
+    _collect_query(parts.query)
+    fragment = parts.fragment
+    if fragment:
+        frag_path, frag_query = (
+            fragment.split("?", 1) if "?" in fragment else (fragment, "")
+        )
+        if frag_path:
+            if frag_path.startswith("/") or "/" in frag_path:
+                _collect_path(frag_path)
+            elif "=" in frag_path:
+                _collect_query(frag_path)
+            # else: plain anchor (#section-2) carries no graph id
+        _collect_query(frag_query)
     for token in candidate_ids:
         if token in route_tokens:
             continue
@@ -116,6 +120,7 @@ def _provider_key_is_url(key: str) -> bool:
 
 def _provider_nested_ids_visible(
     value: Any, *, visibility: Any = None, url_context: bool = False,
+    top_level: bool = False,
 ) -> bool:
     if isinstance(value, str):
         if value and url_context:
@@ -124,14 +129,21 @@ def _provider_nested_ids_visible(
     if isinstance(value, Mapping):
         for key, val in value.items():
             key_str = str(key)
-            if _provider_key_is_id(key_str):
+            if (
+                _provider_key_is_id(key_str)
+                or (not top_level and key_str in ("id", "ids"))
+                or (not top_level and key_str == "owner")
+            ):
                 vals = val if isinstance(val, (list, tuple)) else [val]
-                if any(
-                    isinstance(item, str) and item
-                    and not _is_id_admitted(item, visibility=visibility)
-                    for item in vals
-                ):
-                    return False
+                for item in vals:
+                    if not isinstance(item, str):
+                        return False
+                    if not item:
+                        continue
+                    if key_str == "owner" and ("@" in item or " " in item):
+                        continue
+                    if not _is_id_admitted(item, visibility=visibility):
+                        return False
             is_url_key = _provider_key_is_url(key_str)
             if is_url_key:
                 vals = val if isinstance(val, (list, tuple)) else [val]
@@ -143,12 +155,14 @@ def _provider_nested_ids_visible(
             if not _provider_nested_ids_visible(
                 val, visibility=visibility,
                 url_context=(url_context or is_url_key),
+                top_level=False,
             ):
                 return False
     elif isinstance(value, (list, tuple)):
         for item in value:
             if not _provider_nested_ids_visible(
-                item, visibility=visibility, url_context=url_context
+                item, visibility=visibility,
+                url_context=url_context, top_level=top_level,
             ):
                 return False
     return True
@@ -158,7 +172,26 @@ def _provider_item_visible(item: Mapping[str, Any], *, visibility: Any = None) -
     """Provider rows pass the same scope rules and cannot smuggle extra ids."""
     if not _is_clarify_item_visible(item, visibility=visibility):
         return False
-    return _provider_nested_ids_visible(item, visibility=visibility)
+    for key in _PROVIDER_ID_KEYS:
+        val = item.get(key)
+        if val is not None and not isinstance(val, str):
+            return False
+    for list_key in ("entity_ids", "source_ids"):
+        val = item.get(list_key)
+        if val is not None and (
+            not isinstance(val, (list, tuple))
+            or any(not isinstance(x, str) for x in val)
+        ):
+            return False
+    owner = item.get("owner")
+    if (
+        isinstance(owner, str) and owner and "@" not in owner and " " not in owner
+        and not _is_id_admitted(owner, visibility=visibility)
+    ):
+        return False
+    return _provider_nested_ids_visible(
+        item, visibility=visibility, top_level=True
+    )
 
 
 def _project_provider_item(
@@ -170,11 +203,10 @@ def _project_provider_item(
     item.setdefault("title", item.get("summary") or item.get("id"))
     item["actions"] = list(actions)
     item.setdefault("owner", None)
-    item.setdefault("routed_to", item.get("owner"))
-    item.setdefault(
-        "owner_route",
-        {"owner": item.get("owner"), "basis": "provider", "queue": name},
-    )
+    item["routed_to"] = item.get("owner")
+    item["owner_route"] = {
+        "owner": item.get("owner"), "basis": "provider", "queue": name,
+    }
     item.setdefault("confidence", 0.0)
     item.setdefault("impact", 0.0)
     item.setdefault("voi_score", 0.0)

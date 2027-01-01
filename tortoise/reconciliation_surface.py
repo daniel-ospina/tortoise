@@ -81,17 +81,22 @@ def _row_ids(value: Any) -> list[str]:
     return out
 
 
-def _visible_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _visible_rows(
+    rows: list[dict[str, Any]],
+    *,
+    visibility: Any = None,
+    visible_ids: Sequence[str] | None = None,
+) -> list[dict[str, Any]]:
     """Drop rows that name any id hidden from the active caller scope."""
-    vis = resolve_visible_ids()
-    if vis is None:
+    visibility, vis = _resolve_visibility_scope(visibility, visible_ids)
+    if visibility is None and vis is None:
         return rows
     out: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, Mapping):
             continue
         if any(
-            not _is_visible_to_caller(eid, vis_set=vis)
+            not _is_visible_to_caller(eid, visibility=visibility, vis_set=vis)
             for eid in _row_ids(row)
         ):
             continue
@@ -140,6 +145,8 @@ def list_merge_candidates(
     *,
     candidate_type: str = "entity",
     limit: int = 50,
+    visibility: Any = None,
+    visible_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Entity and content dedup queues from ``review_link_candidates(kind='dedup')``."""
     kind = (candidate_type or "entity").strip().lower()
@@ -152,13 +159,17 @@ def list_merge_candidates(
             part = sdk._review_link_candidates(
                 kind="dedup", candidate_type=arm, limit=cap
             )
-            rows.extend(_visible_rows(list(part or [])))
+            rows.extend(_visible_rows(
+                list(part or []), visibility=visibility, visible_ids=visible_ids
+            ))
         rows = rows[:cap]
     else:
         part = sdk._review_link_candidates(
             kind="dedup", candidate_type=kind, limit=cap
         )
-        rows = _visible_rows(list(part or []))[:cap]
+        rows = _visible_rows(
+            list(part or []), visibility=visibility, visible_ids=visible_ids
+        )[:cap]
     return {
         "items": rows,
         "count": len(rows),
@@ -175,6 +186,8 @@ def list_link_suggestions(
     scope: str | None = None,
     limit: int = 20,
     threshold: float | None = None,
+    visibility: Any = None,
+    visible_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Missing/stale link suggestions (connections) and cross-source pairs (cross_lens).
 
@@ -199,7 +212,10 @@ def list_link_suggestions(
         conn = dict(conn or {})
         for section in ("add", "prune"):
             if isinstance(conn.get(section), list):
-                conn[section] = _visible_rows(conn[section])
+                conn[section] = _visible_rows(
+                    conn[section], visibility=visibility,
+                    visible_ids=visible_ids,
+                )
                 total += len(conn[section])
         out["connections"] = conn
     if arm in ("all", "cross_lens"):
@@ -208,7 +224,10 @@ def list_link_suggestions(
         )
         cross = dict(cross or {})
         if isinstance(cross.get("candidates"), list):
-            cross["candidates"] = _visible_rows(cross["candidates"])
+            cross["candidates"] = _visible_rows(
+                cross["candidates"], visibility=visibility,
+                visible_ids=visible_ids,
+            )
             total += len(cross["candidates"])
         out["cross_lens"] = cross
     out["count"] = total
@@ -241,6 +260,7 @@ def review_reconciliation(
     graph_id: str | None = None,
     hosted: bool = False,
     visibility: Any = None,
+    visible_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Unified merge-candidate + active-drift summary for human/agent review."""
     cap = max(1, min(int(limit), 100))
@@ -249,10 +269,16 @@ def review_reconciliation(
     # A scan failure must propagate: an empty queue is a measurement, never a
     # stub (#12047), and the MCP/hosted wrapper scrubs the propagated error.
     merge_entity.update(
-        list_merge_candidates(sdk, candidate_type="entity", limit=cap)
+        list_merge_candidates(
+            sdk, candidate_type="entity", limit=cap,
+            visibility=visibility, visible_ids=visible_ids,
+        )
     )
     merge_content.update(
-        list_merge_candidates(sdk, candidate_type="content", limit=cap)
+        list_merge_candidates(
+            sdk, candidate_type="content", limit=cap,
+            visibility=visibility, visible_ids=visible_ids,
+        )
     )
     drift = list_drift(
         sdk, limit=cap, graph_id=graph_id, hosted=hosted, visibility=visibility
