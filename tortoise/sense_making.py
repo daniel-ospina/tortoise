@@ -5699,6 +5699,7 @@ def resolve_kind_altitude(
     proj: Any = None,
     registry: Any = None,
     caches: tuple[Any, ...] | None = None,
+    meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> str | None:
     """Resolve effective SKOS ``Concept.behavior.altitude`` for a kind (#10061 / #16667).
 
@@ -5714,6 +5715,7 @@ def resolve_kind_altitude(
         layer,
         caches=resolved_caches,
         registry=registry,
+        meta_cache=meta_cache,
     )
     return meta.get("altitude")
 
