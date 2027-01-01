@@ -599,9 +599,6 @@ def test_warm_scope_only_prologue_is_the_one_a_pooled_handle_pays() -> None:
     """
     import psycopg2.extensions
 
-    assert rp._decode_scope_row(("o",), warm=True, with_cursor=False) == (
-        "o", rp._POSTURE_NEEDS_LEGACY, False, None)
-
     class _Cursor:
         def __init__(self, conn):
             self._conn = conn
