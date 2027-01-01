@@ -202,6 +202,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import hashlib
+import json
 import logging
 import math
 import os
@@ -622,6 +623,14 @@ class RecordWrite:
     written_rows: int = 0
     seed_cache_key: str = field(default="", repr=False)
     seed_backfill_needed: bool = field(default=False, repr=False)
+    #: #17955 — derived record columns deferred to the async write queue (one
+    #: per record), submitted by :func:`write_live_record` ONLY after commit.
+    deferred_embeddings: tuple[Any, ...] = field(default=(), repr=False)
+    #: #17955 — freshness tokens bumped by synchronous writes to deferrable
+    #: record rows; released at commit/rollback so an older queued vector can
+    #: never overwrite a newer write.
+    embedding_claims: tuple[tuple[str, str, int], ...] = field(
+        default=(), repr=False)
     #: WHY an ARMED call did not write — one of the tokens
     #: ``monitoring.metrics()["record_write_failures"]`` / ``["record_non_journal_skips"]``
     #: is counted under (``malformed_dsn``, ``no_durable_journal``, ``no_tenant``,
@@ -2531,6 +2540,397 @@ class _DerivedEmbedding:
     skipped: str = ""
 
 
+@dataclass(frozen=True)
+class _DerivedEmbeddingRequest:
+    """The text to embed for one record, or why it derives nothing."""
+
+    text: str | None = None
+    skipped: str = ""
+    clear_only: bool = False
+
+
+def _derived_embedding_request(
+        record: Mapping[str, Any]) -> _DerivedEmbeddingRequest:
+    """Resolve the record's embedding text WITHOUT calling the embedder.
+
+    Shared by :func:`derived_embedding_columns` (the synchronous encode) and
+    the #17955 deferred-async path, so skip rules and text composition cannot
+    drift between them. One claim per arm, written once.
+    """
+    record_type = record.get("type")
+    if (not isinstance(record_type, str)
+            or record_type not in _RECORD_EMBEDDING_TEXT):
+        return _DerivedEmbeddingRequest(
+            skipped="no embedding rule for this record type")
+    inner = record.get("event") if record_type == "EventRecorded" else None
+    payload: Mapping[str, Any] = inner if isinstance(inner, Mapping) else record
+    point_content_edit = False
+    if record_type == "EventRecorded":
+        if payload.get("embedding") is not None:
+            return _DerivedEmbeddingRequest(
+                skipped="the record carries a vector")
+        if payload.get("eventKind") == "meeting":
+            return _DerivedEmbeddingRequest(
+                skipped="a meeting event is suppressed by the graph fold")
+    elif record_type == "DocumentCreated":
+        if payload.get("suppress_embedding") or record.get("suppress_embedding"):
+            return _DerivedEmbeddingRequest(
+                skipped="suppress_embedding is set")
+    elif record_type in ("SourceCreated", "SourceVersioned"):
+        if payload.get("embedding") is not None:
+            return _DerivedEmbeddingRequest(
+                skipped="the record carries a vector")
+        session_skip = _session_source_skip(payload)
+        if session_skip:
+            return _DerivedEmbeddingRequest(skipped=session_skip)
+        if not payload.get("_searchText"):
+            return _DerivedEmbeddingRequest(
+                skipped="the record states no _searchText, so the row holds no "
+                        "text for a vector to describe (the producer must carry "
+                        "the composed text — #13474)")
+    elif record_type == "PointRevised":
+        if "embedding" in payload:
+            return _DerivedEmbeddingRequest(
+                skipped="the record carries a vector")
+        if "new_content" not in payload or payload.get("new_content") is None:
+            return _DerivedEmbeddingRequest(
+                skipped="the revision states no content edit")
+        try:
+            from .projection import _annotator_value_ok
+        except Exception:  # noqa: BLE001, RUF100 — keep the conservative shape gate
+            _annotator_value_ok = lambda v: isinstance(v, str)  # noqa: E731
+        if not _annotator_value_ok(payload.get("new_content")):
+            return _DerivedEmbeddingRequest(
+                skipped="the revision's new_content is not a store-writable value")
+        point_content_edit = True
+
+    composed = _derived_embedding.compose(record_type, payload)
+    _text = composed.text
+    if not _text:
+        if not point_content_edit:
+            return _DerivedEmbeddingRequest(skipped=composed.skipped)
+        _raw = payload.get("new_content")
+        if not (isinstance(_raw, str) and _raw):
+            return _DerivedEmbeddingRequest(clear_only=True)
+        _text = _raw
+    return _DerivedEmbeddingRequest(text=_text)
+
+
+#: #17955 — record types whose derived embedding column is eligible to defer
+#: to the bounded async write queue under ``TORTOISE_EMBED_WRITE_ASYNC=1``.
+#: Point truth (PointAdded/OperatorAdded/TurnsRecorded) and PointRevised stay
+#: REQUIRED-SYNC: #5004 presence-is-ownership and #4194/#4208 live read-your-
+#: writes/revise semantics require the vector before the write returns.
+#: ``SourceCreated``/``SourceVersioned``/``DocumentCreated`` are also excluded:
+#: the SQL plan resolves a source URL variant/owner to a different row key than
+#: the raw record key, so a post-commit UPDATE keyed on the raw key can land on
+#: 0 rows; they keep the synchronous derived-column encode. A label in this map
+#: defers only when the graph mirror is retired (the record owns the vector):
+#: that is the hosted state where the derived record column was the last
+#: synchronous write-lane submission, and it avoids a second encode of the same
+#: text while the graph fold still writes its own mirror.
+_RECORD_DEFERRABLE_EMBEDDINGS: dict[str, tuple[str, ...]] = {
+    "SubjectAdded": ("subject",),
+    "ObjectRegistered": ("object",),
+    "EventRecorded": ("event",),
+}
+
+
+@dataclass(frozen=True)
+class _DeferredRecordEmbedding:
+    """One derived record-column vector deferred to the async write queue."""
+
+    table: str
+    node_key: str
+    text: str
+    org_id: str
+    graph_id: str
+    dsn: str
+    connect: Callable[[str], Any] | None = None
+    record_type: str = ""
+    generation: int | None = None
+
+    @property
+    def label(self) -> str:
+        return f"record_{self.table}"
+
+    @property
+    def gen_key(self) -> str:
+        return f"{self.org_id}:{self.graph_id}:{self.node_key}"
+
+
+def _record_embedding_target(
+        record: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Resolve ``(table, node_key)`` for a record whose embedding may defer."""
+    record_type = record.get("type")
+    mutation = record_projection.RECORD_MUTATIONS.get(record_type) if isinstance(
+        record_type, str) else None
+    if mutation is None:
+        return None
+    effect = mutation.effect
+    if isinstance(effect, record_projection.NodeSnapshot):
+        node = effect.node
+        if node.table not in ("object", "subject", "event", "source", "point"):
+            return None
+        snapshot = (record.get(effect.path)
+                    if effect.path is not None else None)
+        payload: Mapping[str, Any] = record
+        if effect.path is None and record_type == "EventRecorded":
+            inner = record.get("event")
+            if isinstance(inner, Mapping):
+                payload = inner
+        try:
+            key = record_projection._key_value(
+                node, payload, effect.key_from,
+                fallback=(snapshot if isinstance(snapshot, Mapping) else None))
+        except Exception:
+            return None
+        return node.table, str(key)
+    if isinstance(effect, record_projection.NodePatch):
+        node = effect.node
+        if node.table not in ("object", "subject", "event", "source", "point"):
+            return None
+        try:
+            key = record_projection._key_value(
+                node, record, effect.key_from)
+        except Exception:
+            return None
+        return node.table, str(key)
+    return None
+
+
+def _record_embedding_deferrable(
+        record_type: str, *, text: str, org_id: str, graph_id: str) -> bool:
+    """Is this record's derived column safe to defer (gate + mirror-safe)?"""
+    if record_type not in _RECORD_DEFERRABLE_EMBEDDINGS:
+        return False
+    try:
+        from .embeddings import embed_gate_allows
+
+        if not embed_gate_allows(text):
+            # #5008: the synchronous path refuses an identifier-only row; a
+            # deferred encode bypasses encode_for_row's gate, so never defer a
+            # text the gate would refuse (live/replay parity).
+            return False
+    except Exception:
+        return False
+    labels = _RECORD_DEFERRABLE_EMBEDDINGS[record_type]
+    try:
+        from .projection.entities import _derived_mirror_required
+
+        with use_record_tenant(org_id, graph_id):
+            return not any(_derived_mirror_required(label) for label in labels)
+    except Exception:
+        # Conservative: if the mirror question cannot be answered, keep the
+        # synchronous path so one encode is not paid twice.
+        return False
+
+
+def _update_record_embedding(
+        plan: _DeferredRecordEmbedding, vector: Sequence[float],
+        generation: int | None, *, conn: Any | None = None) -> bool:
+    """Land a deferred vector on one record row under the freshness guard."""
+    from .embed_write_queue import is_current_generation, key_guard
+
+    label, gen_key = plan.label, plan.gen_key
+    with key_guard(label, gen_key):
+        if not is_current_generation(label, gen_key, generation):
+            return False
+        owns_connection = conn is None
+        if conn is None:
+            opener = plan.connect or _default_connect
+            conn = opener(plan.dsn)
+        try:
+            # Same bounded transaction + RLS tenant scope as the live door: the
+            # deferred UPDATE runs on a fresh connection and must establish the
+            # transaction-local app.current_org_id before touching a row under
+            # the *_app_tenant policies.
+            _bound_live_transaction(
+                conn,
+                statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
+                lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
+            )
+            cursor = record_projection.scope_connection(conn, plan.org_id)
+            try:
+                cursor.execute(
+                    f"UPDATE public.{plan.table} "
+                    "SET embedding = %s::jsonb "
+                    "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                    (json.dumps([float(x) for x in vector]),
+                     plan.org_id, plan.graph_id, plan.node_key),
+                )
+                rowcount = getattr(cursor, "rowcount", None)
+            finally:
+                with contextlib.suppress(Exception):
+                    cursor.close()
+            conn.commit()
+            if isinstance(rowcount, int) and rowcount <= 0:
+                raise RuntimeError(
+                    f"deferred record embedding landed on 0 {plan.table} row(s) "
+                    f"for {plan.node_key!r} — the vector was NOT written (#17955)")
+            return True
+        except BaseException:
+            with contextlib.suppress(Exception):
+                conn.rollback()
+            raise
+        finally:
+            if owns_connection:
+                with contextlib.suppress(Exception):
+                    conn.close()
+
+
+def _deferred_sync_record_vector(text: str) -> list[float] | None:
+    """Synchronous fallback for a submit-time decline (queue full/stopped)."""
+    from . import derived_embedding as _de
+
+    try:
+        from .embeddings import BOUNDED_SCOPE_RECORD_DERIVATION
+    except Exception:
+        return None
+    vec = _de.encode(
+        text, None, bounded=True,
+        bounded_scope=BOUNDED_SCOPE_RECORD_DERIVATION)
+    return list(vec) if vec else None
+
+
+def _submit_one_deferred_record_embedding(
+        plan: _DeferredRecordEmbedding, *, fallback_conn: Any | None = None,
+) -> None:
+    """Submit one deferred record vector, with the graph fold's token protocol."""
+    from . import embed_seam
+    from .embed_write_queue import (
+        deferred_generation,
+        key_guard,
+        note_repair_hint,
+        release_deferred_generation,
+    )
+
+    label, gen_key = plan.label, plan.gen_key
+    if plan.generation is not None:
+        generation = plan.generation
+    else:
+        with key_guard(label, gen_key):
+            generation = deferred_generation(label, gen_key)
+    released = [False]
+    state: dict[str, Any] = {"accepted": None, "early_decline": False}
+    lock = threading.Lock()
+
+    def _release_once() -> None:
+        if released[0]:
+            return
+        released[0] = True
+        release_deferred_generation(label, gen_key, generation=generation)
+
+    def _on_vectors(rows) -> None:
+        try:
+            if not rows:
+                raise ValueError(
+                    f"deferred record {label} embed produced no vector")
+            vector = [float(x) for x in rows[0]]
+            if not vector:
+                raise ValueError(
+                    f"deferred record {label} embed produced an EMPTY vector")
+            _update_record_embedding(plan, vector, generation)
+        finally:
+            _release_once()
+
+    def _on_decline(reason: str) -> None:
+        with lock:
+            accepted_now = state["accepted"]
+            if accepted_now is None:
+                state["early_decline"] = True
+                release_now = False
+            elif accepted_now is True:
+                release_now = True
+            else:
+                release_now = False
+        if release_now:
+            _release_once()
+
+    try:
+        accepted = embed_seam.submit_write_async(
+            [plan.text], on_vectors=_on_vectors, on_decline=_on_decline,
+            label=label)
+    except Exception as exc:  # submit itself failed: fall back synchronously
+        _logger.warning(
+            "#17955: submitting deferred record embedding failed for %s/%s "
+            "(%s) — falling back to synchronous encode",
+            label, plan.node_key, type(exc).__name__)
+        with lock:
+            state["accepted"] = False
+            state["early_decline"] = False
+        accepted = False
+    with lock:
+        state["accepted"] = accepted
+        release_now = bool(accepted) and bool(state["early_decline"])
+    if release_now:
+        _release_once()
+    if accepted:
+        return
+    # Submit-time decline (queue full/stopped) or submit fault: answer it with
+    # the synchronous encode, exactly like the derived graph folds do.
+    try:
+        vector = _deferred_sync_record_vector(plan.text)
+        if vector:
+            _update_record_embedding(
+                plan, vector, generation, conn=fallback_conn)
+        else:
+            with contextlib.suppress(Exception):
+                note_repair_hint(
+                    label, "synchronous fallback encode produced no vector",
+                    hint_key="sync_fallback_empty")
+    except Exception as exc:
+        _logger.warning(
+            "#17955: synchronous fallback for deferred record embedding "
+            "failed for %s/%s (%s: %s) — the row may remain without a vector",
+            label, plan.node_key, type(exc).__name__, _bounded_cause(exc))
+        with contextlib.suppress(Exception):
+            note_repair_hint(
+                label, f"synchronous fallback failed {type(exc).__name__}",
+                hint_key="sync_fallback_failed")
+    finally:
+        _release_once()
+
+
+def _release_record_embedding_claims(
+        claims: Sequence[tuple[str, str, int]], *, failed: bool) -> None:
+    """Release synchronous freshness claims at commit/rollback (#17955)."""
+    from .embed_write_queue import release_deferred_generation
+
+    for label, gen_key, generation in claims:
+        with contextlib.suppress(Exception):
+            release_deferred_generation(
+                label, gen_key, generation=generation, failed=failed)
+
+
+def _release_deferred_record_generations(
+        plans: Sequence[Any], *, failed: bool = True) -> None:
+    """Release unsubmitted deferred generations on a rollback/refusal path."""
+    from .embed_write_queue import release_deferred_generation
+
+    for plan in plans:
+        if isinstance(plan, _DeferredRecordEmbedding) and \
+                plan.generation is not None:
+            release_deferred_generation(
+                plan.label, plan.gen_key, generation=plan.generation,
+                failed=failed)
+
+
+def _submit_deferred_record_embeddings(
+        plans: Sequence[Any], *, fallback_conn: Any | None = None) -> None:
+    """Post-commit submission of this write's deferred record-column jobs."""
+    for plan in plans:
+        if not isinstance(plan, _DeferredRecordEmbedding):
+            continue
+        try:
+            _submit_one_deferred_record_embedding(
+                plan, fallback_conn=fallback_conn)
+        except Exception as exc:  # pragma: no cover — defensive boundary
+            _logger.warning(
+                "#17955: deferred record embedding submission failed (%s: %s)",
+                type(exc).__name__, _bounded_cause(exc))
+
+
 def derived_embedding_columns(
     record: Mapping[str, Any],
     *,
@@ -2687,169 +3087,25 @@ def derived_embedding_columns(
     node carried one — the #5004 divergence class this table exists to prevent.
     A TRUTHY non-string is the arm above: the graph raises, the record refuses.
     """
-    record_type = record.get("type")
-    if (not isinstance(record_type, str)
-            or record_type not in _RECORD_EMBEDDING_TEXT):
-        return _DerivedEmbedding(skipped="no embedding rule for this record type")
-    # A producer may NEST its node under its own envelope key: `ConversationMiner`
-    # emits `{type: "EventRecorded", event: {...}}` and the fold reads
-    # `event.get("event", event)`. The derivation must read the same carrier, or a
-    # mined event derives from an EMPTY text while its node gets a vector.
-    inner = record.get("event") if record_type == "EventRecorded" else None
-    payload: Mapping[str, Any] = inner if isinstance(inner, Mapping) else record
-
-    point_content_edit = False
-    if record_type == "EventRecorded":
-        if payload.get("embedding") is not None:
-            return _DerivedEmbedding(skipped="the record carries a vector")
-        if payload.get("eventKind") == "meeting":
-            return _DerivedEmbedding(
-                skipped="a meeting event is suppressed by the graph fold")
-    elif record_type == "DocumentCreated":
-        if payload.get("suppress_embedding") or record.get("suppress_embedding"):
-            return _DerivedEmbedding(skipped="suppress_embedding is set")
-    elif record_type in ("SourceCreated", "SourceVersioned"):
-        # BOTH source writers share the arms below — `SourceVersioned` is the
-        # transition that moves the row's text, and the skip reasons apply to it
-        # unchanged (a version line stating no `_searchText` binds no column, so
-        # its old text and old vector stay a matched pair rather than drifting).
-        #
-        # The three `:Source` arms that derive NOTHING, each stated on the table
-        # above: a caller-carried vector (the node's own, via the `embedding`
-        # passthrough), a session `:Source` (§9.4's narrative rule), and a record
-        # that states no text at all (the `title`-only door — a TEXT-CARRIER gap,
-        # `#13474`, not a vector rule). Checked HERE rather than inside the rule so
-        # the refusal NAMES its cause: "the composed text is blank" would be true
-        # and useless to whoever reads the debug line.
-        if payload.get("embedding") is not None:
-            return _DerivedEmbedding(skipped="the record carries a vector")
-        session_skip = _session_source_skip(payload)
-        if session_skip:
-            return _DerivedEmbedding(skipped=session_skip)
-        if not payload.get("_searchText"):
-            return _DerivedEmbedding(
-                skipped="the record states no _searchText, so the row holds no "
-                        "text for a vector to describe (the producer must carry "
-                        "the composed text — #13474)")
-    elif record_type == "PointRevised":
-        # #15975: a CONTENT revision. The graph re-encodes the point from the
-        # raw `new_content` on the live door (`sdk._update_point`) and on the
-        # replay fold (`projection._revise_point`), and #4208 strips that
-        # derived vector from the journal — so the record row must derive it
-        # here or it keeps a NULL/stale vector while the graph holds a fresh
-        # one (the GRAPH-ONLY `[MITIGATION]` population of #15975, because
-        # `mitigate_operator`'s idempotent branch always revises the mitigation
-        # Point's content).
-        #
-        # Two arms derive NOTHING, mirroring the graph's own revise guard
-        # (`"content" in props and "embedding" not in props and
-        # _new_content is not None`): a caller-carried vector (the graph
-        # honours it and re-encodes nothing — the payload binds the column
-        # through the ordinary split), and a revision that states no content
-        # edit at all (mitigation_strength / tags / baseline arms leave BOTH
-        # stores' vectors alone).
-        if "embedding" in payload:
-            return _DerivedEmbedding(skipped="the record carries a vector")
-        if "new_content" not in payload or payload.get("new_content") is None:
-            return _DerivedEmbedding(
-                skipped="the revision states no content edit")
-        # ⛔ THE SAME WRITABILITY GATE THE REPLAY FOLD APPLIES
-        # (`projection/__init__.py::_revise_point`: a `new_content` that fails
-        # `_annotator_value_ok` — a NUL/lone-surrogate str, a map, a non-finite
-        # float — is dropped to `None`, so the graph keeps the stored content
-        # and its vector untouched). Deriving or clearing here for a value the
-        # fold refused would diverge the record from the node in the opposite
-        # direction of #15975, from a malformed/hand-edited journal line.
-        try:
-            from .projection import _annotator_value_ok
-        except Exception:  # noqa: BLE001, RUF100 — keep the conservative shape gate
-            _annotator_value_ok = lambda v: isinstance(v, str)  # noqa: E731
-        if not _annotator_value_ok(payload.get("new_content")):
-            return _DerivedEmbedding(
-                skipped="the revision's new_content is not a store-writable value")
-        point_content_edit = True
-
-    # ⛔ THE TEXT RULE IS THE SEAM'S, NOT THIS FUNCTION'S (#13447). One copy of the
-    # per-label composition serves the record's column, the graph fold and the
-    # rebuild, so the three cannot drift — see
-    # `derived_embedding.TEXT_PARTS_BY_RECORD_TYPE`. The falsy/non-string/raising
-    # arms and their reasons come back on `ComposedText` and are handed to the
-    # caller VERBATIM (`_DerivedEmbedding(skipped=composed.skipped)`) — there is no
-    # re-tagging layer and no separate record-side vocabulary: the string the DEBUG
-    # log carries is the seam's own wording, so it must be read from
-    # `compose()` when it changes (`#13447` review cycle 11, P3 — this comment
-    # claimed the opposite, and no such translation exists).
-    composed = _derived_embedding.compose(record_type, payload)
-    _text = composed.text
-    if not _text:
-        if not point_content_edit:
-            return _DerivedEmbedding(skipped=composed.skipped)
-        # The graph's revise arms wipe on EMPTY content (`if _new_content else
-        # None`) and still encode a whitespace-only string — so mirror it
-        # exactly: an empty value is a CLEAR bound into the column, a non-empty
-        # string is encoded even when `compose` would call it blank.
-        _raw = payload.get("new_content")
-        if not (isinstance(_raw, str) and _raw):
-            return _DerivedEmbedding(columns={"embedding": None})
-        _text = _raw
-    # #16684: `PointRevised` is no longer the one unbounded live Point arm —
-    # `sdk._update_point` now encodes its derived content vector with
-    # `bounded=True`, so the record leg mirrors the graph by taking `bounded`
-    # too. Replays still suppress the bound through `_in_replay_scope()` inside
-    # `encode_for_row` (#5004), and a live decline is repairable by a re-derive.
+    _request = _derived_embedding_request(record)
+    if _request.clear_only:
+        return _DerivedEmbedding(columns={"embedding": None})
+    if _request.text is None:
+        return _DerivedEmbedding(skipped=_request.skipped)
+    _text = _request.text
     _encode_bounded = bounded
     try:
         from .embeddings import BOUNDED_SCOPE_RECORD_DERIVATION
     except Exception:  # noqa: BLE001, RUF100 — an unimportable seam derives nothing
         return _DerivedEmbedding(skipped="the embedding seam is unimportable")
+    point_content_edit = record.get("type") == "PointRevised"
     try:
-        # ⛔ `bounded=True` IS LOAD-BEARING HERE (`#13265` review cycle-2 P1). This
-        # call runs on the CALLER's thread, inside `write_live_record`, BEFORE any
-        # cache fold (`write_live_record`'s docstring says so verbatim) — so an
-        # unbounded wait for a cold embedder stalls the user's request, not a
-        # background fold. `get()` blocks up to `_LOAD_TIMEOUT_S` (300 s since
-        # #13674; 90 s when this was written) and, in a
-        # warm window, on the load another thread is running; the graph's own
-        # folds already opt in (`projection/entities.py`: `_upsert_object`,
-        # `_upsert_subject`, the document and Event arms) precisely so a live
-        # create does not pay it (#13224/#13229, measured 504 at 18.4 s).
-        #
-        # The bound is SAFE for this column on exactly the reasoning that makes
-        # the derived folds the only opt-in: the vector is a DERIVED copy of the
-        # journal payload, so a live decline is repairable (`replay(derived=…)`
-        # recomputes it) and nothing here is record-TRUTH. `_in_replay_scope()`
-        # suppresses the bound inside a replay WINDOW, so `derived =
-        # replay(journal)` stays timing-free on both sides — no timing state is
-        # introduced here that a non-deriving caller could observe.
-        #
-        # `None` for the width is deliberate and separate: passing
-        # `required_embedding_dim` would make the seam DROP a vector of another
-        # declared width while the pair's `GENERATED` `embedding_vec` simply stays
-        # NULL (see the test that pins it).
-        #
-        # ⛔ #13417: `bounded_scope="record_derivation"` — this is the RECORD
-        # leg, not a graph fold, and the two are repaired DIFFERENTLY. A decline
-        # here leaves `public.{object,subject,event}.embedding` NULL, which
-        # `graph-scripts/backfill_embeddings.py` cannot repair (it reads graph
-        # nodes and would report zero residual over this population); the repair
-        # is a re-derivation/replay. The seam cannot infer that, so the caller
-        # states it, and `monitoring.DERIVED_EMBED_DECLINE_COUNT` keeps the two
-        # legs apart in one label.
-        #
-        # ⛔ ONE ENCODE PER WRITE (#13447): this call and the graph fold's own call
-        # for the SAME text run inside one `derived_embedding.write_scope()` (the
-        # live doors open it), so the second one costs no model call. That is a
-        # change in HOW MANY TIMES the text is encoded, never in whether a decline
-        # may drop a vector — the `bounded` flag is exactly what it was.
         vec = _derived_embedding.encode(
             _text, None, bounded=_encode_bounded,
             bounded_scope=BOUNDED_SCOPE_RECORD_DERIVATION,
         )
     except Exception:  # noqa: BLE001, RUF100 — every failure is "this row has no vector"
         if point_content_edit:
-            # the graph's revise arm wipes on an encode failure (`except:
-            # params["embedding"] = None`, #19) — the record must clear too or
-            # it keeps a vector for text the node no longer holds.
             return _DerivedEmbedding(columns={"embedding": None})
         return _DerivedEmbedding(skipped="the encode raised")
     if not vec:
@@ -2894,6 +3150,7 @@ class RecordWriter:
         defer_seed_mark: bool = True,
         statement_timeout_ms: int | None = None,
         lock_timeout_ms: int | None = None,
+        defer_derived_embeddings: bool = False,
     ) -> RecordWrite:
         """Apply `records` to the record, on a transaction the CALLER owns.
 
@@ -2995,10 +3252,77 @@ class RecordWriter:
         # derive, i.e. two rebuild routes that can disagree after an embedder
         # rotation.)
         derived: dict[int, Mapping[str, Any]] = {}
+        deferred_plans: list[_DeferredRecordEmbedding] = []
+        claim_items: list[tuple[str, str, int | None]] = []
+        sync_claims: list[tuple[str, str, int]] = []
+        deferred_claimed = False
+        defer_embeddings = False
+        # Borrowed analytic transactions commit/roll back in the caller's SDK
+        # loop, which does not run a rollback hook — keep those writes on the
+        # synchronous path so a rolled-back tx cannot leak a freshness token.
+        _active_tx_ctx = _ANALYTIC_TX_CONN.get()
+        _borrowed_live = (
+            _active_tx_ctx is not None
+            and _active_tx_ctx[1] == org_id
+            and _active_tx_ctx[2] == graph_id)
+        claims_enabled = bool(
+            live_write and not _borrowed_live and conn is None)
+        if (defer_derived_embeddings and live_write
+                and not _borrowed_live and conn is None):
+            try:
+                from . import embed_seam
+                from .embeddings import _in_replay_scope
+
+                defer_embeddings = (
+                    embed_seam.resolve_write_async_enabled()
+                    and not _in_replay_scope())
+            except Exception:
+                defer_embeddings = False
         _derive_t0 = time.perf_counter()
         _derive_outcome = "ok"
         try:
             for index, record in enumerate(records):
+                record_type = str(record.get("type"))
+                target = None
+                if claims_enabled and record_type in _RECORD_DEFERRABLE_EMBEDDINGS:
+                    target = _record_embedding_target(record)
+                if defer_embeddings:
+                    request = _derived_embedding_request(record)
+                    if (request.text is not None and not request.clear_only
+                            and target is not None
+                            and _record_embedding_deferrable(
+                                record_type, text=request.text,
+                                org_id=org_id, graph_id=graph_id)):
+                        table, node_key = target
+                        plan_index = len(deferred_plans)
+                        deferred_plans.append(_DeferredRecordEmbedding(
+                            table=table, node_key=node_key,
+                            text=request.text, org_id=org_id,
+                            graph_id=graph_id, dsn=dsn,
+                            connect=self.connect,
+                            record_type=record_type,
+                        ))
+                        claim_items.append((
+                            f"record_{table}",
+                            f"{org_id}:{graph_id}:{node_key}",
+                            plan_index,
+                        ))
+                        # Write the row with the derived column CLEARED now;
+                        # the deferred submission fills it after commit. A
+                        # stale vector for the old text must never survive.
+                        derived[index] = {"embedding": None}
+                        continue
+                if target is not None and claims_enabled:
+                    # A synchronous write to a row that can also carry a
+                    # deferred plan still claims a newer token: an older queued
+                    # vector must see it is stale and SKIP rather than overwrite
+                    # this newer write's vector.
+                    table, node_key = target
+                    claim_items.append((
+                        f"record_{table}",
+                        f"{org_id}:{graph_id}:{node_key}",
+                        None,
+                    ))
                 won = _derive_record_embeddings_cached(index, record)
                 if won.columns:
                     derived[index] = won.columns
@@ -3218,6 +3542,60 @@ class RecordWriter:
                             op="live_write.write", outcome=seed_outcome)
                     except Exception:
                         pass
+            # #17955 — claim freshness tokens BEFORE the row statements AND
+            # hold the per-key guards across the replay statements so two
+            # same-key writes serialize (claim order == row-write order).
+            # Synchronous writes claim too, so an older queued vector can never
+            # overwrite a newer sync write; their claims ride on RecordWrite and
+            # release at commit/rollback in write_live_record.
+            held_guards: list[Any] = []
+            if claim_items:
+                from .embed_write_queue import (
+                    deferred_generation,
+                    key_guard,
+                )
+
+                plan_generations: dict[int, int] = {}
+                try:
+                    guards_by_id: dict[int, Any] = {}
+                    for label, gen_key in sorted(
+                            {(label, gen_key)
+                             for label, gen_key, _idx in claim_items}):
+                        guard = key_guard(label, gen_key)
+                        guards_by_id[id(guard)] = guard
+                    # Consistent acquisition order over the fixed striped lock
+                    # table avoids ABBA between multi-key batches sharing
+                    # stripes; RLock re-entry inside deferred_generation is safe.
+                    for guard in sorted(guards_by_id.values(), key=id):
+                        guard.acquire()
+                        held_guards.append(guard)
+                    for label, gen_key, plan_index in claim_items:
+                        generation = deferred_generation(label, gen_key)
+                        if plan_index is None:
+                            sync_claims.append((label, gen_key, generation))
+                        else:
+                            plan_generations[plan_index] = generation
+                except BaseException:
+                    _release_record_embedding_claims(sync_claims, failed=True)
+                    sync_claims.clear()
+                    for _label, _key, idx in claim_items:
+                        _generation = plan_generations.get(idx)
+                        if _generation is not None:
+                            from .embed_write_queue import release_deferred_generation
+
+                            release_deferred_generation(
+                                _label, _key, generation=_generation,
+                                failed=True)
+                    for guard in reversed(held_guards):
+                        with contextlib.suppress(Exception):
+                            guard.release()
+                    raise
+                if plan_generations:
+                    deferred_plans = [
+                        (replace(plan, generation=plan_generations[index])
+                         if index in plan_generations else plan)
+                        for index, plan in enumerate(deferred_plans)]
+                    deferred_claimed = bool(deferred_plans)
             _replay_t0 = time.perf_counter()
             _replay_outcome = "ok"
             try:
@@ -3245,10 +3623,20 @@ class RecordWriter:
                 )
             except BaseException:
                 _replay_outcome = "error"
+                if deferred_claimed:
+                    _release_deferred_record_generations(
+                        deferred_plans, failed=True)
+                    deferred_claimed = False
+                if sync_claims:
+                    _release_record_embedding_claims(sync_claims, failed=True)
+                    sync_claims.clear()
                 raise
             finally:
                 _record_write_substage(
                     "record_replay", _replay_t0, outcome=_replay_outcome)
+                for guard in reversed(held_guards):
+                    with contextlib.suppress(Exception):
+                        guard.release()
             if mark_on_success and seeded_cache_key:
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 
@@ -3257,6 +3645,13 @@ class RecordWriter:
                     cache_key=seeded_cache_key,
                 )
         except Exception as exc:
+            if deferred_claimed:
+                _release_deferred_record_generations(
+                    deferred_plans, failed=True)
+                deferred_claimed = False
+            if sync_claims:
+                _release_record_embedding_claims(sync_claims, failed=True)
+                sync_claims.clear()
             from ._record_errors import _AppendVetoedError
             from .connectors.analytic_base import StaleSourceRevisionError
 
@@ -3384,6 +3779,8 @@ class RecordWriter:
             written_rows=written.rows if written is not None else 0,
             seed_cache_key=seeded_cache_key,
             seed_backfill_needed=seed_backfill_needed,
+            deferred_embeddings=tuple(deferred_plans),
+            embedding_claims=tuple(sync_claims),
         )
 
 
@@ -3502,6 +3899,7 @@ def write_records(
     defer_seed_mark: bool = True,
     statement_timeout_ms: int | None = None,
     lock_timeout_ms: int | None = None,
+    defer_derived_embeddings: bool = False,
 ) -> RecordWrite:
     """One-call form of :meth:`RecordWriter.write` — the chokepoint's entry point.
 
@@ -3523,6 +3921,7 @@ def write_records(
         defer_seed_mark=defer_seed_mark,
         statement_timeout_ms=statement_timeout_ms,
         lock_timeout_ms=lock_timeout_ms,
+        defer_derived_embeddings=defer_derived_embeddings,
     )
 
 
@@ -5625,6 +6024,7 @@ def _write_records_with_retry(
                     defer_seed_mark=defer_seed_mark, live_write=True,
                     statement_timeout_ms=LIVE_WRITE_STATEMENT_TIMEOUT_MS,
                     lock_timeout_ms=LIVE_WRITE_LOCK_TIMEOUT_MS,
+                    defer_derived_embeddings=True,
                     position=position, first_seq=first_seq, allocate=allocate)
             except Exception as exc:
                 reason = _retryable_cause(exc)
@@ -6019,6 +6419,10 @@ def write_live_record(record: Mapping[str, Any], *,
     org_id, graph_id = tenant
     connection: Any | None = None
     _borrowed_analytic_tx = False
+    write: Any | None = None
+    committed = False
+    embedding_claims_released = False
+    deferred_submitted = False
     if seq is None and not allocate:
         # A DURABLE journal whose append could not prove the record's position
         # (see `seq` above): layer 1 gets no row for this record, which is a
@@ -6253,6 +6657,13 @@ def write_live_record(record: Mapping[str, Any], *,
                         seq, allocated_first, record.get("type"),
                         _record_identity(record),
                     )
+                    if write is not None:
+                        _release_deferred_record_generations(
+                            getattr(write, "deferred_embeddings", ()),
+                            failed=True)
+                        _release_record_embedding_claims(
+                            getattr(write, "embedding_claims", ()),
+                            failed=True)
                     return _refused("write_failed", seq)
                 _logger.warning(
                     "the record write was REFUSED (position_divergence) — the "
@@ -6291,6 +6702,13 @@ def write_live_record(record: Mapping[str, Any], *,
                     seq, allocated_first, record.get("type"),
                     _record_identity(record),
                 )
+                if write is not None:
+                    _release_deferred_record_generations(
+                        getattr(write, "deferred_embeddings", ()),
+                        failed=True)
+                    _release_record_embedding_claims(
+                        getattr(write, "embedding_claims", ()),
+                        failed=True)
                 return _refused("write_failed", seq)
         _active_tx = _ANALYTIC_TX_CONN.get()
         _borrowed_analytic_tx = (
@@ -6309,11 +6727,18 @@ def write_live_record(record: Mapping[str, Any], *,
             except BaseException:
                 _commit_outcome = "error"
                 raise
+            else:
+                committed = True
             finally:
                 _record_write_substage(
                     "record_commit", _commit_t0, outcome=_commit_outcome)
 
         def _run_post_commit() -> None:
+            nonlocal embedding_claims_released, deferred_submitted
+            if not embedding_claims_released:
+                embedding_claims_released = True
+                _release_record_embedding_claims(
+                    getattr(write, "embedding_claims", ()), failed=False)
             if getattr(write, "seed_cache_key", ""):
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 
@@ -6342,6 +6767,17 @@ def write_live_record(record: Mapping[str, Any], *,
             # merely a missing increment — which `postgres_bytes.reconcile`
             # reports as `unmetered_bytes`, the safe direction.
             _record_written_bytes(org_id, write)
+            deferred = getattr(write, "deferred_embeddings", ())
+            if deferred and not deferred_submitted:
+                try:
+                    _submit_deferred_record_embeddings(
+                        deferred, fallback_conn=_live_conn_for_hook)
+                except Exception as exc:  # pragma: no cover — defensive
+                    _logger.warning(
+                        "#17955: deferred record embedding submission crashed "
+                        "(%s: %s) — the rows remain vectorless and repairable",
+                        type(exc).__name__, _bounded_cause(exc))
+                deferred_submitted = True
 
         if connection is not None and not _borrowed_analytic_tx:
             _run_post_commit()
@@ -6359,6 +6795,16 @@ def write_live_record(record: Mapping[str, Any], *,
             return replace(write, last_seq=write.first_seq - 1)
         return write
     except Exception as exc:
+        if write is not None:
+            with contextlib.suppress(Exception):
+                if not deferred_submitted:
+                    _release_deferred_record_generations(
+                        getattr(write, "deferred_embeddings", ()),
+                        failed=not committed)
+                if not embedding_claims_released:
+                    _release_record_embedding_claims(
+                        getattr(write, "embedding_claims", ()),
+                        failed=not committed)
         from ._record_errors import _AppendVetoedError
         from .connectors.analytic_base import StaleSourceRevisionError
 
