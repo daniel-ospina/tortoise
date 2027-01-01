@@ -9670,7 +9670,7 @@ def _read_journal_new_names(journal_path: str, start_offset: int) -> tuple[list[
     return names, start_offset + len(complete)
 
 
-def _reclaim_journaled_server_graphs(state: dict, before_offset: int | None = None) -> list[str]:
+def _reclaim_journaled_server_graphs(state: dict) -> list[str]:
     from tests._embedded import (
         _drop_one_graph,
         _journal_instance,
@@ -9683,31 +9683,36 @@ def _reclaim_journaled_server_graphs(state: dict, before_offset: int | None = No
     target = _uri_instance_key(state["uri"])
     if bound is not None and bound != target:
         return []
-    start_offset = state.get("offset", 0) if before_offset is None else before_offset
+    pending = state.setdefault("pending", set())
     try:
         after_size = os.path.getsize(jpath)
     except OSError:
         return []
-    if after_size == start_offset:
-        return []
+    start_offset = state.get("offset", 0)
     seen = state["seen"]
     reclaimed = state.setdefault("reclaimed", set())
+    fresh: list[str] = []
     if after_size > start_offset:
         raw_names, new_offset = _read_journal_new_names(jpath, start_offset)
         state["offset"] = new_offset
         for name in raw_names:
             reclaimed.discard(name)
         fresh = [name for name in raw_names if name not in seen]
-    else:
+    elif after_size < start_offset:
         raw_names, new_offset = _read_journal_new_names(jpath, 0)
         state["offset"] = new_offset
         fresh = [name for name in raw_names if name not in seen and name not in reclaimed]
-    owned = sorted(_owned_names(fresh, state["default_graph"]))
+    elif not pending:
+        return []
+    owned = sorted(_owned_names(fresh + list(pending), state["default_graph"]))
     dropped: list[str] = []
     for name in owned:
         if _drop_one_graph(state["proj"], name, drop=True):
             reclaimed.add(name)
+            pending.discard(name)
             dropped.append(name)
+        else:
+            pending.add(name)
     return dropped
 
 
@@ -9751,6 +9756,7 @@ def _iter_server_graph_reclaim_state(uri: str):
             "default_graph": _uri_default_graph_name(),
             "seen": frozenset(init_names),
             "reclaimed": set(),
+            "pending": set(),
             "offset": init_offset,
         }
 
@@ -9847,24 +9853,24 @@ def test_reclaim_journaled_server_graphs_respects_ownership_default_seen_and_bin
         assert dropped == ["test_test_fresh_1", "test_test_fresh_2"]
         assert calls == [("test_test_fresh_1", True), ("test_test_fresh_2", True)]
         assert state["reclaimed"] == {"test_test_fresh_1", "test_test_fresh_2"}
-        assert state["seen"] == frozenset({"test_test_seen_1"})
 
-        # Lock refusal leaves the graph out of seen/reclaimed so a retry drops it.
+        # Lock refusal keeps the graph pending so the next teardown retries it
+        # without a new journal entry.
         calls.clear()
         drop_allowed = False
         with open(jpath, "a", encoding="utf-8") as fh:
             fh.write("test_test_locked_1\n")
         assert _reclaim_journaled_server_graphs(state) == []
         assert calls == [("test_test_locked_1", True)]
-        assert "test_test_locked_1" not in state["seen"]
+        assert state["pending"] == {"test_test_locked_1"}
         assert "test_test_locked_1" not in state["reclaimed"]
 
         calls.clear()
         drop_allowed = True
-        with open(jpath, "a", encoding="utf-8") as fh:
-            fh.write("test_test_locked_1\n")
         assert _reclaim_journaled_server_graphs(state) == ["test_test_locked_1"]
         assert calls == [("test_test_locked_1", True)]
+        assert state["pending"] == set()
+        assert "test_test_locked_1" in state["reclaimed"]
 
         # Re-minting a previously reclaimed fixed test_* graph name drops it again.
         calls.clear()

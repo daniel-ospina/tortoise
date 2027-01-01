@@ -2037,7 +2037,7 @@ def _read_journal_new_names(journal_path: str, start_offset: int) -> tuple[list[
     return names, start_offset + len(complete)
 
 
-def _reclaim_journaled_server_graphs(state: dict, before_offset: int | None = None) -> list[str]:
+def _reclaim_journaled_server_graphs(state: dict) -> list[str]:
     from tests._embedded import (
         _drop_one_graph,
         _journal_instance,
@@ -2050,31 +2050,36 @@ def _reclaim_journaled_server_graphs(state: dict, before_offset: int | None = No
     target = _uri_instance_key(state["uri"])
     if bound is not None and bound != target:
         return []
-    start_offset = state.get("offset", 0) if before_offset is None else before_offset
+    pending = state.setdefault("pending", set())
     try:
         after_size = os.path.getsize(jpath)
     except OSError:
         return []
-    if after_size == start_offset:
-        return []
+    start_offset = state.get("offset", 0)
     seen = state["seen"]
     reclaimed = state.setdefault("reclaimed", set())
+    fresh: list[str] = []
     if after_size > start_offset:
         raw_names, new_offset = _read_journal_new_names(jpath, start_offset)
         state["offset"] = new_offset
         for name in raw_names:
             reclaimed.discard(name)
         fresh = [name for name in raw_names if name not in seen]
-    else:
+    elif after_size < start_offset:
         raw_names, new_offset = _read_journal_new_names(jpath, 0)
         state["offset"] = new_offset
         fresh = [name for name in raw_names if name not in seen and name not in reclaimed]
-    owned = sorted(_owned_names(fresh, state["default_graph"]))
+    elif not pending:
+        return []
+    owned = sorted(_owned_names(fresh + list(pending), state["default_graph"]))
     dropped: list[str] = []
     for name in owned:
         if _drop_one_graph(state["proj"], name, drop=True):
             reclaimed.add(name)
+            pending.discard(name)
             dropped.append(name)
+        else:
+            pending.add(name)
     return dropped
 
 
@@ -2118,6 +2123,7 @@ def _iter_server_graph_reclaim_state(uri: str):
             "default_graph": _uri_default_graph_name(),
             "seen": frozenset(init_names),
             "reclaimed": set(),
+            "pending": set(),
             "offset": init_offset,
         }
 
