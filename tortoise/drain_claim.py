@@ -417,6 +417,49 @@ def _owned_quarantine(path: Path, raw: str) -> Path | None:
     return candidate
 
 
+_CLAIM_TMP_PREFIX = f"{CLAIM_NAME}.tmp-"
+
+
+def _claim_temp_owner_pid(path: Path | str) -> int | None:
+    """The owning pid encoded in a claim protocol `.tmp-` name, or ``None``.
+
+    The protocol names encode the process that created them:
+    ``drain.claim.tmp-<pid>-<token>`` (acquire scratch),
+    ``drain.claim.tmp-(take|clear)-<pid>-<token>`` (quarantine),
+    ``drain.claim.tmp-unresolved-(<pid>|moving-(take|clear)-<pid>)-<token>``
+    (marker). A name that does not carry a usable pid answers ``None`` — the
+    caller treats it as not-live, so the existing age bound still applies.
+    """
+    name = Path(path).name
+    if not name.startswith(_CLAIM_TMP_PREFIX):
+        return None
+    rest = name[len(_CLAIM_TMP_PREFIX):]
+    for lead in ("unresolved-moving-take-", "unresolved-moving-clear-",
+                 "unresolved-", "take-", "clear-"):
+        if rest.startswith(lead):
+            rest = rest[len(lead):]
+            break
+    head = rest.split("-", 1)[0].split(".", 1)[0]
+    try:
+        pid = int(head)
+    except ValueError:
+        return None
+    return pid if pid > 0 else None
+
+
+def claim_temp_owner_alive(path: Path | str) -> bool:
+    """Whether a claim protocol `.tmp-` path belongs to a LIVE process.
+
+    Used by the scratch sweeper: deleting an aged moving marker or its
+    quarantine while its owner is suspended would hand the claim path to a
+    contender, and the resumed owner would then displace the new LIVE holder
+    without exclusion (#14508 follow-up). A dead owner still ages out on the
+    sweeper/marker bound, so a crashed process cannot wedge the spool.
+    """
+    pid = _claim_temp_owner_pid(path)
+    return pid is not None and pid_alive(pid)
+
+
 def _unresolved_quarantine_present(path: Path) -> bool | None:
     """Block acquisition when a quarantine may hold a live claim."""
     try:
@@ -442,7 +485,6 @@ def _unresolved_quarantine_present(path: Path) -> bool | None:
             with contextlib.suppress(OSError):
                 os.unlink(entry)
             continue
-        fresh = now - lst.st_mtime <= _UNRESOLVED_MARKER_MAX_AGE_S
         quarantine: Path | None = None
         moving = False
         try:
@@ -451,6 +493,13 @@ def _unresolved_quarantine_present(path: Path) -> bool | None:
             quarantine = _owned_quarantine(path, payload.removeprefix("moving\n"))
         except (OSError, UnicodeDecodeError):
             quarantine = None
+        # A MOVING marker is an in-progress exclusion. Its age must not hand the
+        # claim path to a contender while its owner is still alive and may resume
+        # between the marker and the rename (#14508 follow-up). A dead owner (or
+        # an unparseable name) still expires on the age bound, so a crashed mover
+        # cannot wedge the spool.
+        fresh = (now - lst.st_mtime <= _UNRESOLVED_MARKER_MAX_AGE_S
+                 or (moving and claim_temp_owner_alive(entry)))
         gone = not moving and quarantine is not None and not os.path.lexists(quarantine)
         if not fresh or gone:
             with contextlib.suppress(OSError):

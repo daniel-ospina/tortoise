@@ -1860,6 +1860,10 @@ def test_a_crashed_takers_quarantine_is_COLLECTED_by_the_scratch_sweeper(
     ages = [(p, time.time() - 7200) for p in leftovers]
     for path, old in ages:
         os.utime(path, (old, old))
+    # The taker is DEAD (the scenario this row models); a live owner's claim
+    # protocol temps are deliberately spared until its own move completes
+    # (#14508 follow-up).
+    monkeypatch.setattr(drain_claim, "pid_alive", lambda _pid: False)
     _sweep_stale_temp_files(root)
     assert not [p for p in root.iterdir() if p.name != "drain.claim"], (
         "an abandoned quarantine must be swept like any other scratch file; "
@@ -4051,7 +4055,6 @@ def test_marker_scan_error_blocks_claim_publication(tmp_path, monkeypatch, after
     root = tmp_path
     path = drain_claim.claim_path(root)
     quarantine = root / "drain.claim.tmp-take-existing"
-    quarantine.write_bytes(b"preserved claim")
     marker = root / "drain.claim.tmp-unresolved-existing"
     if not after_link:
         marker.write_text(str(quarantine))
@@ -4072,7 +4075,89 @@ def test_marker_scan_error_blocks_claim_publication(tmp_path, monkeypatch, after
     monkeypatch.setattr(os, "link", link)
     assert drain_claim.acquire(root, leg="python") is None
     assert not path.exists()
-    assert quarantine.read_bytes() == b"preserved claim"
+    # (The fixture quarantine above is never reached: the injected iterdir error
+    # fails both scans before the scanner reads a marker payload, and the only
+    # cleanup is withdrawal of the contender's own record. The refusal and
+    # withdrawal above are the discriminating assertions; a preserved-bytes
+    # assertion here would pass on the pre-fix path too — review P2.)
+
+
+def test_AGED_moving_marker_owned_by_LIVE_process_blocks_contenders(tmp_path, monkeypatch):
+    """#14508 follow-up P1: a mover suspended between publishing its moving
+    marker and the rename must keep exclusion even when the marker's mtime is
+    older than the sweeper bound. Otherwise B acquires and returns a lease, A
+    resumes and blindly renames B's live claim away, C enters during A's
+    read-back, and the unguarded EEXIST restore arm deletes B's only copy.
+
+    MUTATION THAT REDS THIS: age-expire a moving marker without checking its
+    owner's liveness.
+    """
+    root = tmp_path / "spool"
+    stale = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=10.0)
+    assert stale is not None
+    path = drain_claim.claim_path(root)
+    original = path.read_bytes()
+    contenders: list[tuple[str, object]] = []
+    real_rename = os.rename
+    real_read_raw = drain_claim._read_raw
+
+    def delayed_rename(src, dst, *args, **kwargs):
+        if (Path(src) == path and ".tmp-take-" in Path(dst).name
+                and str(dst).endswith("-taker")):
+            marker = drain_claim._move_marker(path, Path(dst))
+            assert marker.exists(), "the moving marker precedes the rename"
+            old = time.time() - drain_claim._UNRESOLVED_MARKER_MAX_AGE_S - 60.0
+            os.utime(marker, (old, old))
+            contenders.append(("B", drain_claim.acquire(
+                root, leg="pi", now=2000.0, ttl_s=10.0)))
+        return real_rename(src, dst, *args, **kwargs)
+
+    def read_with_contender(p):
+        if ".tmp-take-" in Path(p).name and str(p).endswith("-taker"):
+            contenders.append(("C", drain_claim.acquire(
+                root, leg="pi", now=2001.0, ttl_s=10.0)))
+            return None
+        return real_read_raw(p)
+
+    monkeypatch.setattr(os, "rename", delayed_rename)
+    monkeypatch.setattr(drain_claim, "_read_raw", read_with_contender)
+    try:
+        outcome = drain_claim._takedown(path, "taker")
+    finally:
+        monkeypatch.undo()
+    assert [result for _who, result in contenders] == [None, None], (
+        "a contender must not return a lease while a live mover's aged marker "
+        "still protects the move")
+    assert outcome is drain_claim._TAKEDOWN_RESTORED
+    assert path.read_bytes() == original
+    assert not list(root.glob("drain.claim.tmp-unresolved-*"))
+    assert not list(root.glob("drain.claim.tmp-take-*"))
+    stale.release()
+
+
+def test_the_scratch_sweeper_spares_a_LIVE_movers_marker_and_quarantine(
+        tmp_path, monkeypatch):
+    """A live mover's aged marker/quarantine must survive the scratch sweeper;
+    once its owner is dead the same files age out and are collected."""
+    from tortoise.capture_spool import _sweep_stale_temp_files
+
+    root = tmp_path / "spool"
+    root.mkdir()
+    path = drain_claim.claim_path(root)
+    quarantine = path.with_name(f"{path.name}.tmp-take-{os.getpid()}-live")
+    quarantine.write_bytes(b"claim bytes")
+    marker = drain_claim._mark_unresolved(path, quarantine, moving=True)
+    assert marker is not None
+    old = time.time() - 7200
+    for p in (quarantine, marker):
+        os.utime(p, (old, old))
+    _sweep_stale_temp_files(root)
+    assert marker.exists() and quarantine.exists(), (
+        "a LIVE mover's marker/quarantine is not scratch")
+    monkeypatch.setattr(drain_claim, "pid_alive", lambda _pid: False)
+    _sweep_stale_temp_files(root)
+    assert not marker.exists() and not quarantine.exists(), (
+        "a dead owner's aged claim protocol temps are collected")
 
 
 def test_unreadable_displaced_live_claim_blocks_contender_during_readback(tmp_path, monkeypatch):

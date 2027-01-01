@@ -13021,7 +13021,6 @@ test("#14508: an unreadable marker directory blocks claim publication", () => {
     const spool = tmpSpool();
     const quarantine = join(spool, "drain.claim.tmp-take-existing");
     const marker = join(spool, "drain.claim.tmp-unresolved-existing");
-    writeFileSync(quarantine, "preserved claim");
     if (!afterLink) writeFileSync(marker, quarantine);
     const list = fs.readdirSync;
     const listing = mock.method(fs, "readdirSync", (path, ...args) => {
@@ -13035,12 +13034,88 @@ test("#14508: an unreadable marker directory blocks claim publication", () => {
         afterLink: afterLink ? () => writeFileSync(marker, quarantine) : undefined,
       }), undefined);
       assert.equal(existsSync(join(spool, "drain.claim")), false);
-      assert.equal(readFileSync(quarantine, "utf8"), "preserved claim");
+      // (The fixture quarantine path is only marker payload text here — the
+      // injected readdir error fails both scans before a payload is read, and the
+      // only cleanup is withdrawal of the contender's own record. The refusal
+      // and withdrawal above are the discriminating assertions; a
+      // preserved-bytes assertion would pass on the pre-fix path too — review P2.)
     } finally {
       listing.mock.restore();
       syncBuiltinESMExports();
     }
   }
+});
+
+test("#14508: an AGED moving marker owned by a LIVE process blocks contenders", () => {
+  // A mover suspended between its moving-marker publication and the rename keeps
+  // exclusion even when the marker's mtime is older than the sweeper bound —
+  // otherwise B acquires, A resumes and renames B's LIVE claim away, C enters
+  // during read-back, and the unguarded EEXIST restore arm deletes B's only copy.
+  // MUTATION THAT REDS THIS: age-expire a moving marker without checking its
+  // owner's liveness.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const staleBytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "stale", leg: "python",
+    pid: process.pid, host: "box-a", started_at: 0, expires_at: 1000,
+  })}\n`;
+  writeFileSync(path, staleBytes);
+  const seen: unknown[] = [];
+  let first = true;
+  const result = takedownClaim(path, "taker", {
+    rename: (src, dst) => {
+      if (first && src === path) {
+        first = false;
+        const marker =
+          `${path}.tmp-unresolved-moving-${dst.slice(path.length + ".tmp-".length)}`;
+        assert.ok(existsSync(marker), "the moving marker precedes the rename");
+        const old = new Date(Date.now() - 3_600_000);
+        utimesSync(marker, old, old);
+        seen.push(acquireDrainClaim(spool, { leg: "pi", nowMs: 2000 }));
+      }
+      renameSync(src, dst);
+    },
+    readRaw: (p) => {
+      if (p.endsWith("-taker")) {
+        seen.push(acquireDrainClaim(spool, { leg: "pi", nowMs: 2001 }));
+      }
+      throw new Error("read-back failed");
+    },
+  });
+  assert.deepEqual(
+    seen, [undefined, undefined],
+    "a contender must not return a lease while a live mover's aged marker protects the move",
+  );
+  assert.equal(result, TAKEDOWN_RESTORED);
+  assert.equal(readFileSync(path, "utf8"), staleBytes);
+  assert.equal(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")), false);
+  assert.equal(readdirSync(spool).some((n) => n.includes(".tmp-take-")), false);
+});
+
+test("#14508: the scratch sweeper spares a LIVE mover's marker and quarantine", () => {
+  const spool = tmpSpool();
+  const liveQ = join(spool, `drain.claim.tmp-take-${process.pid}-live`);
+  const liveM = join(spool, `drain.claim.tmp-unresolved-moving-take-${process.pid}-live`);
+  writeFileSync(liveQ, "live claim bytes");
+  writeFileSync(liveM, `moving\n${liveQ}\n`);
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(liveQ, old, old);
+  utimesSync(liveM, old, old);
+  // A spool WRITE runs the scratch sweeper.
+  writeSpoolEntry(spool, snapshot("sweep-live-owner"));
+  assert.equal(existsSync(liveQ), true, "a LIVE mover's quarantine is not scratch");
+  assert.equal(existsSync(liveM), true, "a LIVE mover's marker is not scratch");
+  // A dead owner's aged temps are collected on the same sweep.
+  const deadPid = 999999999;
+  const deadQ = join(spool, `drain.claim.tmp-take-${deadPid}-dead`);
+  const deadM = join(spool, `drain.claim.tmp-unresolved-moving-take-${deadPid}-dead`);
+  writeFileSync(deadQ, "dead claim bytes");
+  writeFileSync(deadM, `moving\n${deadQ}\n`);
+  utimesSync(deadQ, old, old);
+  utimesSync(deadM, old, old);
+  writeSpoolEntry(spool, snapshot("sweep-dead-owner"));
+  assert.equal(existsSync(deadQ), false, "a dead owner's quarantine ages out");
+  assert.equal(existsSync(deadM), false, "a dead owner's marker ages out");
 });
 
 test("#14508: an unreadable displaced live claim blocks a contender during read-back", () => {

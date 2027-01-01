@@ -2125,8 +2125,16 @@ def _sweep_stale_temp_files(root: Path, max_age_s: float = 300.0) -> None:
     own temp files is safe. Best-effort.
     """
     now = time.time()
+    # A drain-claim protocol temp (moving marker/quarantine) owned by a LIVE
+    # process is not scratch: deleting it while that process is suspended would
+    # let a contender acquire and the resumed owner displace a LIVE holder
+    # (#14508 follow-up). The drain_claim scanner owns expiry for those; a dead
+    # owner still ages out here on the bound.
+    from tortoise import drain_claim
     for directory in (root, _entries_dir(root)):
         for stale in directory.glob("*.tmp-*"):
+            if drain_claim.claim_temp_owner_alive(stale):
+                continue
             with contextlib.suppress(OSError):
                 if now - stale.stat().st_mtime > max_age_s:
                     stale.unlink()

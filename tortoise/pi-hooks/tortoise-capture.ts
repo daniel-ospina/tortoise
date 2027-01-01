@@ -2800,6 +2800,12 @@ function sweepStaleTempFiles(dir: string, maxAgeMs = 300_000): void {
     }
     for (const name of names) {
       if (!name.includes(".tmp-")) continue;
+      // A drain-claim protocol temp (moving marker/quarantine) owned by a LIVE
+      // process is not scratch: deleting it while that process is suspended would
+      // let a contender acquire and the resumed owner displace a LIVE holder
+      // (#14508 follow-up). The scanner owns expiry for those; a dead owner still
+      // ages out here on the bound.
+      if (claimTempOwnerAlive(name)) continue;
       const path = join(directory, name);
       try {
         if (now - statSync(path).mtimeMs > maxAgeMs) unlinkSync(path);
@@ -7827,6 +7833,39 @@ function ownedQuarantine(dir: string, raw: string): string | undefined {
   return raw;
 }
 
+const DRAIN_CLAIM_TMP_PREFIX = `${DRAIN_CLAIM_FILE}.tmp-`;
+
+/** The owning pid encoded in a claim protocol `.tmp-` name, or `undefined`.
+ *
+ * Mirrors Python `drain_claim._claim_temp_owner_pid`: acquire scratch
+ * `tmp-<pid>-<token>`, quarantine `tmp-(take|clear)-<pid>-<token>`, markers
+ * `tmp-unresolved-(<pid>|moving-(take|clear)-<pid>)-<token>`. A name without a
+ * usable pid answers `undefined` (the existing age bound still applies). */
+function claimTempOwnerPid(name: string): number | undefined {
+  if (!name.startsWith(DRAIN_CLAIM_TMP_PREFIX)) return undefined;
+  let rest = name.slice(DRAIN_CLAIM_TMP_PREFIX.length);
+  for (const lead of ["unresolved-moving-take-", "unresolved-moving-clear-",
+                      "unresolved-", "take-", "clear-"]) {
+    if (rest.startsWith(lead)) {
+      rest = rest.slice(lead.length);
+      break;
+    }
+  }
+  const head = rest.split("-", 1)[0].split(".", 1)[0];
+  if (!/^\d+$/.test(head)) return undefined;
+  const pid = Number(head);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+/** Whether a claim protocol `.tmp-` path belongs to a LIVE process.
+ *
+ * Mirrors Python `claim_temp_owner_alive`; used by the scratch sweeper so a
+ * suspended live mover's marker/quarantine is never swept (#14508 follow-up). */
+function claimTempOwnerAlive(name: string): boolean {
+  const pid = claimTempOwnerPid(name);
+  return pid !== undefined && pidAlive(pid);
+}
+
 /** Block acquisition when a quarantine may hold a live claim. */
 function unresolvedQuarantinePresent(dir: string): boolean | undefined {
   let names: string[];
@@ -7855,7 +7894,6 @@ function unresolvedQuarantinePresent(dir: string): boolean | undefined {
       try { unlinkSync(marker); } catch { /* best effort */ }
       continue;
     }
-    const fresh = now - lst.mtimeMs <= UNRESOLVED_MARKER_MAX_AGE_MS;
     let quarantine: string | undefined;
     let moving = false;
     try {
@@ -7866,6 +7904,12 @@ function unresolvedQuarantinePresent(dir: string): boolean | undefined {
     } catch {
       quarantine = undefined;
     }
+    // A MOVING marker is an in-progress exclusion: its age must not hand the
+    // claim path to a contender while its owner is alive and may resume between
+    // the marker and the rename (#14508 follow-up). A dead owner (or an
+    // unparseable name) still expires on the age bound.
+    const fresh = now - lst.mtimeMs <= UNRESOLVED_MARKER_MAX_AGE_MS ||
+      (moving && claimTempOwnerAlive(name));
     const gone = !moving && quarantine !== undefined && !pathPresent(quarantine);
     if (!fresh || gone) {
       try { unlinkSync(marker); } catch { /* best effort */ }
@@ -8120,6 +8164,9 @@ export function takedownClaim(
     lstat?: (p: string) => ReturnType<typeof lstatSync>;
     link?: (from: string, to: string) => void;
     move?: (from: string, to: string) => void;
+    /** TEST seam for the move itself, so a test can pause between the moving
+     *  marker publication and the rename (the aged-marker race, #14508 follow-up). */
+    rename?: (from: string, to: string) => void;
   } = {},
 ): TakedownResult {
   // ⚠️ The `.tmp-` INFIX is load-bearing: `sweepStaleTempFiles` collects
@@ -8130,7 +8177,7 @@ export function takedownClaim(
   const marker = markUnresolved(path, quarantine, true);
   if (marker === undefined) return TAKEDOWN_UNMOVED;
   try {
-    renameSync(path, quarantine);
+    (seams.rename ?? renameSync)(path, quarantine);
   } catch (err) {
     clearMarker(marker);
     if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
