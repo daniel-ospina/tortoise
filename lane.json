@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/fix-17923.log"
+    },
+    {
+      "kind": "sha",
+      "value": "0f046a44833a81d4aff616a5884ce9d5dff5f014"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 63,
+  "ended_at": 1798773141,
+  "exit_code": 0,
+  "heartbeat_at": 1798773141,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "fixer",
+  "lane_id": "pi-cell-5.kfixer-17923-1798773078-p1478513-6c544b21",
+  "lease_until": 1798809741,
+  "pid": 1478513,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798773078,
+  "state": "DONE",
+  "tag": "17923",
+  "worktree": "/home/cmux/tortoise"
+}
