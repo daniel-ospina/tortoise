@@ -56,16 +56,15 @@ record per call under `flock`), so it needs either a staging write path or a
 compensating rollback spanning the S3-attach / S5-connect / S6-commit phases
 that `docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md` §4.4 names as ONE
 transaction. That is the epic's (`#5087`) architectural work, not a lane's, and
-`config/v4-mechanisms.yml` already records the absence — inside the
-`failure_policy` row's note (*"the S3-attach/S5-connect/S6-commit transaction
-boundary (I3) is untouched"*), not as a row of its own.
+`config/v4-mechanisms.yml` records the absence in its own `commit_transaction`
+row (`state: not-implemented`, `tracking_issue: #5087`), whose `pins:` names
+this test.
 
-This file is the node `#10998`'s plan requires before a `commit_transaction`
-row can be added — *"`pins:` naming a node that reds when S3-attach/S5-connect/
-S6-commit share one transaction"* — because **a register whose absence claim no
-call can see is the drift the register exists to prevent** (`#5095` review A3,
-the same rule `tests/test_5095_s3_identity_policy.py::TestTheRemainingAbsence`
-follows).
+This file is the node `#10998` added as the `commit_transaction` row's pin —
+*"`pins:` naming a node that reds when S3-attach/S5-connect/S6-commit share
+one transaction"* — because **a register whose absence claim no call can see is
+the drift the register exists to prevent** (`#5095` review A3, the same rule
+`tests/test_5095_s3_identity_policy.py::TestTheRemainingAbsence` follows).
 
 LANDING SIGNAL — stated precisely, because a half-fix must not pass it: I3 has
 landed when a failed run's journal delta is **EMPTY**. `docs/architecture/
@@ -98,9 +97,9 @@ journal **delta** and not the graph, and why a graph-level compensation is not a
 landing either.
 
 On a real landing `assert failed["journal"]` reds (an empty delta is falsy),
-which is the signal that `config/v4-mechanisms.yml` (the `failure_policy` note's
-I3 clause, and the `commit_transaction` row `#10998`'s scoping plans) must be
-updated. That red is the deliverable, not a regression.
+which is the signal that `config/v4-mechanisms.yml`'s `commit_transaction` row
+must be updated and this absence pin replaced by its positive counterpart.
+That red is the deliverable, not a regression.
 """
 
 from __future__ import annotations
@@ -239,8 +238,8 @@ def test_a_failed_capture_still_commits_before_and_after_the_failure(tmp_path):
     buffering fix that journals nothing before the commit (NOT a compensating
     write, which appends inverse records and leaves the delta non-empty; see the
     module docstring's LANDING SIGNAL) → the journal assertion below reds,
-    signalling that a `commit_transaction` row may be added and this absence pin
-    replaced by its positive counterpart.
+    signalling that the `commit_transaction` row must be updated and this absence
+    pin replaced by its positive counterpart.
     """
     failed = _run_capture(tmp_path, fail_phase="point", tag="pin")
 
@@ -260,8 +259,7 @@ def test_a_failed_capture_still_commits_before_and_after_the_failure(tmp_path):
         "(a staging/buffering fix; NOT compensating writes — those append "
         "inverse records, so they would leave this delta non-empty): "
         "replace this absence pin with its positive counterpart and update "
-        "`config/v4-mechanisms.yml` (the `failure_policy` note's I3 clause, and "
-        "the `commit_transaction` row #10998's scoping plans) — do not simply "
+        "`config/v4-mechanisms.yml`'s `commit_transaction` row — do not simply "
         "delete this file")
 
     # BEFORE the failure: the entity phase journals as it writes, so its record

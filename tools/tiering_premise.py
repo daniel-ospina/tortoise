@@ -11,6 +11,15 @@ denominators, rubric and refusal conditions.
 """
 from __future__ import annotations
 
+import sys
+
+# #5128: refuse a <3.12 interpreter before the imports below.
+if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
+    raise SystemExit(
+        f"tools/tiering_premise.py requires Python >= 3.12 (got {sys.version_info[0]}."
+        f"{sys.version_info[1]}) — run it as `uv run python tools/tiering_premise.py`"
+    )
+
 import argparse
 import hashlib
 import json
@@ -19,7 +28,6 @@ import os
 import re
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import closing

@@ -282,6 +282,13 @@ class _PGliteCursor:
 class _PGliteRecordConnection:
     """Real PGlite Postgres connection enforcing migrations + RLS for tests."""
 
+    # PGlite's `query` RPC prepares the statement, so it rejects a
+    # multi-statement query carrying bind parameters with `42601 cannot insert
+    # multiple commands into a prepared statement` — the same extended-protocol
+    # limit psycopg3 has. Advertise that single-statement semantics so the
+    # tenant scope takes the two-statement prologue (#18008).
+    supports_multi_statement_simple_query = False
+
     def __init__(self, *, stop_before_migration: str | None = None) -> None:
         driver = r"""
 import { PGlite } from '@electric-sql/pglite';

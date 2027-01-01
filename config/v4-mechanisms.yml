@@ -1647,70 +1647,92 @@ mechanisms:
     name: "per-step FAILURE POLICY (G3) — HOLD the unresolved identity, never assert `new`"
     declared_in:
       - docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md  # §4.4 (declared in §4.3 as G3)
+    state: implemented
+    code:
+      - tortoise/failure_policy.py
+      - tortoise/extractor_v2.py
+    tests:
+      - tests/test_10998_against_graph_hold.py
+      - tests/test_10997_identity_hold.py
+      - tests/test_5095_s3_identity_policy.py
+    symbols:
+      - against_graph_armed
+      - owed_but_unrun
+      - execute_embed
+    note: >-
+      §4.4 declares the `HOLD` disposition (invariant I1: an unresolved identity
+      is NEVER asserted `new`), the run-level `HOLD` set carried to a later run,
+      and the single S3-attach/S5-connect/S6-commit transaction (I3). ⛔ This row
+      is the TWO GATES THAT HAVE LANDED, not a claim that all three declared parts
+      are built: part 2 (the claim carry-forward/drain) and part 3 (I3, now its
+      own `commit_transaction` row) are still absent and named below.
+      WHAT RUNS:
+      • The RECORD half (`#5095`): `failure_policy.lookup_state` grades the
+      lookup `resolved`/`partial`/`unresolved` off the queries that actually ran
+      (`query_coverage` + `query_results`); the prompt states the truth
+      (`lookup_note`); and `execute_embed`'s `link_before_create` uses
+      `created_record`, whose `found` is `false` only when THAT candidate's own
+      query ran and matched nothing.
+      • The MINT gate (`#10997`): `execute_embed._mint_endpoint` never fabricates
+      a `statement` Point from a model ref on a non-`resolved` lookup — it HOLDS
+      the edge with its endpoint (`held`, `stats.held`, warning; optional
+      `identity_hold` store whose drain commits a held endpoint exactly once on a
+      later resolved run).
+      • The S5-JOB-2 against-graph gate (`#10998`, the third code slice of part
+      1): `search_graph` reports `searchable` (with the `sdk is not None`
+      conjunct) and the derived query KEY list (`query_results.derived` on every
+      return shape). `failure_policy.against_graph_armed(search)` arms only for a
+      searchable graph whose lookup did not resolve; `owed_but_unrun(search, key)`
+      answers "was this candidate's own query owed and not answered". On the ADD
+      arm of entities, events and points, an owed-and-unrun candidate is HELD —
+      zero Point, zero entity, zero operator edge emitted for it — with a record
+      carrying content, ref, section, where, reason, session_ref, anchor and an
+      identity key; a held point's `supersedes` ref is carried into a named
+      warning (never silently dropped) and a held entity is stripped from carrier
+      about_entities/slots with a warning, never 422ing the session. A
+      `classify_consolidation`/`resolve_claim` raise at either call site (point
+      loop or mint) HOLDS that one candidate instead of losing the whole S5
+      payload. `stats["held_against_graph"]` reports the new population, and
+      `result["candidate_dispositions"]` reports `committed`, `held` (identity +
+      against_graph) and `discarded` as three distinct counts — `discarded` is
+      READ from the two VET passes' stats and is `None` (never 0) when off-path
+      or unmeasured.
+      WHAT IS STILL NOT ENFORCED / ABSENT:
+      • Part 2 — a carry-forward/drain for held claims: an against-graph hold is
+      transient (re-checked by a later capture); it is NOT persisted into
+      `identity_hold` (whose drain mints Points, so a claim's session-bound quote/
+      span provenance would be invented). An entity hold's durable home remains
+      the Clarify `entity_hold` queue (`#17488`).
+      • Part 3 — I3, the single S3-attach / S5-connect / S6-commit transaction:
+      untouched here and tracked by the `commit_transaction` row (`#5087`).
+      • A BLANKET create gate is still not enforced: only an OWED-and-unrun query
+      holds. A candidate that derives no query (a foreign search dict, or one
+      added after the lookup without a derived key list) is still committed, and
+      the embedded / `sdk=None` door is deliberately unarmed (it has no
+      addressable graph to check against). The former S4-additions residual is
+      closed by `#11002` moving the gap review (S2.2b-ADD) BEFORE S3, so every
+      added candidate is derived; the underived-candidate shape is pinned by
+      `tests/test_10998_against_graph_hold.py` (H4).
+
+  - id: commit_transaction
+    name: "I3 — one transaction for S3-attach / S5-connect / S6-commit"
+    declared_in:
+      - docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md  # §4.4 I3 and the S6 COMMIT row
     state: not-implemented
     tracking_issue: 5087
     pins:
-      - tests/test_5095_s3_identity_policy.py::TestTheRemainingAbsence::test_an_unresolved_lookup_still_mints
-      - tests/test_v4_declared_mechanisms.py::test_the_failure_policy_absence_is_pinned_to_the_mint_not_the_render
-      - tests/test_10997_identity_hold.py::TestTheGate::test_an_unresolved_lookup_holds_the_endpoint_and_its_edge
-      - tests/test_10997_identity_hold.py::TestTheHoldIsDrainable::test_run_1_holds_and_run_2_commits_it_exactly_once
+      - tests/test_10997_i3_partial_run.py::test_a_failed_capture_still_commits_before_and_after_the_failure
     note: >-
-      §4.4 states its own status in its closing paragraph: it *"is a SPEC, not a
-      description of what runs"*, and the load-bearing instance is S3. The
-      declared mechanism is the `HOLD` disposition (invariant I1: an unresolved
-      identity is NEVER asserted `new`), the run-level `HOLD` set carried to a
-      later run, and the single S3-attach/S5-connect/S6-commit transaction (I3).
-      ⚠️ **WHAT EXISTS (#5095, the RECORD half — and it is deliberately NOT a
-      state flip):** `tortoise/failure_policy.py` reads the lookup's state
-      (`resolved` / `partial` / `unresolved`) off `search_graph`'s
-      `query_coverage` + `query_results` — the queries that ACTUALLY ran, which
-      `degraded` alone cannot express (a degraded lookup has zero priors; the
-      swallowed `query 2..N` failure is the partial shape, and on a real S2
-      output the shipped budget of 15 starves the 18th query in the POINT leg).
-      The renderer no longer invites `new`, `execute_embed`'s
-      `link_before_create` reports `found: null` for a candidate whose own query
-      did not run (per candidate, not per run), and `extract_session_v2` carries
-      an always-present `identity` block plus a warning that fires when a candidate's
-      own identity query did not run (a budget cut that touches only non-candidate
-      queries gets its own sentence, and a lookup that ran NOTHING at all with no
-      candidate to check gets a third on any run that reaches the warning block —
-      the empty-conversation early return precedes it, so it emits none — and the
-      three are different facts).
-      ⛔ **WHAT IS STILL ABSENT — and this is why the row stays
-      `not-implemented`:** the retired gate covered the MINTED candidate only
-      (past tense: it is gone since #14948, so this row is a reading of the code,
-      not a watched one). `#10997`
-      landed that half: `extractor_v2._mint_endpoint` no longer fabricates a
-      `statement` Point from a ref on an `unresolved`/`partial` lookup — it HOLDS
-      the edge WITH its endpoint (`#2552`) in `tortoise/identity_hold.py`, a
-      durable per-graph store whose drain commits a held item exactly once on a
-      later run whose lookup RESOLVED (`claim` before the mint, `confirm` binds
-      the id, `hold` never re-arms a resolved key). ⛔ It is NOT the whole create
-      gate: a Point/Entity the MODEL emitted is still created on an unresolved
-      lookup, so duplicates remain mintable through that path (the S5-Job-2 half),
-      and the S3-attach/S5-connect/S6-commit transaction boundary (I3) is
-      untouched. ⛔ Nor is it `execute_embed({})`: that function is the sole
-      carrier for retractions (whose same-session leg needs no graph lookup),
-      supersessions and chain notes, so a wholesale suppression drops memory I2
-      forbids dropping (#5095's PLAN-VERIFY round 1 measured it). Pinned in both
-      directions: `tests/test_10997_identity_hold.py` proves the mint is HELD (and
-      proves non-vacuity by flipping the predicate — a resolved lookup mints
-      again), and
-      `tests/test_5095_s3_identity_policy.py::TestTheRemainingAbsence` still
-      asserts the REMAINING absence with a CALL (`execute_embed` commits a Point
-      and an entity the MODEL emitted for an unresolved lookup — the day the
-      model-emitted half is gated this row must flip), together with
-      `test_the_failure_policy_absence_is_pinned_to_the_mint_not_the_render`
-      (RETIRED in #14948), which pinned the record half's presence and this row's
-      state. ⛔ With that pin gone nothing reds if this row's state drifts — the
-      row is a reading of the code, not a gate. #5087 (E1)
-      remains the code-owner of the rest.
-      ⚠️ NOT registered as one mechanism: §4.4 also gives each of the eight
-      steps its own direction and transaction boundary. Those are per-step
-      policies of THIS mechanism, not eight more mechanisms, and a row per step
-      would turn the registry into a pipeline-step list — the scope line the
-      design draws at the head of §4.3 (*"The step list is the SHAPE, not a
-      complete specification"*).
+      §4.4 invariant I3: a committed run is ALL-OR-NOTHING and the journal is the
+      truth. Measured absence: `_extract_session_v2` (the capture door in
+      `tortoise/sdk.py`) writes a run in phases (entities, then points, then
+      events, then operators), each journaling its own record as it succeeds, and
+      the points loop is fail-soft, so a failed capture leaves a partly applied
+      run and keeps writing after the failure. `tests/test_10997_i3_partial_run.py::test_a_failed_capture_still_commits_before_and_after_the_failure`
+      pins that defect (and reds when a staging/buffering fix leaves the failed
+      run's journal delta EMPTY). `#10998` deliberately does NOT touch this
+      boundary; the `failure_policy` row's gate covers S5's candidate
+      dispositions, not S6's transaction.
 
   - id: mention_record
     name: "DM1 — the mention record is a property on the claim Point"

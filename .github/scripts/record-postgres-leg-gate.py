@@ -116,6 +116,26 @@ EXPECTED_CAPSTONE_LEGS = (
     "test_D12_a_gate_with_no_usage_reading_fails_closed",
 )
 
+OUTCOME_LEG_MODULE = "test_17571_talking_point_outcomes"
+REQUIRED_OUTCOME_CASES = {
+    "test_pg_outcome_concurrency_lock_wait_and_single_slot_pool":
+        "concurrency, advisory lock-wait, and single-slot pool completion did not run",
+    "test_pg_outcome_require_read_committed_all_five_sites":
+        "READ COMMITTED enforcement across all 5 borrow sites did not run",
+    "test_pg_outcome_conflict_immutability_and_append_only":
+        "conflict immutability and DB append-only refusal did not run",
+    "test_pg_outcome_atomic_rollback_and_pre_commit_guards":
+        "atomic dual-write rollback, INERROR guard, and 3-table SQL proof did not run",
+    "test_pg_outcome_stray_event_collision_and_projection_control":
+        "two-connection stray-Event collision and projection control did not run",
+    "test_pg_outcome_cqrs_projection_independence_and_reconciled_fold":
+        "CQRS projection independence and authoritative post-commit fold did not run",
+    "test_pg_outcome_locked_quota_recheck_and_denial_handoff":
+        "locked quota 402 recheck barrier and cache_fold_denial_scope handoff did not run",
+    "test_pg_outcome_graph_restore_and_cross_tenant_isolation":
+        "graph restore retention and cross-tenant FORCE RLS isolation did not run",
+}
+
 
 def _capstone_leg_names() -> list[str]:
     """Every DoD leg the capstone FILE defines, read from its source with `ast`.
@@ -266,6 +286,15 @@ def decide(xml_path: Path) -> tuple[dict[str, int], list[str]]:
                 + (" (a case of that NAME ran in another module — a required leg "
                    "must be the capstone's own)" if elsewhere else "")
                 + f" — {why} (#11429)")
+    for required_leg, why in sorted(REQUIRED_OUTCOME_CASES.items()):
+        if (required_leg, OUTCOME_LEG_MODULE) not in present:
+            elsewhere = any(
+                name == required_leg for name, _module in present)
+            problems.append(
+                f"required outcome leg {required_leg} did not run in {OUTCOME_LEG_MODULE}"
+                + (" (a case of that NAME ran in another module — a required leg "
+                   "must be in test_17571_talking_point_outcomes)" if elsewhere else "")
+                + f" — {why} (#17571)")
     return stats, problems
 
 

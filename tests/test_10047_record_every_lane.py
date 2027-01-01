@@ -450,9 +450,15 @@ _NOT_A_LANE_OPENER = frozenset({
     # - _scope_id_from_sdk (outcome_sink.py): reads graph scope from sdk
     # - _sdk_write_match_gids (sense_making_routes.py): runs a read probe on g
     # - open_sdk (extraction_checkpoint.py): opens checkpoint work on existing sdk
+    # - _review_diverged_for_sdk (memory_consolidation.py): compares a durable
+    #   record state against the prior state, reading an optional explicit
+    #   target clear off the caller's existing sdk handle; opens nothing and
+    #   returns bool — the `_sdk` suffix is the handle it is GIVEN (#17619,
+    #   #18003).
     "_scope_id_from_sdk",
     "_sdk_write_match_gids",
     "open_sdk",
+    "_review_diverged_for_sdk",
 })
 
 #: The same, for CLASS-SCOPED opener methods. A method is scoped to its class, so
