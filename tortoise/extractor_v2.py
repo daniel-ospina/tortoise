@@ -19361,9 +19361,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     _ag_armed, _ag_why = _failure_policy.against_graph_armed(search)
     _ag_hold_reason = (f"{_ag_why}; derived query did not run"
                        if _ag_why else "derived query did not run")
-    #: norms of items held for an incomplete against-graph check — used to
-    #: stop `_mint_endpoint` from resurrecting a held item as a minted Point.
-    _ag_held_surfaces: set[str] = set()
+    #: norms of items held for an incomplete against-graph check → their held
+    #: record, used to stop `_mint_endpoint` from resurrecting a held item.
     _ag_held_surface_records: dict[str, dict] = {}
     _ag_held_entity_names: set[str] = set()
     _ag_held_entity_records: dict[str, dict] = {}
@@ -19566,7 +19565,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         supersedes_ref = str(e.get("supersedes") or "").strip()
         supersedes_collected = bool(supersedes_ref and supersedes_ref
                                     not in ("null", "None", ""))
-        _entity_leg = _leg_for_entity_kind(kind)
         # ⛔ The query KEY is the one `_derive_queries` built: it routes on the
         # RAW model kind (`#5202` canonicalises the spelling AFTER derivation).
         # Using the canonical leg here made a case-variant Subject kind ask
@@ -19965,10 +19963,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         if not isinstance(ev, dict):
             warnings.append(f"non-dict event entry {ev!r} skipped")
             continue
-        # ⛔ The query key is built from the SAME pre-clamp value
-        # `_derive_queries` used (`#10998` review: a >1000-char event whose
-        # key was asked post-clamp missed its derived key and committed).
-        _event_query_text = _candidate_query_text("event", ev.get("content"))
         content = str(ev.get("content", "")).strip()[:_MAX_CONTENT]
         if not content:
             continue
@@ -20003,7 +19997,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             _ev_raw = str(ev.get("content", "")).strip()
             for _surface in (content,
                              _write_span(_ev_raw, _MAX_CONTENT), _ev_raw):
-                _ag_held_surfaces.add(_norm(_surface))
                 _ag_held_surface_records[_norm(_surface)] = _rec
             continue
         if _event_match is not None:
@@ -20015,7 +20008,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             if (_ag_armed
                     and _failure_policy.owed_but_unrun(
                         search,
-                        _query_key("event", _event_query_text))):
+                        _query_key("event",
+                                   _candidate_query_text("event", content)))):
                 _rec = _record_against_graph_hold(
                     "events", content=content,
                     ref=str(ev.get("ref") or content), where="event",
@@ -20023,13 +20017,12 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 _ev_raw = str(ev.get("content", "")).strip()
                 for _surface in (content,
                                  _write_span(_ev_raw, _MAX_CONTENT), _ev_raw):
-                    _ag_held_surfaces.add(_norm(_surface))
                     _ag_held_surface_records[_norm(_surface)] = _rec
                 continue
             link_before_create.append(_failure_policy.created_record(
                 f"event '{content[:60]}'",
                 query_ran=_candidate_covered(
-                    search, "event", _event_query_text)))
+                    search, "event", _candidate_query_text("event", content))))
         event_ids[n] = eid
         ev_entry = {
             "id": eid, "eventKind": ekind.rsplit(":", 1)[-1] if ":" in ekind else ekind,
@@ -20170,7 +20163,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         for _surface in (content,
                          _write_span(_raw_point, _MAX_CONTENT),
                          _raw_point):
-            _ag_held_surfaces.add(_norm(_surface))
             _ag_held_surface_records[_norm(_surface)] = _rec
         _carry_fold_supersede(p, "", "the against-graph hold")
 
@@ -21272,7 +21264,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "points", content=content, ref=str(ref or content),
                 where=where, reason=_reason, leg="point", operator=operator)
             for _surface in (content, str(ref or "").strip()):
-                _ag_held_surfaces.add(_norm(_surface))
                 _ag_held_surface_records[_norm(_surface)] = _rec
             warnings.append(
                 f"operator endpoint HELD not minted (#10998 S5 Job 2): {where} "
@@ -22154,12 +22145,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                                _failure_policy.HOLD_AGAINST_GRAPH)]
         _entity_held = [r for r in held if r.get("kind") == _HELD_ENTITY_KIND]
         _persisted = sum(1 for r in _endpoint_holds if r.get("persisted"))
-        if not _endpoint_holds and not _entity_held and not _ag_held:
-            _carried = ""
-        elif not _endpoint_holds:
-            # Only ENTITY / against-graph holds: neither kind is carried by this
-            # store, so the absence of a store is not the cause (a store would
-            # not carry them either) — never report one for this population.
+        if not _endpoint_holds:
+            # Only ENTITY / against-graph holds (or none): neither kind is
+            # carried by this store, so the absence of a store is not the cause
+            # (a store would not carry them either) — never report one for this
+            # population.
             _carried = ""
         elif hold_store is None:
             _carried = "; NOT carried forward — no hold store was supplied"

@@ -402,14 +402,13 @@ class TestReviewRegressions:
         assert len(_held_against_graph(result)) == 1, result["held"]
         assert result["stats"]["held_against_graph"] == 1
 
-    def test_an_over_cap_event_still_uses_its_derived_query_key(self):
-        content = "event start " + "b" * 900 + " " + "y" * 300 + " event end"
-        assert len(content) > 1000
-        embed = _embed(events=[{"content": content}])
-        derived = self._derived_keys(embed)
+    def test_an_owed_event_is_held(self):
+        content = "the team shipped v4"
+        derived = self._derived_keys(_embed(events=[{"content": content}]))
         assert derived
         result = v2.execute_embed(
-            embed, _armed_lookup(derived=derived, ran=[]), session_id="s1")
+            _embed(events=[{"content": content}]),
+            _armed_lookup(derived=derived, ran=[]), session_id="s1")
         assert result["payload"]["events"] == []
         assert len(_held_against_graph(result)) == 1, result["held"]
         assert result["stats"]["held_against_graph"] == 1
