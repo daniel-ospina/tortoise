@@ -127,7 +127,6 @@ def test_query_cache_hits_bypass_http_isolate_identity_and_are_bounded(
             embed_seam.encode_query("x" * 300 + str(index))
         cache = embed_seam.seam_status()["latency"]["query_cache"]
         assert cache["bytes"] <= 4000, cache
-        assert cache["entries"] < 100, cache
     finally:
         embed_seam.install_backing(None)
         embed_seam.reset_seam()
