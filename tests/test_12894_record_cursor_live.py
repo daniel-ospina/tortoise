@@ -2395,6 +2395,12 @@ def test_the_combined_prologue_runs_one_round_trip_on_real_postgres(
     class _CountingConnection:
         autocommit = False
 
+        def __init__(self):
+            # Expose the wrapped driver handle through the seam's documented
+            # `_raw` unwrap attribute; the positive driver-inheritance check
+            # (#18007) must see the real psycopg2 connection behind the proxy.
+            self._raw = app
+
         def cursor(self):
             return _CountingCursor(app.cursor())
 
