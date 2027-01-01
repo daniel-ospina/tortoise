@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tests.test_record_writer_seam import FakeConnection
 from tortoise import monitoring
 from tortoise import record_projection as rp
@@ -320,7 +321,7 @@ class _SplittingCursor:
     def execute(self, sql: str, params=None) -> None:
         self._conn.executed.append((sql, params))
         self._conn.last_sql = sql
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc = params[0] if params else None
             return
         if sql.startswith("ROLLBACK TO SAVEPOINT "):
@@ -352,7 +353,7 @@ class _SplittingCursor:
             self._conn.point_max_succeeded, len(rows))
 
 
-class _SplittingConnection:
+class _SplittingConnection(Psycopg2ConnectionDouble):
     """Driver-shaped fake that can fail a point batch with a real SQLSTATE."""
 
     def __init__(self, *, fail_point_row_count) -> None:

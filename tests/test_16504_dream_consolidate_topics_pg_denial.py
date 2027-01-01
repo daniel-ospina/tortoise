@@ -26,6 +26,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble  # noqa: E402
 from tortoise import record_projection as rp  # noqa: E402
 from tortoise.allowance_gate import (  # noqa: E402
     _CACHE_FOLD_DENIED,
@@ -118,7 +119,7 @@ class _FakePgCursor:
 
     def execute(self, sql: str, params=()) -> None:
         params = tuple(params or ())
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.tenant_org_id = params[0] if params else None
             self._conn.store.tenant_gucs.append(self._conn.tenant_org_id)
             self._rows = []
@@ -209,7 +210,7 @@ class _FakePgCursor:
         return False
 
 
-class _FakePgConn:
+class _FakePgConn(Psycopg2ConnectionDouble):
     def __init__(self, store: _FakeStore) -> None:
         self.store = store
         self.tenant_org_id: str | None = None

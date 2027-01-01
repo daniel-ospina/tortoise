@@ -7,8 +7,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-import pytest
-
 from tortoise import dedup_service as ds
 from tortoise import extractor_v2 as ex
 
@@ -268,12 +266,17 @@ def test_execute_embed_scope_clears_on_return_exception_and_threads(monkeypatch)
         raise RuntimeError("boom inside classifier")
 
     monkeypatch.setattr(ds, "classify_consolidation", boom)
-    with pytest.raises(RuntimeError, match="boom inside classifier"):
-        ex.execute_embed(
-            {"entities": [], "events": [], "points": [_make_point(text)], "operators": []},
-            {"entities": [], "events": [], "points": [_make_prior("p1", "Other prior with 99 logs")]},
-            session_id="s-boom",
-        )
+    # #10998 S5 Job 2 fail-closed policy: a classifier raise is caught per item
+    # and the candidate is HELD (never committed, never an aborted batch). The
+    # scope must still clear on the normal return path.
+    held_result = ex.execute_embed(
+        {"entities": [], "events": [], "points": [_make_point(text)], "operators": []},
+        {"entities": [], "events": [], "points": [_make_prior("p1", "Other prior with 99 logs")]},
+        session_id="s-boom",
+    )
+    assert held_result["payload"]["points"] == []
+    assert held_result["stats"]["held_against_graph"] == 1
+    assert any("boom inside classifier" in w for w in held_result["warnings"])
     assert ex._claim_features(text) is None
 
     barrier = threading.Barrier(2)
