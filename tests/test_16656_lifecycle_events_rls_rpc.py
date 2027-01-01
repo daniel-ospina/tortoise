@@ -763,7 +763,7 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
                 sp_cur = app_conn.cursor()
                 sp_cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 sp_cur.execute("SET LOCAL statement_timeout = '4321ms'")
-                sp_cur.execute(rp.TENANT_GUC_SQL, (org1,))
+                sp_cur.execute(rp.TENANT_GUC_SQL, (org1, g1))
                 sp_cur.execute(f"SAVEPOINT {cp._LIFECYCLE_EVENTS_RPC_SAVEPOINT}")
                 with pytest.raises(psycopg2.Error) as missing_exc:
                     sp_cur.execute("SELECT * FROM public.nonexistent_lifecycle_rpc_16656()")
