@@ -8,6 +8,12 @@ record, pooled connection):
 | `PointRevised` | 2 | 1 | 2 | 1 | **6** |
 | `PointAdded` | 2 | 1 | 3 | 1 | **7** |
 
+The fixture here matches the issue's three-statement `PointAdded` shape (no
+`pointKind`), so its baseline is the quoted 7. A kind-carrying `PointAdded`
+adds the `#16839` kind-edge pair: on the pre-#14524 tree that fixture emitted
+5 plan statements and cost 3 prologue + 5 plan + 1 commit = **9** round trips;
+this head emits one combined CTE statement and costs **6**.
+
 WHAT THIS FILE PINS, and what would red if it regressed:
 
 1. **The counted calls moved.** One instrumented cursor drives
@@ -34,6 +40,10 @@ GRAPH = "graph-14524"
 
 #: The issue's measured baseline (pooled), one record, including its commit.
 _BASELINE_14524 = {"PointRevised": 6, "PointAdded": 7}
+#: The pre-#14524 cost of the kind-carrying PointAdded fixture below: 3
+#: prologue + 5 plan statements (identity, point, kind DELETE, kind INSERT,
+#: journal) + 1 commit = 9.
+_BASELINE_KIND_POINT_ADDED = 9
 
 
 class _InstrumentedCursor:
@@ -87,14 +97,16 @@ class _InstrumentedConnection:
         self.commit_calls += 1
 
 
-def _record(kind: str, point_id: str) -> dict:
+def _record(kind: str, point_id: str, *, point_kind: str | None = None) -> dict:
     if kind == "PointAdded":
+        point = {"id": point_id, "content": f"claim {point_id}"}
+        if point_kind is not None:
+            point["pointKind"] = point_kind
         return {
             "type": "PointAdded",
             "ts": "2026-01-01T00:00:00Z",
             "id": point_id,
-            "point": {"id": point_id, "content": f"claim {point_id}",
-                      "pointKind": "statement"},
+            "point": point,
         }
     return {
         "type": "PointRevised",
@@ -123,7 +135,7 @@ def test_one_record_write_beats_the_14524_round_trip_baseline() -> None:
             f"probe / plan statements were not collapsed: "
             f"{[sql[:70] for sql, _ in conn.executed]}")
         # The exact new counts: 1 combined prologue + plan + 1 commit.
-        expected_plan = 2 if kind == "PointRevised" else 4
+        expected_plan = 2 if kind == "PointRevised" else 3
         assert calls == expected_plan + 2, (
             f"{kind}: expected 1 prologue + {expected_plan} plan + 1 commit, "
             f"got {calls}: {[sql[:70] for sql, _ in conn.executed]}")
@@ -136,13 +148,26 @@ def test_one_record_write_beats_the_14524_round_trip_baseline() -> None:
         assert len(conn.journals) == 1
 
     # PointAdded's kind-edge DELETE+INSERT is one round trip carrying both
-    # statements, not two.
-    _, _, conn = _count_one_record(_record("PointAdded", "p-kind"))
+    # statements, not two. This fixture carries `pointKind`, so it has 4 plan
+    # statements (6 calls) against a pre-#14524 cost of 9 calls.
+    kind_calls_total, _, conn = _count_one_record(
+        _record("PointAdded", "p-kind", point_kind="statement"))
+    assert kind_calls_total < _BASELINE_KIND_POINT_ADDED
+    assert kind_calls_total == 6, kind_calls_total
     kind_calls = [sql for sql, _ in conn.executed
                   if "HAS_KIND" in sql or "WITH deleted AS (" in sql]
     assert len(kind_calls) == 1, kind_calls
     assert "DELETE FROM public.relation" in kind_calls[0]
     assert "INSERT INTO public.relation" in kind_calls[0]
+    # A failure in the combined CTE keeps #10620 attribution.
+    from tortoise import record_projection as _rp
+    plan = _rp.replay_plan(
+        [_record("PointAdded", "p-kind-attr", point_kind="statement")],
+        org_id=ORG, graph_id=GRAPH, live_write=True)
+    combined = next(s for s in plan if s.sql.startswith("WITH deleted AS ("))
+    attribution = _rp._statement_attribution(combined, 1, len(plan))
+    assert "DELETE + INSERT" in attribution and "public.relation" in attribution
+    assert "columns(" in attribution and "params=" in attribution
 
 
 def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> None:
@@ -172,3 +197,45 @@ def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> 
                              if "INSERT INTO public.node_identity" in sql
                              and "p-batch-1" in (params or []))
     assert first_record_node < journal_indices[0] < journal_indices[1]
+
+
+def test_live_timeout_bounds_are_one_round_trip_with_ordered_params() -> None:
+    """#14524: `_bound_live_transaction` sends both bounds in one SELECT.
+
+    A fake with `info` (driver identity) makes `_seed_savepoint_supported` true,
+    so the real `_bound_live_transaction` code path runs. Reverting to two
+    executes or swapping the parameter order reds this.
+    """
+    from tortoise import record_writer as rw
+
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _Conn:
+        info = object()
+        autocommit = False
+
+        def __init__(self):
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _Conn()
+    rw._bound_live_transaction(conn, statement_timeout_ms=5000, lock_timeout_ms=2500)
+    assert len(conn.executed) == 1, conn.executed
+    sql, params = conn.executed[0]
+    assert sql == (
+        "SELECT set_config('lock_timeout', %s, true), "
+        "set_config('statement_timeout', %s, true)")
+    assert params == ["2500", "5000"]

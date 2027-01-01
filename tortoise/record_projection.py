@@ -769,6 +769,18 @@ def _sql_text_array(values: tuple[str, ...]) -> str:
 _ROLE_POSTURE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
 _ROLE_POSTURE_CACHE_LOCK = threading.Lock()
 
+#: Transient per-thread call plumbing for :func:`scope_connection` (#14524).
+#: ``replay()`` must keep calling the ONE public ``scope_connection(conn,
+#: org_id)`` seam (tests intercept it, and #9600 makes it the single tenant-scope
+#: door), yet the combined prologue wants to include the caller's graph's
+#: ``record_cursor`` presence row in the same round trip. The graph id and the
+#: resulting scope facts are therefore handed across that two-argument seam on a
+#: thread-local cleared immediately after the call — NOT an ambient tenant
+#: default: the tenant itself is still the explicit ``org_id`` argument and the
+#: graph id is still the explicit replay argument; read callers never set this
+#: and get ``graph_id=None`` (no cursor row).
+_SCOPE_CALL_STATE = threading.local()
+
 
 def _raw_connection(conn: Any) -> Any:
     """Unwrap the pool/proxy layer to the driver's own connection object."""
@@ -12815,7 +12827,9 @@ def scope_connection(conn: Any, org_id: str) -> Any:
 
     Returns the cursor it used, so a caller continues on the same handle.
     """
-    cursor, _ = _scoped_cursor(conn, org_id)
+    graph_id = getattr(_SCOPE_CALL_STATE, "graph_id", None)
+    cursor, info = _scoped_cursor(conn, org_id, graph_id=graph_id)
+    _SCOPE_CALL_STATE.info = info
     return cursor
 
 
@@ -12923,6 +12937,13 @@ _STATEMENT_HEAD_RE = re.compile(
     r"^(?P<verb>INSERT INTO|UPDATE|DELETE FROM)\s+public\.(?P<table>\w+)")
 _INSERT_COLUMNS_RE = re.compile(
     r"^INSERT INTO\s+public\.\w+\s*\((?P<columns>[^)]*)\)")
+#: The #14524 combined kind-edge shape: `WITH deleted AS (DELETE ...) INSERT
+#: INTO public.relation (cols) ...`. Named here so a failure in that statement
+#: keeps #10620's attribution (verb/table/columns) instead of falling into the
+#: "unrecognised shape" arm.
+_COMBINED_KIND_HEAD_RE = re.compile(
+    r"^WITH deleted AS \(DELETE FROM public\.(?P<table>\w+).*?\) "
+    r"INSERT INTO public\.\w+\s*\((?P<columns>[^)]*)\)", re.S)
 _UPDATE_SETS_RE = re.compile(
     r"^UPDATE\s+public\.\w+\s+SET\s+(?P<sets>.*?)\s+WHERE\s", re.S)
 #: One `column = <expression>` item of an UPDATE's SET list — the LHS only.
@@ -13024,6 +13045,13 @@ def _statement_attribution(statement: Statement, index: int, total: int) -> str:
     mis-paired line would report the WRONG column's value, which is worse than
     reporting none (#10620).
     """
+    combined = _COMBINED_KIND_HEAD_RE.match(statement.sql)
+    if combined is not None:
+        names = [c.strip().strip('"')
+                 for c in combined.group("columns").split(",")]
+        return (f"record statement {index}/{total}: WITH deleted "
+                f"(DELETE + INSERT) public.{combined.group('table')} "
+                f"columns({', '.join(names)}) params={len(statement.params)}")
     head = _STATEMENT_HEAD_RE.match(statement.sql)
     if head is None:
         return (f"record statement {index}/{total} (unrecognised shape; "
@@ -14084,7 +14112,23 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     # context the plan is applied in — plus the role gate that decides whether
     # the context can mean anything at all. Installed through the one public
     # `scope_connection` seam so both record doors share it (#9600).
-    cursor, scope = _scoped_cursor(conn, org_id, graph_id=graph_id)
+    # ⛔ THE PUBLIC `scope_connection` SEAM, NOT A PRIVATE BYPASS (#9600): tests
+    # and callers intercept this two-argument function to model or wrap the
+    # scope. The graph id rides a transient thread-local so the combined
+    # prologue can also return the cursor presence row in the same round trip;
+    # a seam override that does not populate it simply reports no prefetched
+    # presence, and the separate `CURSOR_PRESENCE_SQL` probe runs as before.
+    _previous_graph_hint = getattr(_SCOPE_CALL_STATE, "graph_id", None)
+    _SCOPE_CALL_STATE.graph_id = graph_id
+    if hasattr(_SCOPE_CALL_STATE, "info"):
+        del _SCOPE_CALL_STATE.info
+    try:
+        cursor = scope_connection(conn, org_id)
+        scope = getattr(_SCOPE_CALL_STATE, "info", None) or {}
+    finally:
+        _SCOPE_CALL_STATE.graph_id = _previous_graph_hint
+        if hasattr(_SCOPE_CALL_STATE, "info"):
+            del _SCOPE_CALL_STATE.info
     # ⛔ AN ENUMERATED REPLAY ASKS FIRST WHETHER THE COUNTER HAS ALREADY ISSUED
     # THIS GRAPH'S POSITIONS (#9190). `position=False` writes no position row and
     # `allocate=True` IS the allocator's arm, so neither is asked; a graph with no
