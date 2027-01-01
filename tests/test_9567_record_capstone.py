@@ -114,6 +114,27 @@ POOLER_IMAGES = (
 #: Seconds the locally provisioned pooler may take to accept a connection.
 _POOLER_READY_TIMEOUT_S = 30
 
+#: How many times the locally provisioned pooler re-allocates its loopback port
+#: before failing the leg. A free-port probe is not a reservation: on a shared
+#: runner another job can claim the port between `_free_loopback_port()` and
+#: PgBouncer's own bind (#6673), so a confirmed collision retries with a fresh
+#: port instead of failing a tenancy assertion on a port racing another job.
+_POOLER_PORT_ATTEMPTS = 5
+
+#: What Docker/PgBouncer say when the listen address is already held — the
+#: confirmed collision that justifies another attempt (matched case-insensitively).
+#: Measured against PgBouncer 1.26.2: a held loopback port logs
+#: `WARNING cannot listen on 127.0.0.1:<port>: bind(): Address in use` followed by
+#: `FATAL failed to listen on any address in listen_addr list`.
+_POOLER_PORT_COLLISION_MARKERS = (
+    "address in use",
+    "address already in use",
+    "cannot listen on",
+    "failed to listen",
+    "could not bind",
+    "port is already allocated",
+)
+
 #: How many unscoped clients may be tried before concluding the pooler never
 #: multiplexed the scoped transaction onto a reused backend. A provisioned
 #: pooler (`default_pool_size=1`) matches on the first try; a supplied one with
@@ -2433,10 +2454,34 @@ def _pooler_image() -> str:
 
 
 def _free_loopback_port() -> int:
-    """An ephemeral loopback port for the throwaway pooler (#6673: never fixed)."""
+    """An ephemeral loopback port for the throwaway pooler (#6673: never fixed).
+
+    Only a hint: the socket closes as this returns, so the caller must retry on a
+    confirmed bind collision rather than treat the port as reserved.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _container_running(name: str) -> bool:
+    """Whether Docker still reports the named container as running."""
+    state = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Running}}", name],
+        capture_output=True, text=True)
+    return state.returncode == 0 and state.stdout.strip() == "true"
+
+
+def _container_logs(name: str) -> str:
+    """The container's combined stdout/stderr (empty when it is gone)."""
+    logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
+    return "\n".join(part for part in (logs.stdout, logs.stderr) if part).strip()
+
+
+def _ports_collided(text: str) -> bool:
+    """True when Docker/PgBouncer reported the listen address already held."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _POOLER_PORT_COLLISION_MARKERS)
 
 
 @dataclass
@@ -2500,7 +2545,10 @@ def pooler(armed):
                     pgsql.Identifier(RECORD_APP_ROLE),
                 )
             )
-        listen_port = _free_loopback_port()
+        # Resolve the image BEFORE allocating a port: a cold pull can take
+        # minutes, and holding a port picked beforehand only widens the window
+        # in which another job on the runner can claim it.
+        image = _pooler_image()
         # A 0700 dir under /tmp, not pytest's tmp_path: the container runs as
         # the INVOKING uid (`--user`, below — pgbouncer refuses only root), so it
         # reads the mounted auth file without the file being world-readable. The
@@ -2509,71 +2557,109 @@ def pooler(armed):
         os.chmod(workdir, 0o700)
         ini = Path(workdir) / "pgbouncer.ini"
         userlist = Path(workdir) / "userlist.txt"
-        ini.write_text(
-            "[databases]\n"
-            f"{dbname} = host={server_host} port={server_port} dbname={dbname}\n\n"
-            "[pgbouncer]\n"
-            "listen_addr = 127.0.0.1\n"
-            f"listen_port = {listen_port}\n"
-            # An arbitrary non-root uid cannot write the image's default
-            # /var/run/postgresql socket dir; /tmp is world-writable.
-            "unix_socket_dir = /tmp\n"
-            "auth_type = scram-sha-256\n"
-            "auth_file = /etc/pgbouncer/userlist.txt\n"
-            "pool_mode = transaction\n"
-            "default_pool_size = 1\n"
-            "max_client_conn = 20\n"
-            f"admin_users = {admin_user}\n"
-            "ignore_startup_parameters = extra_float_digits\n",
-            encoding="utf-8",
-        )
         userlist.write_text(
             f'"{login}" "{password}"\n'
             f'"{admin_user}" "{admin_password}"\n',
             encoding="utf-8",
         )
-        os.chmod(ini, 0o600)
         os.chmod(userlist, 0o600)
 
-        image = _pooler_image()
-        name = f"pgb-11477-{uuid.uuid4().hex[:10]}"
-        start = subprocess.run(
-            [
-                "docker", "run", "-d", "--name", name, "--network", "host",
-                "--user", f"{os.getuid()}:{os.getgid()}",
-                "-v", f"{ini}:/etc/pgbouncer/pgbouncer.ini:ro",
-                "-v", f"{userlist}:/etc/pgbouncer/userlist.txt:ro",
-                "--entrypoint", "/usr/bin/pgbouncer", image,
-                "/etc/pgbouncer/pgbouncer.ini",
-            ],
-            capture_output=True, text=True,
-        )
-        assert start.returncode == 0, (
-            "the throwaway PgBouncer would not start — the D9-pooler leg needs a "
-            f"real transaction-mode pooler, not a skip: {start.stderr.strip()!r}")
+        listen_port: int | None = None
+        last_logs = ""
+        for _ in range(_POOLER_PORT_ATTEMPTS):
+            attempt_port = _free_loopback_port()
+            ini.write_text(
+                "[databases]\n"
+                f"{dbname} = host={server_host} port={server_port} dbname={dbname}\n\n"
+                "[pgbouncer]\n"
+                "listen_addr = 127.0.0.1\n"
+                f"listen_port = {attempt_port}\n"
+                # An arbitrary non-root uid cannot write the image's default
+                # /var/run/postgresql socket dir; /tmp is world-writable.
+                "unix_socket_dir = /tmp\n"
+                "auth_type = scram-sha-256\n"
+                "auth_file = /etc/pgbouncer/userlist.txt\n"
+                "pool_mode = transaction\n"
+                "default_pool_size = 1\n"
+                "max_client_conn = 20\n"
+                f"admin_users = {admin_user}\n"
+                "ignore_startup_parameters = extra_float_digits\n",
+                encoding="utf-8",
+            )
+            os.chmod(ini, 0o600)
+            attempt_name = f"pgb-11477-{uuid.uuid4().hex[:10]}"
+            start = subprocess.run(
+                [
+                    "docker", "run", "-d", "--name", attempt_name,
+                    "--network", "host",
+                    "--user", f"{os.getuid()}:{os.getgid()}",
+                    "-v", f"{ini}:/etc/pgbouncer/pgbouncer.ini:ro",
+                    "-v", f"{userlist}:/etc/pgbouncer/userlist.txt:ro",
+                    "--entrypoint", "/usr/bin/pgbouncer", image,
+                    "/etc/pgbouncer/pgbouncer.ini",
+                ],
+                capture_output=True, text=True,
+            )
+            if start.returncode != 0:
+                if _ports_collided(start.stderr):
+                    last_logs = start.stderr.strip()
+                    continue
+                raise AssertionError(
+                    "the throwaway PgBouncer would not start — the D9-pooler leg "
+                    f"needs a real transaction-mode pooler, not a skip: "
+                    f"{start.stderr.strip()!r}")
+            name = attempt_name
 
+            attempt_dsn = (f"postgresql://{login}:{password}@127.0.0.1:{attempt_port}"
+                           f"/{dbname}?sslmode=disable")
+            deadline = time.monotonic() + _POOLER_READY_TIMEOUT_S
+            last: Exception | None = None
+            ready = False
+            collided = False
+            while time.monotonic() < deadline:
+                try:
+                    # A bounded probe: a port held by another job's listener that
+                    # accepts TCP but never speaks SQL would otherwise block here
+                    # forever instead of reaching the container-state check.
+                    probe = psycopg2.connect(attempt_dsn, connect_timeout=2)
+                    probe.close()
+                    ready = True
+                    break
+                except Exception as exc:  # pooler still coming up
+                    last = exc
+                # A host-network container fails to bind INSIDE the container:
+                # docker run still returns 0 and PgBouncer exits. Checking the
+                # container state turns a port collision into an immediate retry
+                # instead of a 30 s timeout blamed on the pooler.
+                if not _container_running(name):
+                    last_logs = _container_logs(name)
+                    collided = _ports_collided(last_logs)
+                    break
+                time.sleep(0.25)
+            if ready:
+                listen_port = attempt_port
+                break
+            if name:
+                if not collided:
+                    last_logs = _container_logs(name)
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+                name = None
+            if collided:
+                continue
+            raise AssertionError(
+                "the throwaway PgBouncer never accepted an application-role "
+                f"connection in {_POOLER_READY_TIMEOUT_S}s ({last!r}); "
+                f"logs: {last_logs[-2000:]!r}")
+
+        assert listen_port is not None, (
+            f"the throwaway PgBouncer lost its loopback port to another process "
+            f"on all {_POOLER_PORT_ATTEMPTS} attempts — the D9-pooler leg needs "
+            f"a real transaction-mode pooler, not a skip; last logs: "
+            f"{last_logs[-1000:]!r}")
         dsn = (f"postgresql://{login}:{password}@127.0.0.1:{listen_port}"
                f"/{dbname}?sslmode=disable")
         admin_dsn = (f"postgresql://{admin_user}:{admin_password}@127.0.0.1:{listen_port}"
                      "/pgbouncer?sslmode=disable")
-
-        deadline = time.monotonic() + _POOLER_READY_TIMEOUT_S
-        last: Exception | None = None
-        while time.monotonic() < deadline:
-            try:
-                probe = psycopg2.connect(dsn)
-                probe.close()
-                break
-            except Exception as exc:  # pooler still coming up
-                last = exc
-                time.sleep(0.25)
-        else:
-            logs = subprocess.run(
-                ["docker", "logs", name], capture_output=True, text=True)
-            raise AssertionError(
-                "the throwaway PgBouncer never accepted an application-role "
-                f"connection in {_POOLER_READY_TIMEOUT_S}s ({last!r}); "
-                f"logs: {(logs.stdout or logs.stderr).strip()[-2000:]!r}")
 
         yield Pooler(dsn=dsn, admin_dsn=admin_dsn, provisioned=True,
                      label=f"{image} pool_mode=transaction default_pool_size=1")

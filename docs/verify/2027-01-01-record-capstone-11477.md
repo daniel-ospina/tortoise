@@ -120,7 +120,10 @@ what measures that on a pooler instead of on a direct connection.
 **Harness.** `test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused`
 (module-scoped `armed` + function-scoped `pooler` fixture). With `TEST_RECORD_POOLER_URI` unset the
 fixture starts a real PgBouncer in transaction mode against the armed record on an ephemeral loopback
-port (`pool_mode=transaction`, `default_pool_size=1`, `auth_type=scram-sha-256`). Each run creates
+port (`pool_mode=transaction`, `default_pool_size=1`, `auth_type=scram-sha-256`). The image is
+resolved before the port is chosen, and a confirmed bind collision (PgBouncer `Address in use`) is
+retried on a fresh port, bounded, instead of failing the leg — a free-port probe is not a reservation
+on a shared runner (#6673). Each run creates
 a separate non-bypassing login that inherits `tortoise_record_app` privileges and drops it during
 teardown, along with the pooler container and temp dir. Concurrent runs use distinct credentials
 without altering the shared application role. The credential files are `0600` in a `0700` dir and the container runs as the invoking uid (`--user`), so no
