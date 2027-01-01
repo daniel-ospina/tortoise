@@ -2771,11 +2771,13 @@ def add_drift_evidence(
 ) -> dict[str, Any]:
     """Attach a confirming or contradicting probabilistic signal to a canonical entity.
 
-    Writes a :Source evidence record (with provenance URL and credibility clock)
-    linked to the bound entity. The classifier stores the caller's explicit
-    stance (``confirms`` | ``contradicts``) and the derived evaluator moves
+    Each attachment is its own journaled evidence ``:Point`` (linked to the bound
+    entity with the typed ``about*`` edge and to its provenance ``:Source`` with
+    ``references``), so stance, tier and observation clock are per-attachment:
+    reusing a source URL never overwrites another entity's evidence, and a rebuild
+    restores the complete signal from the event journal. The evaluator moves
     ``reality_confidence`` symmetrically while NEVER touching ``officialState``
-    (#16682). Hidden entities/signals fail closed (#16596 / §8).
+    (#16682). Hidden entities/signals/sources fail closed (#16596 / §8).
     """
     stance_clean = str(stance or "").strip().lower()
     if stance_clean not in ("confirms", "contradicts"):
@@ -2804,28 +2806,53 @@ def add_drift_evidence(
         if isinstance(source_url, str) and source_url.strip()
         else f"urn:tortoise:drift-evidence:{uuid4().hex}"
     )
-    registered = sdk.register_source(
-        url,
-        source_kind or "document",
-        title=text_clean,
-        tier=tier_clean,
-        sourceDate=observed_iso,
-    )
-    source_id = str(
-        (registered or {}).get("id")
-        or ((registered or {}).get("node") or {}).get("id")
-        or url
-    )
-    source_updates: dict[str, Any] = {
-        "driftEvidence": True,
+    source_kind_clean = str(source_kind or "document").strip() or "document"
+
+    # Reuse an existing Source as provenance only; never mutate its tier/title/
+    # clock because a shared document URL belongs to every prior attachment.
+    source_rows = proj.g.ro_query(
+        "MATCH (s:Source) WHERE s.id = $key OR s.url = $key "
+        "RETURN coalesce(s.id, s.url) AS sid LIMIT 1",
+        params={"key": url},
+    ).result_set
+    if source_rows and source_rows[0] and source_rows[0][0]:
+        source_id = str(source_rows[0][0])
+        if (visibility is not None or vis_set is not None) and not _is_visible_to_caller(
+            source_id, visibility=visibility, vis_set=vis_set
+        ):
+            raise ValueError(f"Source not found: {url!r}")
+    else:
+        registered = sdk.register_source(
+            url,
+            source_kind_clean,
+            title=text_clean,
+            tier=tier_clean,
+            sourceDate=observed_iso,
+        )
+        source_id = str(
+            (registered or {}).get("id")
+            or ((registered or {}).get("node") or {}).get("id")
+            or url
+        )
+
+    point_props: dict[str, Any] = {
+        "pointKind": "evidence",
+        "status": "live",
+        "observedAt": observed_iso,
         "driftEvidenceStance": stance_clean,
         "confirmsOfficialState": stance_clean == "confirms",
         "contradictsOfficialState": stance_clean == "contradicts",
-        "observedAt": observed_iso,
+        "sourceUrl": url,
+        "sourceKind": source_kind_clean,
     }
     if tier_clean is not None:
-        source_updates["credibilityTier"] = tier_clean
-    _set_node_props(proj, source_id, source_updates)
+        point_props["credibilityTier"] = tier_clean
+    created = sdk.create_entity(
+        "point", text_clean, dedup=False, **point_props
+    )
+    signal_id = str((created or {}).get("node", {}).get("id") or "")
+    if not signal_id:
+        raise RuntimeError("add_drift_evidence: evidence point was not created")
 
     label_set = {str(lbl) for lbl in (labels or ())}
     entity_label = next(
@@ -2833,39 +2860,30 @@ def add_drift_evidence(
          if lbl in label_set),
         "Object",
     )
-    linked = False
-    if entity_label in ("Object", "Subject", "Event", "Source"):
-        linked = bool(sdk._link_source_to_entity(
-            url, canonical, entity_label, source_kind=source_kind or "document"
-        ))
-    if not linked:
-        rel_map = {
-            "Object": "aboutObject",
-            "Subject": "aboutSubject",
-            "Event": "aboutEvent",
-            "Point": "aboutPoint",
-            "Source": "references",
-        }
-        rel = rel_map.get(entity_label, "references")
-        _graph_query(
-            proj.g,
-            f"MATCH (s:Source) WHERE s.id = $sid OR s.url = $url "
-            f"WITH s MATCH (n:{entity_label} {{id:$eid}}) "
-            f"MERGE (s)-[:{rel}]->(n)",
-            {"sid": source_id, "url": url, "eid": canonical},
-        )
+    rel_map = {
+        "Object": "aboutObject",
+        "Subject": "aboutSubject",
+        "Event": "aboutEvent",
+        "Point": "aboutPoint",
+        "Source": "references",
+    }
+    edge_rel = rel_map.get(entity_label, "references")
+    if not sdk.link_entities(edge_rel, signal_id, canonical):
+        raise RuntimeError("add_drift_evidence: evidence->entity edge was not created")
+    if (
+        source_id != canonical
+        and source_id != signal_id
+        and not sdk.link_entities("references", signal_id, source_id)
+    ):
+        raise RuntimeError("add_drift_evidence: evidence->source edge was not created")
 
-    source_props = {
-        "name": text_clean,
-        "title": text_clean,
-        "driftEvidenceStance": stance_clean,
-        "confirmsOfficialState": stance_clean == "confirms",
-        "contradictsOfficialState": stance_clean == "contradicts",
-        "observedAt": observed_iso,
-        **({"credibilityTier": tier_clean} if tier_clean else {}),
+    signal_props = {
+        **point_props,
+        "content": text_clean,
+        "id": signal_id,
     }
     classification = classify_signal_against_official(
-        source_props, binding.get("official_state"), binding, canonical
+        signal_props, binding.get("official_state"), binding, canonical
     )
     refreshed = read_visible_drift_state(
         proj,
@@ -2877,7 +2895,8 @@ def add_drift_evidence(
     ) or {}
     return {
         "entity_id": canonical,
-        "signal_id": source_id,
+        "signal_id": signal_id,
+        "source_id": source_id,
         "source_url": url,
         "stance": stance_clean,
         "text": text_clean,

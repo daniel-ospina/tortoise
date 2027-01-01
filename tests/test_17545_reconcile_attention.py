@@ -26,6 +26,8 @@ from tortoise.attention_stream import (
 )
 from tortoise.canonical_drift import (
     encode_official_state,
+    evaluate_entity_drift,
+    fetch_entity_signals,
     register_canonical_system,
     register_writeback_adapter,
     reset_canonical_systems,
@@ -183,8 +185,42 @@ def test_drift_visibility_scoping_hidden_evidence_never_moves_confidence(seeded)
     full_conf = hidden["reality_confidence"]
     assert hidden["evidence_counts"] == {"contradicting": 1, "confirming": 1}
 
+    # Hidden entity is itself in the drift queue before scoping, so its absence
+    # under the restricted scope is a discriminating entity-filter assertion.
+    hidden_eid = _canonical_entity(sdk, "Hidden 17545", "DEAL-17545-HIDDEN")
+    hidden_entity_drift = sdk.add_drift_evidence(
+        hidden_eid, stance="contradicts", text="Hidden entity cancelled",
+        source_url="https://evidence.example.test/hidden-entity-contra", tier="T1",
+        observed_at=obs,
+    )
+    assert hidden_entity_drift["has_drift"] is True
+
     visible_ids = frozenset({eid, visible["signal_id"]})
     with ep_visibility_scope(visible_ids):
+        # Each visibility layer independently drops hidden signals: fetch and
+        # evaluate must both refuse hidden evidence (a single mutant is killed).
+        fetched = fetch_entity_signals(sdk._get_proj(), eid)
+        assert hidden["signal_id"] not in {s["id"] for s in fetched}
+        evaluated = evaluate_entity_drift(
+            eid,
+            {**_raw_props(sdk, eid), "id": eid},
+            [{
+                "id": hidden["signal_id"],
+                "labels": ["Point"],
+                "text": "Deal still open",
+                "credibility_tier": "T1",
+                "observed_at": obs,
+                "props": {
+                    "driftEvidenceStance": "confirms",
+                    "confirmsOfficialState": True,
+                    "observedAt": obs,
+                },
+            }],
+            vis_set=visible_ids,
+            now=datetime.now(UTC),
+        )
+        assert evaluated is not None
+        assert [s["id"] for s in evaluated["confirming_signals"]] == []
         scoped = sdk.list_drift(limit=50)
         row = next(it for it in scoped["items"] if it["entity_id"] == eid)
         assert row["reality_confidence"] < full_conf
@@ -194,9 +230,10 @@ def test_drift_visibility_scoping_hidden_evidence_never_moves_confidence(seeded)
         }
         blob = json.dumps(scoped)
         assert hidden["signal_id"] not in blob
+        assert hidden_entity_drift["signal_id"] not in blob
         # Hidden entity is absent and write paths fail closed.
-        hidden_eid = _canonical_entity(sdk, "Hidden 17545", "DEAL-17545-HIDDEN")
         assert all(it["entity_id"] != hidden_eid for it in scoped["items"])
+        assert all(it["entity_id"] != hidden_eid for it in sdk.list_drift(limit=50)["items"])
         with pytest.raises(SenseMakingNotFoundError):
             sdk.add_drift_evidence(
                 hidden_eid, stance="contradicts", text="should fail", tier="T1",
@@ -273,14 +310,16 @@ def test_list_merge_link_suggestions_and_review_reconciliation(seeded, monkeypat
         "n.dedup_similarity = 0.91, n.status = 'draft'",
         params={"id": draft["id"], "target": draft["id"]},
     )
-    before = _graph_counts(sdk)
+    before_merge_read = _graph_counts(sdk)
     _, merges = door.call("tortoise_read_tool", {
         "name": "list_merge_candidates",
         "arguments": {"candidate_type": "content", "limit": 10},
     })
     assert merges["read_only"] is True
     assert any(row.get("id") == draft["id"] for row in merges["items"])
+    assert _graph_counts(sdk) == before_merge_read
 
+    before_link_read = _graph_counts(sdk)
     _, links = door.call("tortoise_read_tool", {
         "name": "list_link_suggestions",
         "arguments": {"kind": "all", "mode": "both", "limit": 10},
@@ -288,6 +327,7 @@ def test_list_merge_link_suggestions_and_review_reconciliation(seeded, monkeypat
     assert links["read_only"] is True
     assert "connections" in links and "cross_lens" in links
     assert set(links["cross_lens"].keys()) >= {"candidates", "count"}
+    assert _graph_counts(sdk) == before_link_read
 
     eid = _canonical_entity(sdk, "Review 17545", "DEAL-17545-REV")
     sdk.add_drift_evidence(
@@ -306,7 +346,6 @@ def test_list_merge_link_suggestions_and_review_reconciliation(seeded, monkeypat
     assert "drawer=clarify" in review["workspace_url"]
     # #438: none of the read arms writes.
     assert _graph_counts(sdk) == before_review
-    assert before[0] <= before_review[0]
 
 
 # ── 4. Write surfaces ───────────────────────────────────────────────────────
@@ -389,14 +428,10 @@ def test_corroborate_supersession_tool_advances_band(seeded):
         },
     })
     assert not res.get("error"), res
-    assert res["band"] in (
-        "unverified_challenge", "likely_superseded", "settled"
-    )
     assert res["corroboration_count"] >= 1
     assert res["verifications"] >= 1
-    if res["superseded"] is False:
-        assert res["transition_id"]
-        assert res["band"] != band_before or res["confidence"] > first["confidence"]
+    assert res["transition_id"]
+    assert res["band"] != band_before or res["confidence"] > first["confidence"]
 
 
 def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
@@ -493,6 +528,70 @@ def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
     assert _raw_props(sdk, candidate).get("resolved_from") is None
 
 
+def test_add_drift_evidence_durable_and_per_attachment(tmp_path):
+    events = tmp_path / "events"
+    events.mkdir()
+    log = events / "events.jsonl"
+    sdk = TortoiseSDK(db_path=str(tmp_path / "drift_17545.db"), event_log_path=str(log))
+    try:
+        register_canonical_system("CRM 17545")
+        eid = sdk.create_entity(
+            "object", "Durable Drift 17545", objectKind="core:Project",
+            canonicalSystem="CRM 17545", externalId="DEAL-17545-DUR",
+            lastSyncedAt="2026-01-01T00:00:00+00:00",
+            officialState=encode_official_state({"status": "open"}),
+        )["node"]["id"]
+        other = sdk.create_entity(
+            "object", "Shared URL Target 17545", objectKind="core:Project",
+            canonicalSystem="CRM 17545", externalId="DEAL-17545-SHARED",
+            lastSyncedAt="2026-01-01T00:00:00+00:00",
+            officialState=encode_official_state({"status": "open"}),
+        )["node"]["id"]
+        obs = _days_ago(0.5)
+        shared_url = "https://evidence.example.test/shared-doc-17545"
+        contra = sdk.add_drift_evidence(
+            eid, stance="contradicts", text="Deal was cancelled",
+            source_url=shared_url, tier="T1", observed_at=obs,
+        )
+        src_props = _raw_props(sdk, contra["source_id"])
+        confirm = sdk.add_drift_evidence(
+            eid, stance="confirms", text="Account confirmed the deal is open",
+            source_url=shared_url, tier="T2", observed_at=obs,
+        )
+        assert confirm["signal_id"] != contra["signal_id"]
+        assert _raw_props(sdk, confirm["source_id"]) == src_props
+        assert confirm["evidence_counts"] == {"contradicting": 1, "confirming": 1}
+        other_res = sdk.add_drift_evidence(
+            other, stance="contradicts", text="Other deal churned",
+            source_url=shared_url, tier="T4", observed_at=obs,
+        )
+        assert other_res["evidence_counts"] == {"contradicting": 1, "confirming": 0}
+        assert _raw_props(sdk, other_res["source_id"]) == src_props
+        assert confirm["reality_confidence"] > contra["reality_confidence"]
+
+        sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+        register_canonical_system("CRM 17545")
+        queue = sdk.list_drift(limit=50)
+        after = next(it for it in queue["items"] if it["entity_id"] == eid)
+        assert after["evidence_counts"] == {"contradicting": 1, "confirming": 1}
+        assert after["reality_confidence"] == confirm["reality_confidence"]
+        assert {s["id"] for s in after["confirming_signals"]} == {confirm["signal_id"]}
+        assert {s["id"] for s in after["contradicting_signals"]} == {contra["signal_id"]}
+        assert all(
+            s["credibility_tier"] == "T2" for s in after["confirming_signals"]
+        )
+        after_other = next(it for it in queue["items"] if it["entity_id"] == other)
+        assert after_other["evidence_counts"] == {
+            "contradicting": 1, "confirming": 0,
+        }
+        assert after_other["contradicting_signals"][0]["credibility_tier"] == "T4"
+        assert _raw_props(sdk, eid)["officialState"] == encode_official_state(
+            {"status": "open"}
+        )
+    finally:
+        sdk.close()
+
+
 def test_merge_entities_with_merge_receipt_provenance(seeded):
     door, _s, sdk = seeded
     survivor = sdk.create_entity(
@@ -572,6 +671,26 @@ def test_unmerge_entity_two_step_restores_entity_and_edges(seeded):
     })
     assert bad.get("error")
     assert _raw_props(sdk, candidate)["resolved_from"] == survivor
+
+    # A receipt-state change after preview invalidates the bound token.
+    raw_receipt = _raw_props(sdk, candidate).get("merge_receipt")
+    receipt_obj = json.loads(raw_receipt) if isinstance(raw_receipt, str) else dict(raw_receipt)
+    mutated = dict(receipt_obj)
+    mutated["added_aliases"] = [*(mutated.get("added_aliases") or []), "tampered"]
+    sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) SET n.merge_receipt = $rec",
+        params={"id": candidate, "rec": json.dumps(mutated)},
+    )
+    _, stale = door.call("tortoise_admin_tool", {
+        "name": "unmerge_entity",
+        "arguments": {"merged_id": candidate, "confirmation": preview["confirmation"]},
+    })
+    assert stale.get("error")
+    assert _raw_props(sdk, candidate)["resolved_from"] == survivor
+    sdk._get_proj().g.query(
+        "MATCH (n:Object {id:$id}) SET n.merge_receipt = $rec",
+        params={"id": candidate, "rec": raw_receipt},
+    )
 
     _, done = door.call("tortoise_admin_tool", {
         "name": "unmerge_entity",
@@ -662,6 +781,11 @@ def test_writeback_drift_two_step_preview_confirm(seeded, monkeypatch):
         source_url="https://evidence.example.test/wb-contra", tier="T1",
         observed_at=_days_ago(0.5),
     )
+    sdk.add_drift_evidence(
+        eid, stance="confirms", text="Account confirmed the deal is still open",
+        source_url="https://evidence.example.test/wb-confirm", tier="T1",
+        observed_at=_days_ago(0.5),
+    )
     calls: list[dict] = []
 
     def _adapter(request: dict) -> dict:
@@ -681,6 +805,7 @@ def test_writeback_drift_two_step_preview_confirm(seeded, monkeypatch):
         assert preview["dry_run"] is True and preview["preview"] is True
         assert preview["confirmation"]
         assert preview["signal_count"] == 1
+        assert preview["evidence_counts"] == {"contradicting": 1, "confirming": 1}
         assert calls == []
         assert _raw_props(sdk, eid)["lastSyncedAt"] == "2026-01-01T00:00:00+00:00"
 
@@ -691,19 +816,43 @@ def test_writeback_drift_two_step_preview_confirm(seeded, monkeypatch):
         assert bad.get("error")
         assert calls == []
 
-        _, done = door.call("tortoise_admin_tool", {
+        # Mutating the payload state after preview invalidates the digest token.
+        sdk.add_drift_evidence(
+            eid, stance="contradicts", text="Deal was cancelled again",
+            source_url="https://evidence.example.test/wb-contra-2", tier="T2",
+            observed_at=_days_ago(0.5),
+        )
+        _, stale = door.call("tortoise_admin_tool", {
             "name": "writeback_drift",
             "arguments": {
                 "entity_id": eid, "reason": "push correction",
                 "confirmation": preview["confirmation"],
             },
         })
+        assert stale.get("error")
+        assert calls == []
+
+        _, preview2 = door.call("tortoise_admin_tool", {
+            "name": "writeback_drift",
+            "arguments": {"entity_id": eid, "reason": "push correction"},
+        })
+        assert preview2["signal_count"] == 2
+        _, done = door.call("tortoise_admin_tool", {
+            "name": "writeback_drift",
+            "arguments": {
+                "entity_id": eid, "reason": "push correction",
+                "confirmation": preview2["confirmation"],
+            },
+        })
         assert not done.get("error"), done
         assert done["preview"] is False
         assert done["writeback"]["confirmed"] is True
+        assert done["writeback"]["signal_count"] == 2
         assert done["status"] == "clean"
         assert done["reconverged"] is True
         assert len(calls) == 1
+        assert len(calls[0]["contradicting_signals"]) == 2
+        assert "confirming_signals" not in calls[0]
         assert _raw_props(sdk, eid)["officialState"] == official_before
         assert _raw_props(sdk, eid)["lastSyncedAt"] > "2026-01-01T00:00:00+00:00"
     finally:

@@ -595,12 +595,11 @@ def _writeback_snapshot(sdk: Any, entity_id: str) -> tuple[dict[str, Any], dict[
         labels=labels,
         visibility=visibility,
     ) or {}
+    # ``perform_drift_writeback`` pushes only contradiction signals to the
+    # external system; preview and digest bind exactly that payload.
     signal_ids = sorted(
         str(s.get("id") or "")
-        for s in [
-            *(state.get("contradicting_signals") or []),
-            *(state.get("confirming_signals") or []),
-        ]
+        for s in (state.get("contradicting_signals") or [])
     )
     digest_payload = {
         "entity_id": canonical,
