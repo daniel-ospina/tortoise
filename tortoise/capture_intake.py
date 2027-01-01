@@ -2028,8 +2028,25 @@ class IntakeCounters:
     completed: int = 0
     failed: int = 0
     rearmed: int = 0
+    #: CONDITIONS put back WITHOUT spending an attempt (a busy box, not a
+    #: broken item): an ITEM requeued by :meth:`CaptureIntake.defer`, AND a drain
+    #: pass that yielded under host pressure before claiming (#17817 doc note:
+    #: the second kind is an EVENT, not a turn — one tenant + a 60 s sweep
+    #: climbs it once a minute while `completed` stays flat, so this counter is
+    #: not a backlog depth and must not be read as turns deferred).
     deferred: int = 0
     enrolled: int = 0
+    #: How many times the over-capacity ACCEPT DOOR (`_capture_accept_into_intake`)
+    #: could not land a 202 — the door's own fault channel, separate from
+    #: `failed` (PARKED drain items).
+    #: ⛔ Without it the door's 503 was a server-side log line only: `accepted: 0`
+    #: beside 237 breached `/v1/sessions` reads the same whether the door never
+    #: ran or ran and failed, and the 202 door exists for exactly the saturated
+    #: box where it can fail.
+    accept_failures: int = 0
+    #: WHEN, and by CLASS (curated code, never raw text — /health is public).
+    last_accept_failure_at: float | None = None
+    last_accept_failure_code: str | None = None
     #: How many times a drain's `rearm()` could not read/update the store.
     #: ⛔ A SEPARATE COUNTER, not `failed`: `failed` counts PARKED TURNS, and a
     #: store error is the opposite fact — a re-arm that did not happen, so the
@@ -2072,6 +2089,13 @@ class IntakeCounters:
             self.last_failure_at = float(at)
             self.last_failure_code = str(code) if code is not None else None
             self.last_failure_status = int(status) if status is not None else None
+
+    def note_accept_failure(self, code: str | None, at: float) -> None:
+        """Record a refused over-capacity ACCEPT by CURATED class, never raw text."""
+        with self._lock:
+            self.accept_failures += 1
+            self.last_accept_failure_at = float(at)
+            self.last_accept_failure_code = str(code) if code is not None else None
 
 
 @dataclass
@@ -2380,4 +2404,5 @@ class CaptureIntake:
             "failed": c.failed,
             "rearmed": c.rearmed,
             "deferred": c.deferred,
+            "accept_failures": c.accept_failures,
         }

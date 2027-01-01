@@ -3630,6 +3630,80 @@ def write_stage_latency_snapshot() -> dict:
         return {"error": f"write_stages unreadable: {type(exc).__name__}"}
 
 
+# ── #17817: capture ACK-path stage attribution ─────────────────────────────
+#
+# Task 8-9 of the #17817 plan may only change Record/checkpoint/embedding
+# concurrency where a CONTROLLED measurement shows causal benefit. Production
+# `/health.write_stages` gave the RECORD side (`record_write` p95 ~2.1 s) but
+# the caller-visible ack was still >10 s — the missing time sits in the capture
+# door's own gates, the executor QUEUE wait before a record leg runs, and the
+# embedding pass. These bounded samples make that time directly attributable
+# on `/health.capture_stages` (additive, never folded into `status`).
+_CAPTURE_STAGE_SAMPLE_CAP = 128
+_CAPTURE_STAGES: dict[str, dict] = {}
+_CAPTURE_STAGE_LOCK = threading.Lock()
+
+
+def record_capture_stage(stage: str, duration_s: float, *,
+                         op: str | None = None, outcome: str = "ok") -> None:
+    """Record ONE capture ACK-path stage duration (seconds). Never raises."""
+    try:
+        key = str(stage or "unknown")[:64]
+        ms = max(0.0, float(duration_s) * 1000.0)
+        with _CAPTURE_STAGE_LOCK:
+            row = _CAPTURE_STAGES.get(key)
+            if row is None:
+                row = {
+                    "samples": deque(maxlen=_CAPTURE_STAGE_SAMPLE_CAP),
+                    "n": 0, "errors": 0, "max_ms": 0.0,
+                    "last_ms": None, "last_op": None, "last_at": None,
+                }
+                _CAPTURE_STAGES[key] = row
+            row["samples"].append(ms)
+            row["n"] += 1
+            if ms > row["max_ms"]:
+                row["max_ms"] = ms
+            row["last_ms"] = ms
+            row["last_op"] = str(op)[:120] if op else None
+            row["last_at"] = datetime.datetime.now(datetime.UTC).isoformat()
+            if outcome in ("error", "refused", "timeout"):
+                row["errors"] += 1
+    except Exception:
+        pass
+
+
+def capture_stage_latency_snapshot() -> dict:
+    """Bounded-window per-stage summary of the capture ACK path for `/health`.
+
+    ⛔ Rolling window for p50/p95 AND max (`_CAPTURE_STAGE_SAMPLE_CAP`), `n`
+    cumulative — the #17733 review correction: a cumulative max is not a
+    lifetime window and must not be read as one.
+    """
+    try:
+        out: dict[str, dict] = {}
+        with _CAPTURE_STAGE_LOCK:
+            snapshot = {
+                k: {**v, "samples": list(v["samples"])}
+                for k, v in _CAPTURE_STAGES.items()
+            }
+        for stage, row in sorted(snapshot.items()):
+            ordered = sorted(row["samples"])
+            out[stage] = {
+                "n": row["n"],
+                "errors": row["errors"],
+                "p50_ms": _write_stage_percentile(ordered, 0.50),
+                "p95_ms": _write_stage_percentile(ordered, 0.95),
+                "max_ms": round(max(row["samples"]), 2) if row["samples"] else None,
+                "last_ms": (round(row["last_ms"], 2)
+                            if row["last_ms"] is not None else None),
+                "last_op": row["last_op"],
+                "last_at": row["last_at"],
+            }
+        return out
+    except Exception as exc:
+        return {"error": f"capture_stages unreadable: {type(exc).__name__}"}
+
+
 def submit_control_plane_best_effort(fn, *, pool: str, op: str,
                                      on_refused=None) -> bool:
     """Submit blocking best-effort control-plane work to its bounded lane (#16700).
