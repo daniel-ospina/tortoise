@@ -7,10 +7,10 @@
 
 **Team:** epistemic-team
 **Complexity:** standard (Architecture: standard, Config: low)
-**Issue:** https://github.com/daniel-ospina/tortoise/issues/18025
+**Issue:** [#18025](https://github.com/daniel-ospina/tortoise/issues/18025)
 **Architecture:** Add one shared hosted helper `_check_hosted_talking_point_graph_scope(org, sdk, query_graph_id)` at the end of `tortoise/hosted_api.py` (below line `77235`, preserving the end-of-module line-number census boundary noted at `tortoise/hosted_api.py:77237`), reused by both `GET /v1/talking-points` and `POST /v1/talking-points/outcomes`, paired with an optional `allowed_scope_ids: Collection[str] | None = None` parameter on `tortoise/talking_points.py` (`_node_is_foreign`, `read_talking_points`, `poll_talking_points`). This preserves `#17571`'s `canonical_graph_id` (`proj.graph_name`) contract while enforcing fail-closed selector-vs-authority binding and sanitized `HTTP 403` responses.
 
-### Integration Surface Map
+## Integration Surface Map
 
 | Surface | Boundary | Test Layer | Notes |
 |---|---|---|---|
@@ -33,10 +33,10 @@
 
 | Caller / Consumer | File & Symbol | Action | Status |
 |---|---|---|---|
-| Hosted portfolio read route | `tortoise/hosted_api.py:77239-77294` (`list_talking_points`) | Keep `graph_id: str | None = None` and append `request: Request = None` (preserves OpenAPI parameter and direct calls); inspect `request.query_params.getlist("graph_id")` when `request is not None` (reject `>1` or blank with 400); inside `try: ... finally: sdk.close()` call `_check_hosted_talking_point_graph_scope`, pass `graph_id=canonical_graph_id, allowed_scope_ids=allowed_scopes` to `poll_talking_points`; return static 403 `"Graph scope does not match the authorized graph."`. | Planned |
+| Hosted portfolio read route | `tortoise/hosted_api.py:77239-77294` (`list_talking_points`) | Keep `graph_id: str \| None = None` and append `request: Request = None` (preserves OpenAPI parameter and direct calls); inspect `request.query_params.getlist("graph_id")` when `request is not None` (reject `>1` or blank with 400); inside `try: ... finally: sdk.close()` call `_check_hosted_talking_point_graph_scope`, pass `graph_id=canonical_graph_id, allowed_scope_ids=allowed_scopes` to `poll_talking_points`; return static 403 `"Graph scope does not match the authorized graph."`. | Planned |
 | Hosted outcome-sink write route | `tortoise/hosted_api.py:77365,77653-77660` (`post_talking_point_outcome`) | Replace direct `_checked_graph_scope(sdk, graph_id=query_graph_id)` (`:77653`) with `_check_hosted_talking_point_graph_scope(org, sdk, query_graph_id)[0]`; keep existing `outcome_sink_scope_refused` 403 envelope and `expected_tenant` check. | Planned |
 | Self-hosted portfolio read route | `tortoise/selfhost_api.py:32,897,926-927` (`list_talking_points`, path `/v1/talking-points`) | Replace `detail=str(exc)` on `TalkingPointScopeError` (`:927`) with static `"Graph scope does not match the authorized graph."`. | Planned |
-| Talking-point portfolio reader | `tortoise/talking_points.py:466,511,656` (`_node_is_foreign`, `read_talking_points`, `poll_talking_points`) | Accept optional `allowed_scope_ids: Collection[str] | None = None`; default stays `{scope_id}`. | Planned |
+| Talking-point portfolio reader | `tortoise/talking_points.py:466,511,656` (`_node_is_foreign`, `read_talking_points`, `poll_talking_points`) | Accept optional `allowed_scope_ids: Collection[str] \| None = None`; default stays `{scope_id}`. | Planned |
 | Seeder library caller | `tortoise/talking_points_seed.py:132` (`seed_talking_points`) | Unchanged (non-route library caller; keeps strict `_checked_graph_scope(sdk, graph_id)`). | Verified no change |
 | Outcome-sink identity helper | `tortoise/outcome_sink.py:702` (`resolve_graph_scope(sdk)`) | Unchanged (canonical `proj.graph_name` reader, not HTTP `graph_id` validation). | Verified no change |
 | Docstring-only references | `tortoise/sdk.py:101915,102018` | Excluded (prose comments referencing `GET /v1/talking-points` cursor semantics). | Excluded |
@@ -81,10 +81,12 @@ def _check_hosted_talking_point_graph_scope(
 **Intent:** Let hosted callers recognize nodes stamped with the verified public `graph_id` alongside the canonical namespace without weakening default SDK callers.
 **Acceptance:** `_node_is_foreign` keeps nodes whose `GRAPH_ID_PROPERTIES` match any entry in `allowed_scope_ids` and drops all foreign-stamped nodes; omitting `allowed_scope_ids` preserves existing single-scope behavior identically.
 **Files:**
+
 - Modify: `tortoise/talking_points.py:466-473,511-545,656-675`
 - Test: `tests/test_17449_marketing_talking_point.py`
 
 Steps:
+
 1. Write failing unit tests in `tests/test_17449_marketing_talking_point.py` asserting that `read_talking_points(sdk, allowed_scope_ids={scope, "g_public_01"})` keeps nodes stamped with `graph_id="g_public_01"` and `graph_id=scope`, drops nodes stamped with `graph_id="g_foreign"`, rejects invalid non-string/blank entries in `allowed_scope_ids` with `TalkingPointScopeError`, and that `read_talking_points(sdk)` (default) still drops `graph_id="g_public_01"`.
 2. Run targeted pytest to confirm RED.
 3. Add optional `allowed_scope_ids: Collection[str] | None = None` to `_node_is_foreign`, `read_talking_points`, and `poll_talking_points` (normalizing to non-empty stripped strings and always including `scope_id`; fail closed on any non-str/blank entry by raising `TalkingPointScopeError`).
@@ -95,6 +97,7 @@ Steps:
 **Intent:** Allow verified public `graph_id` queries on both hosted `/v1/talking-points*` routes, block repeated `?graph_id=` params on hosted `GET /v1/talking-points` without breaking OpenAPI or direct calls, ensure `sdk.close()` runs on scope refusal, and eliminate internal namespace leaks in `HTTP 403` bodies on both hosted and self-hosted `GET /v1/talking-points`.
 **Acceptance:** Both hosted routes accept verified `public_graph_id` and `canonical_graph_id`, reject mismatched/stale-SDK/unbound-tenant/tenant-conflicting IDs with `403`, reject repeated `?graph_id=` with `400` on hosted `GET /v1/talking-points`, preserve `graph_id` in `/openapi.json` and all 7 direct coroutine calls, close `sdk` on `403`, and return zero `org_...` namespace strings on `403` in both `hosted_api.py` and `selfhost_api.py`.
 **Files:**
+
 - Modify: `tortoise/hosted_api.py:77239-77294,77652-77660` (plus helper definition below line `77235`)
 - Modify: `tortoise/selfhost_api.py:926-927`
 - Test: `tests/test_17449_marketing_talking_point.py`
@@ -102,6 +105,7 @@ Steps:
 - Verify (read-only regression): `tests/test_17570_update_knowledge_projection_sync.py`
 
 Steps:
+
 1. Write failing route tests covering:
    - Hosted `GET /v1/talking-points?graph_id=g_0123456789abcdef` returns `200` for graph-bound and org-wide (`default_graph_id`) credentials whose opened SDK matches `_data_graph_name(org)` and `sdk._record_tenant == expected_tenant`, returns identical `items`/`count`/`cursor` to the canonical-ID response, and passes `graph_id=canonical_graph_id` and `allowed_scope_ids=frozenset({canonical_graph_id, "g_0123456789abcdef"})` to `poll_talking_points` (note: `GET` response envelope has no `graph_id` key; `tortoise/talking_points.py:669-675`).
    - Hosted `GET /v1/talking-points?graph_id=org_o1_g_0123456789abcdef` (canonical ID) also succeeds (`200`).
@@ -120,9 +124,11 @@ Steps:
 **Intent:** Prove every fail-closed refusal branch and caller-discovery predicate is falsifiable and passes repo guards.
 **Acceptance:** All 7 targeted mutations turn their guarding test RED (then restore exact bytes and re-pass GREEN); discovery check passes on `tortoise/` and fails on a negative control; `ruff` and `check-test-isolation.sh` pass; and `tools/hosted_api_cite_census.py --json` before/after comparison confirms edits stay below `hosted_api.py:77235` with deltas solely from new citations added by this PR (no pre-existing stale census note files edited or `--refresh`ed).
 **Files:**
+
 - Temporary mutations reverted before commit
 
 Steps:
+
 1. Run 7 targeted mutations, confirming each turns its guarding test RED before restoring exact bytes:
    - `(a)` skip `ns_matches` check in `_check_hosted_talking_point_graph_scope`
    - `(b1)` skip `tenant_ok` check in `_check_hosted_talking_point_graph_scope`
@@ -135,8 +141,10 @@ Steps:
 3. Run `tests/test_17449_marketing_talking_point.py`, `tests/test_17571_talking_point_outcomes.py`, `tests/test_17570_update_knowledge_projection_sync.py`, `ruff check`, `check-test-isolation.sh`, and `tools/hosted_api_cite_census.py --json` before and after staging/committing this PR's diff, verifying: (i) edits to `tortoise/hosted_api.py` touch only lines below `77235` (zero existing line numbers shifted above the census boundary at `tortoise/hosted_api.py:77237`), (ii) the only measured changes in `citing_files` / `distinct_targets` / `above_pivot` come exclusively from newly added `hosted_api.py:<n>` citations in this PR's own committed files (this plan doc and any new test comments), and (iii) no pre-existing stale census note files (`tortoise/activation_scorecard.py`, `docs/evidence/13094-graphevent/README.md`, or existing census comments in `tortoise/hosted_api.py`) are edited or `--refresh`ed (out of scope; see `#15836`).
 
 ### Review Scope Contract
+
 **Class:** code
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 Hosted `GET /v1/talking-points?graph_id=<public_graph_id>` and `POST /v1/talking-points/outcomes?graph_id=<public_graph_id>` accept the credential's verified public `graph_id` (`org["graph_id"]` or non-`"default"` `org["default_graph_id"]` when proven bound to `sdk`'s opened graph) and preserve `canonical_graph_id` (`proj.graph_name`) for `#17571` identity derivation → caught by `tests/test_17449_marketing_talking_point.py` asserting HTTP `200`, identical `items`/`count`/`cursor` to canonical-ID response, and `poll_talking_points` receiving `graph_id=canonical_graph_id` + `allowed_scope_ids=frozenset({canonical_graph_id, public_graph_id})`, plus `tests/test_17571_talking_point_outcomes.py` asserting `201`/`200` and `body["graph_id"] == canonical_graph_id`.
 - R2 Cross-graph, forged, stale-SDK, unbound-tenant (`sdk._record_tenant is None` when `expected_tenant` is non-`None`), or tenant-conflicting `graph_id` values fail closed with `HTTP 403` on both routes — never admitting `public_graph_id` unless `ns_matches` and `carried_tenant == expected_tenant` (and `expected_tenant[1] == candidate_public_id` when non-`None`) → caught by deny matrix tests + mutations `(a)`, `(b1)`, and `(b2)`.
 - R3 Repeated `?graph_id=a&graph_id=b` on hosted `GET /v1/talking-points` fails closed with `HTTP 400` (matching `POST /v1/talking-points/outcomes`) → caught by repeated-param test + mutation `(c)`.
