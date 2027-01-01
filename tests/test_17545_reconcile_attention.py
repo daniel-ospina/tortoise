@@ -604,6 +604,7 @@ def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
         scoped_noop = sdk.corroborate_supersession(old, new)
     assert scoped_noop["superseded"] is False
     assert scoped_noop["verifications"] == 0
+    assert scoped_noop["band"] == before_full["supersessionBand"]
     assert hidden_sid not in json.dumps(scoped_noop)
     assert {
         k: _raw_props(sdk, old).get(k) for k in stored_fields
@@ -630,6 +631,147 @@ def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
     with ep_visibility_scope(frozenset({survivor})), pytest.raises(ValueError):
         sdk.merge_entities(candidate, action="merge", target_id=survivor)
     assert _raw_props(sdk, candidate).get("resolved_from") is None
+
+
+def test_scoped_supersede_low_grounding_reports_authoritative_settled_band(seeded):
+    _door, _s, sdk = seeded
+    old = sdk.create_entity(
+        "object", "Low Grounding 17545 v1",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    new = sdk.create_entity(
+        "object", "Low Grounding 17545 v2",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    with ep_visibility_scope(frozenset({old, new})):
+        res = sdk.supersede_knowledge(old, new)
+    assert res["superseded"] is True
+    assert res["band"] == "settled"
+    raw_old = _raw_props(sdk, old)
+    assert raw_old.get("status") == "superseded"
+    assert raw_old.get("supersessionBand") == "settled"
+
+
+def test_partial_identity_source_and_scoped_read_verification_redaction(seeded):
+    _door, _s, sdk = seeded
+    # ── URL-visible / id-hidden source still corroborates, id never leaks ──
+    old = sdk.create_entity(
+        "object", "Partial Source 17545 v1",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    goal = sdk.create_entity(
+        "object", "Goal for Partial Source 17545", objectKind="core:goal",
+        status="live",
+    )["node"]["id"]
+    sdk.link_entities("addresses", old, goal, direction="->")
+    for idx, tier in enumerate(("T1", "T1", "T2"), start=1):
+        src = sdk.register_source(
+            f"https://docs.example.test/partial-source-17545/{idx}",
+            "document", title=f"Partial spec {idx}", credibilityTier=tier,
+        )
+        sid = src.get("id") or src.get("url")
+        sdk._get_proj().g.query(
+            "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+            "WHERE s.id=$sid OR s.url=$sid MERGE (o)-[:references]->(s)",
+            params={"oid": old, "sid": sid},
+        )
+    new = sdk.create_entity(
+        "object", "Partial Source 17545 v2",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    first = sdk.supersede_knowledge(old, new)
+    assert first["superseded"] is False
+    url_only_url = "https://vis-url.example/17545"
+    url_only = sdk.register_source(
+        url_only_url, "document", title="URL visible source",
+        credibilityTier="T1",
+    )
+    url_only_id = url_only.get("id") or url_only.get("url")
+    with ep_visibility_scope(frozenset({old, new, url_only_url})):
+        purl = sdk.corroborate_supersession(
+            old, new, sources=[url_only_url], verifications=0
+        )
+    assert purl["corroboration_count"] >= 1
+    assert url_only_id not in json.dumps(purl)
+
+    # ── Scoped read hides hidden-source verification counts ──
+    old2 = sdk.create_entity(
+        "object", "Redacted Read 17545 v1",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    goal2 = sdk.create_entity(
+        "object", "Goal for Redacted Read 17545", objectKind="core:goal",
+        status="live",
+    )["node"]["id"]
+    sdk.link_entities("addresses", old2, goal2, direction="->")
+    for idx, tier in enumerate(("T1", "T1", "T2"), start=1):
+        src = sdk.register_source(
+            f"https://docs.example.test/redacted-read-17545/{idx}",
+            "document", title=f"Redacted spec {idx}", credibilityTier=tier,
+        )
+        sid = src.get("id") or src.get("url")
+        sdk._get_proj().g.query(
+            "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+            "WHERE s.id=$sid OR s.url=$sid MERGE (o)-[:references]->(s)",
+            params={"oid": old2, "sid": sid},
+        )
+    new2 = sdk.create_entity(
+        "object", "Redacted Read 17545 v2",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    first2 = sdk.supersede_knowledge(old2, new2)
+    assert first2["superseded"] is False
+    hidden_src = sdk.register_source(
+        "https://hidden.example.test/redacted-read-17545", "document",
+        title="Hidden challenge", credibilityTier="T4",
+    )
+    hidden_sid = hidden_src.get("id") or hidden_src.get("url")
+    sdk._get_proj().g.query(
+        "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+        "WHERE s.id=$sid OR s.url=$sid MERGE (o)-[:references]->(s)",
+        params={"oid": new2, "sid": hidden_sid},
+    )
+    vis_src = sdk.register_source(
+        "https://visible.example.test/redacted-read-17545", "document",
+        title="Visible challenge", credibilityTier="T4",
+    )
+    vis_sid = vis_src.get("id") or vis_src.get("url")
+    full = sdk.corroborate_supersession(
+        old2, new2, sources=[vis_sid], verifications=1
+    )
+    assert full["superseded"] is False
+    from tortoise.probabilistic_supersession import (
+        read_visible_supersession_state,
+    )
+    raw_old2 = _raw_props(sdk, old2)
+    with ep_visibility_scope(frozenset({old2, new2, vis_sid})):
+        state = read_visible_supersession_state(
+            sdk._get_proj(), raw_old2,
+            visibility=None,
+        )
+    assert state is not None
+    assert state["verifications"] == 0
+    assert state["corroboration_count"] == 1
+    assert state["llr"] < full["llr"]
+    assert hidden_sid not in json.dumps(state)
+
+
+def test_cross_lens_pool_keeps_url_less_source_unfiltered(seeded):
+    _door, _s, sdk = seeded
+    pid = sdk._create_point(
+        "statement", "URL-less source lens point 17545", dedup=False,
+    )["id"]
+    sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$pid}) SET p.embedding = [1.0, 0.0, 0.0, 0.0] "
+        "CREATE (s:Source {id:'src_no_url_17545', sourceKind:'document', "
+        "title:'No URL Source'}) "
+        "CREATE (p)-[:extractedFrom]->(s)",
+        params={"pid": pid},
+    )
+    pool = sdk._cross_lens_pool()
+    assert pool[pid]["source_id"] == "src_no_url_17545"
+    assert pool[pid]["source"] == "src_no_url_17545"
+    assert pool[pid]["sourceKind"] == "document"
 
 
 def test_add_drift_evidence_durable_and_per_attachment(tmp_path):

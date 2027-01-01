@@ -61378,8 +61378,8 @@ class TortoiseSDK:
             # identity is in scope; a partial-identity scope never leaks the
             # hidden pairing (Source id vs canonical URL).
             lens_identity = (
-                url if url_visible
-                else (sid if sid_visible else None)
+                url if (url and url_visible)
+                else (sid if (sid and sid_visible) else None)
             )
             if lens_identity is None:
                 # Never overwrite a caller-visible Source on the same point
