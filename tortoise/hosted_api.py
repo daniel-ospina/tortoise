@@ -77366,20 +77366,74 @@ app.include_router(_website_seed_router)
 # ── #17449: uncertainty-aware marketing:talkingPoint portfolio read ───────────
 # End-of-module route so the module's existing line-number census above this
 # point is unchanged (see the end-of-module note in this file).
+def _check_hosted_talking_point_graph_scope(
+    org: dict,
+    sdk: object,
+    query_graph_id: str | None = None,
+) -> tuple[str, frozenset[str]]:
+    """Verify *sdk* and optional *query_graph_id* for hosted talking-point routes.
+
+    Uses a function-local import so call-time monkeypatching of
+    ``tortoise.talking_points._checked_graph_scope`` continues to work.
+    Preserves ``canonical_graph_id`` (``proj.graph_name``) and admits the
+    credential's public ``graph_id`` only when both the opened graph name and
+    the bound record tenant match.
+    """
+    from tortoise.talking_points import TalkingPointScopeError, _checked_graph_scope
+
+    canonical_graph_id = _checked_graph_scope(sdk)
+    expected_ns = _data_graph_name(org)
+    public_graph_id = _policy_data_target_id(org)
+    candidate_public_id = (
+        public_graph_id.strip()
+        if isinstance(public_graph_id, str) and public_graph_id.strip()
+        else None
+    )
+    ns_matches = (
+        isinstance(expected_ns, str)
+        and bool(expected_ns)
+        and expected_ns == canonical_graph_id
+    )
+    expected_tenant = _resolve_record_tenant(org)
+    carried_tenant = getattr(sdk, "_record_tenant", None)
+    tenant_ok = (
+        carried_tenant == expected_tenant
+        and (expected_tenant is None or expected_tenant[1] == candidate_public_id)
+    )
+    verified_public_id = (
+        candidate_public_id
+        if (ns_matches and tenant_ok and candidate_public_id is not None)
+        else None
+    )
+    allowed_scopes = (
+        frozenset({canonical_graph_id, verified_public_id})
+        if verified_public_id is not None
+        else frozenset({canonical_graph_id})
+    )
+    if query_graph_id is not None:
+        if not isinstance(query_graph_id, str) or not query_graph_id.strip():
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+        if query_graph_id.strip() not in allowed_scopes:
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    return canonical_graph_id, allowed_scopes
+
+
 @app.get("/v1/talking-points")
 async def list_talking_points(
     since: str | None = None,
     status: str | None = None,
     tag: str | None = None,
     graph_id: str | None = None,
+    request: Request = None,
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
     """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
 
     Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
     ``tag`` filter the portfolio. ``graph_id`` (when supplied) must match the
-    graph the SDK actually opened. Invalid cursors/filters return 400 and a
-    mismatched ``graph_id`` returns 403.
+    graph the SDK actually opened (or the credential's verified public graph
+    ID). Invalid cursors/filters or repeated ``graph_id`` params return 400 and
+    a mismatched ``graph_id`` returns a sanitized 403.
     """
     from tortoise import record_serve
     from tortoise.talking_points import (
@@ -77390,8 +77444,25 @@ async def list_talking_points(
     )
 
     _require_scope(org, "graphs:read", "list_talking_points")
-    if graph_id is not None and not graph_id.strip():
-        raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
+    query_graph_id: str | None = None
+    if request is not None:
+        graph_params = request.query_params.getlist("graph_id")
+        if len(graph_params) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Repeated graph_id query parameter is refused.",
+            )
+        if len(graph_params) == 1:
+            if not graph_params[0].strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="graph_id must be a non-empty string",
+                )
+            query_graph_id = graph_params[0].strip()
+    elif graph_id is not None:
+        if not graph_id.strip():
+            raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
+        query_graph_id = graph_id.strip()
     try:
         sdk = await _data_sdk_offloaded(org, attach_projection=True)
     except HTTPException:
@@ -77399,15 +77470,25 @@ async def list_talking_points(
     except _ProjectionOpenError as exc:
         raise _graph_unavailable(exc) from exc
     try:
+        canonical_graph_id, allowed_scopes = _check_hosted_talking_point_graph_scope(
+            org, sdk, query_graph_id,
+        )
         return await _read_offload(
             lambda: poll_talking_points(
-                sdk, since=since, status=status, tags=[tag] if tag else None,
-                graph_id=graph_id,
+                sdk,
+                since=since,
+                status=status,
+                tags=[tag] if tag else None,
+                graph_id=canonical_graph_id,
+                allowed_scope_ids=allowed_scopes,
             ),
             op="list_talking_points",
         )
-    except TalkingPointScopeError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except TalkingPointScopeError:
+        raise HTTPException(
+            status_code=403,
+            detail="Graph scope does not match the authorized graph.",
+        ) from None
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except record_serve.RecordUnavailable as exc:
@@ -77517,7 +77598,7 @@ async def post_talking_point_outcome(
         preliminary_lookup_pg,
     )
     from tortoise.quota import QuotaExceededError, quota_refusal_payload
-    from tortoise.talking_points import TalkingPointScopeError, _checked_graph_scope
+    from tortoise.talking_points import TalkingPointScopeError
 
     _require_scope(org, "graphs:write", "post_talking_point_outcome")
 
@@ -77780,7 +77861,9 @@ async def post_talking_point_outcome(
             ) from None
 
         try:
-            canonical_graph_id = _checked_graph_scope(sdk, graph_id=query_graph_id)
+            canonical_graph_id, _ = _check_hosted_talking_point_graph_scope(
+                org, sdk, query_graph_id,
+            )
         except TalkingPointScopeError:
             raise _outcome_http_error(
                 403,

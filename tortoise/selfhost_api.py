@@ -923,8 +923,11 @@ async def list_talking_points(
             sdk, since=since, status=status, tags=[tag] if tag else None,
             graph_id=graph_id,
         )
-    except TalkingPointScopeError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except TalkingPointScopeError:
+        raise HTTPException(
+            status_code=403,
+            detail="Graph scope does not match the authorized graph.",
+        ) from None
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
