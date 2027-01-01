@@ -49,10 +49,10 @@ BEGIN
           JOIN pg_namespace n ON n.oid = t.relnamespace
          WHERE n.nspname = 'public'
            AND t.relname = 'hosted_coordination_kv'
-           AND c.conname = 'hosted_coordination_kv_value_not_null'
+           AND c.conname = 'hosted_coordination_kv_value_not_json_null'
     ) THEN
         ALTER TABLE public.hosted_coordination_kv
-            ADD CONSTRAINT hosted_coordination_kv_value_not_null
+            ADD CONSTRAINT hosted_coordination_kv_value_not_json_null
             CHECK (value <> 'null'::jsonb);
     END IF;
 END $$;
