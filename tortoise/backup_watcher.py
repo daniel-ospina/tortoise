@@ -1340,6 +1340,9 @@ class BackupWatcher:
                         "r2_ok": r2_ok,
                         "eligible_degraded": self._eligible_degraded,
                         "status": status.get("per_team", {}),
+                        "no_teams": status["no_teams"],
+                        "unknown": status["unknown"],
+                        "departed_carried": status["departed_carried"],
                     }
                 ).encode(),
                 content_type="application/json",

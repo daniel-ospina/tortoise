@@ -750,6 +750,28 @@ class TestDrStatus:
             f"a completed classification must still report false: {body}"
         )
 
+    def test_status_reads_classification_from_the_polling_replica(
+            self, client, dr_env, mem_storage, monkeypatch):
+        from tortoise.backup_watcher import HEARTBEAT_KEY
+
+        monkeypatch.setattr(ha_mod._coordination, "shared_armed", lambda: True)
+        monkeypatch.setattr(ha_mod, "_WATCHER", None)
+        mem_storage.upload(HEARTBEAT_KEY, json.dumps({
+            "status": {"teamA": "departed"},
+            "unknown": False,
+            "no_teams": False,
+            "eligible_degraded": True,
+            "departed_carried": True,
+        }).encode(), content_type="application/json")
+
+        response = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["per_team"] == {"teamA": "departed"}
+        assert body["unknown"] is False
+        assert body["watcher"]["eligible_degraded"] is True
+        assert body["watcher"]["departed_carried"] is True
+
     def test_status_last_sweep_is_none_before_any_sweep(self, client, dr_env,
                                                         mem_storage):
         """Boundary: with no ops/state.json the projection is omitted entirely —

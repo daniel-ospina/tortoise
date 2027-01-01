@@ -111,7 +111,7 @@ def _call_bool(fn: str, body: dict[str, Any], client: Any = None) -> bool:
         _logger.warning(
             "hosted coordination RPC %s failed (%s)", fn, type(exc).__name__)
         raise CoordinationUnavailable(
-            f"hosted coordination is unavailable ({fn})") from exc
+            f"hosted coordination is unavailable ({fn})") from None
     if not isinstance(answer, bool):
         _logger.warning(
             "hosted coordination RPC %s returned %s; expected bool",
@@ -128,7 +128,7 @@ def _call_void(fn: str, body: dict[str, Any], client: Any = None) -> None:
         _logger.warning(
             "hosted coordination RPC %s failed (%s)", fn, type(exc).__name__)
         raise CoordinationUnavailable(
-            f"hosted coordination is unavailable ({fn})") from exc
+            f"hosted coordination is unavailable ({fn})") from None
 
 
 def _call_value(fn: str, body: dict[str, Any], client: Any = None) -> Any:
@@ -138,7 +138,7 @@ def _call_value(fn: str, body: dict[str, Any], client: Any = None) -> Any:
         _logger.warning(
             "hosted coordination RPC %s failed (%s)", fn, type(exc).__name__)
         raise CoordinationUnavailable(
-            f"hosted coordination is unavailable ({fn})") from exc
+            f"hosted coordination is unavailable ({fn})") from None
 
 
 def _ttl_seconds(ttl_s: Any) -> int:

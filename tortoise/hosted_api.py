@@ -72045,6 +72045,12 @@ async def backups_status(request: Request):
         pass  # not-yet-written heartbeat is benign, not an error
     except Exception as e:  # R2 hiccup must never 500 /status (live-E2E fix)
         storage_error = f"heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
+    # Replicas that skip the poll still need the lease holder's classification
+    # and its provenance from the same heartbeat.
+    if (_coordination.shared_armed() and isinstance(hb.get("status"), dict)
+            and all(isinstance(hb.get(key), bool) for key in (
+                "unknown", "no_teams", "eligible_degraded", "departed_carried"))):
+        watcher_status = {**hb, "per_team": hb["status"]}
     # #2372: surface the SWEEP's own run roll-up (ops/state.json — written
     # every run) so an operator sees per-graph totals/failures/streaks, not
     # just the watcher's archive-age tri-state.
@@ -72150,8 +72156,8 @@ async def backups_status(request: Request):
             # eligibility read was DEGRADED, i.e. whether `per_team` above came
             # from this poll's census or from the producer's last-known-good
             # set (`backup_watcher._eligible_set` catches every exception and
-            # returns `_known_eligible`). Read from `_last_status` — the SAME
-            # object `per_team` comes from — because a liveness check alone
+            # returns `_known_eligible`). Use the snapshot that supplied
+            # `per_team` because a liveness check alone
             # cannot see it: a degraded poll still completes and keeps
             # `last_poll_at` fresh. Published so the DR driver's scope gate can
             # require it instead of trusting a cached classification (#14981).

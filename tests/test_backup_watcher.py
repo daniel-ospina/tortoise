@@ -576,10 +576,12 @@ def test_watcher_writes_heartbeat():
     ch = _Channels()
     storage = MemoryStorage()
     w = _watcher(storage, ch)
-    w.poll()
+    status = w.poll()
     hb = json.loads(storage.download(HEARTBEAT_KEY))
     assert hb["r2_ok"] is True
-    assert "team_a" in hb["status"]
+    assert hb["status"] == status["per_team"]
+    for key in ("unknown", "no_teams", "eligible_degraded", "departed_carried"):
+        assert hb[key] == status[key]
 
 
 def test_watcher_degraded_mode_keeps_cached_surface():
