@@ -1445,6 +1445,93 @@ def test_reclaim_attributes_a_failed_RESTORE_truthfully(tmp_path, monkeypatch):
     assert drain_claim.read_claim(root2)["token"] == "peer-token"
 
 
+def test_an_INTEGRAL_FLOAT_pid_is_read_the_SAME_on_both_legs():
+    """JSON `4242.0` decodes to a python float and a JS integer number: both legs
+    must treat it as the holder pid — the holder line AND the dead-holder rule.
+
+    MUTATION THAT REDS THIS: accept only Python `int` (the pre-fix property).
+    """
+    record = {
+        "version": drain_claim.CLAIM_VERSION, "token": "t", "leg": "pi",
+        "pid": 4242.0, "host": "box", "boot_id": "boot-1",
+        "started_at": 0.0, "expires_at": 9999999999999.0,
+    }
+    assert drain_claim.DrainClaimHeld(record).pid == 4242
+    assert drain_claim.claim_is_stale(
+        record, now_s=1.0, host="box", boot_id="boot-1",
+        alive=lambda pid: pid != 4242,
+    ) is True, "the integral float pid must feed the dead-holder rule"
+
+
+def test_a_CORRUPT_marker_never_deletes_a_path_outside_its_quarantine(tmp_path):
+    """A marker's payload is UNTRUSTED: age-cleanup must never unlink a path it
+    merely READ from a corrupt marker (#14508 follow-up).
+
+    MUTATION THAT REDS THIS: accept the marker payload as a bare path (the pre-fix
+    shape) — the outside file is deleted on expiry.
+    """
+    root = tmp_path / "spool"
+    root.mkdir(parents=True)
+    outside = tmp_path / "outside-target.txt"
+    outside.write_text("keep", encoding="utf-8")
+    marker = root / f"drain.claim.tmp-unresolved-{os.getpid()}-abcd"
+    marker.write_text(f"{outside}\n", encoding="utf-8")
+    old = time.time() - drain_claim._UNRESOLVED_MARKER_MAX_AGE_S - 60.0
+    os.utime(marker, (old, old))
+    assert drain_claim._unresolved_quarantine_present(
+        drain_claim.claim_path(root)) is False, "an aged corrupt marker is dropped"
+    assert not marker.exists()
+    assert outside.read_text(encoding="utf-8") == "keep", (
+        "a corrupt marker must never direct a delete outside the spool")
+    # …a path in ANOTHER directory carrying a protocol-looking name is refused too.
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    foreign = other / "drain.claim.tmp-take-1-x"
+    foreign.write_bytes(b"x")
+    marker2 = root / f"drain.claim.tmp-unresolved-{os.getpid()}-ef01"
+    marker2.write_text(f"{foreign}\n", encoding="utf-8")
+    os.utime(marker2, (old, old))
+    assert drain_claim._unresolved_quarantine_present(
+        drain_claim.claim_path(root)) is False
+    assert foreign.exists(), "a marker must not delete outside the spool root"
+    assert not marker2.exists()
+
+
+def test_a_marker_published_BETWEEN_scan_and_link_withdraws_the_claim(
+        tmp_path, monkeypatch):
+    """The marker scan before `link` and the `link` are separate syscalls: if an
+    unresolved publication lands in that window, the fresh claim must be withdrawn
+    and the acquire must fail closed (#14508 follow-up).
+
+    MUTATION THAT REDS THIS: drop the post-publication marker re-check — this pass
+    returns a claim standing beside the preserved quarantine.
+    """
+    root = tmp_path / "spool"
+    root.mkdir(parents=True)
+    path = drain_claim.claim_path(root)
+    real_link = os.link
+    injected = {"done": False}
+
+    def link_then_publish(src, dst, *a, **kw):
+        result = real_link(src, dst, *a, **kw)
+        if not injected["done"] and str(dst) == str(path):
+            injected["done"] = True
+            quarantine = path.with_name(f"{path.name}.tmp-take-{os.getpid()}-other")
+            quarantine.write_bytes(b"preserved-claim-bytes\n")
+            drain_claim._mark_unresolved(path, quarantine)
+        return result
+
+    monkeypatch.setattr(os, "link", link_then_publish)
+    try:
+        claim = drain_claim.acquire(root, leg="python", now=1000.0, ttl_s=60.0)
+    finally:
+        monkeypatch.undo()
+    assert claim is None, "the fresh claim must be withdrawn when a marker appears"
+    assert not path.exists(), (
+        "our just-published claim must not stand beside the preserved quarantine")
+    assert list(root.glob("drain.claim.tmp-unresolved-*"))
+
+
 def test_a_RENAME_error_during_TAKEDOWN_is_not_reported_as_a_peer_takeover(
         tmp_path, monkeypatch):
     """A metadata/IO error while moving the claim aside leaves the record at the
@@ -2343,6 +2430,10 @@ def test_the_HOLDER_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
         ("max-safe-pid", {"version": drain_claim.CLAIM_VERSION, "token": "t",
                            "leg": "python", "pid": (1 << 53) - 1,
                            "expires_at": _ms(1600.0)}),
+        # JSON 4242.0 decodes to a float in Python and the integer 4242 in JS.
+        ("integral-float-pid", {"version": drain_claim.CLAIM_VERSION, "token": "t",
+                                 "leg": "python", "pid": 4242.0,
+                                 "expires_at": _ms(1600.0)}),
         ("no-lease", {"version": drain_claim.CLAIM_VERSION, "token": "t",
                        "leg": "python", "pid": 11}),
     ]
@@ -2383,6 +2474,8 @@ def test_the_HOLDER_LINE_is_BYTE_IDENTICAL_on_both_legs(tmp_path):
     assert "unnamed process" in rendered["huge-pid"], (
         "a pid outside the JS safe-integer range is unnamed on both legs")
     assert "pid 9007199254740991" in rendered["max-safe-pid"]
+    assert "pid 4242" in rendered["integral-float-pid"], (
+        "an integral JSON float pid must name the same holder on both legs")
 
 
 def test_every_VERDICT_carries_the_durable_claim_fact(tmp_path):

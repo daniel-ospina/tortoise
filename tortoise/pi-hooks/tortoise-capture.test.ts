@@ -8450,7 +8450,11 @@ test("#14508: a METADATA error during a takedown never reads as NON-regular", ()
   writeFileSync(path, bytes);
   const moved = takedownClaim(path, "contender", {
     readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
-    objectType: () => undefined,   // metadata error: UNKNOWN, not "non-regular"
+    // Inject the METADATA failure BELOW the production classifier so this row
+    // exercises `objectIsRegular`'s OSError -> UNKNOWN mapping (review finding:
+    // an `objectType` override replaced the classifier and let the regression
+    // through).
+    lstat: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
   });
   assert.equal(moved, TAKEDOWN_RESTORED);
   assert.equal(existsSync(path), true, "an UNKNOWN object type is honoured (restored)");
@@ -8539,7 +8543,8 @@ test("#14508: a METADATA error during the CLEAR never reads as junk", () => {
     path,
     undefined, undefined, undefined,
     () => undefined,   // the landed bytes could not be had (unreadable regular)
-    () => undefined,   // metadata error: UNKNOWN, not "non-regular"
+    undefined,         // default objectType -> the production objectIsRegular
+    () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },  // metadata error
   );
   assert.equal(outcome, "held");
   assert.equal(fs.lstatSync(path).isSymbolicLink(), true,
@@ -8785,6 +8790,67 @@ test("#14508: the clear's unresolved restore marks the SAME pass as unresolved",
   assert.equal(claim, undefined);
   assert.equal(state.unresolved, true, "the pass must report the unresolved state");
   assert.equal(state.raced, false, "not a lost takeover race");
+});
+
+test("#14508: a CORRUPT marker never deletes a path outside its quarantine", () => {
+  // A marker's payload is UNTRUSTED: age-cleanup must never unlink a path it
+  // merely READ from a corrupt marker (#14508 follow-up).
+  // MUTATION THAT REDS THIS: accept the marker payload as a bare path (the pre-fix
+  // shape) — the outside file is deleted on expiry.
+  const parent = mkdtempSync(join(tmpdir(), `tortoise-capture-corrupt-marker-${process.pid}-`));
+  const spool = join(parent, "spool");
+  mkdirSync(spool, { recursive: true });
+  const outside = join(parent, "outside-keep.txt");
+  writeFileSync(outside, "keep");
+  const old = new Date(Date.now() - 3_600_000);
+  const marker = join(spool, `drain.claim.tmp-unresolved-${process.pid}-abcd`);
+  writeFileSync(marker, `${outside}\n`);
+  utimesSync(marker, old, old);
+  const claim = acquireDrainClaim(spool, { leg: "pi", nowMs: 2000, ttlMs: 10 });
+  assert.ok(claim, "an aged corrupt marker is dropped, so the drain proceeds");
+  claim.release();
+  assert.equal(existsSync(marker), false, "the expired marker itself is dropped");
+  assert.equal(readFileSync(outside, "utf8"), "keep",
+    "a corrupt marker must never direct a delete outside the spool");
+  // …a path in ANOTHER directory carrying a protocol-looking name is refused too.
+  const other = join(parent, "elsewhere");
+  mkdirSync(other);
+  const foreign = join(other, "drain.claim.tmp-take-1-x");
+  writeFileSync(foreign, "x");
+  const marker2 = join(spool, `drain.claim.tmp-unresolved-${process.pid}-ef01`);
+  writeFileSync(marker2, `${foreign}\n`);
+  utimesSync(marker2, old, old);
+  const claim2 = acquireDrainClaim(spool, { leg: "pi", nowMs: 3000, ttlMs: 10 });
+  assert.ok(claim2);
+  claim2.release();
+  assert.equal(existsSync(foreign), true,
+    "a marker must not delete a path outside the spool root");
+  assert.equal(existsSync(marker2), false);
+});
+
+test("#14508: a marker published BETWEEN scan and link withdraws the claim", () => {
+  // The marker scan before `linkSync` and the `linkSync` are separate syscalls: if
+  // an unresolved publication lands in that window, the fresh claim must be
+  // withdrawn and the acquire must fail closed (#14508 follow-up).
+  // MUTATION THAT REDS THIS: drop the post-publication marker re-check — this pass
+  // returns a claim standing beside the preserved quarantine.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 60, state,
+    afterLink: () => {
+      const quarantine = join(spool, `drain.claim.tmp-take-${process.pid}-other`);
+      writeFileSync(quarantine, "preserved-claim-bytes\n");
+      const marker = join(spool, `drain.claim.tmp-unresolved-${process.pid}-x`);
+      writeFileSync(marker, `${quarantine}\n`);
+    },
+  });
+  assert.equal(claim, undefined, "the fresh claim must be withdrawn when a marker appears");
+  assert.equal(existsSync(path), false,
+    "the just-published claim must not stand beside the preserved quarantine");
+  assert.ok(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
+    "the marker stays");
 });
 
 test("#14508: the holder line names WHO, UNTIL WHEN and WHERE", async () => {

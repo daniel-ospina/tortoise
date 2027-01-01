@@ -7785,9 +7785,12 @@ function readClaimRecordAt(path: string): Record<string, unknown> | undefined {
  * regular, or for ENOENT (nothing left to preserve); `undefined` is UNKNOWN and is
  * handled like a possible regular claim (honoured, never unlinked).
  */
-function objectIsRegular(path: string): boolean | undefined {
+function objectIsRegular(
+  path: string,
+  stat: (p: string) => ReturnType<typeof lstatSync> = lstatSync,
+): boolean | undefined {
   try {
-    return lstatSync(path).isFile();
+    return stat(path).isFile();
   } catch (err) {
     if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
     return undefined;
@@ -7802,6 +7805,22 @@ function pathPresent(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The protocol-owned quarantine entry a marker payload names, or `undefined`.
+ *
+ * ⛔ A MARKER'S PAYLOAD IS UNTRUSTED INPUT (review): age-cleanup must never unlink
+ * a path it merely READ from a corrupt marker (an unrelated file the drain process
+ * can write, or a path outside the spool). Only a DIRECT child of the spool root
+ * carrying one of this module's own quarantine prefixes is accepted; anything else
+ * is ignored — never deleted — and the marker itself stays bounded by its age. */
+function ownedQuarantine(dir: string, raw: string): string | undefined {
+  if (!raw) return undefined;
+  if (dirname(raw) !== dir) return undefined;
+  const name = basename(raw);
+  if (!name.startsWith(`${DRAIN_CLAIM_FILE}.tmp-take-`) &&
+      !name.startsWith(`${DRAIN_CLAIM_FILE}.tmp-clear-`)) return undefined;
+  return raw;
 }
 
 /** Whether an UNRESOLVED takedown marker sits in the spool root.
@@ -7853,7 +7872,7 @@ function unresolvedQuarantinePresent(dir: string): boolean {
     }
     let quarantine: string | undefined;
     try {
-      quarantine = readFileSync(marker, "utf8").trim() || undefined;
+      quarantine = ownedQuarantine(dir, readFileSync(marker, "utf8").trim());
     } catch {
       quarantine = undefined;
     }
@@ -8085,6 +8104,10 @@ export function takedownClaim(
   seams: {
     readRaw?: (p: string) => string;
     objectType?: (p: string) => boolean | undefined;
+    /** Injected metadata reader for `objectIsRegular` (below the production error
+     *  classifier), so a regression test can exercise its OSError -> UNKNOWN
+     *  mapping instead of replacing the classifier itself. */
+    lstat?: (p: string) => ReturnType<typeof lstatSync>;
     link?: (from: string, to: string) => void;
     move?: (from: string, to: string) => void;
   } = {},
@@ -8115,7 +8138,9 @@ export function takedownClaim(
     // (directory/FIFO/socket/symlink) is removed. A metadata error is NOT proof
     // of type: `objectIsRegular` is tri-state and `undefined` (unknown) is
     // honoured like a possible regular claim — never unlinked.
-    const kind = (seams.objectType ?? objectIsRegular)(quarantine);
+    const kind = seams.objectType
+      ? seams.objectType(quarantine)
+      : objectIsRegular(quarantine, seams.lstat ?? lstatSync);
     if (kind === false) {
       try { unlinkSync(quarantine); } catch { /* best effort */ }
       return undefined;
@@ -8393,17 +8418,21 @@ export function clearUnusableClaimPath(
   unlink: (target: string) => void = unlinkSync,
   //: The landing reader, for the same reason: the UNREADABLE-regular and
   //: METADATA-error arms (tri-state `objectType`) cannot be built from the real
-  //: filesystem as root.
-  readRaw: (p: string) => string | undefined = (p: string) => {
+  //: filesystem as root. `stat` is the injected metadata reader BELOW the
+  //: classifier so a test exercises `objectIsRegular`'s OSError mapping.
+  readRaw?: (p: string) => string | undefined,
+  objectType?: (p: string) => boolean | undefined,
+  stat: (p: string) => ReturnType<typeof lstatSync> = lstatSync,
+): ClaimPathClear {
+  const readLanded = readRaw ?? ((p: string) => {
     try {
-      if (!lstatSync(p).isFile()) return undefined;
+      if (!stat(p).isFile()) return undefined;
       return readFileSync(p, "utf8");
     } catch {
       return undefined;
     }
-  },
-  objectType: (p: string) => boolean | undefined = objectIsRegular,
-): ClaimPathClear {
+  });
+  const classify = objectType ?? ((p: string) => objectIsRegular(p, stat));
   let before: ReturnType<typeof lstatSync>;
   try {
     before = lstatSync(path);
@@ -8433,9 +8462,9 @@ export function clearUnusableClaimPath(
   // The metadata read is the authority for "may I delete this?": an error there
   // is UNKNOWN (tri-state), never proof of a non-regular object (#14508 follow-up).
   // Only a positive non-regular answer (or ENOENT) may unlink.
-  const landedRaw = readRaw(quarantine);
+  const landedRaw = readLanded(quarantine);
   const landedKind: boolean | undefined =
-    landedRaw !== undefined ? true : objectType(quarantine);
+    landedRaw !== undefined ? true : classify(quarantine);
   if (landedRaw !== undefined) {
     // ⛔ A PEER'S CLAIM LANDED IN THE WINDOW. It was not a claim when we looked and
     // it is one now, so it is put BACK (`linkSync` cannot replace a newer object)
@@ -8558,6 +8587,10 @@ export function acquireDrainClaim(
     /** ⛔ TEST SEAM for `reclaim`'s takedown: the attribution arms (path occupied
      *  by a peer vs vacant with a preserved quarantine) cannot be reached from the
      *  real filesystem — an occupied path makes the real restore answer `true`. */
+    /** ⛔ TEST SEAM for the post-publication marker re-check: runs immediately
+     *  after a successful `linkSync(tmp, path)` and before the post-link re-check,
+     *  so a test can publish an unresolved marker inside the scan→link window. */
+    afterLink?: () => void;
     reclaimTakedown?: (
       path: string, token: string,
     ) => TakedownResult;
@@ -8616,6 +8649,7 @@ export function acquireDrainClaim(
     try {
       writeFileSync(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600 });
       linkSync(tmp, path);
+      if (opts.afterLink) opts.afterLink();
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== "EEXIST") {
@@ -8729,6 +8763,18 @@ export function acquireDrainClaim(
       continue;
     }
     try { unlinkSync(tmp); } catch { /* best effort */ }
+    if (unresolvedQuarantinePresent(dir)) {
+      // ⛔ POST-PUBLICATION RE-CHECK (review): the marker scan before `linkSync`
+      // and the `linkSync` itself are separate syscalls, so an unresolved
+      // publication landing between them must not leave OUR fresh claim standing
+      // beside the preserved quarantine. Withdraw OUR OWN claim (token check) and
+      // fail closed.
+      const fresh = readClaimRecordAt(path);
+      if (fresh !== undefined && fresh.token === token) {
+        try { unlinkSync(path); } catch { /* best effort */ }
+      }
+      return undefined;
+    }
     let renewedAt = nowMs;
     return {
       token,

@@ -216,6 +216,23 @@ def pid_alive(pid: object) -> bool:
     return True
 
 
+def _pid_value(value: object) -> int | None:
+    """``value`` as an integer pid, or ``None``.
+
+    JSON ``4242.0`` decodes to a float in Python but to the number 4242 in JS, so
+    both legs must read the SAME holder and apply the SAME dead-holder rule to an
+    integral float (#14508 follow-up): an integral finite float counts as that
+    integer.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return None
+
+
 def _finite(value: object) -> float | None:
     """``value`` as a finite float, or ``None`` (total over junk/NaN/bool)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -259,14 +276,9 @@ def claim_is_stale(
     recorded_boot = record.get("boot_id")
     if recorded_boot and boot_id and recorded_boot != boot_id:
         return True  # rule 3, rebooted: the recorded pid is not the holder
-    pid = record.get("pid")
+    pid = _pid_value(record.get("pid"))
     # rule 3: the holder is gone (an unusable `pid` is not a holder fact — fall through)
-    return (
-        isinstance(pid, int)
-        and not isinstance(pid, bool)
-        and pid > 0
-        and not alive(pid)
-    )
+    return pid is not None and pid > 0 and not alive(pid)
 
 
 def read_claim(root: Path) -> dict | None:
@@ -376,6 +388,28 @@ class _TakedownUnmoved:
 _TAKEDOWN_UNMOVED = _TakedownUnmoved()
 
 
+def _owned_quarantine(path: Path, raw: str) -> Path | None:
+    """The protocol-owned quarantine entry a marker payload names, or ``None``.
+
+    ⛔ A MARKER'S PAYLOAD IS UNTRUSTED INPUT (review): age-cleanup must never
+    unlink a path it merely READ from a corrupt marker (an unrelated file the drain
+    process can write, or a path outside the spool). Only a DIRECT child of the
+    spool root carrying one of this module's own quarantine prefixes is accepted;
+    anything else is ignored — never deleted — and the marker itself stays bounded
+    by its own age.
+    """
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if candidate.parent != path.parent:
+        return None
+    name = candidate.name
+    if not (name.startswith(f"{path.name}.tmp-take-")
+            or name.startswith(f"{path.name}.tmp-clear-")):
+        return None
+    return candidate
+
+
 def _unresolved_quarantine_present(path: Path) -> bool:
     """Whether an ACTIVE unresolved-takedown marker sits in the spool root.
 
@@ -412,8 +446,7 @@ def _unresolved_quarantine_present(path: Path) -> bool:
             return True  # cannot age it: keep honouring it (fail closed)
         quarantine: Path | None = None
         try:
-            raw = entry.read_text(encoding="utf-8").strip()
-            quarantine = Path(raw) if raw else None
+            quarantine = _owned_quarantine(path, entry.read_text(encoding="utf-8").strip())
         except (OSError, UnicodeDecodeError):
             quarantine = None
         gone = quarantine is not None and not os.path.lexists(quarantine)
@@ -1361,6 +1394,14 @@ def acquire(
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
+        if _unresolved_quarantine_present(path):
+            # ⛔ POST-PUBLICATION RE-CHECK (review): the marker scan before `link`
+            # and the `link` itself are separate syscalls, so an unresolved
+            # publication landing between them must not leave OUR fresh claim
+            # standing beside the preserved quarantine. Withdraw OUR OWN claim
+            # (token CAS inside `release`) and fail closed.
+            claim.release()
+            return None
         claim._renewed_at = now_s
         return claim
     return None
@@ -1382,7 +1423,7 @@ class DrainClaimHeld:
     @property
     def pid(self) -> int | None:
         value = self.record.get("pid")
-        return value if isinstance(value, int) and not isinstance(value, bool) else None
+        return _pid_value(value)
 
     @property
     def expires_at(self) -> float | None:
