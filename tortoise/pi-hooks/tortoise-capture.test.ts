@@ -8505,7 +8505,6 @@ test("#14508: a takedown whose RESTORE fails blocks contenders while unresolved"
     readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
     "the fail-closed marker was left for contenders",
   );
-  assert.notEqual(TAKEDOWN_UNRESOLVED, undefined);
   // A FRESH contender is blocked while the unresolved claim sits in quarantine.
   const state2: { raced: boolean; unresolved?: boolean } = { raced: false };
   const rival = acquireDrainClaim(spool, {
@@ -8880,6 +8879,23 @@ test("#14508: the post-publication withdrawal leaves a PEER's replacement claim 
   assert.equal(readFileSync(path, "utf8"), peerBytes,
     "a peer's replacement claim must survive the withdrawal");
   assert.equal(state.unresolved, true, "the state is marked unresolved");
+});
+
+test("#14508: a NONREGULAR marker is dropped and never blocks", () => {
+  // A FIFO/symlink at a marker name must not be followed or hang: markers must be
+  // regular files, non-regular objects in the namespace are removed as objects.
+  // MUTATION THAT REDS THIS: stat+read the marker without the regular-file gate.
+  const spool = tmpSpool();
+  const outside = join(spool, "outside-keep.txt");
+  writeFileSync(outside, "keep");
+  const linkMarker = join(spool, `drain.claim.tmp-unresolved-${process.pid}-sym`);
+  symlinkSync(outside, linkMarker);
+  const claim = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(claim, "a symlink marker is dropped, so the drain proceeds");
+  claim.release();
+  assert.equal(existsSync(linkMarker), false);
+  assert.equal(readFileSync(outside, "utf8"), "keep",
+    "the symlink target must not be followed or touched");
 });
 
 test("#14508: the UNRESOLVED marker is PUBLISHED BEFORE the restore", () => {

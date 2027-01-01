@@ -1551,6 +1551,35 @@ def test_the_UNRESOLVED_marker_is_PUBLISHED_BEFORE_the_restore(tmp_path, monkeyp
         "a contender arriving in the restore window must be blocked by the marker")
 
 
+def test_a_NONREGULAR_marker_is_dropped_and_never_blocks_or_hangs(tmp_path):
+    """A FIFO at a marker name would block any read forever and a dangling symlink
+    would hold the drain indefinitely (review). Markers must be regular files;
+    non-regular objects in the marker namespace are removed as objects (never
+    followed) and skipped (#14508 follow-up).
+
+    MUTATION THAT REDS THIS: stat+read the marker without the regular-file gate —
+    the FIFO read HANGS (and the symlink is followed).
+    """
+    root = tmp_path / "spool"
+    root.mkdir(parents=True)
+    path = drain_claim.claim_path(root)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    link_marker = root / f"drain.claim.tmp-unresolved-{os.getpid()}-sym"
+    link_marker.symlink_to(outside)
+    assert drain_claim._unresolved_quarantine_present(path) is False, (
+        "a symlink marker is not a regular marker file")
+    assert not os.path.lexists(link_marker), "the symlink object is removed"
+    assert outside.read_text(encoding="utf-8") == "keep", (
+        "the symlink target must not be followed or touched")
+    if hasattr(os, "mkfifo"):
+        fifo_marker = root / f"drain.claim.tmp-unresolved-{os.getpid()}-fifo"
+        os.mkfifo(fifo_marker)
+        # Must return promptly: a read on the FIFO would block forever.
+        assert drain_claim._unresolved_quarantine_present(path) is False
+        assert not os.path.lexists(fifo_marker)
+
+
 def test_a_CORRUPT_marker_never_deletes_a_path_outside_its_quarantine(tmp_path):
     """A marker's payload is UNTRUSTED: age-cleanup must never unlink a path it
     merely READ from a corrupt marker (#14508 follow-up).

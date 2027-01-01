@@ -448,9 +448,21 @@ def _unresolved_quarantine_present(path: Path) -> bool:
         if not entry.name.startswith(f"{path.name}.tmp-unresolved-"):
             continue
         try:
-            fresh = now - entry.stat().st_mtime <= _UNRESOLVED_MARKER_MAX_AGE_S
+            lst = entry.lstat()
+        except FileNotFoundError:
+            continue
         except OSError:
-            return True  # cannot age it: keep honouring it (fail closed)
+            return True  # cannot even lstat it: keep honouring it (fail closed)
+        # ⛔ A MARKER MUST BE A REGULAR FILE (review): a FIFO at a marker name would
+        # block any read forever and a dangling symlink would otherwise hold the
+        # drain indefinitely on the lstat error below. Non-regular objects in the
+        # marker namespace are removed as OBJECTS (unlink, never following a link)
+        # and skipped — the same rule the claim path's clear applies.
+        if not stat.S_ISREG(lst.st_mode):
+            with contextlib.suppress(OSError):
+                os.unlink(entry)
+            continue
+        fresh = now - lst.st_mtime <= _UNRESOLVED_MARKER_MAX_AGE_S
         quarantine: Path | None = None
         try:
             quarantine = _owned_quarantine(path, entry.read_text(encoding="utf-8").strip())

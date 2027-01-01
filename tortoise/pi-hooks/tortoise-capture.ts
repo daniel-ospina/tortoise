@@ -7866,12 +7866,23 @@ function unresolvedQuarantinePresent(dir: string): boolean {
   for (const name of names) {
     if (!name.startsWith(`${DRAIN_CLAIM_FILE}.tmp-unresolved-`)) continue;
     const marker = join(dir, name);
-    let fresh = true;
+    let lst: ReturnType<typeof lstatSync>;
     try {
-      fresh = now - statSync(marker).mtimeMs <= UNRESOLVED_MARKER_MAX_AGE_MS;
-    } catch {
+      lst = lstatSync(marker);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | undefined)?.code === "ENOENT") continue;
       return true;  // cannot age it: keep honouring it (fail closed)
     }
+    // ⛔ A MARKER MUST BE A REGULAR FILE (review): a FIFO at a marker name would
+    // block any read forever and a dangling symlink would otherwise hold the drain
+    // indefinitely on the lstat error. Non-regular objects in the marker namespace
+    // are removed as OBJECTS (unlink, never following a link) and skipped — the
+    // same rule the claim path's clear applies.
+    if (!lst.isFile()) {
+      try { unlinkSync(marker); } catch { /* best effort */ }
+      continue;
+    }
+    const fresh = now - lst.mtimeMs <= UNRESOLVED_MARKER_MAX_AGE_MS;
     let quarantine: string | undefined;
     try {
       quarantine = ownedQuarantine(dir, readFileSync(marker, "utf8").trim());
