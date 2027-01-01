@@ -100,18 +100,25 @@ def _seed_decision(sdk: TortoiseSDK) -> dict[str, str]:
 
 
 def _topology(graph: dict) -> dict:
-    """The payload's topology: what must match between cache and record (#18042)."""
+    """The payload's topology and pricing: what must match between cache and record."""
     return {
-        "options": [o["option_id"] for o in graph["options"]],
+        "options": sorted(o["option_id"] for o in graph["options"]),
         "nodes": sorted((n["id"], n["role"], n["kind"]) for n in graph["nodes"]),
         "edges": sorted(
             (
                 e["from_id"], e["to_id"], e["predicate"], e["mechanism"],
                 e["direction"], e["operator_id"], e["edge_class"],
+                e["signal_label"], round(float(e["argument_weight"]), 4),
+                tuple(sorted(
+                    (m["id"], m["charge"], m["magnitude"],
+                     round(float(m["effective_factor"]), 4))
+                    for m in (e.get("mitigations") or [])
+                )),
             )
             for e in graph["edges"]
         ),
-        "affected_goals": [g["id"] for g in graph["affected_goals"]],
+        "affected_goals": sorted(g["id"] for g in graph["affected_goals"]),
+        "sources": sorted(s["id"] for s in graph["sources"]),
     }
 
 
@@ -121,9 +128,7 @@ def test_evicted_decision_graph_faults_in_from_the_record(journal_sdk, monkeypat
     from tortoise.sense_making import decision_argument_graph
 
     healthy = decision_argument_graph(sdk, ids["decision"])
-    assert _topology(healthy)["options"] == [ids["opt_a"], ids["opt_b"]] or set(
-        _topology(healthy)["options"]
-    ) == {ids["opt_a"], ids["opt_b"]}
+    assert set(_topology(healthy)["options"]) == {ids["opt_a"], ids["opt_b"]}
     assert healthy.get("residency") is None
 
     # The eviction that produced the hollow decision: options, criterion,
@@ -138,10 +143,17 @@ def test_evicted_decision_graph_faults_in_from_the_record(journal_sdk, monkeypat
     _declare_partial_residency(sdk._get_proj().g)
     monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
 
+    from tortoise import record_serve as rs
+
+    rs.reset_fallback_counts()
     # Before the fix this answered options=[] / nodes=[] / edges=[].
     faulted = decision_argument_graph(sdk, ids["decision"])
     assert _topology(faulted) == _topology(healthy)
     assert faulted["residency"] == "faulted-in"
+    # #13103 wire pair + counted fallback for the faulted-in answer.
+    assert faulted["servedFrom"] == "record"
+    assert faulted["fallbackReason"] == rs.FALLBACK_NOT_RESIDENT
+    assert rs.fallback_counts().get(rs.FALLBACK_NOT_RESIDENT) == 1
     # The record is authoritative for the ontology row, not the derived cache
     # state: the criterion reads its authored baseline ("Starting estimate"),
     # never a fabricated `measured` belief.
@@ -480,12 +492,22 @@ def test_pg_arm_faults_in_from_a_postgres_shaped_record(journal_sdk, monkeypatch
 
     sdk = journal_sdk
     ids = _seed_decision(sdk)
+    src_url = "https://engineering.example.com/18042-pg-postmortem"
+    sdk.create_entity("document", src_url, documentKind="postmortem", title="Postmortem")
+    cited = sdk.create_entity(
+        "point", "Cited finding", status="live", extractedFrom=src_url,
+    )["node"]["id"]
+    sdk._set_point_baseline(cited, 8.0, 2.0, source="set-by-author")
+    cited_op = sdk.link_entities("supports", cited, ids["opt_b"], operator=True, direction="->")
+    sdk._compute_confidence(require_calibration=False)
     store = _FakePgStore()
     store.from_graph(sdk)
     healthy = sm.decision_argument_graph(sdk, ids["decision"])
+    assert any(s["url"] == src_url for s in healthy["sources"])
+    assert any(n["id"] == cited for n in healthy["nodes"])
     _evict_from_falkor(sdk, [
         ids["opt_a"], ids["opt_b"], ids["claim"], ids["goal"],
-        ids["op_sup"], ids["op_ref"],
+        ids["op_sup"], ids["op_ref"], cited, cited_op["id"], src_url,
     ])
     sdk._mark_cache_skipped_write()
 
@@ -523,4 +545,209 @@ def test_pg_arm_faults_in_from_a_postgres_shaped_record(journal_sdk, monkeypatch
 
     faulted = sm.decision_argument_graph(sdk, ids["decision"])
     assert _topology(faulted) == _topology(healthy)
+    assert any(s["url"] == src_url for s in faulted["sources"])
     assert faulted["residency"] == "faulted-in"
+
+
+class _DenySetPolicy:
+    """Test ReadVisibilityPolicy denying an explicit id set."""
+
+    allowed_ids = None
+
+    def __init__(self, denied: set[str]):
+        self._denied = set(denied)
+
+    def allows_node(self, entity_id: str) -> bool:
+        return entity_id not in self._denied
+
+
+def _declare_partial(sdk: TortoiseSDK, monkeypatch) -> None:
+    from tortoise.projection_eviction import _declare_partial_residency
+
+    _declare_partial_residency(sdk._get_proj().g)
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+
+
+def test_goal_linked_through_reversed_operator_input_faults_in(journal_sdk, monkeypatch):
+    """Body-6 shape: goal at the operator's idx-0 input, option at idx>=1 (#18042 review)."""
+    sdk = journal_sdk
+    goal = sdk.create_entity(
+        "object", "Operator-linked goal", objectKind="core:goal",
+    )["node"]["id"]
+    dec = sdk.create_entity("event", "Pick", eventKind="decision")["node"]["id"]
+    opt = sdk.create_entity("object", "Option", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("consideredIn", opt, dec)
+    op = sdk.link_entities("supports", goal, opt, operator=True, direction="->")
+    sdk._compute_confidence(require_calibration=False)
+    from tortoise.sense_making import decision_argument_graph
+
+    healthy = decision_argument_graph(sdk, dec)
+    assert [g["id"] for g in healthy["affected_goals"]] == [goal]
+
+    _evict_from_falkor(sdk, [goal, opt, op["id"]])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+    faulted = decision_argument_graph(sdk, dec)
+    assert [g["id"] for g in faulted["affected_goals"]] == [goal]
+
+
+def test_visibility_denied_operator_cannot_link_a_goal_from_the_record(
+    journal_sdk, monkeypatch,
+):
+    """A denied operator is dropped on the record arm too (#18042 review)."""
+    sdk = journal_sdk
+    goal = sdk.create_entity(
+        "object", "Hidden-operator goal", objectKind="core:goal",
+    )["node"]["id"]
+    dec = sdk.create_entity("event", "Pick", eventKind="decision")["node"]["id"]
+    opt = sdk.create_entity("object", "Option", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("consideredIn", opt, dec)
+    op = sdk.link_entities("supports", opt, goal, operator=True, direction="->")
+    sdk._compute_confidence(require_calibration=False)
+    from tortoise.sense_making import decision_argument_graph
+
+    policy = _DenySetPolicy({op["id"]})
+    healthy = decision_argument_graph(sdk, dec, visibility=policy)
+    assert healthy["affected_goals"] == []
+
+    _evict_from_falkor(sdk, [goal, opt, op["id"]])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+    faulted = decision_argument_graph(sdk, dec, visibility=policy)
+    assert faulted["affected_goals"] == []
+
+
+def test_evicted_mitigation_on_a_partly_resident_operator_is_restored(
+    journal_sdk, monkeypatch,
+):
+    """A second, evicted mitigation on an operator that kept one resident (#18042 review)."""
+    sdk = journal_sdk
+    dec = sdk.create_entity("event", "Pick", eventKind="decision")["node"]["id"]
+    opt = sdk.create_entity("object", "Option", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("consideredIn", opt, dec)
+    claim = sdk.create_entity("point", "Criterion", status="live")["node"]["id"]
+    sdk._set_point_baseline(claim, 9.0, 1.0, source="set-by-author")
+    op = sdk.link_entities("supports", claim, opt, operator=True, direction="->")
+    sdk._mitigate_operator(
+        op["id"], "Resident mitigation reason",
+        charge="decrease", magnitude="strong", credibility="medium",
+    )
+    evicted_mit = sdk._mitigate_operator(
+        op["id"], "Evicted mitigation reason",
+        charge="increase", magnitude="slight", credibility="medium",
+    )["id"]
+    sdk._compute_confidence(require_calibration=False)
+    from tortoise.sense_making import decision_argument_graph
+
+    healthy = decision_argument_graph(sdk, dec)
+    healthy_mits = next(
+        e["mitigations"] for e in healthy["edges"] if e["operator_id"] == op["id"]
+    )
+    assert len(healthy_mits) == 2
+
+    # Evict ONE of the operator's two mitigations (the operator and its other
+    # mitigation stay resident), then read under the partial declaration.
+    mitigation_ids = [m["id"] for m in healthy_mits]
+    assert evicted_mit in mitigation_ids
+    _evict_from_falkor(sdk, [evicted_mit])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+
+    faulted = decision_argument_graph(sdk, dec)
+    faulted_mits = next(
+        e["mitigations"] for e in faulted["edges"] if e["operator_id"] == op["id"]
+    )
+    assert {m["id"] for m in faulted_mits} == set(mitigation_ids)
+    assert sorted(
+        (m["id"], m["charge"], m["magnitude"]) for m in faulted_mits
+    ) == sorted(
+        (m["id"], m["charge"], m["magnitude"]) for m in healthy_mits
+    )
+
+
+def test_merge_source_rows_reports_link_only_additions():
+    """A record link appended to an already-present Source still marks faulted-in."""
+    from tortoise.sense_making import _merge_source_rows
+
+    src_by_id = {
+        "src-1": {
+            "id": "src-1", "title": "t", "url": "https://x.example/d",
+            "credibility_tier": None, "for_entity_ids": ["claim-a"],
+        },
+    }
+    changed = _merge_source_rows(
+        [("src-1", {"title": "t", "url": "https://x.example/d"}, "claim-b")],
+        src_by_id, visibility=None,
+    )
+    assert changed is True
+    assert src_by_id["src-1"]["for_entity_ids"] == ["claim-a", "claim-b"]
+    assert _merge_source_rows(
+        [("src-1", {"title": "t"}, "claim-b")], src_by_id, visibility=None,
+    ) is False
+
+
+def test_postgres_record_decision_graph_fault_in(tmp_path, monkeypatch):
+    """Real Postgres record leg (#18042): evicted decision graph faults in."""
+    dsn = os.environ.get("TEST_RECORD_DB_URI")
+    if not dsn:
+        pytest.skip("TEST_RECORD_DB_URI not set — no Postgres record for this lane")
+    psycopg2 = pytest.importorskip(
+        "psycopg2", reason="psycopg2-binary is the record's driver")
+    from contextlib import closing
+
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _ensure_record_schema,
+        _new_tenant,
+        _seed_tenant,
+    )
+    from tortoise import record_writer
+    from tortoise.record_writer import use_record_tenant
+
+    tenant = _new_tenant()
+    with closing(psycopg2.connect(dsn)) as admin:
+        admin.autocommit = True
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(dsn))
+    monkeypatch.setenv("TORTOISE_RECORD_SERVE", "record")
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "mirror")
+    events = tmp_path / "events"
+    events.mkdir()
+    sdk = TortoiseSDK(
+        str(tmp_path / "test_18042_pg.db"),
+        event_log_path=str(events / "events.jsonl"),
+        graph_name="test_18042_" + tenant[1].replace("-", "_"),
+    )
+    try:
+        with use_record_tenant(*tenant):
+            ids = _seed_decision(sdk)
+            from tortoise.sense_making import decision_argument_graph
+
+            healthy = decision_argument_graph(sdk, ids["decision"])
+            assert {o["option_id"] for o in healthy["options"]} == {
+                ids["opt_a"], ids["opt_b"],
+            }
+            _evict_from_falkor(sdk, [
+                ids["opt_a"], ids["opt_b"], ids["claim"], ids["goal"],
+                ids["op_sup"], ids["op_ref"],
+            ])
+            sdk._mark_cache_skipped_write()
+            _declare_partial(sdk, monkeypatch)
+
+            faulted = decision_argument_graph(sdk, ids["decision"])
+            assert {o["option_id"] for o in faulted["options"]} == {
+                ids["opt_a"], ids["opt_b"],
+            }
+            assert any(n["id"] == ids["claim"] for n in faulted["nodes"])
+            mechanisms = {
+                (e["operator_id"], e["mechanism"])
+                for e in faulted["edges"] if e.get("operator_id")
+            }
+            assert (ids["op_sup"], "IMPL") in mechanisms
+            assert (ids["op_ref"], "NAND") in mechanisms
+            assert faulted["residency"] == "faulted-in"
+            assert [g["id"] for g in faulted["affected_goals"]] == [ids["goal"]]
+    finally:
+        sdk.close()

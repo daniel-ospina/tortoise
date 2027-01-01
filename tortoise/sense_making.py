@@ -5152,6 +5152,11 @@ class _DecisionRecordSource:
                 if isinstance(props, Mapping) and is_operator_node(props):
                     operator_ids.add(key)
         operator_ids.discard(decision_id)
+        # A visibility-denied operator must not carry a link into the answer —
+        # `decision_linked_goal_ids` drops such rows too (`_visible(op_id)`).
+        operator_ids = {
+            op for op in operator_ids if _admit_node(visibility, op)
+        }
         op_edges: list[dict[str, Any]] = []
         if operator_ids:
             op_edges = self.relations_from_point(
@@ -5168,6 +5173,24 @@ class _DecisionRecordSource:
         def _is_operator_coord(label: Any, key: Any) -> bool:
             return label == "Point" and isinstance(key, str) and key in operator_ids
 
+        def _option_links_ok(opt_id: Any) -> bool:
+            """Option-hop filter of `decision_linked_goal_ids` (#16673)."""
+            if opt_id not in options:
+                return False
+            opt_props: Mapping[str, Any] | None = None
+            for cand_label in _RECORD_LABEL_TUPLE:
+                candidate_props = props_by.get((cand_label, opt_id))
+                if isinstance(candidate_props, Mapping) and candidate_props:
+                    opt_props = candidate_props
+                    break
+            if opt_props is None:
+                return True
+            if opt_props.get("outdated"):
+                return False
+            return str(opt_props.get("status") or "live") not in (
+                "retracted", "superseded", "deprecated", "deleted",
+            )
+
         for row in rows:
             rel = row["rel"]
             if rel == "INPUT" or rel in _SKOS_EXCLUDED_RELS:
@@ -5183,8 +5206,11 @@ class _DecisionRecordSource:
                 continue
             if decision_id in (s_id, t_id):
                 candidates.add(t_id if s_id == decision_id else s_id)
-            elif (s_id in options or t_id in options) and rel in link_preds:
-                candidates.add(t_id if s_id in options else s_id)
+            elif rel in link_preds:
+                if _option_links_ok(s_id):
+                    candidates.add(t_id)
+                if _option_links_ok(t_id):
+                    candidates.add(s_id)
         for op_id in sorted(operator_ids):
             op_props = props_by.get(("Point", op_id))
             if not isinstance(op_props, Mapping):
@@ -5213,13 +5239,16 @@ class _DecisionRecordSource:
             if not idx0 or not later:
                 continue
             for head_id, _head_label in idx0:
-                head_links = head_id in options or head_id == decision_id
+                head_anchor = head_id == decision_id or _option_links_ok(head_id)
                 for tail_id, _tail_label in later:
                     if head_id == tail_id:
                         continue
-                    if head_links:
+                    if head_anchor:
                         candidates.add(tail_id)
-                    if head_id != decision_id and tail_id == decision_id:
+                    if tail_id == decision_id and head_id != decision_id:
+                        candidates.add(head_id)
+                    elif _option_links_ok(tail_id) and head_id not in options:
+                        # Body 6: goal at idx0, option at idx>=1.
                         candidates.add(head_id)
         candidates -= options
         candidates.discard(decision_id)
@@ -5462,8 +5491,14 @@ def _merge_source_rows(
     src_by_id: dict[str, dict[str, Any]],
     *,
     visibility: ReadVisibilityPolicy | None,
-) -> None:
-    """Fold `(sid, sprops, fid)` source rows into *src_by_id* in place."""
+) -> bool:
+    """Fold `(sid, sprops, fid)` source rows into *src_by_id* in place.
+
+    Returns True when the rows added a Source or a `for_entity_ids` link —
+    the caller's `record_used` marker depends on the LINK too, not just on
+    the source count.
+    """
+    changed = False
     for sid, sprops, fid in rows or ():
         if not sid or not _admit_node(visibility, sid):
             continue
@@ -5478,8 +5513,11 @@ def _merge_source_rows(
                 "for_entity_ids": [],
             }
             src_by_id[sid] = entry
+            changed = True
         if fid and _admit_node(visibility, fid) and fid not in entry["for_entity_ids"]:
             entry["for_entity_ids"].append(fid)
+            changed = True
+    return changed
 
 
 def decision_argument_graph(
@@ -5787,13 +5825,21 @@ def decision_argument_graph(
     op_ids = [r["operator_id"] for r in raw_edge_records if r["operator_id"]]
     mit_by_op = _mitigations_for_operators(g, op_ids, visibility=visibility)
     if needs_record_graph and op_ids:
-        missing_op_ids = [oid for oid in dict.fromkeys(op_ids) if oid not in mit_by_op]
-        if missing_op_ids:
-            rec_mits = record.mitigations_for_operators(
-                missing_op_ids, visibility=visibility)
-            if rec_mits:
-                mit_by_op = {**rec_mits, **mit_by_op}
-                record_used = True
+        # Under a PARTIAL cache an operator's resident mitigation list cannot
+        # prove completeness either: ask the record for every operator and
+        # union by mitigation id with the resident entries taking precedence.
+        rec_mits = record.mitigations_for_operators(
+            list(dict.fromkeys(op_ids)), visibility=visibility)
+        if rec_mits:
+            merged_mits = {oid: list(v) for oid, v in mit_by_op.items()}
+            for oid, entries in rec_mits.items():
+                current = merged_mits.setdefault(oid, [])
+                resident_ids = {m.get("id") for m in current}
+                extra = [m for m in entries if m.get("id") not in resident_ids]
+                if extra:
+                    current.extend(extra)
+                    record_used = True
+            mit_by_op = merged_mits
 
     excluded_arg_ids = set(visible_opt_ids) | {resolved_did}
     for rec in raw_edge_records:
@@ -5883,11 +5929,9 @@ def decision_argument_graph(
         _merge_source_rows(s_rows, src_by_id, visibility=visibility)
         if needs_record_graph:
             rec_source_rows = record.source_rows(all_claim_ids)
-            if rec_source_rows:
-                before = set(src_by_id)
-                _merge_source_rows(rec_source_rows, src_by_id, visibility=visibility)
-                if len(src_by_id) > len(before):
-                    record_used = True
+            if rec_source_rows and _merge_source_rows(
+                    rec_source_rows, src_by_id, visibility=visibility):
+                record_used = True
         sources = list(src_by_id.values())
 
     # Affected goals use the same shared definition as grounding and search.
@@ -6023,11 +6067,16 @@ def decision_argument_graph(
     }
     if record_used:
         # #18042 + #13103: the answer was completed from the durable record —
-        # labelled with the recorded residency verdict rather than flipping
-        # `projection_status` (which stays an honest reading of the CACHE, #16988).
+        # the recorded residency verdict plus the #13103 wire pair, rather than
+        # flipping `projection_status` (which stays an honest reading of the
+        # CACHE, #16988), and one counted fault-in for the #13103 metric.
+        from .record_serve import FALLBACK_NOT_RESIDENT, note_fallback
         from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
 
         graph_out[RESIDENCY_FIELD] = RESIDENCY_FAULTED_IN
+        graph_out["servedFrom"] = "record"
+        graph_out["fallbackReason"] = FALLBACK_NOT_RESIDENT
+        note_fallback(FALLBACK_NOT_RESIDENT)
     return graph_out
 
 
