@@ -72047,7 +72047,8 @@ async def backups_status(request: Request):
         storage_error = f"heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
     # Replicas that skip the poll still need the lease holder's classification
     # and its provenance from the same heartbeat.
-    if (_coordination.shared_armed() and isinstance(hb.get("status"), dict)
+    if (not watcher_status and _coordination.shared_armed()
+            and isinstance(hb.get("status"), dict)
             and all(isinstance(hb.get(key), bool) for key in (
                 "unknown", "no_teams", "eligible_degraded", "departed_carried"))):
         watcher_status = {**hb, "per_team": hb["status"]}

@@ -772,6 +772,17 @@ class TestDrStatus:
         assert body["watcher"]["eligible_degraded"] is True
         assert body["watcher"]["departed_carried"] is True
 
+        from types import SimpleNamespace
+
+        failed_poll = SimpleNamespace(_last_status={"unknown": True})
+        monkeypatch.setattr(
+            ha_mod, "_WATCHER", SimpleNamespace(_watcher=failed_poll, _thread=None),
+        )
+        response = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
+        assert response.status_code == 200
+        assert response.json()["unknown"] is True
+        assert response.json()["per_team"] == {}
+
     def test_status_last_sweep_is_none_before_any_sweep(self, client, dr_env,
                                                         mem_storage):
         """Boundary: with no ops/state.json the projection is omitted entirely —
