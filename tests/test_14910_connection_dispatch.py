@@ -468,7 +468,7 @@ class TestNand:
         # exactly what `_localised_refutation` refuses to guess past.
         pair = scopes[0]["assertions"]
         fired, _cues = _localised_refutation(
-            pair[0]["answer"], pair[1]["answer"],
+            pair[0]["token_seq"], pair[1]["token_seq"],
             _refutation_cues_in(pair[0]["token_seq"]),
             _refutation_cues_in(pair[1]["token_seq"]))
         assert fired is False
