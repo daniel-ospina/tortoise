@@ -2126,11 +2126,13 @@ def plan_relation_edges(
         # gate) and a one-node/many-kinds endpoint carries more than one. Passing
         # one kind straight through silently missed the declaration on a legal
         # spelling AND made the plan a function of payload order. Every recorded
-        # kind is therefore mapped onto the declared spellings it can denote and
-        # ALL candidate pairs are offered to the oracle, which still decides. A
-        # match is used only when exactly ONE declared kind pair matched — two
-        # declared pairs through spelling ambiguity is never guessed through and
-        # falls through to the story's own verb.
+        # kind is therefore mapped onto the declared spellings it can denote; the
+        # declared kind PAIRS those candidates denote are read from the
+        # declarations, and only when exactly ONE pair matched is that pair's
+        # candidate set handed to the oracle (which then decides which
+        # declaration(s) over that pair apply). Two declared pairs through
+        # spelling ambiguity are never guessed through — the plan falls through
+        # to the story's own verb.
         planned = []
         if declared_edges:
             _src_spellings = _declared_kind_spellings(src_kinds, declared_edges)
@@ -2138,16 +2140,26 @@ def plan_relation_edges(
             # Which declared kind PAIRS these candidates denote — read from the
             # declarations, not from the oracle's output, because the oracle
             # dedups two declarations of the same predicate before returning and
-            # a spelling ambiguity would then look like a single match.
-            _matched_pairs = tuple(dict.fromkeys(
-                (d.from_kind, d.to_kind) for d in declared_edges
-                if d.from_kind in _src_spellings
-                and d.to_kind in _dst_spellings))
+            # a spelling ambiguity would then look like a single match. Pairs
+            # are compared under the same kind-equivalence rule as the candidates
+            # (`_kind_spelling_eq`): two declarations of ONE pair that differ only
+            # in case are one pair, not an ambiguity.
+            _matched_pairs: list[tuple[str, str]] = []
+            for _d in declared_edges:
+                if not (_d.from_kind in _src_spellings
+                        and _d.to_kind in _dst_spellings):
+                    continue
+                pair = (_d.from_kind, _d.to_kind)
+                if not any(_kind_spelling_eq(_d.from_kind, fk)
+                           and _kind_spelling_eq(_d.to_kind, tk)
+                           for fk, tk in _matched_pairs):
+                    _matched_pairs.append(pair)
             if len(_matched_pairs) == 1:
-                _candidates = [(fk, src_id, tk, dst_id)
-                               for fk in _src_spellings for tk in _dst_spellings
-                               if fk == _matched_pairs[0][0]
-                               and tk == _matched_pairs[0][1]]
+                _candidates = [
+                    (fk, src_id, tk, dst_id)
+                    for fk in _src_spellings for tk in _dst_spellings
+                    if _kind_spelling_eq(fk, _matched_pairs[0][0])
+                    and _kind_spelling_eq(tk, _matched_pairs[0][1])]
                 planned = plan_hierarchy_edges(
                     _candidates, registry, declared=declared_edges)
         if planned:

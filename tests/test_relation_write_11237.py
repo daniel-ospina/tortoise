@@ -304,6 +304,23 @@ def test_an_ambiguous_declared_kind_pair_is_not_guessed():
         namespaced, declared=declared)
     assert not drops, drops
     assert [(e.predicate, e.declared_by) for e in edges] == [("hasPart", "dev")], edges
+    # Two declarations of ONE pair that differ only in case are one pair, not an
+    # ambiguity: the same-pair spelling variants still land the declared predicate.
+    same_pair = (
+        DeclaredHierarchy(
+            pack="dev", path="Theme \u2192 Epic", predicate="hasPart",
+            from_kind="dev:Theme", to_kind="dev:Epic",
+            write_path="structural"),
+        DeclaredHierarchy(
+            pack="dev", path="Theme \u2192 Epic", predicate="hasPart",
+            from_kind="dev:theme", to_kind="dev:epic",
+            write_path="structural"),
+    )
+    edges, drops = plan_relation_edges(
+        [{"src": "quarry", "dst": "auth table", "predicate": "related"}],
+        bare, declared=same_pair)
+    assert not drops, drops
+    assert [(e.predicate, e.declared_by) for e in edges] == [("hasPart", "dev")], edges
 
 
 def test_a_held_entity_never_yields_a_relation_edge():
