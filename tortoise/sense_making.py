@@ -4722,8 +4722,15 @@ class _DecisionRecordSource:
     def read_nodes(
         self,
         wanted: Sequence[tuple[str, str]],
+        *,
+        strict: bool = False,
     ) -> dict[tuple[str, str], dict[str, Any]]:
-        """Hydrate `(label, key)` coords from the record — batched per label."""
+        """Hydrate `(label, key)` coords from the record — batched per label.
+
+        ``strict`` re-raises a record read failure instead of swallowing it,
+        for callers (the decision Event's own lookup) where an infrastructure
+        error must not be reported as "no such decision".
+        """
         missing: list[tuple[str, str]] = []
         for label, key in wanted:
             if (not isinstance(label, str) or label not in _RECORD_EPISTEMIC_LABEL_SET
@@ -4767,6 +4774,8 @@ class _DecisionRecordSource:
                                     if isinstance(props, dict) and props else None
                                 )
                 except Exception:
+                    if strict:
+                        raise
                     logger.debug("decision graph record node read failed", exc_info=True)
                     for coord in missing:
                         self._node_cache.setdefault(coord, None)
@@ -4832,21 +4841,22 @@ class _DecisionRecordSource:
                 return canonical_id, ["Event"], dict(props)
             return None
         org_id, graph_id = self.scope
-        try:
-            with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
-                cur.execute(
-                    "SELECT node_key, id, event_id FROM public.event "
-                    "WHERE org_id = %s AND graph_id = %s "
-                    "AND (node_key = %s OR id = %s OR event_id = %s) LIMIT 1",
-                    (org_id, graph_id, decision_id, decision_id, decision_id),
-                )
-                row = cur.fetchone()
-        except Exception:
-            return None
+        # A record read failure must propagate (→ 5xx), never become a 404
+        # "Decision not found": the caller only reaches here because the hot
+        # cache already missed, and a record that could not answer is not
+        # evidence of absence (§17.2/#18042).
+        with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+            cur.execute(
+                "SELECT node_key, id, event_id FROM public.event "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (node_key = %s OR id = %s OR event_id = %s) LIMIT 1",
+                (org_id, graph_id, decision_id, decision_id, decision_id),
+            )
+            row = cur.fetchone()
         key = _record_field(row, 0, "node_key")
         if not isinstance(key, str) or not key:
             return None
-        props = self.read_nodes([("Event", key)]).get(("Event", key))
+        props = self.read_nodes([("Event", key)], strict=True).get(("Event", key))
         if not props:
             return None
         out = dict(props)
@@ -5526,7 +5536,27 @@ def decision_argument_graph(
     *,
     visibility: ReadVisibilityPolicy | None = None,
 ) -> dict[str, Any]:
-    """Project a Decision's ranked options and depth-2 epistemic argument graph."""
+    """Project a Decision's ranked options and depth-2 epistemic argument graph.
+
+    Shares one truth-store snapshot scope across the call (#16461) so the
+    durable-record fault-in does not pay a pooled connection and a JSONL fold
+    per reader.
+    """
+    scope_factory = getattr(sdk, "_truth_snapshot_scope", None)
+    if callable(scope_factory):
+        with scope_factory():
+            return _decision_argument_graph_impl(
+                sdk, decision_id, visibility=visibility
+            )
+    return _decision_argument_graph_impl(sdk, decision_id, visibility=visibility)
+
+
+def _decision_argument_graph_impl(
+    sdk: Any,
+    decision_id: str,
+    *,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, Any]:
     proj = sdk._get_proj()
     g = proj.g
     registry = _safe_registry()
@@ -5548,6 +5578,8 @@ def decision_argument_graph(
     ).result_set
     decision_from_record = False
     if not d_rows and record is not None:
+        # A record read failure propagates (5xx) rather than becoming a false
+        # "Decision not found" 404 for a decision that may well exist.
         rec_decision = record.decision_node(decision_id)
         if rec_decision is not None:
             d_rows = [rec_decision]

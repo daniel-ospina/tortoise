@@ -354,6 +354,36 @@ def test_evicted_decision_event_itself_faults_in_from_the_record(journal_sdk, mo
     assert faulted["residency"] == "faulted-in"
 
 
+def test_record_read_failure_is_not_reported_as_missing_decision(journal_sdk, monkeypatch):
+    """A record that cannot answer is a 5xx, never a false "Decision not found" 404."""
+    import types
+
+    from tortoise import sense_making as sm
+
+    sdk = journal_sdk
+    ids = _seed_decision(sdk)
+    _evict_from_falkor(sdk, [ids["decision"]])
+    sdk._mark_cache_skipped_write()
+
+    @contextlib.contextmanager
+    def _broken_scoped(_org_id):
+        raise RuntimeError("record down")
+        yield  # pragma: no cover
+
+    pg_sdk = types.SimpleNamespace(_scoped_pg_record=_broken_scoped)
+    monkeypatch.setattr(
+        sm, "_decision_record_source",
+        lambda _sdk: sm._DecisionRecordSource(pg_sdk, "pg", ("org-1", "graph-1")),
+    )
+    from tortoise.projection_eviction import _declare_partial_residency
+
+    _declare_partial_residency(sdk._get_proj().g)
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+
+    with pytest.raises(RuntimeError, match="record down"):
+        sm.decision_argument_graph(sdk, ids["decision"])
+
+
 class _FakePgStore:
     """A tiny Postgres-shaped record for the PG arm of #18042."""
 
