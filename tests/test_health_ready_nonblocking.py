@@ -266,6 +266,24 @@ def _unoffloaded_calls(node: ast.AST,
     found: list[tuple[str, ast.Call]] = []
     boundary_names = boundaries or OFFLOAD_BOUNDARY_CALLEES
 
+    def is_offloaded_callable(arg: ast.expr) -> bool:
+        """Whether ``arg`` is the callable handed to an offload boundary.
+
+        A bare lambda/name, or the ``confine_context(lambda: ...)`` wrapper
+        (#10612): it returns the wrapped callable and invokes nothing eagerly,
+        so the body still runs on the worker. Any OTHER call argument is
+        evaluated on the loop and must be scanned (#3498, #17984).
+        """
+        if isinstance(arg, (ast.Lambda, ast.Name)):
+            return True
+        return (
+            isinstance(arg, ast.Call)
+            and _callee_name(arg.func) == "confine_context"
+            and len(arg.args) == 1
+            and not arg.keywords
+            and isinstance(arg.args[0], (ast.Lambda, ast.Name))
+        )
+
     def visit(current: ast.AST) -> None:
         if isinstance(current, ast.Call):
             if _callee_name(current.func) in boundary_names:
@@ -275,14 +293,14 @@ def _unoffloaded_calls(node: ast.AST,
                 # ``_cp_offload(user_memberships(cp, uid))`` call (a Call, not
                 # a Lambda/Name) would otherwise hide an on-loop call.
                 for idx, arg in enumerate(current.args):
-                    if idx == 0 and isinstance(arg, (ast.Lambda, ast.Name)):
+                    if idx == 0 and is_offloaded_callable(arg):
                         continue
                     visit(arg)
                 for kw in current.keywords:
                     # The callable may be passed by KEYWORD (``fn=``/``func=``)
                     # — it still runs on the worker, so skip it the same way.
-                    if kw.arg in ("fn", "func") and isinstance(
-                            kw.value, (ast.Lambda, ast.Name)):
+                    if kw.arg in ("fn", "func") and is_offloaded_callable(
+                            kw.value):
                         continue
                     visit(kw.value)
                 return
@@ -832,6 +850,42 @@ def test_detector_ignores_a_keyword_callable_argument():
         if name in _DETECTOR_FIXTURE_NAMES
     ]
     assert hits == []
+
+
+def test_detector_ignores_a_confine_context_wrapped_callable_argument():
+    """``_monitoring.confine_context(lambda: ...)`` returns the wrapped
+    callable without running it; handed to an offload boundary it executes on
+    the worker, so its body is not on-loop work (#17984). A confine_context
+    call whose argument is an EAGER call is still scanned."""
+    offloaded = (
+        "async def handler():\n"
+        "    await monitoring.run_control_plane_call(\n"
+        "        _monitoring.confine_context(lambda: user_memberships(cp, uid)),\n"
+        "        op='x')\n"
+    )
+    node = ast.parse(offloaded).body[0]
+    hits = [
+        name
+        for name, _call in _unoffloaded_calls(node)
+        if name in _DETECTOR_FIXTURE_NAMES
+    ]
+    assert hits == [], (
+        f"confine_context-wrapped callable runs on the worker, got {hits}")
+
+    eager = (
+        "async def handler():\n"
+        "    await _cp_offload(\n"
+        "        _monitoring.confine_context(user_memberships(cp, uid)))\n"
+    )
+    eager_node = ast.parse(eager).body[0]
+    eager_hits = [
+        name
+        for name, _call in _unoffloaded_calls(eager_node)
+        if name in _DETECTOR_FIXTURE_NAMES
+    ]
+    assert eager_hits == ["user_memberships"], (
+        "an eagerly evaluated confine_context argument must still be scanned, "
+        f"got {eager_hits}")
 
 
 def test_detector_resolves_an_alias_imported_inside_a_block():
