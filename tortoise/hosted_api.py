@@ -623,9 +623,8 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_INTAKE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     # Queued accept wrappers dropped by `cancel_futures=True` never run, so
     # their `finally` never releases: the process is tearing down, clear it.
-    with contextlib.suppress(Exception):
-        with _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
-            _CAPTURE_INTAKE_ACCEPT_PENDING.clear()
+    with contextlib.suppress(Exception), _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
+        _CAPTURE_INTAKE_ACCEPT_PENDING.clear()
 
 
 # `threading._register_atexit` orders against the executor's own hook (the whole
@@ -4103,10 +4102,9 @@ async def _capture_accept_record_bounded(org: dict, payload: dict, request):
             else:
                 waiter.set_result(f.result())
 
-        try:
+        # A closed loop has nothing left to notify.
+        with contextlib.suppress(RuntimeError):
             loop.call_soon_threadsafe(_settle)
-        except RuntimeError:  # loop already closed: nothing left to notify
-            pass
 
     cfut.add_done_callback(_on_cfut_done)
     # `asyncio.wait` only raises CancelledError when THIS request is cancelled
@@ -4154,12 +4152,13 @@ async def _capture_accept_into_intake(body, request, org: dict,
         # (`tortoise/__main__.py`). Queued behind four extractions the door would
         # time out, the client would keep its entry and retry, and every retry
         # would write another duplicate row: the door slowest exactly when it
-        # exists to answer fast (#14707 review P2). The intake store IS FalkorDB
-        # work, so it rides the graph pool through the seam that owns that lane.
-        # #17817: a RECORD-ARMED deployment's accept is NOT graph work (no SDK
-        # open, no projection, one staging file + one row), so it runs on its
-        # own lane inside the remaining transport budget — the graph lane is
-        # exactly what is saturated when this door fires.
+        # exists to answer fast (#14707 review P2). On the unarmed graph-only
+        # path the intake store IS FalkorDB work, so it rides the graph pool
+        # through the seam that owns that lane. #17817: a RECORD-ARMED
+        # deployment's accept is NOT graph work (no SDK open, no projection, one
+        # staging file + one row), so it runs on its own lane inside the
+        # remaining transport budget — the graph lane is exactly what is
+        # saturated when this door fires.
         if _capture_intake_record_dsn() is not None:
             acceptance = await _capture_accept_record_bounded(
                 org, payload, request)
