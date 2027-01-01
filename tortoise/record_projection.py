@@ -852,6 +852,34 @@ def _is_real_driver_connection(raw: Any) -> bool:
     return _is_psycopg2_connection(raw) or _is_psycopg3_connection(raw)
 
 
+#: Optional capability a DB-API bridge can declare on the connection when it
+#: cannot carry a multi-statement simple query WITH bind parameters in one round
+#: trip. psycopg2 supports it (it client-side-interpolates params and sends one
+#: simple query); psycopg3's extended protocol and single-statement bridges
+#: (PGlite's `query` RPC) reject it with `42601 cannot insert multiple commands
+#: into a prepared statement`.
+SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY = "supports_multi_statement_simple_query"
+
+
+def _supports_combined_prologue(raw: Any) -> bool:
+    """Can `raw` carry set_config + verify as one parameterized simple query?
+
+    #18007/#18008: a connection may explicitly declare the capability via
+    :data:`SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY` (PGlite declares False);
+    that declaration wins. Otherwise the default is a POSITIVE inheritance
+    check for psycopg2 (including application `connection_factory` subclasses),
+    the only driver whose client-side interpolation sends the combined
+    simple-query message. psycopg3 subclasses and unknown/non-psycopg2 drivers
+    keep the legacy two-statement prologue.
+    """
+    if raw is None:
+        return False
+    declared = getattr(raw, SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY, None)
+    if declared is not None:
+        return bool(declared)
+    return _is_psycopg2_connection(raw)
+
+
 def _posture_cache_eligible(raw: Any) -> bool:
     """Only a REAL driver connection's posture is cached.
 
@@ -12855,14 +12883,17 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
     warm = cached is not _ROLE_POSTURE_MISSING
     with_cursor = graph_id is not None
     legacy_verify_ran = False
-    if not (raw is not None and _is_psycopg2_connection(raw)):
-        # ⛔ POSITIVE PSYCOPG2 CHECK ONLY (#18007). Every other handle keeps
-        # the pre-#14524 two-statement prologue: psycopg3 (and its application
-        # subclasses) uses the extended protocol, which rejects
-        # multi-statement + binds; `_PGliteRecordConnection` and any unknown /
-        # non-psycopg2 driver execute one parameterized statement per call
-        # (`cannot insert multiple commands into a prepared statement`). The
-        # separate verify still catches a lost GUC on every such driver.
+    if not _supports_combined_prologue(raw):
+        # ⛔ POSITIVE CAPABILITY/INHERITANCE CHECK ONLY (#18007, #18008). An
+        # explicit declaration wins; otherwise only a connection positively
+        # identified as psycopg2 by inheritance takes the combined prologue.
+        # Every other handle keeps the pre-#14524 two-statement prologue:
+        # psycopg3 (and its application subclasses) uses the extended
+        # protocol, which rejects multi-statement + binds;
+        # `_PGliteRecordConnection` declares single-statement semantics; and
+        # any unknown / non-psycopg2 driver executes one parameterized
+        # statement per call. The separate verify still catches a lost GUC on
+        # every such driver.
         cursor.execute(_TENANT_SET_SQL, (org_id,))
         if warm:
             cursor.execute(TENANT_SCOPE_VERIFY_SQL)

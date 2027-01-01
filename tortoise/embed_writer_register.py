@@ -1392,6 +1392,35 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             stores=NO_LIVE_VECTOR,  # forwards to a retrieval helper; no store clause
         ),
     ),
+    # ── #17955 / #18012 — the deferred record-embedding path's LANDER ──
+    (
+        "tortoise.record_writer::_update_record_embedding",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/record_writer.py::_update_record_embedding` is the LANDER of the "
+            "`#17955` deferred record-embedding path: it writes a vector the GATED seam "
+            "already encoded (`record_writer::_deferred_sync_record_vector` → "
+            "`derived_embedding.encode`, or the bounded async write queue's write lane) "
+            "into the record mirror's `embedding` COLUMN with one guarded SQL UPDATE of "
+            "`public.{plan.table}` — no graph property and no graph label, which is why "
+            "the class is the carrier disposition and not a producer: its body reaches "
+            "none of the recognised producer seams (`set_embedding_clause`, "
+            "`_session_embedding`, `compute_session_embedding`), because the vector is "
+            "computed and gated UPSTREAM and only carried here. The table it updates "
+            "is bounded to `_RECORD_DEFERRABLE_EMBEDDINGS`' tables "
+            "(`public.subject` / `public.object` / `public.event`), and the run only "
+            "defers when `_derived_mirror_required` says the graph mirror is retired "
+            "(the record owns the vector), so the graph copy for those labels stays the "
+            "projection folds' — the record→graph door is measured by executing the "
+            "cache projection (`dod_5090_probe.cache_projection_store_labels()`, "
+            "`#11747`) rather than by attribution to this body. Its `stores` is "
+            "`no-live-vector` for the same reason "
+            "`record_projection::skos_seed_statements` is: a record COLUMN the row "
+            "already owns, never a Cypher label this body binds",
+            "#17955",
+            stores=NO_LIVE_VECTOR,  # SQL UPDATE of the record column; no graph store
+        ),
+    ),
 )
 
 #: The register, frozen. `module::symbol` → :class:`WriterClass`; the same key the instrument uses.

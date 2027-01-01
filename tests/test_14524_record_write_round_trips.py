@@ -470,3 +470,66 @@ def test_application_defined_psycopg2_subclass_keeps_combined_prologue_and_refus
     assert auto.executed == [], (
         "an app-defined psycopg2 subclass bypassed the autocommit refusal: "
         f"{auto.executed!r}")
+
+
+def test_single_statement_bridge_declares_no_combined_prologue() -> None:
+    """#18008: a bridge declaring single-statement semantics takes the two-statement prologue.
+
+    PGlite's prepared `query` RPC rejects multi-statement + binds, like
+    psycopg3's extended protocol. A connection can declare that capability and
+    must scope correctly through the legacy cold and warm statements while the
+    real psycopg2 driver keeps the combined one-round-trip prologue.
+    """
+    import psycopg2.extensions
+
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            if self._sql == rp.TENANT_SCOPE_VERIFY_SQL:
+                return (self._conn.tenant,)
+            return None
+
+    class _SingleStatementBridge(psycopg2.extensions.connection):
+        autocommit = False
+        supports_multi_statement_simple_query = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _SingleStatementBridge()
+    rp.scope_connection(conn, ORG)
+    sqls = [sql for sql, _ in conn.executed]
+    assert sqls == [rp._TENANT_SET_SQL, rp.TENANT_SCOPE_SQL], sqls
+    assert rp.TENANT_GUC_SQL not in sqls
+
+    # An explicit declaration also wins on the warm path (cached posture);
+    # the bridge is a real psycopg2 connection so the posture cache engages.
+    warm_conn = _SingleStatementBridge()
+    rp.scope_connection(warm_conn, ORG)
+    warm_conn.executed.clear()
+    rp.scope_connection(warm_conn, ORG)
+    assert [sql for sql, _ in warm_conn.executed] == [
+        rp._TENANT_SET_SQL, rp.TENANT_SCOPE_VERIFY_SQL]
+
+    # A psycopg2 connection (positive inheritance, no declaration) still takes
+    # the combined one-round-trip prologue.
+    class _Psycopg2Connection(psycopg2.extensions.connection):
+        autocommit = False
+
+        def __init__(self):
+            pass
+
+    assert rp._supports_combined_prologue(_Psycopg2Connection()) is True
