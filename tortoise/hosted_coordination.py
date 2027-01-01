@@ -114,7 +114,8 @@ def _call_bool(fn: str, body: dict[str, Any], client: Any = None) -> bool:
             f"hosted coordination is unavailable ({fn})") from exc
     if not isinstance(answer, bool):
         _logger.warning(
-            "hosted coordination RPC %s answered %r, not a boolean", fn, answer)
+            "hosted coordination RPC %s returned %s; expected bool",
+            fn, type(answer).__name__)
         raise CoordinationUnavailable(
             f"hosted coordination returned a non-boolean ({fn})")
     return answer
