@@ -5426,14 +5426,18 @@ def test_16596_review_7820673951_legacy_op_sources_and_about_edges(
             assert cl_pool[cl_hid_a]["source"] is None
             assert cl_pool[cl_hid_b]["source_id"] is None
             assert cl_pool[cl_hid_b]["source"] is None
-            # Visible sources (matched by id or by url) preserved
+            # Partial-identity scopes expose only the identity actually in view
+            # (#16596): the visible Source id with its hidden URL redacted, or
+            # the visible URL with its hidden Source id redacted.
             assert cl_pool[cl_vis_id]["source_id"] == "src_public_by_id_7820673951"
-            assert cl_pool[cl_vis_id]["source"] == "https://public.example/lens-by-id"
-            assert cl_pool[cl_vis_url]["source_id"] == "src_public_other_id"
+            assert cl_pool[cl_vis_id]["source"] == "src_public_by_id_7820673951"
+            assert "https://public.example/lens-by-id" not in json.dumps(cl_pool)
+            assert cl_pool[cl_vis_url]["source_id"] is None
             assert cl_pool[cl_vis_url]["source"] == "https://public.example/lens-by-url"
+            assert "src_public_other_id" not in json.dumps(cl_pool)
             # Point with BOTH hidden and visible source keeps only the visible source
             assert cl_pool[cl_both]["source_id"] == "src_public_by_id_7820673951"
-            assert cl_pool[cl_both]["source"] == "https://public.example/lens-by-id"
+            assert cl_pool[cl_both]["source"] == "src_public_by_id_7820673951"
             assert "src_secret_7820673951" not in json.dumps(cl_pool)
             assert "classified.example" not in json.dumps(cl_pool)
 
@@ -5458,9 +5462,20 @@ def test_16596_review_7820673951_legacy_op_sources_and_about_edges(
             # Hidden-source points are NEVER paired into cross-lens candidates
             assert all(cl_hid_a not in pair and cl_hid_b not in pair for pair in cl_pairs)
             for cand in cl_res["candidates"]:
-                assert cand["src_source"] is not None
-                assert cand["dst_source"] is not None
+                assert (
+                    cand["src_source"] is not None
+                    or cand["dst_source"] is not None
+                )
                 assert all(lens is not None for lens in cand["lenses"])
+            assert "src_public_other_id" not in cl_dump
+            cl_list = sdk.list_link_suggestions(
+                kind="cross_lens", limit=10, threshold=0.5
+            )
+            cl_list_dump = json.dumps(cl_list)
+            assert "src_secret_7820673951" not in cl_list_dump
+            assert "classified.example" not in cl_list_dump
+            assert "src_public_other_id" not in cl_list_dump
+            assert "https://public.example/lens-by-id" not in cl_list_dump
 
             # _review_pool & _review_connections(mode="add")
             rev_pool = sdk._review_pool(None)

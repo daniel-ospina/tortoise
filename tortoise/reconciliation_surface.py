@@ -41,8 +41,9 @@ from .sense_making import build_workspace_url
 
 _ROW_ID_KEYS = (
     "id", "candidate_id", "existing_id", "target_id", "survivor_id", "merged_id",
-    "from", "to", "from_id", "to_id", "src", "dst", "via", "operator_id",
-    "operatorId", "peer_id", "dependent_id", "entity_id", "source_id",
+    "from", "to", "from_id", "to_id", "src", "dst", "src_source",
+    "dst_source", "via", "operator_id", "operatorId", "peer_id",
+    "dependent_id", "entity_id", "source_id",
 )
 
 
@@ -66,6 +67,11 @@ def _row_ids(value: Any) -> list[str]:
         val = value.get(key)
         if isinstance(val, str) and val and val != "direct":
             out.append(val)
+    lenses = value.get("lenses")
+    if isinstance(lenses, (list, tuple)):
+        for item in lenses:
+            if isinstance(item, str) and item and item != "direct":
+                out.append(item)
     detail = value.get("detail")
     if isinstance(detail, Mapping):
         for key in _DETAIL_ID_KEYS:

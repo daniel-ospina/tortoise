@@ -185,7 +185,10 @@ def _source_key(src: Any, idx: int) -> str:
     if isinstance(src, str) and src.strip():
         return src.strip()
     if isinstance(src, Mapping):
-        for k in ("canonical_url", "canonicalUrl", "url", "id"):
+        # Source id is the immutable canonical identity (#15702); preferring it
+        # over url keeps a stored source summary (id + tier) deduplicating
+        # against the freshly fetched Source props (id + url + tier).
+        for k in ("id", "canonical_url", "canonicalUrl", "url"):
             val = src.get(k)
             if isinstance(val, str) and val.strip():
                 return val.strip()
@@ -956,6 +959,9 @@ def _record_only_supersession(sdk, label, meta, denial):
     """Persist just the transition delta when the cache cannot take the stamp."""
     from .sdk import _raise_cache_fold_quota_exceeded
 
+    persisted = meta.get("_persisted_state")
+    if isinstance(persisted, Mapping):
+        meta = {**meta, **persisted}
     old_id, new_id = meta["old_id"], meta["new_id"]
     # Either endpoint can be entirely absent from cache, or still carry
     # stale properties after an earlier skipped fold.
@@ -1097,15 +1103,35 @@ def evaluate_and_record_supersession(
         [*prior_sources, *new_sources, *extra_visible]
     )
     total_verifications = prior_verifications + max(0, int(extra_verifications or 0))
-
+    # A scoped caller's response never discloses a prior verification count
+    # that may belong to hidden evidence; only the caller's own contribution is
+    # returned visibly.
+    visible_verifications = (
+        max(0, int(extra_verifications or 0))
+        if has_scope else total_verifications
+    )
     evaluation = evaluate_supersession_band(
         target_grounding=grounding,
         target_locked_in=target_locked_in,
         challenge_sources=merged_sources,
-        challenge_verifications=total_verifications,
+        challenge_verifications=visible_verifications,
         explicit_lock_in=explicit_lock_in,
         challenge_is_decision=challenge_is_decision,
     )
+    if has_scope:
+        persisted_grounding, persisted_locked_in = fetch_node_grounding(
+            proj, old_id, _node_gid=old_gid
+        )
+        persisted_evaluation = evaluate_supersession_band(
+            target_grounding=persisted_grounding,
+            target_locked_in=persisted_locked_in,
+            challenge_sources=persisted_sources,
+            challenge_verifications=total_verifications,
+            explicit_lock_in=explicit_lock_in,
+            challenge_is_decision=challenge_is_decision,
+        )
+    else:
+        persisted_evaluation = evaluation
 
     transition_id = make_transition_id(old_id, new_id)
     now = _now_iso()
@@ -1122,19 +1148,33 @@ def evaluate_and_record_supersession(
     metadata = {
         **evaluation, "transition_id": transition_id, "old_id": old_id, "new_id": new_id,
         "sources_json": sources_json,
-        "persisted_sources_json": persisted_sources_json,
         "updated_at": now, "actor_id": actor_id,
         "prior_status": prior_status,
         "needs_review": [item["id"] for item in downstream_review],
         "needs_review_details": downstream_review,
     }
+    persisted_meta = {
+        **metadata,
+        **persisted_evaluation,
+        "sources_json": persisted_sources_json,
+        "verifications": total_verifications,
+    }
     if evaluation["band"] == BAND_SETTLED:
+        if has_scope:
+            metadata = {
+                **metadata,
+                "_persisted_state": {
+                    **persisted_evaluation,
+                    "sources_json": persisted_sources_json,
+                    "verifications": total_verifications,
+                },
+            }
         return True, metadata
 
     from .allowance_gate import cache_fold_denial
     denial = cache_fold_denial()
     if denial is not None:
-        _record_only_supersession(sdk, label, metadata, denial)
+        _record_only_supersession(sdk, label, persisted_meta, denial)
         old_gid = new_gid = None
 
     # Band 1 or Band 2: record contested supersession non-destructively!
@@ -1154,12 +1194,12 @@ def evaluate_and_record_supersession(
             "    old.supersessionPriorStatus = coalesce(old.supersessionPriorStatus, $prior_status)",
             params={
                 "old_gid": old_gid,
-                "band": evaluation["band"],
+                "band": persisted_evaluation["band"],
                 "new_id": new_id,
                 "tid": transition_id,
-                "llr": evaluation["llr"],
-                "conf": evaluation["confidence"],
-                "ratio": evaluation["ratio"],
+                "llr": persisted_evaluation["llr"],
+                "conf": persisted_evaluation["confidence"],
+                "ratio": persisted_evaluation["ratio"],
                 "sources": persisted_sources_json,
                 "verifs": total_verifications,
                 "now": now,
@@ -1183,7 +1223,7 @@ def evaluate_and_record_supersession(
             params={
                 "new_gid": new_gid,
                 "old_id": old_id,
-                "band": evaluation["band"],
+                "band": persisted_evaluation["band"],
                 "tid": transition_id,
                 "sources": persisted_sources_json,
                 "now": now,
@@ -1203,7 +1243,7 @@ def evaluate_and_record_supersession(
                 params={
                     "new_gid": new_gid,
                     "old_id": old_id,
-                    "conf": evaluation["confidence"],
+                    "conf": persisted_evaluation["confidence"],
                     "now": now,
                 },
             )
@@ -1269,6 +1309,9 @@ def stamp_settled_supersession(
     cache_denial: Any = None,
 ) -> None:
     """Stamp Band 3 (``settled``) metadata on ``old_id`` and ``new_id``."""
+    persisted = meta.get("_persisted_state")
+    if isinstance(persisted, Mapping):
+        meta = {**meta, **persisted}
     if cache_denial is not None:
         _record_only_supersession(sdk, label, meta, cache_denial)
         return

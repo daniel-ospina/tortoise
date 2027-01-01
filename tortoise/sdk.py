@@ -61366,12 +61366,22 @@ class TortoiseSDK:
             content = content or ""
             if content.startswith("[MITIGATION]"):
                 continue  # mitigation bookkeeping — not a standalone claim
-            source_visible = (
+            sid_visible = (
                 _vis is None
                 or (sid is not None and _is_id_visible(sid, _vis))
+            )
+            url_visible = (
+                _vis is None
                 or (url is not None and _is_id_visible(url, _vis))
             )
-            if not source_visible:
+            # Each Source identity field is exposed only when that exact
+            # identity is in scope; a partial-identity scope never leaks the
+            # hidden pairing (Source id vs canonical URL).
+            lens_identity = (
+                url if url_visible
+                else (sid if sid_visible else None)
+            )
+            if lens_identity is None:
                 # Never overwrite a caller-visible Source on the same point
                 # with a redacted hidden Source; otherwise redact hidden source
                 # metadata so hidden sid/url/sourceKind never leak.
@@ -61391,9 +61401,10 @@ class TortoiseSDK:
                 "id": pid,
                 "content": content,
                 "status": status or "draft",
-                "source_id": sid,
-                # lens identity: canonical Source url; fall back to node id.
-                "source": url or sid,
+                "source_id": sid if sid_visible else None,
+                # lens identity: canonical Source url when visible; otherwise
+                # the visible node id only.
+                "source": lens_identity,
                 "sourceKind": skind,
                 "updated_at": updated_at or "",
             }

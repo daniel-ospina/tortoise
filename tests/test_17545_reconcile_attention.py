@@ -580,6 +580,33 @@ def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
     stored_after = str(_raw_props(sdk, old).get("supersessionSources") or "")
     assert hidden_sid in stored_after
 
+    # A scoped no-op write preserves the full-evidence aggregate fields while
+    # returning only visibility-safe response values (no hidden verification
+    # count or hidden source id).
+    full2 = sdk.corroborate_supersession(
+        old, new, sources=[hidden_sid], verifications=1
+    )
+    assert full2["superseded"] is False
+    stored_fields = (
+        "supersessionBand", "supersessionLLR", "supersessionConfidence",
+        "supersessionRatio", "supersessionVerifications",
+    )
+    before_full = {
+        k: _raw_props(sdk, old).get(k) for k in stored_fields
+    }
+    assert int(before_full["supersessionVerifications"] or 0) >= 1
+    with ep_visibility_scope(scope):
+        scoped_noop = sdk.corroborate_supersession(old, new)
+    assert scoped_noop["superseded"] is False
+    assert scoped_noop["verifications"] == 0
+    assert hidden_sid not in json.dumps(scoped_noop)
+    assert {
+        k: _raw_props(sdk, old).get(k) for k in stored_fields
+    } == before_full
+    assert hidden_sid in str(
+        _raw_props(sdk, old).get("supersessionSources") or ""
+    )
+
     survivor = sdk.create_entity(
         "object", "Visible Survivor 17545", objectKind="core:Project",
     )["node"]["id"]
