@@ -660,7 +660,7 @@ def test_legacy_point_tags_replay_determinism_and_record_restore_parity(tmp_path
 
         def execute(self, sql, params=None):
             self._last = sql
-            if sql == cp._rp.TENANT_GUC_SQL:
+            if sql in cp._rp.TENANT_GUC_PROLOGUE_SQLS:
                 self._tenant = params[0] if params else None
                 return
             m = re.search(r"FROM public\.(\w+)", sql)
@@ -1868,7 +1868,7 @@ def test_record_restore_concept_links_cycle_safe_merge_and_cache_denial(
 
         def execute(self, sql, params=None):
             self._last = sql
-            if sql == cp._rp.TENANT_GUC_SQL:
+            if sql in cp._rp.TENANT_GUC_PROLOGUE_SQLS:
                 self._tenant = params[0] if params else None
                 return
             m = re.search(r"FROM public\.(\w+)", sql)
@@ -2241,7 +2241,7 @@ def test_record_projection_supersede_cycle_prevention_and_restore_parity(tmp_pat
 
         def execute(self, sql, params=None):
             self._last = sql
-            if sql == cp._rp.TENANT_GUC_SQL:
+            if sql in cp._rp.TENANT_GUC_PROLOGUE_SQLS:
                 self._tenant = params[0] if params else None
                 return
             m = re.search(r"FROM public\.(\w+)", sql)

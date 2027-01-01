@@ -2200,7 +2200,7 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             self._sql = sql
             self._params = tuple(params or ())
             self._row = None
-            if sql == rp.TENANT_GUC_SQL:
+            if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
                 self._conn.tenant_org_id = self._params[0] if self._params else None
                 return None
             if sql == rp.TENANT_SCOPE_SQL:

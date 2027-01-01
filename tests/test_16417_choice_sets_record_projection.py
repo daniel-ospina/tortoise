@@ -55,7 +55,7 @@ class _RecordingCursor:
         self._conn.executed.append((sql, values))
         self._last_sql = sql
         self._last_params = values
-        if sql == rp.TENANT_GUC_SQL and params:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS and params:
             self._conn.guc = params[0]
 
     def fetchone(self):

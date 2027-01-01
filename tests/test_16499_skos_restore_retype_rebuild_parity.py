@@ -49,7 +49,7 @@ def _fake_pg_conn(tables: dict[str, list[dict]]):
 
         def execute(self, sql, params=None):
             self._last = sql
-            if sql == cp._rp.TENANT_GUC_SQL:
+            if sql in cp._rp.TENANT_GUC_PROLOGUE_SQLS:
                 self._tenant = params[0] if params else None
                 return
             if "to_regclass" in sql:

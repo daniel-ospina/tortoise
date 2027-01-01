@@ -122,7 +122,7 @@ class FakeCursor:
         values = list(params) if params is not None else None
         self._conn.executed.append((sql, values))
         self._conn.last_sql = sql
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc_set = params[0] if params else None
         if not sql.startswith(rp._JOURNAL_INSERT_PREFIX):
             return

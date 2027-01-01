@@ -427,7 +427,7 @@ def test_an_allocating_plan_never_asks_the_collision_question() -> None:
             self._sql = sql
             if sql == rp._JOURNAL_CONFLICT_CONTENT_SQL:
                 self._conn.conflict_reads += 1
-            if sql == rp.TENANT_GUC_SQL and params:
+            if sql in rp.TENANT_GUC_PROLOGUE_SQLS and params:
                 self._conn.guc_set = params[0]
 
         def fetchall(self):
@@ -509,7 +509,7 @@ def test_a_post_cutover_enumerated_replay_is_refused_not_duplicated() -> None:
         def execute(self, sql, params=None) -> None:
             self._conn.executed.append((sql, params))
             self._sql = sql
-            if sql == rp.TENANT_GUC_SQL and params:
+            if sql in rp.TENANT_GUC_PROLOGUE_SQLS and params:
                 self._conn.guc_set = params[0]
 
         def fetchall(self):
@@ -1167,9 +1167,9 @@ def test_read_cursor_scopes_the_connection_before_it_reads() -> None:
     assert "current_org_id" in first_sql, (
         f"the FIRST statement was {first_sql!r} — the read ran before the tenant "
         f"scope, so the policy would filter every row away")
-    # #14524: the combined prologue binds the org, then the graph (None for
-    # the scope-only read entry that does not supply a graph id).
-    assert first_params == ("o", None)
+    # #14524: the scope-only combined prologue binds only the org; a read entry
+    # that supplies no graph id must not reference `record_cursor`.
+    assert first_params == ("o",)
     assert ra.READ_SQL in [sql for sql, _ in conn.executed], (
         "the read itself is missing")
 

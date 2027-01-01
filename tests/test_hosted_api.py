@@ -4504,11 +4504,15 @@ class _ScopedRecordCursor:
         self._rows: list = []
 
     def execute(self, sql, params=()):
-        from tortoise.record_projection import TENANT_GUC_SQL, TENANT_SCOPE_SQL
+        from tortoise.record_projection import (
+            TENANT_GUC_PROLOGUE_SQLS,
+            TENANT_SCOPE_SQL,
+        )
 
         flat = " ".join(sql.split())
         self._conn.statements.append(flat)
-        if flat == " ".join(TENANT_GUC_SQL.split()):
+        if flat in {" ".join(prologue.split())
+                    for prologue in TENANT_GUC_PROLOGUE_SQLS}:
             self._conn.tenant = params[0]
             self._rows = [("",)]
         elif flat == " ".join(TENANT_SCOPE_SQL.split()):

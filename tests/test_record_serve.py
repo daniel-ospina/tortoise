@@ -66,7 +66,7 @@ import pytest
 
 from tortoise import record_serve as rs
 from tortoise.cache_projection import NODE_TABLES, _refused
-from tortoise.record_projection import TENANT_GUC_SQL
+from tortoise.record_projection import TENANT_GUC_PROLOGUE_SQLS, TENANT_GUC_SQL
 
 TENANT = ("org_t", "g_t")
 
@@ -83,7 +83,7 @@ class _FakeCursor:
         self._conn.statements.append((sql, params))
         self._sql = " ".join(sql.split())
         self._params = params
-        if self._sql == " ".join(TENANT_GUC_SQL.split()):
+        if self._sql in {" ".join(sql.split()) for sql in TENANT_GUC_PROLOGUE_SQLS}:
             # The prologue: remember the tenant this "transaction" was scoped to.
             self._conn.tenant = params[0]
             self._rows = [{"tenant": params[0]}]

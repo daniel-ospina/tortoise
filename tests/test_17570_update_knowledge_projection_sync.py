@@ -454,7 +454,7 @@ class _FakePgCursor:
         params = tuple(params or ())
         self._rows = []
         self.description = None
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self.conn.tenant_org_id = str(params[0]) if params else None
             return
         if sql == rp.TENANT_SCOPE_SQL:

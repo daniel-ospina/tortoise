@@ -952,6 +952,35 @@ TENANT_GUC_WARM_SQL = (
     "   AND rc.graph_id = %s"
 )
 
+#: The SCOPE-ONLY combined prologue (#14524 review): `set_config` plus the GUC
+#: read-back and role posture in ONE round trip, but with NO `record_cursor`
+#: join and a single `(org_id,)` bind. Every `scope_connection` caller that is
+#: not an enumerated replay (read doors, `position=False`/SKOS-seed writes,
+#: `allocate=True`) must not reference the allocator table at all: a database
+#: that has not reached `20261116000001_record_cursor_allocator.sql` must keep
+#: reading and writing as it did before #14524, and those paths never paid the
+#: presence probe. The joined `TENANT_GUC_*` forms are reserved for the
+#: enumerated replay that actually consumes the presence row.
+TENANT_GUC_SCOPE_SQL = (
+    f"{_TENANT_SET_SQL}; "
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant, "
+    + _role_posture_select(f"ANY({_COMBINED_ROW_TABLES})")
+    + "  FROM pg_roles r "
+    " WHERE r.rolname = current_user"
+)
+TENANT_GUC_SCOPE_WARM_SQL = (
+    f"{_TENANT_SET_SQL}; "
+    f"SELECT current_setting('{TENANT_GUC}', true) AS tenant "
+    "  FROM (SELECT 1) AS one"
+)
+
+#: The two combined-prologue spellings per posture state: the joined form (used
+#: by an enumerated replay that consumes the presence row) and the scope-only
+#: form (read doors and non-position/allocating replays). One tuple so callers
+#: and tests can ask "is this the tenant prologue?" without missing one.
+TENANT_GUC_PROLOGUE_SQLS = (TENANT_GUC_SQL, TENANT_GUC_SCOPE_SQL)
+TENANT_GUC_PROLOGUE_WARM_SQLS = (TENANT_GUC_WARM_SQL, TENANT_GUC_SCOPE_WARM_SQL)
+
 #: The per-layer node tables, and the canonical key column each one pins
 #: `node_key` to (W1/Interface E: `(label, key)`, never a bare id).
 NODE_TABLES: dict[str, tuple[str, str]] = {
@@ -12624,7 +12653,8 @@ _ROLE_POSTURE_MISSING = object()
 _POSTURE_NEEDS_LEGACY = object()
 
 
-def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | None:
+def _decode_scope_row(row: Any, *, warm: bool, with_cursor: bool = True
+                      ) -> tuple[Any, Any, bool, Any] | None:
     """Decode the combined prologue row, or ``None`` to use the legacy verify.
 
     Returns ``(tenant, bypassing, cursor_checked, cursor_row)``. The COLD
@@ -12634,6 +12664,11 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
     is True only when this row really carried the cursor columns — the legacy
     single-statement doubles return 1 or 2 columns and must fall through to
     the separate probe so every existing `#9190` cursor test still sees it.
+
+    When ``with_cursor`` is False the statement was the scope-only prologue
+    (no `record_cursor` join), so the row carries no cursor columns and
+    ``cursor_checked`` is always False; the warm form selects only ``tenant``
+    and the cold form selects ``tenant, bypassing``.
     """
     if row is None:
         return None
@@ -12644,6 +12679,12 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
         return None
     if isinstance(row, Mapping):
         tenant = row.get("tenant")
+        if not with_cursor:
+            if "bypassing" in row and isinstance(row.get("bypassing"), bool):
+                return tenant, row["bypassing"], False, None
+            if warm:
+                return tenant, _POSTURE_NEEDS_LEGACY, False, None
+            return None
         if "cursor_seq" in row or "cursor_mode" in row:
             bypassing = row.get("bypassing", _POSTURE_NEEDS_LEGACY)
             seq = row.get("cursor_seq")
@@ -12656,6 +12697,12 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
             return tenant, row["bypassing"], False, None
         return None
     values = list(row)
+    if not with_cursor:
+        if warm:
+            return (values[0], _POSTURE_NEEDS_LEGACY, False, None)
+        if len(values) >= 2 and isinstance(values[1], bool):
+            return values[0], values[1], False, None
+        return None
     if warm:
         if len(values) >= 3:
             seq = values[1]
@@ -12726,7 +12773,14 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
         with _ROLE_POSTURE_CACHE_LOCK:
             cached = _ROLE_POSTURE_CACHE.get(raw, _ROLE_POSTURE_MISSING)
     warm = cached is not _ROLE_POSTURE_MISSING
-    prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
+    with_cursor = graph_id is not None
+    if with_cursor:
+        prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
+        prologue_params: tuple[Any, ...] = (org_id, graph_id)
+    else:
+        prologue_sql = (TENANT_GUC_SCOPE_WARM_SQL if warm
+                        else TENANT_GUC_SCOPE_SQL)
+        prologue_params = (org_id,)
     legacy_verify_ran = False
     if raw is not None and _is_psycopg3(raw):
         # psycopg3's extended protocol rejects multi-statement + binds; keep
@@ -12742,7 +12796,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
         decoded = None
     else:
         try:
-            cursor.execute(prologue_sql, (org_id, graph_id))
+            cursor.execute(prologue_sql, prologue_params)
         except Exception as exc:
             if (getattr(exc, "pgcode", None) == "42P01"
                     and RECORD_CURSOR_TABLE in str(exc)):
@@ -12755,7 +12809,7 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
                 ) from exc
             raise
         row = cursor.fetchone()
-        decoded = _decode_scope_row(row, warm=warm)
+        decoded = _decode_scope_row(row, warm=warm, with_cursor=with_cursor)
     cursor_checked = False
     cursor_row: Any = None
     if decoded is None:
@@ -14151,8 +14205,13 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     # prologue can also return the cursor presence row in the same round trip;
     # a seam override that does not populate it simply reports no prefetched
     # presence, and the separate `CURSOR_PRESENCE_SQL` probe runs as before.
+    needs_cursor_presence = bool(position and not allocate and records)
     _previous_graph_hint = getattr(_SCOPE_CALL_STATE, "graph_id", None)
-    _SCOPE_CALL_STATE.graph_id = graph_id
+    # Only an enumerated replay consumes the cursor presence row. Every other
+    # caller (read doors, `position=False`/SKOS-seed writes, `allocate=True`)
+    # gets the scope-only prologue, so the allocator table is never referenced
+    # where it was not referenced before #14524.
+    _SCOPE_CALL_STATE.graph_id = graph_id if needs_cursor_presence else None
     if hasattr(_SCOPE_CALL_STATE, "info"):
         del _SCOPE_CALL_STATE.info
     try:
@@ -14170,7 +14229,7 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
     # row is the fact. #14524: a real driver connection's combined prologue
     # already returned the presence row (``cursor_checked``), so the probe does
     # not pay a second round trip there; the legacy doubles keep it.
-    if position and not allocate and records:
+    if needs_cursor_presence:
         _refuse_an_enumerated_replay(
             cursor, org_id, graph_id,
             presence_checked=bool(scope.get("cursor_checked")),

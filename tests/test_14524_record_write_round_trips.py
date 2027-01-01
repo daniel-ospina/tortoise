@@ -170,6 +170,81 @@ def test_one_record_write_beats_the_14524_round_trip_baseline() -> None:
     assert "columns(" in attribution and "params=" in attribution
 
 
+def test_scope_only_paths_never_reference_the_allocator_table() -> None:
+    """A pre-allocator-migration record database must keep reading/writing.
+
+    #14524's combined prologue once joined `public.record_cursor` on EVERY
+    `scope_connection` call (read doors and `position=False`/SKOS-seed writes
+    included), so a database that had not reached
+    `20261116000001_record_cursor_allocator.sql` raised `42P01` before a single
+    record row could be read — paths that never touched the allocator table
+    before. The scope-only spelling carries set_config + the read-back/posture
+    in one round trip with a single `(org_id,)` bind and no such reference;
+    only an enumerated replay that consumes the presence row uses the joined
+    form.
+    """
+    for sql in (rp.TENANT_GUC_SCOPE_SQL, rp.TENANT_GUC_SCOPE_WARM_SQL):
+        assert f"public.{rp.RECORD_CURSOR_TABLE}" not in sql, sql
+        assert sql.count("%s") == 1, sql
+    for sql in (rp.TENANT_GUC_SQL, rp.TENANT_GUC_WARM_SQL):
+        assert f"public.{rp.RECORD_CURSOR_TABLE}" in sql, sql
+
+    class _PreMigrationCursor:
+        rowcount = 1
+
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None) -> None:
+            if f"public.{rp.RECORD_CURSOR_TABLE}" in sql:
+                exc = RuntimeError(
+                    'relation "public.record_cursor" does not exist')
+                exc.pgcode = "42P01"
+                raise exc
+            self._conn.executed.append((sql, list(params or ())))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_GUC_SCOPE_SQL:
+                return (ORG, False)
+            return None
+
+        def fetchall(self):
+            return []
+
+        def close(self) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _PreMigrationConnection:
+        autocommit = False
+
+        def __init__(self):
+            self.executed: list[tuple[str, list]] = []
+
+        def cursor(self):
+            return _PreMigrationCursor(self)
+
+    conn = _PreMigrationConnection()
+    rp.scope_connection(conn, ORG)
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL
+    assert conn.executed[0][1] == [ORG]
+
+    conn.executed.clear()
+    report = rp.replay([_record("PointAdded", "p-no-position")], conn,
+                       org_id=ORG, graph_id=GRAPH, start_seq=1,
+                       position=False, live_write=True)
+    assert report.events == 1
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL
+    assert conn.executed[0][1] == [ORG]
+
+
 def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> None:
     records = [
         _record("PointAdded", "p-batch-1"),

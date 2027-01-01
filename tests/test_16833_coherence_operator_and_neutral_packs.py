@@ -692,7 +692,7 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
         # 3. Postgres authoritative reuse (record-only live match) under tenant RLS
         #    and stale-cache defeat.
         from tortoise.record_projection import (
-            TENANT_GUC_SQL,
+            TENANT_GUC_PROLOGUE_SQLS,
             TENANT_SCOPE_SQL,
             TENANT_SCOPE_VERIFY_SQL,
         )
@@ -708,7 +708,7 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
                     self._last_row = None
 
                 def execute(self, sql, params=None):
-                    if sql == TENANT_GUC_SQL:
+                    if sql in TENANT_GUC_PROLOGUE_SQLS:
                         self._tenant = params[0] if params else None
                         self._verified = False
                         self._last_row = None

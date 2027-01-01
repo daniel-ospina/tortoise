@@ -282,7 +282,7 @@ class _ScopedProbeCursor(_FakeDriverCursor):
         super().execute(sql, params)
         self._conn.trace.append(sql)
         self.rowcount = 0
-        if sql == rp.TENANT_GUC_SQL and params:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS and params:
             self._conn.current_org_id = str(params[0])
             self._next_row = (self._conn.current_org_id,)
         elif sql == rp.TENANT_SCOPE_SQL:
@@ -551,7 +551,7 @@ class _ChunkedBackfillCursor(_ScopedProbeCursor):
         self._chunk_conn.trace.append(sql)
         self._chunk_conn.events.append(sql)
         self.rowcount = 0
-        if sql == rp.TENANT_GUC_SQL and params:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS and params:
             self._chunk_conn.current_org_id = str(params[0])
             self._next_row = (self._chunk_conn.current_org_id,)
         elif sql == rp.TENANT_SCOPE_SQL:

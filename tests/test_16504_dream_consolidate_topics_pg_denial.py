@@ -118,7 +118,7 @@ class _FakePgCursor:
 
     def execute(self, sql: str, params=()) -> None:
         params = tuple(params or ())
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.tenant_org_id = params[0] if params else None
             self._conn.store.tenant_gucs.append(self._conn.tenant_org_id)
             self._rows = []

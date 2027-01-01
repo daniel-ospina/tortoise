@@ -1240,7 +1240,7 @@ class _ScopedCursor:
     def execute(self, sql, params=None):
         self._conn.executed.append(sql)
         self._conn.last = sql
-        if sql == _rp.TENANT_GUC_SQL:
+        if sql in _rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc_set = params[0] if params else None
 
     def fetchone(self):
@@ -1292,7 +1292,7 @@ def test_the_verbs_OWN_connection_is_tenant_scoped(monkeypatch, capsys):
                    "--org", "o", "--graph", "g", "--cache-graph", "org_o_g"])
     printed = capsys.readouterr()
 
-    assert conn.executed[0] == _rp.TENANT_GUC_SQL, (
+    assert conn.executed[0] == _rp.TENANT_GUC_SCOPE_SQL, (
         "the verb read the record WITHOUT setting app.current_org_id: under the "
         "app-role DSN every policy returns zero rows and a coherent pair is "
         "reported divergent\n" + printed.out + printed.err)

@@ -130,7 +130,7 @@ class _FakePgCur:
 
     def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> None:
         store = self._conn.store
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.tenant_org_id = str(params[0]) if params else None
             self._rows = []
             self.description = None

@@ -271,6 +271,9 @@ class _FakeCursor:
         if sql == rp.TENANT_GUC_SQL:
             db.guc = params[0] if params else None
             db._next_row = (db.guc, False, None, None)
+        elif sql == rp.TENANT_GUC_SCOPE_SQL:
+            db.guc = params[0] if params else None
+            db._next_row = (db.guc, False)
         elif sql == rp.TENANT_SCOPE_SQL:
             db._next_row = (db.guc, False)
         elif "EXISTS (SELECT 1 FROM public.point" in sql:
@@ -363,13 +366,15 @@ def _assert_scope_ran(db, org_id):
     import tortoise.record_projection as rp
 
     sqls = [sql for sql, _params in db.executed]
-    assert rp.TENANT_GUC_SQL in sqls, sqls
-    # #14524: the combined prologue carries the read-back + presence; the
+    prologue_at = next((i for i, sql in enumerate(sqls)
+                        if sql in rp.TENANT_GUC_PROLOGUE_SQLS), None)
+    assert prologue_at is not None, sqls
+    # #14524: the combined prologue carries the read-back + role posture; the
     # separate legacy TENANT_SCOPE_SQL is no longer issued on this path.
     assert rp.TENANT_SCOPE_SQL not in sqls, sqls
     check_at = next(i for i, sql in enumerate(sqls)
                     if "EXISTS (SELECT 1 FROM public.point" in sql)
-    assert sqls.index(rp.TENANT_GUC_SQL) < check_at
+    assert prologue_at < check_at
     assert db.guc == org_id
 
 
@@ -1060,7 +1065,8 @@ def test_scoped_checks_bracket_graph_count_and_mid_request_commit_is_found(
     assert all(params == ("org-1", "graph-1") for params in db.check_params)
     # The snapshot check saw the same first snapshot on both reads via fake rows;
     # the committed Point forced the second read positive and ordinary search.
-    assert rp.TENANT_GUC_SQL in [sql for sql, _ in db.executed]
+    assert any(sql in rp.TENANT_GUC_PROLOGUE_SQLS
+               for sql, _ in db.executed)
 
 
 def test_real_operator_point_prevents_combined_zero_shortcut(
@@ -1499,7 +1505,7 @@ def test_probe_cumulative_budget_across_open_scope_and_statement(
         time.sleep(0.2)
 
     def _slow_execute(sql, _params):
-        if sql in (rp.TENANT_GUC_SQL, rp.TENANT_SCOPE_SQL) \
+        if sql in (*rp.TENANT_GUC_PROLOGUE_SQLS, rp.TENANT_SCOPE_SQL) \
                 or "EXISTS (SELECT 1 FROM public.point" in sql:
             time.sleep(0.2)
 

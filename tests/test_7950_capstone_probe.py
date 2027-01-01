@@ -365,7 +365,7 @@ def test_the_row_counts_are_read_under_the_tenant_scope():
     counts = _PROBE_MODULE.record_row_counts(
         conn, org_id=_PROBE_MODULE.ORG, graph_id=_PROBE_MODULE.GRAPH)
     first_sql = conn.executed[0][0]
-    assert first_sql == _rp.TENANT_GUC_SQL, (
+    assert first_sql == _rp.TENANT_GUC_SCOPE_SQL, (
         "the row counts ran before the tenant scope — under the app role every "
         f"count would read 0. First statement was: {first_sql!r}"
     )

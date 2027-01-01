@@ -234,7 +234,7 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
                 self._rows: list = []
 
             def execute(self, sql: str, params=()):
-                if sql == rp.TENANT_GUC_SQL:
+                if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
                     self._conn.tenant_org_id = params[0] if params else None
                     self._rows = []
                     return
@@ -568,7 +568,7 @@ def test_manage_source_trust_succeeds_for_evicted_source_without_cache_denial(
                 self._rows: list = []
 
             def execute(self, sql: str, params=()):
-                if sql == rp.TENANT_GUC_SQL:
+                if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
                     self._conn.tenant_org_id = params[0] if params else None
                     self._rows = []
                 elif sql == rp.TENANT_SCOPE_SQL:

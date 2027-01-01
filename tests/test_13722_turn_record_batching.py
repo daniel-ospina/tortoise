@@ -320,7 +320,7 @@ class _SplittingCursor:
     def execute(self, sql: str, params=None) -> None:
         self._conn.executed.append((sql, params))
         self._conn.last_sql = sql
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc = params[0] if params else None
             return
         if sql.startswith("ROLLBACK TO SAVEPOINT "):
