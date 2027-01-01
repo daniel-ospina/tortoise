@@ -7573,8 +7573,20 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: old epistemic-only sweep boundary as this family's boundary is what made the
 #: earlier revision decline the descriptor and leave the row behind while live
 #: moved the edge.
-_ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset(
-    {"aboutAction", "wasDerivedFrom"})
+_ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset({
+    # #18001: every DECLARED structural predicate in the id-addressed transfer
+    # family — the set is the transfer vocabulary minus the snapshot-derivable
+    # rels (which resolve by their natural replay key through
+    # `_STRUCTURAL_REL_LABELS`) and minus the documented non-transferable
+    # contracts (`related` #5025, `tests` #17200, `hasMember` CHOICE-SETS).
+    # Restated here because this module is loaded standalone by the PGlite
+    # harness; pinned equal to `projection.edges.ID_ADDRESSED_STRUCTURAL_RELS`
+    # by `tests/test_9836_id_addressed_repoint.py`.
+    "aboutAction", "aboutSource", "access", "authoredBy", "consideredIn",
+    "dependsOn", "hasPart", "holdsRole", "managedBy", "memberOf", "ownedBy",
+    "participatesIn", "performs", "produces", "realises", "references",
+    "reportsTo", "selectedIn", "serves", "wasDerivedFrom",
+})
 _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
@@ -7861,9 +7873,10 @@ def _structural_target_resolution(org_id: str, graph_id: str, label: str,
     identity has no target, and `LIMIT 1` would let the record land an edge on a
     different carrier than the graph did.
 
-    ⛔ `by_id=True` (#9836) is the OTHER addressing, and it is not a fifth arm of
-    the map below: for the ID-ADDRESSED family (`wasDerivedFrom`/`aboutAction`)
-    the rel fixes no label, so the label arrives on the DESCRIPTOR and the key is
+    ⛔ `by_id=True` (#9836/#18001) is the OTHER addressing, and it is not a fifth
+    arm of the map below: for the ID-ADDRESSED family (every transferred
+    structural predicate not in the derivable set) the rel need not fix a
+    label, so the label arrives on the DESCRIPTOR and the key is
     either the node's OWN `id` — the resolution is then `_endpoint_resolution`,
     the same one every other edge endpoint in this module uses — or, for a
     `:Source` target, its `id` (matched on `node_key` alone since #15735; a
@@ -8103,9 +8116,10 @@ def _structural_repoint_statements(
     #
     #   * the snapshot-derivable family (`_STRUCTURAL_REL_LABELS`) addresses it by
     #     the label's NATURAL replay key — the label is a function of the rel;
-    #   * the id-addressed family (`wasDerivedFrom`/`aboutAction`) addresses it by
-    #     the node's OWN `id`, and the label is whatever the DESCRIPTOR observed
-    #     live. It is read off the record and validated against the addressable
+    #   * the id-addressed family (every transferred structural predicate not in
+    #     the derivable set) addresses it by the node's OWN `id`, and the label
+    #     is whatever the DESCRIPTOR observed live. It is read off the record
+    #     and validated against the addressable
     #     set before it reaches SQL — the same allowlist discipline the graph's
     #     replay leg applies, so a forged or stale label can never interpolate
     #     into a query it was not checked against.

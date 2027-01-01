@@ -335,12 +335,12 @@ def test_bound_a_self_edge_is_minted_live_and_never_replayed(env):
 
 
 def test_the_mint_carries_an_edge_at_a_later_superseded_endpoint(env):
-    """FIXED (was `#9827`'s bound 5): `dependsOn` is not in
-    `SUPERSEDE_STRUCTURAL_RELS`, so a supersede MOVES nothing here — live keeps
-    the edge at the old point. The `DirectEdgeCreated` fold used to skip every
-    creation touching a superseded endpoint anyway, dropping an edge live still
-    held; `_supersede_took_this_edge` now asks what the supersede DID to that
-    edge instead of keying on the rel type.
+    """FIXED (was `#9827`'s bound 5): `related` is a documented non-transferable
+    rel (#5025), so a supersede MOVES nothing here — live keeps the edge at the
+    old point. The `DirectEdgeCreated` fold used to skip every creation touching
+    a superseded endpoint anyway, dropping an edge live still held;
+    `_supersede_took_this_edge` now asks what the supersede DID to that edge
+    instead of keying on the rel type.
 
     ⛔ On `#9827`'s tree this reds at `rebuilt == 0`.
     """
@@ -348,16 +348,16 @@ def test_the_mint_carries_an_edge_at_a_later_superseded_endpoint(env):
     p1 = sdk._create_point("statement", "edge at a doomed endpoint A")
     p2 = sdk._create_point("statement", "endpoint B")
     p3 = sdk._create_point("statement", "successor of A")
-    assert sdk._create_edge("dependsOn", p1["id"], p2["id"])["created"] is True
+    assert sdk._create_edge("related", p1["id"], p2["id"])["created"] is True
 
     proj = sdk._get_proj()
     sdk._supersede_point(p1["id"], p3["id"])
-    assert _edge_count(proj, "dependsOn", p1["id"], p2["id"]) == 1, (
+    assert _edge_count(proj, "related", p1["id"], p2["id"]) == 1, (
         "the live supersede moved the edge — this leg no longer describes the "
         "behaviour it was written for")
 
     proj.rebuild_all(str(events), confirm_destructive=True)
-    assert _edge_count(proj, "dependsOn", p1["id"], p2["id"]) == 1, (
+    assert _edge_count(proj, "related", p1["id"], p2["id"]) == 1, (
         "an edge at a superseded endpoint was dropped by the rebuild while the "
         "live graph still holds it — a supersede that never moved this rel must "
         "not license the fold to skip its creation")

@@ -797,13 +797,13 @@ class TestBlastRadius:
             f"with attrs {landed[1]!r} — the preview cannot be \"right\" about "
             "an edge the write never created with the attrs it never copied")
 
-    def test_supersede_preview_still_drops_a_non_epistemic_far_endpoint(self, sdk):
+    def test_supersede_preview_reports_a_non_epistemic_far_endpoint_as_kept(
+            self, sdk):
         """Complement of the case above: the widened branch must NOT swallow a
         far endpoint that carries none of the four epistemic labels. The writer
-        resolves its label, finds none, cannot anchor the repoint MERGE and —
-        unchanged from pre-#8622 — still deletes the old edge, so the preview's
-        `edges_dropped` is the honest report there (and is the one shape the
-        old `\":Point\" not in labels` test still described correctly)."""
+        resolves its label, finds none, cannot anchor the repoint — and since
+        #18001 it PRESERVES the old edge (no delete, no repoint descriptor), so
+        the preview reports it as kept/remaining at old, not dropped."""
         old, new = _seed_point(sdk, "old"), _seed_point(sdk, "new")
         sdk._get_proj().g.query(
             "MATCH (o:Point {id:$o}) "
@@ -814,10 +814,18 @@ class TestBlastRadius:
         from tortoise.mcp_server import _preview_supersede
 
         preview = _preview_supersede(sdk, old, new)
-        assert [d["type"] for d in preview["edges_dropped"]] == ["IMPL"], preview
-        assert "none of" in preview["edges_dropped"][0]["reason"], preview
+        assert preview["edges_dropped"] == [], preview
         assert preview["edges_created_at_new"] == 0, preview
         assert preview["edges"] == [], preview["edges"]
+        assert preview["edges_transferred_from_old"] == 0, preview
+        assert preview["edges_remaining_at_old"] == 1, preview
+        assert [k["type"] for k in preview["edges_kept_attached"]] == ["IMPL"]
+        assert "preserved" in preview["edges_kept_attached"][0]["reason"], preview
+
+        real = sdk.supersede_knowledge(old, new)
+        assert real["edges_transferred"] == preview["edges_transferred_from_old"]
+        remaining = _edge_keys_at(sdk, old)
+        assert len(remaining) == preview["edges_remaining_at_old"] == 1, remaining
 
     def test_supersede_preview_is_null_idx_safe_for_a_mitigation(self, sdk):
         """#6180 P1: `mitigate_operator` writes `(op)-[:mitigated_by]->(m)`
@@ -1178,10 +1186,15 @@ class TestBlastRadius:
 
         monkeypatch.setattr(m, "EPISTEMIC_LABELS", ("Point",))
         narrowed = _preview_supersede(sdk, old, new)
-        assert [d["type"] for d in narrowed["edges_dropped"]] == ["IMPL"], (
+        assert narrowed["edges_dropped"] == [], (
+            "a preserved far endpoint must not be reported as dropped: "
+            f"{narrowed}")
+        assert narrowed["edges"] == [], (
             "the preview ignored the narrowed EPISTEMIC_LABELS — it is not "
             f"reading the writer's constant at call time: {narrowed}")
-        assert narrowed["edges"] == [], narrowed["edges"]
+        assert narrowed["edges_remaining_at_old"] == 1, narrowed
+        assert [k["type"] for k in narrowed["edges_kept_attached"]] == ["IMPL"], (
+            f"the narrowed label set must turn the edge into a kept one: {narrowed}")
 
 
 # ── D. the guards fire identically in dry-run ───────────────────────
