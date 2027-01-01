@@ -2133,8 +2133,9 @@ class ExternalBacking:
                     error = RuntimeError(
                         f"external embedding endpoint answered HTTP {code}: "
                         f"{detail}")
-                    # A 4xx other than 429 is a caller/config refusal, not an
-                    # endpoint outage — do not trip the circuit breaker for it.
+                    # A 4xx (other than 408/429) is a caller/config refusal,
+                    # not an endpoint outage — do not trip the circuit breaker
+                    # for it. Every 5xx (500 included) IS an endpoint outage.
                     if code in (429, 502, 503, 504):
                         if not retry_used:
                             remaining = deadline - time.monotonic()
@@ -2146,7 +2147,7 @@ class ExternalBacking:
                                     raise error from exc
                                 timeout = remaining
                                 continue
-                    else:
+                    elif 400 <= code < 500 and code not in (408, 429):
                         error._tortoise_circuit_eligible = False  # type: ignore[attr-defined]
                     raise error from exc
                 except TimeoutError:
@@ -4471,6 +4472,8 @@ def encode_query(text: str, *,
         cached = _query_cache.get(
             cache_key, ttl_s=resolve_query_cache_ttl_s())
         if cached is not None:
+            _observe_timing(timing.on_submission_finished if timing else None,
+                            time.monotonic())
             return cached
     # #17955 — an external embedder measured ~139 ms p50 cannot answer inside a
     # remaining budget below its floor: decline explicitly WITHOUT opening a
@@ -4487,6 +4490,8 @@ def encode_query(text: str, *,
                 f"no network call issued)")
             collector.note_query_budget_decline()
             _note_decline(exc)
+            _observe_timing(timing.on_submission_finished if timing else None,
+                            time.monotonic())
             raise exc
     rows = collector.submit(text, timeout_s=resolve_timeout_s(),
                             timing=timing, refusal=signal,

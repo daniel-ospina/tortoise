@@ -104,11 +104,13 @@ def test_query_cache_hits_bypass_http_isolate_identity_and_are_bounded(
         monkeypatch.setenv(embed_seam.ENV_EXTERNAL_POOLING, "mean")
         embed_seam.encode_query("hello world")
         assert len(calls) == 3
-        monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "default")
+        monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "openai")
+        embed_seam.encode_query("hello world")
+        assert len(calls) == 4
         monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL,
                            "https://embed.test/v2")
         embed_seam.encode_query("hello world")
-        assert len(calls) == 4
+        assert len(calls) == 5
 
         # Strictly bounded: inserting beyond max_entries evicts LRU entries.
         monkeypatch.setenv(embed_seam.ENV_QUERY_CACHE_MAX_ENTRIES, "2")
@@ -118,6 +120,15 @@ def test_query_cache_hits_bypass_http_isolate_identity_and_are_bounded(
         assert cache["entries"] <= 2, cache
         assert cache["evictions"] >= 1, cache
         assert cache["cache_hits"] >= 2, cache
+
+        # Byte cap is enforced independently of the entry cap.
+        monkeypatch.setenv(embed_seam.ENV_QUERY_CACHE_MAX_ENTRIES, "100")
+        monkeypatch.setenv(embed_seam.ENV_QUERY_CACHE_MAX_BYTES, "4000")
+        for index in range(8):
+            embed_seam.encode_query("x" * 300 + str(index))
+        cache = embed_seam.seam_status()["latency"]["query_cache"]
+        assert cache["bytes"] <= 4000, cache
+        assert cache["entries"] < 100, cache
     finally:
         embed_seam.install_backing(None)
         embed_seam.reset_seam()
@@ -196,6 +207,8 @@ def test_external_fast_decline_before_http_and_circuit_breaker(monkeypatch):
             raise httpx.ReadTimeout("timed out")
         if fail["mode"] == "400":
             return httpx.Response(400, text="bad request")
+        if fail["mode"] == "500":
+            return httpx.Response(500, text="server error")
         return httpx.Response(200, json={"vectors": [[0.25, 0.5]]})
 
     breaker_backing = _external_backing_with(_breaker_handler)
@@ -239,6 +252,19 @@ def test_external_fast_decline_before_http_and_circuit_breaker(monkeypatch):
         assert breaker_backing.describe()["circuit"]["open"] is False
         fail["mode"] = "ok"
         assert embed_seam.encode_query("q8", max_wait_s=1.0) == [0.25, 0.5]
+
+        # HTTP 500 is an endpoint outage (eligible for the circuit).
+        fail["mode"] = "500"
+        with pytest.raises(RuntimeError) as server_error:
+            embed_seam.encode_query("q9", max_wait_s=1.0)
+        assert "HTTP 500" in str(server_error.value)
+        with pytest.raises(RuntimeError):
+            embed_seam.encode_query("q10", max_wait_s=1.0)
+        calls_before = len(transport_calls)
+        with pytest.raises(RuntimeError) as open_500:
+            embed_seam.encode_query("q11", max_wait_s=1.0)
+        assert "circuit open" in str(open_500.value).lower()
+        assert len(transport_calls) == calls_before
     finally:
         embed_seam.install_backing(None)
         embed_seam.reset_seam()
@@ -275,6 +301,7 @@ class _FakeCursor:
     def __init__(self, conn) -> None:
         self.conn = conn
         self.rowcount = 1
+        self._last_row = None
 
     def __enter__(self):
         return self
@@ -286,9 +313,11 @@ class _FakeCursor:
         self.conn.executed.append((sql, params))
         if "UPDATE public.object" in sql:
             self.rowcount = 1
+        if "current_setting" in sql:
+            self._last_row = (self.conn.org_id, False)
 
     def fetchone(self):
-        return None
+        return self._last_row
 
     def fetchall(self):
         return []
@@ -298,7 +327,8 @@ class _FakeCursor:
 
 
 class _FakeConnection:
-    def __init__(self) -> None:
+    def __init__(self, org_id: str = "org-17955") -> None:
+        self.org_id = org_id
         self.executed: list[tuple[str, object]] = []
         self.commits = 0
         self.rollbacks = 0
@@ -324,6 +354,10 @@ def test_record_derived_embedding_defers_after_commit_and_lands_with_telemetry(
     monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
     monkeypatch.setattr(
         embeddings.EmbeddingModel, "get", classmethod(lambda cls: object()))
+    from tortoise.projection import entities as _entities
+
+    monkeypatch.setattr(
+        _entities, "_derived_mirror_required", lambda *_a, **_k: False)
     monkeypatch.setattr(
         skos_type_seeder, "record_type_schemes_seeded",
         lambda *a, **k: True)
@@ -384,9 +418,14 @@ def test_record_derived_embedding_defers_after_commit_and_lands_with_telemetry(
             if "UPDATE public.object" in sql]
         assert updates, update_conn.executed
         sql, params = updates[-1]
-        assert "embedding = %s::jsonb" in sql
-        assert params[0] == json.dumps([0.25, 0.75])
-        assert params[1:] == ("org-17955", "graph-17955", "obj-17955-defer")
+        assert "embedding" in sql
+        assert any("0.25" in str(value) for value in params)
+        assert {"org-17955", "graph-17955", "obj-17955-defer"}.issubset(
+            set(params))
+        # The landing connection installed the RLS tenant GUC inside the same
+        # transaction before the UPDATE, like the live record door.
+        assert any("set_config('app.current_org_id'" in sql
+                   for sql, _ in update_conn.executed)
         assert update_conn.commits == 1
 
         health = hosted_api._embed_seam_health()
@@ -410,3 +449,55 @@ def test_record_derived_embedding_defers_after_commit_and_lands_with_telemetry(
         embed_seam.shutdown_write_async(drain=True)
         embed_seam.install_backing(None)
         embed_seam.reset_seam()
+
+
+def test_deferral_gate_mirror_and_required_sync_are_explicit(monkeypatch):
+    from tortoise.projection import entities as _entities
+
+    monkeypatch.setattr(
+        _entities, "_derived_mirror_required", lambda *_a, **_k: False)
+    monkeypatch.setenv("TORTOISE_EMBED_GATE", "1")
+    # #5008 identifier-only text must NOT be deferred (the async encoder
+    # bypasses encode_for_row's gate), while the same record's semantic text is.
+    assert record_writer._record_embedding_deferrable(
+        "ObjectRegistered", text="#4716", org_id="o",
+        graph_id="g") is False
+    assert record_writer._record_embedding_deferrable(
+        "ObjectRegistered", text="semantic concept", org_id="o",
+        graph_id="g") is True
+    # Point truth and PointRevised are required-sync (#5004/#4208).
+    assert "PointRevised" not in record_writer._RECORD_DEFERRABLE_EMBEDDINGS
+    assert "PointAdded" not in record_writer._RECORD_DEFERRABLE_EMBEDDINGS
+    # When the graph mirror is still required, the record column stays sync so
+    # the deployment does not gain a second encode of the same text.
+    monkeypatch.setattr(
+        _entities, "_derived_mirror_required", lambda *_a, **_k: True)
+    assert record_writer._record_embedding_deferrable(
+        "ObjectRegistered", text="semantic concept", org_id="o",
+        graph_id="g") is False
+
+
+def test_deferred_record_submit_decline_falls_back_synchronously(monkeypatch):
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV,
+                       "postgresql://record/db")
+    update_conn = _FakeConnection("org-fallback")
+    monkeypatch.setattr(
+        record_writer, "_default_connect",
+        lambda _dsn, **kw: update_conn)
+    monkeypatch.setattr(record_writer, "_deferred_sync_record_vector",
+                        lambda _text: [0.5, 0.25])
+    monkeypatch.setattr(
+        embed_seam, "submit_write_async", lambda *a, **k: False)
+    from tortoise import embed_write_queue as ewq
+
+    plan = record_writer._DeferredRecordEmbedding(
+        table="object", node_key="obj-fallback", text="fallback text",
+        org_id="org-fallback", graph_id="graph-fallback",
+        dsn="postgresql://record/db", record_type="ObjectRegistered")
+    record_writer._submit_deferred_record_embeddings([plan])
+    updates = [(sql, params) for sql, params in update_conn.executed
+               if "UPDATE public.object" in sql]
+    assert updates, update_conn.executed
+    assert any("0.5" in str(v) for v in updates[-1][1])
+    assert ("record_object",
+            "org-fallback:graph-fallback:obj-fallback") not in ewq._WRITE_GEN

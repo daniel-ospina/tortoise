@@ -1436,14 +1436,16 @@ default (`enabled: false`, the synchronous write path is byte-for-byte untouched
 to one daemon consumer draining through `encode_texts` (so queries still preempt, chunks
 stay bounded, the host-overload yield still applies, and `TORTOISE_EMBED_WRITE_BACKING=external`
 still serves writes off the shared query collector). **#17955 extends the deferred set to the
-record's DERIVED embedding columns** for `SubjectAdded`, `ObjectRegistered`, `EventRecorded`,
-`DocumentCreated`, `SourceCreated`, and `SourceVersioned` when the graph mirror is not the
-synchronous encoder (or is itself deferred): the record row is written with `embedding = NULL`
-first and a post-commit async job lands the vector through a guarded `UPDATE`, metered on
+record's DERIVED embedding columns** for `SubjectAdded`, `ObjectRegistered`, and `EventRecorded`
+when the record owns the vector (the graph mirror is retired) and the `#5008` text gate admits it:
+the record row is written with `embedding = NULL` first and a post-commit async job lands the
+vector through a tenant-scoped, freshness-guarded `UPDATE`, metered on
 `async_queue.enqueued/completed/failed`. ⚠️ **Required-sync residual, deliberate:** `:Point`
 truth vectors (`PointAdded`/`OperatorAdded`/`TurnsRecorded`) and `PointRevised` stay synchronous
 because #5004 presence-is-ownership, #4194 capture read-your-writes, and #4208 revise semantics
-require the vector before the write returns; the audit is recorded on #17955. The deferred submission happens AFTER the
+require the vector before the write returns; `DocumentCreated`/`SourceCreated`/`SourceVersioned`
+also stay synchronous because a source URL-variant/owner write resolves to a different row key
+than the raw record key. The audit is recorded on #17955. The deferred submission happens AFTER the
 derived fold's `MERGE`, so the deferred write finds its node; a process-local per-node write
 generation lets a synchronous fallback bump the counter so an older deferred vector skips the
 overwrite rather than clobbering it (cross-process writes are not covered by that guard). The queue is
@@ -1525,7 +1527,7 @@ module altogether, `_embed_seam_health` publishes every key as `null`, `injected
 | `TORTOISE_EMBED_WRITE_CHUNK_SIZE` | `8` | Max texts per write chunk, clamped `1..TORTOISE_EMBED_MAX_BATCH`. |
 | `TORTOISE_EMBED_WRITE_HOST_BACKPRESSURE` | on | Yield the write lane under host CPU starvation (`cpu-steal`, `cgroup-throttled`, `load-above-cpus`); never throttles queries. Monitoring errors fail open. |
 | `TORTOISE_EMBED_WRITE_YIELD_MS` | `250` | Bounded per-chunk host-overload yield; an arriving query wakes it immediately. |
-| `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529); unset/falsy preserves the synchronous write default. Only derived `:Subject`/`:Object` folds defer; record-truth vectors are never deferred, and the record's derived object/subject column still encodes inline when the record is armed. |
+| `TORTOISE_EMBED_WRITE_ASYNC` | off | `1` arms the bounded async write-embedding queue (#16529/#17955); unset/falsy preserves the synchronous write default. Deferred: derived `:Subject`/`:Object` folds and (when the graph mirror is retired and the #5008 gate allows the text) the record's derived `subject`/`object`/`event` columns. Point truth, turns, PointRevised, and source/document columns remain synchronous — see §4.1.1e. |
 | `TORTOISE_EMBED_WRITE_QUEUE_MAX` | `1024` | Bounded queue depth for the async write-embedding queue; a full queue declines non-silently (`dropped_full`, `on_decline`) and the fold answers with a synchronous encode (no repair hint for that submit-time decline — §4.1.1e). |
 | `TORTOISE_EMBED_QUERY_CACHE_MAX_ENTRIES` | `512` | Bounded query-embed LRU/TTL cache entry cap (#17955). Keyed by backing identity (URL/model/format/pooling or local model identity) + whitespace-normalised query; a hit answers with no network RTT. |
 | `TORTOISE_EMBED_QUERY_CACHE_TTL_S` | `300` | TTL for a cached query embedding; `0` disables caching. |
