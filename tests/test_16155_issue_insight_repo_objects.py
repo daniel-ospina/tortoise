@@ -27,12 +27,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import timedelta
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 
 import httpx
 import pytest
 
+from tests._freshness import future_iso
 from tests._github_mock import MockGitHubTransport, gh_issue
 from tortoise.indexer.github_indexer import GitHubIndexer
 from tortoise.sdk import TortoiseSDK
@@ -1252,15 +1254,19 @@ class TestRetainedImportsArePriorIssues:
         # revisions for the same number afterwards. The current record decides.
         _import_issues(sdk, "acme/current-first", [
             gh_issue(7, title="Old issue 7", repo="acme/current-first")])
-        # ⛔ …and the retained stamps are in the FUTURE, so this leg proves the
-        # current record's authority is POSITIONAL, not chronological: a merge that
-        # let the latest timestamp win across formats would read #7 CLOSED here.
+        # ⛔ …and the retained stamps sit LATER than the record just written, so
+        # this leg proves the current record's authority is POSITIONAL, not
+        # chronological: a merge that let the latest timestamp win across formats
+        # would read #7 CLOSED here. They are derived from the clock, not a
+        # calendar literal: a fixed date stops being the later stamp the day the
+        # clock passes it, and the leg then passes over the very defect it names
+        # (#17983).
         _legacy_observation(sdk, "acme/current-first", 7,
                             content="[acme/current-first] Issue 7" + open_body,
-                            created_at="2027-01-01T00:00:00.000000+00:00")
+                            created_at=future_iso(ahead=timedelta(days=1)))
         _legacy_observation(sdk, "acme/current-first", 7, state=LEGACY_STATE_CLOSED,
                             content="[acme/current-first] Issue 7" + closed_body,
-                            created_at="2027-01-02T00:00:00.000000+00:00")
+                            created_at=future_iso(ahead=timedelta(days=2)))
 
         for repo in ("acme/newest-first", "acme/oldest-first"):
             assert _live_observation_rows(sdk, repo) == 2, (
