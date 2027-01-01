@@ -817,6 +817,14 @@ const suites = [
   // planner proof for the journal probes. NOTE: this list is EXPLICIT, not a
   // glob — add the entry in the same commit as the file.
   '20261226000000_capacity_census.sql',  // #17427
+  // #17956 — capacity_census() material-active org calibration: raw touched
+  // counts preserved, material_active_orgs_7d counts only >=100 journal
+  // events/7d (boundary 99 vs 100), lifetime stored_bytes does not make an
+  // idle org material but still contributes to deu_total, per-org material
+  // flags, calibration constant, service_role-only grants and 2s timeout.
+  // NOTE: this list is EXPLICIT, not a glob — add the entry in the same commit
+  // as the file.
+  '20261231235900_capacity_census_material_active.sql',  // #17956
   // #2639 — the durable connector sync job queue: enqueue -> SKIP LOCKED claim
   // -> lease expiry recovery -> retry/backoff -> dead-letter -> atomic cursor
   // completion, per-tenant isolation, fencing and health/lag metrics, driven
