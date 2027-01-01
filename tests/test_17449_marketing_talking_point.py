@@ -887,6 +887,13 @@ def test_outcome_sink_lookup_failure_never_overwrites_accepted_outcome(tmp_path)
                 self._graph_name = graph_name
                 self._graph = graph
 
+            @property
+            def _record_tenant(self):
+                return self._inner._record_tenant
+
+            def _pg_record_scope(self):
+                return self._inner._pg_record_scope()
+
             def _get_proj(self):
                 return SimpleNamespace(
                     graph_name=self._graph_name, g=self._graph,
