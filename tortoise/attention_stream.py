@@ -168,10 +168,29 @@ def _provider_nested_ids_visible(
     return True
 
 
+_PROVIDER_SCALAR_STRING_KEYS = (
+    "source", "kind", "title", "summary", "owner", "routed_to",
+    "workspace_url", "status", "snoozed_until", "reason", "created_at",
+    "updated_at", "due_at",
+)
+_PROVIDER_SCALAR_NUMBER_KEYS = ("confidence", "impact", "voi_score")
+
+
 def _provider_item_visible(item: Mapping[str, Any], *, visibility: Any = None) -> bool:
     """Provider rows pass the same scope rules and cannot smuggle extra ids."""
     if not _is_clarify_item_visible(item, visibility=visibility):
         return False
+    item_id = item.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        return False
+    for key in _PROVIDER_SCALAR_STRING_KEYS:
+        val = item.get(key)
+        if val is not None and not isinstance(val, str):
+            return False
+    for key in _PROVIDER_SCALAR_NUMBER_KEYS:
+        val = item.get(key)
+        if val is not None and not isinstance(val, (int, float)):
+            return False
     for key in _PROVIDER_ID_KEYS:
         val = item.get(key)
         if val is not None and not isinstance(val, str):

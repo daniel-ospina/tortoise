@@ -67,11 +67,12 @@ def _row_ids(value: Any) -> list[str]:
         val = value.get(key)
         if isinstance(val, str) and val and val != "direct":
             out.append(val)
-    lenses = value.get("lenses")
-    if isinstance(lenses, (list, tuple)):
-        for item in lenses:
-            if isinstance(item, str) and item and item != "direct":
-                out.append(item)
+    for collection_key in ("lenses", "tied_with"):
+        values = value.get(collection_key)
+        if isinstance(values, (list, tuple)):
+            for item in values:
+                if isinstance(item, str) and item and item != "direct":
+                    out.append(item)
     detail = value.get("detail")
     if isinstance(detail, Mapping):
         for key in _DETAIL_ID_KEYS:
@@ -241,11 +242,13 @@ def list_drift(
     graph_id: str | None = None,
     hosted: bool = False,
     visibility: Any = None,
+    visible_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Caller-visible canonical drift queue with symmetric evidence counts."""
     res = list_drift_queue(
         sdk,
         visibility=visibility,
+        visible_ids=visible_ids,
         limit=max(1, min(int(limit), 200)),
         graph_id=graph_id,
         hosted=hosted,
@@ -281,7 +284,8 @@ def review_reconciliation(
         )
     )
     drift = list_drift(
-        sdk, limit=cap, graph_id=graph_id, hosted=hosted, visibility=visibility
+        sdk, limit=cap, graph_id=graph_id, hosted=hosted,
+        visibility=visibility, visible_ids=visible_ids,
     )
     n_entity = int(merge_entity.get("count") or 0)
     n_content = int(merge_content.get("count") or 0)

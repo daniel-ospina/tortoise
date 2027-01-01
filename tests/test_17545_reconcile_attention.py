@@ -916,6 +916,35 @@ def test_review_reconciliation_explicit_visibility_policy_filters_merges(
     assert "hidden-row-17545" not in res["summary"]
     assert "secret hidden row" not in res["summary"]
 
+    # Explicit visible_ids also filter the drift arm.
+    hidden_drift_eid = _canonical_entity(
+        sdk, "Hidden Drift Review 17545", "DEAL-HIDDEN-REVIEW"
+    )
+    sdk.add_drift_evidence(
+        hidden_drift_eid, stance="contradicts", text="Hidden drift evidence",
+        source_url="https://evidence.example.test/hidden-review",
+        tier="T1", observed_at=_days_ago(0.5),
+    )
+    res_empty = review_reconciliation(
+        sdk, limit=10, visible_ids=frozenset()
+    )
+    assert res_empty["drift"]["total"] == 0
+    assert res_empty["counts"]["drift"] == 0
+    assert hidden_drift_eid not in res_empty["summary"]
+    assert "Hidden Drift Review 17545" not in res_empty["summary"]
+
+    # tied_with hidden survivor ids drop the visible row fail-closed.
+    from tortoise.reconciliation_surface import _visible_rows
+
+    tied_rows = [{
+        "candidate_id": "vis-c", "existing_id": "vis-s",
+        "target_id": "vis-s", "tied_with": ["hidden-t"],
+        "name": "Visible candidate", "existing_name": "Visible survivor",
+    }]
+    assert _visible_rows(
+        tied_rows, visible_ids=["vis-c", "vis-s"]
+    ) == []
+
 
 def test_list_link_suggestions_threshold_validated_and_forwarded(seeded, monkeypatch):
     _door, _s, sdk = seeded
@@ -1232,6 +1261,19 @@ def test_attention_provider_visibility_actions_and_error_reporting(seeded):
                 "id": "nested-owner",
                 "entity_ids": [e1],
                 "owner": e2,
+            }) is False
+            assert _provider_item_visible({
+                "id": "p",
+                "entity_ids": [e1],
+                "owner": [e2],
+            }) is False
+            assert _provider_item_visible({
+                "id": [e2],
+                "entity_ids": [e1],
+            }) is False
+            assert _provider_item_visible({
+                "id": {"x": e2},
+                "entity_ids": [e1],
             }) is False
             assert _provider_url_visible(
                 "https://dash.example.test/" + e2 + "#/map/data-model/" + e1
