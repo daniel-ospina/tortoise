@@ -19816,11 +19816,25 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     # `embed_list` itself is never rewritten in place (the caller still owns it).
     _surviving_entity_norms = {
         _norm(str(e.get("name") or "")) for e in payload_entities}
+    _surviving_entity_spelling: dict[str, str] = {}
+    for _pe in payload_entities:
+        _pen = str(_pe.get("name") or "")
+        if _pen:
+            _surviving_entity_spelling.setdefault(_norm(_pen), _pen)
     _ag_held_entity_norms = {
         _norm(n) for n in _ag_held_entity_names
         if _norm(n) not in _surviving_entity_norms}
     _effective_ag_held_entity_names = {
         n for n in _ag_held_entity_names if _norm(n) in _ag_held_entity_norms}
+    # A held name whose NORM survives under a different emitted spelling (a
+    # case variant committed on the other leg/kind) is not stripped above, but
+    # Layer-1 resolves `about_entities`/slots by EXACT spelling — leaving the
+    # held spelling in a carrier dangles the reference and the SDK drops the
+    # whole session. Repoint it to the surviving spelling instead.
+    _ag_survivor_spelling = {
+        _norm(n): _surviving_entity_spelling[_norm(n)]
+        for n in _ag_held_entity_names
+        if _norm(n) in _surviving_entity_norms}
     held_refs_stripped = 0
     held_operators_dropped = 0
     if _entity_holds or _effective_ag_held_entity_names:
@@ -19841,6 +19855,23 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "had a held entity removed from about_entities/slots and "
                 f"{held_operators_dropped} operator(s) naming one were dropped "
                 "— the hold removes ONE node, never the session")
+    if _ag_survivor_spelling:
+        _emitted_entity_keys = {
+            (str(e.get("name") or ""), _norm_kind(e.get("kind")))
+            for e in payload_entities}
+        _kept_events, _ev_repointed = _repoint_surviving_entity_refs(
+            embed_list.get("events"), _ag_survivor_spelling,
+            _emitted_entity_keys)
+        _kept_points, _pt_repointed = _repoint_surviving_entity_refs(
+            embed_list.get("points"), _ag_survivor_spelling,
+            _emitted_entity_keys)
+        embed_list = {**embed_list, "events": _kept_events,
+                      "points": _kept_points}
+        if _ev_repointed + _pt_repointed:
+            warnings.append(
+                f"S3 HOLD (#11653): {_ev_repointed + _pt_repointed} "
+                "claim/event carrier(s) were repointed to a surviving "
+                "same-name entity's spelling after an against-graph HOLD")
     if homonym_held_keys:
         import copy as _hcopy
         _surviving_by_norm = {_norm(e["name"]): e["name"] for e in payload_entities}
@@ -22125,10 +22156,13 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         _persisted = sum(1 for r in _endpoint_holds if r.get("persisted"))
         if not _endpoint_holds and not _entity_held and not _ag_held:
             _carried = ""
+        elif not _endpoint_holds:
+            # Only ENTITY / against-graph holds: neither kind is carried by this
+            # store, so the absence of a store is not the cause (a store would
+            # not carry them either) — never report one for this population.
+            _carried = ""
         elif hold_store is None:
             _carried = "; NOT carried forward — no hold store was supplied"
-        elif not _endpoint_holds:
-            _carried = ""  # only ENTITY / against-graph holds
         elif _persisted == len(_endpoint_holds):
             _carried = ("; carried in the hold store for the next run against "
                         "this graph")
@@ -22143,7 +22177,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 f"; {len(_entity_held)} ENTITY hold(s) are NOT carried forward "
                 "by this store — an entity's durable home is the Clarify "
                 "entity_hold queue (#17488; this store's drain mints points)")
-        if _ag_held and _endpoint_holds:
+        if _ag_held:
             _carried += (
                 f"; {len(_ag_held)} against-graph HOLD(s) are NOT persisted — "
                 "that check is re-run on the next capture, not drained from "
@@ -23610,6 +23644,89 @@ def _strip_carriers(carriers: object,
             stripped += 1
         kept.append(out)
     return kept, stripped
+
+
+def _repoint_surviving_entity_refs(
+        carriers: object,
+        survivors_by_norm: dict[str, str],
+        emitted_entity_keys: set[tuple[str, str]],
+) -> tuple[list, int]:
+    """Repoint carrier references to a surviving entity's EXACT spelling.
+
+    Layer-1 (`commit_schema`) resolves `about_entities` by exact string and
+    typed slots by exact `(name, bare kind)`. When an against-graph HOLD leaves
+    a name held while a same-`_norm` sibling is committed under a different
+    spelling, the held spelling dangles and the SDK drops the WHOLE session
+    (`ok=False`) — the same hazard `_strip_reference_sets` exists to prevent.
+    Rewrite the reference to the emitted spelling (deduped). A slot whose
+    `(repointed name, kind)` still does not resolve names the held entity
+    (a different kind), so it is dropped rather than left to 422.
+
+    Returns `(carriers, changed_count)`; untouched carriers stay byte-identical.
+    """
+    if not isinstance(carriers, list):
+        return [], 0
+    kept: list = []
+    changed_count = 0
+    for carrier in carriers:
+        if not isinstance(carrier, dict):
+            kept.append(carrier)
+            continue
+        out = carrier
+        names = carrier.get("about_entities")
+        if isinstance(names, list):
+            new_names: list = []
+            seen_surv: set[str] = set()
+            touched = False
+            for a in names:
+                if isinstance(a, str) and _norm(a) in survivors_by_norm:
+                    surv = survivors_by_norm[_norm(a)]
+                    if surv in seen_surv:
+                        touched = True
+                        continue
+                    seen_surv.add(surv)
+                    if a != surv:
+                        touched = True
+                    new_names.append(surv)
+                else:
+                    new_names.append(a)
+            if touched:
+                out = {**out, "about_entities": new_names}
+        slots = carrier.get("slots")
+        if isinstance(slots, dict):
+            new_slots: dict = {}
+            slots_changed = False
+            for role, refs in slots.items():
+                if role not in _SLOT_ENTITY_ROLES or not isinstance(refs, list):
+                    new_slots[role] = refs
+                    continue
+                kept_refs: list = []
+                for ref in refs:
+                    if (isinstance(ref, dict)
+                            and _norm(str(ref.get("name") or ""))
+                            in survivors_by_norm):
+                        surv = survivors_by_norm[_norm(str(ref.get("name") or ""))]
+                        if ref.get("name") != surv:
+                            ref = {**ref, "name": surv}
+                            slots_changed = True
+                        if (surv, _norm_kind(ref.get("kind"))) in emitted_entity_keys:
+                            kept_refs.append(ref)
+                        else:
+                            slots_changed = True
+                        continue
+                    kept_refs.append(ref)
+                if len(kept_refs) != len(refs):
+                    slots_changed = True
+                if kept_refs:
+                    new_slots[role] = kept_refs
+            if slots_changed:
+                out = {k: v for k, v in out.items() if k != "slots"}
+                if new_slots:
+                    out["slots"] = new_slots
+        if out is not carrier:
+            changed_count += 1
+        kept.append(out)
+    return kept, changed_count
 
 
 def _operator_endpoint_surfaces(operators: object) -> set[str]:

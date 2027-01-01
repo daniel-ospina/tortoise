@@ -516,6 +516,59 @@ class TestReviewRegressions:
         assert result["stats"]["held_entity_operators_dropped"] == 0
 
 
+    def test_a_case_variant_survivor_keeps_the_payload_layer1_valid(self):
+        """A held name whose norm survives under another spelling must not 422."""
+        from tortoise import commit_schema
+
+        content = "the shared budget is 40k"
+        embed = _embed(
+            entities=[
+                {"name": "shared", "kind": "core:project"},
+                {"name": "Shared", "kind": "core:team"},
+            ],
+            points=[{
+                "content": content, "pointKind": "statement",
+                "about_entities": ["shared"],
+                "slots": {"subject": [{"name": "shared",
+                                       "kind": "core:project"}]},
+            }],
+        )
+        derived = self._derived_keys(embed)
+        # Only the object leg ("shared") is owed; the subject leg and the point
+        # ran, so "Shared" and the point commit while "shared" is held.
+        search = _armed_lookup(
+            derived=derived,
+            ran=[k for k in derived if not k.startswith("object:")])
+        result = v2.execute_embed(embed, search, session_id="s1")
+        assert [e["name"] for e in result["payload"]["entities"]] == ["Shared"]
+        assert len(_held_against_graph(result)) == 1, result["held"]
+        pt = result["payload"]["points"][0]
+        assert pt["about_entities"] == ["Shared"]
+        assert not (pt.get("slots") or {}).get("subject"), pt.get("slots")
+        l1, _payload = commit_schema.validate_payload_dict(result["payload"])
+        assert l1.ok is True, l1.errors
+
+    def test_against_graph_hold_reports_its_own_persistence_cause(self):
+        class _Store:
+            def hold(self, *a, **k):
+                return {"path": "<mem>"}
+
+            def summary(self):
+                return {"path": "<mem>", "total": 0,
+                        "by_state": {}, "by_kind": {}}
+
+        content = "the budget is 40k"
+        search = _armed_lookup(derived=[_key("point", content)], ran=[])
+        for store in (None, _Store()):
+            result = v2.execute_embed(
+                _embed(points=[{"content": content, "pointKind": "statement"}]),
+                search, session_id="s1", hold_store=store)
+            warn = [w for w in result["warnings"] if "S3 HOLD (#10997)" in w]
+            assert len(warn) == 1, result["warnings"]
+            assert "against-graph HOLD(s) are NOT persisted" in warn[0], warn[0]
+            assert "no hold store was supplied" not in warn[0], warn[0]
+
+
 class TestPerItemClassifierRaise:
     def test_H10_point_loop_raise_holds_only_that_candidate(self, monkeypatch):
         original = dedup_service.classify_consolidation
