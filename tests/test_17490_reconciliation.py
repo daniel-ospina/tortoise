@@ -8902,7 +8902,7 @@ def test_r10_unrelated_duplicate_interruption_preserves_compatible_recovery_retr
         assert interrupted == [True]
         saved = mc._read_pair_progress(proj)
         assert saved.get("fold", {}).get("folded") == v
-        assert saved.get("preserved_fold", {}).get("folded") == fid
+        assert [p.get("folded") for p in saved.get("preserved_folds", [])] == [fid]
         assert mid["duplicates_folded"] == 0
 
         # Follow-up scans must fold BOTH (u, v) and the preserved original pair (sid, fid).
@@ -8913,4 +8913,551 @@ def test_r10_unrelated_duplicate_interruption_preserves_compatible_recovery_retr
         assert _review_state(graph, fid) == ("merge", sid, True)
         assert _review_state(graph, v) == ("merge", u, True)
     finally:
+        graph.close()
+
+
+def test_r11_cutover_pg_append_vetoed_propagates_cleanly(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from tortoise import live_write, monitoring, record_writer
+
+    db_path = str(tmp_path / "r11_veto.db")
+    log_path = str(tmp_path / "r11_veto.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r11_veto", event_log_path=log_path)
+    try:
+        graph.register_source(SRC_A, "document")
+        fid = _add_point(graph, LIMIT, SRC_A)
+        state = {"rolled_back": False, "closed": False}
+
+        class _FakeConn:
+            def rollback(self):
+                state["rolled_back"] = True
+
+            def close(self):
+                state["closed"] = True
+
+        monkeypatch.setattr(graph, "_pg_record_scope", lambda: ("org-test", "graph-test"))
+        monkeypatch.setattr(live_write, "_record_owns_position", lambda **kw: True)
+        monkeypatch.setattr(record_writer, "record_tenant_effective", lambda tenant=None: tenant or ("org-test", "graph-test"))
+        monkeypatch.setattr(record_writer, "_default_connect", lambda dsn: _FakeConn())
+        monkeypatch.setattr(record_writer, "_derive_record_embeddings_cached", lambda idx, rec: Mock(columns={}, skipped=None))
+        monkeypatch.setattr(record_writer, "_breaker_is_open", lambda now=None: False)
+        monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://unused/test")
+        monkeypatch.setattr(record_writer, "_seed_savepoint_supported", lambda target: False)
+
+        calls = []
+
+        def _veto():
+            calls.append(1)
+            return len(calls) == 1
+
+        before_failures = dict(monitoring.metrics().get("record_write_failures") or {})
+        write_sink: list = []
+        with caplog.at_level(logging.WARNING):
+            res = graph._emit_event(
+                "PointRevised",
+                id=fid,
+                write_sink=write_sink,
+                _before_durable_write=_veto,
+                dedup_reviewed="merge",
+            )
+        after_failures = dict(monitoring.metrics().get("record_write_failures") or {})
+        assert res is None
+        assert calls == [1, 1]
+        assert write_sink == []
+        assert state["rolled_back"] is True
+        assert state["closed"] is True
+        assert after_failures == before_failures
+        assert "RECORD_WRITES_LOST" not in caplog.text
+        assert "NEITHER store" not in caplog.text
+    finally:
+        graph.close()
+
+
+def test_r11_dual_write_journal_fold_dedupe_events(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "r11_dual.db")
+    log_path = str(tmp_path / "r11_dual.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r11_dual", event_log_path=log_path)
+    try:
+        graph.register_source(SRC_A, "document")
+        graph.register_source(SRC_B, "document")
+        sid1 = _add_point(graph, LIMIT, SRC_B, confidence=0.65)
+        fid1 = _add_point(graph, LIMIT, SRC_A)
+        mc._graph_query(
+            graph._get_proj().g,
+            "MATCH (p:Point {id:$id}) SET p.dedup_candidate=true, p.dedup_target_id=$sid",
+            {"id": fid1, "sid": sid1},
+        )
+        fid2 = _add_point(graph, "Pine timeout limit is 45 seconds.", SRC_A)
+        fid3 = _add_point(graph, "Cedar batch limit is 10 items.", SRC_A)
+        graph._approve_merge(fid1, action="reject")
+        graph._emit_event("PointRevised", id=fid2, dedup_target_id="manual")
+        graph._emit_event(
+            "DedupeRecorded",
+            id=fid2,
+            point={"id": fid2, "dedup_target_id": None},
+        )
+        graph._emit_event("PointRevised", id=fid3, dedup_target_id="manual")
+        graph._emit_event(
+            "DedupeRecorded",
+            id=fid3,
+            point={"id": fid3, "dedup_target_id": None},
+        )
+        monkeypatch.setattr(graph, "_pg_record_scope", lambda: ("org-test", "graph-test"))
+        monkeypatch.setattr(graph, "_journal_live_state", lambda: True)
+        monkeypatch.setattr(
+            graph,
+            "_lookup_nodes_in_record",
+            lambda ids, labels=("Point",): {
+                fid1: ("Point", {"id": fid1, "dedup_reviewed": None, "dedup_target_id": None, "reviewed": None}),
+                fid2: ("Point", {"id": fid2, "dedup_reviewed": None, "reviewed": None}),
+                fid3: ("Point", {"id": fid3, "dedup_reviewed": None, "dedup_target_id": "manual", "reviewed": None}),
+            },
+        )
+        props = mc._record_point_props(graph, [fid1, fid2, fid3])
+        assert props[fid1].get("dedup_reviewed") == "reject"
+        assert props[fid1].get("reviewed") is True
+        assert props[fid2].get("dedup_target_id") is None
+        assert props[fid3].get("dedup_target_id") is None
+    finally:
+        graph.close()
+
+
+def test_r11_three_pair_consecutive_recovery_displacement_folds_all(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "r11_three.db")
+    log_path = str(tmp_path / "r11_three.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r11_three", event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        for url in (SRC_A, SRC_B):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        log = graph._get_event_log()
+        orig_append = log.append
+        failed_ids: set[str] = set()
+
+        def fail_once_merge(ev):
+            if ev.get("type") == "PointRevised" and ev.get("dedup_reviewed") == "merge":
+                pid = str(ev.get("id"))
+                if pid not in failed_ids:
+                    failed_ids.add(pid)
+                    raise OSError("disk full")
+            return orig_append(ev)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", fail_once_merge)
+            r1 = run_retrospective_reconciliation(graph)
+        assert r1["duplicates_folded"] == 0
+        assert fid in failed_ids
+
+        # Pair 2 (u, v) displaces (sid, fid) into preserved_folds, then fails append.
+        c2 = "Pine timeout limit is 45 seconds."
+        u = _add_point(graph, c2, SRC_A, confidence=0.65)
+        v = _add_point(graph, c2, SRC_B)
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2090-01-01'", {"id": u})
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2091-01-01'", {"id": v})
+        budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=1)
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", fail_once_merge)
+            r2 = run_retrospective_reconciliation(graph, budget=budget, since="2089-01-01")
+        assert r2["duplicates_folded"] == 0
+        assert v in failed_ids
+        s2 = mc._read_pair_progress(proj)
+        assert s2["fold"]["folded"] == v
+        assert [p["folded"] for p in s2["preserved_folds"]] == [fid]
+
+        # Pair 3 (x, y) displaces (u, v); BOTH (sid, fid) and (u, v) must remain preserved.
+        c3 = "Cedar batch limit is 10 items."
+        x = _add_point(graph, c3, SRC_A, confidence=0.65)
+        y = _add_point(graph, c3, SRC_B)
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2092-01-01'", {"id": x})
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2093-01-01'", {"id": y})
+        r3 = run_retrospective_reconciliation(graph, budget=budget, since="2091-06-01")
+        assert r3["duplicates_folded"] == 1
+        s3 = mc._read_pair_progress(proj)
+        assert [s3["fold"]["folded"]] + [p["folded"] for p in s3.get("preserved_folds", [])] == [fid, v]
+
+        # Malformed preserved_folds fails closed in both dry_run and live.
+        bad_payload = {**s3, "preserved_folds": [{"survivor": sid, "folded": fid, "reads": []}]}
+        mc._save_pair_progress(proj, bad_payload)
+        assert run_retrospective_reconciliation(graph, dry_run=True)["status"] == "incomplete"
+        assert run_retrospective_reconciliation(graph, dry_run=False)["status"] == "incomplete"
+        mc._save_pair_progress(proj, s3)
+
+        r4 = run_retrospective_reconciliation(graph, force_full=True)
+        r5 = run_retrospective_reconciliation(graph, force_full=True)
+        assert r3["duplicates_folded"] + r4["duplicates_folded"] + r5["duplicates_folded"] == 3
+        assert _review_state(graph, fid) == ("merge", sid, True)
+        assert _review_state(graph, v) == ("merge", u, True)
+        assert _review_state(graph, y) == ("merge", x, True)
+        assert mc._read_pair_progress(proj) == {}
+    finally:
+        graph.close()
+
+
+def test_r11_shared_survivor_folds_ahead_of_preserved_retry(tmp_path, monkeypatch):
+    # Case A: third duplicate v folds into survivor sid ahead of preserved (sid, fid).
+    dir_a = tmp_path / "case_a"
+    dir_a.mkdir()
+    db_a = str(dir_a / "r11_shared_a.db")
+    log_a = str(dir_a / "r11_shared_a.jsonl")
+    graph_a = TortoiseSDK(db_a, namespace="test_r11_shared_a", event_log_path=log_a)
+    try:
+        proj = graph_a._get_proj()
+        src_c = "https://gamma.example/report"
+        for url in (SRC_A, SRC_B, src_c):
+            graph_a.register_source(url, "document")
+        sid = _add_point(graph_a, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph_a, LIMIT, SRC_B)
+        log = graph_a._get_event_log()
+        orig_append = log.append
+        failed = []
+
+        def fail_first_merge(ev):
+            if ev.get("type") == "PointRevised" and ev.get("dedup_reviewed") == "merge" and not failed:
+                failed.append(ev.get("id"))
+                raise OSError("disk full")
+            return orig_append(ev)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", fail_first_merge)
+            assert run_retrospective_reconciliation(graph_a)["duplicates_folded"] == 0
+        assert failed == [fid]
+
+        v = _add_point(graph_a, LIMIT, src_c, confidence=0.45)
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2090-01-01'", {"id": v})
+        budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=1)
+        r2 = run_retrospective_reconciliation(graph_a, budget=budget, since="2089-01-01")
+        assert r2["duplicates_folded"] == 1
+        assert _review_state(graph_a, v) == ("merge", sid, True)
+        r3 = run_retrospective_reconciliation(graph_a, force_full=True)
+        assert r3["duplicates_folded"] == 1
+        assert _review_state(graph_a, fid) == ("merge", sid, True)
+        assert set(mc._point_source_urls(proj, sid)) == {SRC_A, SRC_B, src_c}
+    finally:
+        graph_a.close()
+
+    # Case B: higher-confidence v would fold sid into v; deferred until preserved (sid, fid) completes.
+    dir_b = tmp_path / "case_b"
+    dir_b.mkdir()
+    db_b = str(dir_b / "r11_shared_b.db")
+    log_b = str(dir_b / "r11_shared_b.jsonl")
+    graph_b = TortoiseSDK(db_b, namespace="test_r11_shared_b", event_log_path=log_b)
+    try:
+        proj = graph_b._get_proj()
+        src_c = "https://gamma.example/report"
+        src_d = "https://delta.example/report"
+        src_e = "https://epsilon.example/report"
+        for url in (SRC_A, SRC_B, src_c, src_d, src_e):
+            graph_b.register_source(url, "document")
+        sid = _add_point(graph_b, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph_b, LIMIT, SRC_B)
+        log = graph_b._get_event_log()
+        orig_append = log.append
+        failed = []
+
+        def fail_first_merge_b(ev):
+            if ev.get("type") == "PointRevised" and ev.get("dedup_reviewed") == "merge" and not failed:
+                failed.append(ev.get("id"))
+                raise OSError("disk full")
+            return orig_append(ev)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", fail_first_merge_b)
+            assert run_retrospective_reconciliation(graph_b)["duplicates_folded"] == 0
+        assert failed == [fid]
+
+        # Give v 3 sources so v outranks sid (which holds SRC_A + SRC_B) and attempts to fold sid into v.
+        v = _add_point(graph_b, LIMIT, src_c, confidence=0.95)
+        graph_b._fold_source_evidence(v, [src_c], [src_d, src_e])
+        mc._graph_query(proj.g, "MATCH (p:Point {id:$id}) SET p.updatedAt='2090-01-01'", {"id": v})
+        budget = ConsolidationBudget(max_reconciliation_points=1, max_reconciliation_pairs=1)
+        r2 = run_retrospective_reconciliation(graph_b, budget=budget, since="2089-01-01")
+        assert r2["duplicates_folded"] == 0
+        assert any(a.get("action") == "deferred_for_preserved_fold" for a in r2["assessments"])
+        r3 = run_retrospective_reconciliation(graph_b, force_full=True)
+        r4 = run_retrospective_reconciliation(graph_b, force_full=True)
+        assert r3["duplicates_folded"] + r4["duplicates_folded"] == 2
+        assert _review_state(graph_b, fid) == ("merge", sid, True)
+        assert _review_state(graph_b, sid) == ("merge", v, True)
+        assert set(mc._point_source_urls(proj, v)) == {SRC_A, SRC_B, src_c, src_d, src_e}
+    finally:
+        graph_b.close()
+
+
+def test_r11_crash_after_non_orphan_reopen_recovers_on_since_scan(tmp_path, monkeypatch):
+    class Crash(BaseException):
+        pass
+
+    db_path = str(tmp_path / "r11_reopen.db")
+    log_path = str(tmp_path / "r11_reopen.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r11_reopen", event_log_path=log_path)
+    second_writer = TortoiseSDK(db_path, namespace="test_r11_reopen", event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        gamma = "https://gamma.example/report"
+        for url in (SRC_A, SRC_B, gamma):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        orig_update, orig_get = graph._update_point, graph._get_point
+        marked, timed_out = [], []
+
+        def mark(pid, **kwargs):
+            res = orig_update(pid, **kwargs)
+            if kwargs.get("dedup_reviewed") == "merge" and not marked:
+                marked.append(True)
+            return res
+
+        def read_point(pid):
+            if marked and not timed_out and pid == fid:
+                timed_out.append(True)
+                raise TimeoutError("simulated timeout before orphan pin")
+            return orig_get(pid)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(graph, "_update_point", mark)
+            patch.setattr(graph, "_get_point", read_point)
+            r1 = run_retrospective_reconciliation(graph)
+        assert r1["duplicates_folded"] == 0
+        assert marked == [True]
+        # Verify no fold:<hash> orphan exists (non-orphan recovery path).
+        orphans = proj.g.ro_query(
+            "MATCH (w:ConsolidationWatermark) "
+            "WHERE w.id STARTS WITH 'fold:' AND w.progressJson IS NOT NULL RETURN w.id"
+        ).result_set
+        assert orphans == []
+        # Concurrent source lands on fid before recovery reopens it.
+        second_writer._fold_source_evidence(fid, [SRC_B], [gamma])
+
+        orig_load_src = mc._load_reconciliation_sources
+        crashed = []
+
+        def crash_on_load_sources(projection, ids):
+            if not crashed:
+                crashed.append(True)
+                raise Crash
+            return orig_load_src(projection, ids)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(mc, "_load_reconciliation_sources", crash_on_load_sources)
+            with pytest.raises(Crash):
+                run_retrospective_reconciliation(graph, since="2199-01-01")
+        assert crashed == [True]
+        saved = mc._read_pair_progress(proj)
+        assert saved.get("fold", {}).get("recheck") is True
+
+        r3 = run_retrospective_reconciliation(graph, since="2199-01-01")
+        assert r3["duplicates_folded"] == 1
+        assert _review_state(graph, fid) == ("merge", sid, True)
+        assert set(mc._point_source_urls(proj, sid)) == {SRC_A, SRC_B, gamma}
+    finally:
+        second_writer.close()
+        graph.close()
+
+
+def test_r11_cutover_pg_explicit_target_clear_detected(tmp_path, monkeypatch):
+    import contextlib
+
+    db_path = str(tmp_path / "r11_pg_clear.db")
+    graph = TortoiseSDK(db_path, namespace="test_r11_pg_clear")
+    try:
+        rows_holder: list[list[tuple[str, dict]]] = [[]]
+
+        class _FakeCur:
+            def execute(self, sql, params):
+                assert "public.journal_event" in sql
+                assert params == ("org-test", "graph-test", "pt-1", "pt-1")
+
+            def fetchall(self):
+                return list(rows_holder[0])
+
+        @contextlib.contextmanager
+        def _fake_scope(org_id):
+            yield object(), _FakeCur()
+
+        monkeypatch.setattr(graph, "_pg_record_scope", lambda: ("org-test", "graph-test"))
+        monkeypatch.setattr(graph, "_journal_live_state", lambda: False)
+        monkeypatch.setattr(graph, "_scoped_pg_record", _fake_scope)
+
+        rows_holder[0] = [
+            ("PointAdded", {"point": {"id": "pt-1"}}),
+            ("PointRevised", {"id": "pt-1", "dedup_target_id": None}),
+        ]
+        assert mc._record_had_explicit_target_clear(graph, "pt-1") is True
+
+        rows_holder[0] = [
+            ("PointAdded", {"point": {"id": "pt-1"}}),
+            ("PointRevised", {"id": "pt-1", "dedup_target_id": None}),
+            ("DedupeRecorded", {"id": "pt-1", "point": {"id": "pt-1", "dedup_target_id": "other"}}),
+        ]
+        assert mc._record_had_explicit_target_clear(graph, "pt-1") is False
+
+        rows_holder[0] = [
+            ("PointAdded", {"point": {"id": "pt-1"}}),
+            ("DedupeRecorded", {"id": "pt-1", "point": {"id": "pt-1", "dedup_target_id": None}}),
+        ]
+        assert mc._record_had_explicit_target_clear(graph, "pt-1") is True
+    finally:
+        graph.close()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_RECORD_DB_URI"),
+    reason="TEST_RECORD_DB_URI not set — live Postgres cut-over fold CAS leg",
+)
+def test_r11_live_postgres_cutover_pg_fold_cas_row_lock_and_target_clear(
+    tmp_path, monkeypatch, caplog,
+):
+    import logging
+    import threading
+    from contextlib import closing
+
+    pytest.importorskip("psycopg2")
+    from tests.test_16228_direct_edge_endpoint_types import _app_conn
+    from tests.test_17659_consolidation_recovery import _enable_pg
+    from tortoise import monitoring, record_serve
+
+    db_path = str(tmp_path / "r11_live_pg.db")
+    log_path = str(tmp_path / "r11_live_pg.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r11_live_pg", event_log_path=log_path)
+    second = TortoiseSDK(db_path, namespace="test_r11_live_pg", event_log_path=log_path)
+    try:
+        graph.register_source(SRC_A, "document")
+        graph.register_source(SRC_B, "document")
+        _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(graph, LIMIT, SRC_B)
+        tenant = _enable_pg(graph, monkeypatch, allocate=True)
+        second._bind_record_tenant(*tenant)
+
+        # Part 1: Verify explicit target clear against real cut-over public.journal_event.
+        assert mc._record_had_explicit_target_clear(graph, fid) is False
+        assert graph._update_point(fid, dedup_target_id="manual-target")
+        assert mc._record_had_explicit_target_clear(graph, fid) is False
+        assert graph._update_point(fid, dedup_target_id=None)
+        assert mc._record_had_explicit_target_clear(graph, fid) is True
+
+        # Part 2: Concurrent human reject racing against a fold CAS merge on cut-over PG.
+        fid2 = _add_point(graph, "Oak batch limit is 10 items.", SRC_B)
+        sid2 = _add_point(graph, "Oak batch limit is 10 items.", SRC_A, confidence=0.65)
+        pts2, _ = mc._load_reconciliation_points(graph._get_proj(), ids=[sid2, fid2])
+        by_id2 = {p["id"]: p for p in pts2}
+        surv_snap = by_id2[sid2]
+        fold_snap = by_id2[fid2]
+        before_failures = dict(monitoring.metrics().get("record_write_failures") or {})
+        entered_guard = threading.Event()
+        release_guard = threading.Event()
+        orig_check = graph._check_fold_cas_record
+        paused = []
+
+        def pausing_check(point_id, cas, **kw):
+            if kw.get("pg_conn") is not None and not paused:
+                paused.append(True)
+                entered_guard.set()
+                release_guard.wait(timeout=10)
+            return orig_check(point_id, cas, **kw)
+
+        monkeypatch.setattr(graph, "_check_fold_cas_record", pausing_check)
+        results: dict[str, object] = {}
+        errors: list[BaseException] = []
+
+        def run_merge():
+            try:
+                results["merge"] = graph._update_point(
+                    fid2,
+                    _cas={"survivor_id": sid2, "survivor": surv_snap, "folded": fold_snap},
+                    dedup_reviewed="merge",
+                    dedup_target_id=sid2,
+                    reviewed=True,
+                )
+            except BaseException as exc:
+                errors.append(exc)
+
+        def run_reject():
+            try:
+                assert entered_guard.wait(timeout=10)
+                results["reject"] = second._update_point(
+                    fid2,
+                    dedup_reviewed="reject",
+                    dedup_target_id="manual",
+                    reviewed=True,
+                )
+            except BaseException as exc:
+                errors.append(exc)
+
+        with caplog.at_level(logging.WARNING):
+            t_merge = threading.Thread(target=run_merge)
+            t_reject = threading.Thread(target=run_reject)
+            t_merge.start()
+            t_reject.start()
+            # Give reject thread a moment to block on the FOR UPDATE row lock (or fail if unlocked).
+            time.sleep(0.3)
+            release_guard.set()
+            t_merge.join(30)
+            t_reject.join(30)
+        assert not errors, errors
+        assert paused == [True]
+        assert not t_merge.is_alive() and not t_reject.is_alive()
+        after_failures = dict(monitoring.metrics().get("record_write_failures") or {})
+        assert after_failures == before_failures
+        assert "RECORD_WRITES_LOST" not in caplog.text
+        assert _review_state(graph, fid2) == ("reject", "manual", True)
+        with closing(_app_conn()) as conn:
+            pg_pt2 = record_serve.read_node(
+                conn, org_id=tenant[0], graph_id=tenant[1], label="Point", key=fid2,
+            )
+        assert pg_pt2 is not None
+        assert (pg_pt2.get("dedup_reviewed"), pg_pt2.get("dedup_target_id"), pg_pt2.get("reviewed")) == (
+            "reject", "manual", True,
+        )
+
+        # Now run a second race where reject commits strictly BEFORE the merge's locked PG check.
+        fid3 = _add_point(graph, "Elm retry limit is 3 tries.", SRC_B)
+        sid3 = _add_point(graph, "Elm retry limit is 3 tries.", SRC_A, confidence=0.65)
+        pts3, _ = mc._load_reconciliation_points(graph._get_proj(), ids=[sid3, fid3])
+        by_id3 = {p["id"]: p for p in pts3}
+        injected = []
+
+        def reject_before_pg_check(point_id, cas, **kw):
+            if kw.get("pg_conn") is None and not injected:
+                injected.append(True)
+                ok = orig_check(point_id, cas, **kw)
+                second._update_point(
+                    fid3,
+                    dedup_reviewed="reject",
+                    dedup_target_id="manual-veto",
+                    reviewed=True,
+                )
+                return ok
+            return orig_check(point_id, cas, **kw)
+
+        monkeypatch.setattr(graph, "_check_fold_cas_record", reject_before_pg_check)
+        with caplog.at_level(logging.WARNING):
+            veto_res = graph._update_point(
+                fid3,
+                _cas={
+                    "survivor_id": sid3,
+                    "survivor": by_id3[sid3],
+                    "folded": by_id3[fid3],
+                },
+                dedup_reviewed="merge",
+                dedup_target_id=sid3,
+                reviewed=True,
+            )
+        assert injected == [True]
+        assert veto_res == {}
+        assert _review_state(graph, fid3) == ("reject", "manual-veto", True)
+        with closing(_app_conn()) as conn:
+            pg_pt = record_serve.read_node(
+                conn, org_id=tenant[0], graph_id=tenant[1], label="Point", key=fid3,
+            )
+        assert pg_pt is not None
+        assert (pg_pt.get("dedup_reviewed"), pg_pt.get("dedup_target_id"), pg_pt.get("reviewed")) == (
+            "reject", "manual-veto", True,
+        )
+        assert dict(monitoring.metrics().get("record_write_failures") or {}) == before_failures
+        assert "RECORD_WRITES_LOST" not in caplog.text
+    finally:
+        second.close()
         graph.close()

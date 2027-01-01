@@ -3242,8 +3242,8 @@ class RecordWriter:
                     cache_key=seeded_cache_key,
                 )
         except Exception as exc:
+            from ._record_errors import _AppendVetoedError
             from .connectors.analytic_base import StaleSourceRevisionError
-            from .log import _AppendVetoedError
 
             if isinstance(exc, (StaleSourceRevisionError, _AppendVetoedError)):
                 if opened is not None:
@@ -6312,9 +6312,10 @@ def write_live_record(record: Mapping[str, Any], *,
             return replace(write, last_seq=write.first_seq - 1)
         return write
     except Exception as exc:
+        from ._record_errors import _AppendVetoedError
         from .connectors.analytic_base import StaleSourceRevisionError
 
-        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
+        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError, _AppendVetoedError)):
             if connection is not None:
                 with contextlib.suppress(Exception):
                     connection.rollback()

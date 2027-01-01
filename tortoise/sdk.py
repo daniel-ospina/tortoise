@@ -26234,7 +26234,13 @@ class TortoiseSDK:
         return removed
 
     def _check_fold_cas_record(
-        self, point_id: str, cas: Mapping[str, Any],
+        self,
+        point_id: str,
+        cas: Mapping[str, Any],
+        *,
+        pg_conn: Any = None,
+        pg_org_id: str | None = None,
+        pg_graph_id: str | None = None,
     ) -> tuple[bool, dict[str, Any] | None]:
         """Verify the durable record still matches a fold CAS before mutating."""
         from pathlib import Path
@@ -26247,7 +26253,10 @@ class TortoiseSDK:
 
         if "survivor_id" in cas:
             sid = str(cas["survivor_id"])
-            rec = _record_point_props(self, [point_id, sid])
+            rec = _record_point_props(
+                self, [point_id, sid],
+                pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+            )
             if point_id in rec:
                 rec_fid = rec[point_id]
                 rec_state = (
@@ -26267,6 +26276,9 @@ class TortoiseSDK:
                     rec_state,
                     prior_state,
                     advisory_candidate=bool(folded.get("dedup_candidate")),
+                    pg_conn=pg_conn,
+                    pg_org_id=pg_org_id,
+                    pg_graph_id=pg_graph_id,
                 ):
                     return False, {"id": point_id, "state": rec_state, "prior": prior_state}
             if sid in rec:
@@ -26286,7 +26298,10 @@ class TortoiseSDK:
                     return False, {"id": sid, "state": surv_state, "prior": surv_prior}
             return True, None
         if "exact" in cas and "record_expected_merge_target" in cas:
-            rec = _record_point_props(self, [point_id])
+            rec = _record_point_props(
+                self, [point_id],
+                pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+            )
             if point_id in rec:
                 rec_fid = rec[point_id]
                 rec_state = (
@@ -26298,7 +26313,10 @@ class TortoiseSDK:
                     return False, {"id": point_id, "state": rec_state}
             return True, None
         if cas.get("dedup_reviewed") == "merge" and "dedup_target_id" in cas:
-            rec = _record_point_props(self, [point_id])
+            rec = _record_point_props(
+                self, [point_id],
+                pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+            )
             if point_id in rec:
                 rec_fid = rec[point_id]
                 rec_state = (
@@ -26319,6 +26337,7 @@ class TortoiseSDK:
                     write_sink: list | None = None,
                     _defer_graph_events: list | None = None,
                     _before_durable_write: Any = None,
+                    _pg_lock_point_ids: Sequence[str] | None = None,
                     **extra) -> bool | None:
         """Unified event emission: JSONL rebuild log (#548) + graph event store (#432).
 
@@ -26798,14 +26817,33 @@ class TortoiseSDK:
             if _before_durable_write is not None:
                 from contextlib import ExitStack
 
-                from .log import _AppendVetoedError, _use_append_pre_write_guard
+                from ._record_errors import _AppendVetoedError
+                from .log import _use_append_pre_write_guard
                 from .record_writer import (
                     _ANALYTIC_PRE_REPLAY_GUARD,
+                    _seed_savepoint_supported,
                     _use_analytic_pre_replay_guard,
                 )
 
                 _target_event_id = event.get("event_id")
                 _append_checked = [False]
+                _lock_ids = tuple(
+                    sorted(
+                        {
+                            str(pid)
+                            for pid in (
+                                _pg_lock_point_ids
+                                if _pg_lock_point_ids is not None
+                                else (
+                                    [id]
+                                    if type_ == "PointRevised" and isinstance(id, str) and id
+                                    else ()
+                                )
+                            )
+                            if isinstance(pid, str) and pid
+                        }
+                    )
+                )
 
                 def _append_guard(ev: Any) -> bool:
                     if not isinstance(ev, Mapping) or ev.get("event_id") != _target_event_id:
@@ -26825,8 +26863,31 @@ class TortoiseSDK:
                     if not _append_checked[0] and any(
                         isinstance(r, Mapping) and r.get("event_id") == _target_event_id
                         for r in records
-                    ) and not _before_durable_write():
-                        raise _AppendVetoedError("durable replay vetoed by pre-write guard")
+                    ):
+                        _real_pg = _seed_savepoint_supported(target)
+                        if _real_pg and _lock_ids:
+                            from .record_projection import scope_connection
+
+                            _lock_cur = scope_connection(target, org_id)
+                            try:
+                                _lock_cur.execute(
+                                    "SELECT node_key FROM public.point "
+                                    "WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s) "
+                                    "ORDER BY node_key ASC FOR UPDATE",
+                                    (org_id, graph_id, list(_lock_ids)),
+                                )
+                                _lock_cur.fetchall()
+                            finally:
+                                with contextlib.suppress(Exception):
+                                    _lock_cur.close()
+                        if _real_pg and getattr(_before_durable_write, "_accepts_pg_conn", False):
+                            _guard_ok = bool(_before_durable_write(
+                                pg_conn=target, pg_org_id=org_id, pg_graph_id=graph_id,
+                            ))
+                        else:
+                            _guard_ok = bool(_before_durable_write())
+                        if not _guard_ok:
+                            raise _AppendVetoedError("durable replay vetoed by pre-write guard")
 
                 with ExitStack() as _guard_stack:
                     _guard_stack.enter_context(_use_append_pre_write_guard(_append_guard))
@@ -26865,8 +26926,8 @@ class TortoiseSDK:
                     project=self._write_record_projection,
                     scope_label="sdk._emit_event")
         except Exception as exc:
+            from ._record_errors import _AppendVetoedError
             from .connectors.analytic_base import StaleSourceRevisionError
-            from .log import _AppendVetoedError
             from .record_writer import _RetryableAnalyticTxError
 
             if isinstance(exc, _AppendVetoedError):
@@ -37667,12 +37728,20 @@ class TortoiseSDK:
                 return {}
             _record_conflict: list[dict[str, Any]] = []
 
-            def _guard_durable_write() -> bool:
-                ok_now, conflict_now = self._check_fold_cas_record(id, _cas)
+            def _guard_durable_write(
+                pg_conn: Any = None,
+                pg_org_id: str | None = None,
+                pg_graph_id: str | None = None,
+            ) -> bool:
+                ok_now, conflict_now = self._check_fold_cas_record(
+                    id, _cas, pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+                )
                 if not ok_now and conflict_now is not None:
                     _record_conflict.append(conflict_now)
                     return False
                 return True
+
+            _guard_durable_write._accepts_pg_conn = True  # type: ignore[attr-defined]
 
             if _sync_state["skos_events"]:
                 _committed, _failed_cids = self._commit_skos_tag_events(
@@ -37684,6 +37753,9 @@ class TortoiseSDK:
                 "PointRevised", id=id, write_sink=(_ws := []),
                 _skos_inferred=["kind"] if _upd_kcid else None,
                 _before_durable_write=_guard_durable_write,
+                _pg_lock_point_ids=(
+                    (id, str(_cas["survivor_id"])) if "survivor_id" in _cas else (id,)
+                ),
                 new_content=props.get("content"), **emit_props,
             )
             if _record_conflict:

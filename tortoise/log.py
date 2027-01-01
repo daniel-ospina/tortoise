@@ -54,10 +54,7 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-
-class _AppendVetoedError(RuntimeError):
-    """Raised when a pre-write CAS guard vetoes a journal append under lock."""
-
+from ._record_errors import _AppendVetoedError
 
 _APPEND_PRE_WRITE_GUARD: contextvars.ContextVar[Callable[[Any], bool] | None] = (
     contextvars.ContextVar("tortoise_append_pre_write_guard", default=None)
