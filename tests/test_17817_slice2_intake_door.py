@@ -496,12 +496,41 @@ def test_accept_pending_slots_are_per_tenant_and_expire(
     tok = ha._reserve_capture_intake_accept(ORG_ID)
     ha._release_capture_intake_accept(tok)
     # Stale reservations expire, so a permanently stuck worker cannot hold the
-    # door shut forever.
+    # door shut forever — and ANY tenant's reserve prunes the dead key
+    # (review P3: no process-lifetime dict entry per churned org).
     stale = time.monotonic() - ha._CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S - 5.0
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {
         "org_other": [(t, stale) for t in tokens]})
-    fresh = ha._reserve_capture_intake_accept("org_other")
+    fresh = ha._reserve_capture_intake_accept("org_third")
     ha._release_capture_intake_accept(fresh)
+    assert "org_other" not in ha._CAPTURE_INTAKE_ACCEPT_PENDING, (
+        "an expired tenant key survived another tenant's reserve")
+    assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}
+
+
+def test_request_cancellation_cancels_a_queued_accept(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancelled request must not leave its QUEUED accept to stage a row."""
+    import concurrent.futures as cf
+
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", ci.IntakeCounters())
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING", {})
+    fut = cf.Future()  # never started, never completes — a queued work item
+    monkeypatch.setattr(
+        ha, "_submit_off_loop", lambda _executor, _fn, *_a, **_k: fut)
+
+    async def _drive():
+        task = asyncio.ensure_future(ha._capture_accept_record_bounded(
+            _org(), _payload("s-queued-cancel"), None))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_drive())
+    assert fut.cancelled(), (
+        "a cancelled request left its queued accept future alive to run later")
 
 
 def test_unbound_request_still_uses_the_full_transport_budget(

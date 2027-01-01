@@ -3960,6 +3960,16 @@ def _reserve_capture_intake_accept(org_id: str) -> str:
     with _CAPTURE_INTAKE_ACCEPT_PENDING_LOCK:
         now = time.monotonic()
         cut = now - _CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S
+        # #17989 review P3: prune EVERY tenant's expired reservations here, not
+        # only this key's — a permanently stuck worker (or a tenant that stops
+        # calling) must not leak a dead dict entry for the process lifetime.
+        for other in list(_CAPTURE_INTAKE_ACCEPT_PENDING):
+            live_other = [e for e in _CAPTURE_INTAKE_ACCEPT_PENDING[other]
+                          if e[1] > cut]
+            if live_other:
+                _CAPTURE_INTAKE_ACCEPT_PENDING[other] = live_other
+            else:
+                _CAPTURE_INTAKE_ACCEPT_PENDING.pop(other, None)
         live = [e for e in _CAPTURE_INTAKE_ACCEPT_PENDING.get(key, ())
                 if e[1] > cut]
         if len(live) >= _CAPTURE_INTAKE_ACCEPT_MAX_PENDING:
@@ -3996,9 +4006,15 @@ async def _capture_accept_record_bounded(org: dict, payload: dict, request):
       and whose backlog is the saturation itself, and never the capture pools
       (`_CAPTURE_EXECUTOR` runs long extractions, `_CAPTURE_WRITE_EXECUTOR` a
       capture burst);
-    * the lane's PENDING work is bounded (`_CAPTURE_INTAKE_ACCEPT_MAX_PENDING`),
-      so a hung store or an abandoned accept cannot retain unbounded payloads —
-      a full lane refuses fast with the typed retryable 503 (review P2);
+    * the lane's PENDING work is bounded PER TENANT
+      (`_CAPTURE_INTAKE_ACCEPT_MAX_PENDING`, expiring after
+      `_CAPTURE_INTAKE_ACCEPT_PENDING_TTL_S`), so a hung store or an abandoned
+      accept cannot retain unbounded payloads and one tenant's stalled retries
+      cannot consume another tenant's pending allowance — a full lane refuses
+      fast with the typed retryable 503 (review P2/P3). The two WORKER threads
+      are still process-wide: a tenant whose store hangs can occupy both and
+      every other tenant's accept then bounds out with `accept_budget_exceeded`
+      (retryable, safe direction) for as long as the hang lasts.
     * the wait is bounded by what is LEFT of the transport budget (minus a
       reserve); with no bound binding (a direct caller, a test) it uses the FULL
       transport budget — an absent middleware must not silently disable the
@@ -4044,7 +4060,15 @@ async def _capture_accept_record_bounded(org: dict, payload: dict, request):
     # `asyncio.wait` only raises CancelledError when THIS request is cancelled
     # (it propagates naturally); an inner future cancellation surfaces through
     # `task.result()` below and is converted to the typed 503.
-    done, _ = await asyncio.wait({task}, timeout=budget)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=budget)
+    except asyncio.CancelledError:
+        # #17989 review P3: the request is gone — do not let its QUEUED accept
+        # run later and stage a row for a request that never got a 202. Only a
+        # never-started future cancels; a running one may still land (stated
+        # residual above).
+        cfut.cancel()
+        raise
     if not done:
         cfut.cancel()  # only succeeds if it never started; running keeps going
         raise _IntakeAcceptRefused(
