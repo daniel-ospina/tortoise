@@ -104,7 +104,7 @@ DOC = ROOT / "docs" / "product" / "sdk-surface-declaration.md"
 # same PR. MEASURED here with `tools/sdk_surface.py --check` and
 # `tools/sdk_surface_declaration.py show` (`live on TortoiseSDK 39`), not carried over.
 # 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
-DECLARED_COUNT = 36
+DECLARED_COUNT = 48
 
 
 def _declaration() -> dict:

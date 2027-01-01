@@ -36,7 +36,9 @@ CORE_TOOLS: tuple[str, ...] = (
     "tortoise_admin_tool",
 )
 
-TOOLSETS: tuple[str, ...] = ("author", "decide", "history", "workspace")
+TOOLSETS: tuple[str, ...] = (
+    "author", "decide", "history", "workspace", "reconcile", "attention",
+)
 
 
 def _err(message: str, code: str | None = None, **extra: Any) -> dict:
@@ -1731,6 +1733,207 @@ def set_source_trust(url: str, tier: str | None = None,
         return _exc_err(exc)
 
 
+# ── reconcile toolset (#17545, AD-6i / AD-5) ────────────────────────────────
+
+def _workspace_location() -> tuple[str | None, bool]:
+    try:
+        from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_graph_id, _current_org_id
+        org_id = _current_org_id.get()
+        return _current_graph_id.get(), bool(org_id and org_id != SELFHOST_ORG_ID)
+    except Exception:
+        return None, False
+
+
+def list_merge_candidates(candidate_type: str = "entity", limit: int = 50,
+                          graph: str | None = None) -> Any:
+    """Entity and content dedup queue (read-only)."""
+    sdk = _sdk()
+    try:
+        res = _call(sdk.list_merge_candidates,
+                    candidate_type=candidate_type, limit=limit)
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def list_link_suggestions(kind: str = "all", mode: str = "both",
+                          scope: str | None = None, limit: int = 20,
+                          threshold: float | None = None,
+                          graph: str | None = None) -> Any:
+    """Missing/stale link suggestions and cross-source vector pairs (read-only)."""
+    sdk = _sdk()
+    try:
+        res = _call(sdk.list_link_suggestions, kind=kind, mode=mode,
+                    scope=scope, limit=limit, threshold=threshold)
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def list_drift(limit: int = 50, graph: str | None = None) -> Any:
+    """Caller-visible canonical drift queue with symmetric evidence counts."""
+    sdk = _sdk()
+    try:
+        graph_id, hosted = _workspace_location()
+        res = _call(sdk.list_drift, limit=limit, graph_id=graph_id,
+                    hosted=hosted)
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def review_reconciliation(limit: int = 10, graph: str | None = None) -> Any:
+    """Unified summary of merge candidates plus active canonical drift."""
+    sdk = _sdk()
+    try:
+        graph_id, hosted = _workspace_location()
+        res = _call(sdk.review_reconciliation, limit=limit,
+                    graph_id=graph_id, hosted=hosted)
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def add_drift_evidence(entity_id: str, stance: str, text: str,
+                       source_url: str | None = None,
+                       source_kind: str = "document",
+                       tier: str | None = None,
+                       observed_at: str | None = None,
+                       graph: str | None = None) -> Any:
+    """Attach confirming or contradicting probabilistic evidence to a canonical record."""
+    m = _server()
+    sdk = _sdk()
+    try:
+        res = m._safe(
+            m._quota_gated(sdk.add_drift_evidence, "points", abuse_weight=1),
+            entity_id, stance=stance, text=text, source_url=source_url,
+            source_kind=source_kind, tier=tier, observed_at=observed_at,
+        )
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def corroborate_supersession(old_id: str, new_id: str,
+                             sources: Any = None, verifications: int = 0,
+                             challenge_is_decision: bool = False,
+                             graph: str | None = None) -> Any:
+    """Attach corroborating/contesting evidence to a supersession candidate."""
+    m = _server()
+    sdk = _sdk()
+    try:
+        res = m._safe(
+            sdk.corroborate_supersession, old_id, new_id,
+            sources=list(sources or []), verifications=verifications,
+            challenge_is_decision=challenge_is_decision,
+        )
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def triage_drift(entity_id: str, action: str, reason: str | None = None,
+                 graph: str | None = None) -> Any:
+    """Reversible drift triage: snooze, dismiss or restore."""
+    m = _server()
+    sdk = _sdk()
+    try:
+        res = m._safe(sdk.triage_drift, entity_id, action=action,
+                      reason=reason)
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def merge_entities(candidate_id: str, action: str = "merge",
+                   target_id: str | None = None,
+                   graph: str | None = None) -> Any:
+    """Approve or reject a merge candidate with MergeReceipt provenance (admin)."""
+    m = _server()
+    sdk = _sdk()
+    try:
+        res = m._safe(
+            m._quota_gated(sdk.merge_entities, "points"),
+            candidate_id, action=action, target_id=target_id,
+        )
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def unmerge_entity(merged_id: str | None = None,
+                   merge_id: str | None = None,
+                   dry_run: bool = False,
+                   confirmation: str | None = None,
+                   graph: str | None = None) -> Any:
+    """2-step preview-confirm reversible unmerge (admin; AD-5)."""
+    m = _server()
+    sdk = _sdk()
+    try:
+        graph_id, hosted = _workspace_location()
+        res = m._safe(
+            sdk.unmerge_entity, merged_id, merge_id=merge_id,
+            dry_run=dry_run, confirmation=confirmation,
+            graph_id=graph_id, hosted=hosted,
+        )
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def writeback_drift(entity_id: str, reason: str | None = None,
+                    dry_run: bool = False,
+                    confirmation: str | None = None,
+                    graph: str | None = None) -> Any:
+    """2-step preview-confirm external drift writeback (admin)."""
+    m = _server()
+    sdk = _sdk()
+    try:
+        graph_id, hosted = _workspace_location()
+        res = m._safe(
+            sdk.writeback_drift, entity_id, reason=reason, dry_run=dry_run,
+            confirmation=confirmation, graph_id=graph_id, hosted=hosted,
+        )
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+# ── attention toolset (#17545, AD-5) ────────────────────────────────────────
+
+def list_attention_items(limit: int = 5, include_snoozed: bool = False,
+                         graph: str | None = None) -> Any:
+    """Daily capped, VOI-ranked optional human-confirmation Attention items."""
+    sdk = _sdk()
+    try:
+        graph_id, hosted = _workspace_location()
+        res = _call(sdk.list_attention_items, limit=limit,
+                    include_snoozed=include_snoozed, graph_id=graph_id,
+                    hosted=hosted)
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
+def confirm_or_snooze_attention(item_id: str, action: str = "confirm",
+                                days: int = 14,
+                                target_id: str | None = None,
+                                graph: str | None = None) -> Any:
+    """Confirm or snooze one Attention item, closing the feedback loop."""
+    m = _server()
+    sdk = _sdk()
+    try:
+        graph_id, hosted = _workspace_location()
+        res = m._safe(
+            m._quota_gated(sdk.confirm_or_snooze_attention, "points"),
+            item_id, action=action, days=days, target_id=target_id,
+            graph_id=graph_id, hosted=hosted,
+        )
+        return res if _is_safe_error(res) else _strip_payload(res)
+    except Exception as exc:
+        return _exc_err(exc)
+
+
 # ── Schemas (flattened, union-free, with real enums) ─────────────────────────
 
 def _s(desc: str, **extra: Any) -> dict:
@@ -1827,7 +2030,7 @@ CORE_PARAMETERS: dict[str, dict] = {
     }),
     "tortoise_discover_tools": _schema({
         "query": _s("Search deferred tools."),
-        "domain": _enum("Domain toolset.", ("author", "decide", "history", "workspace")),
+        "domain": _enum("Domain toolset.", ("author", "decide", "history", "workspace", "reconcile", "attention")),
     }),
     "tortoise_read_tool": _schema({
         "name": _s("Deferred read tool name."),
@@ -2052,6 +2255,85 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "score": _n("Assessment score 0..1."),
                           "rationale": _s("Why this assessment."),
                           "graph": GRAPH_PROP}, ["url"]), set_source_trust),
+    # reconcile (#17545, AD-6i / AD-5)
+    DeferredTool("list_merge_candidates", "reconcile", "read",
+                 "Entity and content dedup review queue (read-only; never writes).",
+                 _schema({"candidate_type": _enum("Candidate queue.", ("entity", "content", "both"), default="entity"),
+                          "limit": _i("Maximum rows.", default=50),
+                          "graph": GRAPH_PROP}), list_merge_candidates),
+    DeferredTool("list_link_suggestions", "reconcile", "read",
+                 "Missing/stale link suggestions plus cross-source vector pairs (read-only).",
+                 _schema({"kind": _enum("Suggestion arm.", ("all", "connections", "cross_lens"), default="all"),
+                          "mode": _enum("Connections mode.", ("add", "prune", "both"), default="both"),
+                          "scope": _s("Optional focus topic or point id."),
+                          "limit": _i("Maximum rows per arm.", default=20),
+                          "threshold": _n("Optional similarity threshold 0..1."),
+                          "graph": GRAPH_PROP}), list_link_suggestions),
+    DeferredTool("list_drift", "reconcile", "read",
+                 "Caller-visible canonical drift queue with confirming and contradicting evidence counts.",
+                 _schema({"limit": _i("Maximum rows.", default=50),
+                          "graph": GRAPH_PROP}), list_drift),
+    DeferredTool("review_reconciliation", "reconcile", "read",
+                 "Unified summary of merge candidates and active canonical drift for review.",
+                 _schema({"limit": _i("Maximum rows per section.", default=10),
+                          "graph": GRAPH_PROP}), review_reconciliation),
+    DeferredTool("add_drift_evidence", "reconcile", "write",
+                 "Attach confirming or contradicting weak evidence with provenance to a canonical record.",
+                 _schema({"entity_id": _s("Canonical entity id."),
+                          "stance": _enum("Evidence direction.", ("confirms", "contradicts")),
+                          "text": _s("Evidence statement."),
+                          "source_url": _s("Optional provenance URL."),
+                          "source_kind": _s("Source kind (default document)."),
+                          "tier": _enum("Credibility tier.", ("T0", "T1", "T2", "T3", "T4")),
+                          "observed_at": _s("Optional ISO-8601 observation time."),
+                          "graph": GRAPH_PROP}, ["entity_id", "stance", "text"]), add_drift_evidence),
+    DeferredTool("corroborate_supersession", "reconcile", "write",
+                 "Attach corroborating or contesting evidence to a probabilistic supersession candidate.",
+                 _schema({"old_id": _s("Current/predecessor node id."),
+                          "new_id": _s("Proposed successor node id."),
+                          "sources": _arr("Source URLs or ids corroborating the challenge."),
+                          "verifications": _i("Independent verification count.", default=0),
+                          "challenge_is_decision": _b("Challenge is an explicit decision.", default=False),
+                          "graph": GRAPH_PROP}, ["old_id", "new_id"]), corroborate_supersession),
+    DeferredTool("triage_drift", "reconcile", "write",
+                 "Reversible drift triage: snooze, dismiss or restore.",
+                 _schema({"entity_id": _s("Canonical entity id."),
+                          "action": _enum("Triage action.", ("snooze", "dismiss", "restore")),
+                          "reason": _s("Optional audit reason."),
+                          "graph": GRAPH_PROP}, ["entity_id", "action"]), triage_drift),
+    DeferredTool("merge_entities", "reconcile", "admin",
+                 "Approve or reject a merge candidate, preserving MergeReceipt provenance (admin).",
+                 _schema({"candidate_id": _s("Candidate entity id."),
+                          "action": _enum("Merge verdict.", ("merge", "reject"), default="merge"),
+                          "target_id": _s("Optional explicit survivor id."),
+                          "graph": GRAPH_PROP}, ["candidate_id"]), merge_entities),
+    DeferredTool("unmerge_entity", "reconcile", "admin",
+                 "2-step preview-confirm reversible unmerge with never_merge guard (admin; AD-5).",
+                 _schema({"merged_id": _s("Merged entity id (or pass merge_id)."),
+                          "merge_id": _s("Recorded merge id (optional selector)."),
+                          "dry_run": _b("Preview only.", default=False),
+                          "confirmation": _s("Confirmation token from the preview call."),
+                          "graph": GRAPH_PROP}), unmerge_entity),
+    DeferredTool("writeback_drift", "reconcile", "admin",
+                 "2-step preview-confirm external writeback for a canonical drift item (admin).",
+                 _schema({"entity_id": _s("Canonical entity id."),
+                          "reason": _s("Optional audit reason."),
+                          "dry_run": _b("Preview only.", default=False),
+                          "confirmation": _s("Confirmation token from the preview call."),
+                          "graph": GRAPH_PROP}, ["entity_id"]), writeback_drift),
+    # attention (#17545, AD-5)
+    DeferredTool("list_attention_items", "attention", "read",
+                 "High-VOI optional human-confirmation Attention items, capped at 5 per day.",
+                 _schema({"limit": _i("Maximum cards (capped at 5).", default=5),
+                          "include_snoozed": _b("Include snoozed items.", default=False),
+                          "graph": GRAPH_PROP}), list_attention_items),
+    DeferredTool("confirm_or_snooze_attention", "attention", "write",
+                 "Confirm or snooze one Attention item, closing the feedback loop.",
+                 _schema({"item_id": _s("Attention item id."),
+                          "action": _enum("Attention action.", ("confirm", "snooze"), default="confirm"),
+                          "days": _i("Snooze days when action='snooze'.", default=14),
+                          "target_id": _s("Optional candidate target for an entity hold."),
+                          "graph": GRAPH_PROP}, ["item_id"]), confirm_or_snooze_attention),
 )
 
 DEFERRED_TOOLS: dict[str, DeferredTool] = {t.name: t for t in _DEFERRED}

@@ -969,13 +969,14 @@ def _record_only_supersession(sdk, label, meta, denial):
         "supersessionChallengeId": meta["transition_id"],
         "supersessionUpdatedAt": meta["updated_at"],
     }
+    persisted_sources_json = meta.get("persisted_sources_json") or meta["sources_json"]
     outgoing = {
         **shared,
         "supersessionCandidateId": new_id,
         "supersessionLLR": meta["llr"],
         "supersessionConfidence": meta["confidence"],
         "supersessionRatio": meta["ratio"],
-        "supersessionSources": meta["sources_json"],
+        "supersessionSources": persisted_sources_json,
         "supersessionVerifications": meta["verifications"],
     }
     if old.get("supersessionPriorStatus") is None:
@@ -989,7 +990,7 @@ def _record_only_supersession(sdk, label, meta, denial):
         if new.get("supersessionCandidateId") is None:
             incoming.update(shared)
             if not settled:
-                incoming["supersessionSources"] = meta["sources_json"]
+                incoming["supersessionSources"] = persisted_sources_json
     if settled:
         outgoing.update(supersessionLockedIn=False, supersessionLockedInBy=None)
         incoming["supersessionLockedIn"] = bool(new.get("supersessionLockedIn"))
@@ -1031,6 +1032,8 @@ def evaluate_and_record_supersession(
         (preserving ``old_id`` as live) and returns the structured payload.
     """
     proj = sdk._get_proj()
+    vis_set = current_ep_visibility_scope()
+    has_scope = visibility is not None or vis_set is not None
     old_res = _resolve_node(proj, old_id)
     old_gid = old_res[0] if old_res is not None else None
     old_props = old_res[2] if old_res is not None else {}
@@ -1040,7 +1043,15 @@ def evaluate_and_record_supersession(
         old_gid is not None and new_gid is not None and old_gid == new_gid
     ):
         raise ValueError("Supersession: old_id and new_id resolve to the same node")
-    grounding, target_locked_in = fetch_node_grounding(proj, old_id, _node_gid=old_gid)
+    if has_scope:
+        for _raw, _res in ((old_id, old_res), (new_id, new_res)):
+            if _res is not None and not _is_visible_to_caller(
+                str(_res[3]), visibility=visibility, vis_set=vis_set
+            ):
+                raise ValueError(f"Supersession target not found: {_raw!r}")
+    grounding, target_locked_in = fetch_node_grounding(
+        proj, old_id, _node_gid=old_gid, visibility=visibility, vis_set=vis_set
+    )
     if label == "Event":
         _event_predecessor_guard(old_id, old_props)
         _event_successor_guard(proj, old_id, new_id, old_props=old_props, old_gid=old_gid)
@@ -1060,8 +1071,31 @@ def evaluate_and_record_supersession(
         prior_sources = _parse_stored_sources(old_props.get("supersessionSources"))
         prior_verifications = int(old_props.get("supersessionVerifications") or 0)
 
-    new_sources = fetch_node_sources(proj, new_id, _node_gid=new_gid)
-    merged_sources = _dedup_sources([*prior_sources, *new_sources, *list(extra_sources or ())])
+    def _source_key_of(source: Any) -> str:
+        if isinstance(source, Mapping):
+            return str(source.get("id") or source.get("url") or "")
+        return str(source or "").strip()
+
+    def _source_visible(source: Any) -> bool:
+        if not has_scope:
+            return True
+        return _is_visible_to_caller(
+            _source_key_of(source), visibility=visibility, vis_set=vis_set
+        )
+
+    prior_visible = [src for src in prior_sources if _source_visible(src)]
+    new_sources = fetch_node_sources(
+        proj, new_id, _node_gid=new_gid, visibility=visibility, vis_set=vis_set
+    )
+    extra_visible = [
+        src for src in list(extra_sources or ()) if _source_visible(src)
+    ]
+    merged_sources = _dedup_sources([*prior_visible, *new_sources, *extra_visible])
+    # Preserve prior evidence hidden from the active caller scope so a scoped
+    # write never deletes unseen state; only visible additions are merged in.
+    persisted_sources = _dedup_sources(
+        [*prior_sources, *new_sources, *extra_visible]
+    )
     total_verifications = prior_verifications + max(0, int(extra_verifications or 0))
 
     evaluation = evaluate_supersession_band(
@@ -1076,15 +1110,20 @@ def evaluate_and_record_supersession(
     transition_id = make_transition_id(old_id, new_id)
     now = _now_iso()
     sources_json = _serialize_sources(merged_sources)
+    persisted_sources_json = _serialize_sources(persisted_sources)
     prior_status = str(old_props.get("status") or "live")
     downstream_review = (
-        _decision_downstream_review(proj, old_id, visibility=visibility, _node_gid=old_gid)
+        _decision_downstream_review(
+            proj, old_id, visibility=visibility, vis_set=vis_set, _node_gid=old_gid
+        )
         if label == "Event" else []
     )
 
     metadata = {
         **evaluation, "transition_id": transition_id, "old_id": old_id, "new_id": new_id,
-        "sources_json": sources_json, "updated_at": now, "actor_id": actor_id,
+        "sources_json": sources_json,
+        "persisted_sources_json": persisted_sources_json,
+        "updated_at": now, "actor_id": actor_id,
         "prior_status": prior_status,
         "needs_review": [item["id"] for item in downstream_review],
         "needs_review_details": downstream_review,
@@ -1121,7 +1160,7 @@ def evaluate_and_record_supersession(
                 "llr": evaluation["llr"],
                 "conf": evaluation["confidence"],
                 "ratio": evaluation["ratio"],
-                "sources": sources_json,
+                "sources": persisted_sources_json,
                 "verifs": total_verifications,
                 "now": now,
                 "prior_status": prior_status,
@@ -1146,7 +1185,7 @@ def evaluate_and_record_supersession(
                 "old_id": old_id,
                 "band": evaluation["band"],
                 "tid": transition_id,
-                "sources": sources_json,
+                "sources": persisted_sources_json,
                 "now": now,
             },
         )
@@ -1270,7 +1309,11 @@ def stamp_settled_supersession(
                 "conf": float(meta.get("confidence") or 0.95),
                 "ratio": (float(meta["ratio"])
                           if meta.get("ratio") is not None else 1.0),
-                "sources": str(meta.get("sources_json") or "[]"),
+                "sources": str(
+                    meta.get("persisted_sources_json")
+                    or meta.get("sources_json")
+                    or "[]"
+                ),
                 "verifs": int(meta.get("verifications") or 0),
                 "now": now,
                 "locked_in": bool(locked_in),
@@ -1340,6 +1383,8 @@ def corroborate_supersession(
     stopping threshold, settles it cleanly through the canonical SDK write path.
     """
     proj = sdk._get_proj()
+    vis_set = current_ep_visibility_scope()
+    has_scope = visibility is not None or vis_set is not None
     old_res = _resolve_node(proj, old_id)
     if old_res is None:
         raise ValueError(f"Supersession target not found: {old_id!r}")
@@ -1348,6 +1393,11 @@ def corroborate_supersession(
     new_res = _resolve_node(proj, new_id)
     new_gid = new_res[0] if new_res is not None else None
     new_id = new_res[3] if new_res is not None else str(new_id)
+    if has_scope and (
+        not _is_visible_to_caller(old_id, visibility=visibility, vis_set=vis_set)
+        or not _is_visible_to_caller(new_id, visibility=visibility, vis_set=vis_set)
+    ):
+        raise ValueError("Supersession target not found")
 
     should_settle, payload = evaluate_and_record_supersession(
         sdk,

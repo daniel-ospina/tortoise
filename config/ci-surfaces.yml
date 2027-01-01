@@ -4526,6 +4526,9 @@ surfaces:
   # #17489: live canonical drift writers + normalization/schema contracts;
   # also in `carve_out:` because it builds per-test embedded stores.
   - test_17489_canonical_drift_live.py
+  # #17545 (AD-6i / AD-5): symmetric canonical drift evidence + deferred
+  # reconcile/attention MCP+SDK surfaces and 2-step admin mutations.
+  - test_17545_reconcile_attention.py
   - test_16971_fts_bloat_compaction.py
   - test_16987_spine_kind_hygiene.py
   - test_16988_sense_making_projection_status.py
@@ -15592,6 +15595,10 @@ carve_out:
 # per-test embedded `TortoiseSDK(db_path=…)` stores; mirror the carve-out
 # stem in tests/_embedded.TEST_NO_REDIRECT_STEMS and test_markers expected set.
 - test_17489_canonical_drift_live.py
+# #17545 (AD-6i / AD-5): symmetric canonical drift evidence + deferred
+# reconcile/attention MCP+SDK surfaces. Per-test embedded stores; mirror the
+# carve-out stem in tests/_embedded.TEST_NO_REDIRECT_STEMS and test_markers.
+- test_17545_reconcile_attention.py
 # #16978: per-test embedded `TortoiseSDK(db_path=…)` stores under a fixed
 # `team-16978` namespace, so a URI-set lane would redirect those constructions
 # onto the shared server graph (#5084 class). Routed here so the URI-unset
@@ -18813,6 +18820,7 @@ durations:
   test_website_seed.py: 74.0
   test_17486_messy_files_and_transcripts.py: 2.0  # new in #17486, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17488_hold_vetoed_reversible_unmerge.py: 2.0  # new in #17488, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_17545_reconcile_attention.py: 2.0  # new in #17545, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17511_cold_endpoint_doors.py: 2.0  # new in #17511, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_9879_atomic_point_write.py: 2.0  # new in #9879, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17583_agent_permissions.py: 2.0  # DEFAULT_FAST_WEIGHT pending JUnit census

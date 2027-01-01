@@ -741,7 +741,7 @@ def test_the_sdk_leg_exits_zero():
         cwd=ROOT, capture_output=True, text=True,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "37 SDK methods" in proc.stdout
+    assert "49 SDK methods" in proc.stdout
 
 
 def test_the_default_run_still_refuses_while_the_mcp_leg_differs():

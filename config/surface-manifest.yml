@@ -1,10 +1,10 @@
-# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 8 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 37 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
+# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 8 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 49 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
 #
 # ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface
 # as it exists today (`counts.sdk_public_methods`, derived — never typed into a comment)
 # because the required `surface-guard` job compares the live class against them and is run
 # from the BASE REF's copy — the set shrinks only when #4282 Phase 2 removes a method. The
-# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (37 names): a row
+# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (49 names): a row
 # with `approved: false` is migration backlog, not consent. `approved` is a DERIVED row
 # key, so a re-cut over a grown surface writes `approved: false` for the new method and
 # property 12 compares two identical derived values — green by construction. What reds an
@@ -42,6 +42,11 @@
 # surface grew 40 → 42 (41 methods + row 1 `Tortoise(...)`), while MCP
 # tools stayed unchanged at 29. Recorded in `docs/product/beta-sdk-surface.md`
 # rows 36-37.
+#
+# RAISED 36 → 48 (sdk_public_methods) on 2026-12-27 by #17545 (owner-approved
+# AD-6i / AD-5): the deferred reconcile (10) and attention (2) toolsets add twelve
+# public SDK methods and matching deferred MCP tools; the MCP core stays 8 and
+# the deferred-surface risk tiers are enforced by the three dispatchers.
 #
 # RAISED 28 → 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED
 # `tortoise_rank_options` — the read-only, decision-scoped ranking. This is the SECOND
@@ -309,7 +314,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: 04a88afead85aab6a3ecd6ab01fd353a22a8c61e
+cut_at_commit: b818eb1b36b09839cacdd6e94440a6cfb6ee57bf
 allowed_transforms:
 - _HTTPToolFilter
 - _MCPV2Transform
@@ -802,7 +807,7 @@ approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
   tools: 8
-  sdk_public_methods: 36
+  sdk_public_methods: 48
   retired: 0
   keyword_distribution:
     fetch: 2
@@ -811,7 +816,7 @@ counts:
     operate: 3
 high_water_counts:
   tools: 8
-  sdk_public_methods: 36
+  sdk_public_methods: 48
 retired: []
 rows:
 - name: tortoise_search
@@ -1022,6 +1027,29 @@ rows:
   approval: null
   class: agent-reachable
   cluster_canonical: null
+- name: sdk:add_drift_evidence
+  method: add_drift_evidence
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.add_drift_evidence.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
 - name: sdk:add_member
   method: add_member
   approved: true
@@ -1184,6 +1212,52 @@ rows:
   exemption: false
   approval: null
   class: agent-reachable
+- name: sdk:confirm_or_snooze_attention
+  method: confirm_or_snooze_attention
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.confirm_or_snooze_attention.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
+- name: sdk:corroborate_supersession
+  method: corroborate_supersession
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.corroborate_supersession.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
 - name: sdk:create_entity
   method: create_entity
   approved: true
@@ -1484,6 +1558,52 @@ rows:
   exemption: false
   approval: null
   class: internal
+- name: sdk:list_attention_items
+  method: list_attention_items
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.list_attention_items.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
+- name: sdk:list_drift
+  method: list_drift
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.list_drift.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
 - name: sdk:list_keys
   method: list_keys
   approved: true
@@ -1507,6 +1627,29 @@ rows:
   exemption: false
   approval: null
   class: no-caller-found
+- name: sdk:list_link_suggestions
+  method: list_link_suggestions
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.list_link_suggestions.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
 - name: sdk:list_members
   method: list_members
   approved: true
@@ -1553,6 +1696,29 @@ rows:
   exemption: false
   approval: null
   class: internal
+- name: sdk:list_merge_candidates
+  method: list_merge_candidates
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.list_merge_candidates.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
 - name: sdk:manage_choices
   method: manage_choices
   approved: true
@@ -1594,6 +1760,29 @@ rows:
   used_by: tooling, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: engine, other-tooling'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
+- name: sdk:merge_entities
+  method: merge_entities
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.merge_entities.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
   recommended_family: null
   proposed: false
   exemption: false
@@ -1714,6 +1903,29 @@ rows:
   exemption: false
   approval: null
   class: no-caller-found
+- name: sdk:review_reconciliation
+  method: review_reconciliation
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.review_reconciliation.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
 - name: sdk:revoke_key
   method: revoke_key
   approved: true
@@ -1783,6 +1995,52 @@ rows:
   exemption: false
   approval: null
   class: internal
+- name: sdk:triage_drift
+  method: triage_drift
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.triage_drift.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
+- name: sdk:unmerge_entity
+  method: unmerge_entity
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.unmerge_entity.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
 - name: sdk:update_knowledge
   method: update_knowledge
   approved: true
@@ -1847,6 +2105,29 @@ rows:
   used_by: tooling, docs
   recommendation: review
   reason: 'no MCP tool binds it; callers: engine, other-tooling, tenant-rest'
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: internal
+- name: sdk:writeback_drift
+  method: writeback_drift
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.writeback_drift.
+  dependency: 'reached by no registered MCP tool; caller categories: engine'
+  lifecycle: active
+  used_by: docs
+  recommendation: review
+  reason: 'no MCP tool binds it; callers: engine'
   recommended_family: null
   proposed: false
   exemption: false

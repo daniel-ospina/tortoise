@@ -1,0 +1,827 @@
+"""Contract and end-to-end proofs for #17545 (AD-6i, AD-5).
+
+Covers:
+  - symmetric probabilistic canonical drift evidence (confirming + contradicting)
+    moving reality_confidence both ways while officialState stays untouched;
+  - caller visibility scoping for drift/merge/attention surfaces;
+  - the deferred ``reconcile`` (10) and ``attention`` (2) MCP toolsets with
+    exact read/write/admin tier dispatch;
+  - 2-step preview-confirm ``unmerge_entity`` (with never_merge guard and
+    rebuild/EP replay) and ``writeback_drift``;
+  - public SDK parity for every deferred tool;
+  - Attention Stream daily cap, owner routing, confirm/snooze loop.
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from tests.test_13036_capstone_v2 import seeded as _capstone_seeded
+from tortoise.attention_stream import (
+    register_attention_source,
+    reset_attention_sources,
+)
+from tortoise.canonical_drift import (
+    encode_official_state,
+    register_canonical_system,
+    register_writeback_adapter,
+    reset_canonical_systems,
+    reset_writeback_adapters,
+    unregister_writeback_adapter,
+)
+from tortoise.consistency import check_consistency
+from tortoise.ep_visibility import ep_visibility_scope
+from tortoise.memory_consolidation import _upsert_clarify_item, compute_voi
+from tortoise.sdk import TortoiseSDK
+from tortoise.sense_making import SenseMakingNotFoundError
+
+seeded = _capstone_seeded
+
+
+@pytest.fixture(autouse=True)
+def _clean_registries():
+    reset_canonical_systems()
+    reset_writeback_adapters()
+    reset_attention_sources()
+    yield
+    reset_canonical_systems()
+    reset_writeback_adapters()
+    reset_attention_sources()
+
+
+def _days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+def _canonical_entity(sdk: TortoiseSDK, name: str, ext: str) -> str:
+    register_canonical_system("CRM 17545")
+    return sdk.create_entity(
+        "object", name, objectKind="core:Project",
+        canonicalSystem="CRM 17545", externalId=ext,
+        lastSyncedAt="2026-01-01T00:00:00+00:00",
+        officialState=encode_official_state({
+            "status": "open", "stage": "Negotiation", "amount": 50000,
+        }),
+    )["node"]["id"]
+
+
+def _raw_props(sdk: TortoiseSDK, eid: str) -> dict:
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n) WHERE n.id = $id RETURN properties(n) LIMIT 1",
+        params={"id": eid},
+    ).result_set
+    return dict(rows[0][0] or {}) if rows else {}
+
+
+def _graph_counts(sdk: TortoiseSDK) -> tuple[int, int]:
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (n) WITH count(n) AS nodes "
+        "MATCH ()-[r]->() RETURN nodes, count(r)"
+    ).result_set
+    return int(rows[0][0]), int(rows[0][1])
+
+
+# ── 1. Symmetric drift evidence ─────────────────────────────────────────────
+
+def test_symmetric_drift_evidence_moves_confidence_both_ways(seeded, monkeypatch):
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.test")
+    door, _s, sdk = seeded
+    eid = _canonical_entity(sdk, "Northwind 17545", "DEAL-17545-1")
+    official_before = _raw_props(sdk, eid)["officialState"]
+
+    obs = _days_ago(0.5)
+    _, contra = door.call("tortoise_write_tool", {
+        "name": "add_drift_evidence",
+        "arguments": {
+            "entity_id": eid, "stance": "contradicts",
+            "text": "Deal was cancelled by the customer",
+            "source_url": "https://evidence.example.test/contra-1",
+            "tier": "T1", "observed_at": obs,
+        },
+    })
+    assert not contra.get("error"), contra
+    conf_contra = contra["reality_confidence"]
+    assert contra["status"] == "drift"
+    assert contra["evidence_counts"] == {"contradicting": 1, "confirming": 0}
+    assert contra["official_state"] == {
+        "status": "open", "stage": "Negotiation", "amount": 50000,
+    }
+    assert _raw_props(sdk, eid)["officialState"] == official_before
+
+    _, confirm = door.call("tortoise_write_tool", {
+        "name": "add_drift_evidence",
+        "arguments": {
+            "entity_id": eid, "stance": "confirms",
+            "text": "Account confirmed the deal is still open",
+            "source_url": "https://evidence.example.test/confirm-1",
+            "tier": "T1", "observed_at": obs,
+        },
+    })
+    assert not confirm.get("error"), confirm
+    conf_both = confirm["reality_confidence"]
+    assert conf_both > conf_contra
+    assert confirm["evidence_counts"] == {"contradicting": 1, "confirming": 1}
+    assert confirm["status"] == "drift"
+    assert _raw_props(sdk, eid)["officialState"] == official_before
+
+    _, contra2 = door.call("tortoise_write_tool", {
+        "name": "add_drift_evidence",
+        "arguments": {
+            "entity_id": eid, "stance": "contradicts",
+            "text": "The customer churned and will not renew",
+            "source_url": "https://evidence.example.test/contra-2",
+            "tier": "T2", "observed_at": obs,
+        },
+    })
+    assert contra2["reality_confidence"] < conf_both
+    assert contra2["evidence_counts"] == {"contradicting": 2, "confirming": 1}
+    assert _raw_props(sdk, eid)["officialState"] == official_before
+
+    _, queue = door.call("tortoise_read_tool", {
+        "name": "list_drift", "arguments": {"limit": 50},
+    })
+    row = next(it for it in queue["items"] if it["entity_id"] == eid)
+    assert row["evidence_counts"] == {"contradicting": 2, "confirming": 1}
+    assert row["reality_confidence"] == contra2["reality_confidence"]
+    assert len(row["confirming_signals"]) == 1
+    assert len(row["contradicting_signals"]) == 2
+
+    # Clean entity + confirming-only signal stays clean and max-confidence.
+    clean = _canonical_entity(sdk, "Contoso Clean 17545", "DEAL-17545-2")
+    _, conf_only = door.call("tortoise_write_tool", {
+        "name": "add_drift_evidence",
+        "arguments": {
+            "entity_id": clean, "stance": "confirms",
+            "text": "Account confirmed the deal is still open",
+            "source_url": "https://evidence.example.test/clean-confirm",
+            "tier": "T1", "observed_at": obs,
+        },
+    })
+    assert conf_only["status"] == "clean"
+    assert conf_only["reality_confidence"] == 1.0
+    assert conf_only["evidence_counts"] == {"contradicting": 0, "confirming": 1}
+    assert _raw_props(sdk, clean)["officialState"] == official_before
+
+
+def test_drift_visibility_scoping_hidden_evidence_never_moves_confidence(seeded):
+    _door, _s, sdk = seeded
+    eid = _canonical_entity(sdk, "Visibility 17545", "DEAL-17545-VIS")
+    obs = _days_ago(0.5)
+    visible = sdk.add_drift_evidence(
+        eid, stance="contradicts", text="Deal cancelled",
+        source_url="https://evidence.example.test/vis-contra", tier="T1",
+        observed_at=obs,
+    )
+    hidden = sdk.add_drift_evidence(
+        eid, stance="confirms", text="Deal still open",
+        source_url="https://evidence.example.test/hidden-confirm", tier="T1",
+        observed_at=obs,
+    )
+    full_conf = hidden["reality_confidence"]
+    assert hidden["evidence_counts"] == {"contradicting": 1, "confirming": 1}
+
+    visible_ids = frozenset({eid, visible["signal_id"]})
+    with ep_visibility_scope(visible_ids):
+        scoped = sdk.list_drift(limit=50)
+        row = next(it for it in scoped["items"] if it["entity_id"] == eid)
+        assert row["reality_confidence"] < full_conf
+        assert [s["id"] for s in row["confirming_signals"]] == []
+        assert {s["id"] for s in row["contradicting_signals"]} == {
+            visible["signal_id"]
+        }
+        blob = json.dumps(scoped)
+        assert hidden["signal_id"] not in blob
+        # Hidden entity is absent and write paths fail closed.
+        hidden_eid = _canonical_entity(sdk, "Hidden 17545", "DEAL-17545-HIDDEN")
+        assert all(it["entity_id"] != hidden_eid for it in scoped["items"])
+        with pytest.raises(SenseMakingNotFoundError):
+            sdk.add_drift_evidence(
+                hidden_eid, stance="contradicts", text="should fail", tier="T1",
+                observed_at=obs,
+            )
+
+
+# ── 2. Tier gating and deferred tool catalog ────────────────────────────────
+
+EXPECTED_DEFERRED = {
+    "list_merge_candidates": ("reconcile", "read"),
+    "list_link_suggestions": ("reconcile", "read"),
+    "list_drift": ("reconcile", "read"),
+    "review_reconciliation": ("reconcile", "read"),
+    "add_drift_evidence": ("reconcile", "write"),
+    "corroborate_supersession": ("reconcile", "write"),
+    "triage_drift": ("reconcile", "write"),
+    "merge_entities": ("reconcile", "admin"),
+    "unmerge_entity": ("reconcile", "admin"),
+    "writeback_drift": ("reconcile", "admin"),
+    "list_attention_items": ("attention", "read"),
+    "confirm_or_snooze_attention": ("attention", "write"),
+}
+
+
+def test_deferred_reconcile_and_attention_catalog_and_tiers(seeded):
+    from tortoise import mcp_v2
+
+    by_name = {t.name: (t.toolset, t.risk) for t in mcp_v2._DEFERRED}
+    for name, expected in EXPECTED_DEFERRED.items():
+        assert by_name.get(name) == expected, name
+    assert "reconcile" in mcp_v2.TOOLSETS and "attention" in mcp_v2.TOOLSETS
+
+    door, _s, sdk = seeded
+    status, disc = door.call("tortoise_discover_tools", {"domain": "reconcile"})
+    assert status == 200 and disc["count"] == 10
+    status, disc_att = door.call("tortoise_discover_tools", {"domain": "attention"})
+    assert status == 200 and disc_att["count"] == 2
+    status, all_disc = door.call("tortoise_discover_tools", {})
+    assert status == 200 and all_disc["count"] == 38
+
+    # read/write/admin exact separation through the three dispatchers
+    for name, (_toolset, risk) in EXPECTED_DEFERRED.items():
+        wrong_arms = []
+        if risk != "read":
+            wrong_arms.append(("tortoise_read_tool", "read"))
+        if risk != "write":
+            wrong_arms.append(("tortoise_write_tool", "write"))
+        if risk != "admin":
+            wrong_arms.append(("tortoise_admin_tool", "admin"))
+        for arm, _tier in wrong_arms:
+            _, res = door.call(arm, {"name": name, "arguments": {}})
+            assert res.get("code") == "tier_mismatch", (name, arm, res)
+
+    # Public SDK parity: every tool has a callable public method.
+    from tools.sdk_surface_declaration import load_declaration
+
+    declared = set(load_declaration()["__all__"])
+    for name in EXPECTED_DEFERRED:
+        assert name in declared, name
+        assert callable(getattr(sdk, name, None)), name
+
+
+# ── 3. Read surfaces (read-only contract #438) ──────────────────────────────
+
+def test_list_merge_link_suggestions_and_review_reconciliation(seeded, monkeypatch):
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.test")
+    door, _s, sdk = seeded
+    # Content dedup candidate (review queue state on a draft Point).
+    draft = sdk._create_point("statement", "A pending duplicate claim", dedup=False)
+    sdk._get_proj().g.query(
+        "MATCH (n:Point {id:$id}) SET n.dedup_candidate = true, "
+        "n.dedup_target_id = $target, n.dedup_method = 'embedding', "
+        "n.dedup_similarity = 0.91, n.status = 'draft'",
+        params={"id": draft["id"], "target": draft["id"]},
+    )
+    before = _graph_counts(sdk)
+    _, merges = door.call("tortoise_read_tool", {
+        "name": "list_merge_candidates",
+        "arguments": {"candidate_type": "content", "limit": 10},
+    })
+    assert merges["read_only"] is True
+    assert any(row.get("id") == draft["id"] for row in merges["items"])
+
+    _, links = door.call("tortoise_read_tool", {
+        "name": "list_link_suggestions",
+        "arguments": {"kind": "all", "mode": "both", "limit": 10},
+    })
+    assert links["read_only"] is True
+    assert "connections" in links and "cross_lens" in links
+    assert set(links["cross_lens"].keys()) >= {"candidates", "count"}
+
+    eid = _canonical_entity(sdk, "Review 17545", "DEAL-17545-REV")
+    sdk.add_drift_evidence(
+        eid, stance="contradicts", text="Deal was cancelled",
+        source_url="https://evidence.example.test/rev-contra", tier="T1",
+        observed_at=_days_ago(0.5),
+    )
+    before_review = _graph_counts(sdk)
+    _, review = door.call("tortoise_read_tool", {
+        "name": "review_reconciliation", "arguments": {"limit": 10},
+    })
+    assert review["read_only"] is True
+    assert "Reconciliation review" in review["summary"]
+    assert review["counts"]["drift"] >= 1
+    assert review["workspace_url"] and "#/map/data-model" in review["workspace_url"]
+    assert "drawer=clarify" in review["workspace_url"]
+    # #438: none of the read arms writes.
+    assert _graph_counts(sdk) == before_review
+    assert before[0] <= before_review[0]
+
+
+# ── 4. Write surfaces ───────────────────────────────────────────────────────
+
+def test_triage_drift_snooze_dismiss_restore(seeded):
+    door, _s, sdk = seeded
+    eid = _canonical_entity(sdk, "Triage 17545", "DEAL-17545-TRIAGE")
+    sdk.add_drift_evidence(
+        eid, stance="contradicts", text="Deal was cancelled",
+        source_url="https://evidence.example.test/triage-contra", tier="T1",
+        observed_at=_days_ago(0.5),
+    )
+    _, queue = door.call("tortoise_read_tool", {"name": "list_drift", "arguments": {}})
+    assert any(it["entity_id"] == eid for it in queue["items"])
+
+    _, snoozed = door.call("tortoise_write_tool", {
+        "name": "triage_drift",
+        "arguments": {"entity_id": eid, "action": "snooze", "reason": "waiting"},
+    })
+    assert snoozed["status"] == "snoozed"
+    _, queue = door.call("tortoise_read_tool", {"name": "list_drift", "arguments": {}})
+    assert all(it["entity_id"] != eid for it in queue["items"])
+
+    _, restored = door.call("tortoise_write_tool", {
+        "name": "triage_drift",
+        "arguments": {"entity_id": eid, "action": "restore"},
+    })
+    assert restored["status"] == "drift"
+    _, queue = door.call("tortoise_read_tool", {"name": "list_drift", "arguments": {}})
+    assert any(it["entity_id"] == eid for it in queue["items"])
+
+    _, dismissed = door.call("tortoise_write_tool", {
+        "name": "triage_drift",
+        "arguments": {"entity_id": eid, "action": "dismiss", "reason": "known"},
+    })
+    assert dismissed["status"] == "dismissed"
+    _, restored2 = door.call("tortoise_write_tool", {
+        "name": "triage_drift",
+        "arguments": {"entity_id": eid, "action": "restore"},
+    })
+    assert restored2["status"] == "drift"
+
+
+def test_corroborate_supersession_tool_advances_band(seeded):
+    door, _s, sdk = seeded
+    old = sdk.create_entity(
+        "object", "Pricing Engine 17545 v1",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    goal = sdk.create_entity(
+        "object", "Goal for Pricing 17545", objectKind="core:goal", status="live",
+    )["node"]["id"]
+    sdk.link_entities("addresses", old, goal, direction="->")
+    source_ids = []
+    for idx, tier in enumerate(("T1", "T1", "T2"), start=1):
+        src = sdk.register_source(
+            f"https://docs.example.test/pricing-17545/{idx}",
+            "document", title=f"Pricing spec {idx}", credibilityTier=tier,
+        )
+        sid = src.get("id") or src.get("url")
+        source_ids.append(sid)
+        sdk._get_proj().g.query(
+            "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+            "WHERE s.id=$sid OR s.url=$sid MERGE (o)-[:references]->(s)",
+            params={"oid": old, "sid": sid},
+        )
+    new = sdk.create_entity(
+        "object", "Pricing Engine 17545 v2",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    first = sdk.supersede_knowledge(old, new)
+    assert first["superseded"] is False
+    band_before = first["band"]
+
+    _, res = door.call("tortoise_write_tool", {
+        "name": "corroborate_supersession",
+        "arguments": {
+            "old_id": old, "new_id": new,
+            "sources": [source_ids[0]], "verifications": 1,
+        },
+    })
+    assert not res.get("error"), res
+    assert res["band"] in (
+        "unverified_challenge", "likely_superseded", "settled"
+    )
+    assert res["corroboration_count"] >= 1
+    assert res["verifications"] >= 1
+    if res["superseded"] is False:
+        assert res["transition_id"]
+        assert res["band"] != band_before or res["confidence"] > first["confidence"]
+
+
+def test_corroborate_supersession_and_merge_enforce_visibility_scope(seeded):
+    _door, _s, sdk = seeded
+    old = sdk.create_entity(
+        "object", "Scope Target 17545 v1",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    goal = sdk.create_entity(
+        "object", "Goal for Scope Target 17545", objectKind="core:goal",
+        status="live",
+    )["node"]["id"]
+    sdk.link_entities("addresses", old, goal, direction="->")
+    visible_sids = []
+    for idx, tier in enumerate(("T1", "T1", "T2"), start=1):
+        src = sdk.register_source(
+            f"https://docs.example.test/scope-target-17545/{idx}",
+            "document", title=f"Scope spec {idx}", credibilityTier=tier,
+        )
+        sid = src.get("id") or src.get("url")
+        visible_sids.append(sid)
+        sdk._get_proj().g.query(
+            "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+            "WHERE s.id=$sid OR s.url=$sid MERGE (o)-[:references]->(s)",
+            params={"oid": old, "sid": sid},
+        )
+    new = sdk.create_entity(
+        "object", "Scope Target 17545 v2",
+        objectKind="product-strategy:product", status="live",
+    )["node"]["id"]
+    first = sdk.supersede_knowledge(old, new)
+    assert first["superseded"] is False
+    hidden_src = sdk.register_source(
+        "https://hidden.example.test/scope-17545", "document",
+        title="Hidden corroboration", credibilityTier="T4",
+    )
+    hidden_sid = hidden_src.get("id") or hidden_src.get("url")
+    sdk._get_proj().g.query(
+        "MATCH (o:Object {id:$oid}) MATCH (s:Source) "
+        "WHERE s.id=$sid OR s.url=$sid MERGE (o)-[:references]->(s)",
+        params={"oid": new, "sid": hidden_sid},
+    )
+    before_old = _raw_props(sdk, old)
+    before_new = _raw_props(sdk, new)
+
+    with ep_visibility_scope(frozenset({old})), pytest.raises(ValueError):
+        sdk.corroborate_supersession(old, new)
+    assert _raw_props(sdk, old) == before_old
+
+    # Hidden target is rejected without mutating either endpoint.
+    with ep_visibility_scope(frozenset({old})), pytest.raises(ValueError):
+        sdk.corroborate_supersession(old, new, verifications=1)
+    assert _raw_props(sdk, new) == before_new
+
+    # A hidden attached source must not enter the stored supersession evidence.
+    from tortoise import probabilistic_supersession as ps
+
+    scope = frozenset({old, new, *visible_sids})
+    with ep_visibility_scope(scope):
+        res = sdk.corroborate_supersession(old, new)
+        inner = ps.corroborate_supersession(
+            sdk, old, new, sources=[hidden_sid]
+        )
+    stored = str(_raw_props(sdk, old).get("supersessionSources") or "")
+    assert hidden_sid not in stored
+    assert res["superseded"] is False
+    assert res["corroboration_count"] == 0
+    assert res["band"] == first["band"]
+    assert inner["superseded"] is False
+    assert inner["corroboration_count"] == 0
+
+    # A later scoped write must preserve prior hidden-source evidence instead
+    # of erasing it from the stored record.
+    full = sdk.corroborate_supersession(
+        old, new, sources=[hidden_sid], verifications=0
+    )
+    assert full["superseded"] is False
+    stored_full = str(_raw_props(sdk, old).get("supersessionSources") or "")
+    assert hidden_sid in stored_full
+    with ep_visibility_scope(scope):
+        scoped_again = sdk.corroborate_supersession(old, new)
+    assert scoped_again["corroboration_count"] == 0
+    stored_after = str(_raw_props(sdk, old).get("supersessionSources") or "")
+    assert hidden_sid in stored_after
+
+    survivor = sdk.create_entity(
+        "object", "Visible Survivor 17545", objectKind="core:Project",
+    )["node"]["id"]
+    candidate = sdk.create_entity(
+        "object", "Hidden Candidate 17545", objectKind="core:Project",
+    )["node"]["id"]
+    with ep_visibility_scope(frozenset({survivor})), pytest.raises(ValueError):
+        sdk.merge_entities(candidate, action="merge", target_id=survivor)
+    assert _raw_props(sdk, candidate).get("resolved_from") is None
+
+
+def test_merge_entities_with_merge_receipt_provenance(seeded):
+    door, _s, sdk = seeded
+    survivor = sdk.create_entity(
+        "object", "Fabrikam Holdings 17545", objectKind="core:Project",
+    )["node"]["id"]
+    candidate = sdk.create_entity(
+        "object", "Fabrikam Holding 17545", objectKind="core:Project",
+    )["node"]["id"]
+    _, merged = door.call("tortoise_admin_tool", {
+        "name": "merge_entities",
+        "arguments": {
+            "candidate_id": candidate, "action": "merge",
+            "target_id": survivor,
+        },
+    })
+    assert not merged.get("error"), merged
+    assert merged["action"] == "merge"
+    receipt = merged["merge_receipt"]
+    assert receipt["survivor_id"] == survivor
+    assert receipt["merged_id"] == candidate
+    assert receipt["merge_id"] == merged["merge_id"]
+    assert "fabrikam holding 17545" in (receipt["added_aliases"] or [])
+
+    survivor2 = sdk.create_entity(
+        "object", "Tailspin Labs 17545", objectKind="core:Project",
+    )["node"]["id"]
+    candidate2 = sdk.create_entity(
+        "object", "Tailspin Lab 17545", objectKind="core:Project",
+    )["node"]["id"]
+    _, rejected = door.call("tortoise_admin_tool", {
+        "name": "merge_entities",
+        "arguments": {"candidate_id": candidate2, "action": "reject"},
+    })
+    assert not rejected.get("error"), rejected
+    assert rejected["action"] == "reject"
+    assert rejected["candidate_type"] == "entity"
+    assert _raw_props(sdk, candidate2).get("resolved_from") is None
+    assert _raw_props(sdk, survivor2).get("resolved_from") is None
+
+
+# ── 5. Two-step admin mutations ─────────────────────────────────────────────
+
+def test_unmerge_entity_two_step_restores_entity_and_edges(seeded):
+    door, _s, sdk = seeded
+    survivor = sdk.create_entity(
+        "object", "Adventure Works 17545", objectKind="core:Project",
+    )["node"]["id"]
+    candidate = sdk.create_entity(
+        "object", "Adventure Work 17545", objectKind="core:Project",
+    )["node"]["id"]
+    claim = sdk._create_point(
+        "statement", "A claim about Adventure Work 17545", dedup=False,
+    )["id"]
+    sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$pid}), (o:Object {id:$oid}) "
+        "MERGE (p)-[:aboutObject]->(o)",
+        params={"pid": claim, "oid": candidate},
+    )
+    merged = sdk.merge_entities(candidate, action="merge", target_id=survivor)
+    assert merged["merge_receipt"]["repointed_edges"]
+    assert _raw_props(sdk, candidate)["resolved_from"] == survivor
+
+    _, preview = door.call("tortoise_admin_tool", {
+        "name": "unmerge_entity", "arguments": {"merged_id": candidate},
+    })
+    assert preview["dry_run"] is True and preview["preview"] is True
+    assert preview["reversed"] is False
+    assert preview["merge_id"] == merged["merge_id"]
+    assert preview["never_merge_guard_pair"] == [candidate, survivor]
+    assert preview["confirmation"]
+    # Preview wrote nothing.
+    assert _raw_props(sdk, candidate)["resolved_from"] == survivor
+
+    _, bad = door.call("tortoise_admin_tool", {
+        "name": "unmerge_entity",
+        "arguments": {"merged_id": candidate, "confirmation": "not-a-token"},
+    })
+    assert bad.get("error")
+    assert _raw_props(sdk, candidate)["resolved_from"] == survivor
+
+    _, done = door.call("tortoise_admin_tool", {
+        "name": "unmerge_entity",
+        "arguments": {
+            "merged_id": candidate, "confirmation": preview["confirmation"],
+        },
+    })
+    assert not done.get("error"), done
+    assert done["reversed"] is True
+    assert done["dry_run"] is False and done["preview"] is False
+    assert done["merge_id"] == merged["merge_id"]
+
+    cand_raw = _raw_props(sdk, candidate)
+    assert cand_raw.get("resolved_from") is None
+    assert cand_raw.get("status") == "live"
+    assert survivor in (cand_raw.get("never_merge_with") or [])
+    surv_raw = _raw_props(sdk, survivor)
+    assert candidate in (surv_raw.get("never_merge_with") or [])
+    assert "adventure work 17545" not in (surv_raw.get("aliases") or [])
+    edge_rows = sdk._get_proj().g.ro_query(
+        "MATCH (p:Point {id:$pid})-[:aboutObject]->(o:Object) "
+        "RETURN o.id", params={"pid": claim},
+    ).result_set
+    assert [row[0] for row in edge_rows] == [candidate]
+
+    # Duplicate reversal refuses cleanly (stale token/preview).
+    _, dup_preview = door.call("tortoise_admin_tool", {
+        "name": "unmerge_entity", "arguments": {"merged_id": candidate},
+    })
+    assert dup_preview.get("error") or dup_preview.get("code")
+
+
+def test_unmerge_sdk_replay_and_consistency_clean(tmp_path):
+    events = tmp_path / "events"
+    events.mkdir()
+    db = tmp_path / "reconcile_17545.db"
+    log = events / "events.jsonl"
+    sdk = TortoiseSDK(db_path=str(db), event_log_path=str(log))
+    try:
+        survivor = sdk.create_entity(
+            "object", "Northwind Traders 17545", objectKind="core:Project",
+        )["node"]["id"]
+        candidate = sdk.create_entity(
+            "object", "Northwind Trader 17545", objectKind="core:Project",
+        )["node"]["id"]
+        claim = sdk._create_point(
+            "statement", "Claim about Northwind Trader 17545", dedup=False,
+        )["id"]
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$pid}), (o:Object {id:$oid}) "
+            "MERGE (p)-[:aboutObject]->(o)",
+            params={"pid": claim, "oid": candidate},
+        )
+        merged = sdk.merge_entities(candidate, action="merge", target_id=survivor)
+        preview = sdk.unmerge_entity(merge_id=merged["merge_id"])
+        assert preview["dry_run"] is True and preview["confirmation"]
+        done = sdk.unmerge_entity(
+            merge_id=merged["merge_id"], confirmation=preview["confirmation"]
+        )
+        assert done["reversed"] is True
+        assert _raw_props(sdk, candidate).get("resolved_from") is None
+        # Journal contains EntityMergeReversed and replay agrees with the graph.
+        lines = [
+            json.loads(line)
+            for line in Path(log).read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert any(
+            ev.get("type") == "EntityMergeReversed"
+            and ev.get("merge_id") == merged["merge_id"]
+            for ev in lines
+        )
+        consistency = check_consistency(str(log), sdk._get_proj())
+        assert consistency["ok"], consistency
+        sdk._get_proj().rebuild_all(events, confirm_destructive=True)
+        assert _raw_props(sdk, candidate).get("resolved_from") is None
+        assert _raw_props(sdk, candidate).get("status") == "live"
+        assert survivor in (_raw_props(sdk, candidate).get("never_merge_with") or [])
+    finally:
+        sdk.close()
+
+
+def test_writeback_drift_two_step_preview_confirm(seeded, monkeypatch):
+    door, _s, sdk = seeded
+    eid = _canonical_entity(sdk, "Writeback 17545", "DEAL-17545-WB")
+    sdk.add_drift_evidence(
+        eid, stance="contradicts", text="Deal was cancelled",
+        source_url="https://evidence.example.test/wb-contra", tier="T1",
+        observed_at=_days_ago(0.5),
+    )
+    calls: list[dict] = []
+
+    def _adapter(request: dict) -> dict:
+        calls.append(request)
+        return {
+            "confirmed": True, "mode": "adapter", "dry_run": False,
+            "synced_at": request["requested_at"],
+        }
+
+    register_writeback_adapter("CRM 17545", _adapter)
+    try:
+        official_before = _raw_props(sdk, eid)["officialState"]
+        _, preview = door.call("tortoise_admin_tool", {
+            "name": "writeback_drift",
+            "arguments": {"entity_id": eid, "reason": "push correction"},
+        })
+        assert preview["dry_run"] is True and preview["preview"] is True
+        assert preview["confirmation"]
+        assert preview["signal_count"] == 1
+        assert calls == []
+        assert _raw_props(sdk, eid)["lastSyncedAt"] == "2026-01-01T00:00:00+00:00"
+
+        _, bad = door.call("tortoise_admin_tool", {
+            "name": "writeback_drift",
+            "arguments": {"entity_id": eid, "confirmation": "wrong"},
+        })
+        assert bad.get("error")
+        assert calls == []
+
+        _, done = door.call("tortoise_admin_tool", {
+            "name": "writeback_drift",
+            "arguments": {
+                "entity_id": eid, "reason": "push correction",
+                "confirmation": preview["confirmation"],
+            },
+        })
+        assert not done.get("error"), done
+        assert done["preview"] is False
+        assert done["writeback"]["confirmed"] is True
+        assert done["status"] == "clean"
+        assert done["reconverged"] is True
+        assert len(calls) == 1
+        assert _raw_props(sdk, eid)["officialState"] == official_before
+        assert _raw_props(sdk, eid)["lastSyncedAt"] > "2026-01-01T00:00:00+00:00"
+    finally:
+        unregister_writeback_adapter("CRM 17545")
+
+
+# ── 6. Attention Stream ─────────────────────────────────────────────────────
+
+def test_attention_stream_cap_owner_confirm_snooze(seeded, monkeypatch):
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.test")
+    door, _s, sdk = seeded
+    e1 = sdk.create_entity(
+        "object", "Attention A 17545", objectKind="core:Project",
+    )["node"]["id"]
+    e2 = sdk.create_entity(
+        "object", "Attention B 17545", objectKind="core:Project",
+    )["node"]["id"]
+    proj = sdk._get_proj()
+    for idx in range(7):
+        _upsert_clarify_item(
+            proj, item_id=f"att_17545_{idx}", kind="merge_entities",
+            summary=f"Confirm merge {idx}", confidence=0.5 + idx * 0.05,
+            impact=0.5 + idx * 0.05,
+            voi_score=compute_voi(0.5 + idx * 0.05, 0.5 + idx * 0.05),
+            entity_ids=[e1, e2], source_ids=[],
+            payload={
+                "candidate_id": e1, "survivor_id": e2,
+                **({"owner": "steward@example.test"} if idx == 1 else {}),
+            },
+            pattern_key=f"att-17545-{idx}",
+            now_iso=datetime.now(UTC).isoformat(),
+        )
+
+    provider_calls: list[str] = []
+
+    def _lister(sdk_, *, visibility=None, graph_id=None, hosted=False):
+        return [{
+            "id": "support_drift_17545_1",
+            "source": "support_drift",
+            "kind": "support_drift",
+            "title": "Support for commitment moved",
+            "summary": "The evidence behind the commitment weakened",
+            "confidence": 0.2,
+            "impact": 1.0,
+            "voi_score": compute_voi(1.0, 0.2),
+            "entity_ids": [e1],
+            "owner": "strategy@example.test",
+            "workspace_url": "https://dash.example.test/#/map/decisions",
+        }]
+
+    def _confirm(sdk_, item_id, **_kw):
+        provider_calls.append(item_id)
+        return {"confirmed": True}
+
+    register_attention_source(
+        "support_drift", lister=_lister, confirm=_confirm
+    )
+
+    _, listed = door.call("tortoise_read_tool", {
+        "name": "list_attention_items", "arguments": {"limit": 10},
+    })
+    assert listed["read_only"] is True
+    assert listed["cap"] == 5
+    assert listed["count"] == 5
+    assert listed["total_open"] == 8
+    assert len(listed["items"]) == 5
+    scores = [it["voi_score"] for it in listed["items"]]
+    assert scores == sorted(scores, reverse=True)
+    assert listed["workspace_url"] and "drawer=clarify" in listed["workspace_url"]
+    # Provider item with highest score is surfaced and routed to its owner.
+    top = listed["items"][0]
+    assert top["id"] == "support_drift_17545_1"
+    assert top["owner"] == "strategy@example.test"
+    assert top["workspace_url"] == "https://dash.example.test/#/map/decisions"
+    routed = next(it for it in listed["items"] if it["id"] == "att_17545_1")
+    assert routed["owner"] == "steward@example.test"
+    assert routed["owner_route"]["basis"] == "payload"
+
+    # Hidden peer hides Clarify items; provider item stays only because its
+    # sole entity is visible. Hidden Clarify ids cannot be confirmed.
+    with ep_visibility_scope(frozenset({e1})):
+        scoped = sdk.list_attention_items(limit=5)
+        assert [it["id"] for it in scoped["items"]] == ["support_drift_17545_1"]
+        with pytest.raises(ValueError):
+            sdk.confirm_or_snooze_attention("att_17545_0", action="confirm")
+
+    _, confirmed = door.call("tortoise_write_tool", {
+        "name": "confirm_or_snooze_attention",
+        "arguments": {"item_id": "support_drift_17545_1", "action": "confirm"},
+    })
+    assert confirmed["status"] == "accepted"
+    assert provider_calls == ["support_drift_17545_1"]
+
+    # Clarify item confirm via the existing Clarify action writer.
+    _, confirmed2 = door.call("tortoise_write_tool", {
+        "name": "confirm_or_snooze_attention",
+        "arguments": {"item_id": "att_17545_0", "action": "confirm"},
+    })
+    assert not confirmed2.get("error"), confirmed2
+    assert confirmed2["status"] == "accepted"
+    assert confirmed2["result"]["accepted_ids"] == ["att_17545_0"]
+
+    # Clarify item snooze hides it until include_snoozed.
+    _, snoozed = door.call("tortoise_write_tool", {
+        "name": "confirm_or_snooze_attention",
+        "arguments": {
+            "item_id": "att_17545_1", "action": "snooze", "days": 7,
+        },
+    })
+    assert snoozed["status"] == "snoozed"
+    _, listed2 = door.call("tortoise_read_tool", {
+        "name": "list_attention_items", "arguments": {"limit": 5},
+    })
+    assert all(it["id"] != "att_17545_1" for it in listed2["items"])
+    _, listed3 = door.call("tortoise_read_tool", {
+        "name": "list_attention_items",
+        "arguments": {"limit": 5, "include_snoozed": True},
+    })
+    snoozed_row = next(it for it in listed3["items"] if it["id"] == "att_17545_1")
+    assert snoozed_row["owner"] == "steward@example.test"
+    assert snoozed_row["owner_route"]["basis"] == "payload"

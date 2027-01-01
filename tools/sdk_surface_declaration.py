@@ -2,7 +2,7 @@
 """The approved-surface declaration is a GATE, not a comment (#4282 phase 1.1).
 
 WHAT IT CHECKS
-    `tortoise/__all__.py` declares the **37 approved SDK entries (36 methods + entry point)** and nothing else. This
+    `tortoise/__all__.py` declares the **49 approved SDK entries (48 methods + entry point)** and nothing else. This
     tool reconciles that declaration against the two things it can be wrong about, in BOTH
     directions each:
 
@@ -27,7 +27,7 @@ WHY BOTH DIRECTION-2 CHECKS FAIL, HONESTLY (#10034 rework)
     approved target has to be the 37 alone, and the gap has to be REPORTED, not absorbed.
 
     So today this gate is RED — by design, with every offender named. That is the historical
-    state of #4282 at draft time: 37 approved entries, 36 live methods, all 36 approved method rows
+    state of #4282 at draft time: 49 approved entries, 48 live methods, all 49 approved method rows
     implemented, 0 live-but-unapproved. The gate is green in both directions today.
 
 WHAT RUNS IN REQUIRED CI (`check --contract-only`)
@@ -41,7 +41,7 @@ WHAT RUNS IN REQUIRED CI (`check --contract-only`)
 
 WHAT IT IS NOT
     0 live method(s) off the approved surface; Phase 2 IMPLEMENTS 0 approved-but-absent
-    methods (the 37 approved entries all resolve).
+    methods (the 49 approved entries all resolve).
     Not an approval. A green run means the declaration is the owner's document; it cannot
     tell an approved addition from an unapproved one, because both look like "doc +
     declaration + code updated together". Daniel's approval is what carries the approval
@@ -89,8 +89,8 @@ BASELINE_DOC = ROOT / "docs" / "product" / "sdk-surface-baseline.md"
 #: from a declared name to the attribute that must exist.
 CONSTRUCTOR = "Tortoise"
 
-#: Exact row count in `docs/product/beta-sdk-surface.md` (37 approved entries: 36 methods + entry point).
-APPROVED_ROW_COUNT = 37
+#: Exact row count in `docs/product/beta-sdk-surface.md` (49 approved entries: 48 methods + entry point).
+APPROVED_ROW_COUNT = 49
 
 #: Rows 1-42 of the approved table: `| 3 | \`search_knowledge\` | ... |`. Scoped to the
 #: recommended-surface section ON PURPOSE — the document carries other tables, and a
@@ -113,7 +113,7 @@ def _read(path: Path) -> str:
 
 
 def approved_from_doc(path: Path | None = None) -> list[str]:
-    """The 37 approved names, read from the owner's document — the authority, not a copy.
+    """The 49 approved names, read from the owner's document — the authority, not a copy.
 
     Refuses unless the table yields rows numbered 1..37 contiguously, each with a distinct
     name. A partial read would make the declaration look padded (or the document look

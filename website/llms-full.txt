@@ -53,7 +53,7 @@ Tortoise MCP v2 advertises eight always-on tools over hosted HTTP and self-hoste
 - `tortoise_get` — Fetch one node/claim by id or URL, with optional `include_evidence`, source context, and read-only freshness overlay.
 - `tortoise_explore` — Walk outward from a node or query across structural, epistemic, containment, and provenance links.
 - `tortoise_ingest` — Extract knowledge from text, URL, or base64 file (async job handle for long work; poll via `check_ingest_status`).
-- `tortoise_discover_tools` — Browse/search deferred atomic toolsets (`author`, `decide`, `history`, `workspace`) on demand.
+- `tortoise_discover_tools` — Browse/search deferred atomic toolsets (`author`, `decide`, `history`, `workspace`, `reconcile`, `attention`) on demand.
 - `tortoise_read_tool` — Invoke a read-tier deferred tool by name with arguments.
 - `tortoise_write_tool` — Invoke an additive write-tier deferred tool by name with arguments.
 - `tortoise_admin_tool` — Invoke an admin/destructive deferred tool by name with arguments (2-step confirmation for deletes).
@@ -64,6 +64,8 @@ Tortoise MCP v2 advertises eight always-on tools over hosted HTTP and self-hoste
 - **decide** — `manage_choices`, `adjust_relevance`, `rank_options`, `find_knowledge_gaps`, `conclude_decision`.
 - **history** — `get_at_date`, `belief_timeline`.
 - **workspace** — `graph_overview`, `show_goal_map`, `list_workspace_sources`, `check_connection`, `check_ingest_status`, `register_source`, `capture_session`, `configure_workspace_source`, `set_source_trust`.
+- **reconcile** — `list_merge_candidates`, `list_link_suggestions`, `list_drift`, `review_reconciliation`, `add_drift_evidence`, `corroborate_supersession`, `triage_drift`, `merge_entities`, `unmerge_entity`, `writeback_drift`.
+- **attention** — `list_attention_items`, `confirm_or_snooze_attention`.
 
 ## Related Links
 

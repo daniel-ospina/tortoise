@@ -50,7 +50,7 @@ def test_write_names_cover_core_and_deferred_writers():
 
 def test_deferred_toolsets_are_complete_and_disjoint_from_core():
     names = [t.name for t in mcp_v2._DEFERRED]
-    assert len(names) == len(set(names)) == 26
+    assert len(names) == len(set(names)) == 38
     assert ("author", "commit_subgraph", "write") in {
         (t.toolset, t.name, t.risk) for t in mcp_v2._DEFERRED
     }
@@ -59,7 +59,7 @@ def test_deferred_toolsets_are_complete_and_disjoint_from_core():
     for t in mcp_v2._DEFERRED:
         by_set.setdefault(t.toolset, []).append(t.name)
     assert set(by_set) == set(mcp_v2.TOOLSETS)
-    assert sorted(by_set) == ["author", "decide", "history", "workspace"]
+    assert sorted(by_set) == ["attention", "author", "decide", "history", "reconcile", "workspace"]
 
 
 def test_annotations_for_risk_and_adapter_register_core_surface():

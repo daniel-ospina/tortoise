@@ -13,7 +13,7 @@ approvedBy: daniel-ospina
 
 ---
 > **MCP v2 amendment (2026-12-27, #17543, owner-approved decisions AD-6/AD-6b/AD-6e/AD-6g/AD-6h).**
-> The public SDK surface is cleaned to **37 approved entries** (36 public methods plus the row-1 entry
+> The public SDK surface is cleaned to **49 approved entries** (48 public methods plus the row-1 entry
 > point): promoted `rank_options`, `manage_choices`, `adjust_relevance`, `find_knowledge_gaps`,
 > and `belief_timeline`; dropped the 29-arg `check_confidence`, `diary`/`wing`,
 > `write_question`/`record_decision`, and raw BP knobs; `index`/`mine` remain strictly CLI-only.
@@ -78,7 +78,7 @@ person managing their own account).
 
 ## The recommended surface
 
-**37 approved entries** against **8** served MCP core tools today (36 methods + the Tortoise entry point).
+**49 approved entries** against **8** served MCP core tools today (48 methods + the Tortoise entry point).
 
 | # | Name | Does | MCP twin | Who needs it |
 |---|---|---|---|---|
@@ -119,6 +119,18 @@ person managing their own account).
 | 35 | `remove_member` | Revoke a person's access | — (SDK/REST only) | admin |
 | 36 | `bulk_delete_knowledge` | Bulk delete by selector with explicit dry_run | — (SDK-only) | builder |
 | 37 | `bulk_retract_knowledge` | Bulk retract/invalidate with per-ID status | — (SDK-only) | builder |
+| 38 | `list_merge_candidates` | Entity and content dedup review queue (read-only) | `tortoise_read_tool` | agent, builder |
+| 39 | `list_link_suggestions` | Missing/stale link suggestions plus cross-source vector pairs (read-only) | `tortoise_read_tool` | agent, builder |
+| 40 | `list_drift` | Caller-visible canonical drift queue with confirming/contradicting evidence counts | `tortoise_read_tool` | agent, builder |
+| 41 | `review_reconciliation` | Unified merge-candidate and active-drift review summary | `tortoise_read_tool` | agent, builder |
+| 42 | `add_drift_evidence` | Attach confirming or contradicting weak probabilistic evidence with provenance | `tortoise_write_tool` | agent, builder |
+| 43 | `corroborate_supersession` | Attach corroborating/contesting evidence to a probabilistic supersession | `tortoise_write_tool` | agent, builder |
+| 44 | `triage_drift` | Reversible drift snooze, dismiss or restore | `tortoise_write_tool` | agent, builder |
+| 45 | `merge_entities` | Approve or reject a merge candidate with MergeReceipt provenance | `tortoise_admin_tool` | agent, builder |
+| 46 | `unmerge_entity` | 2-step preview-confirm reversible unmerge with never_merge guard (AD-5) | `tortoise_admin_tool` | agent, builder |
+| 47 | `writeback_drift` | 2-step preview-confirm external canonical drift writeback | `tortoise_admin_tool` | agent, builder |
+| 48 | `list_attention_items` | Daily capped, VOI-ranked optional human-confirmation Attention items | `tortoise_read_tool` | agent, builder |
+| 49 | `confirm_or_snooze_attention` | Confirm or snooze one Attention Stream item | `tortoise_write_tool` | agent, builder |
 
 > **Row 24's delivery approval (#10015).** `get_organisation_account` — *read the account and
 > the plan it is on* — is approved to be **implemented**, with the plan's used count and limit
@@ -130,12 +142,12 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**37 approved entries** against **8** served MCP core tools today (36 methods + the Tortoise entry point).
+**49 approved entries** against **8** served MCP core tools today (48 methods + the Tortoise entry point).
 
 **Rows 36–37 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
 `bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —
 deliberately **not** added to the MCP tool surface (agents needing bulk delete/retract
-consult the SDK docs). The approved SDK target is **37 approved entries** (**36** public methods
+consult the SDK docs). The approved SDK target is **49 approved entries** (**48** public methods
 on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target at that pre-v2 amendment was **29** tools; the v2 clean break later moved it to 8 core tools + deferred toolsets. **MCP: 8 core tools** plus deferred toolsets (the same target was 26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it, before the v2 clean break) — every row except the tenancy block (24–35), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
@@ -147,7 +159,18 @@ switches it retires were not target tools — #15195 (2026-12-07) added the choi
 of the two latter doors has an SDK twin at all (each is served by a private seam — `_choice_set_write`
 and `_rank_options` — so no public method is minted), so both are declared in the MCP-only table
 below. The **served** surface moved the other way **at the #3540 ruling**, **82 → 81**; at this head
-at the v2 clean break it is **8 live core tools + 26 deferred tools across 4 toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
+at the v2 clean break it is **8 live core tools + 38 deferred tools across 6 toolsets and 0 retired-forward shims** (`config/surface-manifest.yml` pins `tools: 8`, `retired: 0`).
+
+**Rows 38–49 amendment (2026-12-27, #17545, owner-approved AD-6i / AD-5).**
+The deferred `reconcile` toolset (10 tools: `list_merge_candidates`,
+`list_link_suggestions`, `list_drift`, `review_reconciliation`,
+`add_drift_evidence`, `corroborate_supersession`, `triage_drift`,
+`merge_entities`, `unmerge_entity`, `writeback_drift`) and the `attention`
+toolset (2 tools: `list_attention_items`, `confirm_or_snooze_attention`) are
+approved with their public SDK twins rows 38–49, so agents can operate on
+symmetric probabilistic drift evidence and reversibly review merges. The MCP
+core remains **8** tools; deferred toolsets grow 4 → **6** and deferred tools
+26 → **38**.
 
 > **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the
 > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim.
