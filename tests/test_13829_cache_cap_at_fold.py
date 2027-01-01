@@ -4039,7 +4039,14 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         "a pooled Postgres record connection was left open")
     sqls = "\n".join(sql for sql, _p in executed)
     assert "public.event" in sqls and "public.relation" in sqls
+    from tortoise import record_projection as _rp
+
     for _sql, params in executed:
+        if _sql == _rp.TENANT_GUC_SQL:
+            # #14524 combined prologue on the scope-only read seam binds
+            # (org_id, None) because that seam has no graph id to probe.
+            assert params == (org_id, None), params
+            continue
         if params and len(params) >= 2 and params[0] == org_id:
             assert params[1] == graph_id, (
                 "a record query was not graph-scoped with the tenant pair")

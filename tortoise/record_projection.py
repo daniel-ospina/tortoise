@@ -12637,8 +12637,10 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
             cursor_row = ((seq, row.get("cursor_mode"))
                           if seq is not None else None)
             return tenant, bypassing, True, cursor_row
-        # Without the cursor columns this is not a combined-prologue row (a
-        # DB-API double's generic row): fall through to the legacy verify.
+        if "bypassing" in row and isinstance(row.get("bypassing"), bool):
+            # A pre-#14524 scope row (tenant + bool posture, no cursor columns):
+            # usable as-is; the presence probe still runs separately.
+            return tenant, row["bypassing"], False, None
         return None
     values = list(row)
     if warm:
@@ -12651,6 +12653,8 @@ def _decode_scope_row(row: Any, *, warm: bool) -> tuple[Any, Any, bool, Any] | N
         seq = values[2]
         cursor_row = ((seq, values[3]) if seq is not None else None)
         return values[0], values[1], True, cursor_row
+    if len(values) == 2 and isinstance(values[1], bool):
+        return values[0], values[1], False, None
     return None
 
 
