@@ -7510,7 +7510,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
     52,
-    "c7f1137055d036d22907b3c8871f19fc7a6c23d7e1ece9e2d918f4135fa5eddd",
+    "3093f255b61b604ae6bf33a3b97c59dc760493711c17f407bcda1d8537019b0b",
 )
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
@@ -7913,7 +7913,7 @@ _GENERATION_DIGESTS = {
     # Generation 52 (#14508, #14518): drain claim integrity and holder line parity
     # (plus the review follow-up: an unexpired restored lease vs a write failure,
     # and only unlinking POSITIVELY identified non-regular objects).
-    52: "c7f1137055d036d22907b3c8871f19fc7a6c23d7e1ece9e2d918f4135fa5eddd",
+    52: "3093f255b61b604ae6bf33a3b97c59dc760493711c17f407bcda1d8537019b0b",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

@@ -8663,8 +8663,11 @@ export function acquireDrainClaim(
           // lost claim aborts a pass that still owns the spool AND parks the claim
           // with a live pid, so every later pass reads `heldByClaim` for up to the
           // full lease while the operator is told a peer took it. Put ours BACK
-          // through the one restore that never deletes the only copy.
-          restoreQuarantine(moved.quarantine, path);
+          // through the one restore that never deletes the only copy, and mark an
+          // unresolved claim when even that fails with the path vacant.
+          if (!restoreQuarantine(moved.quarantine, path) && !pathPresent(path)) {
+            markUnresolved(path, moved.quarantine);
+          }
           const still = readDrainClaim(dir);
           return !!still && still.token === token;
         }
@@ -8725,7 +8728,9 @@ export function acquireDrainClaim(
         } catch {
           // Put back the record we moved aside: never lose a lease to a failed
           // refresh, through the one restore that never deletes the only copy.
-          restoreQuarantine(moved.quarantine, path);
+          if (!restoreQuarantine(moved.quarantine, path) && !pathPresent(path)) {
+            markUnresolved(path, moved.quarantine);
+          }
           // ⛔ A FAILED WRITE IS NOT "NOT OURS" (#14518), AND IT IS NOT A
           // TAKEOVER EITHER (#14518 follow-up). The restore puts the OLD record
           // back — ours, but with its OLD `expires_at`. If that lease has already

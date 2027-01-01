@@ -830,8 +830,10 @@ class DrainClaim:
             # restore that itself fails must PRESERVE the quarantine (never unlink
             # the only copy) — `_restore_quarantine` is the one implementation of
             # that rule; the next `_claim_still_ours` then sees nothing and answers
-            # False (fail closed).
-            _restore_quarantine(quarantine, self.path)
+            # False (fail closed) and a marker keeps contenders off the vacant name.
+            if not _restore_quarantine(quarantine, self.path) \
+                    and not os.path.lexists(self.path):
+                _mark_unresolved(self.path, quarantine)
             return _claim_still_ours(self.path, self.token)
         _dispose_quarantine(quarantine, data, self.path, raw)
         # ⛔ `_issued_at` is NOT advanced: it is when this claim was ACQUIRED, and
@@ -911,7 +913,9 @@ class DrainClaim:
             # The write failed. Put back what we moved aside (through the one
             # restore that never deletes the only copy) and classify the result:
             # only an unexpired restored lease of OURS may continue the pass.
-            _restore_quarantine(quarantine, self.path)
+            if not _restore_quarantine(quarantine, self.path) \
+                    and not os.path.lexists(self.path):
+                _mark_unresolved(self.path, quarantine)
             return _restored_lease_state(self.path, self.token, now)
         _dispose_quarantine(quarantine, data, self.path, raw)
         self._issued_at = self._issued_at or now
