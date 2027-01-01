@@ -1,18 +1,7 @@
-# capacity-watch (#17427, calibrated #17956) — daily OUT-OF-BAND scaling
-# tripwire for the hosted deployment, split into two independent channels so a
-# slow growth signal never buries a live saturation alarm:
-#   GROWTH: Yellow at >=7 materially active orgs (7d) / >=6.0 calibrated DEU,
-#           Red at >=8 materially active orgs / >=8.0 DEU.
-#   LIVE:   Yellow at resource >60%, Red at resource >70% / FalkorDB RSS
-#           >750 MB.
-# Materially active means >=100 journal events in the 7d window; the raw
-# control-table touch count is still reported as touched_orgs_7d.
-#
-# CADENCE / ACCEPTED RESIDUAL: runs once daily at 09:17 UTC, so a live
-# saturation spike between runs can be detected up to ~24h late.
-# availability-watchdog.yml only probes liveness/readiness/auth (no CPU%/RSS
-# probe); sub-daily live saturation paging remains out of scope here. The live
-# channel guarantees an observed spike is delivered/tracked distinctly.
+# capacity-watch (#17427) — daily OUT-OF-BAND scaling tripwire for the hosted
+# deployment: Yellow at >=7 active orgs (7d) / >=6.0 calibrated DEU / resource
+# >60%, Red at >=8 active orgs / >=8.0 DEU / resource >70% / FalkorDB RSS
+# >750 MB.
 #
 # WHY THIS EXISTS
 # ---------------
@@ -48,22 +37,16 @@
 # ------
 # * Telegram via the canonical `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`
 #   secrets, reusing `tortoise.telegram_push.send_message`.
-# * TWO deduplicated GitHub tracking issues through
-#   `.github/scripts/auto-file-issue.sh` (stable per-channel titles:
-#   `ops(capacity): hosted capacity tripwire fired` for growth and
-#   `ops(capacity): hosted live resource saturation tripwire fired` for live).
-#   Each channel resolves its own issue on GREEN; the live message is delivered
-#   first when both channels fire.
+# * ONE deduplicated GitHub tracking issue through
+#   `.github/scripts/auto-file-issue.sh` (stable title
+#   `ops(capacity): hosted capacity tripwire fired`); a GREEN run resolves it.
 # * Credentials are bound at STEP level, never job level. The run text is
 #   literal (no `${{ }}` substitution) — see `test_workflow_secret_interpolation`.
 #
 # OWNER-GATED MIGRATION (#2240)
 # -----------------------------
 # This workflow assumes migration `20261226000000_capacity_census_rpc.sql` has
-# been applied (the additive #17956 migration
-# `20261231235900_capacity_census_material_active.sql` is calibrated by the
-# Python tripwire even before it lands: it derives material_active_orgs from
-# raw per-org fields). Production DDL stays owner-gated via `supabase-deploy.yml`;
+# been applied. Production DDL stays owner-gated via `supabase-deploy.yml`;
 # until the RPC exists the run exits 2 with a named `CENSUS_RPC_MISSING` reason
 # (fail-loud, never a silent GREEN).
 #
