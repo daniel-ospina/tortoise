@@ -1167,7 +1167,9 @@ def test_read_cursor_scopes_the_connection_before_it_reads() -> None:
     assert "current_org_id" in first_sql, (
         f"the FIRST statement was {first_sql!r} — the read ran before the tenant "
         f"scope, so the policy would filter every row away")
-    assert first_params == ("o",)
+    # #14524: the combined prologue binds the org, then the graph (None for
+    # the scope-only read entry that does not supply a graph id).
+    assert first_params == ("o", None)
     assert ra.READ_SQL in [sql for sql, _ in conn.executed], (
         "the read itself is missing")
 
