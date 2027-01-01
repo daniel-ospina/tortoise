@@ -481,9 +481,14 @@ def test_deferred_record_submit_decline_falls_back_synchronously(monkeypatch):
     monkeypatch.setenv(record_writer.RECORD_DSN_ENV,
                        "postgresql://record/db")
     update_conn = _FakeConnection("org-fallback")
-    monkeypatch.setattr(
-        record_writer, "_default_connect",
-        lambda _dsn, **kw: update_conn)
+
+    def _no_second_connection(_dsn, **kw):
+        raise AssertionError(
+            "submit-decline fallback must reuse the post-commit connection, "
+            "not borrow a second pool slot")
+
+    monkeypatch.setattr(record_writer, "_default_connect",
+                        _no_second_connection)
     monkeypatch.setattr(record_writer, "_deferred_sync_record_vector",
                         lambda _text: [0.5, 0.25])
     monkeypatch.setattr(
@@ -494,10 +499,99 @@ def test_deferred_record_submit_decline_falls_back_synchronously(monkeypatch):
         table="object", node_key="obj-fallback", text="fallback text",
         org_id="org-fallback", graph_id="graph-fallback",
         dsn="postgresql://record/db", record_type="ObjectRegistered")
-    record_writer._submit_deferred_record_embeddings([plan])
+    record_writer._submit_deferred_record_embeddings(
+        [plan], fallback_conn=update_conn)
     updates = [(sql, params) for sql, params in update_conn.executed
                if "UPDATE public.object" in sql]
     assert updates, update_conn.executed
     assert any("0.5" in str(v) for v in updates[-1][1])
     assert ("record_object",
             "org-fallback:graph-fallback:obj-fallback") not in ewq._WRITE_GEN
+
+
+def test_failed_claim_release_restores_prior_generation():
+    from tortoise import embed_write_queue as ewq
+
+    label, key = "record_object", "org-17955:graph-17955:obj-order"
+    older = ewq.deferred_generation(label, key)
+    newer = ewq.deferred_generation(label, key)
+    assert ewq.is_current_generation(label, key, newer)
+    # The newer row write failed/rolled back before commit: the older token is
+    # restored as current rather than stranded behind the failed newest token.
+    ewq.release_deferred_generation(
+        label, key, generation=newer, failed=True)
+    assert ewq.is_current_generation(label, key, older)
+    ewq.release_deferred_generation(
+        label, key, generation=older, failed=False)
+    assert (label, key) not in ewq._WRITE_GEN
+
+    # A completed newer write keeps its token authoritative while older work
+    # is still outstanding, so an older vector still skips.
+    older2 = ewq.deferred_generation(label, key)
+    newer2 = ewq.deferred_generation(label, key)
+    ewq.release_deferred_generation(
+        label, key, generation=newer2, failed=False)
+    assert not ewq.is_current_generation(label, key, older2)
+    ewq.release_deferred_generation(
+        label, key, generation=older2, failed=False)
+    assert (label, key) not in ewq._WRITE_GEN
+
+
+def test_borrowed_analytic_tx_keeps_record_embedding_sync_and_leaks_nothing(
+        monkeypatch):
+    monkeypatch.setenv(record_writer.RECORD_DSN_ENV,
+                       "postgresql://record/db")
+    monkeypatch.setenv(embed_seam.ENV_WRITE_ASYNC, "1")
+    monkeypatch.setattr(
+        embeddings.EmbeddingModel, "get", classmethod(lambda cls: object()))
+    from tortoise.projection import entities as _entities
+    from tortoise import embed_write_queue as ewq
+
+    monkeypatch.setattr(
+        _entities, "_derived_mirror_required", lambda *_a, **_k: False)
+
+    class _Report:
+        events = 1
+        statements = 1
+        first_seq = 1
+        last_seq = 1
+
+    captured = {}
+    monkeypatch.setattr(
+        record_writer.record_projection, "replay",
+        lambda records, target, **kw: (
+            captured.update(kw) or _Report()))
+    encode_texts = []
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: (
+            encode_texts.append(list(texts))
+            or [[0.125, 0.375] for _ in texts]))
+    monkeypatch.setattr(
+        skos_type_seeder, "record_type_schemes_seeded", lambda *a, **k: True)
+    conn = _FakeConnection("org-tx")
+    record = {
+        "type": "ObjectRegistered",
+        "ts": "2026-12-31T00:00:00Z",
+        "id": "obj-17955-tx",
+        "name": "borrowed tx object",
+    }
+    embed_seam.reset_seam()
+    try:
+        with record_writer._use_analytic_tx_conn(
+                conn, "org-tx", "graph-tx") as post_commit_hooks:
+            write = record_writer.write_live_record(
+                record, durable=True, seq=None,
+                tenant=("org-tx", "graph-tx"))
+        assert write is not None and write.applied, write
+        assert write.deferred_embeddings == ()
+        assert write.embedding_claims == ()
+        assert ("record_object", "org-tx:graph-tx:obj-17955-tx") not in ewq._WRITE_GEN
+        assert encode_texts == [["borrowed tx object"]]
+        # The caller rolled the outer transaction back: no post-commit hooks
+        # run, and there is no leaked generation entry to run them for.
+        assert post_commit_hooks
+    finally:
+        embed_seam.shutdown_write_async(drain=True)
+        embed_seam.install_backing(None)
+        embed_seam.reset_seam()

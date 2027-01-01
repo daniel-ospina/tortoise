@@ -613,6 +613,11 @@ class RecordWrite:
     #: #17955 — derived record columns deferred to the async write queue (one
     #: per record), submitted by :func:`write_live_record` ONLY after commit.
     deferred_embeddings: tuple[Any, ...] = field(default=(), repr=False)
+    #: #17955 — freshness tokens bumped by synchronous writes to deferrable
+    #: record rows; released at commit/rollback so an older queued vector can
+    #: never overwrite a newer write.
+    embedding_claims: tuple[tuple[str, str, int], ...] = field(
+        default=(), repr=False)
     #: WHY an ARMED call did not write — one of the tokens
     #: ``monitoring.metrics()["record_write_failures"]`` / ``["record_non_journal_skips"]``
     #: is counted under (``malformed_dsn``, ``no_durable_journal``, ``no_tenant``,
@@ -2710,7 +2715,7 @@ def _record_embedding_deferrable(
 
 def _update_record_embedding(
         plan: _DeferredRecordEmbedding, vector: Sequence[float],
-        generation: int | None) -> bool:
+        generation: int | None, *, conn: Any | None = None) -> bool:
     """Land a deferred vector on one record row under the freshness guard."""
     from .embed_write_queue import is_current_generation, key_guard
 
@@ -2718,8 +2723,10 @@ def _update_record_embedding(
     with key_guard(label, gen_key):
         if not is_current_generation(label, gen_key, generation):
             return False
-        opener = plan.connect or _default_connect
-        conn = opener(plan.dsn)
+        owns_connection = conn is None
+        if conn is None:
+            opener = plan.connect or _default_connect
+            conn = opener(plan.dsn)
         try:
             # Same bounded transaction + RLS tenant scope as the live door: the
             # deferred UPDATE runs on a fresh connection and must establish the
@@ -2754,8 +2761,9 @@ def _update_record_embedding(
                 conn.rollback()
             raise
         finally:
-            with contextlib.suppress(Exception):
-                conn.close()
+            if owns_connection:
+                with contextlib.suppress(Exception):
+                    conn.close()
 
 
 def _deferred_sync_record_vector(text: str) -> list[float] | None:
@@ -2773,7 +2781,8 @@ def _deferred_sync_record_vector(text: str) -> list[float] | None:
 
 
 def _submit_one_deferred_record_embedding(
-        plan: _DeferredRecordEmbedding) -> None:
+        plan: _DeferredRecordEmbedding, *, fallback_conn: Any | None = None,
+) -> None:
     """Submit one deferred record vector, with the graph fold's token protocol."""
     from . import embed_seam
     from .embed_write_queue import (
@@ -2797,7 +2806,7 @@ def _submit_one_deferred_record_embedding(
         if released[0]:
             return
         released[0] = True
-        release_deferred_generation(label, gen_key)
+        release_deferred_generation(label, gen_key, generation=generation)
 
     def _on_vectors(rows) -> None:
         try:
@@ -2850,7 +2859,8 @@ def _submit_one_deferred_record_embedding(
     try:
         vector = _deferred_sync_record_vector(plan.text)
         if vector:
-            _update_record_embedding(plan, vector, generation)
+            _update_record_embedding(
+                plan, vector, generation, conn=fallback_conn)
         else:
             with contextlib.suppress(Exception):
                 note_repair_hint(
@@ -2869,23 +2879,39 @@ def _submit_one_deferred_record_embedding(
         _release_once()
 
 
-def _release_deferred_record_generations(plans: Sequence[Any]) -> None:
+def _release_record_embedding_claims(
+        claims: Sequence[tuple[str, str, int]], *, failed: bool) -> None:
+    """Release synchronous freshness claims at commit/rollback (#17955)."""
+    from .embed_write_queue import release_deferred_generation
+
+    for label, gen_key, generation in claims:
+        with contextlib.suppress(Exception):
+            release_deferred_generation(
+                label, gen_key, generation=generation, failed=failed)
+
+
+def _release_deferred_record_generations(
+        plans: Sequence[Any], *, failed: bool = True) -> None:
     """Release unsubmitted deferred generations on a rollback/refusal path."""
     from .embed_write_queue import release_deferred_generation
 
     for plan in plans:
         if isinstance(plan, _DeferredRecordEmbedding) and \
                 plan.generation is not None:
-            release_deferred_generation(plan.label, plan.gen_key)
+            release_deferred_generation(
+                plan.label, plan.gen_key, generation=plan.generation,
+                failed=failed)
 
 
-def _submit_deferred_record_embeddings(plans: Sequence[Any]) -> None:
+def _submit_deferred_record_embeddings(
+        plans: Sequence[Any], *, fallback_conn: Any | None = None) -> None:
     """Post-commit submission of this write's deferred record-column jobs."""
     for plan in plans:
         if not isinstance(plan, _DeferredRecordEmbedding):
             continue
         try:
-            _submit_one_deferred_record_embedding(plan)
+            _submit_one_deferred_record_embedding(
+                plan, fallback_conn=fallback_conn)
         except Exception as exc:  # pragma: no cover — defensive boundary
             _logger.warning(
                 "#17955: deferred record embedding submission failed (%s: %s)",
@@ -3218,7 +3244,18 @@ class RecordWriter:
         sync_claims: list[tuple[str, str, int]] = []
         deferred_claimed = False
         defer_embeddings = False
-        if defer_derived_embeddings and live_write:
+        # Borrowed analytic transactions commit/roll back in the caller's SDK
+        # loop, which does not run a rollback hook — keep those writes on the
+        # synchronous path so a rolled-back tx cannot leak a freshness token.
+        _active_tx_ctx = _ANALYTIC_TX_CONN.get()
+        _borrowed_live = (
+            _active_tx_ctx is not None
+            and _active_tx_ctx[1] == org_id
+            and _active_tx_ctx[2] == graph_id)
+        claims_enabled = bool(
+            live_write and not _borrowed_live and conn is None)
+        if (defer_derived_embeddings and live_write
+                and not _borrowed_live and conn is None):
             try:
                 from . import embed_seam
                 from .embeddings import _in_replay_scope
@@ -3234,7 +3271,7 @@ class RecordWriter:
             for index, record in enumerate(records):
                 record_type = str(record.get("type"))
                 target = None
-                if live_write and record_type in _RECORD_DEFERRABLE_EMBEDDINGS:
+                if claims_enabled and record_type in _RECORD_DEFERRABLE_EMBEDDINGS:
                     target = _record_embedding_target(record)
                 if defer_embeddings:
                     request = _derived_embedding_request(record)
@@ -3262,7 +3299,7 @@ class RecordWriter:
                         # stale vector for the old text must never survive.
                         derived[index] = {"embedding": None}
                         continue
-                if target is not None:
+                if target is not None and claims_enabled:
                     # A synchronous write to a row that can also carry a
                     # deferred plan still claims a newer token: an older queued
                     # vector must see it is stale and SKIP rather than overwrite
@@ -3492,27 +3529,47 @@ class RecordWriter:
                             op="live_write.write", outcome=seed_outcome)
                     except Exception:
                         pass
-            # #17955 — claim freshness tokens BEFORE the row statements so
-            # claim order tracks write order; synchronous writes claim too, so
-            # an older queued vector can never overwrite a newer sync write.
+            # #17955 — claim freshness tokens BEFORE the row statements AND
+            # hold the per-key guards across the replay statements so two
+            # same-key writes serialize (claim order == row-write order).
+            # Synchronous writes claim too, so an older queued vector can never
+            # overwrite a newer sync write; their claims ride on RecordWrite and
+            # release at commit/rollback in write_live_record.
+            held_guards: list[Any] = []
             if claim_items:
-                from .embed_write_queue import deferred_generation, key_guard
+                from .embed_write_queue import (
+                    deferred_generation,
+                    key_guard,
+                )
 
                 plan_generations: dict[int, int] = {}
                 try:
+                    for label, gen_key in sorted(
+                            {(label, gen_key)
+                             for label, gen_key, _idx in claim_items}):
+                        guard = key_guard(label, gen_key)
+                        guard.acquire()
+                        held_guards.append(guard)
                     for label, gen_key, plan_index in claim_items:
-                        with key_guard(label, gen_key):
-                            generation = deferred_generation(label, gen_key)
+                        generation = deferred_generation(label, gen_key)
                         if plan_index is None:
                             sync_claims.append((label, gen_key, generation))
                         else:
                             plan_generations[plan_index] = generation
                 except BaseException:
-                    for label, gen_key, generation in sync_claims:
-                        from .embed_write_queue import (
-                            release_deferred_generation,
-                        )
-                        release_deferred_generation(label, gen_key)
+                    _release_record_embedding_claims(sync_claims, failed=True)
+                    sync_claims.clear()
+                    for _label, _key, idx in claim_items:
+                        _generation = plan_generations.get(idx)
+                        if _generation is not None:
+                            from .embed_write_queue import release_deferred_generation
+
+                            release_deferred_generation(
+                                _label, _key, generation=_generation,
+                                failed=True)
+                    for guard in reversed(held_guards):
+                        with contextlib.suppress(Exception):
+                            guard.release()
                     raise
                 if plan_generations:
                     deferred_plans = [
@@ -3545,24 +3602,19 @@ class RecordWriter:
             except BaseException:
                 _replay_outcome = "error"
                 if deferred_claimed:
-                    _release_deferred_record_generations(deferred_plans)
+                    _release_deferred_record_generations(
+                        deferred_plans, failed=True)
                     deferred_claimed = False
                 if sync_claims:
-                    from .embed_write_queue import release_deferred_generation
-
-                    for label, gen_key, _generation in sync_claims:
-                        release_deferred_generation(label, gen_key)
+                    _release_record_embedding_claims(sync_claims, failed=True)
                     sync_claims.clear()
                 raise
             finally:
                 _record_write_substage(
                     "record_replay", _replay_t0, outcome=_replay_outcome)
-            if sync_claims:
-                from .embed_write_queue import release_deferred_generation
-
-                for label, gen_key, _generation in sync_claims:
-                    release_deferred_generation(label, gen_key)
-                sync_claims.clear()
+                for guard in reversed(held_guards):
+                    with contextlib.suppress(Exception):
+                        guard.release()
             if mark_on_success and seeded_cache_key:
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 
@@ -3572,14 +3624,11 @@ class RecordWriter:
                 )
         except Exception as exc:
             if deferred_claimed:
-                _release_deferred_record_generations(deferred_plans)
+                _release_deferred_record_generations(
+                    deferred_plans, failed=True)
                 deferred_claimed = False
             if sync_claims:
-                with contextlib.suppress(Exception):
-                    from .embed_write_queue import release_deferred_generation
-
-                    for label, gen_key, _generation in sync_claims:
-                        release_deferred_generation(label, gen_key)
+                _release_record_embedding_claims(sync_claims, failed=True)
                 sync_claims.clear()
             from .connectors.analytic_base import StaleSourceRevisionError
 
@@ -3701,6 +3750,7 @@ class RecordWriter:
             seed_cache_key=seeded_cache_key,
             seed_backfill_needed=seed_backfill_needed,
             deferred_embeddings=tuple(deferred_plans),
+            embedding_claims=tuple(sync_claims),
         )
 
 
@@ -6275,6 +6325,7 @@ def write_live_record(record: Mapping[str, Any], *,
     org_id, graph_id = tenant
     connection: Any | None = None
     write: Any | None = None
+    committed = False
     if seq is None and not allocate:
         # A DURABLE journal whose append could not prove the record's position
         # (see `seq` above): layer 1 gets no row for this record, which is a
@@ -6511,7 +6562,11 @@ def write_live_record(record: Mapping[str, Any], *,
                     )
                     if write is not None:
                         _release_deferred_record_generations(
-                            getattr(write, "deferred_embeddings", ()))
+                            getattr(write, "deferred_embeddings", ()),
+                            failed=True)
+                        _release_record_embedding_claims(
+                            getattr(write, "embedding_claims", ()),
+                            failed=True)
                     return _refused("write_failed", seq)
                 _logger.warning(
                     "the record write was REFUSED (position_divergence) — the "
@@ -6552,7 +6607,11 @@ def write_live_record(record: Mapping[str, Any], *,
                 )
                 if write is not None:
                     _release_deferred_record_generations(
-                        getattr(write, "deferred_embeddings", ()))
+                        getattr(write, "deferred_embeddings", ()),
+                        failed=True)
+                    _release_record_embedding_claims(
+                        getattr(write, "embedding_claims", ()),
+                        failed=True)
                 return _refused("write_failed", seq)
         _active_tx = _ANALYTIC_TX_CONN.get()
         _borrowed_analytic_tx = (
@@ -6571,11 +6630,15 @@ def write_live_record(record: Mapping[str, Any], *,
             except BaseException:
                 _commit_outcome = "error"
                 raise
+            else:
+                committed = True
             finally:
                 _record_write_substage(
                     "record_commit", _commit_t0, outcome=_commit_outcome)
 
         def _run_post_commit() -> None:
+            _release_record_embedding_claims(
+                getattr(write, "embedding_claims", ()), failed=False)
             if getattr(write, "seed_cache_key", ""):
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 
@@ -6607,7 +6670,8 @@ def write_live_record(record: Mapping[str, Any], *,
             deferred = getattr(write, "deferred_embeddings", ())
             if deferred:
                 try:
-                    _submit_deferred_record_embeddings(deferred)
+                    _submit_deferred_record_embeddings(
+                        deferred, fallback_conn=_live_conn_for_hook)
                 except Exception as exc:  # pragma: no cover — defensive
                     _logger.warning(
                         "#17955: deferred record embedding submission crashed "
@@ -6633,7 +6697,11 @@ def write_live_record(record: Mapping[str, Any], *,
         if write is not None:
             with contextlib.suppress(Exception):
                 _release_deferred_record_generations(
-                    getattr(write, "deferred_embeddings", ()))
+                    getattr(write, "deferred_embeddings", ()),
+                    failed=not committed)
+                _release_record_embedding_claims(
+                    getattr(write, "embedding_claims", ()),
+                    failed=not committed)
         from .connectors.analytic_base import StaleSourceRevisionError
 
         if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
