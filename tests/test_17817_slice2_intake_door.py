@@ -118,10 +118,23 @@ def test_record_armed_accept_fails_closed_without_a_usable_tenant(
     monkeypatch.setattr(ha, "_capture_intake_stage_root",
                         lambda: str(tmp_path / "staging"))
     monkeypatch.setattr(ha, "_resolve_record_tenant", lambda _org: None)
-    monkeypatch.setattr(ha, "_data_sdk", _boom)
+    sdk_calls: list[object] = []
 
-    with pytest.raises(ci.IntakeStoreUnavailable):
+    def _record_sdk(org):
+        # A RECORDER, not just a raising stub: `_capture_intake_accept_sync`
+        # wraps any non-`_IntakeStoreUnavailable` exception in the SAME type the
+        # fail-closed refusal raises, so a raising stub alone left this test
+        # green when the tenant check fell through to the SDK (review P2).
+        sdk_calls.append(org)
+        raise AssertionError("the record-armed accept fell through to the SDK")
+
+    monkeypatch.setattr(ha, "_data_sdk", _record_sdk)
+
+    with pytest.raises(ci.IntakeStoreUnavailable) as excinfo:
         ha._capture_intake_accept_sync(_org(), _payload("s-no-tenant"))
+    assert sdk_calls == [], (
+        "a tenant-less accept fell through to the SDK/graph lane")
+    assert "no (org_id, graph_id) record tenant" in str(excinfo.value)
     assert db.rows == {}, (
         "a tenant-less accept wrote a row (or fell back to the graph)")
 
@@ -760,7 +773,13 @@ def test_unbound_request_still_uses_the_full_transport_budget(
 def test_request_cancellation_propagates_and_counts_no_accept_failure(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """Cancelling the REQUEST is a cancellation, not a door failure — driven
-    through the CALLER so its failure-counter boundary is covered (review P2)."""
+    through the CALLER so its failure-counter boundary is covered (review P2).
+
+    The only worker is PARKED, so the accept is still QUEUED when the caller is
+    cancelled: the abandonment flag is the only thing that can keep it from
+    staging a row once a worker dequeues it (review P2)."""
+    import concurrent.futures as cf
+
     counters = ci.IntakeCounters()
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", counters)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", RECORD_DSN)
@@ -769,15 +788,27 @@ def test_request_cancellation_propagates_and_counts_no_accept_failure(
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_SEQ", 0)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ACCEPT_PENDING_LOCK",
                         threading.Lock())
-    release = threading.Event()
+    accepted: list[str] = []
 
-    def _slow(org, payload):
-        release.wait(5.0)
+    def _accept(org, payload):
+        # Records the INVOCATION: a raising stub was swallowed by the worker's
+        # future, so the test could not see the abandoned accept run (review P2).
+        accepted.append(str(payload.get("session_id")))
         return ci.IntakeAcceptance(
             item_id="late", session_id="s-req-cancel", enqueued_at=1.0,
             position=0, depth=1, over_depth=False)
 
-    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _slow)
+    monkeypatch.setattr(ha, "_capture_intake_accept_sync", _accept)
+    executor = cf.ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_EXECUTOR", executor)
+    release = threading.Event()
+    parked = threading.Event()
+
+    def _park():
+        parked.set()
+        release.wait(5.0)
+
+    executor.submit(_park)
     body = ha.SessionRequest(session_id="s-req-cancel", harness="pi",
                              conversation=[{"role": "user",
                                             "content": "hi"}])
@@ -785,20 +816,30 @@ def test_request_cancellation_propagates_and_counts_no_accept_failure(
     async def _drive():
         task = asyncio.ensure_future(ha._capture_accept_into_intake(
             body, None, _org(), resolved_session_id="s-req-cancel"))
-        await asyncio.sleep(0.05)
+        deadline = time.monotonic() + 2.0
+        while (not any(ha._CAPTURE_INTAKE_ACCEPT_PENDING.values())
+               and time.monotonic() < deadline):
+            await asyncio.sleep(0.005)
+        assert any(ha._CAPTURE_INTAKE_ACCEPT_PENDING.values()), (
+            "the door never reserved a slot for the queued accept")
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert sum(len(v)
+                   for v in ha._CAPTURE_INTAKE_ACCEPT_PENDING.values()) == 1, (
+            "the cancelled queued accept released its slot before a dequeue")
 
     try:
+        assert parked.wait(2.0)
         asyncio.run(_drive())
     finally:
         release.set()
+        executor.shutdown(wait=True)
     assert counters.accept_failures == 0, (
         "cancelling the request polluted the door's failure channel")
-    deadline = time.monotonic() + 3.0
-    while ha._CAPTURE_INTAKE_ACCEPT_PENDING and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert accepted == [], (
+        "the cancelled request's QUEUED accept ran when a worker dequeued it "
+        "and staged a row for a request that was never acknowledged")
     assert ha._CAPTURE_INTAKE_ACCEPT_PENDING == {}, (
         "the cancelled request's pending accept slot leaked")
 
