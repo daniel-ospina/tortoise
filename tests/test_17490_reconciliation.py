@@ -9675,7 +9675,6 @@ def _reclaim_journaled_server_graphs(state: dict, before_offset: int | None = No
         _drop_one_graph,
         _journal_instance,
         _owned_names,
-        _read_journal_file,
         _uri_instance_key,
     )
 
@@ -9700,8 +9699,7 @@ def _reclaim_journaled_server_graphs(state: dict, before_offset: int | None = No
             reclaimed.discard(name)
         fresh = [name for name in raw_names if name not in seen]
     else:
-        raw_names = _read_journal_file(jpath)
-        _, new_offset = _read_journal_new_names(jpath, 0)
+        raw_names, new_offset = _read_journal_new_names(jpath, 0)
         state["offset"] = new_offset
         fresh = [name for name in raw_names if name not in seen and name not in reclaimed]
     owned = sorted(_owned_names(fresh, state["default_graph"]))
@@ -9726,7 +9724,6 @@ def _iter_server_graph_reclaim_state(uri: str):
         _journal_file,
         _journal_instance,
         _projection_host,
-        _read_journal_file,
         _sweep_proj,
         _uri_default_graph_name,
         _uri_instance_key,
@@ -9746,13 +9743,13 @@ def _iter_server_graph_reclaim_state(uri: str):
         if not _is_loopback_host(_projection_host(proj)):
             yield None
             return
-        _, init_offset = _read_journal_new_names(jpath, 0)
+        init_names, init_offset = _read_journal_new_names(jpath, 0)
         yield {
             "uri": uri,
             "journal_path": jpath,
             "proj": proj,
             "default_graph": _uri_default_graph_name(),
-            "seen": frozenset(_read_journal_file(jpath)),
+            "seen": frozenset(init_names),
             "reclaimed": set(),
             "offset": init_offset,
         }
@@ -9899,6 +9896,33 @@ def test_reclaim_journaled_server_graphs_respects_ownership_default_seen_and_bin
         assert jpath.stat().st_size < before_trunc
         assert _reclaim_journaled_server_graphs(state) == ["test_test_after_trunc"]
         assert calls == [("test_test_after_trunc", True)]
+
+        # Truncation to a torn single line drops nothing and resumes once newline lands.
+        calls.clear()
+        jpath.write_bytes(b"test_test_t")
+        assert jpath.stat().st_size < state["offset"]
+        assert _reclaim_journaled_server_graphs(state) == []
+        assert calls == []
+        assert state["offset"] == 0
+        assert "test_test_t" not in state["reclaimed"]
+        with open(jpath, "ab") as fh:
+            fh.write(b"_done\n")
+        assert _reclaim_journaled_server_graphs(state) == ["test_test_t_done"]
+        assert calls == [("test_test_t_done", True)]
+        assert state["offset"] == jpath.stat().st_size
+
+        # Truncation with invalid first line, invalid UTF-8, and blank line preserves journal
+        # and still reclaims subsequent valid owned names.
+        calls.clear()
+        with open(jpath, "a", encoding="utf-8") as fh:
+            fh.write("test_test_seen_1\ntest_test_seen_1\ntest_test_seen_1\n")
+        assert _reclaim_journaled_server_graphs(state) == []
+        jpath.write_bytes(b"bad!\ntest_\xffx\n\ntest_test_ok\n")
+        assert jpath.stat().st_size < state["offset"]
+        assert _reclaim_journaled_server_graphs(state) == ["test_test_ok"]
+        assert calls == [("test_test_ok", True)]
+        assert jpath.exists() is True
+        assert state["offset"] == jpath.stat().st_size
 
         # Mismatched journal instance binding skips reclamation entirely.
         calls.clear()
