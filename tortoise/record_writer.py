@@ -6326,6 +6326,8 @@ def write_live_record(record: Mapping[str, Any], *,
     connection: Any | None = None
     write: Any | None = None
     committed = False
+    embedding_claims_released = False
+    deferred_submitted = False
     if seq is None and not allocate:
         # A DURABLE journal whose append could not prove the record's position
         # (see `seq` above): layer 1 gets no row for this record, which is a
@@ -6637,8 +6639,11 @@ def write_live_record(record: Mapping[str, Any], *,
                     "record_commit", _commit_t0, outcome=_commit_outcome)
 
         def _run_post_commit() -> None:
-            _release_record_embedding_claims(
-                getattr(write, "embedding_claims", ()), failed=False)
+            nonlocal embedding_claims_released, deferred_submitted
+            if not embedding_claims_released:
+                embedding_claims_released = True
+                _release_record_embedding_claims(
+                    getattr(write, "embedding_claims", ()), failed=False)
             if getattr(write, "seed_cache_key", ""):
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 
@@ -6668,7 +6673,7 @@ def write_live_record(record: Mapping[str, Any], *,
             # reports as `unmetered_bytes`, the safe direction.
             _record_written_bytes(org_id, write)
             deferred = getattr(write, "deferred_embeddings", ())
-            if deferred:
+            if deferred and not deferred_submitted:
                 try:
                     _submit_deferred_record_embeddings(
                         deferred, fallback_conn=_live_conn_for_hook)
@@ -6677,6 +6682,7 @@ def write_live_record(record: Mapping[str, Any], *,
                         "#17955: deferred record embedding submission crashed "
                         "(%s: %s) — the rows remain vectorless and repairable",
                         type(exc).__name__, _bounded_cause(exc))
+                deferred_submitted = True
 
         if connection is not None and not _borrowed_analytic_tx:
             _run_post_commit()
@@ -6696,12 +6702,14 @@ def write_live_record(record: Mapping[str, Any], *,
     except Exception as exc:
         if write is not None:
             with contextlib.suppress(Exception):
-                _release_deferred_record_generations(
-                    getattr(write, "deferred_embeddings", ()),
-                    failed=not committed)
-                _release_record_embedding_claims(
-                    getattr(write, "embedding_claims", ()),
-                    failed=not committed)
+                if not deferred_submitted:
+                    _release_deferred_record_generations(
+                        getattr(write, "deferred_embeddings", ()),
+                        failed=not committed)
+                if not embedding_claims_released:
+                    _release_record_embedding_claims(
+                        getattr(write, "embedding_claims", ()),
+                        failed=not committed)
         from .connectors.analytic_base import StaleSourceRevisionError
 
         if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
