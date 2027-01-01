@@ -15334,7 +15334,9 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # record incident edges absent from the hot cache (cold old point or cold
     # far endpoint). Those overlay edges enter the same leg classification
     # below so preview counts match the real supersede.
-    record_read = sdk._preview_supersede_cache_repair(proj, old_id, new_id)
+    record_read, successor_read = sdk._preview_supersede_cache_repair(
+        proj, old_id, new_id,
+    )
     record_nodes: dict[tuple[str, str], Any] = {}
     overlay_2a: list[tuple] = []
     overlay_input: list[tuple] = []
@@ -15453,17 +15455,17 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
                     direction = "in"
                     far_label, far_key = rel.src_label, rel.src_key
                 if not _record_is_operator(far_label, far_key):
-                    far_internal = (
-                        _graph_internal_id(far_label, far_key)
-                        or ("record", far_label, far_key))
+                    far_internal = _graph_internal_id(far_label, far_key)
+                    if far_internal is None:
+                        far_internal = ("record", far_label, far_key)
                     overlay_direct.append((
                         direction, rel.rel_type, far_key, (far_label,),
                         far_internal, rid,
                     ))
             elif rel.rel_type in SUPERSEDE_STRUCTURAL_RELS and src_is_old:
-                tgt_internal = (
-                    _graph_internal_id(rel.tgt_label, rel.tgt_key)
-                    or ("record-target", rel.tgt_label, rel.tgt_key))
+                tgt_internal = _graph_internal_id(rel.tgt_label, rel.tgt_key)
+                if tgt_internal is None:
+                    tgt_internal = ("record-target", rel.tgt_label, rel.tgt_key)
                 overlay_struct.append((
                     rel.rel_type, rel.tgt_label, rel.tgt_key,
                     tgt_internal, rid))
@@ -15621,27 +15623,40 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # validFrom is refused by the writer before it mutates anything, so the
     # preview must refuse it too (a `dry_run` that reports success on a write
     # that will raise is the fail-open direction of the same defect).
-    # Placed AFTER the 2a loop and BEFORE `succ_rows`: the writer validates
-    # every relationship type before its window guard, so an undeclared rel
-    # type must win in BOTH. Own query: `succ_rows` returns ID(n) only, kept
-    # separate from the window query above because its `[0]` indexing is used
-    # by the passes below.
-    win_rows = proj.g.query(
-        "MATCH (o:Point {id:$old}), (n:Point {id:$new}) "
-        "RETURN o.validFrom, n.validFrom, n.createdAt",
-        params={"old": old_id, "new": new_id},
+    # The writer validates relationship types before checking the window.
+    old_rows = proj.g.query(
+        "MATCH (n:Point {id:$id}) RETURN n.validFrom",
+        params={"id": old_id},
     ).result_set
-    if win_rows:
+    new_rows = proj.g.query(
+        "MATCH (n:Point {id:$id}) RETURN n.validFrom, n.createdAt",
+        params={"id": new_id},
+    ).result_set
+    old_seed = record_nodes.get(("Point", old_id))
+    new_seed = record_nodes.get(("Point", new_id))
+    if successor_read is not None:
+        new_seed = next(
+            (node for node in successor_read.nodes
+             if node.label == "Point" and node.key == new_id),
+            new_seed,
+        )
+
+    if old_seed is not None and (not old_rows or "validFrom" in old_seed.props):
+        old_rows = [[old_seed.props.get("validFrom")]]
+    if new_seed is not None:
+        cached_start, cached_created_at = new_rows[0] if new_rows else (None, None)
+        new_rows = [[
+            new_seed.props.get("validFrom", cached_start),
+            new_seed.props.get("createdAt", cached_created_at),
+        ]]
+    if old_rows and new_rows:
         _supersede_window_end(
             old_id=old_id, new_id=new_id,
-            # EVERY node carrying the id — the writer stamps them all, so a
-            # first-row-only read would preview success on a write the
-            # writer refuses (the fail-open direction of this same defect).
-            old_vfs=[r[0] for r in win_rows],
-            valid_from=None,  # the MCP surface exposes no valid_from kwarg
-            stored_vf=win_rows[0][1],
-            successor_created_at=win_rows[0][2],
-            now=_now_iso(),   # the writer's clock, not a new one
+            old_vfs=[row[0] for row in old_rows],
+            valid_from=None,
+            stored_vf=new_rows[0][0],
+            successor_created_at=new_rows[0][1],
+            now=_now_iso(),
         )
     succ_rows = proj.g.query("MATCH (n:Point {id:$id}) RETURN ID(n)",
                             params={"id": new_id}).result_set

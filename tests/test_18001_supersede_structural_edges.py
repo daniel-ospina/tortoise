@@ -721,11 +721,19 @@ def test_preview_supersede_cold_record_edges_already_present_at_successor(
 
     sdk = TortoiseSDK(str(tmp_path / "graph.db"))
     try:
+        proj = sdk._get_proj()
+        # Reuse the first slot in this test's disposable embedded graph.
+        proj.g.query(
+            "MATCH (n) WHERE ID(n) = 0 DETACH DELETE n", confirm_destructive=True,
+        )
+        obj = "object-at-zero"
+        proj.g.query("CREATE (:Object {id:$id, name:'obj'})", params={"id": obj})
         old = sdk._create_point("statement", "old", status="live")["id"]
         new = sdk._create_point("statement", "new", status="live")["id"]
-        obj = sdk._create_object("obj")["id"]
         far = sdk._create_point("statement", "far", status="live")["id"]
-        proj = sdk._get_proj()
+        assert proj.g.query(
+            "MATCH (n:Object {id:$id}) RETURN ID(n)", params={"id": obj},
+        ).result_set == [[0]]
         # Make old cold and pre-wire the successor with both target edges.
         proj.g.query("MATCH (n:Point {id:$id}) DETACH DELETE n",
                      params={"id": old})
@@ -790,6 +798,49 @@ def test_preview_supersede_cold_record_edges_already_present_at_successor(
             "RETURN count(r)",
             params={"new": new, "far": far},
         ).result_set[0][0] == 1
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("cold_side", ["old", "new"])
+def test_preview_supersede_refuses_inverted_cold_window(cold_side, tmp_path, monkeypatch):
+    from tortoise.mcp_server import _preview_supersede
+
+    FakeRecord, install_record, _, point_row, _ = _fake_record_helpers()
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        old_start, new_start = "2026-03-01", "2026-02-01"
+        old = sdk._create_point(
+            "statement", "old", status="live", validFrom=old_start,
+        )["id"]
+        new = sdk._create_point(
+            "statement", "new", status="live", validFrom=new_start,
+        )["id"]
+        rows = {
+            ("Point", old): point_row(old, "old", status="live", valid_from=old_start),
+            ("Point", new): point_row(new, "new", status="live", valid_from=new_start),
+        }
+        install_record(monkeypatch, FakeRecord(rows=rows, relations=[]))
+        monkeypatch.setattr(
+            sdk, "_lookup_nodes_in_record",
+            lambda ids, labels=None: {
+                pid: ("Point", rows["Point", pid]) for pid in ids
+                if ("Point", pid) in rows and "Point" in (labels or ())
+            },
+        )
+        proj = sdk._get_proj()
+        victim = old if cold_side == "old" else new
+        proj.g.query("MATCH (n:Point {id:$id}) DETACH DELETE n", params={"id": victim})
+        monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+
+        with pytest.raises(ValueError, match="inverted window") as preview:
+            _preview_supersede(sdk, old, new)
+        assert proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN n.id", params={"id": victim},
+        ).result_set == []
+        with pytest.raises(ValueError, match="inverted window") as writer:
+            sdk._supersede_point(old, new, _bypass_probabilistic_gate=True)
+        assert str(preview.value) == str(writer.value)
     finally:
         sdk.close()
 

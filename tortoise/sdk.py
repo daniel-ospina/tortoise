@@ -39864,15 +39864,11 @@ class TortoiseSDK:
     def _preview_supersede_cache_repair(self, proj, old_id: str, new_id: str):
         """Read-only twin of `_hydrate_supersede_cache` for dry-run (#18001).
 
-        Runs the same record-armed fail-closed checks (truncation, timeout/
-        error, missing old closure, missing successor seed) WITHOUT projecting
-        into FalkorDB, and returns the retired point's read-only record
-        closure so the preview can count the cold edges the writer repairs and
-        moves. Returns None on an embedded/record-unarmed deployment.
+        Returns the retired point's closure and any separate successor seed.
         """
         scope = self._pg_record_scope()
         if scope is None:
-            return None
+            return None, None
         org_id, graph_id = scope
 
         def _resident(pid: str) -> bool:
@@ -39895,6 +39891,7 @@ class TortoiseSDK:
         self._raise_supersede_closure_error(
             old_id, hydrated=old_read.ok, reason=old_read.reason,
             resident=old_resident, truncated=old_read.truncated)
+        new_read = None
         if not new_resident:
             new_read = cache_rehydrate.read_node_closure(
                 org_id=org_id, graph_id=graph_id, label="Point", key=new_id,
@@ -39905,7 +39902,7 @@ class TortoiseSDK:
             self._raise_supersede_closure_error(
                 new_id, hydrated=new_read.ok, reason=new_read.reason,
                 resident=new_read.ok, truncated=False, successor=True)
-        return old_read
+        return old_read, new_read
 
     @_declares_live_write_lane("supersede_point")
     @_graph_mutation_clock_serialized
