@@ -1123,3 +1123,265 @@ def test_outcome_sink_rejects_invalid_schema_enum_range_and_timestamps(mutation)
     mutation(payload)
     with pytest.raises(OutcomeSinkValidationError):
         validate_outcome_sink_payload(payload)
+
+
+def test_talking_points_allowed_scope_ids_accepts_verified_alias_and_rejects_foreign_and_invalid(
+    tmp_path,
+):
+    sdk = _sdk(tmp_path, "allowed-scopes", namespace="org_o1_g_0123456789abcdef")
+    try:
+        seed_talking_points(sdk)
+        scope = resolve_graph_scope(sdk)
+        assert scope
+
+        # Stamp three seeded nodes: canonical scope, verified public alias, foreign ID.
+        rows = sdk._get_proj().g.query(
+            "MATCH (n:Point) WHERE n.pointKind = $k RETURN n.talkingPointId ORDER BY n.talkingPointId LIMIT 3",
+            params={"k": MARKETING_TALKING_POINT_KIND},
+        ).result_set
+        tp_canon, tp_public, tp_foreign = (r[0] for r in rows)
+        for tid, gid in (
+            (tp_canon, scope),
+            (tp_public, "g_public_01"),
+            (tp_foreign, "g_foreign"),
+        ):
+            sdk._get_proj().g.query(
+                "MATCH (n:Point {talkingPointId: $tid}) SET n.graph_id = $gid",
+                params={"tid": tid, "gid": gid},
+            )
+
+        default_ids = {i["talking_point_id"] for i in read_talking_points(sdk)}
+        assert tp_canon in default_ids
+        assert tp_public not in default_ids
+        assert tp_foreign not in default_ids
+
+        aliased_ids = {
+            i["talking_point_id"]
+            for i in read_talking_points(sdk, allowed_scope_ids={scope, "g_public_01"})
+        }
+        assert tp_canon in aliased_ids
+        assert tp_public in aliased_ids
+        assert tp_foreign not in aliased_ids
+
+        polled = poll_talking_points(sdk, allowed_scope_ids={scope, "g_public_01"})
+        polled_ids = {i["talking_point_id"] for i in polled["items"]}
+        assert tp_canon in polled_ids
+        assert tp_public in polled_ids
+        assert tp_foreign not in polled_ids
+
+        for bad_allowed in ("g_public_01", [""], ["  "], [123]):
+            with pytest.raises(TalkingPointScopeError):
+                read_talking_points(sdk, allowed_scope_ids=bad_allowed)  # type: ignore[arg-type]
+    finally:
+        sdk.close()
+
+
+def test_hosted_and_selfhost_talking_points_public_graph_id_and_sanitized_403(
+    tmp_path, monkeypatch,
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import tortoise.hosted_api as hosted_api
+    import tortoise.supabase_control as supabase_control
+    import tortoise.talking_points as tp
+    from tortoise import selfhost_api
+
+    org_id = "o1"
+    pub_gid = "g_0123456789abcdef"
+    canon_ns = f"org_{org_id}_{pub_gid}"
+    stale_ns = f"org_{org_id}_g_stale"
+
+    base = tmp_path / "hosted-tp"
+    base.mkdir(parents=True, exist_ok=True)
+    sdk = TortoiseSDK(
+        str(base / "graph.db"),
+        graph_name=canon_ns,
+        event_log_path=str(base / "events.jsonl"),
+    )
+    stale_sdk = TortoiseSDK(
+        str(base / "stale.db"),
+        graph_name=stale_ns,
+        event_log_path=str(base / "stale-events.jsonl"),
+    )
+    real_close = sdk.close
+    real_stale_close = stale_sdk.close
+    close_calls: list[str] = []
+
+    def _track_close(label: str) -> None:
+        close_calls.append(label)
+
+    try:
+        seed_talking_points(sdk)
+        assert resolve_graph_scope(sdk) == canon_ns
+        assert resolve_graph_scope(stale_sdk) == stale_ns
+        monkeypatch.setattr(sdk, "close", lambda: _track_close("main"))
+        monkeypatch.setattr(stale_sdk, "close", lambda: _track_close("stale"))
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+
+        # Verify OpenAPI schema retains the declared graph_id parameter.
+        get_params = [
+            p["name"]
+            for p in hosted_api.app.openapi()["paths"]["/v1/talking-points"]["get"]["parameters"]
+        ]
+        assert "graph_id" in get_params
+
+        # Self-hosted GET /v1/talking-points sanitizes 403 error detail.
+        monkeypatch.setattr(selfhost_api, "_sdk", lambda: sdk)
+        monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+        selfhost_app = FastAPI()
+        selfhost_app.include_router(selfhost_api.router)
+        sh = TestClient(selfhost_app)
+        sh_403 = sh.get("/v1/talking-points", params={"graph_id": "foreign"})
+        assert sh_403.status_code == 403
+        assert sh_403.json()["detail"] == "Graph scope does not match the authorized graph."
+        assert canon_ns not in sh_403.text
+
+        # Hosted allow tests: graph-bound and org-wide promoted default credentials.
+        bound_org = {
+            "org_id": org_id,
+            "graph_id": pub_gid,
+            "graph_namespace": canon_ns,
+            "scopes": ["graphs:read"],
+            "legacy_full_access": True,
+        }
+        org_wide_org = {
+            "org_id": org_id,
+            "default_graph_id": pub_gid,
+            "graph_namespace": canon_ns,
+            "scopes": ["graphs:read"],
+            "legacy_full_access": True,
+        }
+        sentinel_org = {
+            "org_id": org_id,
+            "default_graph_id": "default",
+            "graph_namespace": canon_ns,
+            "scopes": ["graphs:read"],
+            "legacy_full_access": True,
+        }
+
+        poll_calls: list[dict] = []
+        real_poll = tp.poll_talking_points
+
+        def _spy_poll(target_sdk, **kwargs):
+            poll_calls.append(dict(kwargs))
+            return real_poll(target_sdk, **kwargs)
+
+        monkeypatch.setattr(tp, "poll_talking_points", _spy_poll)
+
+        current_org: dict = {"value": bound_org}
+        current_sdk: dict = {"value": sdk}
+        prev = dict(hosted_api.app.dependency_overrides)
+        hosted_api.app.dependency_overrides[hosted_api.get_current_org_gated] = (
+            lambda: current_org["value"]
+        )
+
+        async def _fake_offload(_org, *, attach_projection=False):
+            return current_sdk["value"]
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _fake_offload)
+        try:
+            hc = TestClient(hosted_api.app)
+
+            # Graph-bound canonical + public alias return identical envelope and pass canonical scope.
+            sdk._record_tenant = (org_id, pub_gid)
+            canon_resp = hc.get("/v1/talking-points", params={"graph_id": canon_ns})
+            assert canon_resp.status_code == 200
+            canon_body = canon_resp.json()
+            assert "graph_id" not in canon_body
+
+            poll_calls.clear()
+            pub_resp = hc.get("/v1/talking-points", params={"graph_id": pub_gid})
+            assert pub_resp.status_code == 200
+            pub_body = pub_resp.json()
+            assert pub_body["items"] == canon_body["items"]
+            assert pub_body["count"] == canon_body["count"]
+            assert pub_body["cursor"] == canon_body["cursor"]
+            assert poll_calls[-1]["graph_id"] == canon_ns
+            assert poll_calls[-1]["allowed_scope_ids"] == frozenset({canon_ns, pub_gid})
+
+            # Org-wide promoted default credential accepts its verified public default_graph_id.
+            current_org["value"] = org_wide_org
+            poll_calls.clear()
+            ow_resp = hc.get("/v1/talking-points", params={"graph_id": pub_gid})
+            assert ow_resp.status_code == 200
+            assert ow_resp.json()["items"] == canon_body["items"]
+            assert ow_resp.json()["count"] == canon_body["count"]
+            assert poll_calls[-1]["graph_id"] == canon_ns
+            assert poll_calls[-1]["allowed_scope_ids"] == frozenset({canon_ns, pub_gid})
+
+            # Literal "default" sentinel is never admitted as a public alias.
+            current_org["value"] = sentinel_org
+            sdk._record_tenant = None
+            close_calls.clear()
+            r_sent = hc.get("/v1/talking-points", params={"graph_id": "default"})
+            assert r_sent.status_code == 403
+            assert r_sent.json()["detail"] == "Graph scope does not match the authorized graph."
+            assert "org_o1" not in r_sent.text
+            assert close_calls == ["main"]
+
+            # Repeated ?graph_id= returns HTTP 400.
+            current_org["value"] = bound_org
+            sdk._record_tenant = (org_id, pub_gid)
+            r_rep = hc.get("/v1/talking-points?graph_id=a&graph_id=b")
+            assert r_rep.status_code == 400
+
+            # Isolated deny 1: foreign graph_id (matching ns and tenant).
+            close_calls.clear()
+            r_foreign = hc.get("/v1/talking-points", params={"graph_id": "g_foreign_9999"})
+            assert r_foreign.status_code == 403
+            assert r_foreign.json()["detail"] == "Graph scope does not match the authorized graph."
+            assert "org_o1" not in r_foreign.text
+            assert close_calls == ["main"]
+
+            # Isolated deny 2: stale SDK (ns_matches=False; matching tenant & expected_tenant[1]).
+            stale_sdk._record_tenant = (org_id, pub_gid)
+            current_sdk["value"] = stale_sdk
+            close_calls.clear()
+            r_stale = hc.get("/v1/talking-points", params={"graph_id": pub_gid})
+            assert r_stale.status_code == 403
+            assert r_stale.json()["detail"] == "Graph scope does not match the authorized graph."
+            assert "org_o1" not in r_stale.text
+            assert close_calls == ["stale"]
+
+            # Isolated deny 3: unbound SDK (_record_tenant is None while expected_tenant is non-None; matching ns).
+            current_sdk["value"] = sdk
+            sdk._record_tenant = None
+            close_calls.clear()
+            r_unbound = hc.get("/v1/talking-points", params={"graph_id": pub_gid})
+            assert r_unbound.status_code == 403
+            assert r_unbound.json()["detail"] == "Graph scope does not match the authorized graph."
+            assert "org_o1" not in r_unbound.text
+            assert close_calls == ["main"]
+
+            # Isolated deny 4: mismatched tenant (matching ns).
+            sdk._record_tenant = ("o2", "g_other")
+            close_calls.clear()
+            r_mismatch = hc.get("/v1/talking-points", params={"graph_id": pub_gid})
+            assert r_mismatch.status_code == 403
+            assert r_mismatch.json()["detail"] == "Graph scope does not match the authorized graph."
+            assert "org_o1" not in r_mismatch.text
+            assert close_calls == ["main"]
+
+            # Isolated deny 5: namespace-carrying TalkingPointScopeError (talking_points.py:439-441)
+            # proves hosted GET 403 sanitizes internal namespace strings.
+            sdk._record_tenant = (org_id, pub_gid)
+            bad_wrapper = SimpleNamespace(
+                _get_proj=sdk._get_proj,
+                graph_id="g_declared_mismatch",
+                _record_tenant=(org_id, pub_gid),
+                close=lambda: _track_close("wrapper"),
+            )
+            current_sdk["value"] = bad_wrapper
+            close_calls.clear()
+            r_leak = hc.get("/v1/talking-points")
+            assert r_leak.status_code == 403
+            assert r_leak.json()["detail"] == "Graph scope does not match the authorized graph."
+            assert "org_o1" not in r_leak.text
+            assert close_calls == ["wrapper"]
+        finally:
+            hosted_api.app.dependency_overrides.clear()
+            hosted_api.app.dependency_overrides.update(prev)
+    finally:
+        real_close()
+        real_stale_close()
