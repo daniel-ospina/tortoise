@@ -853,7 +853,7 @@ def _supports_combined_prologue(raw: Any) -> bool:
     if declared is not None:
         return bool(declared)
     # Real psycopg2 (client-side interpolation + simple query) and non-driver
-    # test doubles keep the combined form.
+    # test doubles keep the combined form; psycopg3 is detected by module.
     return not _is_psycopg3(raw)
 
 
