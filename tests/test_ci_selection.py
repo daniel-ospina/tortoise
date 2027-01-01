@@ -2556,6 +2556,12 @@ def test_the_minted_identity_id_helper_forces_the_full_matrix():
     assert result["test_files"] == "ALL", result
 
 
+def test_record_driver_helper_change_selects_all_surfaces():
+    result = _sel(["tests/_record_driver_doubles.py"])
+    assert result["full"] is True
+    assert result["test_files"] == "ALL"
+
+
 def test_every_shared_module_entry_selects_the_full_matrix():
     """#4097: `SHARED_MODULES` is a hand-maintained list, so derive its invariant here.
 
