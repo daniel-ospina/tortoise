@@ -292,6 +292,8 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     # #17642/#17643 (migrations 20261229000000, 20261229020000): the durable
     # consolidation schedule + sweep cursor timestamptz columns.
     ("memory_consolidation_schedule", "due_at"),
+    # #17957 (migration 20261231180000): independent daily observation deadline.
+    ("memory_consolidation_schedule", "observation_due_at"),
     ("memory_consolidation_schedule", "lease_expires_at"),
     ("memory_consolidation_schedule", "last_outcome_at"),
     ("memory_consolidation_schedule", "last_attempt_at"),
@@ -1581,6 +1583,7 @@ class FakeControlPlane:
                     "graph_id": graph_id,
                     "graph_namespace": graph_namespace,
                     "due_at": now_iso,
+                    "observation_due_at": now_iso,
                     "window_seconds": window,
                     "claim_token": None,
                     "claimed_by": None,
@@ -1621,6 +1624,8 @@ class FakeControlPlane:
                 1000000,
                 max(0, math.floor((now_dt - due_dt).total_seconds() / window)),
             )
+            if row.get("observation_due_at") is None:
+                row["observation_due_at"] = row.get("due_at")
             row["claim_token"] = claim_token
             row["claimed_by"] = worker_id
             row["lease_expires_at"] = (
@@ -1727,10 +1732,16 @@ class FakeControlPlane:
             retry_seconds = retry if retry is not None else window
             next_due = now_dt + timedelta(seconds=retry_seconds)
             completed = outcome in ("completed_empty", "completed_observed")
+            previous_due = row.get("due_at")
             row["claim_token"] = None
             row["claimed_by"] = None
             row["lease_expires_at"] = None
             row["due_at"] = next_due.isoformat()
+            if completed:
+                row["observation_due_at"] = (
+                    now_dt + timedelta(seconds=window)).isoformat()
+            elif row.get("observation_due_at") is None:
+                row["observation_due_at"] = previous_due
             row["window_seconds"] = window
             row["last_outcome"] = outcome
             row["last_outcome_at"] = now_iso
@@ -1813,30 +1824,68 @@ class FakeControlPlane:
                 return {"flagged": False, "reason": "lease_held"}
             window_start = now_dt - timedelta(seconds=window)
             last_outcome_at = row.get("last_outcome_at")
-            if last_outcome_at is not None and _ts(last_outcome_at) > window_start:
+            # #17957: only a successful observation in the trailing window is
+            # coverage; failed/unavailable/capped attempts never suppress it.
+            if (row.get("last_outcome") in ("completed_empty", "completed_observed")
+                    and last_outcome_at is not None
+                    and _ts(last_outcome_at) > window_start):
                 return {"flagged": False, "reason": "observed_in_window",
                         "last_outcome": row.get("last_outcome")}
             due_raw = row.get("due_at")
-            if due_raw is not None and _ts(due_raw) > window_start:
-                due_dt = _ts(due_raw)
+            obs_due_raw = row.get("observation_due_at")
+            if obs_due_raw is not None:
+                deadline_dt = _ts(obs_due_raw)
+            elif row.get("last_completed_at") is not None:
+                deadline_dt = (_ts(row["last_completed_at"])
+                               + timedelta(seconds=window))
+            else:
+                anchor = next(
+                    (r for r in self.tables.get(
+                        "memory_consolidation_eligibility", [])
+                     if r.get("org_id") == org_id
+                     and r.get("graph_id") == graph_id
+                     and r.get("graph_namespace") == graph_namespace
+                     and r.get("first_seen_at") is not None),
+                    None)
+                if anchor is not None:
+                    deadline_dt = _ts(anchor["first_seen_at"])
+                elif due_raw is not None:
+                    deadline_dt = _ts(due_raw)
+                else:
+                    deadline_dt = None
+            overdue_after = (
+                (deadline_dt + timedelta(seconds=window)).isoformat()
+                if deadline_dt is not None else None)
+            observation_due_at = (
+                deadline_dt.isoformat() if deadline_dt is not None else None)
+            if deadline_dt is not None and deadline_dt > window_start:
                 return {"flagged": False, "reason": "not_yet_overdue",
                         "due_at": due_raw,
-                        "overdue_after": (
-                            due_dt + timedelta(seconds=window)).isoformat()}
+                        "observation_due_at": observation_due_at,
+                        "overdue_after": overdue_after}
+            due_dt = _ts(due_raw) if due_raw is not None else None
+            next_retry_at = (
+                due_raw if due_dt is not None and due_dt > now_dt
+                else now_iso)
             flagged_at = row.get("overdue_flagged_at")
             if flagged_at is not None and _ts(flagged_at) > window_start:
                 return {"flagged": False, "reason": "already_flagged",
                         "overdue": True,
                         "overdue_count": int(row.get("overdue_count") or 0),
                         "owner": row.get("overdue_owner"),
-                        "next_retry_at": row.get("due_at")}
+                        "observation_due_at": observation_due_at,
+                        "overdue_after": overdue_after,
+                        "next_retry_at": next_retry_at}
             row["overdue_flagged_at"] = now_iso
             row["overdue_owner"] = owner
             row["overdue_count"] = int(row.get("overdue_count") or 0) + 1
             row["updated_at"] = now_iso
             return {"flagged": True, "overdue": True,
                     "overdue_count": row["overdue_count"],
-                    "owner": owner, "next_retry_at": row.get("due_at")}
+                    "owner": owner,
+                    "observation_due_at": observation_due_at,
+                    "overdue_after": overdue_after,
+                    "next_retry_at": next_retry_at}
 
     def _rpc_memory_consolidation_cursor_advance(self, p: dict) -> dict:
         # #17643/#17645 — mirrors public.advance_memory_consolidation_sweep_cursor

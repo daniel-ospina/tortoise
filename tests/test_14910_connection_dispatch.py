@@ -412,12 +412,13 @@ NAND_BATCH = {
 }
 
 #: A MINIMAL PAIR — one answer, one side negated. This is the only contradiction
-#: shape a token set can decide, and it is what the deterministic arm is scoped
-#: to (``_localised_refutation``).
+#: shape a token sequence can decide, and it is what the deterministic arm is
+#: scoped to (``_localised_refutation``, which compares the cue-removed remainders
+#: in order since ``#17918``).
 #:
 #: ⛔ ``NAND_BATCH`` above is NOT one: its two answers are two DIFFERENT
 #: statements — after a one-sided negation cue is removed the remainders are still
-#: different, so no token set can decide it (``answer_overlap`` is not the test:
+#: different, so no token comparison can decide it (``answer_overlap`` is not the test:
 #: the minimal pair below is equally disjoint and IS decided). The arm that used
 #: to fire on it fired on *"the answers differ"*, which is true of any two
 #: different sentences. Measured over ``#14911``'s corpus: 5 firings, 3 of them in
@@ -468,7 +469,7 @@ class TestNand:
         # exactly what `_localised_refutation` refuses to guess past.
         pair = scopes[0]["assertions"]
         fired, _cues = _localised_refutation(
-            pair[0]["answer"], pair[1]["answer"],
+            pair[0]["token_seq"], pair[1]["token_seq"],
             _refutation_cues_in(pair[0]["token_seq"]),
             _refutation_cues_in(pair[1]["token_seq"]))
         assert fired is False
