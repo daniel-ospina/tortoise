@@ -3848,6 +3848,59 @@ _SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str | _SpanSelector], ...] = (
     ("password", _PASSWORD_FIELD, partial(_password_spans, quoted=False)),
 )
 
+#: Necessary-literal prefilter for `_SECRET_SHAPES`, INDEX-ALIGNED with it.
+#: Each entry lists lowercase substrings of which AT LEAST ONE must occur in
+#: `text.lower()` for that rule's pattern to be able to match. This is a pure
+#: SKIP test: a miss proves the rule cannot match, so the rule's own regex —
+#: the sole authority on what a credential shape is — is never run. Every hint
+#: is a SUPERSET of its rule's anchor (case is ignored; a hint shared by two
+#: rules is repeated), so an over-broad hint costs one scan and can only make
+#: the scan run, never skip a rule that could have matched. The per-rule regex
+#: scan is ~15 ms/MB each (~0.9 s/MB for the whole table), and on real capture
+#: transcripts almost no text contains any anchor, so the skip removes the
+#: scan for the common case without changing a single match decision (#17745).
+#: `tests/test_capture_secret_redaction_4911.py` pins the alignment and covers
+#: the positive corpus through the skip.
+_SECRET_RULE_HINTS: tuple[tuple[str, ...], ...] = (
+    ("tt_", "tk_"),                                   # tortoise_api_key
+    ("oat_",),                                         # tortoise_oauth_access_token
+    ("ort_",),                                         # tortoise_oauth_refresh_token
+    ("ct_",),                                          # tortoise_oauth_client_id
+    ("cs_",),                                          # tortoise_oauth_client_secret
+    ("st_",),                                          # tortoise_signup_token
+    ("private key",),                                  # private_key
+    ("password", "passwd", "pwd"),                    # password
+    ("sk-ant-",),                                      # anthropic_api_key
+    ("sk-",),                                          # openai_api_key
+    ("sk-",),                                          # deepseek_api_key
+    ("sb_secret_", "sbp_"),                            # supabase_secret_key
+    ("glpat-",),                                       # gitlab_token
+    ("npm_",),                                         # npm_token
+    ("hf_", "api_org_"),                               # huggingface_token
+    ("apikey_",),                                      # typesafe_api_key
+    ("jv_",),                                          # jev_api_key
+    ("ghp_", "gho_", "ghr_", "ghs_", "ghu_"),       # github_token (classic)
+    ("github_pat_",),                                  # github_token (fine-grained)
+    ("a3t", "akia", "asia", "abia", "acca"),        # aws_access_key_id
+    ("aws_secret_access_key",),                        # aws_secret_access_key
+    ("aiza",),                                         # google_api_key
+    ("xox",),                                          # slack_token (xox*)
+    ("xapp-",),                                        # slack_token (xapp)
+    ("xoxe",),                                         # slack_token (xoxe)
+    ("hooks.slack.com/",),                             # slack_webhook_url
+    ("sk_", "rk_"),                                    # stripe_secret_key
+    ("whsec_",),                                       # stripe_webhook_secret
+    ("eyj",),                                          # jwt
+    ("bearer",),                                       # bearer_token (authorization)
+    ("bearer",),                                       # bearer_token (bare)
+    ("://",),                                          # connection_url
+    ("password", "passwd", "pwd"),                    # password (URL userinfo)
+)
+
+assert len(_SECRET_RULE_HINTS) == len(_SECRET_SHAPES), (
+    "_SECRET_RULE_HINTS must stay index-aligned with _SECRET_SHAPES"
+)
+
 #: Every kind the table can emit — the acceptance surface #4911 requires a test
 #: to cover, one sample value per entry. Ordered as the table is applied.
 CREDENTIAL_KINDS: tuple[str, ...] = tuple(
@@ -3903,7 +3956,14 @@ def _redact_secrets(
         return text, {}
     counts: dict[str, int] = {}
     out = text
-    for kind, pattern, repl in _SECRET_SHAPES:
+    # The per-rule anchors are checked against the CURRENT text's lowercase —
+    # recomputed after a rule rewrites `out`, so a replacement string can never
+    # hide a later rule's required literal from its own prefilter.
+    lowered = out.lower()
+    for (kind, pattern, repl), hints in zip(
+            _SECRET_SHAPES, _SECRET_RULE_HINTS, strict=True):
+        if hints and not any(hint in lowered for hint in hints):
+            continue
         if isinstance(repl, str):
             out, n = pattern.subn(repl, out)
         else:
@@ -3915,6 +3975,7 @@ def _redact_secrets(
             out, n = _replace_spans(out, spans, _REDACTION_VALUE.format(kind=kind))
         if n:
             counts[kind] = counts.get(kind, 0) + n
+            lowered = out.lower()
     return out, counts
 
 
