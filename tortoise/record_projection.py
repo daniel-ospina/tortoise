@@ -814,6 +814,15 @@ def _is_real_driver_connection(raw: Any) -> bool:
     return module.startswith(("psycopg2", "psycopg"))
 
 
+#: Optional capability a DB-API bridge can declare on the connection when it
+#: cannot carry a multi-statement simple query WITH bind parameters in one round
+#: trip. psycopg2 supports it (it client-side-interpolates params and sends one
+#: simple query); psycopg3's extended protocol and single-statement bridges
+#: (PGlite's `query` RPC) reject it with `42601 cannot insert multiple commands
+#: into a prepared statement`.
+SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY = "supports_multi_statement_simple_query"
+
+
 def _is_psycopg3(raw: Any) -> bool:
     """Is `raw` a psycopg v3 connection (extended protocol by default)?
 
@@ -825,6 +834,29 @@ def _is_psycopg3(raw: Any) -> bool:
     """
     module = type(raw).__module__ or ""
     return module == "psycopg" or module.startswith(("psycopg.", "psycopg3"))
+
+
+def _supports_combined_prologue(raw: Any) -> bool:
+    """Can `raw` carry set_config + verify as one parameterized simple query?
+
+    A bridge that cannot says so explicitly via
+    :data:`SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY` (PGlite does, and psycopg3
+    is detected by module). Real psycopg2 — the production record driver —
+    takes the combined one-round-trip form (#14524); a non-driver test double
+    keeps the historical combined path unless it declares otherwise, while
+    single-statement bridges fall back to the pre-#14524 two statements
+    (#18008).
+    """
+    if raw is None:
+        return True
+    declared = getattr(raw, SIMPLE_QUERY_MULTI_STATEMENT_CAPABILITY, None)
+    if declared is not None:
+        return bool(declared)
+    if _is_psycopg3(raw):
+        return False
+    # Real psycopg2 (client-side interpolation + simple query) and non-driver
+    # test doubles keep the combined form.
+    return True
 
 
 def _posture_cache_eligible(raw: Any) -> bool:
@@ -12762,10 +12794,12 @@ def _apply_tenant_scope(cursor: Any, org_id: str, *, conn: Any = None,
     warm = cached is not _ROLE_POSTURE_MISSING
     prologue_sql = TENANT_GUC_WARM_SQL if warm else TENANT_GUC_SQL
     legacy_verify_ran = False
-    if raw is not None and _is_psycopg3(raw):
-        # psycopg3's extended protocol rejects multi-statement + binds; keep
-        # the pre-#14524 two-statement prologue for it (correctness over one
-        # round trip; the production record driver is psycopg2).
+    if not _supports_combined_prologue(raw):
+        # Single-statement drivers (psycopg3's extended protocol, PGlite's
+        # prepared `query` RPC, or a bridge declaring the capability False)
+        # reject multi-statement + binds; keep the pre-#14524 two-statement
+        # prologue for them (correctness over one round trip; the production
+        # record driver is psycopg2).
         cursor.execute(_TENANT_SET_SQL, (org_id,))
         if warm:
             cursor.execute(TENANT_SCOPE_VERIFY_SQL)
