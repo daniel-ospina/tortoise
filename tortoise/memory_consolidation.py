@@ -5961,12 +5961,18 @@ def _events_had_explicit_target_clear(
     events: Iterable[tuple[str | None, Mapping[str, Any]]],
     point_id: str,
 ) -> bool:
+    from .projection import EVIDENCE_FOLD_KEY
+
     cleared = False
     for ev_type, ev in events:
         if ev_type == "PointAdded":
             pt = ev.get("point")
             if isinstance(pt, Mapping) and pt.get("id") == point_id:
-                cleared = False
+                if bool(pt.get(EVIDENCE_FOLD_KEY) or ev.get(EVIDENCE_FOLD_KEY)):
+                    if "dedup_target_id" in pt:
+                        cleared = pt["dedup_target_id"] is None
+                else:
+                    cleared = False
         elif ev_type == "PointRevised" and ev.get("id") == point_id:
             if "dedup_target_id" in ev:
                 cleared = ev["dedup_target_id"] is None
@@ -6592,15 +6598,28 @@ def run_retrospective_reconciliation(
     cas_box = [progress_version]
     cas_token = _PROGRESS_CAS_STATE.set(cas_box)
     try:
+        def _pair_key_of(entry: Mapping[str, Any]) -> tuple[str, str]:
+            left, right = sorted((str(entry["survivor"]), str(entry["folded"])))
+            return (left, right)
+
         def _append_preserved_fold(
-            queue: list[dict[str, Any]], entry: Mapping[str, Any],
+            queue: list[dict[str, Any]],
+            entry: Mapping[str, Any],
+            *,
+            keep_existing: bool = False,
         ) -> None:
-            pair_key = tuple(sorted((str(entry["survivor"]), str(entry["folded"]))))
+            pair_key = _pair_key_of(entry)
             for idx, existing in enumerate(queue):
-                if tuple(sorted((str(existing["survivor"]), str(existing["folded"])))) == pair_key:
-                    queue[idx] = dict(entry)
+                if _pair_key_of(existing) == pair_key:
+                    if not keep_existing:
+                        queue[idx] = dict(entry)
                     return
             queue.append(dict(entry))
+
+        def _drop_preserved_pair(queue: list[dict[str, Any]], a_id: str, b_id: str) -> None:
+            left, right = sorted((str(a_id), str(b_id)))
+            pair_key = (left, right)
+            queue[:] = [entry for entry in queue if _pair_key_of(entry) != pair_key]
 
         def _recovery_failure(err_name: str, fold_obj: Any = None) -> dict[str, Any]:
             surv = fold_obj.get("survivor") if isinstance(fold_obj, Mapping) else None
@@ -6669,6 +6688,9 @@ def run_retrospective_reconciliation(
                 if not _valid_pending_fold(candidate):
                     return _recovery_failure("RuntimeError", candidate)
                 pending = dict(candidate)
+                _drop_preserved_pair(
+                    preserved_folds, str(pending["survivor"]), str(pending["folded"]),
+                )
             else:
                 recovery_locks = ExitStack()
                 recovery_completed = False
@@ -6682,6 +6704,9 @@ def run_retrospective_reconciliation(
                     if not _valid_pending_fold(candidate):
                         raise _FoldBoundaryError("malformed pending fold journal")
                     pending = dict(candidate)
+                    _drop_preserved_pair(
+                        preserved_folds, str(pending["survivor"]), str(pending["folded"]),
+                    )
                     sid_p = str(pending["survivor"])
                     fid_p = str(pending["folded"])
                     fid_live = any(p["id"] == fid_p for p in points)
@@ -6972,7 +6997,7 @@ def run_retrospective_reconciliation(
             if pending:
                 _append_preserved_fold(all_folds, pending)
             for entry in preserved_folds:
-                _append_preserved_fold(all_folds, entry)
+                _append_preserved_fold(all_folds, entry, keep_existing=True)
             active_fold = all_folds[0] if all_folds else {}
             extra_preserved = all_folds[1:]
             progress_cleared = finish and not active_fold
@@ -7196,6 +7221,7 @@ def run_retrospective_reconciliation(
                         pending_carried.discard((ida, idb))
                         if retrying:
                             pending = {}
+                            _drop_preserved_pair(preserved_folds, sid, fid)
                         fold_state[0] = True
                         continue
                     pending = {"survivor": sid, "folded": fid, "from": sorted(sources[fid]),
@@ -7231,6 +7257,7 @@ def run_retrospective_reconciliation(
                     if not pin_res.result_set:
                         raise _FoldBoundaryError("fold verification lease lost")
                     pending = {}
+                    _drop_preserved_pair(preserved_folds, sid, fid)
                     pending_carried.discard((ida, idb))
                     verifying = True
                     try:
@@ -7270,6 +7297,7 @@ def run_retrospective_reconciliation(
                             fold_state[0] = True
                     elif isinstance(exc, _CompetingFoldDecisionError):
                         pending = {}
+                        _drop_preserved_pair(preserved_folds, sid, fid)
                         fold_state[0] = True
                     elif not fold_claimed:
                         transfer_contended = True
@@ -7358,6 +7386,7 @@ def run_retrospective_reconciliation(
                             changed = False
                         if changed:
                             pending = {}
+                            _drop_preserved_pair(preserved_folds, sid, fid)
                             fold_state[0] = True
                             retrieval.deferred.add((ida, idb))
                         elif pending and boundary_failed:

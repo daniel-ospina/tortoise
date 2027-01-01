@@ -9337,6 +9337,10 @@ def test_r11_live_postgres_cutover_pg_fold_cas_row_lock_and_target_clear(
         assert mc._record_had_explicit_target_clear(graph, fid) is False
         assert graph._update_point(fid, dedup_target_id=None)
         assert mc._record_had_explicit_target_clear(graph, fid) is True
+        src_c = "https://gamma.example/report"
+        graph.register_source(src_c, "document")
+        graph._fold_source_evidence(fid, [SRC_B], [src_c])
+        assert mc._record_had_explicit_target_clear(graph, fid) is True
 
         # Part 2: Concurrent human reject racing against a fold CAS merge on cut-over PG.
         fid2 = _add_point(graph, "Oak batch limit is 10 items.", SRC_B)
@@ -9461,3 +9465,175 @@ def test_r11_live_postgres_cutover_pg_fold_cas_row_lock_and_target_clear(
     finally:
         second.close()
         graph.close()
+
+
+def test_r12_evidence_fold_preserves_explicit_target_clear_jsonl_and_cutover_pg(
+    tmp_path, monkeypatch,
+):
+    import contextlib
+
+    db_path = str(tmp_path / "r12_evfold.db")
+    log_path = str(tmp_path / "r12_evfold.jsonl")
+    graph = TortoiseSDK(db_path, namespace="test_r12_evfold", event_log_path=log_path)
+    try:
+        proj = graph._get_proj()
+        src_c = "https://gamma.example/report"
+        src_d = "https://delta.example/report"
+        src_e = "https://epsilon.example/report"
+        for url in (SRC_A, SRC_B, src_c, src_d, src_e):
+            graph.register_source(url, "document")
+        sid = _add_point(graph, LIMIT, SRC_A, confidence=0.65)
+        # Keep sid outranking fid after src_c is folded onto fid so fid is the folded candidate.
+        graph._fold_source_evidence(sid, [SRC_A], [src_d, src_e])
+        fid = _add_point(graph, LIMIT, SRC_B)
+
+        # Embedded JSONL E2E: explicit clear survives subsequent evidence-fold PointAdded.
+        assert graph._update_point(fid, dedup_target_id=None)
+        assert mc._record_had_explicit_target_clear(graph, fid) is True
+        graph._fold_source_evidence(fid, [SRC_B], [src_c])
+        assert mc._record_had_explicit_target_clear(graph, fid) is True
+        mc._graph_query(
+            proj.g,
+            "MATCH (p:Point {id:$id}) SET p.dedup_candidate=true, p.dedup_target_id=$sid",
+            {"id": fid, "sid": sid},
+        )
+        res = run_retrospective_reconciliation(graph)
+        assert res["duplicates_folded"] == 0
+        assert _review_state(graph, fid) == (None, None, None)
+
+        # Cut-over PG public.journal_event unit mock.
+        rows_holder: list[list[tuple[str, dict]]] = [[]]
+
+        class _FakeCur:
+            def execute(self, sql, params):
+                assert "public.journal_event" in sql
+                assert params == ("org-test", "graph-test", "pt-1", "pt-1")
+
+            def fetchall(self):
+                return list(rows_holder[0])
+
+        @contextlib.contextmanager
+        def _fake_scope(org_id):
+            yield object(), _FakeCur()
+
+        monkeypatch.setattr(graph, "_pg_record_scope", lambda: ("org-test", "graph-test"))
+        monkeypatch.setattr(graph, "_journal_live_state", lambda: False)
+        monkeypatch.setattr(graph, "_scoped_pg_record", _fake_scope)
+
+        rows_holder[0] = [
+            ("PointAdded", {"point": {"id": "pt-1"}}),
+            ("PointRevised", {"id": "pt-1", "dedup_target_id": None}),
+            ("PointAdded", {"point": {"id": "pt-1", "evidence_fold": True}}),
+        ]
+        assert mc._record_had_explicit_target_clear(graph, "pt-1") is True
+
+        rows_holder[0] = [
+            ("PointAdded", {"point": {"id": "pt-1"}}),
+            ("PointRevised", {"id": "pt-1", "dedup_target_id": None}),
+            ("PointAdded", {"point": {"id": "pt-1", "evidence_fold": True, "dedup_target_id": "other"}}),
+        ]
+        assert mc._record_had_explicit_target_clear(graph, "pt-1") is False
+
+        rows_holder[0] = [
+            ("PointAdded", {"point": {"id": "pt-1"}}),
+            ("PointRevised", {"id": "pt-1", "dedup_target_id": None}),
+            ("PointAdded", {"point": {"id": "pt-1"}}),
+        ]
+        assert mc._record_had_explicit_target_clear(graph, "pt-1") is False
+    finally:
+        graph.close()
+
+
+def test_r12_duplicate_fold_and_preserved_folds_entry_preserves_recheck_and_clears_progress(
+    tmp_path, monkeypatch,
+):
+    # Failure case (Probe P1-3d-1b): stale duplicate in preserved_folds must not clobber recheck=True.
+    dir_fail = tmp_path / "dup_fail"
+    dir_fail.mkdir()
+    g_fail = TortoiseSDK(
+        str(dir_fail / "fail.db"),
+        namespace="test_r12_dup_fail",
+        event_log_path=str(dir_fail / "fail.jsonl"),
+    )
+    try:
+        proj = g_fail._get_proj()
+        for url in (SRC_A, SRC_B):
+            g_fail.register_source(url, "document")
+        sid = _add_point(g_fail, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(g_fail, LIMIT, SRC_B)
+        log = g_fail._get_event_log()
+        orig_append = log.append
+
+        def fail_merge(ev):
+            if ev.get("type") == "PointRevised" and ev.get("dedup_reviewed") == "merge":
+                raise OSError("disk full")
+            return orig_append(ev)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", fail_merge)
+            assert run_retrospective_reconciliation(g_fail)["duplicates_folded"] == 0
+        base_saved = mc._read_pair_progress(proj)
+        base_fold = dict(base_saved["fold"])
+        stale_fold = {k: v for k, v in base_fold.items() if k != "recheck"}
+        mc._save_pair_progress(
+            proj,
+            {
+                **base_saved,
+                "fold": {**stale_fold, "recheck": True},
+                "preserved_folds": [stale_fold],
+            },
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", fail_merge)
+            r_fail = run_retrospective_reconciliation(g_fail)
+        assert r_fail["duplicates_folded"] == 0
+        after_fail = mc._read_pair_progress(proj)
+        assert after_fail["fold"].get("recheck") is True
+        assert not after_fail.get("preserved_folds")
+        assert _review_state(g_fail, fid) == ("merge", sid, True)
+    finally:
+        g_fail.close()
+
+    # Success case (Probe P1-3d-1): stale duplicate in preserved_folds must not survive completion.
+    dir_ok = tmp_path / "dup_ok"
+    dir_ok.mkdir()
+    g_ok = TortoiseSDK(
+        str(dir_ok / "ok.db"),
+        namespace="test_r12_dup_ok",
+        event_log_path=str(dir_ok / "ok.jsonl"),
+    )
+    try:
+        proj = g_ok._get_proj()
+        for url in (SRC_A, SRC_B):
+            g_ok.register_source(url, "document")
+        sid = _add_point(g_ok, LIMIT, SRC_A, confidence=0.65)
+        fid = _add_point(g_ok, LIMIT, SRC_B)
+        log = g_ok._get_event_log()
+        orig_append = log.append
+
+        def fail_once(ev):
+            if ev.get("type") == "PointRevised" and ev.get("dedup_reviewed") == "merge":
+                raise OSError("disk full")
+            return orig_append(ev)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(log, "append", fail_once)
+            assert run_retrospective_reconciliation(g_ok)["duplicates_folded"] == 0
+        base_saved = mc._read_pair_progress(proj)
+        base_fold = dict(base_saved["fold"])
+        stale_fold = {k: v for k, v in base_fold.items() if k != "recheck"}
+        mc._save_pair_progress(
+            proj,
+            {
+                **base_saved,
+                "fold": {**stale_fold, "recheck": True},
+                "preserved_folds": [stale_fold],
+            },
+        )
+        r_ok = run_retrospective_reconciliation(g_ok)
+        assert r_ok["duplicates_folded"] == 1
+        assert r_ok["pairs_truncated"] is False
+        assert mc._read_pair_progress(proj) == {}
+        assert _review_state(g_ok, fid) == ("merge", sid, True)
+    finally:
+        g_ok.close()
