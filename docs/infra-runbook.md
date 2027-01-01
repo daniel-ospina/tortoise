@@ -2571,8 +2571,12 @@ serve *divergent* answers, not more capacity:
 |---|---|---|
 | Index-job registry + ownership | `_INDEX_JOBS`, `_INDEX_JOB_OWNERS` | `GET /v1/index/{github,docs}/{job_id}` polled on the other instance → 404; `POST /v1/index/*` in-flight dedup (`is_new`) stops working |
 | Dream queues/tasks | `_DREAM_QUEUES`, `_DREAM_TASKS` | background work duplicated or stranded per instance |
-| Provisioning / team-create / invite locks | `_PROVISION_LOCKS`, `_TEAM_CREATE_LOCKS`, `_INVITE_TEAM_LOCKS` | `asyncio.Lock` does not exclude across machines — mutual exclusion is lost (double-provision risk) |
+| Provisioning / org-create / claim / invite locks | `_PROVISION_LOCKS`, `_ORG_CREATE_LOCKS`, `_CLAIM_ORG_LOCKS`, `_INVITE_ORG_LOCKS` | **shared when Supabase control plane is armed** (#17954: `hosted_coordination.SharedLock`); remaining `threading.Lock` dicts (`_ORG_MINT_LOCKS`, `_COMMIT_LOCKS`, `_NEW_ORG_PROVISION_LOCKS`, `_SWEEP_ORG_LOCKS`) are still process-local |
+| GitHub OAuth CSRF states | `_GITHUB_STATES` | **shared when Supabase control plane is armed** (#17954: `hosted_coordination.kv_put` / atomically-consumed `kv_consume`); in-process fallback remains for selfhost/registry |
+| Daemons + drill cooldown | BackupWatcher poll, `_guarded_step` periodic loops, `_LAST_DRILL_AT` | **lease-gated when Supabase control plane is armed** (#17954: one machine wins a `hosted_coordination` lease per pass; drill cooldown is a shared lease). Capture-intake sweep tenant registry remains process-local |
 | Per-IP / per-key rate-limit buckets | `_SENSITIVE_BUCKETS`, `_SIGNUP_BUCKETS`, `_SESSION_BUCKETS`, `_CLAIM_BUCKETS`, `_RECOVER_*`, `_INVITE_ACCEPT_*` | effective limits multiply by the machine count; anti-abuse budgets become per-instance |
+
+> **#17954 status (shared coordination slice):** `tortoise/hosted_coordination.py` + migration `20261231200000_hosted_coordination.sql` give the hosted lane a control-plane-backed shared KV and lease store (no new dependency, no FalkorDB working-set RAM). The full remaining multi-machine ledger — including every `/data` path — is `tortoise/worker_topology.py::MULTI_MACHINE_GUARDS`, not this table.
 
 **(c) `/data` state would fork, and the durable DB must be shared — but the
 embedded fallback is not a state-split risk.** A per-machine volume means a
@@ -2601,7 +2605,10 @@ already enforces.
 
 1. Move the in-process state in (b) to a shared store (Supabase/Redis) or make
    it explicitly instance-local (e.g. make index-job polling instance-affine).
-   This is app-layer work, tracked separately from this runbook.
+   Partly landed by #17954 for CSRF state, provisioning/org-create/invite locks
+   and daemon leases (control-plane coordination); index jobs, dream queues,
+   rate-limit budgets and the remaining `/data` paths stay open in
+   `worker_topology.MULTI_MACHINE_GUARDS`.
 2. Decide `/data`'s role: per-machine volume (accept the fork; ingest staging
    is reconstructible), shared object storage (R2, already provisioned for
    backups), or drop the mount. Do not share one volume — it is not possible.

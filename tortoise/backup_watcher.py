@@ -2254,12 +2254,21 @@ class WatcherThread:
     """Daemon thread + watchdog: restarts the poll loop if it exits, so a
     crashed poll loop can never silently kill the driver-disabled leg."""
 
-    def __init__(self, watcher: BackupWatcher, interval_seconds: int = 600) -> None:
+    def __init__(self, watcher: BackupWatcher, interval_seconds: int = 600,
+                 poll_gate: Callable[[], bool] | None = None) -> None:
         self._watcher = watcher
         self._interval = interval_seconds
+        # #17954: optional cross-machine poll gate. When supplied the thread
+        # polls only if the gate returns True (the caller holds the shared
+        # daemon lease), so two Fly machines do not file duplicate incidents.
+        self._poll_gate = poll_gate
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._watchdog: threading.Thread | None = None
+
+    def set_poll_gate(self, poll_gate: Callable[[], bool] | None) -> None:
+        """Install/clear the cross-machine poll gate (see `__init__`)."""
+        self._poll_gate = poll_gate
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="backup-watcher", daemon=True)
@@ -2271,7 +2280,8 @@ class WatcherThread:
         # Initial 60 s delay so the app boots before the first evaluation.
         self._stop.wait(60)
         while not self._stop.is_set():
-            self._watcher.poll()
+            if self._poll_gate is None or self._poll_gate():
+                self._watcher.poll()
             self._stop.wait(self._interval)
 
     def _watch(self) -> None:
