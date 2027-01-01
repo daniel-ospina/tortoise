@@ -74,6 +74,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import cache_projection as cp
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
@@ -108,7 +109,7 @@ class RecordingCursor:
     def execute(self, sql: str, params: Any = None) -> None:
         self._conn.executed.append((sql, None if params is None else list(params)))
         self._conn.last_sql = sql
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc_set = params[0] if params else None
 
     def fetchone(self) -> tuple[Any, ...] | None:
@@ -150,7 +151,7 @@ class RecordingCursor:
 _UNREADABLE = object()
 
 
-class RecordingConnection:
+class RecordingConnection(Psycopg2ConnectionDouble):
     """Remembers every statement it was asked to execute, and nothing else."""
 
     def __init__(self, guc_lost: bool = False, role_posture: Any = False,
@@ -189,7 +190,8 @@ class RecordingConnection:
         self.closed += 1
 
     def prologues(self) -> list[list[Any] | None]:
-        return [params for sql, params in self.executed if sql == rp.TENANT_GUC_SQL]
+        return [params for sql, params in self.executed
+                if sql in rp.TENANT_GUC_PROLOGUE_SQLS]
 
     def plan_statements(self) -> list[tuple[str, list[Any] | None]]:
         """Everything that is not the scope (prologue + its verification).
@@ -205,7 +207,7 @@ class RecordingConnection:
         # Identity, not substring (#9600 review cycle 5, P3): a statement that
         # merely mentioned `current_setting` used to disappear from this list,
         # which is exactly the "statement the seam invented" this pins.
-        scope_and_probes = (rp.TENANT_GUC_SQL, rp.TENANT_SCOPE_SQL,
+        scope_and_probes = (*rp.TENANT_GUC_PROLOGUE_SQLS, rp.TENANT_SCOPE_SQL,
                             rp.CURSOR_PRESENCE_SQL)
         return [(sql, params) for sql, params in self.executed
                 if sql not in scope_and_probes]
@@ -592,11 +594,11 @@ def test_the_reader_installs_the_tenant_scope_before_it_reads() -> None:
 
     view = cp.read_record_view(conn, org_id=ORG, graph_id=GRAPH)
 
-    assert conn.prologues() == [[ORG, None]], (
+    assert conn.prologues() == [[ORG]], (
         "the reader read the record WITHOUT scoping the connection to the org "
         "it filters on — under the app role every policy reads NULL and returns "
         "zero rows, silently")
-    assert conn.executed[0][0] == rp.TENANT_GUC_SQL, (
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL, (
         "the scope must precede the first SELECT — a row read before the GUC is "
         "set is a row read across tenants")
     assert any(sql == rp.TENANT_SCOPE_SQL for sql, _ in conn.executed), (
@@ -632,7 +634,7 @@ def test_the_reconciler_verb_reads_through_that_same_reader() -> None:
 
     cp.read_record_view(conn, org_id=ORG, graph_id=GRAPH)
 
-    scope_at = conn.executed.index((rp.TENANT_GUC_SQL, [ORG, None]))
+    scope_at = conn.executed.index((rp.TENANT_GUC_SCOPE_SQL, [ORG]))
     first_select = next(
         i for i, (sql, _) in enumerate(conn.executed)
         if sql.startswith("SELECT * FROM public."))

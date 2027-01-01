@@ -2543,6 +2543,44 @@ def test_a_real_autocommit_connection_is_refused_before_the_plan(
         "an autocommit replay executed plan statements before refusing")
 
 
+def test_an_application_defined_connection_subclass_is_still_refused_in_autocommit(
+        schema, tenant):
+    """#18007: a psycopg2 `connection_factory` subclass cannot bypass refusal.
+
+    The subclass lives in the APPLICATION module, so the old concrete
+    `type(conn).__module__` prefix check classified it as an unknown driver and
+    skipped the autocommit guard. A positive inheritance check over the MRO
+    still names `psycopg2.extensions.connection`, so the refusal fires before a
+    single statement reaches this real Postgres handle.
+    """
+    import psycopg2
+    import psycopg2.extensions
+
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+
+    class _AppConnection(psycopg2.extensions.connection):
+        pass
+
+    org, graph = tenant
+    conn = psycopg2.connect(
+        _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]),
+        connection_factory=_AppConnection,
+    )
+    assert type(conn) is _AppConnection
+    assert type(conn).__module__ != "psycopg2.extensions", (
+        "the fixture must be an APPLICATION subclass in the tests module")
+    assert rp._is_psycopg2_connection(conn), (
+        "the inheritance check did not recognise the app-defined subclass")
+    conn.autocommit = True
+    try:
+        with pytest.raises(rp.RecordProjectionError, match="AUTOCOMMIT"):
+            rp.replay([RECORD], conn, org_id=org, graph_id=graph)
+    finally:
+        conn.close()
+    assert _journal_rows(schema, org, graph) == [], (
+        "an autocommit subclass replay executed plan statements before refusing")
+
+
 # ── (3d-bis) THE FOURTH DIVERGENCE CAUSE: no fault required ────────────────
 
 def test_an_out_of_order_pair_WEDGES_the_graph_and_the_wedge_is_measured(
