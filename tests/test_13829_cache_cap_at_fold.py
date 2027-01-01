@@ -4209,6 +4209,15 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
     assert "public.event" in sqls and "public.relation" in sqls
     from tortoise import record_projection as _rp
 
+    # #18007: the read seam's FIRST statement is the scope-only combined
+    # prologue with a single (org_id,) bind — asserted unconditionally, so a
+    # regression to the joined `record_cursor` form or to the legacy
+    # two-statement prologue cannot pass this test silently.
+    assert executed[0] == (_rp.TENANT_GUC_SCOPE_SQL, (org_id,)), executed[0]
+    seen_sqls = {sql for sql, _ in executed}
+    assert not seen_sqls & {_rp.TENANT_GUC_SQL, _rp.TENANT_GUC_WARM_SQL,
+                            _rp.TENANT_GUC_SCOPE_WARM_SQL}, executed
+
     for _sql, params in executed:
         if _sql == _rp.TENANT_GUC_SCOPE_SQL:
             # #18007 scope-only combined prologue: one (org_id,) bind and no
