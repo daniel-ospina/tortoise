@@ -118,12 +118,16 @@ accepted — an unrecorded residual is how a guard silently stops guarding:
    the instance's transforms and ``create_http_app()`` attaches ``_HTTPToolFilter``
    to the shared module-level ``mcp`` (``mcp_server.py``, registered once),
    executed at import by ``tortoise/hosted_api.py`` — which the test lane pulls
-   in. Measured under pytest on fastmcp 4.2.10: ``list_tools()`` and
-   ``list_tools(run_middleware=False)`` BOTH return 26 of 29 names, missing
-   exactly the 3 ``http_policy=False`` entries, while ``_list_tools()`` returns
-   29. In a BARE interpreter the filter is not yet attached and both calls return
-   29 — so the public swap would be green locally and red in the lane that runs
-   it, the worst kind of coupling: a guard whose subject changes with the
+   in. Re-measured under pytest on fastmcp 4.2.12: the live registry is 8 entries
+   and every one has ``http_policy=True``, so ``list_tools()``,
+   ``list_tools(run_middleware=False)`` and ``_list_tools()`` all return the same
+   8 names — the ``_HTTPToolFilter`` is attached in the lane but has nothing to
+   drop today (it dropped the 3 ``http_policy=False`` entries when this surface
+   still had 29). The public swap stays rejected: it is green today only by luck
+   of the registry's current shape, and diverges from the registration surface
+   the moment a ``http_policy=False`` entry is added — silently in the lane,
+   where ``hosted_api`` attaches the filter, while a bare interpreter stays
+   green, the worst kind of coupling: a guard whose subject changes with the
    process. The issue's "no transform is attached to the global mcp" premise is
    stale for this tree.
    What the residual actually requires is the coupling COMMENT and the
@@ -430,10 +434,12 @@ def test_live_mcp_surface_registers_every_entry():
     Read through ``mcp._list_tools()``, NOT the public ``mcp.list_tools()``
     (residual 3, #3905 — the public swap was measured and REJECTED): the public
     call applies the instance's transforms, and ``create_http_app()`` attaches
-    ``_HTTPToolFilter`` to this shared module-level ``mcp``, so under the test
-    lane ``list_tools()`` returns 26 of 29 — missing exactly the 3
-    ``http_policy=False`` entries this assertion must see. ``_list_tools()``
-    resolves the components without transforms and returns 29. The private-API
+    ``_HTTPToolFilter`` to this shared module-level ``mcp``, which under the test
+    lane drops every ``http_policy=False`` entry (3 of 29 when the surface was
+    that size; re-measured on fastmcp 4.2.12 the registry is 8 entries, all
+    ``http_policy=True``, so today it drops none — the omission is latent, not
+    gone). ``_list_tools()`` resolves the components without transforms and
+    returns every registered entry. The private-API
     coupling is deliberate and pinned by
     ``test_live_surface_dependency_tripwire``.
 
@@ -478,13 +484,14 @@ def test_live_mcp_tools_are_callable():
 # The live-surface assertions resolve the registration surface through
 # fastmcp's PRIVATE ``FastMCP._list_tools()``, because the public
 # ``list_tools()`` applies the ``_HTTPToolFilter`` that ``create_http_app()``
-# attaches to this shared instance (measured on 4.2.10: 26 of 29). Three facts about the
+# attaches to this shared instance (re-measured on 4.2.12: 8 of 8 — the 8-entry
+# registry is all ``http_policy=True``, so the filter drops none today). Three facts about the
 # private method are load-bearing: it stays present, it stays async on a
 # ``FastMCP`` instance, and each returned tool exposes ``.name`` and ``.fn``. A
 # fastmcp upgrade can change any of them, and the breakage would present as a
 # guard that resolves nothing rather than as a dependency error — so the version
 # below is a deliberate TRIPWIRE, not a pin on the dependency.
-_FASTMCP_VERIFIED_VERSION = "4.2.10"
+_FASTMCP_VERIFIED_VERSION = "4.2.12"
 
 
 def test_live_surface_dependency_tripwire():
@@ -494,8 +501,9 @@ def test_live_surface_dependency_tripwire():
     in the comment above are what the live-surface assertions rest on, and a
     silent change to any of them would otherwise turn those assertions into
     no-ops. On a red here, re-verify the facts AND re-measure the public/private
-    split (``list_tools()`` vs ``_list_tools()``, 26 vs 29 measured on this
-    tree at 4.2.10), then move ``_FASTMCP_VERIFIED_VERSION`` and this test together.
+    split (``list_tools()`` vs ``_list_tools()``, re-measured 8 vs 8 on this
+    tree at 4.2.12 — the registry is 8 entries, all ``http_policy=True``), then
+    move ``_FASTMCP_VERIFIED_VERSION`` and this test together.
     """
     import fastmcp
 
