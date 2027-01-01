@@ -5217,6 +5217,10 @@ class _DecisionRecordSource:
             if decision_id in (s_id, t_id):
                 candidates.add(t_id if s_id == decision_id else s_id)
             elif rel in link_preds:
+                # Hot body 2 (`decision_linked_goal_ids`) drops neutralized
+                # edges (`coalesce(r.direction, '->') <> '-'`).
+                if str(row.get("direction") or "->") == "-":
+                    continue
                 if _option_links_ok(s_id):
                     candidates.add(t_id)
                 if _option_links_ok(t_id):
@@ -5235,6 +5239,9 @@ class _DecisionRecordSource:
                 if edge["src_label"] != "Point" or edge["src"] != op_id:
                     continue
                 if edge["rel"] not in link_preds:
+                    continue
+                # Hot `op_live`: coalesce(op.direction, r.direction, '->') <> '-'.
+                if str(op_props.get("direction") or edge.get("direction") or "->") == "-":
                     continue
                 coord = (
                     _record_endpoint_id(

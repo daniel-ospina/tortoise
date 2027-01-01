@@ -621,6 +621,31 @@ def test_goal_linked_through_reversed_operator_input_faults_in(journal_sdk, monk
     assert [g["id"] for g in faulted["affected_goals"]] == [goal]
 
 
+def test_neutralized_option_goal_edge_stays_excluded_on_the_record_arm(
+    journal_sdk, monkeypatch,
+):
+    """direction="-" is not a goal link on either the hot or record arm."""
+    sdk = journal_sdk
+    goal = sdk.create_entity(
+        "object", "Neutralized goal", objectKind="core:goal",
+    )["node"]["id"]
+    dec = sdk.create_entity("event", "Pick", eventKind="decision")["node"]["id"]
+    opt = sdk.create_entity("object", "Option", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("consideredIn", opt, dec)
+    sdk.link_entities("addresses", opt, goal, direction="-")
+    sdk._compute_confidence(require_calibration=False)
+    from tortoise.sense_making import decision_argument_graph
+
+    healthy = decision_argument_graph(sdk, dec)
+    assert healthy["affected_goals"] == []
+
+    _evict_from_falkor(sdk, [goal, opt])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+    faulted = decision_argument_graph(sdk, dec)
+    assert faulted["affected_goals"] == []
+
+
 def test_visibility_denied_operator_cannot_link_a_goal_from_the_record(
     journal_sdk, monkeypatch,
 ):
