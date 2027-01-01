@@ -723,6 +723,49 @@ def test_unmerge_entity_two_step_restores_entity_and_edges(seeded):
     assert dup_preview.get("error") or dup_preview.get("code")
 
 
+def test_unmerge_entity_preview_and_result_are_visibility_scoped(seeded):
+    _door, _s, sdk = seeded
+    survivor = sdk.create_entity(
+        "object", "Scoped Survivor 17545", objectKind="core:Project",
+    )["node"]["id"]
+    candidate = sdk.create_entity(
+        "object", "Scoped Candidate 17545", objectKind="core:Project",
+    )["node"]["id"]
+    visible_claim = sdk._create_point(
+        "statement", "Visible claim about scoped candidate", dedup=False,
+    )["id"]
+    hidden_claim = sdk._create_point(
+        "statement", "Hidden claim about scoped candidate", dedup=False,
+    )["id"]
+    for pid in (visible_claim, hidden_claim):
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$pid}), (o:Object {id:$oid}) "
+            "MERGE (p)-[:aboutObject]->(o)",
+            params={"pid": pid, "oid": candidate},
+        )
+    merged = sdk.merge_entities(candidate, action="merge", target_id=survivor)
+    scope = frozenset({survivor, candidate, visible_claim})
+    with ep_visibility_scope(scope):
+        preview = sdk.unmerge_entity(merged_id=candidate)
+        assert preview["would_restore"]["edges_restored"] == 1
+        assert hidden_claim not in json.dumps(preview)
+        done = sdk.unmerge_entity(
+            merged_id=candidate, confirmation=preview["confirmation"]
+        )
+        assert done["reversed"] is True
+        assert hidden_claim not in json.dumps(done)
+        receipt = done["merge_receipt"]
+        assert hidden_claim not in json.dumps(receipt)
+    # The hidden edge is restored in the graph even though its id is filtered
+    # from the caller-scoped preview/result payloads.
+    rows = sdk._get_proj().g.ro_query(
+        "MATCH (p:Point {id:$pid})-[:aboutObject]->(o:Object) RETURN o.id",
+        params={"pid": hidden_claim},
+    ).result_set
+    assert [row[0] for row in rows] == [candidate]
+    assert merged["merge_id"] == done["merge_id"]
+
+
 def test_unmerge_sdk_replay_and_consistency_clean(tmp_path):
     events = tmp_path / "events"
     events.mkdir()
@@ -817,7 +860,7 @@ def test_writeback_drift_two_step_preview_confirm(seeded, monkeypatch):
         assert calls == []
 
         # Mutating the payload state after preview invalidates the digest token.
-        sdk.add_drift_evidence(
+        contra2 = sdk.add_drift_evidence(
             eid, stance="contradicts", text="Deal was cancelled again",
             source_url="https://evidence.example.test/wb-contra-2", tier="T2",
             observed_at=_days_ago(0.5),
@@ -837,6 +880,47 @@ def test_writeback_drift_two_step_preview_confirm(seeded, monkeypatch):
             "arguments": {"entity_id": eid, "reason": "push correction"},
         })
         assert preview2["signal_count"] == 2
+
+        # Target-identity changes after preview also invalidate the token.
+        sdk._get_proj().g.query(
+            "MATCH (n:Object {id:$id}) SET n.externalId = $new",
+            params={"id": eid, "new": "DEAL-17545-WB-NEW"},
+        )
+        _, stale_target = door.call("tortoise_admin_tool", {
+            "name": "writeback_drift",
+            "arguments": {
+                "entity_id": eid, "reason": "push correction",
+                "confirmation": preview2["confirmation"],
+            },
+        })
+        assert stale_target.get("error")
+        assert calls == []
+        sdk._get_proj().g.query(
+            "MATCH (n:Object {id:$id}) SET n.externalId = $old",
+            params={"id": eid, "old": "DEAL-17545-WB"},
+        )
+
+        # Signal content/tier changes after preview invalidate the token too.
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$id}) SET p.credibilityTier = 'T4', "
+            "p.content = 'tampered'",
+            params={"id": contra2["signal_id"]},
+        )
+        _, stale_signal = door.call("tortoise_admin_tool", {
+            "name": "writeback_drift",
+            "arguments": {
+                "entity_id": eid, "reason": "push correction",
+                "confirmation": preview2["confirmation"],
+            },
+        })
+        assert stale_signal.get("error")
+        assert calls == []
+        sdk._get_proj().g.query(
+            "MATCH (p:Point {id:$id}) SET p.credibilityTier = 'T2', "
+            "p.content = 'Deal was cancelled again'",
+            params={"id": contra2["signal_id"]},
+        )
+
         _, done = door.call("tortoise_admin_tool", {
             "name": "writeback_drift",
             "arguments": {

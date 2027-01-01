@@ -494,16 +494,20 @@ def _unmerge_preview(
             f"Merge {rec_merge_id!r} ({rec_merged_id!r} -> {rec_survivor_id!r}) "
             "was already reversed — refusing duplicate reversal"
         )
+    # Display fields come from the caller-scoped receipt (hidden aliases,
+    # external ids, dependents and edge peers are already filtered); the raw
+    # receipt is used only to bind the confirmation token.
+    receipt_view = scoped
     preview = {
         "merge_id": rec_merge_id,
         "merged_id": rec_merged_id,
         "survivor_id": rec_survivor_id,
         "would_restore": {
-            "aliases_removed": list(raw.get("added_aliases") or []),
-            "external_ids_removed": list(raw.get("added_external_ids") or []),
-            "edges_restored": len(raw.get("repointed_edges") or []),
-            "dependents_restored": list(raw.get("repointed_dependents") or []),
-            "restored_status": str(raw.get("prior_merged_status") or "live"),
+            "aliases_removed": list(receipt_view.get("added_aliases") or []),
+            "external_ids_removed": list(receipt_view.get("added_external_ids") or []),
+            "edges_restored": len(receipt_view.get("repointed_edges") or []),
+            "dependents_restored": list(receipt_view.get("repointed_dependents") or []),
+            "restored_status": str(receipt_view.get("prior_merged_status") or "live"),
         },
         "never_merge_guard_pair": [rec_merged_id, rec_survivor_id],
         "merge_receipt": scoped,
@@ -565,7 +569,7 @@ def unmerge_entity(
         sdk._get_proj().g,
         merged_id=preview["merged_id"],
         merge_id=preview["merge_id"],
-        _unfiltered=True,
+        visible_ids=resolve_visible_ids(),
     )
     return {
         **res,
@@ -596,16 +600,30 @@ def _writeback_snapshot(sdk: Any, entity_id: str) -> tuple[dict[str, Any], dict[
         visibility=visibility,
     ) or {}
     # ``perform_drift_writeback`` pushes only contradiction signals to the
-    # external system; preview and digest bind exactly that payload.
-    signal_ids = sorted(
-        str(s.get("id") or "")
-        for s in (state.get("contradicting_signals") or [])
+    # external system; preview and digest bind exactly that payload, including
+    # the target identity and the content fields the adapter receives.
+    contradicting = sorted(
+        (state.get("contradicting_signals") or []),
+        key=lambda s: str(s.get("id") or ""),
     )
+    signal_payload = [
+        {
+            "id": str(s.get("id") or ""),
+            "text": s.get("text"),
+            "credibility_tier": s.get("credibility_tier"),
+            "observed_at": s.get("observed_at"),
+        }
+        for s in contradicting
+    ]
+    signal_ids = [s["id"] for s in signal_payload]
     digest_payload = {
         "entity_id": canonical,
+        "system_key": binding.get("system_key"),
+        "system_name": binding.get("system_name"),
+        "external_id": binding.get("external_id"),
         "last_synced_at": binding.get("last_synced_at"),
         "official_state": binding.get("official_state"),
-        "signal_ids": signal_ids,
+        "signals": signal_payload,
         "status": state.get("status"),
     }
     return digest_payload, {
