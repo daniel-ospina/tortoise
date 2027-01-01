@@ -175,7 +175,7 @@ def test_evicted_decision_graph_faults_in_from_the_record(journal_sdk, monkeypat
     from tortoise.sense_making_health import declaration_is_partial, projection_status
 
     assert declaration_is_partial(sdk) is True
-    assert projection_status(sdk=sdk, org={"org_id": "team-18042"}) == {
+    assert projection_status(sdk=sdk, org={"org_id": "test_18042"}) == {
         "healthy": False,
         "cache_degraded": False,
         "partial_cache": True,
@@ -349,11 +349,11 @@ def test_route_decision_view_is_complete_under_eviction_partial_cache(tmp_path, 
 
     monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
     org = {
-        "org_id": "team-18042",
+        "org_id": "test_18042",
         "key_id": "test-18042-key",
         "tier": "pro",
         "graph_id": None,
-        "graph_namespace": "team-18042",
+        "graph_namespace": "test_18042",
         "scopes": [],
         "legacy_full_access": True,
         "delegation_depth": None,
@@ -379,7 +379,7 @@ def test_route_decision_view_is_complete_under_eviction_partial_cache(tmp_path, 
 
     app.dependency_overrides[get_current_org_session_ungated] = _override_org
     client = TestClient(app)
-    seed = TortoiseSDK(db_path=db_file, event_log_path=event_log, namespace="team-18042")
+    seed = TortoiseSDK(db_path=db_file, event_log_path=event_log, namespace="test_18042")
     try:
         ids = _seed_decision(seed)
         _evict_from_falkor(seed, [
