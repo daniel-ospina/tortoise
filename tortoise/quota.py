@@ -759,7 +759,7 @@ def tier_required_payload(message: str, *, feature: str,
 
 
 def member_limit_payload(message: str, *, used: int | None = None,
-                         limit: int | None = None, tier: str | None = None) -> dict:
+                         limit: int | None = None) -> dict:
     """The structured 402 ``detail`` for a MEMBER-CAP refusal (#5208).
 
     The member cap IS the ``users`` quota (``enforce_org_limit(..., "users")``
@@ -767,9 +767,13 @@ def member_limit_payload(message: str, *, used: int | None = None,
     ``resource="users"`` rather than minting a second code for one resource —
     the entitlement gate that sits beside it is the one that needs its own code
     (``tier_required``), because its remedy is the opposite one.
+
+    No ``tier`` kwarg on purpose: every raise site is an accept-side seat cap
+    whose nudge must never appear (#18102), so a Free billing link can never
+    belong on this payload.
     """
     return quota_refusal_payload(limit_refusal(
-        message, resource="users", used=used, limit=limit, tier=tier))
+        message, resource="users", used=used, limit=limit))
 
 
 def encode_plan_block(limits: dict | None, resource: str = "points",

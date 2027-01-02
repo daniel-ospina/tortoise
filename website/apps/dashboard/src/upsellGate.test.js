@@ -278,10 +278,10 @@ test('#18102: refusalClass carries feature/resource so the CTA names the right p
   assert.deepEqual(refusalClass(null), {})
   // The invite 402 is hand-built (not through api()) — it must still carry the
   // refusal class, or PlanUpgrade falls back to Solo, which cannot lift invites.
-  const at = mainJsx.indexOf('Invites require the Builder or Team tier — upgrade to invite members.')
-  assert.notEqual(at, -1, 'the invite 402 handler must exist')
-  const block = mainJsx.slice(at - 400, at + 400)
-  assert.match(block, /refusalClass\(d\)/, 'the invite 402 must carry the structured refusal class')
+  const inviteArm = mainJsx.match(
+    /setError\(Object\.assign\(\{[\s\S]*?Invites require the Builder or Team tier[\s\S]*?\},\s*refusalClass\(d\)\)\)/)
+  assert.notEqual(inviteArm, null,
+    'the invite 402 must build its error from the refusal class')
 })
 
 test('#18102: a non-plan 402 carrying error_code never produces an upsell', () => {

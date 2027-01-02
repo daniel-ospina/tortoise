@@ -136,7 +136,7 @@ Deleting a graph requires an account-level key with `graphs:delete`. Deletion im
 
 ## 6. Error reference
 
-Credential-scope errors on the provisioning endpoints return HTTP `403` with `{"detail": {"error_code": "...", "message": "..."}}`. Plan and quota refusals return a structured `detail` object (`code`, `message`, and where known `resource`/`feature`/`used`/`limit`/`billing_url`), plus headers where noted.
+Credential-scope errors on the provisioning endpoints return HTTP `403` with `{"detail": {"error_code": "...", "message": "..."}}`. The `402` plan refusal returns a structured `detail` object (`code`, `message`, `feature`, `current_tier`, and `billing_url` on a confirmed Free plan), plus headers where noted; the `409` graph-quota and API-key refusals below return a string `detail`.
 
 | Error / status | Cause | Remedy |
 |---|---|---|

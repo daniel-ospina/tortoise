@@ -224,7 +224,9 @@ test('#4386 (wiring backstop): the lock line renders the honest control, and the
   const end = code.indexOf('{LIMIT_CONTACT}', start)
   assert.notEqual(end, -1, 'the lock line must keep its contact route')
   const region = code.slice(start, end)
-  assert.match(region, /<PlanUpgrade .*onUpgrade=\{upgradeToPrice\}.*onCompare=\{seeOtherPlans\}/)
+  assert.match(region, /<PlanUpgrade\b/)
+  assert.match(region, /onUpgrade=\{upgradeToPrice\}/)
+  assert.match(region, /onCompare=\{seeOtherPlans\}/)
   // The choke point: a missing price id fails LOUD instead of returning
   // silently (the class-wide backstop — a future site that forgets the gate).
   const at = code.indexOf('async function upgradeToPrice(priceId')
