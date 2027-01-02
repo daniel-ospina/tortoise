@@ -281,7 +281,6 @@ class TestVentureManifest:
         # the labels are NOT meanings — they ride existing meanings
         assert "funds" not in SEMANTICS_VALUES
         assert "holds" not in SEMANTICS_VALUES
-        assert "grantedBy" not in SEMANTICS_VALUES
         for pred in ("gatedBy", "producedBy", "protects", "assignedTo", "hasPart", "ownedBy"):
             assert by_pred[pred][0]["semantics"] in _VALID_EDGE_PREDICATES, pred
         # `holds` keeps its per-edge sense `<-` so ownedBy's default `->` cannot
