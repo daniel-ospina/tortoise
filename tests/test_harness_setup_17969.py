@@ -1,0 +1,460 @@
+"""#17969 — verified setup support for seven added coding harnesses.
+
+Covers the contract the issue names: verified config paths (project/user and
+env overrides), native entry shapes, JSONC comment/trailing-comma preservation,
+merge + instructions idempotency and `--uninstall`, diff printing, and
+`mcp_selfcheck` classification (including automatic OAuth and disabled entries)
+for GitHub Copilot, Gemini CLI, Windsurf, OpenCode, Aider, Kiro, Cline and
+Kilo Code. Paths are pinned from the primary vendor docs read 2026-12-31 —
+never guessed.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from tortoise import harness_onboard, mcp_selfcheck
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MCP_URL = "https://api.premiselabs.co/mcp"
+
+PROJECT_HARNESSES = {
+    "gemini": ".gemini/settings.json",
+    "windsurf": ".devin/mcp_config.json",
+    "opencode": "opencode.jsonc",
+    "kiro": ".kiro/settings/mcp.json",
+    "kilocode": "kilo.jsonc",
+}
+USER_HARNESSES = {
+    "copilot": ".copilot/mcp-config.json",
+    "cline": ".cline/data/settings/cline_mcp_settings.json",
+}
+ALL_MCP_HARNESSES = tuple(PROJECT_HARNESSES) + tuple(USER_HARNESSES)
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    for name in (
+        "TORTOISE_API_KEY", "TORTOISE_MCP_API_KEY", "COPILOT_HOME",
+        "CLINE_MCP_SETTINGS_PATH", "CLINE_DIR", "CLINE_DATA_DIR",
+        "XDG_CONFIG_HOME",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return home
+
+
+def _project(tmp_path: Path, name: str = "project") -> Path:
+    project = tmp_path / name
+    project.mkdir()
+    (project / ".git").mkdir()
+    return project
+
+
+def _expected_path(harness: str, home: Path, project: Path) -> Path:
+    if harness in PROJECT_HARNESSES:
+        return project / PROJECT_HARNESSES[harness]
+    return home / USER_HARNESSES[harness]
+
+
+def _entry(doc: dict, harness: str) -> dict:
+    if harness == "opencode":
+        return doc["mcp"]["servers"]["tortoise"]
+    if harness == "kilocode":
+        return doc["mcp"]["tortoise"]
+    return doc["mcpServers"]["tortoise"]
+
+
+# ── 1 · config path + native bridge entry + idempotency ────────────────────
+
+@pytest.mark.parametrize("harness", ALL_MCP_HARNESSES)
+def test_write_config_uses_verified_path_and_native_shape(
+        harness, tmp_path, isolated_home):
+    project = _project(tmp_path)
+    result = harness_onboard.write_config(harness, project, url=MCP_URL)
+    assert not result.refusals, result.refusals
+    expected = _expected_path(harness, isolated_home, project)
+    assert result.wrote == [str(expected)]
+    assert expected.is_file()
+
+    doc = json.loads(mcp_selfcheck.strip_jsonc(expected.read_text(encoding="utf-8")))
+    entry = _entry(doc, harness)
+    assert entry["command"] == "tortoise-mcp-bridge" or entry["command"][0] == (
+        "tortoise-mcp-bridge")
+    if harness == "copilot":
+        assert entry == {
+            "type": "stdio", "command": "tortoise-mcp-bridge", "args": [],
+            "env": {"TORTOISE_MCP_URL": MCP_URL}, "tools": ["*"]}
+    elif harness in ("opencode", "kilocode"):
+        assert entry["command"] == ["tortoise-mcp-bridge"]
+        assert entry["environment"] == {"TORTOISE_MCP_URL": MCP_URL}
+        assert entry["type"] == "local"
+        assert ("enabled" in entry) is (harness == "kilocode")
+        if harness == "kilocode":
+            assert entry["enabled"] is True
+    else:
+        assert entry == {
+            "command": "tortoise-mcp-bridge", "args": [],
+            "env": {"TORTOISE_MCP_URL": MCP_URL}}
+        assert "type" not in entry, (
+            f"{harness}: its documented local entry omits `type`; writing one "
+            "is a field its loader does not define")
+
+    verdict = mcp_selfcheck.classify(harness, project_dir=project)
+    assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
+    assert verdict.transport == "stdio"
+    assert verdict.source == str(expected)
+
+    second = harness_onboard.write_config(harness, project, url=MCP_URL)
+    assert second.wrote == [] and not second.diffs and not second.refusals, (
+        "a second identical install must be byte-identical (idempotent)")
+
+
+@pytest.mark.parametrize("harness", ALL_MCP_HARNESSES)
+def test_write_config_preserves_foreign_servers_and_prints_a_diff(
+        harness, tmp_path, isolated_home):
+    project = _project(tmp_path)
+    expected = _expected_path(harness, isolated_home, project)
+    expected.parent.mkdir(parents=True, exist_ok=True)
+    if harness == "opencode":
+        original = {"mcp": {"servers": {"other": {"type": "remote",
+                                                  "url": "https://other.invalid/mcp"}}}}
+    elif harness == "kilocode":
+        original = {"mcp": {"other": {"type": "remote",
+                                       "url": "https://other.invalid/mcp"}}}
+    else:
+        original = {"mcpServers": {"other": {"command": "other-server"}}}
+    expected.write_text(json.dumps(original, indent=2), encoding="utf-8")
+
+    dry = harness_onboard.write_config(harness, project, url=MCP_URL,
+                                       dry_run=True)
+    assert dry.planned == [str(expected)] and dry.wrote == []
+    assert dry.diffs and "tortoise" in dry.diffs[0], (
+        "the installer must print the merge diff for consent (#14263)")
+    assert json.loads(expected.read_text(encoding="utf-8")) == original, (
+        "dry-run must not write")
+
+    real = harness_onboard.write_config(harness, project, url=MCP_URL)
+    assert real.wrote == [str(expected)] and real.diffs
+    after = json.loads(expected.read_text(encoding="utf-8"))
+    if harness == "opencode":
+        assert after["mcp"]["servers"]["other"]["url"] == "https://other.invalid/mcp"
+    elif harness == "kilocode":
+        assert after["mcp"]["other"]["url"] == "https://other.invalid/mcp"
+    else:
+        assert after["mcpServers"]["other"] == {"command": "other-server"}
+
+
+def test_copilot_home_and_cline_settings_env_overrides(tmp_path, monkeypatch,
+                                                       isolated_home):
+    project = _project(tmp_path)
+    custom_copilot = tmp_path / "copilot-home"
+    monkeypatch.setenv("COPILOT_HOME", str(custom_copilot))
+    copilot = harness_onboard.write_config("copilot", project, url=MCP_URL)
+    assert copilot.wrote == [str(custom_copilot / "mcp-config.json")]
+
+    custom_cline = tmp_path / "custom" / "cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(custom_cline))
+    cline = harness_onboard.write_config("cline", project, url=MCP_URL)
+    assert cline.wrote == [str(custom_cline)]
+
+
+def test_xdg_config_home_moves_new_harness_user_configs(tmp_path, monkeypatch,
+                                                         isolated_home):
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    project = _project(tmp_path)
+    for harness, rel in (
+        ("windsurf", "devin/mcp_config.json"),
+        ("opencode", "opencode/opencode.jsonc"),
+        ("kilocode", "kilo/kilo.jsonc"),
+    ):
+        result = harness_onboard.write_config(harness, project, url=MCP_URL,
+                                              scope="user")
+        assert not result.refusals, (harness, result.refusals)
+        assert result.wrote == [str(xdg / rel)], (harness, result.wrote)
+
+
+def test_nested_container_is_created_when_missing(tmp_path, isolated_home):
+    project = _project(tmp_path)
+    for harness, filename, original in (
+        ("opencode", "opencode.jsonc", '{\n  // keep\n  "model": "m"\n}\n'),
+        ("kilocode", "kilo.jsonc", '{\n  "model": "m"\n}\n'),
+    ):
+        path = project / filename
+        path.write_text(original, encoding="utf-8")
+        result = harness_onboard.write_config(harness, project, url=MCP_URL)
+        assert not result.refusals, (harness, result.refusals)
+        parsed = json.loads(mcp_selfcheck.strip_jsonc(
+            path.read_text(encoding="utf-8")))
+        assert _entry(parsed, harness)["type"] == "local"
+        assert mcp_selfcheck.classify(
+            harness, project_dir=project).status == (
+                mcp_selfcheck.RESOLVES_UNPROBED)
+
+
+def test_jsonc_comments_and_trailing_commas_survive_a_merge(tmp_path, isolated_home):
+    project = _project(tmp_path)
+    for harness, filename, document in (
+        ("opencode", "opencode.jsonc", """{
+  // keep this comment
+  "model": "x/y",
+  "mcp": {
+    "servers": {
+      "other": {"type": "remote", "url": "https://other.invalid/mcp",}, // trailing
+    },
+  },
+}
+"""),
+        ("kilocode", "kilo.jsonc", """{
+  // keep this comment
+  "model": "m",
+  "mcp": {
+    "other": {"type": "remote", "url": "https://other.invalid/mcp",},
+  },
+}
+"""),
+    ):
+        path = project / filename
+        path.write_text(document, encoding="utf-8")
+        result = harness_onboard.write_config(harness, project, url=MCP_URL)
+        assert not result.refusals, (harness, result.refusals)
+        text = path.read_text(encoding="utf-8")
+        assert "// keep this comment" in text
+        if harness == "opencode":
+            assert "// trailing" in text
+        parsed = json.loads(mcp_selfcheck.strip_jsonc(text))
+        assert _entry(parsed, harness)["command"] == ["tortoise-mcp-bridge"]
+        assert mcp_selfcheck.classify(
+            harness, project_dir=project).status == mcp_selfcheck.RESOLVES_UNPROBED
+        second = harness_onboard.write_config(harness, project, url=MCP_URL)
+        assert second.wrote == [] and not second.diffs
+
+
+# ── 2 · mcp_selfcheck remote OAuth / env / disabled classification ─────────
+
+REMOTE_DOCS = {
+    "copilot": (".copilot/mcp-config.json",
+                {"mcpServers": {"tortoise": {
+                    "type": "http", "url": MCP_URL, "tools": ["*"]}}}),
+    "gemini": (".gemini/settings.json",
+               {"mcpServers": {"tortoise": {"httpUrl": MCP_URL}}}),
+    "windsurf": (".devin/mcp_config.json",
+                 {"mcpServers": {"tortoise": {"serverUrl": MCP_URL}}}),
+    "opencode": ("opencode.jsonc",
+                 {"mcp": {"servers": {"tortoise": {
+                     "type": "remote", "url": MCP_URL}}}}),
+    "kiro": (".kiro/settings/mcp.json",
+             {"mcpServers": {"tortoise": {"url": MCP_URL}}}),
+    "cline": (".cline/data/settings/cline_mcp_settings.json",
+              {"mcpServers": {"tortoise": {
+                  "type": "streamableHttp", "url": MCP_URL}}}),
+    "kilocode": ("kilo.jsonc",
+                 {"mcp": {"tortoise": {"type": "remote", "url": MCP_URL}}}),
+}
+
+
+@pytest.mark.parametrize("harness", tuple(REMOTE_DOCS))
+def test_headerless_remote_entry_is_oauth_not_no_credential(
+        harness, tmp_path, isolated_home):
+    rel, document = REMOTE_DOCS[harness]
+    project = _project(tmp_path)
+    target = (isolated_home / rel if harness in ("copilot", "cline")
+              else project / rel)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(document), encoding="utf-8")
+
+    verdict = mcp_selfcheck.classify(harness, project_dir=project)
+    assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
+    assert verdict.transport == "http"
+    assert verdict.status != mcp_selfcheck.NO_CREDENTIAL
+    # With --live and no local credential, the harness's own OAuth flow cannot be
+    # replayed by the probe: abstain, never report `no-credential`.
+    live = mcp_selfcheck.check(harness, project_dir=project, live=True)
+    assert live.status == mcp_selfcheck.RESOLVES_UNPROBED, live.line()
+
+
+@pytest.mark.parametrize("harness, rel, expression", [
+    ("copilot", ".copilot/mcp-config.json", "${TORTOISE_API_KEY}"),
+    ("gemini", ".gemini/settings.json", "${TORTOISE_API_KEY}"),
+    ("windsurf", ".devin/mcp_config.json", "${env:TORTOISE_API_KEY}"),
+    ("opencode", "opencode.jsonc", "{env:TORTOISE_API_KEY}"),
+    ("kiro", ".kiro/settings/mcp.json", "${TORTOISE_API_KEY}"),
+    ("kilocode", "kilo.jsonc", "{env:TORTOISE_API_KEY}"),
+])
+def test_header_env_var_is_recognised_and_unset_is_env_unset(
+        harness, rel, expression, tmp_path, isolated_home):
+    project = _project(tmp_path)
+    target = (isolated_home / rel if harness == "copilot"
+              else project / rel)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    doc = json.loads(json.dumps(REMOTE_DOCS[harness][1]))
+    entry = _entry(doc, harness)
+    if harness == "opencode":
+        entry["oauth"] = False
+    if harness == "kilocode":
+        entry["oauth"] = False
+    entry["headers"] = {"Authorization": f"Bearer {expression}"}
+    target.write_text(json.dumps(doc), encoding="utf-8")
+    verdict = mcp_selfcheck.classify(harness, project_dir=project)
+    assert verdict.status == mcp_selfcheck.ENV_UNSET, verdict.line()
+    assert "$TORTOISE_API_KEY" in verdict.line()
+
+
+@pytest.mark.parametrize("harness, rel, entry_update", [
+    ("opencode", "opencode.jsonc", {"disabled": True}),
+    ("kilocode", "kilo.jsonc", {"enabled": False}),
+    ("kiro", ".kiro/settings/mcp.json", {"disabled": True}),
+    ("cline", ".cline/data/settings/cline_mcp_settings.json",
+     {"disabled": True}),
+])
+def test_native_disable_field_classifies_entry_disabled(
+        harness, rel, entry_update, tmp_path, isolated_home):
+    project = _project(tmp_path)
+    target = (isolated_home / rel if harness == "cline" else project / rel)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    doc = json.loads(json.dumps(REMOTE_DOCS[harness][1]))
+    _entry(doc, harness).update(entry_update)
+    target.write_text(json.dumps(doc), encoding="utf-8")
+    verdict = mcp_selfcheck.classify(harness, project_dir=project)
+    assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
+
+
+def test_aliases_resolve_to_canonical_harnesses(tmp_path, isolated_home):
+    project = _project(tmp_path)
+    assert harness_onboard.write_config("kilo", project, url=MCP_URL).wrote == [
+        str(project / "kilo.jsonc")]
+    assert mcp_selfcheck.classify("kilo", project_dir=project).status == (
+        mcp_selfcheck.RESOLVES_UNPROBED)
+    alias_doc = project / ".gemini" / "settings.json"
+    alias_doc.parent.mkdir(parents=True, exist_ok=True)
+    alias_doc.write_text(json.dumps(
+        {"mcpServers": {"tortoise": {"httpUrl": MCP_URL}}}), encoding="utf-8")
+    assert mcp_selfcheck.classify(
+        "gemini-cli", project_dir=project).status == mcp_selfcheck.RESOLVES_UNPROBED
+
+
+# ── 3 · instructions, idempotency, uninstall; Aider has no MCP ─────────────
+
+@pytest.mark.parametrize("harness, filename", [
+    ("gemini", "GEMINI.md"),
+    ("copilot", "AGENTS.md"),
+    ("windsurf", "AGENTS.md"),
+    ("opencode", "AGENTS.md"),
+    ("kiro", "AGENTS.md"),
+    ("cline", "AGENTS.md"),
+    ("kilocode", "AGENTS.md"),
+])
+def test_instructions_are_marked_idempotent_and_reversible(
+        harness, filename, tmp_path, isolated_home):
+    project = _project(tmp_path)
+    path = project / filename
+    path.write_text("# User notes\n\nKeep this.\n", encoding="utf-8")
+    first = harness_onboard.write_instructions(harness, project)
+    assert not first.refusals and first.wrote == [str(path)]
+    assert first.diffs and harness_onboard.BEGIN_MARK in path.read_text(
+        encoding="utf-8")
+    after_first = path.read_text(encoding="utf-8")
+    second = harness_onboard.write_instructions(harness, project)
+    assert second.wrote == [] and not second.diffs
+    assert path.read_text(encoding="utf-8") == after_first
+    removed = harness_onboard.remove_instructions(harness, project)
+    assert not removed.refusals and removed.diffs
+    assert path.read_text(encoding="utf-8") == "# User notes\n\nKeep this.\n"
+
+
+def test_onboard_mcp_only_harness_does_not_fail_on_missing_capture_seam(
+        tmp_path, isolated_home, monkeypatch):
+    project = _project(tmp_path)
+    ok = mcp_selfcheck.Verdict(
+        status=mcp_selfcheck.OK, detail="live call succeeded — 26 tools registered")
+    monkeypatch.setattr(mcp_selfcheck, "check", lambda *a, **k: ok)
+    result = harness_onboard.onboard("copilot", project_dir=project, live=False)
+    assert not result.refusals, result.refusals
+    assert any("no capture/recall seam" in action for action in result.actions)
+    assert result.verdict is ok
+    assert (project / "AGENTS.md").is_file()
+
+
+def test_aider_is_instructions_only_with_no_mcp_config(tmp_path, isolated_home):
+    project = _project(tmp_path)
+    refused = harness_onboard.write_config("aider", project, url=MCP_URL)
+    assert refused.wrote == [] and refused.refusals
+    assert "no MCP client support" in refused.refusals[0]
+    assert list(project.iterdir()) == [project / ".git"] or all(
+        p.name == ".git" for p in project.iterdir())
+
+    result = harness_onboard.onboard("aider", project_dir=project, hooks=False,
+                                     live=False)
+    assert not result.refusals, result.refusals
+    assert result.verdict is None, "Aider has no MCP verdict to report on install"
+    conventions = project / "CONVENTIONS.md"
+    assert result.wrote == [str(conventions)]
+    assert harness_onboard.BEGIN_MARK in conventions.read_text(encoding="utf-8")
+    assert any("no MCP client support" in a for a in result.actions)
+
+    second = harness_onboard.onboard("aider", project_dir=project, hooks=False)
+    assert second.wrote == [] and not second.diffs and not second.refusals
+
+    verdict = mcp_selfcheck.check("aider", project_dir=project, live=False)
+    assert verdict.status == mcp_selfcheck.NO_LOADER
+    assert "no mcp client" in verdict.detail.lower()
+
+    uninstall = harness_onboard.onboard("aider", project_dir=project,
+                                        uninstall=True)
+    assert not uninstall.refusals
+    assert harness_onboard.BEGIN_MARK not in conventions.read_text(encoding="utf-8")
+
+
+# ── 4 · skills installer arms + closing hints ──────────────────────────────
+
+def test_skills_installer_supports_every_new_harness_with_a_skills_dir():
+    script = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
+              / "install-tortoise-skills.sh").read_text(encoding="utf-8")
+    expected = {
+        "copilot": ".github/skills",
+        "gemini": ".gemini/skills",
+        "windsurf": ".devin/skills",
+        "opencode": ".opencode/skills",
+        "kiro": ".kiro/skills",
+        "cline": ".cline/skills",
+        "kilocode": ".kilo/skills",
+    }
+    accepted = dict(re.findall(
+        r'^\s{2}([\w-]+)\)\s*DEST="([^"]+)"', script, re.M))
+    for harness, dest in expected.items():
+        assert accepted.get(harness) == dest, (
+            f"{harness} must install to its documented skills dir {dest}; "
+            f"got {accepted.get(harness)!r}")
+    tail = script[script.index("Next: restart your agent"):]
+    hints = set(re.findall(r'^\s{4}([\w-]+)\)', tail[:tail.index("esac")], re.M))
+    assert set(expected) <= hints, (
+        f"missing closing hints for {sorted(set(expected) - hints)}")
+    assert "aider" not in accepted, (
+        "Aider has no skills directory convention; the installer must not claim it")
+
+
+def test_setup_doc_and_onboarding_doc_document_all_seven_harnesses():
+    setup = (REPO_ROOT / "website" / "setup.md").read_text(encoding="utf-8")
+    onboarding = (REPO_ROOT / "docs" / "onboarding.md").read_text(encoding="utf-8")
+    for needle in (
+        "### GitHub Copilot", "### Gemini CLI", "### Windsurf", "### OpenCode",
+        "### Kiro", "### Cline / Kilo Code", "### Aider",
+        "~/.copilot/mcp-config.json", ".gemini/settings.json",
+        "~/.config/devin/mcp_config.json", "opencode.jsonc",
+        "~/.kiro/settings/mcp.json", "~/.cline/data/settings/cline_mcp_settings.json",
+        "~/.config/kilo/kilo.jsonc", "CONVENTIONS.md",
+    ):
+        assert needle in setup, f"website/setup.md is missing {needle!r}"
+    for needle in ("GitHub Copilot", "Gemini CLI", "Windsurf", "OpenCode",
+                   "Aider", "Kiro", "Cline", "Kilo Code"):
+        assert needle in onboarding, f"docs/onboarding.md is missing {needle!r}"
+    # No literal API key examples in the new recipes.
+    for doc in (setup, onboarding):
+        assert not re.search(r"tt_[A-Za-z0-9]{8,}", doc)

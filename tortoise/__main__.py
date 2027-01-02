@@ -17561,6 +17561,11 @@ def _cmd_onboard_harness(args) -> int:
         scope=getattr(args, "scope", "auto") or "auto",
     )
     harness_onboard.render(result)
+    if (harness_onboard.canonical_harness(args.harness)
+            in harness_onboard.INSTRUCTIONS_ONLY_HARNESSES
+            and not getattr(args, "uninstall", False)
+            and not getattr(args, "verify", False)):
+        return 1 if result.refusals else 0
     if getattr(args, "uninstall", False):
         # An uninstall has no health verdict to return (there is nothing left to
         # verify), but it DID edit the user's instruction file — so a refusal is
@@ -23064,7 +23069,10 @@ def main(argv: list[str] | None = None) -> int:
     # Without `--harness`, `onboard` keeps its original graph-first behaviour.
     onboard.add_argument(
         "--harness", default=None,
-        choices=["claude", "claude-code", "pi", "codex", "cursor"],
+        choices=["claude", "claude-code", "pi", "codex", "cursor",
+                 "copilot", "github-copilot", "gemini", "gemini-cli",
+                 "windsurf", "opencode", "aider", "kiro", "cline",
+                 "kilocode", "kilo"],
         help="Onboard an AGENT harness instead of a graph: register the Tortoise "
              "MCP (credential-free bridge), verify it with a live call, install "
              "the capture + per-turn recall seam, and write the two MCP-first "
@@ -23087,7 +23095,7 @@ def main(argv: list[str] | None = None) -> int:
              "(0600) so hosted MCP and automatic memory injection hooks work "
              "without a shell env var")
     onboard.add_argument(
-        "--verify", action="store_true", default=False,
+        "--verify", "--check", dest="verify", action="store_true", default=False,
         help="With --harness: verify only — change nothing, print ONE health line")
     onboard.add_argument(
         "--no-verify", action="store_true", default=False,
@@ -23130,7 +23138,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Why is the Tortoise MCP not loaded? One line, one named class")
     mcp_status.add_argument(
         "--harness", default="pi",
-        choices=["claude", "claude-code", "pi", "codex", "cursor"],
+        choices=["claude", "claude-code", "pi", "codex", "cursor",
+                 "copilot", "github-copilot", "gemini", "gemini-cli",
+                 "windsurf", "opencode", "aider", "kiro", "cline",
+                 "kilocode", "kilo"],
         help="Harness whose config to inspect (default: pi)")
     mcp_status.add_argument(
         "--dir", default=".",

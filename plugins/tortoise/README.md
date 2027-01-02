@@ -68,6 +68,27 @@ sets `"hooks": {}` so the Claude Code hooks in `hooks/hooks.json`
 (`--harness claude`) do not run inside Grok Build. The first time you use a
 Tortoise tool, sign in with your Tortoise account and choose an Organization.
 
+## Install in GitHub Copilot
+
+Add the marketplace once and install the plugin from Copilot CLI:
+
+```bash
+copilot plugin marketplace add daniel-ospina/tortoise
+copilot plugin install tortoise@premise-labs
+```
+
+Copilot CLI reads the root `plugin.json` (and `.claude-plugin/plugin.json` /
+`.claude-plugin/marketplace.json`) as legacy Copilot manifests; this directory
+also ships the dedicated `.copilot-plugin/plugin.json` manifest. Every manifest
+points at the same keyless OAuth MCP server (`.mcp.json`) and the two core
+skills (`skills/`), with `"hooks": {}` so the Claude Code capture hooks do not
+run in Copilot. Complete the browser sign-in the first time a Tortoise tool is
+used.
+
+The setup recipes for GitHub Copilot CLI/VS Code, Gemini CLI, Windsurf,
+OpenCode, Aider, Kiro, and Cline / Kilo Code live in
+[`website/setup.md`](../../website/setup.md).
+
 ## Capture is OFF until you opt in
 
 In Claude Code, the bundled hooks call the `tortoise` CLI installed on your

@@ -246,6 +246,27 @@ class Loader:
     #: file and a bare `{"url": …}` in the project file, the verifier inherited `headers`
     #: and probed WITH a bearer pi never sends).
     merge_mode: str = "field-delta"
+    #: Path of object keys holding the server-name map (e.g. `mcpServers`, or
+    #: `mcp.servers` for OpenCode v2, or top-level `mcp` for Kilo Code).
+    entry_container: tuple[str, ...] = ("mcpServers",)
+    #: Config document format. `"jsonc"` accepts `//` / `/* */` comments and
+    #: trailing commas (OpenCode/Kilo Code document JSONC).
+    config_format: str = "json"
+    #: Native entry dialect normalised on read and shaped on write.
+    entry_adapter: str = "standard"
+    #: True when a headerless remote entry gets OAuth from the harness itself
+    #: (Copilot, Gemini, Windsurf, OpenCode, Kiro, Cline, Kilo Code).
+    oauth_auto: bool = False
+    #: The value of `disable_field` that disables the entry (`enabled: false`
+    #: on pi/Kilo, `disabled: true` on OpenCode/Cline/Kiro).
+    disable_value: bool = False
+    #: `auto` scope preference when both project and user layers exist. Copilot's
+    #: native user config is read by CLI and VS Code unconditionally, while its
+    #: project `.mcp.json` is trust-gated in the CLI.
+    default_scope: str = "project"
+    #: False for a harness with no MCP client at all (Aider): the layer model
+    #: still names its instruction config, but no MCP entry can be loaded.
+    mcp_supported: bool = True
 
 
 #: Every loader each harness can have. `pi` has TWO, and both can be enabled on
@@ -309,7 +330,131 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
         Loader("cursor", (".cursor/mcp.json",), ("~/.cursor/mcp.json",), None,
                "Cursor reads its own config"),
     ),
+    # GitHub Copilot CLI & VS Code Copilot harness (docs.github.com "Adding MCP
+    # servers for GitHub Copilot CLI" + VS Code "MCP configuration reference"):
+    # user `$COPILOT_HOME/mcp-config.json` (or `~/.copilot/mcp-config.json`),
+    # workspace-root `.mcp.json`; the CLI also walks up reading `.github/mcp.json`.
+    "copilot": (
+        Loader("copilot", (".mcp.json", ".github/mcp.json"),
+               ("~/.copilot/mcp-config.json",), None,
+               "GitHub Copilot CLI/VS Code reads its native mcp-config.json or workspace .mcp.json",
+               oauth_auto=True, default_scope="user"),
+    ),
+    # Gemini CLI (docs reference/configuration.md + tools/mcp-server.md):
+    # user `~/.gemini/settings.json`, project `.gemini/settings.json`; remote
+    # entries use `httpUrl` and Gemini runs OAuth discovery automatically.
+    "gemini": (
+        Loader("gemini", (".gemini/settings.json",),
+               ("~/.gemini/settings.json",), None,
+               "Gemini CLI reads its settings.json mcpServers",
+               entry_adapter="gemini", oauth_auto=True),
+    ),
+    # Windsurf / Devin Local (docs.windsurf.com -> docs.devin.ai/desktop/
+    # devin-local/customizations + windsurf/plugins/cascade/mcp): project
+    # `.devin/mcp_config.json`, user `~/.config/devin/mcp_config.json`, and the
+    # legacy editor discovery files under `~/.codeium/windsurf*/`.
+    "windsurf": (
+        Loader("windsurf", (".devin/mcp_config.json",),
+               ("~/.config/devin/mcp_config.json",
+                "~/.codeium/windsurf/mcp_config.json",
+                "~/.codeium/windsurf-next/mcp_config.json"), None,
+               "Windsurf/Devin Local reads its mcp_config.json",
+               entry_adapter="windsurf", oauth_auto=True),
+    ),
+    # OpenCode v2 (opencode.ai/docs/mcp-servers + /docs/config): project
+    # `opencode.json(c)` or `.opencode/opencode.json(c)`, global
+    # `~/.config/opencode/opencode.json(c)`; servers live under `mcp.servers`.
+    "opencode": (
+        Loader("opencode",
+               ("opencode.jsonc", ".opencode/opencode.jsonc",
+                "opencode.json", ".opencode/opencode.json"),
+               ("~/.config/opencode/opencode.jsonc",
+                "~/.config/opencode/opencode.json"), None,
+               "OpenCode reads mcp.servers from opencode.json(c)",
+               entry_container=("mcp", "servers"), config_format="jsonc",
+               entry_adapter="opencode", oauth_auto=True,
+               disable_field="disabled", disable_value=True),
+    ),
+    # Kiro (kiro.dev/docs/mcp/configuration): workspace `.kiro/settings/mcp.json`,
+    # user `~/.kiro/settings/mcp.json`; remote entries use `url` and Kiro runs
+    # browser OAuth (DCR) automatically for OAuth-protected servers.
+    "kiro": (
+        Loader("kiro", (".kiro/settings/mcp.json",),
+               ("~/.kiro/settings/mcp.json",), None,
+               "Kiro reads its mcp.json",
+               oauth_auto=True, disable_field="disabled", disable_value=True),
+    ),
+    # Cline (docs.cline.bot/mcp/configuring-mcp-servers + getting-started/config):
+    # global `~/.cline/data/settings/cline_mcp_settings.json` (CLI path; the IDE
+    # extension opens the same global settings shape through its UI).
+    "cline": (
+        Loader("cline", (), ("~/.cline/data/settings/cline_mcp_settings.json",),
+               None, "Cline reads its cline_mcp_settings.json",
+               oauth_auto=True, disable_field="disabled", disable_value=True),
+    ),
+    # Kilo Code (kilocode.ai/docs/features/mcp/using-mcp-in-kilo-code + /cli):
+    # global `~/.config/kilo/kilo.jsonc` (or `~/.kilo/`, legacy `~/.kilocode/`),
+    # project `kilo.jsonc` / `.kilo/kilo.jsonc` (legacy `.kilocode/`); top-level
+    # `mcp` map. `kilo.json` and opencode.json(c) are documented alternatives.
+    "kilocode": (
+        Loader("kilocode",
+               ("kilo.jsonc", ".kilo/kilo.jsonc", "kilo.json", ".kilo/kilo.json",
+                ".kilocode/kilo.jsonc", ".kilocode/kilo.json"),
+               ("~/.config/kilo/kilo.jsonc", "~/.config/kilo/kilo.json",
+                "~/.kilo/kilo.jsonc", "~/.kilo/kilo.json",
+                "~/.kilocode/kilo.jsonc", "~/.kilocode/kilo.json"), None,
+               "Kilo Code reads its mcp map from kilo.json(c)",
+               entry_container=("mcp",), config_format="jsonc",
+               entry_adapter="kilo", oauth_auto=True,
+               disable_field="enabled", disable_value=False),
+    ),
+    # Aider (aider.chat/docs/usage/conventions + docs/config): no MCP client.
+    # Modelled so the harness vocabulary never silently omits it; the layers
+    # name its instruction config (`read: CONVENTIONS.md`), not an MCP loader.
+    "aider": (
+        Loader("aider", (".aider.conf.yml",), ("~/.aider.conf.yml",), None,
+               "Aider has no MCP client; it reads CONVENTIONS.md via --read or .aider.conf.yml",
+               mcp_supported=False),
+    ),
 }
+
+#: User-facing aliases for the harness ids above. `claude-code` is kept as its
+#: own key in `HARNESS_LOADERS` for compatibility; the rest resolve to canonical.
+HARNESS_ALIASES: dict[str, str] = {
+    "claude-code": "claude",
+    "github-copilot": "copilot",
+    "copilot-cli": "copilot",
+    "copilot-vscode": "copilot",
+    "gemini-cli": "gemini",
+    "kilo": "kilocode",
+    "kilo-code": "kilocode",
+}
+
+
+def canonical_harness(harness: str) -> str:
+    """Canonical harness key for aliases that have no own loader entry."""
+    return HARNESS_ALIASES.get(harness, harness)
+
+
+def _harness_key(harness: str) -> str:
+    """The `HARNESS_LOADERS` key for `harness` (existing keys win)."""
+    if harness in HARNESS_LOADERS:
+        return harness
+    return canonical_harness(harness)
+
+
+def _loaders_for(harness: str) -> tuple[Loader, ...]:
+    return HARNESS_LOADERS.get(_harness_key(harness), ())
+
+
+def loader_entry_disabled(loader: Loader, entry: dict | None) -> bool:
+    """True when `entry` sets the loader's disable field to its disabling value."""
+    if not isinstance(entry, dict) or not loader.disable_field:
+        return False
+    if loader.disable_field not in entry:
+        return False
+    return entry.get(loader.disable_field) is loader.disable_value
+
 
 
 def _union_layers(loaders: tuple[Loader, ...]) -> tuple[str, ...]:
@@ -558,6 +703,26 @@ def _resolve_layer(rel: str) -> Path:
         if name == TIER_FIELD_EXTENSION_FILE:
             return Path.home() / ".pi" / "agent" / name
         return _pi_agent_dir() / name
+    if rel.startswith("~/.config/"):
+        xdg = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
+        if xdg:
+            return Path(xdg).expanduser() / rel[len("~/.config/"):]
+    if rel == "~/.copilot/mcp-config.json":
+        copilot_home = (os.environ.get("COPILOT_HOME") or "").strip()
+        if copilot_home:
+            return Path(copilot_home).expanduser() / "mcp-config.json"
+    if rel == "~/.cline/data/settings/cline_mcp_settings.json":
+        explicit = (os.environ.get("CLINE_MCP_SETTINGS_PATH") or "").strip()
+        if explicit:
+            return Path(explicit).expanduser()
+        data_dir = (os.environ.get("CLINE_DATA_DIR") or "").strip()
+        if data_dir:
+            return (Path(data_dir).expanduser() / "settings"
+                    / "cline_mcp_settings.json")
+        cline_dir = (os.environ.get("CLINE_DIR") or "").strip()
+        if cline_dir:
+            return (Path(cline_dir).expanduser() / "data" / "settings"
+                    / "cline_mcp_settings.json")
     if rel.startswith("~"):
         return Path.home() / rel[1:].lstrip("/")
     return Path(rel)
@@ -1471,11 +1636,13 @@ def active_loaders(harness: str, project_dir: Path | None = None) -> tuple[Loade
     Only `pi` needs a detection: its two loaders are independent mechanisms, each
     of which can be off. Every other harness has one loader that is the harness.
     """
-    loaders = HARNESS_LOADERS.get(harness)
+    loaders = _loaders_for(harness)
     if not loaders:
         return ()
+    if not any(loader.mcp_supported for loader in loaders):
+        return ()
     if canonical_layer_harness(harness) != "pi":
-        return loaders
+        return tuple(loader for loader in loaders if loader.mcp_supported)
     if not _pi_agent_dir_is_known():
         # ⛔ AN AGENT-DIR SHAPE WE DO NOT RESOLVE MEANS NO LOADER IS CREDITABLE. Every pi
         # surface (both loaders' layers, the extension roots, settings, trust) hangs off
@@ -1494,7 +1661,7 @@ def active_loaders(harness: str, project_dir: Path | None = None) -> tuple[Loade
 
 def canonical_layer_harness(harness: str) -> str:
     """Normalise an alias the same way the installer does, for loader selection."""
-    return {"claude-code": "claude"}.get(harness, harness)
+    return canonical_harness(harness)
 
 
 def active_layers(harness: str, project_dir: Path | None = None) -> tuple[str, ...]:
@@ -1691,7 +1858,13 @@ def _matching_brace(text: str, open_at: int) -> int:
 
 
 def _split_default(body: str) -> tuple[str, str | None] | None:
-    """`NAME` + optional `:-DEFAULT`, or None for a form this verifier refuses."""
+    """`NAME` + optional `:-DEFAULT`, or None for a form this verifier refuses.
+
+    The `env:` prefix is OpenCode / Kilo Code / Windsurf's documented form
+    (`{env:VAR}` or `${env:VAR}`), normalised to the same NAME lookup.
+    """
+    if body.startswith("env:"):
+        body = body[4:]
     m = _INTERP_NAME_RE.match(body)
     if not m:
         return None
@@ -1727,7 +1900,23 @@ def _expand(expr: str) -> tuple[str, list[str]]:
     out: list[str] = []
     i = 0
     while i < len(expr):
-        start = expr.find("${", i)
+        dollar = expr.find("${", i)
+        bare_env = expr.find("{env:", i)
+        if bare_env >= 0 and (dollar < 0 or bare_env < dollar):
+            start = bare_env
+            end = _matching_brace(expr, start)
+            if end < 0:
+                out.append(expr[i:])
+                break
+            out.append(expr[i:start])
+            parsed = _split_default(expr[start + 1:end])
+            if parsed is None:
+                out.append(expr[start:end + 1])
+            else:
+                out.append(_substitute(*parsed, unset=unset))
+            i = end + 1
+            continue
+        start = dollar
         if start < 0:
             out.append(expr[i:])
             break
@@ -1797,6 +1986,141 @@ def _read_json(path: Path) -> dict | None:
         return None
     return data if isinstance(data, dict) else None
 
+
+def strip_jsonc(text: str) -> str:
+    """JSONC text with comments and trailing commas blanked at the SAME offsets.
+
+    Offsets are preserved (comment bytes become spaces, newlines stay) so the
+    harness installer can splice a member into the ORIGINAL text without losing
+    a user's `//` comments, while `json.loads` still validates the structure.
+    Strings are scanned with escapes so `"//"` and `",}"` inside values survive.
+    """
+    out = list(text)
+    in_string = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            out[i] = out[i + 1] = " "
+            j = i + 2
+            while j < n and text[j] not in "\r\n":
+                out[j] = " "
+                j += 1
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            out[i] = out[i + 1] = " "
+            j = i + 2
+            while j < n and not (text[j] == "*" and j + 1 < n and text[j + 1] == "/"):
+                if text[j] not in "\r\n":
+                    out[j] = " "
+                j += 1
+            if j < n:
+                out[j] = out[j + 1] = " "
+                j += 2
+            i = j
+            continue
+        i += 1
+    chars = out
+    in_string = False
+    i = 0
+    while i < n:
+        ch = chars[i]
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == ",":
+            j = i + 1
+            while j < n and chars[j] in " \t\r\n":
+                j += 1
+            if j < n and chars[j] in "}]":
+                chars[i] = " "
+        i += 1
+    return "".join(chars)
+
+
+def load_jsonc(text: str) -> dict | None:
+    try:
+        data = json.loads(strip_jsonc(text))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_config_json(path: Path, config_format: str) -> dict | None:
+    if config_format == "jsonc":
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return load_jsonc(text)
+    return _read_json(path)
+
+
+def _entry_map(data: dict, container: tuple[str, ...]) -> dict | None:
+    """The server-name map inside `data` at `container`.
+
+    Kilo Code also reads OpenCode's `mcp.servers` shaped files, so its top-level
+    `mcp` container accepts either the map itself or a `servers` sub-map when
+    that is where the named entry lives.
+    """
+    cur: object = data
+    for key in container:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    if not isinstance(cur, dict):
+        return None
+    if container == ("mcp",) and isinstance(cur.get("servers"), dict):
+        if SERVER_NAME in cur["servers"] or SERVER_NAME not in cur:
+            return cur["servers"]
+    return cur
+
+
+def _canonical_entry(adapter: str, native: dict) -> dict:
+    """Normalise one harness's native entry onto the fields selfcheck grades.
+
+    The merge/classify/probe code speaks one vocabulary: `url`, `command`
+    (string), `args`, `env`, `headers`, `oauth`. Mapping at the READ boundary
+    keeps every existing merge rule (destination change drops headers, launch
+    change drops env) working for the new dialects instead of forking them.
+    """
+    entry = dict(native)
+    if adapter == "gemini":
+        if "url" not in entry and "httpUrl" in entry:
+            entry["url"] = entry.pop("httpUrl")
+    elif adapter == "windsurf":
+        if "url" not in entry and "serverUrl" in entry:
+            entry["url"] = entry.pop("serverUrl")
+    elif adapter in ("opencode", "kilo"):
+        command = entry.get("command")
+        if isinstance(command, list):
+            entry["command"] = command[0] if command else ""
+            if "args" not in entry:
+                entry["args"] = list(command[1:])
+        if "env" not in entry and isinstance(entry.get("environment"), dict):
+            entry["env"] = entry.pop("environment")
+    return entry
 
 def _is_loopback_endpoint(url: object) -> bool:
     """True for `localhost` / `127.0.0.0/8` / `[::1]` — where auth may be disabled."""
@@ -2455,6 +2779,7 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
                            rels: tuple[str, ...], *,
                            walkup: bool = True,
                            merge_mode: str = "field-delta",
+                           loader: Loader | None = None,
                            ) -> tuple[str | None, dict | None, list[str], str]:
     """Find the `tortoise` entry within ONE loader's layers, MERGED across them.
 
@@ -2483,6 +2808,11 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
                 for p in rels]
         read = [p for p in read if Path(p).exists()]
         return None, None, read, PROBE_UNKNOWN
+    if loader is None:
+        loader = next(iter(_loaders_for(harness)), None)
+    container = loader.entry_container if loader is not None else ("mcpServers",)
+    config_format = loader.config_format if loader is not None else "json"
+    adapter = loader.entry_adapter if loader is not None else "standard"
     read: list[str] = []
     layers: list[tuple[str, dict]] = []
     for rel in rels:
@@ -2495,15 +2825,15 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
         if not path.exists():
             continue
         read.append(str(path))
-        data = _read_json(path)
+        data = _read_config_json(path, config_format)
         if not data:
             continue
-        servers = data.get("mcpServers")
+        servers = _entry_map(data, container)
         if not isinstance(servers, dict):
             continue
         entry = servers.get(SERVER_NAME)
         if isinstance(entry, dict):
-            layers.append((str(path), entry))
+            layers.append((str(path), _canonical_entry(adapter, entry)))
     if not layers:
         return None, None, read, ENTRY_ABSENT
     # ⛔ THE PROJECT-SCOPE `auth` PROHIBITION APPLIES TO A SINGLE LAYER TOO (round 19, P2).
@@ -2820,7 +3150,7 @@ def read_entry_ex(harness: str, *, project_dir: Path | None = None
     """
     base = Path(project_dir or Path.cwd()).resolve()
     loaders = active_loaders(harness, base)
-    declared = HARNESS_CONFIG_PATHS.get(harness)
+    declared = HARNESS_CONFIG_PATHS.get(_harness_key(harness))
     if declared is None:
         return None, None, [], PROBE_UNKNOWN, ""
     if not loaders:
@@ -2849,7 +3179,7 @@ def read_entry_ex(harness: str, *, project_dir: Path | None = None
         source, entry, files, status = _read_entry_for_layers(
             harness, base, rels,
             walkup=loader.walkup_project is not False,
-            merge_mode=loader.merge_mode)
+            merge_mode=loader.merge_mode, loader=loader)
         for path in files:
             if path not in read:
                 read.append(path)
@@ -4292,6 +4622,32 @@ def _declares_credential(entry: dict) -> bool:
     return bool(entry.get("oauth"))
 
 
+def _oauth_auto_harness(harness: str) -> bool:
+    """True when this harness's loader performs OAuth for a headerless remote entry."""
+    return any(loader.oauth_auto for loader in _loaders_for(harness))
+
+
+def _oauth_disabled(entry: dict) -> bool:
+    oauth = entry.get("oauth")
+    if oauth is False:
+        return True
+    if isinstance(oauth, dict) and oauth.get("enabled") is False:
+        return True
+    return False
+
+
+def _declares_credential_for(harness: str, entry: dict) -> bool:
+    """`_declares_credential`, plus harness-native automatic OAuth.
+
+    A headerless remote entry on Copilot/Gemini/Windsurf/OpenCode/Kiro/Cline/Kilo
+    is not credential-less: the harness runs the OAuth flow itself. Only an
+    explicit `oauth: false` (or `oauth.enabled: false`) removes that carrier.
+    """
+    if _declares_credential(entry):
+        return True
+    return (_oauth_auto_harness(harness) and not _oauth_disabled(entry))
+
+
 def effective_tier(harness: str, *,
                    project_dir: Path | None = None) -> tuple[str, str]:
     """`(tier, tier_source)` for the entry the harness will ACTUALLY run.
@@ -4404,7 +4760,7 @@ def _with_tier(verdict: Verdict, harness: str,
               or _loader_for_source(harness, project_dir, verdict.source))
     if _owner:
         _owner_field = next(
-            (ld.tier_field for ld in HARNESS_LOADERS.get(harness, ())
+            (ld.tier_field for ld in _loaders_for(harness)
              if ld.name == _owner), None)
         if _owner_field is None:
             return verdict
@@ -4449,7 +4805,7 @@ def _entry_in_inactive_layer(harness: str, project_dir: Path | None
     """
     base = Path(project_dir or Path.cwd()).resolve()
     enabled = {loader.name for loader in active_loaders(harness, base)}
-    for loader in HARNESS_LOADERS.get(harness, ()):
+    for loader in _loaders_for(harness):
         if loader.name in enabled:
             continue
         for rel in _union_layers((loader,)):
@@ -4462,7 +4818,7 @@ def _entry_in_inactive_layer(harness: str, project_dir: Path | None
                 continue
             _src, entry, _read, status = _read_entry_for_layers(
                 harness, base, (rel,), walkup=loader.walkup_project is not False,
-                merge_mode=loader.merge_mode)
+                merge_mode=loader.merge_mode, loader=loader)
             if entry is not None and status != PROBE_UNKNOWN:
                 return path, loader
     return None
@@ -4505,7 +4861,7 @@ def _project_trust_gate(harness: str, project_dir: Path | None,
                 continue
             _src, entry, _read, _status = _read_entry_for_layers(
                 harness, base, (rel,), walkup=loader.walkup_project is not False,
-                merge_mode=loader.merge_mode)
+                merge_mode=loader.merge_mode, loader=loader)
             if entry is not None:
                 return loader, str(layer), decision
     return None
@@ -4554,15 +4910,16 @@ def _entry_rejected_by_its_loader(harness: str, project_dir: Path | None,
         harness, project_dir=project_dir)
     if not source or not loader_name:
         return None
-    for loader in HARNESS_LOADERS.get(harness, ()):
+    for loader in _loaders_for(harness):
         if loader.name != loader_name or not loader.disable_field:
             continue
         field = loader.disable_field
         origin = entry.get("_origin") or {}
         where = origin.get(field) or source
-        value = entry.get(field)
-        if value is False:
-            return loader.name, where, "disabled", "enabled"
+        if loader_entry_disabled(loader, entry):
+            return loader.name, where, "disabled", field
+        if canonical_layer_harness(harness) != "pi":
+            continue
         if entry.get(_PROJECT_SCOPE_AUTH):
             return (loader.name, source, "invalid",
                     "auth is only allowed in the global mcp.json — pi drops a PROJECT "
@@ -4662,6 +5019,16 @@ def _classify(harness: str, *, project_dir: Path | None = None
     entry exist) → interpolation (can it even be built) → spawnability (can the
     command start) → credential (would the request carry one).
     """
+    if canonical_harness(harness) == "aider":
+        return Verdict(
+            status=NO_LOADER,
+            detail=("Aider has no MCP client support, so there is no MCP config "
+                    "to read or connect — Tortoise reaches Aider through its "
+                    "CONVENTIONS.md instructions"),
+            fix=("write the Aider instructions: `tortoise onboard --harness aider`, "
+                 "or follow the Aider recipe in website/setup.md "
+                 "(`aider --read CONVENTIONS.md` / `.aider.conf.yml` `read:`)"),
+            configs_read=[])
     source, entry, read, status = read_entry(harness, project_dir=project_dir)
     if entry is None:
         if status == PROBE_UNKNOWN:
@@ -4779,12 +5146,17 @@ def _classify(harness: str, *, project_dir: Path | None = None
         # `/mcp` is not fixed by rewriting the user file.
         loader_name, path, kind, why = rejected
         if kind == "disabled":
+            disabled_value = next(
+                (ld.disable_value for ld in _loaders_for(harness)
+                 if ld.name == loader_name), False)
+            shown = json.dumps(disabled_value)
+            keep = json.dumps(not disabled_value)
             return Verdict(
                 status=ENTRY_DISABLED,
-                detail=(f"the `{SERVER_NAME}` entry's `{why}` is `false` in {path}, "
+                detail=(f"the `{SERVER_NAME}` entry's `{why}` is `{shown}` in {path}, "
                         f"and `{loader_name}` honours that key by keeping the entry "
                         f"WITHOUT connecting to it — the tools are NOT present"),
-                fix=(f"drop the `{why}: false` field in {path} (or set it to `true`), "
+                fix=(f"drop the `{why}: {shown}` field in {path} (or set it to `{keep}`), "
                      f"or re-register it: `tortoise onboard --harness {harness}`"),
                 source=path, loader=loader_name, configs_read=read)
         return Verdict(
@@ -5210,7 +5582,7 @@ def _classify(harness: str, *, project_dir: Path | None = None
     # supplying the shell's key ITSELF — for a config whose own request goes out
     # with no `Authorization` at all. Credential existence belongs in the DETAIL and
     # in the probe, never in this guard as a substitute for the header.
-    if not _declares_credential(entry):
+    if not _declares_credential_for(harness, entry):
         # ⛔ A loopback daemon may not WANT a credential: the shipped compose default
         # is `auth_mode=none` with an empty key ("optional while the daemon stays
         # loopback-bound"), so asserting DOWN here reported a working self-hosted
@@ -5854,8 +6226,9 @@ def _entry_declares_credential(harness: str, static: Verdict,
     _source, entry, _read, _status = read_entry(harness, project_dir=project_dir)
     # ⛔ `oauth` counts: the probe cannot obtain the token itself, but the entry
     # still DECLARES a credential, so a headerless-with-oauth entry is not a
-    # credential-less one (see `_declares_credential`).
-    return _declares_credential(entry or {})
+    # credential-less one (see `_declares_credential`). Harness-native automatic
+    # OAuth (Copilot/Gemini/Windsurf/OpenCode/Kiro/Cline/Kilo) counts the same way.
+    return _declares_credential_for(harness, entry or {})
 
 
 def _no_loader_fix(harness: str) -> str:
@@ -5999,6 +6372,25 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             tier=static.tier, tier_source=static.tier_source,
             tier_origin=static.tier_origin,
             loader=static.loader)
+    if static.transport == "http" and _oauth_auto_harness(harness):
+        _src, entry, _read, _st = read_entry(harness, project_dir=project_dir)
+        if (entry and not _header_carries_credential(entry)
+                and not credentials_present(project_dir)):
+            # The harness will run its own OAuth flow on first connect; without a
+            # local credential the probe cannot reproduce it, so this is an
+            # abstention instead of a false `no-credential` DOWN.
+            return Verdict(
+                status=RESOLVES_UNPROBED,
+                detail=("the entry relies on the harness's OAuth sign-in; no "
+                        "credential resolves here to probe the endpoint — an "
+                        "abstention, not a pass"),
+                fix=("complete the harness's OAuth sign-in (sign in and authorize "
+                     "Tortoise), or export a key to verify the endpoint from this "
+                     "shell"),
+                source=static.source, transport=static.transport,
+                configs_read=static.configs_read,
+                tier=static.tier, tier_source=static.tier_source,
+                tier_origin=static.tier_origin, loader=static.loader)
     token, reproducible = _entry_bearer(harness, project_dir)
     if not reproducible:
         # The entry declares an `Authorization` header that expands to nothing (its
