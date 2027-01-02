@@ -19,7 +19,6 @@ Three layers here:
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -199,13 +198,12 @@ def _browser_available() -> tuple[str | None, object | None]:
 
 
 class TestUtmForwardE2E:
-    def _run(self, *, landing: str, cta_text: str) -> tuple[str, dict, dict]:
+    def _run(self, *, landing: str, cta_text: str) -> tuple[str, dict]:
         chrome, api = _browser_available()
         if not chrome:
             pytest.skip("requires Chromium and Node")
         html = _render_blog_article()
         script = SCRIPT.read_text(encoding="utf-8")
-        visits: list[str] = []
         with api.sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=chrome)
             try:
@@ -219,7 +217,6 @@ class TestUtmForwardE2E:
                     elif url.startswith("https://premiselabs.co/blog/utm-test"):
                         route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
                     elif url.startswith("https://app.premiselabs.co/auth"):
-                        visits.append(url)
                         route.fulfill(status=200, content_type="text/html", body="<h1>auth</h1>")
                     else:
                         route.fulfill(status=204, body="")
@@ -243,12 +240,12 @@ class TestUtmForwardE2E:
                 popup.wait_for_load_state("load")
                 popup_url = popup.url
                 popup.close()
-                return popup_url, state, {"page_url": page.url}
+                return popup_url, state
             finally:
                 browser.close()
 
     def test_paid_visitor_utms_win_over_hardcoded_cta_utm(self):
-        url, state, _ = self._run(landing=f"?{PAID_QUERY}", cta_text="Legacy paid CTA")
+        url, state = self._run(landing=f"?{PAID_QUERY}", cta_text="Legacy paid CTA")
         parsed = urlparse(url)
         assert parsed.scheme + "://" + parsed.netloc + parsed.path == "https://app.premiselabs.co/auth"
         query = parse_qs(parsed.query)
@@ -266,7 +263,7 @@ class TestUtmForwardE2E:
         assert state["session"] == 0
 
     def test_organic_visitor_is_not_contaminated(self):
-        url, state, _ = self._run(landing="", cta_text="Organic CTA")
+        url, state = self._run(landing="", cta_text="Organic CTA")
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
         assert query == {"ref": ["ptr_blog_cta_top"]}, (
