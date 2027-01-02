@@ -73,6 +73,7 @@ _DECLARED_LABELS = frozenset({"ContextSubscription", "DeliveryReceipt"})
 #: with the reason it needs no direct call.
 _EXERCISED_WRITERS = frozenset({
     "ensure_subscription_schema", "create_subscription", "delete_subscription",
+    "dispatch_pending",
 })
 _EXERCISED_READERS = frozenset({
     "get_subscription", "list_subscriptions", "count_subscriptions",
@@ -408,6 +409,106 @@ def test_a_cursor_failure_is_reported_as_failed_not_delivered(
         f"log says the event landed when it will be re-POSTed: {summary}"
     )
     assert summary["failed"] >= 1, f"the failure is not counted at all: {summary}"
+
+
+def test_dispatch_pending_passive_cursor_write_declares_its_lane(
+        sdk_with_journal, monkeypatch):
+    """`dispatch_pending`'s own `_run` (the all-passive page cursor advance)
+    must open the webhook write lane like every other writer, and a passive row
+    must never be POSTed."""
+    from tortoise import event_store
+    from tortoise import webhook_delivery as wd
+
+    proj = sdk_with_journal._get_proj()
+    assert proj._journal_backed is True
+    sub = wd.create_subscription(proj, url="https://hooks.example.com/passive",
+                                 types=[], description="9233 passive")
+    seq = event_store.next_seq(proj)
+    event_store.append_event(
+        proj, seq, "CommitmentSupportMoved",
+        {"id": f"passive-{seq}", "seq": seq}, f"passive-{seq}")
+
+    probe = _instrument(monkeypatch, refuse=False, owner=proj)
+    transport = _ScriptedTransport()
+    summary = wd.dispatch_pending(proj, transport=transport, batch=1)
+
+    assert transport.calls == [], "a passive row was POSTed"
+    assert summary["delivered"] == 0 and summary["failed"] == 0, summary
+    assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == seq, (
+        "the passive page did not advance the cursor")
+    passive_writes = [
+        (c, r) for c, r, w in probe.own()
+        if w and "WHERE s.cursor IS NULL OR s.cursor < $cursor" in c
+    ]
+    assert passive_writes, "the passive cursor write was not reached"
+    assert all(r == wd.WEBHOOK_WRITE_LANE for _c, r in passive_writes), (
+        f"the passive cursor write ran outside the webhook lane: {passive_writes}")
+    assert_no_foreign_undeclared(probe)
+
+
+def test_a_refused_passive_cursor_write_is_not_swallowed(
+        sdk_with_journal, monkeypatch):
+    """A §17.1 refusal of `dispatch_pending`'s passive cursor write propagates."""
+    from tortoise import event_store
+    from tortoise import webhook_delivery as wd
+
+    proj = sdk_with_journal._get_proj()
+    sub = wd.create_subscription(proj, url="https://hooks.example.com/passive",
+                                 types=[], description="9233 passive refuse")
+    seq = event_store.next_seq(proj)
+    event_store.append_event(
+        proj, seq, "CommitmentSupportMoved",
+        {"id": f"passive-{seq}", "seq": seq}, f"passive-{seq}")
+
+    _instrument(monkeypatch,
+                refuse="WHERE s.cursor IS NULL OR s.cursor < $cursor",
+                owner=proj)
+    transport = _ScriptedTransport()
+    with pytest.raises(DirectCacheWriteRefused):
+        wd.dispatch_pending(proj, transport=transport, batch=1)
+
+    assert transport.calls == [], "the POST happened, so the passive branch was not under test"
+    assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == 0, (
+        "the fixture refused the wrong statement — the cursor moved")
+
+
+def test_a_coordination_refusal_on_the_passive_cursor_write_is_not_swallowed(
+        sdk_with_journal, monkeypatch):
+    """#17981 made `CoordinationUnavailable` a refusal on the write path too.
+
+    The passive cursor branch only re-raised `DirectCacheWriteRefused`, so a lost
+    shared-coordination lease was caught by `except Exception`, logged as a
+    cursor hiccup, and swallowed — leaving the cursor unmoved while the pass
+    reported no failure.
+    """
+    from tortoise import event_store
+    from tortoise import webhook_delivery as wd
+    from tortoise.hosted_coordination import CoordinationUnavailable
+
+    proj = sdk_with_journal._get_proj()
+    sub = wd.create_subscription(proj, url="https://hooks.example.com/passive",
+                                 types=[], description="9233 passive lease")
+    seq = event_store.next_seq(proj)
+    event_store.append_event(
+        proj, seq, "CommitmentSupportMoved",
+        {"id": f"passive-{seq}", "seq": seq}, f"passive-{seq}")
+
+    calls = {"n": 0}
+
+    def _lease_lost():
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise CoordinationUnavailable("shared coordination lease lost")
+
+    monkeypatch.setattr(wd, "check_lease", _lease_lost)
+    transport = _ScriptedTransport()
+    with pytest.raises(CoordinationUnavailable):
+        wd.dispatch_pending(proj, transport=transport, batch=1)
+
+    assert calls["n"] >= 2, "the lease check inside `_run` was not reached"
+    assert transport.calls == []
+    assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == 0, (
+        "the passive cursor write landed before the lease check")
 
 
 def test_a_refused_failure_write_is_not_swallowed(sdk_with_journal,
@@ -866,24 +967,44 @@ def test_raw_handle_queries_are_the_pinned_read_only_set():
     )
 
 
-def test_every_funnel_caller_is_covered_or_stated():
-    """AST vs the two walks: a NEW `_run`-calling function fails here instead of
-    being silently uncovered — which is what makes the declaration's "the class
-    check is the counterweight" claim true rather than aspirational."""
-    tree = _module_tree()
+def _funnel_callers(tree: ast.Module) -> set[str]:
     owner = _enclosing_functions(tree)
-
     callers: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                 and node.func.id == "_run":
             callers.add(owner.get(id(node), "<module>"))
+    return callers
+
+
+def test_every_funnel_caller_is_covered_or_stated():
+    """AST vs the two walks: a NEW `_run`-calling function fails here instead of
+    being silently uncovered — which is what makes the declaration's "the class
+    check is the counterweight" claim true rather than aspirational."""
+    callers = _funnel_callers(_module_tree())
 
     covered = (_EXERCISED_WRITERS | _EXERCISED_READERS | set(_STATED_OTHERS))
     assert callers == covered, (
         "the funnel's caller set drifted from what this suite covers/excuses: "
         f"unseen={sorted(callers - covered)} stale={sorted(covered - callers)}"
     )
+
+
+def test_the_funnel_census_rejects_a_new_uncovered_caller():
+    """Negative control: a new `_run` caller that is not in the covered set is
+    still reported as unseen."""
+    tree = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def create_subscription(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def unseen_writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n")
+    callers = _funnel_callers(tree)
+    covered = (_EXERCISED_WRITERS | _EXERCISED_READERS | set(_STATED_OTHERS))
+    assert callers - covered == {"unseen_writer"}, (
+        "a new uncovered `_run` caller would pass the census: "
+        f"unseen={sorted(callers - covered)}")
+
 
 def _statement_text(call: ast.Call) -> str | None:
     """The literal statement a `_run`-shaped call passes, or `None` if unknowable.
@@ -944,29 +1065,113 @@ def _try_body_ids(node: ast.Try) -> set[int]:
     return ids
 
 
+def _handler_type_names(node: ast.expr | None) -> set[str]:
+    """Every exception-class name a handler's `type` expression can match.
+
+    Official `ast` grammar: `ExceptHandler(expr? type, identifier? name, stmt* body)`;
+    the type expression is a `Name` (`DirectCacheWriteRefused`), an `Attribute`
+    (`projection.DirectCacheWriteRefused`), or a `Tuple` of them. Tuple `elts`
+    can nest in the AST even though CPython rejects nested exception tuples at
+    runtime, so recurse rather than missing a name.
+    """
+    if node is None:
+        return set()
+    if isinstance(node, ast.Name):
+        return {node.id}
+    if isinstance(node, ast.Attribute):
+        return {node.attr}
+    if isinstance(node, ast.Tuple):
+        names: set[str] = set()
+        for elt in node.elts:
+            names |= _handler_type_names(elt)
+        return names
+    return set()
+
+
+def _refusal_aliases(tree: ast.Module) -> frozenset[str]:
+    """Local names that resolve to `DirectCacheWriteRefused` in this module.
+
+    Covers `from tortoise.projection import DirectCacheWriteRefused [as X]` in
+    both module-level and function-local imports; attribute references
+    (`projection.DirectCacheWriteRefused`) match through `_handler_type_names`.
+    """
+    aliases = {"DirectCacheWriteRefused"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "DirectCacheWriteRefused":
+                    aliases.add(alias.asname or alias.name)
+    return frozenset(aliases)
+
+
+def _has_bare_raise(stmts) -> bool:
+    """Does this handler body execute an unqualified `raise` re-raise?
+
+    `raise OtherError` replaces the exception and a nested function's `raise` is
+    not this handler's; `ast.Raise.exc is None` is the AST shape of bare `raise`.
+    """
+    stack = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Raise):
+            if node.exc is None and node.cause is None:
+                return True
+            continue
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef
+                      | ast.ClassDef | ast.Lambda):
+            continue
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
     """Does this clause catch (near-)everything, refusals included?
 
     A bare `except:`, `except Exception`, `except BaseException`, the exception
     GROUP names, and a tuple that contains any of them (`except (Exception,
-    OSError):`) — the tuple shape is a swallow that a name-only check misses.
+    OSError):`) — including attribute spellings and nested tuples.
     """
-    broad = {"Exception", "BaseException", "ExceptionGroup", "BaseExceptionGroup"}
-    node = handler.type
-    if node is None:
+    broad = {"Exception", "BaseException", "ExceptionGroup",
+             "BaseExceptionGroup"}
+    if handler.type is None:
         return True
-    if isinstance(node, ast.Name):
-        return node.id in broad
-    if isinstance(node, ast.Tuple):
-        return any(isinstance(e, ast.Name) and e.id in broad for e in node.elts)
-    return False
+    return bool(_handler_type_names(handler.type) & broad)
 
 
-def _is_refusal_arm(handler: ast.ExceptHandler) -> bool:
-    """`except DirectCacheWriteRefused: raise` — the arm contract 3 promises."""
-    return (isinstance(handler.type, ast.Name)
-            and handler.type.id == "DirectCacheWriteRefused"
-            and any(isinstance(s, ast.Raise) for s in handler.body))
+def _is_refusal_arm(
+        handler: ast.ExceptHandler,
+        refusal_names: frozenset[str] = frozenset({"DirectCacheWriteRefused"}),
+) -> bool:
+    """`except DirectCacheWriteRefused: raise` — the arm contract 3 promises.
+
+    Accepts `Name`, `Attribute`, and `Tuple` exception types (including aliased
+    imports) on the CATCH side, and requires a BARE `raise` on the re-raise side:
+    a tuple that omits the refusal, or a handler that logs/swallows or raises a
+    different exception, is NOT an arm.
+    """
+    return (bool(_handler_type_names(handler.type) & refusal_names)
+            and _has_bare_raise(handler.body))
+
+
+def _swallowing_write_path_handlers(
+        tree: ast.Module) -> tuple[list[str], frozenset[str]]:
+    """Write-path try blocks that swallow a refusal (derived from the tree)."""
+    write_path = _write_path_functions(tree)
+    refusal_names = _refusal_aliases(tree)
+    offenders: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Try):
+                continue
+            if not (_call_names(node.body) & write_path):
+                continue        # not a write-path handler
+            if not any(_is_broad_handler(h) for h in node.handlers):
+                continue        # nothing swallowed — the failure propagates
+            if not any(_is_refusal_arm(h, refusal_names) for h in node.handlers):
+                offenders.append(f"{fn.name}:{node.lineno}")
+    return offenders, write_path
 
 
 def _call_names(stmts) -> set[str]:
@@ -994,20 +1199,7 @@ def test_every_ordinary_failure_handler_on_the_write_path_re_raises_refusals():
     a broad clause to `except (Exception, OSError):` and dropping the arm.
     """
     tree = _module_tree()
-    write_path = _write_path_functions(tree)
-    offenders: list[str] = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        for node in ast.walk(fn):
-            if not isinstance(node, ast.Try):
-                continue
-            if not (_call_names(node.body) & write_path):
-                continue        # not a write-path handler
-            if not any(_is_broad_handler(h) for h in node.handlers):
-                continue        # nothing swallowed — the failure propagates
-            if not any(_is_refusal_arm(h) for h in node.handlers):
-                offenders.append(f"{fn.name}:{node.lineno}")
+    offenders, write_path = _swallowing_write_path_handlers(tree)
 
     assert not offenders, (
         "a handler on the write path swallows a §17.1 refusal — it must re-raise "
@@ -1018,28 +1210,31 @@ def test_every_ordinary_failure_handler_on_the_write_path_re_raises_refusals():
 
 def test_every_dispatch_write_is_refusal_armed():
     """The dispatch LOOP must not let an ordinary failure end the pass, and must
-    not let a refusal be swallowed: every `_mark_*` call in `dispatch_pending`
-    sits inside a `try` BODY that carries the refusal arm (a call in the same
-    try's `finally:` is not guarded — a raise there bypasses its handlers).
+    not let a refusal be swallowed: every `_mark_*` call and the passive-page
+    `_run` cursor write in `dispatch_pending` sits inside a `try` BODY that
+    carries the refusal arm (a call in the same try's `finally:` is not guarded
+    — a raise there bypasses its handlers).
 
     RED before the fix: the undecryptable-secret branch's `_mark_failed` call had
     no `try` at all, so a graph hiccup there escaped the loop and aborted every
     remaining subscription (#9233 review round 4).
     """
     tree = _module_tree()
+    refusal_names = _refusal_aliases(tree)
     dispatch = next(
         n for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "dispatch_pending")
     guarded: set[int] = set()
     for node in ast.walk(dispatch):
-        if isinstance(node, ast.Try) and any(_is_refusal_arm(h) for h in node.handlers):
+        if isinstance(node, ast.Try) and any(
+                _is_refusal_arm(h, refusal_names) for h in node.handlers):
             guarded |= _try_body_ids(node)
 
     unguarded = [
         f"{node.func.id}:{node.lineno}"
         for node in ast.walk(dispatch)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        and node.func.id in {"_mark_failed", "_mark_delivered"}
+        and node.func.id in {"_mark_failed", "_mark_delivered", "_run"}
         and id(node) not in guarded
     ]
     assert not unguarded, (
@@ -1047,6 +1242,105 @@ def test_every_dispatch_write_is_refusal_armed():
         "failure there aborts the rest of the pass, and a refusal there is "
         f"swallowed: {unguarded}"
     )
+
+
+def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows():
+    """Positive and negative controls for the AST matcher itself.
+
+    Positive: `except (CoordinationUnavailable, DirectCacheWriteRefused): raise`
+    (#17981's shape), attribute spellings, nested tuples, and aliased imports are
+    refusal arms. Negative: a tuple that omits the refusal, or a handler that
+    catches it without bare-`raise` (logs, passes, or `raise OtherError`) is
+    rejected — the two shapes that would otherwise turn this pin green while a
+    refusal is swallowed.
+    """
+    def _handler(source: str) -> tuple[ast.ExceptHandler, frozenset[str]]:
+        tree = ast.parse(source)
+        handler = next(n for n in ast.walk(tree)
+                       if isinstance(n, ast.ExceptHandler))
+        return handler, _refusal_aliases(tree)
+
+    for source in (
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n",
+        "try:\n pass\nexcept projection.DirectCacheWriteRefused:\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n raise\n",
+        "try:\n pass\nexcept ((CoordinationUnavailable, "
+        "DirectCacheWriteRefused), ValueError):\n raise\n",
+        "from tortoise.projection import DirectCacheWriteRefused as Refused\n"
+        "try:\n pass\nexcept (CoordinationUnavailable, Refused):\n raise\n",
+    ):
+        handler, names = _handler(source)
+        assert _is_refusal_arm(handler, names), source
+
+    for source in (
+        # tuple that omits DirectCacheWriteRefused
+        "try:\n pass\nexcept (CoordinationUnavailable, ValueError):\n raise\n",
+        "try:\n pass\nexcept (Exception, CoordinationUnavailable):\n raise\n",
+        # catches the refusal but swallows it (no raise at all)
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n logger.warning('swallowed')\n",
+        # catches it but raises a DIFFERENT exception instead of bare `raise`
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n"
+        " raise RuntimeError('replaced')\n",
+        # a bare raise in an inner function is not this handler's re-raise
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n"
+        " def inner():\n  raise\n",
+    ):
+        handler, names = _handler(source)
+        assert not _is_refusal_arm(handler, names), source
+
+    # broad-except swallowing is still recognized as broad
+    for source in (
+        "try:\n pass\nexcept:\n pass\n",
+        "try:\n pass\nexcept Exception:\n pass\n",
+        "try:\n pass\nexcept (Exception, OSError):\n pass\n",
+        "try:\n pass\nexcept builtins.BaseException:\n pass\n",
+    ):
+        handler, _ = _handler(source)
+        assert _is_broad_handler(handler), source
+
+    handler, _ = _handler("try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n")
+    assert not _is_broad_handler(handler)
+
+
+def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
+    """Negative control on the derived write-path pin: a broad-except handler
+    with no arm, and a tuple handler that omits the refusal, are both reported;
+    the `#17981` tuple arm is accepted."""
+    prefix = (
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n")
+    swallowing = ast.parse(
+        prefix + "    except Exception:\n        pass\n")
+    offenders, _ = _swallowing_write_path_handlers(swallowing)
+    assert offenders == ["caller:5"], offenders
+
+    # A tuple arm that omits DirectCacheWriteRefused does not arm the try; the
+    # broad clause still swallows the refusal, so the site is reported.
+    incomplete_tuple = ast.parse(
+        prefix + "    except (CoordinationUnavailable, ValueError):\n"
+        "        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(incomplete_tuple)[0] == ["caller:5"]
+
+    # Catching the refusal without a bare `raise` does not arm the try either.
+    non_bare_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        pass\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(non_bare_raise)[0] == ["caller:5"]
+
+    armed = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n".rstrip() +
+        "\n    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(armed)[0] == []
 
 
 # ── the never-raises CONTRACT statements name their one exception ──────────

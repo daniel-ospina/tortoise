@@ -216,18 +216,19 @@ def _run(proj, cypher: str, params: dict | None = None):
 
     ⛔ A REFUSAL MUST NOT BE SWALLOWED ANYWHERE ON THIS PATH. EVERY handler on
     this path that exists for an ORDINARY failure re-raises
-    `DirectCacheWriteRefused` explicitly, ahead of its broad clause — there is
+    `DirectCacheWriteRefused` and the shared-coordination refusal
+    `CoordinationUnavailable` explicitly, ahead of its broad clause — there is
     no count to outgrow here, so a new handler must add the arm rather than
     find itself outside the sentence:
     `ensure_subscription_schema` (the index DDL's "already exists"),
     `_write_receipt` (the prune), `_mark_delivered` (the delivered receipt), and
-    in `dispatch_pending` the `_mark_delivered` cursor write, the `_mark_failed`
-    failure write, and the failure write on the undecryptable-secret branch
-    (#9233 review rounds 2-4). A refusal means the statement never reached the
-    store, so treating it as success is the silent-loss shape §17.1 exists to
-    prevent (#9233 review P1 — measured: a refused cursor write reported
-    `delivered=1` with `cursor == 0`, re-POSTing the same event on every pass
-    forever).
+    in `dispatch_pending` the passive-page cursor write, the `_mark_delivered`
+    cursor write, the `_mark_failed` failure write, and the failure write on the
+    undecryptable-secret branch (#9233 review rounds 2-4). A refusal means the
+    statement never reached the store, so treating it as success is the
+    silent-loss shape §17.1 exists to prevent (#9233 review P1 — measured: a
+    refused cursor write reported `delivered=1` with `cursor == 0`, re-POSTing
+    the same event on every pass forever).
     """
     from tortoise.projection import (
         _cache_write_authorized,
@@ -1366,9 +1367,10 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
     """Push pending events to every due subscription. Best-effort: see the ONE exception.
 
     Never raises for a subscriber, transport or graph failure — but a §17.1
-    REFUSAL of this module's own write (`DirectCacheWriteRefused`) DOES
-    propagate: it means the statement never landed, so counting it as a delivery
-    is a cursor that never advances (#9233, contract 3 in the module docstring).
+    REFUSAL of this module's own write (`DirectCacheWriteRefused`) or of the
+    shared coordination lease (`CoordinationUnavailable`) DOES propagate: it
+    means the statement never landed, so counting it as a delivery is a cursor
+    that never advances (#9233, contract 3 in the module docstring).
 
     Three triggers, one predicate (#8098): the end of a tenant's dream cycle
     (``hosted_api._dream_worker`` — the cadence for NEW events), the SCHEDULED
@@ -1482,6 +1484,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                      "WHERE s.cursor IS NULL OR s.cursor < $cursor SET s.cursor=$cursor",
                      params={"id": sub["sub_id"], "cursor": end_seq})
             except DirectCacheWriteRefused:
+                raise
+            except CoordinationUnavailable:
                 raise
             except Exception as e:
                 logger.warning("webhook_delivery: cursor update failed for %s: %s",
