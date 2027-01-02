@@ -171,6 +171,15 @@ routes:
   - method: POST
     path: /v1/connectors/{source_type}/auth
     class: tenant
+  # #18052: the Trello connector's token-only board picker and its
+  # validate-then-store connect path. Both are tenant-scoped routes on the
+  # #2636 connector surface, so #3875 requires them declared here.
+  - method: POST
+    path: /v1/connectors/trello/boards
+    class: tenant
+  - method: POST
+    path: /v1/connectors/trello/connect
+    class: tenant
   - method: GET
     path: /v1/context
     class: tenant
