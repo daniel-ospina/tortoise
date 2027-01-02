@@ -53,6 +53,7 @@ import socket
 import sys
 import tempfile
 import threading
+from collections import deque
 
 # ⛔ The script's OWN DIRECTORY is sys.path[0], and it contains `tortoise/` and
 # `tortoise_client/` (the client dist's own packages), so an unscrubbed run grades
@@ -72,29 +73,85 @@ def _closed_port() -> int:
         return sock.getsockname()[1]
 
 
-def _cause_chain(exc: BaseException) -> list[BaseException]:
-    """The exception's cause/context chain, BOUNDED — a re-raised exception can
-    point at itself, and an unbounded walk over that hangs the gate (measured:
-    the pre-fix `TypeError` from inside the transport looped, and the gate never
-    returned instead of reporting the failure)."""
+_MAX_EXCEPTION_NODES = 25
+_DISQUALIFYING_ERRORS = (
+    TypeError,
+    AttributeError,
+    ImportError,
+    SystemExit,
+    KeyboardInterrupt,
+    GeneratorExit,
+)
+
+
+def _walk_exceptions(
+    exc: BaseException,
+    limit: int = _MAX_EXCEPTION_NODES,
+    *,
+    positive_evidence: bool = False,
+) -> tuple[list[BaseException], bool]:
+    """Walk reachable cause, context, and singleton-group exceptions.
+
+    Returns ``(nodes, truncated)``. Cycles are broken by object identity,
+    and exhausting ``limit`` with unvisited nodes remaining marks
+    ``truncated=True`` so callers fail closed rather than certifying an
+    uninspected tail.
+    """
     chain: list[BaseException] = []
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen and len(chain) < 25:
-        seen.add(id(current))
+    queued: set[int] = {id(exc)}
+    pending: deque[BaseException] = deque([exc])
+    while pending:
+        if len(chain) >= limit:
+            return chain, True
+        current = pending.popleft()
+        if positive_evidence and not isinstance(current, Exception):
+            continue
         chain.append(current)
-        current = current.__cause__ or current.__context__
+
+        # FastMCP 4.2.10 translates ConnectTimeout into MCPError, leaving
+        # the original transport exception in the task group's sole child.
+        # Always inspect the group's own cause/context too, and never
+        # descend into a non-singleton group (a mixed group cannot prove
+        # every failure was network-related).
+        next_links: list[BaseException] = []
+        if isinstance(current, BaseExceptionGroup) and len(current.exceptions) == 1:
+            next_links.append(current.exceptions[0])
+        if current.__cause__ is not None:
+            next_links.append(current.__cause__)
+        if current.__context__ is not None and (
+            not positive_evidence or not current.__suppress_context__
+        ):
+            next_links.append(current.__context__)
+        for nxt in next_links:
+            nxt_id = id(nxt)
+            if nxt_id not in queued:
+                queued.add(nxt_id)
+                pending.append(nxt)
+    return chain, False
+
+
+def _cause_chain(exc: BaseException) -> list[BaseException]:
+    """The exception's bounded cause/context/singleton-group walk."""
+    chain, _ = _walk_exceptions(exc)
     return chain
 
 
-def _is_connection_failure(exc: BaseException) -> bool:
-    chain = _cause_chain(exc)
-    refused = (ConnectionRefusedError, ConnectionError)
-    transport_errors = ("ConnectError", "NetworkError", "TransportError")
+def _is_connection_failure(exc: BaseException, fork) -> bool:
+    chain, truncated = _walk_exceptions(exc, positive_evidence=False)
+    if truncated:
+        return False
+    for link in chain:
+        if isinstance(link, _DISQUALIFYING_ERRORS):
+            return False
+        if isinstance(link, BaseExceptionGroup) and (
+            len(link.exceptions) != 1 or not isinstance(link, Exception)
+        ):
+            return False
+    # Subgraph of chain, already proven within the node bound above.
+    evidence, _ = _walk_exceptions(exc, positive_evidence=True)
     return any(
-        isinstance(link, refused)
-        or type(link).__name__ in transport_errors
-        for link in chain
+        isinstance(link, (ConnectionError, fork.ConnectError, fork.ConnectTimeout))
+        for link in evidence
     )
 
 
@@ -196,7 +253,7 @@ def main() -> int:
     try:
         mcp_client.list_tools()
     except BaseException as exc:
-        if _is_connection_failure(exc):
+        if _is_connection_failure(exc, fork):
             print(f"OK  transport reached the network layer (closed port): "
                   f"{type(exc).__name__}", flush=True)
         else:

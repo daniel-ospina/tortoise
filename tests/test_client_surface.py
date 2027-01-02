@@ -417,3 +417,265 @@ def test_the_protocol_pin_literal_is_declared_once_and_never_restated_in_prose()
         "state the rule version-free (each dist owns its pin; the two need not match) "
         "and point at the requirement line instead (#15310):\n  " + "\n  ".join(restated)
     )
+
+
+def test_closed_port_requires_transport_evidence():
+    import httpx
+
+    from client.verify_client_transport import _cause_chain, _is_connection_failure
+
+    # The engine's MCP version can differ from the wheel's. Reproduce the
+    # wrapper and task group from fastmcp-slim 4.2.10 without importing it.
+    class MCPError(Exception):
+        pass
+
+    timeout = MCPError("Timed out while waiting for response.")
+    assert not _is_connection_failure(timeout, httpx)
+    connect = httpx.ConnectTimeout("")
+    timeout.__context__ = ExceptionGroup("unhandled errors in a TaskGroup", [connect])
+    assert _is_connection_failure(timeout, httpx)
+
+    for name in ("ConnectError", "NetworkError", "TransportError"):
+        application_error = type(name, (Exception,), {})("failed before transport")
+        timeout.__context__ = ExceptionGroup("task failure", [application_error])
+        assert not _is_connection_failure(timeout, httpx)
+
+    timeout.__context__ = ExceptionGroup("task failure", [httpx.ConnectError("refused")])
+    assert _is_connection_failure(timeout, httpx)
+
+    for error in (
+        TypeError('Invalid "auth" argument'),
+        AttributeError("'dict' object has no attribute 'model_dump'"),
+        ImportError("missing client dependency"),
+        RuntimeError("unknown failure"),
+        TimeoutError(),
+        httpx.ReadTimeout(""),
+    ):
+        wrapper = RuntimeError("Client failed to connect")
+        wrapper.__cause__ = error
+        assert not _is_connection_failure(wrapper, httpx)
+        timeout.__context__ = ExceptionGroup("mixed failures", [connect, error])
+        assert not _is_connection_failure(timeout, httpx)
+
+    # Distinct httpx2-like fork must match only its own ConnectTimeout class.
+    import asyncio
+    import types
+
+    class FakeConnectTimeout(Exception):
+        pass
+
+    class FakeConnectError(Exception):
+        pass
+
+    fake_fork = types.SimpleNamespace(
+        ConnectError=FakeConnectError, ConnectTimeout=FakeConnectTimeout
+    )
+    fake_wrapped = MCPError("Timed out while waiting for response.")
+    fake_wrapped.__context__ = ExceptionGroup("tg", [FakeConnectTimeout("")])
+    assert _is_connection_failure(fake_wrapped, fake_fork)
+    assert not _is_connection_failure(fake_wrapped, httpx)
+    httpx_wrapped = MCPError("Timed out while waiting for response.")
+    httpx_wrapped.__context__ = ExceptionGroup("tg", [httpx.ConnectTimeout("")])
+    assert not _is_connection_failure(httpx_wrapped, fake_fork)
+
+    disqualifiers = (
+        lambda: TypeError('Invalid "auth" argument'),
+        lambda: AttributeError("'dict' object has no attribute 'model_dump'"),
+        lambda: ImportError("missing client dependency"),
+    )
+    for fork in (httpx, fake_fork):
+        for make_err in disqualifiers:
+            # 1. Transport before disqualifier via __cause__.
+            connect_cause = fork.ConnectTimeout("")
+            connect_cause.__cause__ = make_err()
+            assert not _is_connection_failure(connect_cause, fork)
+            wrapped_cause = MCPError("Timed out while waiting for response.")
+            wrapped_cause.__context__ = ExceptionGroup("tg", [connect_cause])
+            assert not _is_connection_failure(wrapped_cause, fork)
+
+            # 2. Transport with transport __cause__ and disqualifier __context__.
+            connect_ctx = fork.ConnectTimeout("")
+            connect_ctx.__cause__ = ConnectionRefusedError()
+            connect_ctx.__context__ = make_err()
+            wrapped_ctx = MCPError("Timed out while waiting for response.")
+            wrapped_ctx.__context__ = ExceptionGroup("tg", [connect_ctx])
+            assert not _is_connection_failure(wrapped_ctx, fork)
+
+            # 3. Disqualifier before transport.
+            err_first = make_err()
+            err_first.__cause__ = fork.ConnectTimeout("")
+            assert not _is_connection_failure(err_first, fork)
+            wrapped_err = MCPError("Timed out while waiting for response.")
+            wrapped_err.__context__ = ExceptionGroup("tg", [err_first])
+            assert not _is_connection_failure(wrapped_err, fork)
+
+            # 4. Disqualifier on singleton ExceptionGroup's own __context__ and __cause__.
+            group_ctx = ExceptionGroup("tg", [fork.ConnectTimeout("")])
+            group_ctx.__context__ = make_err()
+            wrapped_group_ctx = MCPError("Timed out while waiting for response.")
+            wrapped_group_ctx.__context__ = group_ctx
+            assert not _is_connection_failure(wrapped_group_ctx, fork)
+
+            group_cause = ExceptionGroup("tg", [fork.ConnectTimeout("")])
+            group_cause.__cause__ = make_err()
+            wrapped_group_cause = MCPError("Timed out while waiting for response.")
+            wrapped_group_cause.__context__ = group_cause
+            assert not _is_connection_failure(wrapped_group_cause, fork)
+
+    # Mixed group masked behind a transport error must fail closed.
+    masked_mixed = httpx.ConnectTimeout("")
+    masked_mixed.__context__ = ExceptionGroup(
+        "mixed", [ConnectionRefusedError(), RuntimeError("other")]
+    )
+    assert not _is_connection_failure(masked_mixed, httpx)
+
+    # Truncation with transport at the front and a disqualifier past node 25 fails closed.
+    long_head = httpx.ConnectTimeout("")
+    tail = long_head
+    for _ in range(25):
+        nxt = RuntimeError("intermediate link")
+        tail.__cause__ = nxt
+        tail = nxt
+    tail.__cause__ = TypeError('Invalid "auth" argument')
+    assert not _is_connection_failure(long_head, httpx)
+
+    # A small cycle containing a transport error is not misclassified as truncated.
+    small_a = httpx.ConnectTimeout("")
+    small_b = RuntimeError("wrap")
+    small_a.__cause__ = small_b
+    small_b.__cause__ = small_a
+    assert _is_connection_failure(small_a, httpx)
+
+    # Model FastMCP 4.2.10 + anyio closed-port tree: MCPError (suppress=False)
+    # -> ExceptionGroup (suppress=True) -> [ConnectTimeout -> TimeoutError ->
+    # CancelledError('deadline exceeded')] with CancelledError('cancel scope')
+    # on ExceptionGroup.__context__.
+    for fork in (httpx, fake_fork):
+        timeout_leaf = TimeoutError()
+        deadline_cancel = asyncio.CancelledError("deadline exceeded")
+        timeout_leaf.__context__ = deadline_cancel
+        connect_node = fork.ConnectTimeout("")
+        connect_node.__cause__ = timeout_leaf
+        grp = ExceptionGroup("unhandled errors in a TaskGroup", [connect_node])
+        grp.__suppress_context__ = True
+        grp.__context__ = asyncio.CancelledError("Cancelled via cancel scope")
+        mcp_err = MCPError("Timed out while waiting for response.")
+        mcp_err.__context__ = grp
+        assert _is_connection_failure(mcp_err, fork)
+
+    # Control-flow BaseExceptions must never certify a closed-port failure.
+    control_flow = (
+        lambda: SystemExit(1),
+        lambda: KeyboardInterrupt(),
+        lambda: asyncio.CancelledError(),
+        lambda: GeneratorExit(),
+    )
+    for fork in (httpx, fake_fork):
+        for make_term in control_flow:
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise make_term() from None
+            except BaseException as caught:
+                assert not _is_connection_failure(caught, fork)
+
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise make_term()
+            except BaseException as caught:
+                assert not _is_connection_failure(caught, fork)
+
+        # Non-Exception BaseExceptionGroup wrapped inside an Exception fails closed.
+        bg = BaseExceptionGroup("bg", [asyncio.CancelledError()])
+        bg.__context__ = fork.ConnectTimeout("")
+        outer_bg = MCPError("Timed out while waiting for response.")
+        outer_bg.__context__ = bg
+        assert not _is_connection_failure(outer_bg, fork)
+
+        # Process termination/interruption/generator exit behind transport fails closed.
+        for make_fatal in (
+            lambda: SystemExit(1),
+            lambda: KeyboardInterrupt(),
+            lambda: GeneratorExit(),
+        ):
+            connect_fatal = fork.ConnectTimeout("")
+            connect_fatal.__cause__ = make_fatal()
+            assert not _is_connection_failure(connect_fatal, fork)
+
+        # Suppressed transport context on an Exception cleanup failure grants no evidence.
+        try:
+            try:
+                raise fork.ConnectTimeout("")
+            finally:
+                raise RuntimeError("cleanup failed") from None
+        except RuntimeError as caught:
+            assert not _is_connection_failure(caught, fork)
+
+    # A >25-node suppressed __context__ tail behind a 1-node evidence graph fails closed.
+    suppressed_head = httpx.ConnectTimeout("")
+    suppressed_head.__suppress_context__ = True
+    suppressed_tail: BaseException = suppressed_head
+    for _ in range(25):
+        nxt = RuntimeError("suppressed link")
+        suppressed_tail.__context__ = nxt
+        suppressed_tail = nxt
+    suppressed_tail.__context__ = TypeError('Invalid "auth" argument')
+    assert not _is_connection_failure(suppressed_head, httpx)
+
+    # Any non-Exception node is a terminal barrier for positive evidence, even
+    # when wrapped inside Exception or ExceptionGroup layers.
+    class CustomControlFlow(BaseException):
+        pass
+
+    for fork in (httpx, fake_fork):
+        try:
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise asyncio.CancelledError("cancelled during cleanup")
+            except asyncio.CancelledError as cancel:
+                raise RuntimeError("wrapped cancellation cause") from cancel
+        except RuntimeError as wrapped_cause:
+            assert not _is_connection_failure(wrapped_cause, fork)
+
+        try:
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise asyncio.CancelledError("cancelled during cleanup")
+            except asyncio.CancelledError:
+                raise RuntimeError("wrapped cancellation context")  # noqa: B904
+        except RuntimeError as wrapped_ctx:
+            assert not _is_connection_failure(wrapped_ctx, fork)
+
+        inner_cancel = asyncio.CancelledError("cancelled")
+        inner_cancel.__context__ = fork.ConnectTimeout("")
+        inner_wrap = RuntimeError("task failed")
+        inner_wrap.__cause__ = inner_cancel
+        outer_grp = MCPError("Timed out while waiting for response.")
+        outer_grp.__context__ = ExceptionGroup("tg", [inner_wrap])
+        assert not _is_connection_failure(outer_grp, fork)
+
+        custom_cf = CustomControlFlow("custom control flow")
+        custom_cf.__context__ = fork.ConnectTimeout("")
+        wrapped_custom = RuntimeError("wrapped custom")
+        wrapped_custom.__cause__ = custom_cf
+        assert not _is_connection_failure(wrapped_custom, fork)
+
+        # Masked non-Exception BaseExceptionGroup behind transport fails closed.
+        connect_bg = fork.ConnectTimeout("")
+        connect_bg.__context__ = BaseExceptionGroup("bg", [asyncio.CancelledError()])
+        assert not _is_connection_failure(connect_bg, fork)
+
+    cycle = RuntimeError()
+    cycle.__cause__ = cycle
+    assert _cause_chain(cycle) == [cycle]
+    deep = ConnectionRefusedError()
+    for _ in range(30):
+        deep = ExceptionGroup("nested", [deep])
+    assert not _is_connection_failure(deep, httpx)
