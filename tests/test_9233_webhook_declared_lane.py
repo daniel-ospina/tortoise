@@ -1336,6 +1336,13 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
         elif (isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar)
               and node.name):
             bindings.append((node.name, None))
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bindings.append((node.rest, None))
+        elif isinstance(node, ast.arg):
+            bindings.append((node.arg, None))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bindings.append((alias.asname or alias.name.split(".")[0], None))
 
     # MONOTONIC fixed point: each name's canonical set only GROWS (and the
     # shape sets only ever ADD members), so a rename cycle or alternating
@@ -2438,6 +2445,9 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         ("with-target", "with ctx() as R: pass\n", "R"),
         ("comprehension", "[R for R in (CoordinationUnavailable, "
                           "DirectCacheWriteRefused)]\n", "R"),
+        ("match-mapping", "match v:\n    case {**R}:\n        pass\n", "R"),
+        ("param", "def helper(R): pass\n", "R"),
+        ("import", "import R\n", "R"),
     ):
         source = (
             "def _run(proj, cypher): pass\n"
@@ -2449,10 +2459,14 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
             "        writer(proj)\n"
             f"    except {exc_name}:\n"
             "        pass\n")
+        try_line = next(
+            n.lineno for n in ast.walk(ast.parse(source))
+            if isinstance(n, ast.Try))
         assert _swallowing_write_path_handlers(ast.parse(source))[0] == [
-            "caller:6"], label
+            f"caller:{try_line}"], label
         # ... and a bare raise under that same opaque clause is still armed.
-        armed_source = source.replace("        pass\n", "        raise\n", 1)
+        assert source.endswith("        pass\n"), label
+        armed_source = source[: -len("        pass\n")] + "        raise\n"
         assert _swallowing_write_path_handlers(ast.parse(armed_source))[0] == [], \
             label
 
