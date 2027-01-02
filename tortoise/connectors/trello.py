@@ -46,9 +46,11 @@ BOUNDARIES
   list titles — because the worker's cursor PII gate refuses email/phone-shaped
   text in any cursor value and one such card title would dead-letter the whole
   connector. Retained deleted-card tombstones are capped
-  (``_MAX_CURSOR_DELETED``) so the cursor cannot grow without limit; evicting a
-  tombstone only weakens deletion detection for the oldest deleted cards, never
-  the live mirror.
+  (``_MAX_CURSOR_DELETED``); the LIVE half is proportional to every card this
+  connector has ever mirrored — including cards on boards that later vanish or
+  are deselected, which are retained on purpose so re-selecting a board does
+  not re-emit its cards as new. Evicting a tombstone only weakens deletion
+  detection for the oldest deleted cards, never the live mirror.
 """
 from __future__ import annotations
 
@@ -903,14 +905,30 @@ class TrelloConnector:
             board_id = _clean_text(board.get("id"))
             if not board_id:
                 continue
-            lists = self._fetch_lists(board_id, api_key=api_key, token=token)
-            labels = self._fetch_labels(board_id, api_key=api_key, token=token)
-            cards, cards_truncated = self._fetch_cards_with_status(
-                board_id, api_key=api_key, token=token,
-                limit=page_limit, max_pages=max_pages)
-            comments, comments_truncated = self._fetch_board_comments(
-                board_id, api_key=api_key, token=token,
-                include_comments=include_comments, max_pages=max_pages)
+            try:
+                lists = self._fetch_lists(board_id, api_key=api_key,
+                                          token=token)
+                labels = self._fetch_labels(board_id, api_key=api_key,
+                                            token=token)
+                cards, cards_truncated = self._fetch_cards_with_status(
+                    board_id, api_key=api_key, token=token,
+                    limit=page_limit, max_pages=max_pages)
+                comments, comments_truncated = self._fetch_board_comments(
+                    board_id, api_key=api_key, token=token,
+                    include_comments=include_comments, max_pages=max_pages)
+            except TrelloAPIError as exc:
+                if exc.code == "trello_not_found":
+                    # The board vanished between the board read and its
+                    # sub-resources (deleted, or access revoked — a real race
+                    # in the default all-boards mode). Skipping it leaves its
+                    # cards in the cursor (an unpolled board is never a
+                    # deletion) and keeps ONE missing board from dead-lettering
+                    # the tenant's whole connector.
+                    logger.warning(
+                        "Trello board %s not found or inaccessible — skipped "
+                        "this poll", board_id)
+                    continue
+                raise
             entry = {
                 "board": board,
                 "list_by_id": lists,
@@ -1276,8 +1294,10 @@ def _bound_cursor_cards(
     """Bound the committed card-state map's tombstone half.
 
     Every live card state is kept (idempotent re-poll and temporarily
-    unpolled boards require their digests); deleted-card tombstones are
-    trimmed oldest-first by ``updatedAt`` at ``_MAX_CURSOR_DELETED``.
+    unpolled boards require their digests) — the live half is NOT bounded, it
+    tracks every card ever mirrored, including boards that later vanish or are
+    deselected; deleted-card tombstones are trimmed oldest-first by
+    ``updatedAt`` at ``_MAX_CURSOR_DELETED``.
     """
     out = {cid: dict(state) for cid, state in states.items()
            if not state.get("deleted")}

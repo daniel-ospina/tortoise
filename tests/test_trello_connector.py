@@ -577,6 +577,65 @@ def test_initial_and_incremental_sync_mirror_workitems_idempotently(sdk) -> None
             "trello.card.restored", True]
 
 
+def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
+    """A board that 404s between the board read and its sub-resources must
+    skip that board — not dead-letter the tenant's whole connector — and must
+    not tombstone its cards (an unpolled board is never a deletion)."""
+
+    class _BoardScopedFake(FakeTrello):
+        def __init__(self, boards, cards_by_board):
+            super().__init__(boards=boards, cards=[])
+            self.cards_by_board = cards_by_board
+            self.vanish: set[str] = set()
+
+        def __call__(self, method, path, params):
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 3 and parts[0] == "boards":
+                board_id, resource = parts[1], parts[2]
+                self.calls.append((path, dict(params)))
+                if board_id in self.vanish:
+                    raise TrelloAPIError("trello_not_found", status=404,
+                                         permanent=True)
+                if resource == "lists":
+                    return [dict(v) for v in self.lists.values()]
+                if resource == "labels":
+                    return [{"id": k, **v} for k, v in self.labels.items()]
+                if resource == "cards":
+                    return _page(self.cards_by_board.get(board_id, []),
+                                 params, self.ignore_before)
+                if resource == "actions":
+                    return []
+            return super().__call__(method, path, params)
+
+    fake = _BoardScopedFake(
+        boards=[{"id": "b1", "name": "B1", "closed": False,
+                 "url": "https://trello.com/b/b1"},
+                {"id": "b2", "name": "B2", "closed": False,
+                 "url": "https://trello.com/b/b2"}],
+        cards_by_board={"b1": [_card("card1")],
+                        "b2": [dict(_card("card2"), idBoard="b2")]})
+    cp = _connector_cp(config={"board_ids": ["b1", "b2"]})
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done", first
+
+    fake.vanish.add("b1")
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    second = worker.run_one(T0)
+    assert second is not None and second.status == "done", second
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) "
+        "RETURN o.trelloDeleted, o.title").result_set[0] == [
+            False, "Write onboarding doc"]
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
+    ).result_set[0][0] == "Write onboarding doc"
+    assert "card1" in (cp.tables["connectors"][0]["sync_cursor"]
+                        .get("cards") or {})
+
+
 def test_trello_erasure_tombstone_withholds_reingested_card(sdk) -> None:
     """An erased card coordinate is withheld on re-poll, and the connector's
     cursor still advances (the cursor carries the short link, not the erased
