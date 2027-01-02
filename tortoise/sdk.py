@@ -60225,6 +60225,8 @@ class TortoiseSDK:
                 "AND (n.is_operator IS NULL OR n.is_operator = false) "
                 "AND (n.baseline_set IS NULL OR n.baseline_set <> true "
                 "     OR n.ep_alpha IS NULL OR n.ep_beta IS NULL "
+                "     OR (n.baseline_source = 'set-by-author' "
+                "         AND n.credibility IS NOT NULL) "
                 "     OR (n.baseline_source = 'inherited-from-source' "
                 "         AND n.inherited_at IS NULL)) "
                 # ⛔ `WITH n` IS LOAD-BEARING (#6976): on the canonical 6.0.1

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from uuid import uuid4
 
 import pytest
 
@@ -42,8 +43,14 @@ def test_record_only_ranking(tmp_path, monkeypatch):
     dsn = _app_role_dsn(os.environ["TEST_RECORD_DB_URI"])
     monkeypatch.setenv("TORTOISE_EP_RECENCY_DECAY", "1")
     journal = tmp_path / "events.jsonl"
-    sdk = TortoiseSDK(str(tmp_path / "warm.db"), event_log_path=str(journal))
-    cold = TortoiseSDK(str(tmp_path / "cold.db"))
+
+    def client(name, **kwargs):
+        if os.environ.get("TORTOISE_DB_URI"):
+            return TortoiseSDK(graph_name=f"test_inheritance_{name}_{uuid4().hex}", **kwargs)
+        return TortoiseSDK(str(tmp_path / f"{name}.db"), **kwargs)
+
+    sdk = client("warm", event_log_path=str(journal))
+    cold = client("cold")
     try:
         decision = sdk.create_entity("event", "Choose evidence", eventKind="decision")["node"]["id"]
         options = {}
@@ -54,18 +61,20 @@ def test_record_only_ranking(tmp_path, monkeypatch):
             ranked = client._rank_options(decision)
             return {row["option_id"]: row["confidence"] for row in ranked["options"]}
 
-        for name in ("T1", "T2", "T3", "neutral", "eight", "assessed", "copy", "fixed", "carrier"):
+        for name in ("T1", "T2", "T3", "neutral", "eight", "assessed", "copy", "fixed", "carrier", "gold", "span"):
             option = sdk.create_entity("object", name, objectKind="WorkItem", status="draft")[
                 "node"
             ]["id"]
             options[name] = option
             sdk.link_entities("consideredIn", option, decision)
+            source_count = {"eight": 8, "copy": 2, "span": 2}.get(name, 1)
             urls[name] = [
                 f"https://example.org/{name}/{i}"
-                for i in range(8 if name == "eight" else 2 if name == "copy" else 1)
+                for i in range(source_count)
             ]
+            tier = {"gold": "T2", "T2": "T2", "T3": "T3"}.get(name, "T1")
             for url in urls[name]:
-                sdk.register_source(url, "web", tier=name if name.startswith("T") else "T1")
+                sdk.register_source(url, "web", tier=tier)
             if name == "carrier":
                 urls[name].append("session:carrier")
                 sdk.register_source("session:carrier", "agentSession")
@@ -73,6 +82,7 @@ def test_record_only_ranking(tmp_path, monkeypatch):
                 "statement",
                 f"support for {name}",
                 status="live",
+                credibility="gold" if name == "gold" else None,
                 dedup=False,
                 extractedFrom=None if name == "neutral" else urls[name][0],
             )["id"]
@@ -80,6 +90,11 @@ def test_record_only_ranking(tmp_path, monkeypatch):
             for url in urls[name][1:]:
                 sdk._get_proj()._link_source(claim, url)
             sdk._create_operator("IMPL", claim, [option], direction="->")
+        for i, url in enumerate(urls["span"]):
+            sdk._create_point(
+                "statement", f"Citation from source {i}", status="live",
+                extractedFrom=url, quote="shared text", span_start=0, span_end=11,
+            )
         sdk.link_entities("selectedIn", options["T1"], decision)
         monkeypatch.setattr(sdk, "_compute_reputation", lambda _: {"mean": 0.9})
         sdk._assess_source(urls["assessed"][0], "reviewer", 0.1, "weak support")
@@ -98,6 +113,8 @@ def test_record_only_ranking(tmp_path, monkeypatch):
         assert by_name["copy"] == pytest.approx(by_name["T1"])
         assert by_name["carrier"] == pytest.approx(by_name["T1"])
         assert by_name["assessed"] < by_name["T1"]
+        assert by_name["gold"] == pytest.approx(by_name["T2"], abs=1e-6)
+        assert by_name["span"] == pytest.approx(by_name["T1"], abs=1e-6)
         assert by_name["fixed"] < by_name["neutral"]
         records = [json.loads(line) for line in journal.read_text().splitlines()]
         write = RecordWriter(dsn=dsn).write(records, org_id=tenant[0], graph_id=tenant[1])
@@ -106,7 +123,7 @@ def test_record_only_ranking(tmp_path, monkeypatch):
         conn = _record_db()
         try:
             with conn.cursor() as cur:
-                for name in ("eight", "copy", "carrier"):
+                for name in ("eight", "copy", "carrier", "span"):
                     for url in urls[name][1:]:
                         cur.execute(
                             """
@@ -150,7 +167,7 @@ def test_record_only_ranking(tmp_path, monkeypatch):
         sdk._record_tenant = tenant
         sdk._get_proj().g.query(
             "MATCH (s:Source) WHERE s.url IN $urls DETACH DELETE s",
-            params={"urls": urls["eight"][1:] + urls["T2"]},
+            params={"urls": urls["eight"][1:] + urls["T2"] + urls["gold"] + urls["fixed"] + urls["span"][1:]},
         )
         before = journal.read_bytes()
         assert scores(sdk) == pytest.approx(expected, abs=1e-6)

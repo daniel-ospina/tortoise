@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .commit_schema import SPAN_OFFSET_MAX
+
 
 class InheritanceReader:
     def __init__(self, sdk, tenant):
@@ -116,7 +118,7 @@ class InheritanceReader:
         )
 
     def spans(self, urls):
-        return self.rows(
+        rows = self.rows(
             """
             SELECT ARRAY[s.url], p.quote, p.span_start, p.span_end
             FROM public.relation r JOIN public.point p
@@ -134,6 +136,18 @@ class InheritanceReader:
         """,
             urls,
         )
+
+        return [
+            (sources, quote, _span_offset(start), _span_offset(end))
+            for sources, quote, start, end in rows
+        ]
+
+
+def _span_offset(value: str | None) -> int | None:
+    if value is None or not value.isascii() or not value.isdecimal() or len(value) > 19:
+        return None
+    offset = int(value)
+    return offset if offset <= SPAN_OFFSET_MAX else None
 
 
 def merge_sources(rows, records):
