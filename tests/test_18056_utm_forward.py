@@ -91,6 +91,25 @@ UTM_KEYS = ("utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term
 UTM_VALUE_MAX = 256
 UTM_VALUE_RE = re.compile(r"^[A-Za-z0-9._~+\-:=% ]+$")
 
+# Every character outside the shared vocabulary gets its OWN case: a combined
+# `bad<script>` value is still rejected when a twin starts accepting `<` (the
+# co-occurring `>` trips it), so one bucket cannot isolate a single widened
+# character. A one-character broadening (e.g. `'` or `)`) must redden.
+INVALID_VOCAB_CHARS = (
+    "<", ">", "(", ")", "/", '"', "'", "&", "?", ";", ",", "@", "#",
+    "\\", "[", "]", "{", "}", "!", "*", "^", "|", "`", "$",
+    "\x00", "\t", "\n", "\r", "\x7f", "\u00e9",
+)
+
+# Candidate non-allowlisted analytics keys: a twin that adds any of these to
+# its allowlist must redden the parity guard, not only the forwarder's own
+# unit suite.
+EXTRA_ANALYTICS_KEYS = (
+    "gclid", "fbclid", "msclkid", "gbraid", "wbraid", "utm_id", "utm_ref",
+    "ref", "mc_cid", "mc_eid", "twclid", "yclid", "s_kwcid", "igshid",
+    "_hsenc", "li_fat_id",
+)
+
 PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
     (
         "all five accepted",
@@ -107,27 +126,18 @@ PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
     ("over the 256-char bound", {"utm_content": "a" * 300}),
     ("empty value", {"utm_content": ""}),
     ("whitespace-only value", {"utm_term": "   "}),
-    # ONE out-of-vocabulary character per case, and nothing else rejected in
-    # the same value: `bad<script>` is still dropped by a twin that starts
-    # accepting `<` alone (the co-occurring `>` trips it), so a multi-character
-    # bucket cannot isolate a widened character.
-    ("angle open", {"utm_medium": "bad<script"}),
-    ("angle close", {"utm_medium": "bad>script"}),
-    ("paren open", {"utm_content": "a(b"}),
-    ("paren close", {"utm_content": "a)b"}),
-    ("slash", {"utm_term": "a/b"}),
-    ("semicolon", {"utm_term": "a;b"}),
-    ("ampersand", {"utm_term": "a&b"}),
-    ("hash", {"utm_term": "a#b"}),
-    ("single quote", {"utm_term": "a'b"}),
-    ("double quote", {"utm_medium": 'a"b'}),
-    ("control character", {"utm_campaign": "a\tb"}),
-    ("newline", {"utm_campaign": "a\nb"}),
     # Bound-then-validate, not validate-then-bound: the canonical order trims,
     # slices to the bound and then validates, so the invalid tail is cut away
     # and the prefix survives. A twin that validates FIRST drops the value.
     ("invalid tail past the bound", {"utm_source": "a" * 256 + "<script>"}),
     ("unknown key", {"utm_bad": "drop", "utm_source": "newsletter"}),
+    (
+        "unknown analytics keys are dropped",
+        {key: "probe" for key in EXTRA_ANALYTICS_KEYS} | {"utm_source": "newsletter"},
+    ),
+) + tuple(
+    (f"rejected character {ch!r}", {"utm_medium": f"a{ch}b"})
+    for ch in INVALID_VOCAB_CHARS
 )
 
 
