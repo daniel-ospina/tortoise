@@ -1714,8 +1714,9 @@ class TestImportIdempotencyAndSwapSafety:
         assert any(e["operation"] == "quarantined_import" for e in capture_audit)
         assert _counts(db_path)["ids"] == ["old-0"]
 
-    def test_denied_publication_keeps_old_graph(self, tmp_path, monkeypatch):
-        """If the transaction cannot be queued, neither rename may take effect."""
+    @pytest.mark.parametrize("partial", [False, True], ids=["denied", "second-rename-refused"])
+    def test_denied_publication_keeps_old_graph(self, tmp_path, monkeypatch, partial):
+        """A queue error aborts both moves. An EXEC error can leave only the first applied."""
         from redis.client import Pipeline
         from redis.exceptions import NoPermissionError
 
@@ -1729,19 +1730,36 @@ class TestImportIdempotencyAndSwapSafety:
 
             rename = Pipeline.renamenx
 
+            destinations = []
+            stamps = []
+
             def deny_second_rename(pipe, source, dest):
                 if dest == "crash_live":
-                    raise NoPermissionError("private permission detail")
+                    if not partial:
+                        raise NoPermissionError("private permission detail")
+                    # Target the now occupied rollback name to elicit a real
+                    # [True, False] result from Redis without a socket fault.
+                    return rename(pipe, source, destinations[0])
+                destinations.append(dest)
                 return rename(pipe, source, dest)
 
             monkeypatch.setattr(Pipeline, "renamenx", deny_second_rename)
             with pytest.raises(RuntimeError, match="before retrying") as error:
-                _restore_into_temp_verify_swap(db, payload, live_name="crash_live")
+                _restore_into_temp_verify_swap(
+                    db, payload, live_name="crash_live", stamp=lambda: stamps.append(True),
+                )
+            assert not stamps
             assert "private permission detail" not in str(error.value)
-            left = db.select_graph("crash_live")
-            ids = [r[0] for r in left.query(
-                "MATCH (n:Point) RETURN n.id").result_set]
-            assert ids == ["old-0"]
+            rollback, = destinations
+            names = set(db.list_graphs())
+            assert ("crash_live" in names) is not partial
+            assert (rollback in names) is partial
+            previous = rollback if partial else "crash_live"
+            stage, = names - {previous}
+            assert stage in str(error.value)
+            assert db.select_graph(stage).query("MATCH (n:Point) RETURN count(n)").result_set == [[2]]
+            left = db.select_graph(previous)
+            assert left.query("MATCH (n:Point) RETURN n.id").result_set == [["old-0"]]
         finally:
             proj.close()
 
