@@ -1382,9 +1382,10 @@ def test_the_cap_string_matches_the_gate_it_mirrors():
     assignment is exact enough to fail when either side renames the lever.
     """
     gate = (REPO_ROOT / "scripts" / "ci_runner_gate.sh").read_text()
-    assert 'FALLBACK_ARM_MAX="${CI_GATE_FALLBACK_ARM_MAX:-all}"' in gate, (
-        "the gate no longer declares the cap this tool mirrors — re-read #9878 before changing "
-        "either side"
+    expected = f'FALLBACK_ARM_MAX="${{{topo.ARM_CAP_ENV}:-{topo.ARM_CAP_DEFAULT}}}"'
+    assert expected in gate, (
+        "the gate no longer declares the cap this tool mirrors — re-read the 2026-11-18 "
+        "all-default ruling (agent-infra#4085) before changing either side"
     )
 
 
