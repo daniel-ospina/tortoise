@@ -107,6 +107,14 @@ def test_document_policy_names_value_proposition_product_boundary_and_ownership(
         v2.build_master_list(), extract_mode="document", session_date="2026-12-22"
     )
     assert "VALUE PROPOSITIONS" in prompt
+    without_product = v2.build_master_list()
+    for kind in ("product-strategy:product", "product-strategy:valueProposition"):
+        without_product["pack_kinds"].pop(kind, None)
+    verbose_without = v2.render_s2_prompt(
+        without_product, extract_mode="document", core_only=False
+    )
+    assert "PRODUCT IDENTITY & COMMERCIAL TERMS" not in verbose_without
+    assert "VALUE PROPOSITIONS" not in verbose_without
     monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", "compact")
     for story, expected in [("product roadmap", True), ("tranche", False)]:
         compact = v2.render_s2_prompt(story=story, core_only=False, extract_mode="document")
