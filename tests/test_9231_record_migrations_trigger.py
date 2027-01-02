@@ -394,7 +394,9 @@ def test_selfhost_smoke_container_can_be_reaped(tmp_path: Path):
 
     curl_stub = stub_bin / "curl"
     curl_stub.write_text(
-        "#!/bin/sh\nprintf '%s\n' '{\"status\":\"ready\",\"result\":{}}'\n",
+        "#!/bin/sh\n"
+        'case "$*" in */mcp*) [ "${CURL_FAIL_MCP:-0}" = "1" ] && exit 1 ;; esac\n'
+        "printf '%s\n' '{\"status\":\"ready\",\"result\":{}}'\n",
         encoding="utf-8",
     )
     curl_stub.chmod(0o755)
@@ -410,10 +412,27 @@ def test_selfhost_smoke_container_can_be_reaped(tmp_path: Path):
         "DOCKER_LOG": str(docker_log),
     }
 
-    for step in workflow["jobs"]["smoke"]["steps"]:
+    smoke_job = workflow["jobs"]["smoke"]
+    assert "if" not in smoke_job, "smoke job must not carry a skip condition"
+    assert not smoke_job.get("continue-on-error"), "smoke job must not swallow failures"
+
+    smoke_script: str | None = None
+    for step in smoke_job["steps"]:
+        assert "if" not in step, f"smoke step {step.get('name')!r} must not carry a skip condition"
+        assert not step.get("continue-on-error"), (
+            f"smoke step {step.get('name')!r} must not swallow failures"
+        )
         run_script = step.get("run")
         if not run_script:
             continue
+        assert step.get("shell", "bash") == "bash", (
+            f"unexpected shell on smoke step {step.get('name')!r}: {step.get('shell')!r}"
+        )
+        before_count = (
+            len(docker_log.read_text(encoding="utf-8").splitlines())
+            if docker_log.exists()
+            else 0
+        )
         script = run_script.replace(
             "${{ needs.build-and-publish.outputs.image }}",
             f"{expected_img},ghcr.io/example/tortoise:sha-test",
@@ -428,6 +447,13 @@ def test_selfhost_smoke_container_can_be_reaped(tmp_path: Path):
             f"smoke step {step.get('name')!r} failed (rc={proc.returncode}):\n"
             f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
+        after_lines = (
+            docker_log.read_text(encoding="utf-8").splitlines()[before_count:]
+            if docker_log.exists()
+            else []
+        )
+        if any(json.loads(line)[:1] == ["run"] for line in after_lines if line.strip()):
+            smoke_script = script
 
     calls = [
         json.loads(line)
@@ -496,7 +522,29 @@ def test_selfhost_smoke_container_can_be_reaped(tmp_path: Path):
     assert ["port", expected_name, "8000/tcp"] in calls, (
         f"expected docker port on {expected_name!r}, got {calls!r}"
     )
-    rm_calls = [argv for argv in calls if argv == ["rm", "-f", expected_name]]
-    assert len(rm_calls) >= 2, (
-        f"expected pre-launch and EXIT-trap docker rm -f on {expected_name!r}, got {calls!r}"
+    run_idx = next(idx for idx, argv in enumerate(calls) if argv and argv[0] == "run")
+    assert ["rm", "-f", expected_name] in calls[:run_idx], (
+        f"expected pre-launch docker rm -f on {expected_name!r} before docker run, got {calls!r}"
+    )
+    assert ["rm", "-f", expected_name] in calls[run_idx + 1 :], (
+        f"expected post-launch docker rm -f on {expected_name!r} after docker run, got {calls!r}"
+    )
+    assert smoke_script is not None
+    err_log = tmp_path / "docker-err.jsonl"
+    err_proc = subprocess.run(
+        ["bash", "-e", "-c", smoke_script],
+        env={**env, "DOCKER_LOG": str(err_log), "CURL_FAIL_MCP": "1"},
+        capture_output=True,
+        text=True,
+    )
+    assert err_proc.returncode != 0, "failing /mcp probe must fail the smoke step"
+    err_calls = [
+        json.loads(line)
+        for line in err_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    err_run_idxs = [idx for idx, argv in enumerate(err_calls) if argv and argv[0] == "run"]
+    assert len(err_run_idxs) == 1, f"expected 1 docker run on error path, got {err_calls!r}"
+    assert ["rm", "-f", expected_name] in err_calls[err_run_idxs[0] + 1 :], (
+        f"expected EXIT-trap docker rm -f on {expected_name!r} after failing /mcp, got {err_calls!r}"
     )
