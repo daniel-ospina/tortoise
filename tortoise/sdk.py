@@ -22327,9 +22327,9 @@ class TortoiseSDK:
 
         interval = monitoring.event_retention_interval()
         now = time.monotonic()
-        if now - type(self)._EVENT_PURGE_LAST < interval:
+        if now - __class__._EVENT_PURGE_LAST < interval:
             return
-        type(self)._EVENT_PURGE_LAST = now
+        __class__._EVENT_PURGE_LAST = now
         try:
             from .event_store import purge_expired, purge_overflow
 

@@ -792,16 +792,17 @@ def test_effective_direction_with_sdk_factory(factory_patched_sdk):
 
 def test_get_entity_echo_with_sdk_factory(factory_patched_sdk, monkeypatch):
     sdk = factory_patched_sdk
-    value = ["written"]
+    value = [{"key": "written"}]
     monkeypatch.setattr(sdk._get_proj(), "_resolve_entity", lambda *a, **kw: [
         {"label": "Source", "properties": {"id": "source", "chunks": value}},
     ])
-    assert sdk._get_entity("source", _echo_written={"chunks": ["written"]})["chunks"] == value
+    assert sdk._get_entity("source", _echo_written={"chunks": [{"key": "written"}]})["chunks"] == value
 
 
 def test_source_noop_with_sdk_factory(factory_patched_sdk):
     sdk = factory_patched_sdk
     assert sdk._source_payload_is_noop({"topics": ["topic"]}, {"topics": ["topic"]})
+    assert sdk._same_journal_value({"topics": ["topic"]}, {"topics": ["topic"]})
 
 
 def test_poll_retention_with_sdk_factory(factory_patched_sdk, monkeypatch):
@@ -817,8 +818,13 @@ def test_poll_retention_with_sdk_factory(factory_patched_sdk, monkeypatch):
     monkeypatch.setattr(event_store, "purge_expired", purge_expired)
     monkeypatch.setattr(event_store, "purge_overflow", purge_overflow)
 
+    class DerivedSDK(type(sdk)):
+        pass
+
+    DerivedSDK.__new__(DerivedSDK)._maybe_purge_events(None)
+    purge_expired.assert_called_once()
     assert sdk.poll_events()["events"] == []
-    assert sdk.poll_events()["events"] == []
+    type(sdk)._maybe_purge_events(object(), None)
     purge_expired.assert_called_once()
     purge_overflow.assert_called_once()
 
@@ -858,6 +864,5 @@ def test_sdk_methods_do_not_reference_module_class_attributes():
     visitor = ExecutableAttributes()
     for method in sdk_class.body:
         if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for statement in method.body:
-                visitor.visit(statement)
+            visitor.visit(method)
     assert visitor.references == []
