@@ -74,7 +74,9 @@ class TestPackNew:
         assert "UNDER `ontology:`" in text or "ontology" in text
 
     def test_reserved_starter_namespace_rejected(self, tmp_path):
-        for ns in ("dev", "pm", "marketing", "product-strategy", "agent-ops"):
+        from tortoise.pack_state import DEFAULT_STARTER_PACKS
+
+        for ns in DEFAULT_STARTER_PACKS:
             r = _run_cli("pack", "new", ns, "--dir", str(tmp_path / "packs"))
             assert r.returncode == 1, f"{ns} should be rejected"
             assert "reserved starter pack" in r.stderr, r.stderr
@@ -451,7 +453,7 @@ class TestReservedCatalogNamespaces2728:
     two texts (#3419 review).
     """
 
-    @pytest.mark.parametrize("ns", ["venture", "finance", "gtm", "portfolio"])
+    @pytest.mark.parametrize("ns", ["venture", "gtm", "portfolio"])
     def test_shipped_catalog_namespace_is_rejected(self, tmp_path, ns):
         out_dir = tmp_path / "packs"
         r = _run_cli("pack", "new", ns, "--dir", str(out_dir))

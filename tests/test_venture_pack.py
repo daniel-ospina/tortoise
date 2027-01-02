@@ -5,8 +5,10 @@ What this file pins:
 
 1. **Manifest validity + scope** — the pack compiles clean in the whole-registry
    catalog and declares the approved kind set: Objects hold STATE, Events are
-   dated occurrences that carry no state, and no relation, chain step or
-   equivalence points at another pack.
+   dated occurrences that carry no state, and no relation or chain step points
+   at another pack. The single cross-pack kind equivalence is the #18054
+   symmetric SKOS `exactMatch` between `venture:fundingAgreement` and
+   `finance:fundingAgreement`.
 2. **Kind coverage vs the domain's thing-types** — every recurring thing-type in
    the source corpus maps to a pack kind or a core kind, and the kinds that were
    deliberately excluded (CRM deal/opportunity, HR role opening) stay excluded.
@@ -176,14 +178,19 @@ class TestVentureManifest:
         assert "agreement" in CORE_KINDS
 
     def test_no_cross_pack_references(self, venture):
-        """Requirement: no cross-pack referencing, in any direction."""
+        """Venture relations and chains stay within venture + core; the one
+        cross-pack kind equivalence is the #18054 symmetric SKOS exactMatch
+        between venture:fundingAgreement and finance:fundingAgreement."""
         own_ns = {f"venture:{k}" for k in
                   (set(venture.object_kinds) | set(venture.event_kinds)
                    | set(venture.point_kinds) | set(venture.document_kinds))}
         own_bare = {k.split(":", 1)[1] for k in own_ns}
-        allowed = own_ns | set(CORE_KINDS)
+        core_forms = set(CORE_KINDS) | {f"core:{k}" for k in CORE_KINDS}
+        allowed = own_ns | core_forms
 
-        assert venture.kind_equivalences == {}, "equivalentTo is cross-pack by definition"
+        assert venture.kind_equivalences == {
+            "fundingAgreement": ["finance:fundingAgreement"],
+        }
         for rel in venture.relations:
             assert rel["fromKind"] in allowed, rel
             assert rel["toKind"] in allowed, rel
@@ -199,13 +206,16 @@ class TestVentureManifest:
         declared = {r["predicate"] for r in venture.relations}
         assert declared == {
             "funds", "gatedBy", "protects", "producedBy", "assignedTo",
-            "hasPart", "holds",
+            "hasPart", "holds", "grantedBy", "ownedBy", "addresses",
         }
         listed = {r["predicate"] for r in registry.list_relations()
                   if r.get("pack") == "venture"}
         assert listed == declared
         for rel in venture.relations:
-            assert rel["mechanism"] in ("IMPL", "NAND", "coherence")
+            if rel["predicate"] == "ownedBy":
+                assert rel.get("mechanism") is None
+            else:
+                assert rel["mechanism"] in ("IMPL", "NAND", "coherence")
 
     def test_investment_haspart_program_is_whole_to_part(self, registry, venture):
         """#16665: `investment` is the whole and `program` the part.
@@ -255,21 +265,27 @@ class TestVentureManifest:
             "assignedTo": "managedBy",
             "hasPart": "hasPart",
             "holds": "ownedBy",
+            "grantedBy": "transacts",
+            "ownedBy": "ownedBy",
+            "addresses": "addresses",
         }
-        by_pred = {r["predicate"]: r for r in venture.relations}
+        by_pred: dict[str, list[dict]] = {}
+        for r in venture.relations:
+            by_pred.setdefault(r["predicate"], []).append(r)
         assert set(by_pred) == set(mapped)
         for pred, sem in mapped.items():
-            assert by_pred[pred]["semantics"] == sem, (pred, by_pred[pred])
+            for row in by_pred[pred]:
+                assert row["semantics"] == sem, (pred, row)
             assert sem in SEMANTICS_VALUES, (pred, sem)
             assert sem in SEMANTICS_DIRECTIONS, (pred, sem)
         # the labels are NOT meanings — they ride existing meanings
         assert "funds" not in SEMANTICS_VALUES
         assert "holds" not in SEMANTICS_VALUES
-        for pred in ("gatedBy", "producedBy", "protects", "assignedTo", "hasPart"):
-            assert by_pred[pred]["semantics"] in _VALID_EDGE_PREDICATES, pred
+        for pred in ("gatedBy", "producedBy", "protects", "assignedTo", "hasPart", "ownedBy"):
+            assert by_pred[pred][0]["semantics"] in _VALID_EDGE_PREDICATES, pred
         # `holds` keeps its per-edge sense `<-` so ownedBy's default `->` cannot
         # invert the stake meaning (investment owns a stake in the Subject).
-        assert by_pred["holds"]["direction"] == "<-"
+        assert by_pred["holds"][0]["direction"] == "<-"
 
     def test_extraction_config_is_declared(self, venture):
         assert venture.extraction["active"] is True
@@ -299,9 +315,9 @@ class TestVentureManifest:
         assert "Durable" in g and "Ephemeral" in g
 
     def test_pack_declares_no_value_surface(self):
-        """The per-kind value-field surface is #2818 (behind #2782); this pack
-        declares none: inventing one here is how a second, divergent mechanism
-        starts.
+        """The per-kind value-field surface is #2818 (behind #2782); apart from
+        ``fundingAgreement``'s #18054 fields (pinned below) this pack declares
+        none, and a second, divergent mechanism must not start here.
 
         The FOLD surface is the opposite case now — #2729 landed it, and this
         pack declares it deliberately. It is pinned POSITIVELY by
@@ -321,9 +337,14 @@ class TestVentureManifest:
         from tortoise.pack_registry import normalize_concepts_ontology
 
         _norm = normalize_concepts_ontology(RAW_MANIFEST["ontology"], "venture")
-        for kd in _norm["kindDefs"].values():
-            assert not (set(kd) & {"pipelines", "statusFolds",
-                                   "values", "valueFields", "domainDetection"})
+        for kind, kd in _norm["kindDefs"].items():
+            forbidden_kind = {"pipelines", "statusFolds", "valueFields", "domainDetection"}
+            if kind != "fundingAgreement":
+                forbidden_kind.add("values")
+            assert not (set(kd) & forbidden_kind), (kind, kd)
+        assert [v["name"] for v in _norm["kindDefs"]["fundingAgreement"]["values"]] == [
+            "committedAmount", "creditAllocation",
+        ]
 
 
 # ── 2. Kind coverage vs the domain's thing-types ─────────────────────────

@@ -8,13 +8,14 @@ For a starter file you can copy, see [`packs/_template/manifest.yaml`](../packs/
 
 Tortoise ships five core entity types (`Subject`, `Object`, `Point`, `Event`, `Source`) and a general-purpose core vocabulary. An expansion pack layers domain concepts on top of that core so extraction, search, and reasoning work in your domain's language.
 
-Five starter packs are enabled by default:
+Six starter packs are enabled by default:
 
 - `dev` — software engineering (epics, issues, pull requests, bugs, incidents, risks, DORA metrics, runbooks)
 - `marketing` — campaigns, channels, audiences, content assets
 - `product-strategy` — features, requirements, components, interfaces, customer segments, use cases
 - `pm` (`packs/project-management/`) — project tracking (issues, sprints, cards, boards, estimates)
 - `agent-ops` — agent operational workflows and rationales
+- `finance` — revenue streams and funding agreements (grants, credits, SAFEs, notes, loans)
 
 Two additional packs ship in the catalog for opt-in use:
 
@@ -412,7 +413,7 @@ Both surfaces run the same shared manifest validator. Two differences apply to h
 | SKOS `concepts`, `behavior.pipeline`, `behavior.values`, `relations`, `chains`, `constraints`, `memory_granularity` | Supported | Supported |
 | `connectors` and `tools` entrypoints | Supported | Not supported (ontology-only) |
 | `ontology.guards` and event-driven `folds` | Supported | Rejected at upload time (compiled from filesystem catalog only) |
-| Reserved starter namespaces (`dev`, `pm`, `marketing`, `product-strategy`, `agent-ops`) and shipped catalog namespaces (`venture`, `finance`, `gtm`, `portfolio`) | Rejected by `tortoise pack new` (hand-placed manifests are not rejected by the loader) | Rejected at upload time |
+| Reserved starter namespaces (`dev`, `pm`, `marketing`, `product-strategy`, `agent-ops`, `finance`) and shipped catalog namespaces (`venture`, `gtm`, `portfolio`) | Rejected by `tortoise pack new` (hand-placed manifests are not rejected by the loader) | Rejected at upload time |
 
 ## Testing a pack
 

@@ -515,11 +515,14 @@ class TestTheInventoryTheScopeCites:
         # `measuredBy` out of the pack-declared repeated set. The product bundle
         # row (`product → product` `hasPart`) moves `hasPart` to 16; #17676 adds
         # `product → component`, `product → interface` and `product → core:workflow`
-        # (`hasPart` to 19).
+        # (`hasPart` to 19). #18054 adds `fundingAgreement` relations across `finance`
+        # and `venture` (`addresses` +3 to 39, `ownedBy` +2 to 10, `funds` to 2,
+        # `grantedBy` to 2).
         assert repeated == {
-            "addresses": 36, "assignedTo": 2, "contains": 2, "dependsOn": 5,
-            "hasPart": 19, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
-            "realises": 6, "related": 12, "serves": 8, "targets": 2}, repeated
+            "addresses": 39, "assignedTo": 2, "contains": 2, "dependsOn": 5,
+            "funds": 2, "grantedBy": 2, "hasPart": 19, "ownedBy": 10,
+            "partOfSprint": 2, "produces": 4, "realises": 6, "related": 12,
+            "serves": 8, "targets": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
         # DISTINCT pairs. Without this leg the count assertion alone would pass over a
@@ -567,17 +570,23 @@ class TestTheInventoryTheScopeCites:
                 cross.append(r["predicate"])
         # #17676 adds the cross-pack `product → core:workflow` `hasPart` bridge
         # (the same-pack `product → component`/`interface` rows are not cross).
+        # #18054 adds 3 cross-namespace `addresses → core:goal` rows
+        # (`finance:fundingAgreement`, `venture:fundingAgreement`, `venture:program`)
+        # plus `finance:fundingAgreement —funds→ core:Project`, and 4 `toKind: Subject`
+        # layer rows (`grantedBy` ×2, `ownedBy` ×2).
         assert sorted(cross) == (
-            ["addresses"] * 26 + [
-                "authoredBy", "constrainedBy", "dependsOn", "deploysTo",
+            ["addresses"] * 29 + [
+                "authoredBy", "constrainedBy", "dependsOn", "deploysTo", "funds",
                 "groundedIn", "hasPart", "hasPart", "hasPart", "hasPart",
                 "hasTarget", "implements", "manifests", "marks", "measuredBy",
                 "partOfSprint", "produces", "produces", "realises",
                 "related", "related", "related", "related", "related", "related", "related",
                 "serves"]), cross
-        assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "managedBy",
+        assert sorted(layer) == ["assignedTo", "assignedTo", "grantedBy", "grantedBy",
+                                 "holds", "managedBy",
                                  "ownedBy", "ownedBy", "ownedBy", "ownedBy",
-                                 "ownedBy", "ownedBy", "ownedBy", "ownedBy"], layer
+                                 "ownedBy", "ownedBy", "ownedBy", "ownedBy",
+                                 "ownedBy", "ownedBy"], layer
         # ⛔ No `len(cross) + len(layer) == <N>` row here. The two exact sorted rows above FIX both lists, so
         # such a row is determined by them: any edit that makes it false has already reddened those two
         # `assert sorted(...)` rows first, and it can never be the failing row under any mutation (review F3

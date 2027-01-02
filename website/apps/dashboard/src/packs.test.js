@@ -40,10 +40,10 @@ import {
 
 const SRC = dirname(fileURLToPath(import.meta.url))
 
-// The five namespaces a hosted graph is seeded with at provisioning
+// The namespaces a hosted graph is seeded with at provisioning
 // (`DEFAULT_STARTER_PACKS`, #318). `venture` ships in the catalog and is
 // deliberately NOT installed — the measured `catalog - resolved` difference.
-const STARTERS = ['agent-ops', 'dev', 'marketing', 'pm', 'product-strategy']
+const STARTERS = ['agent-ops', 'dev', 'finance', 'marketing', 'pm', 'product-strategy']
 
 const ROW = (ns, status = 'active', extra = {}) => ({
   namespace: ns,
@@ -288,15 +288,15 @@ test('packCountLine: counts active, shows the off count, and names the unconfigu
   // renders. Withholding it here would leave the home claiming nothing while
   // the modal one click away says the catalog applies.
   assert.equal(packCountLine({ configured: false, packs: [], catalog_ok: false }), union)
-  // …and the STARTER-SEEDED default graph — `configured: false` WITH five
-  // records — must not claim it. `resolved_pack_set` is `recorded ∪ data` in
-  // that arm, so `venture` is not in the set; the old line asserted the catalog
-  // applied while naming five active packs in the same sentence.
+  // …and the STARTER-SEEDED default graph — `configured: false` WITH the
+  // starter records — must not claim it. `resolved_pack_set` is `recorded ∪ data`
+  // in that arm, so `venture` is not in the set; the old line asserted the
+  // catalog applied while naming the active starter packs in the same sentence.
   const seeded = packCountLine({ configured: false, packs: STARTERS.map((ns) => ROW(ns)) })
   assert.doesNotMatch(seeded, /full (pack )?catalog/,
-    'five records narrow the set — the catalog does not apply')
+    'the starter records narrow the set — the catalog does not apply')
   assert.match(seeded, /uses the packs it already holds/)
-  assert.match(seeded, /5 active packs/)
+  assert.match(seeded, new RegExp(`${STARTERS.length} active packs`))
   assert.match(seeded, /Saving pins the set/)
   // A TOMBSTONE is a record too. `packs` omits it (removal means absent from
   // the list), so `available[].status === 'removed'` is the payload's only

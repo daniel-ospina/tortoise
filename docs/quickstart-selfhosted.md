@@ -314,7 +314,7 @@ tortoise backup --db ~/.tortoise/tortoise.db           # embedded: snapshot → 
 
 ## 7. Expansion packs & portable SKOS export
 
-Tortoise ships five starter expansion packs (`dev`, `marketing`, `product-strategy`, `pm`, `agent-ops`) plus optional catalog packs (`venture`, `portfolio`), all using unified W3C SKOS `ontology.concepts` manifests.
+Tortoise ships starter expansion packs (`dev`, `marketing`, `product-strategy`, `pm`, `agent-ops`, `finance`) plus optional catalog packs (`venture`, `portfolio`), all using unified W3C SKOS `ontology.concepts` manifests.
 
 - **Load custom packs:** Place `packs/<namespace>/manifest.yaml` under `TORTOISE_PACKS_DIR` and restart the daemon.
 - **Scaffold and validate a pack:**

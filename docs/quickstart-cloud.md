@@ -269,7 +269,7 @@ tortoise create-point "The decision was approved" --kind statement
 
 ## 7. Expansion packs & portable SKOS export
 
-Tortoise Cloud includes five starter expansion packs (`dev`, `marketing`, `product-strategy`, `pm`, `agent-ops`) plus optional catalog packs (`venture`, `portfolio`), all modeled as unified W3C SKOS concepts (`ontology.concepts`).
+Tortoise Cloud includes starter expansion packs (`dev`, `marketing`, `product-strategy`, `pm`, `agent-ops`, `finance`) plus optional catalog packs (`venture`, `portfolio`), all modeled as unified W3C SKOS concepts (`ontology.concepts`).
 
 - **Configure packs per graph:** Open **Settings → Configured packs** in the Dashboard (or use `GET`/`PUT /v1/graphs/{graph_id}/packs?org_id={org_id}`) to enable, disable, or remove packs per graph.
 - **Upload a custom pack:** Upload your `manifest.yaml` in the Dashboard or via `POST /v1/packs/manifests` (ontology-only custom packs; starter namespaces are reserved). See [docs/EXPANSION_PACKS.md](EXPANSION_PACKS.md) for the full authoring guide.

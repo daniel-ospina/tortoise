@@ -103,11 +103,9 @@ _CONFIGURABLE_STATUSES = frozenset({PACK_STATUS_ACTIVE, PACK_STATUS_DISABLED})
 # catalog's canonical ids (note: the project-management pack dir declares
 # namespace `pm`, not `project-management`). Unknown names (env typo or a
 # renamed pack) are skipped with a logged warning — never a failure.
-# #1933 (epic #1891): agent-ops joins the starter set (defaults become 5 —
-# dev, marketing, product-strategy, pm, agent-ops); the CI smoke bound
-# derives from len(DEFAULT_STARTER_PACKS) so it self-adjusts. Existing
-# tenants converge additively via ensure_tenant_packs (idempotent MERGE — R8).
-DEFAULT_STARTER_PACKS: tuple[str, ...] = ("dev", "marketing", "product-strategy", "pm", "agent-ops")
+# Existing tenants converge additively via ensure_tenant_packs.
+_PRE_FINANCE_STARTERS = ("dev", "marketing", "product-strategy", "pm", "agent-ops")
+DEFAULT_STARTER_PACKS: tuple[str, ...] = (*_PRE_FINANCE_STARTERS, "finance")
 
 # Test-only escape hatch (#318 coherence P1): disable the read-path
 # self-heal so tests can exercise the PURE eager activation path
@@ -525,10 +523,12 @@ def get_tenant_packs(sdk: TortoiseSDK, *, graph_name: str | None = None,
     """
     g = _target_graph(sdk, graph_name)
     rows = _read_installs(g)
+    selection = _read_selection(g)
     if (ensure_self_heal and not rows and not _self_heal_disabled()
-            and _read_selection(g) is None):
+            and selection is None):
         ensure_tenant_packs(sdk, graph_name=graph_name)
         rows = _read_installs(g)
+    rows = _with_legacy_starter_finance(rows, selection)
     catalog = _resolve_catalog()
     # #2728 review P2-2: the read must report the SOURCE THE WRITE WOULD STORE.
     # ``set_graph_packs`` writes ``rec.get("source")
@@ -565,6 +565,24 @@ def _read_installs(g) -> list[tuple[str, str, str, str, str | None]]:
         "ORDER BY p.namespace",
     ).result_set
     return [tuple(r) for r in rows]
+
+
+def _with_legacy_starter_finance(
+    rows: list[tuple[str, str, str, str, str | None]],
+    selection: PackSelection | None,
+) -> list[tuple[str, str, str, str, str | None]]:
+    # Apply the new default to graphs still on the prior default. Library and
+    # hosted reads share this view and can run with read-only credentials.
+    if (selection is not None
+            or {ns for ns, *_ in rows} != set(_PRE_FINANCE_STARTERS)
+            or any(status != PACK_STATUS_ACTIVE or source != "starter"
+                   for _, _, status, source, _ in rows)
+            or "finance" not in _starter_namespaces()):
+        return rows
+    finance = _resolve_catalog().get("finance")
+    if finance is None:
+        return rows
+    return [*rows, ("finance", finance["version"], PACK_STATUS_ACTIVE, "starter", None)]
 
 
 # ── #2714 layer 1 (APPROVAL): the graph's active-namespace set ────────────
@@ -968,27 +986,23 @@ def _invalidate_sdk_pack_cache(sdk: TortoiseSDK) -> None:
         fn()
 
 
-def installed_pack_namespaces_for_graph(g) -> frozenset[str] | None:
-    """Lightweight ``:PackInstall`` + ``:PackSelection``-only namespace set (#11656).
-
-    Matches ``resolved_pack_set_for_graph``'s tri-state semantics WITHOUT the
-    O(nodes) ``graph_kind_namespaces(g)`` scan (so write-path gates never walk
-    every node in the graph):
-    - no ``:PackInstall`` rows and no ``:PackSelection`` node → ``None``
-    - ``:PackInstall`` rows without selection marker → all recorded namespaces
-    - ``:PackSelection`` marker present → active recorded namespaces only
-      (``frozenset()`` expresses a deliberate empty set)
-    """
-    rows = _read_installs(g)
-    selection = _read_selection(g)
+def _installed_namespaces(
+    rows: list[tuple[str, str, str, str, str | None]],
+    selection: PackSelection | None,
+) -> frozenset[str] | None:
     if not rows and selection is None:
         return None
     if selection is None:
-        return frozenset(ns for ns, _v, _status, _src, _at in rows if ns)
+        rows = _with_legacy_starter_finance(rows, selection)
     return frozenset(
         ns for ns, _v, status, _src, _at in rows
-        if ns and (status or PACK_STATUS_ACTIVE) == PACK_STATUS_ACTIVE
+        if ns and (selection is None or (status or PACK_STATUS_ACTIVE) == PACK_STATUS_ACTIVE)
     )
+
+
+def installed_pack_namespaces_for_graph(g) -> frozenset[str] | None:
+    """Effective installed namespaces for write and replay gates, without a data scan."""
+    return _installed_namespaces(_read_installs(g), _read_selection(g))
 
 
 def resolved_pack_set_for_graph(g) -> ResolvedPackSet:
@@ -1008,17 +1022,11 @@ def resolved_pack_set_for_graph(g) -> ResolvedPackSet:
     """
     rows = _read_installs(g)
     selection = _read_selection(g)
-    if not rows and selection is None:
+    installed = _installed_namespaces(rows, selection)
+    if installed is None:
         return ResolvedPackSet(namespaces=None, revision=0, configured=False)
-    if selection is None:
-        recorded = {ns for ns, _v, _status, _src, _at in rows if ns}
-    else:
-        recorded = {
-            ns for ns, _v, status, _src, _at in rows
-            if ns and (status or PACK_STATUS_ACTIVE) == PACK_STATUS_ACTIVE
-        }
     return ResolvedPackSet(
-        namespaces=frozenset(recorded) | graph_kind_namespaces(g),
+        namespaces=installed | graph_kind_namespaces(g),
         revision=selection.revision if selection is not None else 0,
         configured=selection is not None,
     )
@@ -1044,9 +1052,8 @@ def resolved_pack_set(sdk: TortoiseSDK, *,
 
     * **no marker, no records** → ``namespaces=None`` (the catalog union —
       #2714 indicator 3; every pre-#318/self-hosted/restored graph);
-    * **records but no marker** → ``recorded(any status) ∪ data`` — byte-for-byte
-      #2714's contract today (the "keep writable union" arm of its decision
-      (a)); nothing about an unconfigured graph changes;
+    * **records but no marker** → all recorded namespaces, namespaces in data,
+      and Finance when the graph is on the previous starter default;
     * **marker present** → ``recorded(status='active') ∪ data``, with
       ``revision`` and ``configured=True``. A deliberately disabled/removed
       namespace leaves the set UNLESS its kinds are already in the graph, in

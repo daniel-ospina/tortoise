@@ -848,9 +848,14 @@ class TestRelationWriteVerdict:
         # `product —hasPart→ component`, `product —hasPart→ interface`, and
         # `product —hasPart→ core:workflow` so product composition has declared
         # pairs (the legacy `architecture` alias resolves through `component`).
+        # 155 -> 163 IS A NAMED ADDITION (#18054): finance declares
+        # `finance:fundingAgreement` (`grantedBy → Subject`, `ownedBy → Subject`,
+        # `funds → core:Project`, `addresses → core:goal`); venture adds
+        # `venture:fundingAgreement` (`grantedBy → Subject`, `ownedBy → Subject`,
+        # `addresses → core:goal`) and `venture:program —addresses→ core:goal`.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 155, (
+        assert len(relations) == 163, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -864,7 +869,8 @@ class TestRelationWriteVerdict:
             "product-strategy `product -> product` `hasPart` for bundles, "
             "151 with #17200 WorkItem, plan and experiment testing a statement, "
             "152 with #17439 WorkItem -> WorkItem dependsOn, 155 with #17676 "
-            "product -> component/interface/core:workflow hasPart"
+            "product -> component/interface/core:workflow hasPart, 163 with "
+            "#18054 finance/venture fundingAgreement & venture:program bridges"
         )
         reported = {
             (r["pack"], r["predicate"])
