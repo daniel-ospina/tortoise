@@ -356,6 +356,29 @@ def test_native_disable_field_classifies_entry_disabled(
     assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
 
 
+def test_kilocode_writes_into_an_existing_mcp_servers_container(
+        tmp_path, isolated_home):
+    project = _project(tmp_path)
+    path = project / "kilo.jsonc"
+    path.write_text(json.dumps({"mcp": {"servers": {"tortoise": {
+        "type": "remote", "url": "https://old.invalid/mcp"}}}}, indent=2),
+        encoding="utf-8")
+    result = harness_onboard.write_config("kilocode", project, url=MCP_URL)
+    assert not result.refusals, result.refusals
+    doc = json.loads(mcp_selfcheck.strip_jsonc(path.read_text(encoding="utf-8")))
+    assert "tortoise" not in doc["mcp"], (
+        "must not create a duplicate top-level mcp.tortoise entry when "
+        "mcp.servers already owns the tortoise entry")
+    entry = doc["mcp"]["servers"]["tortoise"]
+    assert entry["command"] == ["tortoise-mcp-bridge"]
+    assert "enabled" not in entry, (
+        "OpenCode-shaped mcp.servers entries use `disabled`, not `enabled`")
+    assert mcp_selfcheck.classify(
+        "kilocode", project_dir=project).status == mcp_selfcheck.RESOLVES_UNPROBED
+    second = harness_onboard.write_config("kilocode", project, url=MCP_URL)
+    assert second.wrote == [] and not second.diffs
+
+
 def test_aliases_resolve_to_canonical_harnesses(tmp_path, isolated_home):
     project = _project(tmp_path)
     assert harness_onboard.write_config("kilo", project, url=MCP_URL).wrote == [

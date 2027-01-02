@@ -1193,9 +1193,9 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             f"`mcpServers` in that file if this box should use only the loader "
             f"{tail}")
 
-    entry = native_bridge_entry(
-        harness, bridge_entry(url=url, python=python, harness=harness,
-                              loader=loader_for_entry))
+    base_entry = bridge_entry(url=url, python=python, harness=harness,
+                              loader=loader_for_entry)
+    entry = native_bridge_entry(harness, base_entry)
     if harness in mcp_selfcheck._TOML_HARNESSES:
         # ⛔ FORMAT IS CHECKED BEFORE ANY PATH IS RESOLVED, AND THE PATH NAMED IS THE
         # ONE THE HARNESS READS. This used to run after `_config_path`, so a Codex
@@ -1278,6 +1278,19 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     if not isinstance(data, dict):
         out.refusals.append(f"{path}: expected a JSON object at the top level")
         return out
+    if canonical == "kilocode" and container == ("mcp",):
+        # Kilo Code also reads OpenCode's `mcp.servers` shape. When that map is
+        # present (and owns the tortoise entry, or there is no top-level one),
+        # write there with the OpenCode entry dialect instead of creating a
+        # duplicate `mcp.tortoise` the verifier would ignore in favour of the
+        # existing nested entry.
+        mcp_block = data.get("mcp")
+        if isinstance(mcp_block, dict) and isinstance(mcp_block.get("servers"), dict):
+            nested = mcp_block["servers"]
+            if (mcp_selfcheck.SERVER_NAME in nested
+                    or mcp_selfcheck.SERVER_NAME not in mcp_block):
+                container = ("mcp", "servers")
+                entry = native_bridge_entry("opencode", base_entry)
     servers = _config_container(data, container)
     if servers is None:
         out.refusals.append(
