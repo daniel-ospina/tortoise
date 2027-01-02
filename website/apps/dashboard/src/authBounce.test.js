@@ -271,18 +271,23 @@ test('signup.html mirrors the route allowlist and the subtree set', () => {
 test('both Billing links survive sign-in without forwarding arbitrary fragments', () => {
   const bounce = new Function('window', 'authBounceTarget',
     functionBody(mainJsx, 'bounceToAuth') + '; return bounceToAuth')
-  for (const hash of ['#/billing', '#/settings/billing', '#/billing?code=secret', '#access_token=secret', '#//example.com']) {
-    let result
-    bounce({ location: { pathname: '/', hash, replace: url => { result = url } } }, authBounceTarget)()
-    if (hash.includes('=') || hash.includes('//')) {
-      assert.equal(result, '/auth')
-      continue
+  // Both app documents that can carry a Billing fragment: the root and the
+  // `/team` Stripe-return document (`_billing_default_success_url`).
+  for (const pathname of ['/', '/team', '/team/']) {
+    for (const hash of ['#/billing', '#/settings/billing', '#/billing?code=secret', '#access_token=secret', '#//example.com']) {
+      let result
+      bounce({ location: { pathname, hash, replace: url => { result = url } } }, authBounceTarget)()
+      if (hash.includes('=') || hash.includes('//')) {
+        assert.ok(!result.includes(hash), 'the raw fragment must not ride the bounce')
+        assert.doesNotMatch(result, /secret|example\.com/, 'a credential fragment must never be forwarded')
+        continue
+      }
+      const next = nextOf(result)
+      assert.equal(next, '/team?view=billing')
+      const destination = new URL(next, 'https://app.premiselabs.co')
+      assert.ok(isAppReturnPath(destination.pathname))
+      assert.equal(billingReturnHash(destination), '#/settings/billing')
     }
-    const next = nextOf(result)
-    assert.equal(next, '/team?view=billing')
-    const destination = new URL(next, 'https://app.premiselabs.co')
-    assert.ok(isAppReturnPath(destination.pathname))
-    assert.equal(billingReturnHash(destination), '#/settings/billing')
   }
   assert.equal(billingReturnHash({ pathname: '/welcome', search: '?view=billing' }), '')
   assert.equal(billingReturnHash({ pathname: '/team', search: '?session_id=abc' }), '')

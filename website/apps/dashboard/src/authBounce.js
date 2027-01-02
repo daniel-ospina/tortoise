@@ -112,8 +112,10 @@ export function isAppReturnPath(pathname) {
  * `hash` is the document's `window.location.hash`, read ONLY to recognise two
  * hand-listed Billing fragments (`#/billing`, `#/settings/billing` — #18102):
  * those bounce to `/team?view=billing` so the Billing destination survives
- * sign-in. The raw fragment is never forwarded, and every other tab hash
- * (`#/keys`) is still not a return-to carrier (#3930's scope).
+ * sign-in from BOTH app documents that can carry it — the root and the `/team`
+ * Stripe-return document (`_billing_default_success_url`). The raw fragment is
+ * never forwarded, and every other tab hash (`#/keys`) is still not a return-to
+ * carrier (#3930's scope).
  *
  * TWO PARAMS ARE DELIBERATELY DROPPED from the query:
  *   - `next`   — this module is the single source of `next`; forwarding a
@@ -141,7 +143,8 @@ export function authBounceTarget(opts = {}) {
   const forward = params.toString()
   // /auth keeps a validated pathname and query only. Encode just this fixed
   // destination, never the raw fragment (which may contain a credential).
-  if (pathname === '/' && (hash === '#/billing' || hash === '#/settings/billing')) {
+  if ((pathname === '/' || pathname === '/team' || pathname === '/team/')
+      && (hash === '#/billing' || hash === '#/settings/billing')) {
     params.set('next', '/team?view=billing')
   } else if (isAppReturnPath(pathname)) {
     params.set('next', pathname + (forward ? '?' + forward : ''))
