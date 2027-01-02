@@ -1187,9 +1187,17 @@ def build_connector_event_worker(cp: Any, *, sdk: Any = None,
     through ``adapters`` without touching the shared path.
     """
     from tortoise.connectors.github import GitHubConnector
+    from tortoise.connectors.notion import NotionSyncAdapter
     from tortoise.connectors.sync_worker import ConnectorSyncWorker
 
-    merged: dict[str, Any] = {"github": GitHubConnector()}
+    # `github` implements the event-feed adapter (poll_events); `notion`
+    # (#18082) implements the item sync adapter (poll -> SyncBatch of
+    # provenance-backed ConnectorSyncItems). The worker branches per adapter
+    # on poll_events, so both ride the same queue/lease/cursor seam.
+    merged: dict[str, Any] = {
+        "github": GitHubConnector(),
+        "notion": NotionSyncAdapter(),
+    }
     if adapters:
         merged.update(adapters)
     return ConnectorSyncWorker(

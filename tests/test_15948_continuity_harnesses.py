@@ -300,7 +300,7 @@ sdk.close()
 def test_all_eight_harnesses_lockstep_contract_versions():
     """Lockstep contract versions across all 8 harnesses + plugin mirror parity."""
     expected = {
-        "claude": 18,
+        "claude": 19,
         "codex": 9,
         "cursor": 15,
         "pi": 52,

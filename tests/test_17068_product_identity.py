@@ -30,6 +30,13 @@ from tortoise import product_identity as pid
 from tortoise import website_seed as seed
 from tortoise.sdk import TortoiseSDK
 
+# The real offline extractor stand-in, captured before any test monkeypatches
+# `sdk_mod._V2SessionMock` with its own local mock class (#18072). The D3
+# entity-resolution pass runs only on a real server backend, so a mock that
+# calls `sdk_mod._V2SessionMock._resolution_answer` after monkeypatching
+# resolves to itself and crashes with AttributeError.
+_RESOLUTION_ANSWER = sdk_mod._V2SessionMock._resolution_answer
+
 PUBLIC_IP = "93.184.216.34"
 
 
@@ -64,7 +71,7 @@ def _model(entities, points=None, *, relations=None):
             self.last_prompt_tokens = max(1, (len(system) + len(user)) // 4)
             self.last_completion_tokens = 1
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             return json.dumps({
                 "entities": entities,
                 "events": [],
@@ -179,6 +186,54 @@ def test_distinct_products_sharing_a_leading_word_are_not_merged():
         "Acme Billing Pro": "Acme Billing",
         "Acme CRM Pro": "Acme CRM",
     }
+
+
+def test_title_matching_product_recovers_title_spelling_after_store_reuse():
+    # S3 store binding can hand the extractor an older lowercase spelling of a
+    # page title; product identity must keep the title surface spelling and
+    # rewrite the payload entity name even when no alias/drop occurred (#18072).
+    text = "Ink Pro is $20 per month for teams."
+    analysis = pid.analyze_products(
+        ["ink pro"], text=text, title="Ink Pro", brand="Basecamp",
+        source_url="https://atlas.example.com/",
+    )
+    assert analysis.kept == ["Ink Pro"]
+    assert analysis.dropped == {}
+    payload = {
+        "entities": [{"name": "ink pro", "kind": pid.PRODUCT_KIND,
+                      "lifecycle": "created"}],
+        "points": [],
+    }
+    out, _rels, _ = pid.normalize_document_payload(
+        payload, text=text, title="Ink Pro", brand="Basecamp",
+        source_url="https://atlas.example.com/",
+    )
+    assert [ent["name"] for ent in out["entities"]] == ["Ink Pro"]
+
+    # A known stored spelling wins over the title; a cased candidate is never
+    # down-cased by a lowercase title; a leading-article rewrite keeps an alias
+    # so the payload entity is renamed with the canonical.
+    known = pid.analyze_products(
+        ["ink pro"], text=text, title="ink pro", brand="Basecamp",
+        known_products=["Ink Pro"],
+    )
+    assert known.kept == ["Ink Pro"]
+    cased = pid.analyze_products(
+        ["Ink Pro"], text=text, title="ink pro", brand="Basecamp",
+    )
+    assert cased.kept == ["Ink Pro"]
+    article = pid.analyze_products(
+        ["the Ink Pro"], text="the Ink Pro is $20 per month for teams.",
+        title="Ink Pro", brand="Basecamp",
+    )
+    assert article.kept == ["Ink Pro"]
+    assert article.aliases == {"the Ink Pro": "Ink Pro"}
+    dropped = pid.analyze_products(
+        ["the Ink Pro"], text="Ink Pro.", title="Ink Pro", brand="Basecamp",
+    )
+    assert dropped.kept == []
+    assert dropped.aliases == {}
+    assert dropped.dropped == {"the Ink Pro": "ungrounded"}
 
 
 def test_deployment_variants_fold_to_the_base_product():
@@ -1050,7 +1105,7 @@ def test_two_products_sharing_basic_tier_keep_their_own_prices_in_both_orders(
     class _PageModel(_model([])):
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             page_name = "Quill" if "Atlas makes Quill." in user else "Ink"
             prices = products[page_name]["prices"]
             return json.dumps({
@@ -1192,7 +1247,7 @@ def test_cross_page_defined_term_alias_keeps_price_with_product(
 
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             if price in user:
                 return json.dumps({
                     "entities": [
@@ -1271,7 +1326,7 @@ def test_pricing_first_tier_page_price_reattaches_when_homepage_creates_product(
 
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             if price in user:
                 return json.dumps({
                     "entities": [{"name": "Pro", "kind": "product-strategy:product",
@@ -1338,7 +1393,7 @@ def test_website_cross_page_variant_alias_relinks_its_points(
 
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             if price in user:
                 return json.dumps({
                     "entities": [{"name": "Tortoise Cloud", "kind": "product-strategy:product",
@@ -1391,7 +1446,7 @@ def test_website_site_level_drop_does_not_fall_back_to_a_tier_candidate(
 
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             if "Pro is a plan for teams." in user:
                 return json.dumps({
                     "entities": [{"name": "Pro", "kind": "product-strategy:product",
@@ -1462,7 +1517,7 @@ def test_website_spelling_variants_fold_by_key_and_leave_no_stale_preview(
 
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             if "Basecamp helps teams work." in user:
                 return json.dumps({
                     "entities": [{"name": "Basecamp", "kind": "product-strategy:product",
@@ -1644,7 +1699,7 @@ def test_website_site_level_commercial_fold_reattaches_each_price_to_its_product
 
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             if quill_price in user:
                 return json.dumps({
                     "entities": [
@@ -1874,7 +1929,7 @@ def test_website_attach_scan_attributes_shared_claim_to_all_named_products(
 
         def complete(self, *, system, user, max_tokens=None):
             if "ENTITY RESOLUTION" in system:
-                return sdk_mod._V2SessionMock._resolution_answer(user)
+                return _RESOLUTION_ANSWER(user)
             if shared in user:
                 return json.dumps({
                     "entities": [], "events": [],

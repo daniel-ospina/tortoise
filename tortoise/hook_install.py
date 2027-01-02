@@ -1112,6 +1112,15 @@ def _claude_layout() -> HarnessLayout:
                 # memory refresh; full uninstall removes it.
                 capability="both",
             ),
+            # #17970: PostCompact is the same idempotent reset hook (phase
+            # `post`); it begins a cycle only if PreCompact/SessionStart compact
+            # did not, and never clears a refresh already delivered this epoch.
+            HookScriptSpec(
+                "post-compact.sh", "PostCompact", 30,
+                f"{_CLAUDE_HOOKS_DIR}/post-compact.sh",
+                capability="both",
+                command_args=("post",),
+            ),
         ),
     )
 

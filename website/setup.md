@@ -105,6 +105,169 @@ mcp_servers:
 
 Ask the user to start a new Hermes session and complete the browser OAuth sign-in. The local capture plugin is optional and lives in section 3.
 
+### GitHub Copilot (CLI & VS Code — OAuth-First)
+
+GitHub Copilot CLI and the VS Code Copilot harness connect over OAuth 2.1 with **no API key, no local CLI, and no hooks required**. The native user config is `$COPILOT_HOME/mcp-config.json` (default `~/.copilot/mcp-config.json`); the workspace-root `.mcp.json` is also read (the Copilot CLI also walks up `.mcp.json` / `.github/mcp.json` and loads project files after folder trust).
+
+Use the guided setup (**Chat: Open Customizations → MCP Servers → Add Server → Copilot Global**) or merge this entry into `~/.copilot/mcp-config.json`:
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "type": "http",
+      "url": "https://api.premiselabs.co/mcp",
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+Complete the browser sign-in when prompted (or run `/mcp auth tortoise` in the CLI). Verify with `/mcp list` (CLI) or the MCP Servers view in VS Code. Do not use `.vscode/mcp.json` for new Copilot setups — that is the deprecated Local harness format; the Copilot harness reads the native destinations above.
+
+If the user prefers a static key instead of OAuth, have them inject `TORTOISE_API_KEY` from their password manager / secret store and add `"headers": { "Authorization": "Bearer ${TORTOISE_API_KEY}" }` to the entry (portable Copilot configs expand `${NAME}` in header values). Never commit a literal key or write it into `~/.zshrc`/`~/.bashrc` unless the user explicitly asks.
+
+- **Skills:** `.github/skills/` (project) or `~/.copilot/skills/` (personal) — the skills installer supports `--harness copilot`.
+- **Instructions:** `AGENTS.md` (also `.github/copilot-instructions.md`).
+- **Plugin (optional):** `copilot plugin marketplace add daniel-ospina/tortoise` then `copilot plugin install tortoise@premise-labs`; the plugin bundle ships `.copilot-plugin/plugin.json` alongside the root/`.claude-plugin` manifests with the keyless OAuth MCP and the two core skills.
+
+### Gemini CLI (OAuth-First)
+
+Gemini CLI connects with OAuth 2.0/2.1 discovery by default — **no API key needed**. Add the server to `~/.gemini/settings.json` (user) or `.gemini/settings.json` (project; workspace overrides user; merge into existing JSON):
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "httpUrl": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+Restart Gemini CLI, then run `/mcp auth tortoise` (or `/mcp auth` to pick it) and finish the browser sign-in. Verify with `/mcp list` / `/mcp`.
+
+If the user prefers a static key instead of OAuth, have them inject `TORTOISE_API_KEY` from their password manager / secret store and add `"headers": { "Authorization": "Bearer ${TORTOISE_API_KEY}" }` to the entry (Gemini CLI resolves `${VAR}` in settings strings). Never append keys to `~/.zshrc`/`~/.bashrc` unless explicitly asked, and never put a literal key in a committed project file.
+
+- **Skills:** `.gemini/skills/` (project) or `~/.gemini/skills/` (user); `.agents/skills/` is also read — the skills installer supports `--harness gemini`.
+- **Instructions:** `GEMINI.md`.
+
+### Windsurf (OAuth-First)
+
+Windsurf's Cascade/Devin Local agent reads `mcpServers` from `~/.config/devin/mcp_config.json` (or `$XDG_CONFIG_HOME/devin/mcp_config.json`; project `.devin/mcp_config.json`, plus the gitignored local override `.devin/mcp_config.local.json`, which `devin mcp add` writes by default and which takes precedence over the shared project file). Legacy Windsurf editor builds discover `~/.codeium/windsurf/mcp_config.json` (Next: `~/.codeium/windsurf-next/mcp_config.json`). Use **Open MCP config file** in Cascade's MCP menu to edit the file for the installed build, or merge:
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "serverUrl": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+Remote HTTP servers support OAuth — restart/refresh Cascade and complete the browser sign-in when prompted. Verify the server shows connected in the MCP list.
+
+If the user prefers a static key instead of OAuth, have them inject `TORTOISE_API_KEY` from their password manager / secret store and add `"headers": { "Authorization": "Bearer ${env:TORTOISE_API_KEY}" }` (Cascade's managed config interpolates `${env:VAR}` in `headers`; for legacy editor builds that do not interpolate, keep any static header only in the user-scope config, never in a committed project file). Do not write keys to `~/.zshrc`/`~/.bashrc` unless explicitly asked.
+
+- **Skills:** `.devin/skills/` (project; `.agents/skills/` and legacy `.windsurf/skills/` are also read) — the skills installer supports `--harness windsurf`.
+- **Instructions:** `AGENTS.md` (and `.devin/rules/*.md`; legacy `.windsurf/rules/` is imported).
+
+### OpenCode (OAuth-First)
+
+OpenCode v2 stores remote MCP servers under `mcp.servers` in `opencode.jsonc` / `opencode.json` at the project root (or `.opencode/opencode.jsonc`); the global file is `~/.config/opencode/opencode.jsonc` (or `.json`). Merge this entry:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "tortoise": {
+        "type": "remote",
+        "url": "https://api.premiselabs.co/mcp"
+      }
+    }
+  }
+}
+```
+
+Remote servers use OAuth by default. Run `opencode mcp auth tortoise` or `/mcps` in OpenCode, select `tortoise`, and complete the browser sign-in (OpenCode discovers the authorization server with PKCE and refreshes tokens). Verify with `opencode mcp list` or `/mcps`.
+
+If the user prefers a static key instead of OAuth, have them inject `TORTOISE_API_KEY` from their password manager / secret store and set `"oauth": false` with `"headers": { "Authorization": "Bearer {env:TORTOISE_API_KEY}" }` on the entry. Never commit a literal key.
+
+- **Skills:** `.opencode/skills/` (project) or `~/.config/opencode/skills/` (global); `.agents/skills/` is also read — the skills installer supports `--harness opencode`.
+- **Instructions:** `AGENTS.md`.
+
+### Kiro (OAuth-First)
+
+Kiro reads `mcpServers` from `~/.kiro/settings/mcp.json` (user) or `.kiro/settings/mcp.json` (workspace; workspace overrides user). Merge this entry:
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "url": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+Kiro runs browser OAuth (dynamic client registration) automatically for an OAuth-protected server — save the file, then check `/mcp` in the CLI or the MCP Servers view in the IDE and complete the browser sign-in if prompted.
+
+If the user prefers a static key instead of OAuth, have them inject `TORTOISE_API_KEY` from their password manager / secret store and add `"headers": { "Authorization": "Bearer ${TORTOISE_API_KEY}" }` (Kiro expands `${VAR}` in config values). Never commit a literal key.
+
+- **Skills:** `.kiro/skills/` (workspace) or `~/.kiro/skills/` (global) — the skills installer supports `--harness kiro`.
+- **Instructions:** `AGENTS.md` (or `.kiro/steering/`).
+
+### Cline / Kilo Code (OAuth-First)
+
+**Cline** reads `mcpServers` from `~/.cline/data/settings/cline_mcp_settings.json` (the CLI path; `CLINE_MCP_SETTINGS_PATH`, `CLINE_DATA_DIR`, or `CLINE_DIR` override it). In the IDE extension, open **MCP Servers → Configure → Configure MCP Servers**, or use **Remote Servers → Add Server**. Merge:
+
+```json
+{
+  "mcpServers": {
+    "tortoise": {
+      "type": "streamableHttp",
+      "url": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+Use **Authorize OAuth** (MCP wizard) or the server's sign-in action to complete OAuth; check the server shows connected in the MCP Servers list. If the user prefers a static key, keep `"headers": { "Authorization": "Bearer …" }` only in the user-scope settings file sourced from their secret store — never in a committed project file. (Cline does not document `${env:VAR}` interpolation for headers, so do not assume it.)
+
+- **Skills:** `.cline/skills/` (project) or `~/.cline/skills/` (global; `.agents/skills/` is also read) — the skills installer supports `--harness cline`.
+- **Instructions:** `AGENTS.md` (or `.cline/rules/`, legacy `.clinerules/`).
+
+**Kilo Code** stores MCP servers in the top-level `mcp` object of `kilo.jsonc`/`kilo.json`: global `~/.config/kilo/kilo.jsonc` (also `~/.kilo/`, legacy `~/.kilocode/`), project `kilo.jsonc` / `.kilo/kilo.jsonc` (legacy `.kilocode/`). Merge:
+
+```json
+{
+  "mcp": {
+    "tortoise": {
+      "type": "remote",
+      "url": "https://api.premiselabs.co/mcp"
+    }
+  }
+}
+```
+
+Remote servers use OAuth 2.0 automatically — run `kilo mcp auth tortoise` or `/mcps`, or complete the browser flow when connecting. Verify with `kilo mcp list`. If the user prefers a static key, set `"oauth": false` and `"headers": { "Authorization": "Bearer {env:TORTOISE_API_KEY}" }` (Kilo expands `{env:VAR}`), with the key injected from their password manager / secret store. Never commit a literal key.
+
+- **Skills:** `.kilo/skills/` (project) or `~/.kilo/skills/` (global; `.agents/skills/` is also read) — the skills installer supports `--harness kilocode`.
+- **Instructions:** `AGENTS.md` (or `.kilo/rules/`, legacy `.kilocode/rules/`).
+
+### Aider (No MCP Client — Conventions + CLI Guidance)
+
+Aider has **no MCP client support** (v0.24+ docs: no MCP configuration), so there is no MCP server entry to add here and no MCP-only step to invent. Aider reads project instructions from a conventions file; load Tortoise's `CONVENTIONS.md` block in Aider with `aider --read CONVENTIONS.md`, or add it to `.aider.conf.yml` at the repo root or home directory:
+
+```yaml
+read:
+  - CONVENTIONS.md
+```
+
+The optional local instruction installer for `aider` (and the CLI it uses) is in section 3 — keep that opt-in separate from MCP-only setup. There is no Aider skills directory convention, so the skills installer does not claim Aider support.
+
 ### Pi (OAuth-first)
 
 Add `mcpServers.tortoise` to `~/.pi/agent/mcp.json` (user scope; a `.pi/mcp.json` project entry is read only after project trust is granted). No API key is needed:
@@ -158,10 +321,11 @@ Only run these if the user explicitly asks for local skills, CLI tooling, or ses
   (Or inside Claude Code: `/plugin marketplace add daniel-ospina/tortoise` then `/plugin install tortoise@premise-labs`. Session capture stays OFF unless the user also installs the CLI and sets `TORTOISE_CAPTURE=1`.)
 - **Hermes capture plugin:** `tortoise install hermes` installs the local `tortoise-volunteer` plugin and merges the `mcp_servers.tortoise` entry.
 - **Pi local installer:** `tortoise onboard --harness pi` writes the MCP bridge entry (reads `TORTOISE_API_KEY` from the launching environment — no key in config), installs capture/recall hooks, and adds a `tortoise:mcp-first` block to `AGENTS.md`. It is an opt-in local install, not part of MCP-only setup.
+- **Local bridge installer for the other harnesses:** `tortoise onboard --harness <copilot|gemini|windsurf|opencode|kiro|cline|kilocode>` writes the same credential-free stdio bridge entry in that harness's native config shape (user or project scope via `--scope`, diff shown, idempotent). `--harness aider` writes only the `CONVENTIONS.md` instruction block because Aider has no MCP client.
 - **Reusable skills** (`how-to-use-tortoise`, `tortoise-decide`):
 
   ```bash
-  curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <claude|codex|cursor|pi|hermes|antigravity>
+  curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <claude|codex|cursor|pi|hermes|antigravity|copilot|gemini|windsurf|opencode|kiro|cline|kilocode>
   ```
 
 - **Local CLI & opt-in capture hooks:** Install `uv tool install tortoise-graph`. Capture stays OFF until the user explicitly sets `TORTOISE_CAPTURE=1` in the harness launch environment.

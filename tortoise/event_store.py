@@ -96,6 +96,10 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+class SupportParentChanged(RuntimeError):
+    """The support head, comparison or EP epoch changed before publication."""
+
+
 class ChangeFeedDegraded(RuntimeError):
     """The `:GraphEvent` change feed is KNOWN-INCOMPLETE in this process.
 
@@ -156,6 +160,8 @@ class RecordCoverageRefused(ChangeFeedDegraded):
 #: allocator ceiling on purpose), which is the same over-read in the other
 #: direction.
 _DEGRADED: dict[tuple[str, str], dict[str, Any]] = {}
+# Retain ordinary losses independently so scoped errors never describe passive rows.
+_SCOPED_DEGRADED: dict[tuple[str, str], dict[str, Any]] = {}
 
 #: Guards `_DEGRADED`, because it is touched from BOTH thread populations.
 #:
@@ -324,25 +330,29 @@ def record_degraded(proj, stage: str, event_type: str, event_id: str | None,
     the two cannot record different diagnoses for the same failure, and so a
     reader has one place to look.
     """
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES
+
     key = _graph_key(proj)
     error = f"{type(exc).__name__}: {exc}"[:400]
     with _DEGRADED_LOCK:
-        previous = _DEGRADED.get(key)
-        state = {
-            "graph": key[1],
-            "stage": stage,
-            "event_type": event_type,
-            "event_id": event_id,
-            "error": error,
-            "first_stage": stage if previous is None else previous["first_stage"],
-            "first_error": error if previous is None else previous["first_error"],
-            "lost": 1 if previous is None else int(previous["lost"]) + 1,
-        }
-        _DEGRADED[key] = state
+        states = (_DEGRADED,) if event_type in POLL_ONLY_EVENT_TYPES else (_SCOPED_DEGRADED, _DEGRADED)
+        for feed in states:
+            previous = feed.get(key)
+            state = {
+                "graph": key[1],
+                "stage": stage,
+                "event_type": event_type,
+                "event_id": event_id,
+                "error": error,
+                "first_stage": stage if previous is None else previous["first_stage"],
+                "first_error": error if previous is None else previous["first_error"],
+                "lost": 1 if previous is None else int(previous["lost"]) + 1,
+            }
+            feed[key] = state
         return state
 
 
-def degraded(proj) -> dict[str, Any] | None:
+def degraded(proj, *, scoped: bool = False) -> dict[str, Any] | None:
     """This graph's named degraded state, or ``None`` when its feed is healthy.
 
     Deliberately LOCK-FREE, unlike the three writers under `_DEGRADED_LOCK`: a
@@ -353,7 +363,7 @@ def degraded(proj) -> dict[str, Any] | None:
     emitting thread's error path for no gain. Keep it that way: this is a single
     lookup, NOT a read-modify-write (the writers are the read-modify-writes).
     """
-    return _DEGRADED.get(_graph_key(proj))
+    return (_SCOPED_DEGRADED if scoped else _DEGRADED).get(_graph_key(proj))
 
 
 def degraded_graphs() -> list[dict[str, Any]]:
@@ -412,12 +422,13 @@ def clear_degraded(graph_name: str | None = None) -> None:
     worker needs it.
     """
     with _DEGRADED_LOCK:
-        if graph_name is None:
-            _DEGRADED.clear()
-            return
-        for key, state in list(_DEGRADED.items()):
-            if state["graph"] == str(graph_name):
-                _DEGRADED.pop(key, None)
+        for feed in (_DEGRADED, _SCOPED_DEGRADED):
+            if graph_name is None:
+                feed.clear()
+            else:
+                for key in list(feed):
+                    if key[1] == str(graph_name):
+                        feed.pop(key, None)
 
 
 _SCHEMA_ATTR = "_tortoise_event_schema"
@@ -927,9 +938,42 @@ def reestablish_watermark(proj, carried_last_seq: int | None, *,
     return stored
 
 
+def _begin_support_comparison(proj, *, invalidate_only: bool = False) -> str:
+    # A refresh can move clamped posteriors without advancing ep_version.
+    # Invalidate older rankings even when this pass emits nothing. This is
+    # transient coordination only: a rebuild invalidates in-flight tokens.
+    from uuid import uuid4
+
+    from .projection import _graph_metadata_write_scope
+
+    token = uuid4().hex
+    # A read-triggered or restricted pass only invalidates existing work.
+    # It must not initialize a feed or allocate a public cursor.
+    match = (
+        "MATCH (m:GraphEventMeta) WHERE m.support_generation IS NOT NULL "
+        if invalidate_only else
+        "MERGE (m:GraphEventMeta) ON CREATE SET m.last_seq = 0, m.first_seq = 1 "
+    )
+    with _graph_metadata_write_scope("event-store-support-comparison"):
+        proj.g.query(
+            match + "SET m.support_generation = $token",
+            params={"token": token},
+        )
+    return token
+
+
+def _support_generation(proj) -> str:
+    rows = proj.g.ro_query("MATCH (m:GraphEventMeta) RETURN m.support_generation").result_set
+    if not rows or not rows[0][0]:
+        raise RuntimeError("Support comparison metadata missing after refresh")
+    return rows[0][0]
+
+
 def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
                  ts: str | None = None, *,
-                 mirror_tenant: tuple[str, str] | None = None) -> bool:
+                 mirror_tenant: tuple[str, str] | None = None,
+                 _support_head: str | None = None,
+                 _support_snapshot: tuple[int, str] | None = None) -> bool:
     """Append a :GraphEvent node. True on append; False on a dup-skip OR a
     refused/failed write (the two are told apart below — do not read `False` as
     "nothing happened").
@@ -969,19 +1013,21 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     if not event_record.writes_to_graph():
         return _write_record_append(
             proj, seq=seq, ts=ts, type_=type_, payload=payload,
-            event_id=event_id, tenant=mirror_tenant)
+            event_id=event_id, tenant=mirror_tenant, support_head=_support_head,
+            support_snapshot=_support_snapshot)
     # Dedup by event_id — APP-SIDE pre-check (FalkorDBLite has no
     # GRAPH.CONSTRAINT support; the unique constraint stays as the production
     # belt on FalkorDB Cloud, this check is the suspenders that also work in
     # tests). event_id is a server-side ULID, so a collision is a retry
     # artifact, never legitimate data — skip, never crash the mutation.
-    existing = proj.g.query(
-        "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",
-        params={"id": event_id},
-    ).result_set
-    if existing and existing[0][0] > 0:
-        logger.warning("event_store: duplicate event_id %r skipped", event_id)
-        return False
+    if _support_head is None:
+        existing = proj.g.query(
+            "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",
+            params={"id": event_id},
+        ).result_set
+        if existing and existing[0][0] > 0:
+            logger.warning("event_store: duplicate event_id %r skipped", event_id)
+            return False
     # §17.1 (#9124): the APPEND is graph metadata, declared. The row is not a
     # projection of a JSONL record — a payload-only emit writes one with no JSONL
     # record at all — and a rebuild does not replay it (#4664); the module
@@ -990,14 +1036,35 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     from .projection import _graph_metadata_write_scope
     try:
         with _graph_metadata_write_scope("event-store-append"):
-            proj.g.query(
-                "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, "
-                "event_id:$event_id, payload:$payload})",
-                params={
-                    "seq": int(seq), "ts": ts, "type": type_,
-                    "event_id": event_id, "payload": json.dumps(payload, ensure_ascii=False),
-                },
+            params = {
+                "seq": int(seq), "ts": ts, "type": type_,
+                "event_id": event_id, "payload": json.dumps(payload, ensure_ascii=False),
+            }
+            guard = ""
+            if _support_head is not None:
+                params["head"] = _support_head
+                guard = (
+                    "OPTIONAL MATCH (previous:GraphEvent {type:$type}) "
+                    "WITH previous ORDER BY previous.seq DESC LIMIT 1 "
+                    "WITH previous WHERE coalesce(previous.event_id, '') = $head "
+                    "AND coalesce(previous.seq, 0) < $seq "
+                )
+            if _support_snapshot is not None:
+                params["epoch"], params["generation"] = _support_snapshot
+                guard += (
+                    "OPTIONAL MATCH (meta:EpMeta) "
+                    "WITH meta WHERE coalesce(meta.ep_version, 0) = $epoch "
+                    "MATCH (:GraphEventMeta {support_generation:$generation}) "
+                )
+            result = proj.g.query(
+                guard + "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, "
+                "event_id:$event_id, payload:$payload}) RETURN e.event_id",
+                params=params,
             )
+            if (_support_head is not None or _support_snapshot is not None) and not result.result_set:
+                raise SupportParentChanged
+    except SupportParentChanged:
+        raise
     except Exception as exc:  # noqa: BLE001, RUF100
         # Belt-and-suspenders: never crash the mutation on a store write error
         # — the read path dedups, and `_emit_event` is best-effort by contract.
@@ -1050,7 +1117,8 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
 
 def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
                          event_id: str,
-                         tenant: tuple[str, str] | None) -> bool:
+                         tenant: tuple[str, str] | None, support_head: str | None = None,
+                         support_snapshot: tuple[int, str] | None = None) -> bool:
     """`append_event`'s ``record_only`` arm — the record is the event's ONLY home.
 
     ⛔ THE FAILURE SEMANTICS ARE NOT THE MIRROR'S. On every graph-writing rung a
@@ -1067,6 +1135,13 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
     """
     from . import event_record
 
+    def snapshot_matches() -> bool:
+        rows = proj.g.ro_query(
+            "MATCH (m:GraphEventMeta) OPTIONAL MATCH (ep:EpMeta) "
+            "RETURN coalesce(ep.ep_version, 0), m.support_generation"
+        ).result_set
+        return bool(rows) and tuple(rows[0]) == support_snapshot
+
     try:
         # ⛔ THE SAME RESOLUTION THE READERS USE (review P2). The hosted lane
         # carries the tenant BY VALUE on the SDK/projection and enters no ambient
@@ -1077,7 +1152,9 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
         outcome = event_record.write_event(
             seq, type_, event_id, payload, ts=ts,
             tenant=tenant or event_record.resolve_tenant_for_proj(proj),
-            graph=str(getattr(proj, "graph_name", None) or ""))
+            graph=str(getattr(proj, "graph_name", None) or ""),
+            **({"_support_head": support_head} if support_head is not None else {}),
+            **({"_support_epoch_matches": snapshot_matches} if support_snapshot is not None else {}))
     except Exception as exc:  # noqa: BLE001, RUF100
         # The pre-insert prologue (`record_writer`'s DSN/tenant resolution) can
         # raise; the INSERT itself reports through the outcome. Neither is silent.
@@ -1089,6 +1166,8 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
             "is re-emitted (#13094 / #9208)",
             event_id, state["lost"], type(exc).__name__, exc)
         return False
+    if outcome.status == event_record.PARENT_CHANGED:
+        raise SupportParentChanged
     if outcome.status == event_record.MIRRORED:
         return True
     if outcome.status == event_record.DUPLICATE:
@@ -1303,10 +1382,12 @@ MAX_PAGE = 1000
 
 
 def read_after(proj, after_seq: int, types: list[str] | None = None,
-               limit: int = 100) -> list[dict]:
+               limit: int = 100, *, exclude_types: Sequence[str] = (),
+               _graph_only: bool = False, _support_lock: bool = False) -> list[dict]:
     """Return events with seq > after_seq, ordered seq ASC, deduped by event_id.
 
-    `types` filters by event type if provided. `limit` caps the page and must
+    `types` filters by event type if provided. Exclusions apply before paging,
+    so hidden rows cannot advance or starve a scoped cursor. `limit` must
     be an integer in ``1 .. MAX_PAGE`` (default 100).
 
     ⚠️ ``len(page) < limit`` is NOT evidence that the stream is drained — page
@@ -1375,14 +1456,18 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
             "last seq you received (#8447).")
     from . import event_record
 
-    if event_record.reads_from_record():
-        return _read_after_record(proj, after_seq, types, limit)
+    if not _graph_only and event_record.reads_from_record():
+        return _read_after_record(proj, after_seq, types, limit, exclude_types,
+                                  _support_lock=_support_lock)
     params: dict = {"after": int(after_seq), "limit": limit}
     if types:
         params["types"] = list(types)
         where = " AND e.type IN $types"
     else:
         where = ""
+    if exclude_types:
+        params["excluded"] = list(exclude_types)
+        where += " AND NOT (e.type IN $excluded)"
     rows = proj.g.query(
         "MATCH (e:GraphEvent) WHERE e.seq > $after" + where + " "
         "RETURN properties(e) ORDER BY e.seq ASC LIMIT $limit",
@@ -1407,7 +1492,8 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
 
 
 def _read_after_record(proj, after_seq: int, types: list[str] | None,
-                       limit: int) -> list[dict]:
+                       limit: int, exclude_types: Sequence[str] = (), *,
+                       _support_lock: bool = False) -> list[dict]:
     """`read_after`'s ``record_read`` arm — the SAME page, from the record home."""
     from . import event_record
 
@@ -1433,7 +1519,9 @@ def _read_after_record(proj, after_seq: int, types: list[str] | None,
     try:
         return event_record.record_rows(
             conn, org_id=org_id, graph_id=graph_id,
-            after_seq=int(after_seq), types=types, limit=limit)
+            after_seq=int(after_seq), types=types, limit=limit,
+            exclude_types=exclude_types,
+            **({"_support_lock": True} if _support_lock else {}))
     finally:
         with contextlib.suppress(Exception):
             conn.close()
@@ -1803,6 +1891,23 @@ def delete_graph_events(graph, event_ids: Sequence[str], *,
     return deleted
 
 
+def _purge_graph_events(proj, selection: str, params: dict) -> int:
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES
+
+    # Publish the highest removed ordinary sequence in the same deletion query.
+    return _delete_graph_events(
+        proj.g,
+        selection + " WITH collect(n) AS expired, "
+        "max(CASE WHEN n.type IN $passive THEN null ELSE n.seq END) AS removed "
+        "OPTIONAL MATCH (m:GraphEventMeta) "
+        "WITH m, expired, removed, coalesce(m.scoped_expired_through, m.first_seq, 0) AS prior "
+        "FOREACH (meta IN CASE WHEN m IS NULL THEN [] ELSE [m] END | "
+        "SET meta.scoped_expired_through = CASE WHEN removed > prior THEN removed ELSE prior END) "
+        "WITH expired UNWIND expired AS n DETACH DELETE n RETURN count(*)",
+        {**params, "passive": list(POLL_ONLY_EVENT_TYPES)},
+    )
+
+
 def purge_expired(proj, retention_days: int = 30) -> int:
     """Delete :GraphEvent nodes older than `retention_days` (ISO8601 ts cutoff).
 
@@ -1840,10 +1945,8 @@ def purge_expired(proj, retention_days: int = 30) -> int:
     # bookkeeping, deleted by policy, and a rebuild recreates nothing here because
     # it never replays them (#4664).
     with _graph_metadata_write_scope("event-store-purge"):
-        deleted = _delete_graph_events(
-            proj.g,
-            "MATCH (n:GraphEvent) WHERE n.ts < $cutoff "
-            "WITH n LIMIT 10000 DETACH DELETE n RETURN count(*)",
+        deleted = _purge_graph_events(
+            proj, "MATCH (n:GraphEvent) WHERE n.ts < $cutoff WITH n LIMIT 10000",
             {"cutoff": cutoff})
     _refresh_first_seq(proj)
     return deleted
@@ -1876,10 +1979,8 @@ def purge_overflow(proj, max_events: int) -> int:
     # §17.1 (#9124): the size-cap purge is the same graph-metadata lane as
     # `purge_expired` above (retention by policy, never replayed by a rebuild).
     with _graph_metadata_write_scope("event-store-purge"):
-        deleted = _delete_graph_events(
-            proj.g,
-            "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow "
-            "DETACH DELETE n RETURN count(*)",
+        deleted = _purge_graph_events(
+            proj, "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
             {"overflow": overflow})
     _refresh_first_seq(proj)
     return deleted

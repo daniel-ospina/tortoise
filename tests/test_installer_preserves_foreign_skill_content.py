@@ -769,6 +769,14 @@ def _skills_dir(j: dict, harness: str) -> Path:
         "pi": j["home"] / ".pi" / "agent" / "skills",
         "hermes": j["home"] / ".hermes" / "skills",
         "antigravity": j["project"] / ".agents" / "skills",
+        # #17969 — the seven added harnesses, each into its documented root.
+        "copilot": j["project"] / ".github" / "skills",
+        "gemini": j["project"] / ".gemini" / "skills",
+        "windsurf": j["project"] / ".devin" / "skills",
+        "opencode": j["project"] / ".opencode" / "skills",
+        "kiro": j["project"] / ".kiro" / "skills",
+        "cline": j["project"] / ".cline" / "skills",
+        "kilocode": j["project"] / ".kilo" / "skills",
     }[harness]
 
 
@@ -960,9 +968,11 @@ def _run_pty_paused(j: dict, harness: str, pause_at: str, reply: str = "y\n",
         f"installer never reached pause point {pause_at} under a PTY")
 
 
-# 1) Six-client fresh/update/repeat journey on the real public payloads.
+# 1) Fresh/update/repeat journey on the real public payloads, every supported harness.
 @pytest.mark.parametrize("harness", ["claude", "codex", "cursor", "pi",
-                                     "hermes", "antigravity"])
+                                     "hermes", "antigravity",
+                                     "copilot", "gemini", "windsurf",
+                                     "opencode", "kiro", "cline", "kilocode"])
 def test_public_payload_install_update_and_repeat_all_clients(tmp_path, harness):
     j = _install_journey(tmp_path)
     skills = _skills_dir(j, harness)
@@ -2363,3 +2373,18 @@ def test_stale_takeover_failure_and_omitted_allowed_tools_refusal(tmp_path):
     assert _snap(skills5, ignore={claim5.name}) == snap5_before
     assert f"pid={mf5['pid']}\n" in (skills5 / ".tortoise-skills.pending").read_text(
         encoding="utf-8")
+
+
+def test_installer_refuses_aider(tmp_path):
+    installer = _patched_installer(tmp_path, tmp_path.as_uri())
+    project = tmp_path / "project"
+    project.mkdir()
+    result = subprocess.run(
+        ["bash", str(installer), "--harness", "aider"],
+        cwd=project, env={**os.environ, "HOME": str(tmp_path)},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 2
+    assert "Unknown harness" in result.stderr + result.stdout
+    assert not (project / ".aider").exists()
+    assert not (tmp_path / ".aider").exists()

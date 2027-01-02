@@ -220,8 +220,9 @@ class _Graph:
             return [(self.meta_last_seq,)]
         if "MATCH (m:GraphEventMeta) RETURN max(m.last_seq), min(m.first_seq)" in sql:
             return [(self.meta_last_seq, self.meta_first_seq)]
-        if "RETURN m.first_seq" in sql:
-            # `poll_events`' expired-cursor guard reads the watermark directly.
+        if "MATCH (m:GraphEventMeta) RETURN CASE WHEN $scoped" in sql:
+            # This pre-cutover graph has no scoped watermark. Both branches
+            # of the cursor check therefore use the original first_seq.
             return [(self.meta_first_seq,)]
         if "RETURN max(e.seq), min(e.seq)" in sql:
             seqs = [e["seq"] for e in self.events]

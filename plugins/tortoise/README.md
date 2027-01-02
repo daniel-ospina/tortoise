@@ -13,7 +13,7 @@ compaction-survival hooks):
 |---|---|---|
 | **MCP server** | `.mcp.json` | The hosted Tortoise tools (points, operators, relevance modifiers, NAND edges, decisions, EP confidence) at `https://api.premiselabs.co/mcp`, over OAuth — no key to paste |
 | **Skills** | `skills/` | `how-to-use-tortoise`, `tortoise-decide` — the two core Tortoise skills |
-| **Hooks** *(Claude Code)* | `hooks/hooks.json` + `scripts/` | The Claude Code capture and memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), compaction-survival refresh (`PreCompact` + `SessionStart` source=compact), local spool at every prompt, filing at session end |
+| **Hooks** *(Claude Code)* | `hooks/hooks.json` + `scripts/` | The Claude Code capture and memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), compaction-survival refresh (`PreCompact`/`PostCompact` + `SessionStart` source=compact), local spool at every prompt, filing at session end |
 | **Hooks** *(Codex)* | `.codex-plugin/hooks.json` + `.codex-plugin/scripts/` | Codex compaction-survival hooks (`PreCompact` + `PostCompact`): reset the continuity epoch so the next per-turn injection refreshes critical goals/decisions (pair with `tortoise install codex` for Codex's per-turn injection hook; the refresh lands at the next user prompt, so a mid-turn auto-compaction resumes the rest of that turn before refreshing) |
 
 ## Install in Claude Code
@@ -79,6 +79,27 @@ server (`.mcp.json`) and the two core skills (`skills/`), and deliberately
 sets `"hooks": {}` so the Claude Code hooks in `hooks/hooks.json`
 (`--harness claude`) do not run inside Grok Build. The first time you use a
 Tortoise tool, sign in with your Tortoise account and choose an Organization.
+
+## Install in GitHub Copilot
+
+Add the marketplace once and install the plugin from Copilot CLI:
+
+```bash
+copilot plugin marketplace add daniel-ospina/tortoise
+copilot plugin install tortoise@premise-labs
+```
+
+Copilot CLI reads the root `plugin.json` (and `.claude-plugin/plugin.json` /
+`.claude-plugin/marketplace.json`) as legacy Copilot manifests; this directory
+also ships the dedicated `.copilot-plugin/plugin.json` manifest. Every manifest
+points at the same keyless OAuth MCP server (`.mcp.json`) and the two core
+skills (`skills/`), with `"hooks": {}` so the Claude Code capture hooks do not
+run in Copilot. Complete the browser sign-in the first time a Tortoise tool is
+used.
+
+The setup recipes for GitHub Copilot CLI/VS Code, Gemini CLI, Windsurf,
+OpenCode, Aider, Kiro, and Cline / Kilo Code live in
+[`website/setup.md`](../../website/setup.md).
 
 ## Capture is OFF until you opt in
 
