@@ -36,6 +36,7 @@ DOCS_DRIFT_STEP_COMMANDS = (
     # `fetch-depth: 0` history this job checks out (its `measured_at_commit`
     # ancestry claim cannot be answered on a grafted `fetch-depth: 1` graph).
     "python3 tools/substrate_map_check.py --check",
+    "python3 tools/substrate_map_check.py --self-test",
     # #2820 (landed on `main` while this de-duplication was in flight): the
     # problem map's doc↔tree guard joins the same step for the same `#4454`
     # reason, and it needs HISTORY for the same anchor-ancestry claim its #5086

@@ -1093,6 +1093,7 @@ jobs:
           pip install -e . --quiet
           python3 tools/sdk_surface.py --check
           python3 tools/substrate_map_check.py --check
+          python3 tools/substrate_map_check.py --self-test
           python3 tools/problem_map_check.py --check
           python3 tools/test_design_map_check.py
           python3 tools/test_design_map_check.py --self-test
