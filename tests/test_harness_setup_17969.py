@@ -102,9 +102,6 @@ def test_write_config_uses_verified_path_and_native_shape(
         assert entry == {
             "command": "tortoise-mcp-bridge", "args": [],
             "env": {"TORTOISE_MCP_URL": MCP_URL}}
-        assert "type" not in entry, (
-            f"{harness}: its documented local entry omits `type`; writing one "
-            "is a field its loader does not define")
 
     verdict = mcp_selfcheck.classify(harness, project_dir=project)
     assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
@@ -273,7 +270,6 @@ def test_headerless_remote_entry_is_oauth_not_no_credential(
     verdict = mcp_selfcheck.classify(harness, project_dir=project)
     assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
     assert verdict.transport == "http"
-    assert verdict.status != mcp_selfcheck.NO_CREDENTIAL
     # With --live the harness's own OAuth flow cannot be replayed by the probe:
     # abstain, never report `no-credential`, and never borrow an ambient key the
     # entry itself does not declare (a stale key must not turn an OAuth config
@@ -282,6 +278,32 @@ def test_headerless_remote_entry_is_oauth_not_no_credential(
     live = mcp_selfcheck.check(harness, project_dir=project, live=True)
     assert live.status == mcp_selfcheck.RESOLVES_UNPROBED, live.line()
     assert "OAuth" in live.detail
+
+
+def test_opencode_project_oauth_replaces_user_static_auth(
+        tmp_path, isolated_home):
+    project = _project(tmp_path)
+    project_config = project / "opencode.jsonc"
+    user_config = isolated_home / ".config/opencode/opencode.jsonc"
+    user_config.parent.mkdir(parents=True)
+    remote = {"type": "remote", "url": MCP_URL}
+
+    def write_config(path, entry):
+        path.write_text(json.dumps({"mcp": {"servers": {"tortoise": entry}}}),
+                        encoding="utf-8")
+
+    write_config(user_config, {**remote, "oauth": False, "headers": {
+        "Authorization": "Bearer {env:TORTOISE_API_KEY}"}})
+    write_config(project_config, remote)
+    verdict = mcp_selfcheck.check("opencode", project_dir=project, live=True)
+    assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
+    assert "OAuth" in verdict.detail
+    assert verdict.source == str(project_config)
+
+    write_config(project_config, {"disabled": True})
+    verdict = mcp_selfcheck.classify("opencode", project_dir=project)
+    assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
+    assert verdict.source == str(project_config)
 
 
 def test_loopback_oauth_auto_entry_is_still_probed(tmp_path, isolated_home,

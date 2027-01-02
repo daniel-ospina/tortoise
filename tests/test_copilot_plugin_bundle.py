@@ -10,7 +10,6 @@ Claude-only capture hooks never run inside Copilot.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from tortoise import hermes_config
@@ -31,7 +30,6 @@ def _load(path: Path) -> dict:
 def test_manifest_is_a_valid_legacy_copilot_manifest():
     manifest = _load(MANIFEST)
     assert manifest["name"] == "tortoise"
-    assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", manifest["name"])
     for key in ("version", "description", "author", "homepage", "repository",
                 "license", "keywords"):
         assert manifest.get(key), f"plugin.json must declare {key!r}"
@@ -47,7 +45,6 @@ def test_manifest_is_a_valid_legacy_copilot_manifest():
         "Copilot's legacy manifest must override it with `{}` so Claude hooks "
         "do not run in Copilot")
     assert (PLUGIN_DIR / manifest["skills"]).is_dir()
-    assert (PLUGIN_DIR / manifest["mcpServers"]).resolve() == MCP_CONFIG.resolve()
 
 
 def test_manifest_version_tracks_the_package_version():

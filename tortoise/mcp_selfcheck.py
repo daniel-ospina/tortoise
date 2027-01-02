@@ -390,6 +390,7 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
                "OpenCode reads mcp.servers from opencode.json(c)",
                entry_container=("mcp", "servers"), config_format="jsonc",
                entry_adapter="opencode", oauth_auto=True,
+               merge_mode="opencode-v2",
                disable_field="disabled", disable_value=True),
     ),
     # Kiro (kiro.dev/docs/mcp/configuration): workspace `.kiro/settings/mcp.json`,
@@ -2880,6 +2881,18 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
                            _canonical_entry(adapter, entry, shape=shape)))
     if not layers:
         return None, None, read, ENTRY_ABSENT
+    if merge_mode == "opencode-v2":
+        entry: dict = {}
+        origin: dict[str, str] = {}
+        for source, layer in reversed(layers):
+            if len(layer) == 1 and layer.get("disabled") is True:
+                entry["disabled"] = True
+                origin["disabled"] = source
+            else:
+                entry = dict(layer)
+                origin = {field: source for field in layer}
+        entry["_origin"] = origin
+        return origin.get("url") or origin.get("command") or layers[0][0], entry, read, OK
     # ⛔ THE PROJECT-SCOPE `auth` PROHIBITION APPLIES TO A SINGLE LAYER TOO (round 19, P2).
     # `dist/extensions/mcp/config.js` drops a PROJECT entry carrying a credential
     # provider — "auth is only allowed in the global mcp.json" — whether or not a user
