@@ -1345,11 +1345,16 @@ def test_engage_arms_at_most_the_cap_lowest_id_first(monkeypatch):
     monkeypatch.setenv(topo.ARM_CAP_ENV, "3")
     pending = topo.plan(_x64_pool(POOL_5), engage=True)
     assert pending.arm_cap == 3
-    assert pending.armed == ["r1", "r2", "r3"], "ids ascending — name order would arm r5, r1, r3"
+    assert pending.armed == ["r1", "r2", "r3"]
     assert set(pending.changes) == {"r1", "r2", "r3"}, (
         "arming more than the cap is the defect this test exists for: 16 armed vs a cap of 3"
     )
     assert set(pending.over_cap) == {"r5", "r9"}, "the runners the cap withheld must be REPORTED"
+    # ⛔ `POOL_5` names are `r<id>`, so it CANNOT tell id order from name order. A pool whose names
+    # sort opposite their ids does: id order takes {z, y} (=armed ["y","z"]), name order would
+    # take {"x", "y"}. The gate's `arm_ids` sorts `sort -n` on the id.
+    inverted = _x64_pool([(1, "z"), (2, "y"), (3, "x")])
+    assert topo.plan(inverted, engage=True, arm_cap=2).armed == ["y", "z"]
 
 
 @pytest.mark.parametrize("value", [None, "", "all"])
@@ -1361,6 +1366,24 @@ def test_unbounded_engage(monkeypatch, value):
     assert pending.armed == ["r1", "r2", "r3", "r5", "r9"]
     assert pending.arm_cap == "all"
     assert not pending.over_cap
+
+
+def test_the_arm_render_claims_a_bound_only_under_a_numeric_cap(tmp_path: Path):
+    """`at most` is a BOUND claim: under the default `all` the run applies no bound, so the render
+    must not tell an operator about containment that is not there.
+    """
+    fixture = tmp_path / "runners.json"
+    fixture.write_text(json.dumps(MEASURED_2026_11_07))
+    cmd = [sys.executable, str(TOOL), "apply", "--dry-run", "--from-fixture", str(fixture)]
+    unbounded = subprocess.run(cmd, capture_output=True, text=True)
+    assert "at most" not in unbounded.stdout, unbounded.stdout
+    bounded = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        env=dict(__import__("os").environ, **{topo.ARM_CAP_ENV: "3"}),
+    )
+    assert "at most" in bounded.stdout, bounded.stdout
 
 
 def test_the_cap_lever_name_and_default_are_pinned():

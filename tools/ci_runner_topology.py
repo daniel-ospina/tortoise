@@ -1243,8 +1243,8 @@ def _print_human(report: Mapping[str, Any]) -> None:
         print(f"  ⚠️  OWNER-GATED {name}: {why}")
     # ⛔ THE CAP IS ON THE VERDICT'S OWN RENDER. A residual the plan declined to write must be
     # readable from `check`, not only from an `apply` run: the reviewer's finding was that this tool
-    # armed 5.3× the containment a recorded ruling permits, and a silent cap would hide the same
-    # class in the other direction.
+    # armed 5.3× the containment the old cap-3 ruling permitted, and a silent bound would hide the
+    # same class in the other direction whenever an operator configures a numeric cap.
     for name, why in sorted(report.get("over_cap", {}).items()):
         print(f"  ⚠️  OVER-CAP {name}: {why}")
     # ⛔ THE SAME CHANNEL AS `unclassified`, FOR THE ONE CASE WHERE IT MATTERS: a runner whose
