@@ -98,6 +98,19 @@ class _FakeNotion(NotionConnector):
                     and isinstance(flt, dict)
                     and flt.get("value") in ("database", "data_source")):
                 return _search_response([])
+            # A page retrieve (the hydration GET after a list result) returns
+            # the full fixture page object, like the real API does.
+            if method == "GET" and path.startswith("/pages/"):
+                import urllib.parse as _up
+                pid = _up.unquote(path.split("/pages/", 1)[1])
+                for value in self.routes.values():
+                    if callable(value):
+                        continue
+                    results = value.get("results") if isinstance(value, dict) else None
+                    pool = results if isinstance(results, list) else [value]
+                    for item in pool:
+                        if isinstance(item, dict) and item.get("id") == pid:
+                            return dict(item)
             raise NotionAPIError(f"unrouted {method} {path}", status=404)
         result = handler(payload or {}) if callable(handler) else handler
         if isinstance(result, Exception):
@@ -248,6 +261,8 @@ def test_search_pagination_follows_next_cursor() -> None:
 
     fake = _FakeNotion({
         ("POST", "/search"): search,
+        ("GET", "/pages/page-1"): _page("page-1", "First", new),
+        ("GET", "/pages/page-2"): _page("page-2", "Second", new),
         ("GET", "/blocks/page-1/children"): _block_children_response([_para("One")]),
         ("GET", "/blocks/page-2/children"): _block_children_response([_para("Two")]),
     }, days=7)
@@ -606,12 +621,13 @@ def test_workspace_scope_discovers_databases_and_pages() -> None:
             return _search_response([{"object": "database", "id": "db-auto"}])
         return _search_response([_page("page-auto", "Auto Page", edited)])
 
+    row_auto = _page("row-auto", "Row", edited,
+                     parent={"type": "database_id", "database_id": "db-auto"})
     fake = _FakeNotion({
         ("POST", "/search"): search,
-        ("POST", "/data_sources/db-auto/query"): _search_response([
-            _page("row-auto", "Row", edited,
-                  parent={"type": "database_id", "database_id": "db-auto"}),
-        ]),
+        ("POST", "/data_sources/db-auto/query"): _search_response([row_auto]),
+        ("GET", "/pages/page-auto"): _page("page-auto", "Auto Page", edited),
+        ("GET", "/pages/row-auto"): row_auto,
         ("GET", "/blocks/page-auto/children"): _block_children_response([_para("P")]),
         ("GET", "/blocks/row-auto/children"): _block_children_response([_para("R")]),
     }, days=7)
@@ -1214,3 +1230,94 @@ def test_database_query_missing_database_404_is_skipped() -> None:
     }
     conn = _FakeNotion(routes, database_ids=["db-1"])
     assert conn.poll() == []
+
+
+def test_list_discovered_page_properties_are_hydrated_via_page_retrieve() -> None:
+    """2026-12-01 list endpoints return title-only properties: a page retrieve
+    must hydrate the full property set so database columns reach the content."""
+    edited = "2027-01-02T12:00:00.000Z"
+    title_only = _page("row-h", "Row H", edited,
+                       parent={"type": "database_id", "database_id": "db-1"})
+    full = _page("row-h", "Row H", edited,
+                 parent={"type": "database_id", "database_id": "db-1"})
+    full["properties"]["Status"] = {
+        "id": "st", "type": "status", "status": {"name": "Active"}}
+    fake = _FakeNotion({
+        ("POST", "/data_sources/db-1/query"): _search_response([title_only]),
+        ("GET", "/pages/row-h"): full,
+        ("GET", "/blocks/row-h/children"): _block_children_response([]),
+    }, database_ids=["db-1"])
+    item = fake.collect()[0][0]
+    assert "**Status**: Active" in item.content
+    assert any(p == "/pages/row-h" for (_m, p, _b) in fake.calls)
+
+
+def test_truncated_scan_does_not_advance_cursor() -> None:
+    from tortoise.connectors.sync_worker import SyncBatch
+
+    cursor = {"lastEditedTime": "2027-01-01T00:00:00.000Z"}
+
+    page_1 = _page("page-1", "First", "2027-01-02T12:00:00.000Z")
+    page_2 = _page("page-2", "Second", "2027-01-02T13:00:00.000Z")
+
+    def search(payload):
+        flt = (payload.get("filter") or {}).get("value")
+        if flt in ("database", "data_source"):
+            return _search_response([])
+        if payload.get("start_cursor") == "cursor-2":
+            return _search_response([page_2])
+        return _search_response([page_1], next_cursor="cursor-2", has_more=True)
+
+    routes = {
+        ("POST", "/search"): search,
+        ("GET", "/pages/page-1"): page_1,
+        ("GET", "/pages/page-2"): page_2,
+        ("GET", "/blocks/page-1/children"): _block_children_response([_para("One")]),
+        ("GET", "/blocks/page-2/children"): _block_children_response([_para("Two")]),
+    }
+
+    def factory(cfg, **kwargs):
+        return _FakeNotion(routes, **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    batch = adapter.poll(
+        connector={"id": "c", "source_type": "notion", "config": {"max_pages": 1}},
+        cursor=cursor,
+        credential="tok",
+    )
+    assert isinstance(batch, SyncBatch)
+    assert batch.next_cursor is None
+    assert batch.metrics.get("truncated") == 1
+
+    class _Proj:
+        def __init__(self):
+            self.applied: list[dict] = []
+
+        def apply(self, ev):
+            self.applied.append(ev)
+
+    fake = _FakeNotion(routes, max_pages=1, cursor=cursor)
+    proj = _Proj()
+    assert fake.ingest(proj) == 1
+    # Truncated scan: the cursor must stay where it was.
+    assert fake.cursor == cursor
+
+
+def test_scope_id_lists_dedupe_and_cap() -> None:
+    from tortoise.connectors.sync_worker import SyncPermanentError
+
+    conn = NotionConnector(config={"api_key": "k", "page_ids": ["a", "a", "b"]},
+                           allow_env=False)
+    assert conn.page_ids == ["a", "b"]
+    with pytest.raises(ValueError):
+        NotionConnector(
+            config={"api_key": "k", "page_ids": [f"p{i}" for i in range(501)]},
+            allow_env=False)
+    adapter = NotionSyncAdapter()
+    with pytest.raises(SyncPermanentError):
+        adapter.poll(
+            connector={"id": "c", "source_type": "notion",
+                       "config": {"page_ids": [f"p{i}" for i in range(501)]}},
+            cursor=None,
+            credential="tok",
+        )

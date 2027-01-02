@@ -486,8 +486,11 @@ def _page_properties_markdown(page: Mapping[str, Any]) -> str:
     return "## Properties\n\n" + "\n".join(lines)
 
 
-def _as_id_list(value: Any, field: str) -> list[str]:
-    """Coerce a config id scope to a list of ids.
+MAX_SCOPE_IDS = 500
+
+
+def _coerce_id_list(value: Any, field: str) -> list[str]:
+    """Coerce a config id scope to a de-duplicated list of ids.
 
     A bare string (``page_ids: abc-123``) is a single id — iterating it would
     yield one id per character and produce per-character Notion 400s.
@@ -495,11 +498,29 @@ def _as_id_list(value: Any, field: str) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        stripped = value.strip()
-        return [stripped] if stripped else []
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [str(item).strip() for item in value if str(item).strip()]
-    raise ValueError(f"notion connector: {field} must be a list of ids or a single id string")
+        items = [value]
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items = list(value)
+    else:
+        raise ValueError(
+            f"notion connector: {field} must be a list of ids or a single id string")
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        raw = str(item).strip()
+        if raw and raw not in seen:
+            seen.add(raw)
+            out.append(raw)
+    return out
+
+
+def _as_id_list(value: Any, field: str) -> list[str]:
+    out = _coerce_id_list(value, field)
+    if len(out) > MAX_SCOPE_IDS:
+        raise ValueError(
+            f"notion connector: {field} has {len(out)} ids; the cap is "
+            f"{MAX_SCOPE_IDS} per connector")
+    return out
 
 
 @dataclass(frozen=True)
@@ -587,6 +608,11 @@ class NotionConnector:
         self.api = api
         self._sleep = sleep_fn or time.sleep
         self._children_cache: dict[str, list[dict]] = {}
+        # Set when any discovery leg could not be walked to completion (the
+        # max_pages bound or a malformed has_more cursor). Callers must not
+        # advance the committed cursor after a truncated scan — unfetched
+        # results behind the cursor would be skipped forever.
+        self._scan_truncated = False
 
     # ── HTTP ────────────────────────────────────────────────────────
 
@@ -705,12 +731,17 @@ class NotionConnector:
                 return
             next_cursor = data.get("next_cursor")
             if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                # A has_more response without a usable cursor cannot be walked
+                # to completion — treat like a truncation so the cursor is not
+                # advanced past unfetched results.
+                self._scan_truncated = True
                 return
             seen_cursors.add(next_cursor)
             cursor = next_cursor
             page_count += 1
             if page_count >= self.max_pages:
                 logger.warning("Notion pagination hit max_pages=%d; truncating", self.max_pages)
+                self._scan_truncated = True
                 return
 
     # ── Cursor ──────────────────────────────────────────────────────
@@ -810,7 +841,32 @@ class NotionConnector:
         candidates: list[tuple[dict, str]] = []
         seen: set[str] = set()
 
-        def _add(page: Mapping[str, Any], source_kind: str) -> None:
+        def _hydrate(page: Mapping[str, Any]) -> dict | None:
+            """Fetch the full page object for a list result.
+
+            Under API version 2026-12-01, Search and Query-a-data-source return
+            ONLY the title property unless filter_properties is passed; a page
+            retrieve returns all properties. Database columns must be hydrated
+            or property edits never reach the rendered content/digest.
+            """
+            page_id = str(page.get("id") or "")
+            if not page_id:
+                return None
+            safe = urllib.parse.quote(page_id, safe="")
+            try:
+                full = self._request("GET", f"/pages/{safe}")
+            except NotionAPIError as exc:
+                if exc.status == 404:
+                    logger.warning("Notion page not found: %s", page_id)
+                    return None
+                raise
+            if not isinstance(full, dict) or not full.get("id"):
+                return None
+            merged = dict(page)
+            merged.update(full)
+            return merged
+
+        def _add(page: Mapping[str, Any], source_kind: str, *, hydrate: bool = True) -> None:
             page_id = page.get("id")
             if not isinstance(page_id, str) or not page_id or page_id in seen:
                 return
@@ -818,6 +874,11 @@ class NotionConnector:
                 return
             if not self._is_newer(page, since_dt):
                 return
+            if hydrate:
+                full = _hydrate(page)
+                if full is None:
+                    return
+                page = full
             seen.add(page_id)
             candidates.append((dict(page), source_kind))
 
@@ -847,7 +908,7 @@ class NotionConnector:
                         continue
                     raise
                 if isinstance(page, dict) and page.get("id"):
-                    _add(page, NOTION_SOURCE_KIND_PAGE)
+                    _add(page, NOTION_SOURCE_KIND_PAGE, hydrate=False)
         elif not explicit_scope:
             body = {
                 "filter": {"property": "object", "value": "page"},
@@ -906,6 +967,7 @@ class NotionConnector:
         if not self.api_key:
             return [], None
         self._children_cache = {}
+        self._scan_truncated = False
         since_dt = self._since_datetime()
         candidates = self._page_candidates(since_dt)
         collected: list[CollectedPage] = []
@@ -1016,7 +1078,10 @@ class NotionConnector:
         for ev in events:
             proj.apply(ev)
             count += 1
-        self._advance_cursor(newest_iso)
+        if self._scan_truncated:
+            logger.warning("Notion scan truncated; leaving the cursor unchanged")
+        else:
+            self._advance_cursor(newest_iso)
         return count
 
 
@@ -1063,7 +1128,11 @@ class NotionSyncAdapter:
         cfg["api_key"] = api_key
         if cursor:
             cfg["cursor"] = dict(cursor)
-        notion = self._factory(cfg, sleep_fn=self._sleep, allow_env=False)
+        try:
+            notion = self._factory(cfg, sleep_fn=self._sleep, allow_env=False)
+        except ValueError:
+            # Invalid/oversized scope config is a permanent refusal, not a retry.
+            raise SyncPermanentError("notion_invalid_config") from None
         try:
             collected, newest_iso = notion.collect()
         except NotionAPIError as exc:
@@ -1105,9 +1174,18 @@ class NotionSyncAdapter:
                                    else "page"),
                 },
             ))
-        next_cursor = {"lastEditedTime": newest_iso} if newest_iso else None
+        truncated = bool(getattr(notion, "_scan_truncated", False))
+        # A truncated scan must NOT advance the committed cursor: unfetched
+        # results would sit behind the new cursor and be skipped forever.
+        next_cursor = (
+            {"lastEditedTime": newest_iso}
+            if newest_iso and not truncated else None
+        )
+        metrics: dict[str, Any] = {"scanned": len(collected), "emitted": len(items)}
+        if truncated:
+            metrics["truncated"] = 1
         return SyncBatch(
             items=tuple(items),
             next_cursor=next_cursor,
-            metrics={"scanned": len(collected), "emitted": len(items)},
+            metrics=metrics,
         )
