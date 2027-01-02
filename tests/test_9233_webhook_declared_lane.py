@@ -1116,17 +1116,22 @@ _REQUIRED_REFUSALS = frozenset({
     "DirectCacheWriteRefused", "CoordinationUnavailable",
 })
 
-#: The names that catch (near-)everything, refusals included.
-_BROAD_NAMES = frozenset({
-    "Exception", "BaseException", "ExceptionGroup", "BaseExceptionGroup",
-})
+#: The names that catch (near-)everything, REFUSALS INCLUDED. The exception
+#: GROUP names are deliberately NOT here: a plain refusal is not an
+#: `ExceptionGroup`, so `except ExceptionGroup: ...` lets it fall through to the
+#: next clause — treating it as broad would credit a later swallowing handler.
+_BROAD_NAMES = frozenset({"Exception", "BaseException"})
 
 #: Every ANCESTOR class name of each refusal class (derived from the imported
 #: classes, never a hand-typed list): `except RuntimeError:` (or `except
 #: Exception:`) catches the refusal too, so a catcher that names an ancestor is
-#: treated as a catcher of that refusal — it must bare-raise to be armed.
+#: treated as a catcher of that refusal — it must bare-raise to be armed. Only
+#: `BaseException` subclasses count: `object` is in every MRO but catching it is
+#: a `TypeError`, not a catch.
 _REFUSAL_ANCESTORS: dict[str, frozenset[str]] = {
-    cls.__name__: frozenset(base.__name__ for base in cls.__mro__[1:])
+    cls.__name__: frozenset(
+        base.__name__ for base in cls.__mro__[1:]
+        if isinstance(base, type) and issubclass(base, BaseException))
     for cls in (DirectCacheWriteRefused, CoordinationUnavailable)
 }
 
@@ -1394,12 +1399,12 @@ def _has_bare_raise(stmts) -> bool:
 
 def _is_broad_handler(handler: ast.ExceptHandler,
                       aliases: dict[str, str] | None = None) -> bool:
-    """Does this clause catch (near-)everything, refusals included?
+    """Does this clause catch (near-)everything, REFUSALS included?
 
-    A bare `except:`, `except Exception`, `except BaseException`, the exception
-    GROUP names, and a tuple that contains any of them (`except (Exception,
-    OSError):`) — including attribute spellings, nested tuples, and aliased
-    imports (`aliases`).
+    A bare `except:`, `except Exception`, `except BaseException`, and a tuple
+    that contains any of them (`except (Exception, OSError):`) — including
+    attribute spellings, nested tuples, and aliased imports (`aliases`). The
+    exception GROUP names are not broad here: they do not catch a plain refusal.
     """
     if handler.type is None:
         return True
@@ -1435,6 +1440,18 @@ def _with_ancestor_ids(fn: ast.AST) -> set[int]:
     return ids
 
 
+def _write_path_call_ids(stmts, write_path) -> set[int]:
+    """Ids of the write-path calls (`_run` or a derived writer) in a block."""
+    ids: set[int] = set()
+    for stmt in stmts:
+        for child in ast.walk(stmt):
+            if (isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Name)
+                    and child.func.id in write_path):
+                ids.add(id(child))
+    return ids
+
+
 def _swallowing_write_path_handlers(
         tree: ast.Module) -> tuple[list[str], frozenset[str]]:
     """Write-path try blocks that swallow a required refusal."""
@@ -1445,18 +1462,33 @@ def _swallowing_write_path_handlers(
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         inside_with = _with_ancestor_ids(fn)
+        protected: set[int] = set()
         for node in ast.walk(fn):
+            if isinstance(node, ast.Try | ast.TryStar):
+                protected |= _try_body_ids(node)
             if not isinstance(node, ast.Try | ast.TryStar):
                 continue
-            if not (_call_names(node.body) & write_path):
+            call_ids = _write_path_call_ids(node.body, write_path)
+            if not call_ids:
                 continue        # not a write-path handler
             # `except*` wraps a plain refusal in an ExceptionGroup, so a bare
-            # `raise` there is NOT the refusal the upstream arms catch; a try
-            # under a `with` can have its re-raise suppressed on exit.
+            # `raise` there is NOT the refusal the upstream arms catch; a `with`
+            # (around the try OR around the write inside it) can have the
+            # refusal suppressed on exit.
             if (isinstance(node, ast.TryStar)
                     or id(node) in inside_with
+                    or bool(call_ids & inside_with)
                     or _try_finally_exits(node)
                     or _unarmed_refusals(node.handlers, aliases)):
+                offenders.append(f"{fn.name}:{node.lineno}")
+        # A write-path call wrapped in a `with` and sitting in NO try body at
+        # all: the context manager can suppress the refusal with no arm anywhere.
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in write_path
+                    and id(node) in inside_with
+                    and id(node) not in protected):
                 offenders.append(f"{fn.name}:{node.lineno}")
     return offenders, write_path
 
@@ -1526,7 +1558,7 @@ def test_every_dispatch_write_is_refusal_armed():
         for node in ast.walk(dispatch)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
         and node.func.id in {"_mark_failed", "_mark_delivered", "_run"}
-        and id(node) not in guarded
+        and (id(node) not in guarded or id(node) in inside_with)
     ]
     assert not unguarded, (
         "a dispatch write is outside every refusal-armed try: an ordinary "
@@ -1932,6 +1964,49 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    except Refused:\n"
         "        pass\n")
     assert _swallowing_write_path_handlers(assign_alias)[0] == ["caller:6"]
+
+    # An exception-GROUP clause does NOT catch a plain refusal, so an arm there
+    # lets the refusal fall through to the following swallowing clause.
+    group_arm_then_swallow = ast.parse(
+        prefix + "    except ExceptionGroup:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(group_arm_then_swallow)[0] == [
+        "caller:5"]
+    # ... and `object` is not a catchable exception class at all (`TypeError`).
+    object_arm_then_swallow = ast.parse(
+        prefix + "    except object:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(object_arm_then_swallow)[0] == [
+        "caller:5"]
+    # A group clause alone is NOT a swallow: the plain refusal propagates out.
+    group_swallow = ast.parse(
+        prefix + "    except ExceptionGroup:\n        pass\n")
+    assert _swallowing_write_path_handlers(group_swallow)[0] == []
+
+    # A suppressing context manager around the WRITE (inside an armed try, or
+    # with no try at all) swallows the refusal before/without the arm.
+    with_around_write = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n".rstrip() +
+        "\n" +
+        "def caller2(proj):\n"
+        "    try:\n"
+        "        with contextlib.suppress(Exception):\n"
+        "            writer(proj)\n"
+        "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(with_around_write)[0] == [
+        "caller2:10"]
+    with_around_write_no_try = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    with contextlib.suppress(Exception):\n"
+        "        writer(proj)\n")
+    assert _swallowing_write_path_handlers(with_around_write_no_try)[0] == [
+        "caller:6"]
 
     # A broad clause BEFORE the arm swallows the refusal at runtime.
     wrong_order = ast.parse(
