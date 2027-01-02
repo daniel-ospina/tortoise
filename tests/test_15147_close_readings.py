@@ -818,9 +818,10 @@ def test_support_drift_matches_only_affected_claim_ids(sdk):
         "(:Subject {id:'direct'})-[:NAND]->(o), "
         "(op:Point {is_operator:true})-[:IMPL]->(o), "
         "(op)-[:IMPL]->(:Event {id:'input'}), "
+        "(:Object {id:'standalone-option'})-[:consideredIn]->(d), "
         "(:Point {name:'unrelated'})-[:consideredIn]->(d)"
     )
-    for claim_id in ("option", "direct", "input"):
+    for claim_id in ("standalone-option", "option", "direct", "input"):
         assert _decisions(graph, {claim_id}) == {"decision": "closed"}
     assert _decisions(graph, {"unrelated"}) == {}
 

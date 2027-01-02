@@ -1008,6 +1008,30 @@ def test_local_graph_and_sqlite_corruption_and_dual_store_agreement(tmp_path):
         sdk.close()
 
 
+_LEDGER_COLUMNS = ("graph_id", "receipt_id", "window", "schema_version", "payload_json", "ingested_at")
+
+
+@pytest.mark.parametrize("missing", _LEDGER_COLUMNS)
+def test_empty_sqlite_ledger_missing_column_rejects_before_writes(tmp_path, missing):
+    ledger = tmp_path / "incomplete.sqlite"
+    columns = ", ".join(f"{name} TEXT" for name in _LEDGER_COLUMNS if name != missing)
+    with sqlite3.connect(ledger) as conn:
+        conn.execute(f"CREATE TABLE outcome_sink_receipts ({columns})")
+
+    sdk = _make_local_sdk(tmp_path, "incomplete-ledger")
+    try:
+        calls = []
+        sink = osink.OutcomeSink(
+            graph_id=resolve_graph_scope(sdk), sdk=sdk, store_path=ledger, writer=calls.append,
+        )
+        with pytest.raises(osink.OutcomeSinkCorruptionError):
+            sink.ingest(_payload())
+        assert calls == []
+        assert sdk._get_proj().g.query("MATCH (e:Event) RETURN count(e)").result_set == [[0]]
+    finally:
+        sdk.close()
+
+
 def test_sqlite_mixed_case_ledger_replay_returns_duplicate_without_writing(
     tmp_path, monkeypatch,
 ):
