@@ -713,6 +713,89 @@ def test_goal_linked_through_reversed_operator_input_faults_in(journal_sdk, monk
     assert [g["id"] for g in faulted["affected_goals"]] == [goal]
 
 
+def test_evicting_only_operator_preserves_resident_endpoint_measured_support(
+    journal_sdk, monkeypatch,
+):
+    """When only the operator is evicted, resident endpoints keep measured EP state (#18042 P2)."""
+    sdk = journal_sdk
+    goal = sdk.create_entity(
+        "object", "Resident measured goal", objectKind="core:goal",
+    )["node"]["id"]
+    dec = sdk.create_entity("event", "Pick", eventKind="decision")["node"]["id"]
+    opt = sdk.create_entity("object", "Option", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("consideredIn", opt, dec)
+    op = sdk.link_entities("supports", goal, opt, operator=True, direction="->")
+    sdk._compute_confidence(require_calibration=False)
+    from tortoise.sense_making import decision_argument_graph
+
+    healthy = decision_argument_graph(sdk, dec)
+    healthy_goal = next(n for n in healthy["nodes"] if n["id"] == goal)
+    healthy_edge = next(e for e in healthy["edges"] if e["operator_id"] == op["id"])
+    assert healthy_goal["ep_state"] == "measured"
+    assert healthy_goal["belief"] == pytest.approx(0.5)
+    assert healthy_edge["signal_label"] == "Supports"
+    assert healthy_edge["argument_weight"] == pytest.approx(0.5)
+
+    # Evict ONLY the operator node; both goal and option stay hot in FalkorDB.
+    _evict_from_falkor(sdk, [op["id"]])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+
+    faulted = decision_argument_graph(sdk, dec)
+    faulted_goal = next(n for n in faulted["nodes"] if n["id"] == goal)
+    faulted_edge = next(e for e in faulted["edges"] if e["operator_id"] == op["id"])
+    assert faulted_goal["ep_state"] == "measured"
+    assert faulted_goal["belief"] == pytest.approx(0.5)
+    assert faulted_edge["signal_label"] == "Supports"
+    assert faulted_edge["argument_weight"] == pytest.approx(0.5)
+    assert faulted["residency"] == "faulted-in"
+
+
+def test_primed_complete_cache_refreshes_partial_status_when_option_missing_and_record_incomplete(
+    journal_sdk, monkeypatch,
+):
+    """Missing-option path must not short-circuit the fresh partial declaration read (#18042 P1)."""
+    from tortoise.sense_making import decision_argument_graph
+    from tortoise.sense_making_health import declaration_is_partial, projection_status
+
+    sdk = journal_sdk
+    ids = _seed_decision(sdk)
+    ranking = sdk._rank_options(ids["decision"])
+    assert ids["opt_b"] in {r["option_id"] for r in ranking["options"]}
+
+    # Prime the short-TTL declaration cache as COMPLETE before eviction.
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    primed = projection_status(sdk=sdk, org={"org_id": "test_18042"})
+    assert primed["healthy"] is True
+    assert primed["partial_cache"] is False
+
+    # Evict both options and claim, declare partial residency, and also strip
+    # opt_b from the durable journal so the record cannot restore the full menu.
+    _evict_from_falkor(sdk, [ids["opt_a"], ids["opt_b"], ids["claim"]])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+    journal = Path(sdk._event_log_path)
+    kept = [
+        line for line in journal.read_text(encoding="utf-8").splitlines()
+        if line.strip() and ids["opt_b"] not in line
+    ]
+    journal.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    monkeypatch.setattr(sdk, "_rank_options", lambda _did, **_kw: ranking)
+
+    graph = decision_argument_graph(sdk, ids["decision"])
+    assert {o["option_id"] for o in graph["options"]} == {ids["opt_a"]}
+    assert declaration_is_partial(sdk, fresh=True) is True
+    # The route's immediate post-read projection_status call must see PARTIAL,
+    # never the stale primed COMPLETE entry.
+    status = projection_status(sdk=sdk, org={"org_id": "test_18042"})
+    assert status == {
+        "healthy": False,
+        "cache_degraded": False,
+        "partial_cache": True,
+        "reason": "eviction_partial_cache",
+    }
+
+
 def test_neutralized_option_goal_edge_stays_excluded_on_the_record_arm(
     journal_sdk, monkeypatch,
 ):

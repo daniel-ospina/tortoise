@@ -5625,12 +5625,17 @@ def _decision_argument_graph_impl(
                 # The hot cache stays the first source; the record fills gaps.
                 opt_meta = {**rec_opt_meta, **opt_meta}
                 record_used = True
+    # Refresh the residency declaration unconditionally (never short-circuited
+    # by decision_from_record, missing_opt_ids, or record availability): when
+    # projection_status primed a short-TTL COMPLETE entry just before eviction,
+    # the route's post-read projection_status call must still observe PARTIAL
+    # even when the record cannot restore every option (#18042).
+    cache_is_partial = _record_declaration_partial(sdk)
     # A declared PARTIAL cache cannot prove its own answer complete (§17.3), so
     # the record fills the whole argument neighbourhood rather than only the
     # gaps a hit count happened to reveal.
     needs_record_graph = record is not None and (
-        decision_from_record or bool(missing_opt_ids)
-        or _record_declaration_partial(sdk)
+        decision_from_record or bool(missing_opt_ids) or cache_is_partial
     )
 
     # Depth-2 epistemic neighbourhood touching options & decision node (operators & direct IMPL/NAND/coherence)
@@ -5640,6 +5645,7 @@ def _decision_argument_graph_impl(
     hop_frontier = list(dict.fromkeys([*visible_opt_ids, resolved_did]))
     visited_hop = set(hop_frontier)
     raw_edge_records: list[dict[str, Any]] = []
+    record_endpoint_ids: set[str] = set()
 
     for _depth in range(2):
         if not hop_frontier:
@@ -5837,7 +5843,10 @@ def _decision_argument_graph_impl(
                 if key in existing:
                     continue
                 existing.add(key)
+                rec["_from_record"] = True
                 raw_edge_records.append(rec)
+                record_endpoint_ids.add(rec["from_id"])
+                record_endpoint_ids.add(rec["to_id"])
                 record_used = True
                 for nid in (rec["from_id"], rec["to_id"]):
                     if nid not in visited_hop:
@@ -5865,11 +5874,47 @@ def _decision_argument_graph_impl(
                     record_used = True
             mit_by_op = merged_mits
 
+    # Preserve live resident node state (including derived EP confidence) for
+    # endpoints of record-recovered edges that are still hot in FalkorDB — e.g.
+    # when only the operator node was evicted (#18042 review P2).
+    hot_nodes_by_id: dict[str, dict[str, Any]] = {}
+    for rec in raw_edge_records:
+        if rec.get("_from_record"):
+            continue
+        sid, tid = rec["from_id"], rec["to_id"]
+        if sid not in hot_nodes_by_id:
+            hot_nodes_by_id[sid] = _project_node(
+                rec["from_props"], rec["from_labels"], registry=registry
+            )
+        if tid not in hot_nodes_by_id:
+            hot_nodes_by_id[tid] = _project_node(
+                rec["to_props"], rec["to_labels"], registry=registry
+            )
+    resident_endpoints: dict[str, dict[str, Any]] = {}
+    if record_endpoint_ids:
+        unresolved_rec_endpoints = sorted(record_endpoint_ids - set(hot_nodes_by_id))
+        if unresolved_rec_endpoints:
+            resident_endpoints = _ro_resolve_batch(
+                g, unresolved_rec_endpoints, registry=registry, visibility=visibility,
+            )
+
     excluded_arg_ids = set(visible_opt_ids) | {resolved_did}
     for rec in raw_edge_records:
         sid, tid = rec["from_id"], rec["to_id"]
-        snode = _project_node(rec["from_props"], rec["from_labels"], registry=registry)
-        tnode = _project_node(rec["to_props"], rec["to_labels"], registry=registry)
+        if rec.get("_from_record"):
+            snode = (
+                hot_nodes_by_id.get(sid)
+                or resident_endpoints.get(sid)
+                or _project_node(rec["from_props"], rec["from_labels"], registry=registry)
+            )
+            tnode = (
+                hot_nodes_by_id.get(tid)
+                or resident_endpoints.get(tid)
+                or _project_node(rec["to_props"], rec["to_labels"], registry=registry)
+            )
+        else:
+            snode = hot_nodes_by_id[sid]
+            tnode = hot_nodes_by_id[tid]
         if snode["is_terminal"] or tnode["is_terminal"]:
             continue
         if sid not in excluded_arg_ids and sid not in arg_nodes_by_id:
