@@ -1369,11 +1369,14 @@ const secureAttr = () => (isLocal() ? '' : '; Secure')
 // carries the #1909 denied-provider fragment. A live token fragment must NEVER
 // be forwarded from here — under the BFF no fragment carries a credential, and
 // forwarding one would reintroduce the #1566 drop/loop.
-function bounceToAuth(search = "", hash = "") {
+function bounceToAuth(search = window.location.search, hash = "") {
   // #3930: carry the requested pathname (+ query) as /auth's `next`, so a
   // signed-out deep link returns to the page asked for. Path-only, same-origin
   // by construction — `authBounceTarget` reads this document's own pathname and
-  // the /auth page re-validates it against the mirrored allowlist.
+  // the /auth page re-validates it against the mirrored allowlist. The query
+  // defaults to this document's own search (#18102): the focus-401 and logout
+  // callers pass no arguments, and dropping it loses `?view=billing` and the
+  // Stripe `?session_id=` handoff across the bounce.
   window.location.replace(
     authBounceTarget({ pathname: window.location.pathname, hash: window.location.hash, search, errorHash: hash }),
   )

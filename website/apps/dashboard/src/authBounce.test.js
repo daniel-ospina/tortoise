@@ -293,6 +293,21 @@ test('both Billing links survive sign-in without forwarding arbitrary fragments'
   assert.equal(billingReturnHash({ pathname: '/team', search: '?session_id=abc' }), '')
 })
 
+test('a no-argument bounce keeps the document query', () => {
+  // The focus-401 and logout callers bounce with no arguments; the query must
+  // still ride as next, or `/team?view=billing` lands on Overview after
+  // signing in again (the dashboard skips its first hash sync).
+  const bounce = new Function('window', 'authBounceTarget',
+    functionBody(mainJsx, 'bounceToAuth') + '; return bounceToAuth')
+  let result
+  bounce({ location: { pathname: '/team', search: '?view=billing', hash: '', replace: url => { result = url } } }, authBounceTarget)()
+  assert.equal(nextOf(result), '/team?view=billing')
+  assert.equal(
+    billingReturnHash(new URL(nextOf(result), 'https://app.premiselabs.co')),
+    '#/settings/billing',
+  )
+})
+
 test('a Billing bounce keeps the Stripe return handoff on the same document', () => {
   // `/team?session_id=…` is the checkout return; if it also carries a Billing
   // fragment the destination must still name Billing AND keep the session id,
