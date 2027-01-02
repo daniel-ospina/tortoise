@@ -79,9 +79,8 @@ def _graph_handle(graph_uri: str | None, graph_name: str):
     `_count_graph`:
 
     * a Cypher read on a MISSING graph CREATES an empty one (verified on
-      FalkorDB 4.20.4 — see `tortoise/hosted_backup.py::_await_restore_copy_settled`,
-      which never queries a name `GRAPH.LIST` does not hold for exactly this
-      reason), so a scan must not touch an unverified name at all;
+      FalkorDB 4.20.4), so a scan must verify the name with `GRAPH.LIST`
+      before querying it;
     * "I read a graph with no nodes" and "I read nothing" are the two states
       this tool exists to keep apart, and the second one is not a CLEAN.
 

@@ -7,8 +7,8 @@
 # <testcase> (passed OR skipped) or the run reds, naming the one that
 # vanished. Supersets are fine — new marked tests need no edit.
 #
-# WHAT IS IN THE 72 ENTRIES — two kinds, and they assert different things:
-#   * 37 are real test nodeids (`path::test_name`): that test is still COLLECTED.
+# WHAT IS IN THE 70 ENTRIES — two kinds, and they assert different things:
+#   * 35 are real test nodeids (`path::test_name`): that test is still COLLECTED.
 #   * 35 are module-level collection-abort markers, spelled `path::dotted.module`
 #     (pytest's synthetic <testcase> with an empty classname). Each pins that the
 #     module STILL ABORTS AT COLLECTION in this lane. THREE gate families produce
@@ -34,15 +34,12 @@
 #   by class (their skip IS their expected state), so only a real test counts
 #   against the budget.
 #
-# PROVENANCE (regenerate, never hand-edit): the 72 entries are the junitxml
-# <testcase> set of CI run 35518962357 (head fd23a4033), job
-# test-d14-hosted-api, artifact junit-d14.xml, with its single
-# `test_onboarding_state_split.py` marker REPLACED BY the four
-# `test_onboarding_state_split_*` markers #6133 added (they postdate that run,
-# so 72 = the run's 69, minus that one marker, plus these four). Restore the
-# single marker once a d14 run has regenerated this file. Reconstructed with
-# tools/skip-guard.py's own `reconstruct_nodeid`, so the spelling cannot diverge
-# from what the guard compares against.
+# PROVENANCE (regenerate, never hand-edit): CI run 35518962357 (fd23a4033),
+# test-d14-hosted-api, artifact junit-d14.xml. The onboarding module split
+# (#6133) replaced one collection marker with four. For #8828 the
+# test_fork_slot_wedge_3845.py rows were regenerated from local embedded_only
+# xunit1 results at 434cfbbe5f0d using tools/skip-guard.py's reconstruct_nodeid.
+# The snapshot and append-only restart cases replace four copy fallback cases.
 # Regenerate by re-running the d14 job and extracting its junit, NOT with
 # `--emit-manifest`: that flag runs `--collect-only`, which emits NOTHING for a
 # module that aborts at collection, so it would silently drop all 35 markers and
@@ -85,13 +82,11 @@ tests/test_fork_slot_wedge_3845.py::TestForkRefusalDetection::test_unrelated_cop
 tests/test_fork_slot_wedge_3845.py::TestForkSlotRecovery::test_a_snapshot_child_is_never_killed
 tests/test_fork_slot_wedge_3845.py::TestForkSlotRecovery::test_hung_module_fork_child_is_killed_and_the_next_copy_succeeds
 tests/test_fork_slot_wedge_3845.py::TestForkSlotRecovery::test_no_embedded_socket_means_no_recovery_attempt
-tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_fork_free_promotion_refuses_a_non_empty_destination
-tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_retry_exhaustion_surfaces_a_wedge_so_the_fallback_engages
-tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_unrecoverable_wedge_promotes_fork_free_without_lying
-tests/test_fork_slot_wedge_3845.py::TestRestoreSurvivesWedge::test_wedged_slot_is_released_and_reported_distinctly
 tests/test_fork_slot_wedge_3845.py::TestScannerIsWidthIndependent::test_a_long_titled_child_is_visible_at_a_narrow_width
 tests/test_fork_slot_wedge_3845.py::TestTitleWaitIsStillStrict::test_a_command_line_that_only_mentions_the_title_does_not_pass
 tests/test_fork_slot_wedge_3845.py::TestTitleWaitIsStillStrict::test_an_untitled_child_still_fails_the_wait
+tests/test_fork_slot_wedge_3845.py::test_restore_avoids_fork_and_survives_restart[append-only]
+tests/test_fork_slot_wedge_3845.py::test_restore_avoids_fork_and_survives_restart[snapshot]
 tests/test_hosted_api.py::test_make_sdk_concurrent_first_calls_single_anchor
 tests/test_hosted_api.py::test_make_sdk_rebinds_stale_anchor
 tests/test_hosted_api.py::test_make_sdk_reuses_healthy_anchor

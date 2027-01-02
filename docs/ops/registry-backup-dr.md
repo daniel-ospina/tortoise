@@ -1964,7 +1964,7 @@ keep claiming to be dead.
 
 ### Recovering a restore or import
 
-Before rollout verify the [application permissions](../infra-runbook.md) and capacity for both versions. Keep all three keys in the same database and transaction domain. Exercise a concurrent edit, lost reply and restart on disposable data with the deployed engine and persistence settings. The swap read bound remains `TORTOISE_RESTORE_SWAP_TIMEOUT_S`. The obsolete copy settlement setting has no effect.
+Before rollout verify the [application permissions](../infra-runbook.md) and capacity for both versions. Keep all three keys in the same database and transaction domain. Exercise a concurrent edit, lost reply and restart on disposable data with the deployed engine and persistence settings. The swap read bound remains `TORTOISE_RESTORE_SWAP_TIMEOUT_S`. The retired `TORTOISE_RESTORE_SWAP_SETTLE_S` setting has no effect.
 
 1. On a swap error, pause writers, imports and restores for the affected graph. Save the attempt's exact live, staging (`:_restore_`) and rollback (`:_pre_restore_`) names from the error or server logs. Wait for the original connection to finish. Use `EXISTS` or `GRAPH.LIST` before queries, since reading a missing graph can create it. Compare actual IDs, properties and edges with the authenticated archive and known previous data. Counts alone cannot prove a swap.
 2. If staging remains and rollback is absent, check the original live data for competing writes. If staging is gone and rollback exists, verify the replacement under live and the old data under rollback. A first restore has no previous version. A missing success stamp does not establish failure. Reconcile indexes and metadata before reopening traffic. Never replay an ambiguous request automatically.
