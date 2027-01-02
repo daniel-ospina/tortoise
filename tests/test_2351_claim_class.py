@@ -1283,10 +1283,11 @@ def test_supersede_repoint_survives_a_far_endpoint_with_no_id(lane):
 
     The 2a-DIRECT traversal is unlabelled, so a raw/legacy node without an
     ``id`` property reaches the door (``ep.py``'s Batch-3 NULL guard exists for
-    that shape). Pre-fix such a row simply failed the MERGE and was deleted; the
-    guard must not turn it into a ``TypeError`` on a sorted set of mixed types
-    — a traceback aborting a supersede the guard is not about (#10195 review
-    P3's lesson, one arm over).
+    that shape). The guard must not turn it into a ``TypeError`` on a sorted set
+    of mixed types — a traceback aborting a supersede the guard is not about
+    (#10195 review P3's lesson, one arm over). Since #18001 an unresolvable far
+    endpoint preserves the old edge instead of deleting it without a destination
+    (see test_18001_supersede_structural_edges.py).
     """
     old = lane._create_point("statement", "computed v1",
                             claim_class="derived")["id"]
@@ -1301,7 +1302,12 @@ def test_supersede_repoint_survives_a_far_endpoint_with_no_id(lane):
     lane._supersede_point(old, new)  # must not raise
 
     assert _props(lane, new).get("status") == "live"
-    assert _direct_rows(lane, old) == []
+    old_rows = _direct_rows(lane, old)
+    assert len(old_rows) == 1, old_rows
+    assert old_rows[0][0] is None
+    assert old_rows[0][1] == "IMPL"
+    assert old_rows[0][3] == old
+    assert _direct_rows(lane, new) == []
 
 
 def test_supersede_repoint_survives_a_unhashable_stored_direction(lane):
