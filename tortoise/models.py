@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import os
+import urllib.parse
 import urllib.request
 from typing import Protocol, runtime_checkable
 
@@ -127,7 +128,8 @@ class OpenAICompatModel:
     def __init__(self, *, id: str, base_url: str, api_key_env: str | None = "OPENAI_API_KEY",
                  temperature: float = 0.0, timeout: int = 60,
                  response_format: dict | None | object = _UNSET,  # noqa: RUF036
-                 max_tokens: int | None = None):
+                 max_tokens: int | None = None, disable_reasoning: bool = False,
+                 venice_parameters: dict | None = None):
         # api_key_env=None → no Authorization header.
         self.id = id
         self.base_url = base_url.rstrip("/")
@@ -142,6 +144,8 @@ class OpenAICompatModel:
         self.response_format = (
             {"type": "json_object"} if response_format is _UNSET else response_format)
         self.max_tokens = max_tokens
+        self.disable_reasoning = disable_reasoning
+        self.venice_parameters = None if venice_parameters is None else dict(venice_parameters)
         # #2185: additive usage-capture seam (no-op unless the harness sets
         # it). NO last_* mirrors on this class — it is shared with the product
         # paths (sdk.py/ingest.py/mining.py) and the eval owns its metering.
@@ -160,6 +164,15 @@ class OpenAICompatModel:
             req["response_format"] = self.response_format
         if self.max_tokens is not None:
             req["max_tokens"] = self.max_tokens
+        # Capture and the eval reader supply an endpoint without a provider name.
+        if urllib.parse.urlsplit(self.base_url).hostname == "api.venice.ai":
+            params = dict(self.venice_parameters or {})
+            params.setdefault("include_venice_system_prompt", False)
+            if self.disable_reasoning:
+                params["disable_thinking"] = True
+            req["venice_parameters"] = params
+        elif self.venice_parameters is not None:
+            req["venice_parameters"] = self.venice_parameters.copy()
         return req
 
     @staticmethod
