@@ -807,6 +807,8 @@ def test_close_reading_sub_writes_skip_the_connection_advisory(sdk):
 
 
 def test_support_moves_preserve_selection_and_reuse_close_readings(sdk, tmp_path):
+    from tortoise import event_store
+    from tortoise.agent_permissions import agent_visibility
     from tortoise.ep_visibility import VisibilityFrame, ep_visibility_scope
 
     def movements():
@@ -825,8 +827,9 @@ def test_support_moves_preserve_selection_and_reuse_close_readings(sdk, tmp_path
     evidence = sdk._create_point("statement", "Audit confirms other supplier qualifies")["id"]
     sdk._set_point_baseline(evidence, 90, 1, source="set-by-author")
     sdk._create_operator("IMPL", evidence, [b])
-    sdk._dream(mode="local", require_calibration=False)
-    first, = movements()
+    with ep_visibility_scope(agent_visibility(None, "g", "read", capabilities=["read", "write"])):
+        sdk._dream(mode="local", require_calibration=False)
+        first, = movements()
     payload = first["payload"]
     assert payload["id"] == decision
     assert payload["leader_before"] == a and payload["leader_now"] == b
@@ -837,7 +840,12 @@ def test_support_moves_preserve_selection_and_reuse_close_readings(sdk, tmp_path
     assert set(payload["reading_ids"]) == {r["eventId"] for r in readings.values()}
     assert "CommitmentSupport" not in (tmp_path / "journal.jsonl").read_text()
 
-    with ep_visibility_scope(VisibilityFrame(all_spaces=False, allowed_space_ids=frozenset({"x"}))):
+    with ep_visibility_scope(VisibilityFrame(
+        visible_ids=frozenset({decision, a, b, evidence}),
+        all_spaces=False, allowed_space_ids=frozenset({"x"}),
+    )):
+        assert movements() == []
+    with ep_visibility_scope(VisibilityFrame(all_spaces=True, allow_raw_sources=False)):
         assert movements() == []
     with ep_visibility_scope({decision, a, b}):
         assert movements() == []
@@ -856,6 +864,16 @@ def test_support_moves_preserve_selection_and_reuse_close_readings(sdk, tmp_path
     assert rows[2]["payload"]["previous_event_id"] == rows[1]["event_id"]
     assert sdk._rank_options(decision)["selected"] == [a]
     assert _close(sdk, decision) == readings
+
+    # Losing the retained parent must not make a different comparison
+    # indistinguishable from the original to a consumer deduping by event ID.
+    event_store.purge_overflow(sdk._get_proj(), max_events=0)
+    sdk._set_point_baseline(evidence, 5, 1, source="set-by-author")
+    sdk._dream(mode="full", require_calibration=False)
+    after_purge, = movements()
+    assert after_purge["payload"]["previous_event_id"] is None
+    assert after_purge["payload"]["now"] != first["payload"]["now"]
+    assert after_purge["event_id"] != first["event_id"]
 
 
 def test_support_requires_comparable_scores_and_an_unrestricted_pass(sdk, monkeypatch):
@@ -939,7 +957,13 @@ def test_hidden_support_movement_does_not_expire_scoped_cursor(sdk, monkeypatch)
         before = sdk.poll_events(after=cursor)
         assert [row["seq"] for row in before["events"]] == [seq]
     event_store.append_event(
-        proj, event_store.next_seq(proj), "CommitmentSupportMoved", payload, "passive")
+        proj, event_store.next_seq(proj), "CommitmentSupportMoved", payload, "passive",
+        ts="2000-01-01T00:00:00+00:00")
+    assert event_store.purge_expired(proj) == 1
+    with ep_visibility_scope({decision}):
+        assert sdk.poll_events(after=cursor) == before
+    event_store.append_event(
+        proj, event_store.next_seq(proj), "CommitmentSupportMoved", payload, "passive-2")
     event_store.purge_overflow(proj, max_events=2)
     with ep_visibility_scope({decision}):
         assert sdk.poll_events(after=cursor) == before
@@ -985,10 +1009,12 @@ def test_passive_append_loss_does_not_degrade_scoped_poll(sdk, monkeypatch):
         event_store.clear_degraded(proj.graph_name)
 
 
-def test_support_rejects_older_append_after_newer_no_movement(sdk, monkeypatch):
+@pytest.mark.parametrize("newer", ["new_epoch", "same_epoch", "restricted", "targeted"])
+def test_support_rejects_older_append_after_newer_no_movement(sdk, monkeypatch, newer):
     from types import SimpleNamespace
 
     from tortoise import event_store, support_drift
+    from tortoise.ep_visibility import ep_visibility_scope
     from tortoise.shared_state.events import SUPPORT_MOVED
 
     a, b = [sdk._create_point("statement", text)["id"]
@@ -1009,7 +1035,7 @@ def test_support_rejects_older_append_after_newer_no_movement(sdk, monkeypatch):
         nonlocal interleaved
         if type_ == SUPPORT_MOVED and not interleaved:
             interleaved = True
-            newer_epoch = sdk._advance_ep_version()
+            newer_epoch = sdk._advance_ep_version() if newer == "new_epoch" else sdk._ep_epoch()
 
             def rank_at_close(decision_id):
                 result = rank(decision_id)
@@ -1020,12 +1046,20 @@ def test_support_rejects_older_append_after_newer_no_movement(sdk, monkeypatch):
                 result["basis"] = {**result["basis"], "ep_version": newer_epoch}
                 return result
 
-            with monkeypatch.context() as patch:
-                patch.setattr(sdk, "_rank_options", rank_at_close)
-                support_drift.record_movements(
-                    sdk, SimpleNamespace(_last_belief_write_count=1, _last_run_ep_version=newer_epoch),
-                    {"affected_claims": [b]},
-                )
+            # An ordinary refresh can move clamped posteriors without a new
+            # epoch. Any retry of the delayed write must see the newer scores.
+            monkeypatch.setattr(sdk, "_rank_options", rank_at_close)
+            if newer == "targeted":
+                result = sdk._compute_confidence(anchors=[b], require_calibration=False)
+                assert b in result["confidences"]
+            else:
+                scope = {a, b, decision, evidence} if newer == "restricted" else None
+                with ep_visibility_scope(scope):
+                    support_drift.record_movements(
+                        sdk, SimpleNamespace(_last_belief_write_count=1, _last_run_ep_version=newer_epoch),
+                        {"affected_claims": [b]},
+                    )
+            assert sdk._ep_epoch() == newer_epoch
             assert sdk.poll_events(types=[SUPPORT_MOVED])["events"] == []
         return append(proj, seq, type_, payload, event_id, **kwargs)
 

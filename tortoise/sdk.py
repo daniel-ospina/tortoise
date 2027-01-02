@@ -21926,7 +21926,6 @@ class TortoiseSDK:
         # purge failure never blocks the poll.
         self._maybe_purge_events(proj)
         from .ep_visibility import (
-            current_visibility_frame,
             is_id_visible,
             is_operator_payload,
             operator_visible_endpoints,
@@ -21934,10 +21933,11 @@ class TortoiseSDK:
             strip_internal_ep_props,
         )
         from .shared_state.events import POLL_ONLY_EVENT_TYPES
+        from .support_drift import can_read_global_support
 
         # A global score depends on historical inputs we cannot authorize
         # from today's menu. Even a space-only restriction must hide the row.
-        exclude = tuple(POLL_ONLY_EVENT_TYPES) if current_visibility_frame() else ()
+        exclude = () if can_read_global_support() else tuple(POLL_ONLY_EVENT_TYPES)
 
         # #9208: THIS graph's change-feed write was REFUSED or lost, so a short
         # page cannot be told from a quiet stream. Refusing to answer is the
@@ -64595,10 +64595,13 @@ class TortoiseSDK:
         else:
             result = self._dream_full(dreamer, max_hops, stamp_dreamed_at, budget,
                                       warm_start)
-        if stamp_dreamed_at and result.get("converged_all", result.get("converged")):
+        if getattr(dreamer, "_last_belief_write_count", 0):
             from .support_drift import record_movements
 
-            record_movements(self, dreamer, result)
+            record_movements(
+                self, dreamer, result,
+                publish=stamp_dreamed_at and result.get("converged_all", result.get("converged")),
+            )
         return result
 
     def _resolve_dream_mode(self, mode: str | None, full: bool) -> str:
@@ -65762,6 +65765,10 @@ class TortoiseSDK:
                     if row[0] not in seen_ids:
                         seen_ids.add(row[0])
                         written.append(row)
+            if written:
+                from .support_drift import invalidate_comparisons
+
+                invalidate_comparisons(proj)
             # #2884 D3: this full-precision mean is the last confidence
             # writer on the fast path (the EP flush already journaled its
             # 4-dp rounded mirror) — journal it too, or a rebuild loses the

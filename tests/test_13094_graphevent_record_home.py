@@ -2637,8 +2637,13 @@ def test_a_live_payload_only_emit_reaches_the_record_where_the_journal_does_not(
 
 
 @pytest_live
-def test_record_only_support_append_checks_committed_parent_and_epoch(monkeypatch, record_tenant, reader):
+def test_record_only_support_append_checks_committed_parent_and_epoch(
+    monkeypatch, record_tenant, reader, tmp_path,
+):
     from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise import support_drift
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.sdk import TortoiseSDK
 
     _, tenant = record_tenant
     monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_ONLY)
@@ -2655,10 +2660,28 @@ def test_record_only_support_append_checks_committed_parent_and_epoch(monkeypatc
         3, kind, "stale-epoch", second, ts=ts, tenant=tenant,
         _support_head="first", _support_epoch_matches=lambda: False,
     ).status == er.PARENT_CHANGED
-    assert er.write_event(
-        4, kind, "second", second, ts=ts, tenant=tenant,
-        _support_head="first", _support_epoch_matches=lambda: True,
-    ).status == er.MIRRORED
+    sdk = TortoiseSDK(str(tmp_path / "record-only.db"))
+    try:
+        proj = sdk._get_proj()
+        epoch = sdk._ep_epoch()
+        old = event_store._begin_support_comparison(proj)
+        with ep_visibility_scope({"decision"}):
+            support_drift.record_movements(
+                sdk, SimpleNamespace(_last_belief_write_count=1, _last_run_ep_version=epoch),
+                {"affected_claims": ["decision"]},
+            )
+        with pytest.raises(event_store.SupportParentChanged):
+            event_store.append_event(
+                proj, 4, kind, second, "stale-pass", ts, mirror_tenant=tenant,
+                _support_head="first", _support_snapshot=(epoch, old),
+            )
+        current = event_store._support_generation(proj)
+        assert event_store.append_event(
+            proj, 5, kind, second, "second", ts, mirror_tenant=tenant,
+            _support_head="first", _support_snapshot=(epoch, current),
+        )
+    finally:
+        sdk.close()
     rows = er.record_rows(reader, org_id=tenant[0], graph_id=tenant[1], _support_lock=True)
     assert [(row["event_id"], row["payload"]["previous_event_id"]) for row in rows] == [
         ("first", None), ("second", "first"),

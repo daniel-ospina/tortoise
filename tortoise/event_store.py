@@ -97,7 +97,7 @@ logger = logging.getLogger(__name__)
 
 
 class SupportParentChanged(RuntimeError):
-    """The support head or EP epoch changed before the conditional append."""
+    """The support head, comparison or EP epoch changed before publication."""
 
 
 class ChangeFeedDegraded(RuntimeError):
@@ -938,11 +938,42 @@ def reestablish_watermark(proj, carried_last_seq: int | None, *,
     return stored
 
 
+def _begin_support_comparison(proj, *, invalidate_only: bool = False) -> str:
+    # A refresh can move clamped posteriors without advancing ep_version.
+    # Invalidate older rankings even when this pass emits nothing. This is
+    # transient coordination only: a rebuild invalidates in-flight tokens.
+    from uuid import uuid4
+
+    from .projection import _graph_metadata_write_scope
+
+    token = uuid4().hex
+    # A read-triggered or restricted pass only invalidates existing work.
+    # It must not initialize a feed or allocate a public cursor.
+    match = (
+        "MATCH (m:GraphEventMeta) WHERE m.support_generation IS NOT NULL "
+        if invalidate_only else
+        "MERGE (m:GraphEventMeta) ON CREATE SET m.last_seq = 0, m.first_seq = 1 "
+    )
+    with _graph_metadata_write_scope("event-store-support-comparison"):
+        proj.g.query(
+            match + "SET m.support_generation = $token",
+            params={"token": token},
+        )
+    return token
+
+
+def _support_generation(proj) -> str:
+    rows = proj.g.ro_query("MATCH (m:GraphEventMeta) RETURN m.support_generation").result_set
+    if not rows or not rows[0][0]:
+        raise RuntimeError("Support comparison metadata missing after refresh")
+    return rows[0][0]
+
+
 def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
                  ts: str | None = None, *,
                  mirror_tenant: tuple[str, str] | None = None,
                  _support_head: str | None = None,
-                 _support_epoch: int | None = None) -> bool:
+                 _support_snapshot: tuple[int, str] | None = None) -> bool:
     """Append a :GraphEvent node. True on append; False on a dup-skip OR a
     refused/failed write (the two are told apart below — do not read `False` as
     "nothing happened").
@@ -983,7 +1014,7 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
         return _write_record_append(
             proj, seq=seq, ts=ts, type_=type_, payload=payload,
             event_id=event_id, tenant=mirror_tenant, support_head=_support_head,
-            support_epoch=_support_epoch)
+            support_snapshot=_support_snapshot)
     # Dedup by event_id — APP-SIDE pre-check (FalkorDBLite has no
     # GRAPH.CONSTRAINT support; the unique constraint stays as the production
     # belt on FalkorDB Cloud, this check is the suspenders that also work in
@@ -1018,18 +1049,19 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
                     "WITH previous WHERE coalesce(previous.event_id, '') = $head "
                     "AND coalesce(previous.seq, 0) < $seq "
                 )
-            if _support_epoch is not None:
-                params["epoch"] = _support_epoch
+            if _support_snapshot is not None:
+                params["epoch"], params["generation"] = _support_snapshot
                 guard += (
                     "OPTIONAL MATCH (meta:EpMeta) "
                     "WITH meta WHERE coalesce(meta.ep_version, 0) = $epoch "
+                    "MATCH (:GraphEventMeta {support_generation:$generation}) "
                 )
             result = proj.g.query(
                 guard + "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, "
                 "event_id:$event_id, payload:$payload}) RETURN e.event_id",
                 params=params,
             )
-            if (_support_head is not None or _support_epoch is not None) and not result.result_set:
+            if (_support_head is not None or _support_snapshot is not None) and not result.result_set:
                 raise SupportParentChanged
     except SupportParentChanged:
         raise
@@ -1086,7 +1118,7 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
 def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
                          event_id: str,
                          tenant: tuple[str, str] | None, support_head: str | None = None,
-                         support_epoch: int | None = None) -> bool:
+                         support_snapshot: tuple[int, str] | None = None) -> bool:
     """`append_event`'s ``record_only`` arm — the record is the event's ONLY home.
 
     ⛔ THE FAILURE SEMANTICS ARE NOT THE MIRROR'S. On every graph-writing rung a
@@ -1103,10 +1135,12 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
     """
     from . import event_record
 
-    def epoch_matches() -> bool:
-        rows = proj.g.ro_query("MATCH (m:EpMeta) RETURN m.ep_version").result_set
-        current_epoch = (rows[0][0] or 0) if rows else 0
-        return current_epoch == support_epoch
+    def snapshot_matches() -> bool:
+        rows = proj.g.ro_query(
+            "MATCH (m:GraphEventMeta) OPTIONAL MATCH (ep:EpMeta) "
+            "RETURN coalesce(ep.ep_version, 0), m.support_generation"
+        ).result_set
+        return bool(rows) and tuple(rows[0]) == support_snapshot
 
     try:
         # ⛔ THE SAME RESOLUTION THE READERS USE (review P2). The hosted lane
@@ -1120,7 +1154,7 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
             tenant=tenant or event_record.resolve_tenant_for_proj(proj),
             graph=str(getattr(proj, "graph_name", None) or ""),
             **({"_support_head": support_head} if support_head is not None else {}),
-            **({"_support_epoch_matches": epoch_matches} if support_epoch is not None else {}))
+            **({"_support_epoch_matches": snapshot_matches} if support_snapshot is not None else {}))
     except Exception as exc:  # noqa: BLE001, RUF100
         # The pre-insert prologue (`record_writer`'s DSN/tenant resolution) can
         # raise; the INSERT itself reports through the outcome. Neither is silent.

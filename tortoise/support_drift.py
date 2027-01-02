@@ -21,6 +21,15 @@ from .shared_state.events import SUPPORT_MOVED
 _log = logging.getLogger(__name__)
 
 
+def can_read_global_support() -> bool:
+    """Action gates alone need not restrict the evidence a caller can see."""
+    frame = current_visibility_frame()
+    return frame is None or (
+        frame.visible_ids is None and frame.all_spaces and frame.allow_raw_sources
+        and frame.action_allowed("can_read")
+    )
+
+
 def _decisions(graph, affected: set[str]) -> dict[str, str]:
     # A draft option may participate only in a scenario. Its live evidence
     # can be in the committed window even when the option itself isn't.
@@ -120,19 +129,31 @@ def _movement(sdk, decision, ended, last, affected, epoch):
     }
 
 
-def record_movements(sdk, dreamer, result: dict) -> None:
-    """Run after convergence. A failed comparison cannot undo a committed pass."""
-    if (getattr(dreamer, "_last_flush_skipped", False)
-            or not getattr(dreamer, "_last_belief_write_count", 0)
-            or getattr(dreamer, "_last_boundary_refusal_count", 0)):
+def invalidate_comparisons(proj) -> None:
+    """A posterior write can invalidate rankings even if it cannot publish."""
+    try:
+        event_store._begin_support_comparison(proj, invalidate_only=True)
+    except DirectCacheWriteRefused:
+        raise
+    except Exception:
+        _log.exception("Cannot invalidate in-flight decision comparisons")
+
+
+def record_movements(sdk, dreamer, result: dict, *, publish: bool = True) -> None:
+    """Invalidate after write-back. Only compare authorized, complete passes."""
+    if not getattr(dreamer, "_last_belief_write_count", 0):
         return
     affected = set(result.get("affected_claims", ()))
     if result.get("total_affected"):
         affected = set(dreamer._last_affected_claims)
-    if not affected or current_visibility_frame() is not None:
-        return
     try:
         proj = sdk._get_proj()
+        if (not publish or not affected or not can_read_global_support()
+                or getattr(dreamer, "_last_flush_skipped", False)
+                or getattr(dreamer, "_last_boundary_refusal_count", 0)):
+            invalidate_comparisons(proj)
+            return
+        generation = event_store._begin_support_comparison(proj)
         decisions = _decisions(proj.g, affected)
         if not decisions:
             return
@@ -151,17 +172,21 @@ def record_movements(sdk, dreamer, result: dict) -> None:
                 if sdk._ep_epoch() != epoch:
                     break
                 if payload is not None:
-                    key = [SUPPORT_MOVED, decision, payload["reading_ids"], payload["previous_event_id"]]
-                    event_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+                    # After retention removes the last movement, different
+                    # scores can again share the same close readings and parent.
+                    key = [SUPPORT_MOVED, decision, payload["reading_ids"],
+                           payload["previous_event_id"], payload["now"]]
+                    event_id = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
                     try:
                         appended = event_store.append_event(
                             proj, event_store.next_seq(proj), SUPPORT_MOVED, payload, event_id,
                             mirror_tenant=getattr(sdk, "_record_tenant", None) or None,
-                            _support_head=head, _support_epoch=epoch,
+                            _support_head=head, _support_snapshot=(epoch, generation),
                         )
                     except event_store.SupportParentChanged:
                         if sdk._ep_epoch() != epoch:
                             break
+                        generation = event_store._support_generation(proj)
                         latest, head = _latest(proj, decisions)
                         continue
                     if appended:

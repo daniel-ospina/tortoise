@@ -26,16 +26,17 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1016",
+      "line": "1047",
       "reader": "append_event (the write)",
       "snippets": [
         "OPTIONAL MATCH (previous:GraphEvent {type:$type})",
         "WITH previous ORDER BY previous.seq DESC LIMIT 1",
         "WITH meta WHERE coalesce(meta.ep_version, 0) = $epoch",
+        "MATCH (:GraphEventMeta {support_generation:$generation})",
         "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, ",
         "event_id:$event_id, payload:$payload})"
       ],
-      "needs": "an insert, optionally conditional on the latest row and belief epoch",
+      "needs": "an insert, optionally conditional on the latest row, belief epoch and comparison generation",
       "class": "maintenance",
       "why": "the store's only writer."
     },
@@ -87,7 +88,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1915",
+      "line": "1949",
       "reader": "purge_expired",
       "snippets": [
         "MATCH (n:GraphEvent) WHERE n.ts < $cutoff WITH n LIMIT 10000",
@@ -101,7 +102,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1939",
+      "line": "1973",
       "reader": "purge_overflow (count)",
       "snippets": [
         "MATCH (n:GraphEvent) RETURN count(n)"
@@ -112,7 +113,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1949",
+      "line": "1983",
       "reader": "purge_overflow (delete)",
       "snippets": [
         "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
