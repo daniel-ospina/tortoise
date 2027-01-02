@@ -1324,7 +1324,15 @@ def _stmt_terms(stmt) -> frozenset[str]:
         if stmt.finalbody and _EXIT_T in _block_terms(stmt.finalbody):
             return frozenset({_EXIT_T})
         if stmt.handlers or stmt.orelse:
-            return frozenset({_FALL_T})
+            # Fail-closed for ARMING (a handler or `else` can complete
+            # normally), but an exit inside the body, a handler, or the `else`
+            # is still surfaced so a `finally:` probe sees it.
+            terms = _block_terms(stmt.body) | frozenset({_FALL_T})
+            for handler in stmt.handlers:
+                terms |= _block_terms(handler.body)
+            if stmt.orelse:
+                terms |= _block_terms(stmt.orelse)
+            return terms
         return _block_terms(stmt.body)
     # Loops may execute zero times or `break` out, and a nested function's
     # `raise` is not this handler's; both credit nothing.
@@ -1824,6 +1832,14 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "DirectCacheWriteRefused):\n        raise\n"
         "    finally:\n        for x in y:\n            return\n")
     assert _swallowing_write_path_handlers(finally_loop_exit)[0] == ["caller:5"]
+    # ... and one hidden in a nested try/except inside `finally:`.
+    finally_nested_try_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        try:\n            return\n"
+        "        except Exception:\n            pass\n")
+    assert _swallowing_write_path_handlers(finally_nested_try_exit)[0] == [
+        "caller:5"]
     # A bare `raise` in `finally:` re-raises the in-flight refusal — armed.
     finally_bare_raise = ast.parse(
         prefix + "    except (CoordinationUnavailable, "
