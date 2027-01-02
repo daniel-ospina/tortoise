@@ -29,6 +29,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import os
 import time
 import urllib.error
@@ -432,11 +433,26 @@ def _property_value_markdown(prop: Mapping[str, Any]) -> str:
                  if isinstance(f, Mapping)]
         return ", ".join(n for n in names if n)
     if ptype in ("formula", "rollup"):
-        inner = value.get(ptype) if isinstance(value, Mapping) else None
-        if isinstance(inner, Mapping):
-            for key in ("string", "number", "boolean", "date"):
-                if inner.get(key) is not None:
-                    return str(inner[key])
+        # prop["formula"] / prop["rollup"] IS the typed result object
+        # ({"type": "number", "number": 42} / {"type": "array", "array": [...]})
+        # — the result keys sit directly on `value`, not one level deeper.
+        if not isinstance(value, Mapping):
+            return ""
+        if value.get("type") == "array":
+            parts = []
+            for item in (value.get("array") or []):
+                if not isinstance(item, Mapping):
+                    continue
+                itype = str(item.get("type") or "")
+                inner_val = item.get(itype)
+                if itype in ("rich_text", "title"):
+                    parts.append(rich_text_to_markdown(inner_val))
+                elif inner_val is not None:
+                    parts.append(str(inner_val))
+            return ", ".join(part for part in parts if part)
+        for key in ("string", "number", "boolean", "date"):
+            if value.get(key) is not None:
+                return str(value[key])
         return ""
     if ptype == "unique_id":
         prefix = str(value.get("prefix") or "") if isinstance(value, Mapping) else ""
@@ -468,6 +484,22 @@ def _page_properties_markdown(page: Mapping[str, Any]) -> str:
     if not lines:
         return ""
     return "## Properties\n\n" + "\n".join(lines)
+
+
+def _as_id_list(value: Any, field: str) -> list[str]:
+    """Coerce a config id scope to a list of ids.
+
+    A bare string (``page_ids: abc-123``) is a single id — iterating it would
+    yield one id per character and produce per-character Notion 400s.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        return [stripped] if stripped else []
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    raise ValueError(f"notion connector: {field} must be a list of ids or a single id string")
 
 
 @dataclass(frozen=True)
@@ -504,37 +536,45 @@ class NotionConnector:
         cfg = config or {}
         env_api_key = os.environ.get(NOTION_API_KEY_ENV) if allow_env else None
         self.api_key = env_api_key if env_api_key is not None else str(cfg.get("api_key") or "")
-        self.page_ids = [str(pid) for pid in (cfg.get("page_ids") or []) if str(pid).strip()]
-        self.database_ids = [
-            str(dbid) for dbid in (cfg.get("database_ids") or []) if str(dbid).strip()
-        ]
+        self.page_ids = _as_id_list(cfg.get("page_ids"), "page_ids")
+        self.database_ids = _as_id_list(cfg.get("database_ids"), "database_ids")
+        # Connector config is tenant-writable (PATCH /v1/connectors/{id}), so
+        # every numeric knob is clamped: an unbounded max_retries/timeout/
+        # max_pages would let a tenant pin the shared sync worker in retry
+        # sleeps or fetch loops.
         try:
             self.limit = max(1, min(int(cfg.get("limit", _MAX_PAGE_SIZE)), _MAX_PAGE_SIZE))
         except (TypeError, ValueError):
             self.limit = _MAX_PAGE_SIZE
         try:
-            self.days = max(0, int(cfg.get("days", 30)))
+            self.days = max(0, min(int(cfg.get("days", 30)), 3650))
         except (TypeError, ValueError):
             self.days = 30
         try:
-            self.max_depth = max(0, int(cfg.get("max_depth", _DEFAULT_MAX_DEPTH)))
+            self.max_depth = max(0, min(int(cfg.get("max_depth", _DEFAULT_MAX_DEPTH)), 20))
         except (TypeError, ValueError):
             self.max_depth = _DEFAULT_MAX_DEPTH
         try:
             self.max_content_chars = max(
-                0, int(cfg.get("max_content_chars", _DEFAULT_MAX_CONTENT_CHARS)))
+                0, min(int(cfg.get("max_content_chars", _DEFAULT_MAX_CONTENT_CHARS)),
+                       1_000_000))
         except (TypeError, ValueError):
             self.max_content_chars = _DEFAULT_MAX_CONTENT_CHARS
         try:
-            self.max_pages = max(1, int(cfg.get("max_pages", _DEFAULT_MAX_PAGES)))
+            self.max_pages = max(1, min(int(cfg.get("max_pages", _DEFAULT_MAX_PAGES)),
+                                        10_000))
         except (TypeError, ValueError):
             self.max_pages = _DEFAULT_MAX_PAGES
         try:
-            self.timeout = float(cfg.get("timeout", 30.0))
+            timeout_val = float(cfg.get("timeout", 30.0))
+            if not math.isfinite(timeout_val):
+                raise ValueError
+            self.timeout = max(1.0, min(timeout_val, 120.0))
         except (TypeError, ValueError):
             self.timeout = 30.0
         try:
-            self.max_retries = max(0, int(cfg.get("max_retries", _DEFAULT_MAX_RETRIES)))
+            self.max_retries = max(
+                0, min(int(cfg.get("max_retries", _DEFAULT_MAX_RETRIES)), 10))
         except (TypeError, ValueError):
             self.max_retries = _DEFAULT_MAX_RETRIES
         # The API base and API version are constructor-only (never read from
@@ -691,6 +731,12 @@ class NotionConnector:
         cursor_dt = _parse_iso(self._cursor_value())
         if cursor_dt is not None:
             return cursor_dt
+        # With an explicit page_ids/database_ids scope the tenant already
+        # narrowed the work to exactly those roots — a default `days` lookback
+        # would silently exclude a listed root that merely wasn't edited in the
+        # window (and with no cursor written, it would stay excluded forever).
+        if self.page_ids or self.database_ids:
+            return None
         if self.days > 0:
             return datetime.now(timezone.utc) - timedelta(days=self.days)  # noqa: UP017
         return None
@@ -725,18 +771,21 @@ class NotionConnector:
                 "timestamp": "last_edited_time",
                 "last_edited_time": {"after": _notion_after_iso(since_dt)},
             }
-        last_exc: NotionAPIError | None = None
-        for path in (f"/data_sources/{safe_id}/query", f"/databases/{safe_id}/query"):
+        # Only the FIRST leg's 400/404 is a compatibility fallback (an older
+        # workspace rejects /data_sources, a legacy id 404s). A failed fallback
+        # leg has no compatibility meaning: 404 = gone database (skip), anything
+        # else must surface instead of a green zero-item sync.
+        for idx, path in enumerate(
+                (f"/data_sources/{safe_id}/query", f"/databases/{safe_id}/query")):
             try:
                 return list(self._iter_paginated("POST", path, payload))
             except NotionAPIError as exc:
-                last_exc = exc
-                if exc.status in (400, 404):
+                if idx == 0 and exc.status in (400, 404):
                     continue
+                if exc.status == 404:
+                    logger.warning("Notion database not found: %s", database_id)
+                    return []
                 raise
-        if last_exc is not None:
-            logger.warning("Notion database query failed for %s: http %s",
-                           database_id, last_exc.status)
         return []
 
     def _workspace_database_ids(self) -> list[str]:
@@ -929,11 +978,10 @@ class NotionConnector:
         """
         if not self.api_key:
             return []
-        try:
-            collected, _newest_iso = self.collect()
-        except NotionAPIError as exc:
-            logger.warning("Notion poll failed: %s", exc)
-            return []
+        # API errors propagate: a 401/403 (bad token), an exhausted 429 or a 5xx
+        # must fail the pipeline loudly instead of reading as "0 events".
+        # NotFound pages/databases are skipped per-resource in discovery.
+        collected, _newest_iso = self.collect()
         events: list[dict] = []
         for item in collected:
             event = self._page_to_event(
@@ -955,11 +1003,7 @@ class NotionConnector:
 
         if not self.api_key:
             return 0
-        try:
-            collected, newest_iso = self.collect()
-        except NotionAPIError as exc:
-            logger.warning("Notion poll failed: %s", exc)
-            return 0
+        collected, newest_iso = self.collect()
         events: list[dict] = []
         for item in collected:
             event = self._page_to_event(
@@ -1035,9 +1079,19 @@ class NotionSyncAdapter:
             if not page_id or not item.content.strip():
                 continue
             url = page.get("url")
+            # The stored content is capped at max_content_chars, but the worker's
+            # admission dedups on the content hash. When the render was truncated,
+            # stamp the FULL-text digest into the item so an edit past the bound
+            # still changes the admitted identity instead of being lost behind an
+            # advanced cursor.
+            content = item.content
+            if len(item.content) < len(item.full_text):
+                tail_digest = hashlib.sha256(
+                    item.full_text.encode("utf-8")).hexdigest()
+                content = f"{item.content}\n\n[full-text-digest: {tail_digest}]"
             items.append(ConnectorSyncItem(
                 external_coordinate=f"notion:{page_id}",
-                content=item.content,
+                content=content,
                 kind="statement",
                 source_url=url if isinstance(url, str) else "",
                 source_kind=item.source_kind,

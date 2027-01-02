@@ -190,13 +190,21 @@ def test_blocks_to_markdown_cycle_guard_terminates() -> None:
     # A synced block whose child id replays the parent id must terminate.
     blocks = [{"object": "block", "id": "loop", "type": "synced_block",
                "has_children": True, "synced_block": {}}]
-    md = blocks_to_markdown(
-        blocks, children_of=lambda bid: [
+    calls: list[str] = []
+
+    def children_of(bid: str):
+        calls.append(bid)
+        return [
             {"object": "block", "id": "loop", "type": "synced_block",
              "has_children": True, "synced_block": {}},
             _para("Inside"),
-        ], max_depth=10)
+        ]
+
+    md = blocks_to_markdown(blocks, children_of=children_of, max_depth=50)
     assert "Inside" in md
+    # The visited guard — not the depth cap (50) — must stop the walk: the
+    # looping block is expanded exactly once.
+    assert calls.count("loop") == 1
 
 
 def test_blocks_to_markdown_table_renders_header_separator() -> None:
@@ -506,10 +514,12 @@ def test_explicit_page_auth_error_surfaces_not_swallowed() -> None:
     def factory(cfg, **kwargs):
         return _FakeNotion(routes, **cfg)
 
-    # Manifest path logs and returns empty (does not crash), but the adapter
-    # must raise a retryable error instead of reporting a green zero-item sync.
+    # Both paths must surface the auth failure (not a green zero-item sync).
     conn = _FakeNotion(routes, page_ids=["page-x"])
-    assert conn.poll() == []
+    with pytest.raises(NotionAPIError):
+        conn.poll()
+    with pytest.raises(NotionAPIError):
+        conn.ingest(object())
     adapter = NotionSyncAdapter(connector_factory=factory)
     with pytest.raises(SyncRetryableError):
         adapter.poll(
@@ -571,7 +581,7 @@ def test_database_entries_emit_database_entry_kind_with_legacy_fallback() -> Non
         ("GET", "/blocks/row-1/children"): _block_children_response([
             _para("Ticket body"),
         ]),
-    }, database_ids=["db-1"])
+    }, database_ids=["db-1"], cursor={"lastEditedTime": "2027-01-01T00:00:00.000Z"})
     events = fake.poll()
     assert len(events) == 1
     assert events[0]["eventId"] == "notion-page-row-1"
@@ -1064,10 +1074,14 @@ def test_ingest_gates_and_applies_events() -> None:
 
 def test_configure_workspace_source_accepts_notion(monkeypatch) -> None:
     """`notion` rides the scalable connector catalogue arm (clickable URL)."""
+    import tortoise.sense_making as sense_making
     from tortoise import mcp_v2
     from tortoise.mcp_auth import _current_org_id, _transport_mode
 
     monkeypatch.setattr(mcp_v2, "_transport_gate", lambda: None)
+    monkeypatch.setattr(
+        sense_making, "build_workspace_url",
+        lambda *a, **kw: "https://app.premiselabs.co/workspace/data-model")
     tok_mode = _transport_mode.set("http")
     tok_org = _current_org_id.set("org_test")
     try:
@@ -1077,6 +1091,126 @@ def test_configure_workspace_source_accepts_notion(monkeypatch) -> None:
         _current_org_id.reset(tok_org)
     assert isinstance(out, dict)
     assert out.get("source") == "notion"
+    assert out.get("action") == "connect"
     assert out.get("requires_user") is True
-    assert "Notion" not in out.get("message", "") or out.get("source") == "notion"
-    assert out.get("message", "")
+    assert "notion" in out.get("message", "").lower()
+    assert isinstance(out.get("auth_url"), str)
+    assert out["auth_url"].endswith("?connect=notion")
+
+
+def test_formula_and_rollup_property_edits_change_digest() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+
+    def poll_with_formula(result: dict) -> dict:
+        page = _page("row-f", "Row", edited,
+                     parent={"type": "database_id", "database_id": "db-1"})
+        page["properties"]["Score"] = {"id": "s", "type": "formula",
+                                       "formula": result}
+        page["properties"]["Total"] = {
+            "id": "r", "type": "rollup",
+            "rollup": {"type": "array", "array": [
+                {"type": "number", "number": 3},
+                {"type": "number", "number": 4},
+            ]},
+        }
+        fake = _FakeNotion({
+            ("POST", "/data_sources/db-1/query"): _search_response([page]),
+            ("GET", "/blocks/row-f/children"): _block_children_response([]),
+        }, database_ids=["db-1"])
+        item = fake.collect()[0][0]
+        return {"digest": fake._page_to_event(
+            item.page, title=item.title, content=item.content,
+            source_kind=item.source_kind, full_text=item.full_text)["textDigest"],
+                "content": item.content}
+
+    a = poll_with_formula({"type": "number", "number": 42, "function": "sum"})
+    b = poll_with_formula({"type": "number", "number": 43, "function": "sum"})
+    assert "**Score**: 42" in a["content"]
+    assert "**Total**: 3, 4" in a["content"]
+    assert a["digest"] != b["digest"]
+
+
+def test_adapter_content_changes_for_tail_edit_past_truncation_bound() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+
+    def poll_with(body: str):
+        def factory(cfg, **kwargs):
+            return _FakeNotion({
+                ("POST", "/search"): _search_response([_page("p", "T", edited)]),
+                ("GET", "/blocks/p/children"): _block_children_response([_para(body)]),
+            }, **cfg)
+        adapter = NotionSyncAdapter(connector_factory=factory)
+        return adapter.poll(
+            connector={"id": "c", "source_type": "notion",
+                       "config": {"max_content_chars": 30}},
+            cursor=None, credential="tok")
+
+    a = poll_with("A" * 500 + "first tail")
+    b = poll_with("A" * 500 + "second tail")
+    # Stored content is still bounded, but the tail edit changes the item (the
+    # full-text digest rides the content so worker admission dedup sees it).
+    assert a.items[0].content != b.items[0].content
+    assert "full-text-digest:" in a.items[0].content
+
+
+def test_tenant_config_numeric_knobs_are_clamped() -> None:
+    conn = NotionConnector(config={
+        "api_key": "k",
+        "max_retries": 100000,
+        "timeout": 99999,
+        "max_pages": 10_000_000,
+        "max_content_chars": 99_000_000,
+        "max_depth": 1000,
+        "days": 100000,
+    }, allow_env=False)
+    assert conn.max_retries <= 10
+    assert 1.0 <= conn.timeout <= 120.0
+    assert conn.max_pages <= 10_000
+    assert conn.max_content_chars <= 1_000_000
+    assert conn.max_depth <= 20
+    assert conn.days <= 3650
+    # Non-positive / non-finite timeout falls back to the default, never
+    # reaches urlopen as a negative value.
+    bad = NotionConnector(config={"api_key": "k", "timeout": -5}, allow_env=False)
+    assert bad.timeout >= 1.0
+    bad2 = NotionConnector(config={"api_key": "k", "timeout": float("inf")},
+                           allow_env=False)
+    assert bad2.timeout == 30.0
+
+
+def test_explicit_scope_ignores_default_days_lookback() -> None:
+    """An explicitly listed root older than `days` is still ingested."""
+    old_edited = "2026-11-01T00:00:00.000Z"
+    routes = {
+        ("GET", "/pages/old-root"): _page("old-root", "Old Root", old_edited),
+        ("GET", "/blocks/old-root/children"): _block_children_response([_para("Body")]),
+    }
+    conn = _FakeNotion(routes, page_ids=["old-root"], days=30)
+    assert [e["eventId"] for e in conn.poll()] == ["notion-page-old-root"]
+
+
+def test_string_page_ids_treated_as_single_id() -> None:
+    conn = NotionConnector(config={"api_key": "k", "page_ids": "abc-123"},
+                           allow_env=False)
+    assert conn.page_ids == ["abc-123"]
+    with pytest.raises(ValueError):
+        NotionConnector(config={"api_key": "k", "page_ids": 123}, allow_env=False)
+
+
+def test_database_query_fallback_leg_errors_surface() -> None:
+    routes = {
+        ("POST", "/data_sources/db-1/query"): NotionAPIError("nope", status=400),
+        ("POST", "/databases/db-1/query"): NotionAPIError("bad request", status=400),
+    }
+    conn = _FakeNotion(routes, database_ids=["db-1"])
+    with pytest.raises(NotionAPIError):
+        conn.poll()
+
+
+def test_database_query_missing_database_404_is_skipped() -> None:
+    routes = {
+        ("POST", "/data_sources/db-1/query"): NotionAPIError("nope", status=404),
+        ("POST", "/databases/db-1/query"): NotionAPIError("nope", status=404),
+    }
+    conn = _FakeNotion(routes, database_ids=["db-1"])
+    assert conn.poll() == []
