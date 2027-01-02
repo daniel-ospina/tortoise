@@ -418,12 +418,12 @@ def _wire_prod_domains(page: Page, exchange_body=None, exchange_status=200,
                 route.fulfill(status=500, content_type="application/json",
                               body=json.dumps({"detail": "#2167 zero-mint tripwire"}))
                 return
-            if url.endswith("/v1/billing/checkout") and route.request.method == "POST" and billing_routes:
+            if path.endswith("/v1/billing/checkout") and route.request.method == "POST" and billing_routes:
                 # #1623: capture the body so tests can assert the price_id.
                 route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps({"checkout_url": "https://checkout.stripe.com/c/pay/test_123"}))
+                              body=json.dumps({"checkout_url": DASHBOARD_URL + "?checkout=cancelled"}))
                 return
-            if url.endswith("/v1/billing/portal") and route.request.method == "POST" and billing_routes:
+            if path.endswith("/v1/billing/portal") and route.request.method == "POST" and billing_routes:
                 route.fulfill(status=200, content_type="application/json",
                               body=json.dumps({"portal_url": "https://billing.stripe.com/p/session/test_123"}))
                 return

@@ -34,10 +34,8 @@ export const COMPARE_PLANS_URL = 'https://tortoise.premiselabs.co/#pricing-secti
  * The secondary "Compare plans" link is rendered separately by the caller.
  *
  * `label` is the control's copy and defaults to the historical `Upgrade`, so
- * every pre-#4386 site is unchanged. A caller whose sentence needs different
- * wording (the Graphs lock line reads "Upgrade to add more.") supplies it HERE
- * rather than at the render site — the label belongs to the derivation, so the
- * enabled and disabled arms can never disagree about what the control says.
+ * every pre-#4386 site is unchanged. Kept as a parameter because the enabled
+ * and disabled arms must never disagree about what the control says.
  */
 export function checkoutCtaFor(priceId, { anyConfigured = false, label = 'Upgrade' } = {}) {
   if (priceId) {
@@ -70,18 +68,54 @@ export function nextUpgradeTier(currentTier, priceIds, orderedTiers) {
   return null
 }
 
+// The first upgrade from Free is Solo. Never substitute Builder's price
+// when the deployment has no Solo price.
+export const HEADER_UPGRADE_TIER = 'solo'
+
+const PAID = new Set(['solo', 'pro', 'team'])
+
 /**
- * #4773: the tier the header's upgrade control sells.
+ * The paid tier a refusal's checkout should sell, or null when NO plan lifts it.
  *
- * FREE/ANON ONLY — a paid team is suppressed entirely by
- * `headerUpgradeEligible` (#4639, upsellGate.js) — and pinned to `pro`, the
- * server's own default checkout tier (`_default_checkout_price_id`: pro
- * monthly, #310 Task 9 / the #1623 billing plan). Pinning it HERE is what
- * makes the control honest: the price it opens is looked up FOR THIS TIER in
- * the server's per-tier map, so the tier the label names and the price id it
- * posts are the same tier by construction.
+ * Derived from pricing FACTS (`planFacts()`: maxUsers / maxGraphs / features),
+ * never from a hand-kept tier list: a refusal for a feature no tier enables
+ * (pricing.json marks it `planned`) or for an organization the caller cannot
+ * upgrade must render NO checkout, not name a plan that leaves the gate shut.
+ *
+ * No refusal context (the Graphs lock line) → the first paid tier, Solo.
  */
-export const HEADER_UPGRADE_TIER = 'pro'
+export function upgradeTargetTier(refusal, plans) {
+  const paid = (plans || []).filter((p) => p && PAID.has(p.tier))
+  if (!paid.length) return null
+  if (!refusal) return paid[0].tier
+  // A request-size/budget ceiling is not a plan limit (tortoise/quota.py).
+  if (refusal.resource === 'value_budget') return null
+  const feature = typeof refusal.feature === 'string' ? refusal.feature : ''
+  // Joining ANOTHER free organization: paying for your own plan does not fix it.
+  if (feature === 'team_join') return null
+  const free = (plans || []).find((p) => p.tier === 'free') || {}
+  if (refusal.resource === 'users' || feature === 'invites') {
+    return first(paid, (p) => p.maxUsers == null || p.maxUsers > (free.maxUsers ?? 1))
+  }
+  if (feature) {
+    // A feature the pricing artifact MODELS is purchasable only where it is
+    // literally `true` — `"planned"` is not live.
+    if ((plans || []).some((p) => p.features && feature in p.features)) {
+      return first(paid, (p) => p.features[feature] === true)
+    }
+    if (feature === 'custom_graphs') {
+      return first(paid, (p) => p.maxGraphs == null || p.maxGraphs > (free.maxGraphs ?? 1))
+    }
+    // A gate the artifact cannot price: never guess a tier.
+    return null
+  }
+  return paid[0].tier
+}
+
+function first(plans, pred) {
+  const hit = plans.find(pred)
+  return hit ? hit.tier : null
+}
 
 /**
  * #4773: the header upgrade control, resolved from the server's PER-TIER map.
@@ -95,7 +129,7 @@ export const HEADER_UPGRADE_TIER = 'pro'
  * because only one tier is involved.
  *
  * `priceId` is `''` when the deployment does not sell the target tier (a
- * legitimately partial catalog, #2789 — pro absent); the caller then renders
+ * legitimately partial catalog, #2789 — Solo absent); the caller then renders
  * the plain badge rather than a control with no checkout behind it.
  */
 export function headerUpgradeCta(team, tier = HEADER_UPGRADE_TIER) {

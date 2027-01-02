@@ -344,6 +344,7 @@ class TestRecoveryMint:
         r = client.post("/v1/session/key", json={"purpose": "recovery"})
         assert r.status_code == 402, r.text
 
+        assert r.json()["detail"]["billing_url"] == "https://app.premiselabs.co/#/billing"
         assert injected["done"], "the spy never saw the at-cap revoke"
         rows = orig_query(
             reg,

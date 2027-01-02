@@ -5544,7 +5544,22 @@ def _safe(fn, *args, **kwargs):
                                "code": ERR_BUNDLE_INVALID,
                                "violations": scrubbed})
         if isinstance(e, QuotaExceededError):
-            return _SafeError({"error": str(e), "code": ERR_QUOTA})
+            # #18102: a real Free-plan refusal carries the structured billing
+            # destination (and the figures the gate compared) beside the
+            # existing numeric JSON-RPC code. Non-Free/refused-without-context
+            # shapes keep the historical two-key envelope byte-identical.
+            from tortoise.quota import quota_refusal_payload
+
+            detail = quota_refusal_payload(e)
+            out = {"error": str(e), "code": ERR_QUOTA}
+            if detail.get("billing_url"):
+                out["error_code"] = detail.get("code")
+                for key in ("billing_url", "resource", "used", "limit",
+                            "estimate", "estimated", "feature",
+                            "current_tier"):
+                    if detail.get(key) is not None:
+                        out[key] = detail[key]
+            return _SafeError(out)
         # Epic 903-C11 (#1249): BudgetExceededError (full-mode dream budget
         # unsatisfiable — C6) is quota-class → ERR_QUOTA.
         from tortoise.exceptions import BudgetExceededError

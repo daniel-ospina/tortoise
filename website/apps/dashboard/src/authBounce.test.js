@@ -34,6 +34,7 @@ import {
   APP_RETURN_ROUTES,
   APP_SUBTREE_ROUTES,
   authBounceTarget,
+  billingReturnHash,
   isAppReturnPath,
 } from './authBounce.js'
 
@@ -265,4 +266,62 @@ test('signup.html mirrors the route allowlist and the subtree set', () => {
   assert.doesNotMatch(signupHtml, /path !== "\/admin" && path !== "\/admin\/"/, 'the /admin-only predicate is back')
   // The query must ride the return-to, or /team?session_id= loses the handoff.
   assert.match(signupHtml, /var ret = path \+ u\.search/, 'the return-to no longer carries the query')
+})
+
+test('both Billing links survive sign-in without forwarding arbitrary fragments', () => {
+  const bounce = new Function('window', 'authBounceTarget',
+    functionBody(mainJsx, 'bounceToAuth') + '; return bounceToAuth')
+  // Both app documents that can carry a Billing fragment: the root and the
+  // `/team` Stripe-return document (`_billing_default_success_url`).
+  for (const pathname of ['/', '/team', '/team/']) {
+    for (const hash of ['#/billing', '#/settings/billing', '#/billing?code=secret', '#access_token=secret', '#//example.com']) {
+      let result
+      bounce({ location: { pathname, hash, replace: url => { result = url } } }, authBounceTarget)()
+      if (hash.includes('=') || hash.includes('//')) {
+        assert.ok(!result.includes(hash), 'the raw fragment must not ride the bounce')
+        assert.doesNotMatch(result, /secret|example\.com/, 'a credential fragment must never be forwarded')
+        continue
+      }
+      const next = nextOf(result)
+      assert.equal(next, '/team?view=billing')
+      const destination = new URL(next, 'https://app.premiselabs.co')
+      assert.ok(isAppReturnPath(destination.pathname))
+      assert.equal(billingReturnHash(destination), '#/settings/billing')
+    }
+  }
+  assert.equal(billingReturnHash({ pathname: '/welcome', search: '?view=billing' }), '')
+  assert.equal(billingReturnHash({ pathname: '/team', search: '?session_id=abc' }), '')
+})
+
+test('a no-argument bounce keeps the document query', () => {
+  // The focus-401 and logout callers bounce with no arguments; the query must
+  // still ride as next, or `/team?view=billing` lands on Overview after
+  // signing in again (the dashboard skips its first hash sync).
+  const bounce = new Function('window', 'authBounceTarget',
+    functionBody(mainJsx, 'bounceToAuth') + '; return bounceToAuth')
+  let result
+  bounce({ location: { pathname: '/team', search: '?view=billing', hash: '', replace: url => { result = url } } }, authBounceTarget)()
+  assert.equal(nextOf(result), '/team?view=billing')
+  assert.equal(
+    billingReturnHash(new URL(nextOf(result), 'https://app.premiselabs.co')),
+    '#/settings/billing',
+  )
+})
+
+test('a Billing bounce keeps the Stripe return handoff on the same document', () => {
+  // `/team?session_id=…` is the checkout return; if it also carries a Billing
+  // fragment the destination must still name Billing AND keep the session id,
+  // or the fulfillment poll never runs and a slow webhook leaves the user Free.
+  const target = authBounceTarget({
+    pathname: '/team', search: '?session_id=abc', hash: '#/billing',
+  })
+  assert.equal(nextOf(target), '/team?view=billing&session_id=abc')
+  const destination = new URL(nextOf(target), 'https://app.premiselabs.co')
+  assert.equal(destination.searchParams.get('session_id'), 'abc')
+  assert.equal(billingReturnHash(destination), '#/settings/billing')
+  // The module's own `view` marker is not duplicated by a caller-supplied one.
+  assert.equal(
+    nextOf(authBounceTarget({ pathname: '/team', search: '?view=billing&session_id=abc', hash: '#/billing' })),
+    '/team?view=billing&session_id=abc',
+  )
 })

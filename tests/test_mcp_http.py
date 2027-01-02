@@ -2047,6 +2047,25 @@ class TestQuotaEnforcement:
             "MATCH (t:Team {id:$id}) SET t.max_points = $v",
             params={"id": org_id, "v": value})
 
+    def test_free_limit_reaches_agent_in_v2_tool_content(self, quota_client):
+        tc, reg, _, org_id = quota_client
+        reg._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.tier='free', t.max_points=0",
+            params={"id": org_id})
+        response, body = _mcp_post(tc, {
+            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "tortoise_admin_tool", "arguments": {
+                "name": "create_entity",
+                "arguments": {"type": "point", "name": "over the Free limit"},
+            }},
+        })
+        assert response.status_code == 200
+        result = json.loads("".join(c.get("text", "") for c in body["result"]["content"]))
+        assert result["error_code"] == "quota_exceeded"
+        assert result["billing_url"] == "https://app.premiselabs.co/#/billing"
+        assert result["billing_url"] in result["error"]
+        assert "support@premiselabs.co" in result["error"]
+
     def test_create_point_below_cap_succeeds(self, quota_client):
         """Below cap: the write succeeds (no quota error)."""
         tc, reg_sdk, key, tid = quota_client  # noqa: RUF059

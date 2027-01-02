@@ -469,6 +469,36 @@ def allowance_reachability(tier: str, nodes_per_op: float) -> dict:
     }
 
 
+def feature_states(feature: str) -> dict[str, object]:
+    """Every tier's declared value for *feature* (empty when none declares it).
+
+    Only tiers whose `features` map names the key are returned, so a caller can
+    tell "the artifact models this feature and marks it live/planned/absent"
+    apart from "the artifact does not model this feature at all".
+    """
+    data = _load()
+    out: dict[str, object] = {}
+    for tier, t in (data.get("tiers") or {}).items():
+        features = (t or {}).get("features") or {}
+        if feature in features:
+            out[tier] = features[feature]
+    return out
+
+
+def feature_purchasable(feature: str) -> bool:
+    """True when the pricing artifact offers a paid tier that actually enables *feature*.
+
+    A feature the artifact does not model at all is NOT proven unpurchasable and
+    returns True (the caller's own gate decides). A modelled feature is
+    purchasable only when some paid tier marks it literally `true` — the
+    `"planned"` placeholder is not live (#2317's strict-boolean rule).
+    """
+    states = feature_states(feature)
+    if not states:
+        return True
+    return any(v is True for tier, v in states.items() if tier not in ("free", "anon"))
+
+
 def hourly_backups_enabled(tier: str | None) -> bool:
     """True when pricing.json features.hourly_backups is truthy for *tier*.
 

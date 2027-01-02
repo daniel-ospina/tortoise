@@ -377,7 +377,8 @@ def test_auth_bounce_preserves_search_params() -> None:
     )
     norm = _strip_js_comments(dash).replace('"', "'")
     assert re.search(
-        r"authBounceTarget\(\{\s*pathname:\s*window\.location\.pathname,\s*search,\s*errorHash:\s*hash\s*\}\)",
+        r"authBounceTarget\(\{\s*pathname:\s*window\.location\.pathname,\s*"
+        r"hash:\s*window\.location\.hash,\s*search,\s*errorHash:\s*hash\s*\}\)",
         norm,
     ), (
         "the bounce must be the same-origin /auth navigation that consumes the "

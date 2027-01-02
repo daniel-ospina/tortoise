@@ -107,8 +107,15 @@ export function isAppReturnPath(pathname) {
  * `errorHash` is the #1224/#1909 OAuth ERROR fragment (`#error=…`) and nothing
  * else. It is appended verbatim because `/auth` renders a banner from it. A hash
  * carrying a live credential must never be passed here — the caller's
- * `oauthErrorHash()` enforces that (#1566), and a TAB hash (`#/keys`) is NOT a
- * return-to carrier (see #3930's scope: hash-tab deep links are separate work).
+ * `oauthErrorHash()` enforces that (#1566).
+ *
+ * `hash` is the document's `window.location.hash`, read ONLY to recognise two
+ * hand-listed Billing fragments (`#/billing`, `#/settings/billing` — #18102):
+ * those bounce to `/team?view=billing` so the Billing destination survives
+ * sign-in from BOTH app documents that can carry it — the root and the `/team`
+ * Stripe-return document (`_billing_default_success_url`). The raw fragment is
+ * never forwarded, and every other tab hash (`#/keys`) is still not a return-to
+ * carrier (#3930's scope).
  *
  * TWO PARAMS ARE DELIBERATELY DROPPED from the query:
  *   - `next`   — this module is the single source of `next`; forwarding a
@@ -127,16 +134,33 @@ export function isAppReturnPath(pathname) {
  * re-validated as a same-origin path by both the consumer and `safeNext`.
  */
 export function authBounceTarget(opts = {}) {
-  const { pathname = '', search = '', errorHash = '' } = opts || {}
+  const { pathname = '', search = '', errorHash = '', hash = '' } = opts || {}
   const raw = typeof search === 'string' ? search : ''
   const query = raw && !raw.startsWith('?') ? '?' + raw : raw
   const params = new URLSearchParams(query)
   params.delete('next')
   params.delete('stale')
   const forward = params.toString()
-  if (isAppReturnPath(pathname)) {
+  // /auth keeps a validated pathname and query only. Encode just this fixed
+  // destination, never the raw fragment (which may contain a credential).
+  if ((pathname === '/' || pathname === '/team' || pathname === '/team/')
+      && (hash === '#/billing' || hash === '#/settings/billing')) {
+    // Carry the rest of the query too: `/team?session_id=…#/billing` is the
+    // Stripe return document with a Billing fragment, and dropping the
+    // `session_id` there would lose the fulfillment handoff. `view` is this
+    // module's own marker, so it is dropped rather than duplicated.
+    const carried = new URLSearchParams(forward)
+    carried.delete('view')
+    params.set('next', '/team?view=billing'
+      + (carried.toString() ? '&' + carried.toString() : ''))
+  } else if (isAppReturnPath(pathname)) {
     params.set('next', pathname + (forward ? '?' + forward : ''))
   }
   const encoded = params.toString()
   return '/auth' + (encoded ? '?' + encoded : '') + (errorHash || '')
+}
+
+export function billingReturnHash({ pathname, search }) {
+  return (pathname === '/team' || pathname === '/team/') && new URLSearchParams(search).get('view') === 'billing'
+    ? '#/settings/billing' : ''
 }

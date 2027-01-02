@@ -26,6 +26,7 @@ import {
   checkoutCtaFor,
   headerUpgradeCta,
   nextUpgradeTier,
+  upgradeTargetTier,
 } from './billingCta.js'
 import { nextUpgradePlan } from './nodeUsage.js'
 import { stripComments } from './testSupport.js'
@@ -223,22 +224,12 @@ test('#4386 (wiring backstop): the lock line renders the honest control, and the
   const end = code.indexOf('{LIMIT_CONTACT}', start)
   assert.notEqual(end, -1, 'the lock line must keep its contact route')
   const region = code.slice(start, end)
-  assert.match(region, /<UpgradeCta/, 'the lock-line CTA must render through UpgradeCta')
-  assert.doesNotMatch(region, /onClick=\{upgrade\}/,
-    'the raw upgrade() handler (the silent no-op) must be gone')
-  assert.doesNotMatch(region, /<button/,
-    'the lock-line CTA must be the shared control, never a hand-rolled button')
-  assert.match(region, /label="Upgrade to add more\."/, 'the lock line keeps its copy')
-  assert.match(region, /anyConfigured=\{Object\.keys\(team\?\.checkout_price_ids \|\| \{\}\)\.length > 0\}/,
-    'the outage-vs-not-offered reason must come from the server catalog')
-  // The target is the next PURCHASABLE plan — a derivation, not a raw id.
-  assert.match(code, /const graphUpgrade = nextUpgradePlan\(planOptions\(\), team\)/,
-    'the lock line must derive its target from the next purchasable plan')
-  assert.match(code, /const graphUpgradePriceId = graphUpgrade/,
-    'the plan must be resolved to a server price id before it reaches the control')
+  assert.match(region, /<PlanUpgrade\b/)
+  assert.match(region, /onUpgrade=\{upgradeToPrice\}/)
+  assert.match(region, /onCompare=\{seeOtherPlans\}/)
   // The choke point: a missing price id fails LOUD instead of returning
   // silently (the class-wide backstop — a future site that forgets the gate).
-  const at = code.indexOf('async function upgradeToPrice(priceId) {')
+  const at = code.indexOf('async function upgradeToPrice(priceId')
   assert.notEqual(at, -1, 'upgradeToPrice must exist')
   const head = code.slice(at, code.indexOf('setCheckoutPending(true)', at))
   assert.match(head, /if \(!priceId\) \{/, 'a missing price id must not fall through silently')
@@ -260,19 +251,20 @@ test('#4773: the header control resolves its own tier\'s price id, not the singu
   // The advertised tier IS the resolved tier, and the price is THAT tier's id.
   const cta = headerUpgradeCta({ tier: 'free', checkout_price_id: ids.pro, checkout_price_ids: ids })
   assert.equal(cta.tier, HEADER_UPGRADE_TIER)
-  assert.equal(cta.priceId, ids.pro, 'the price id must be the advertised tier\'s own')
+  assert.equal(cta.tier, 'solo')
+  assert.equal(cta.priceId, ids.solo, 'the price id must be the advertised tier\'s own')
   // The exact P2 scenario: the server's default has DRIFTED to another tier.
   // A control wired to the singular field would open team's checkout under a
-  // label naming pro; the per-tier resolution must ignore the singular field
+  // label naming Solo; the per-tier resolution must ignore the singular field
   // entirely.
   const drifted = headerUpgradeCta({ tier: 'free', checkout_price_id: ids.team, checkout_price_ids: ids })
-  assert.equal(drifted.priceId, ids.pro,
+  assert.equal(drifted.priceId, ids.solo,
     'a drifted singular default must never reach checkout')
   assert.notEqual(drifted.priceId, ids.team)
   // The mapping is per tier, not "the first id that exists": a catalog that
-  // sells solo/team but NOT pro yields no header control (never solo's or
-  // team's id under a pro promise).
-  assert.equal(headerUpgradeCta({ tier: 'free', checkout_price_ids: { solo: 'p_solo', team: 'p_team' } }).priceId, '')
+  // sells Builder/Team but NOT Solo yields no header control (never Builder's or
+  // team's id under a Solo promise).
+  assert.equal(headerUpgradeCta({ tier: 'free', checkout_price_ids: { pro: 'p_pro', team: 'p_team' } }).priceId, '')
   assert.equal(headerUpgradeCta({ tier: 'anon', checkout_price_ids: { team: 'p_team' } }).priceId, '')
 })
 
@@ -280,7 +272,7 @@ test('#4773: no price for the target tier → no control (never a dead click)', 
   for (const team of [
     { tier: 'free', checkout_price_ids: {} },
     { tier: 'free' },
-    { tier: 'free', checkout_price_ids: { solo: 'p_solo' } },
+    { tier: 'free', checkout_price_ids: { pro: 'p_pro' } },
     { tier: 'anon' },
     null,
   ]) {
@@ -311,4 +303,34 @@ test('#4773 (wiring backstop): the header reads the per-tier resolution and name
     'checkout must be opened with the resolved id, never the raw field')
   assert.match(header, /Upgrade to \$\{TIER_LABELS\[headerUpgrade\.tier\]/,
     'the label must name the RESOLVED tier — the acceptance criterion\'s "tier it advertises"')
+})
+
+// ── #18102: the plan a refusal's checkout sells comes from pricing FACTS ─────
+test('#18102: upgradeTargetTier names the plan that actually lifts the refusal', () => {
+  // Facts read from the price of record — never a second hand-kept tier list.
+  const pricing = JSON.parse(readFileSync(
+    join(here, '..', '..', '..', '..', 'product', 'pricing.json'), 'utf8'))
+  const plans = ['free', 'solo', 'pro', 'team'].filter((t) => pricing.tiers[t]).map((tier) => ({
+    tier,
+    maxUsers: pricing.tiers[tier].max_users_per_team ?? null,
+    maxGraphs: pricing.tiers[tier].max_graphs_per_team ?? null,
+    features: pricing.tiers[tier].features || {},
+  }))
+  // No refusal context (the Graphs lock line) → the first upgrade from Free.
+  assert.equal(upgradeTargetTier(null, plans), 'solo')
+  assert.equal(upgradeTargetTier({}, plans), 'solo')
+  // A second graph fits Solo; a collaborator/invite needs a plan whose member
+  // cap exceeds Free's — never Solo, whose cap is 1.
+  assert.equal(upgradeTargetTier({ feature: 'custom_graphs' }, plans), 'solo')
+  assert.equal(upgradeTargetTier({ feature: 'invites' }, plans), 'pro')
+  assert.equal(upgradeTargetTier({ resource: 'users' }, plans), 'pro')
+  // No tier enables hourly backups today (pricing.json marks it "planned") —
+  // offering Builder would take $25 for a gate that stays shut.
+  assert.equal(upgradeTargetTier({ feature: 'hourly_backups' }, plans), null)
+  // Paying for your own workspace cannot lift a team_join gate, and a request
+  // budget ceiling is not a plan limit.
+  assert.equal(upgradeTargetTier({ feature: 'team_join' }, plans), null)
+  assert.equal(upgradeTargetTier({ resource: 'value_budget' }, plans), null)
+  // A gate the pricing artifact cannot price must never guess a tier.
+  assert.equal(upgradeTargetTier({ feature: 'unpriced_feature' }, plans), null)
 })

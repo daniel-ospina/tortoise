@@ -400,6 +400,67 @@ QUOTA_LIMIT_UNREADABLE_CODE = "quota_limit_unreadable"
 #: review round 1). ONE constant, so the surfaces cannot drift apart (#1611).
 LIMIT_CONTACT = " Need more? Contact support@premiselabs.co."
 
+#: The canonical customer Billing & Usage destination (#18102). It is carried as
+#: a STRUCTURED field on real Free-plan refusals so an agent can point the user
+#: at the one-click upgrade path, and appears in the refusal copy beside the
+#: #5425 support route.
+BILLING_URL = "https://app.premiselabs.co/#/billing"
+
+
+def _is_free_plan(tier: object) -> bool:
+    """True only for the named Free tier; anon and paid tiers never nudge."""
+    return isinstance(tier, str) and tier.strip().lower() == "free"
+
+
+#: Refusal resources whose ceiling an upgrade cannot lift (request-size/budget
+#: caps). They share the refusal factory but are never plan-billing nudges.
+_NON_BILLABLE_RESOURCES = frozenset({"value_budget"})
+
+#: Tier-gated features no purchase by the caller can lift. `team_join` compares
+#: the TARGET organization's tier while the billing page upgrades the caller's
+#: own workspace, so the link would sell a plan that leaves the gate shut.
+_NON_BILLABLE_FEATURES = frozenset({"team_join"})
+
+
+def _feature_billable(feature: str | None) -> bool:
+    """False when no purchased plan can lift *feature* (see the two cases above)."""
+    if not feature:
+        return True
+    if feature in _NON_BILLABLE_FEATURES:
+        return False
+    try:
+        from tortoise.pricing import feature_purchasable
+        return feature_purchasable(feature)
+    except Exception:  # a pricing-artifact fault must not drop an approved nudge
+        return True
+
+
+def _number_text(value: object) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _free_plan_billing_text(message: str, *, used: int | float | None = None,
+                            limit: int | float | None = None) -> str:
+    """Append the approved immediate Free-limit billing path (#18102).
+
+    Only real Free-plan quota/tier gate refusals reach this helper; server
+    faults, request-size caps, abuse throttles, anonymous and paid plans do not.
+    """
+    text = (message or "").rstrip()
+    if BILLING_URL in text:
+        return text
+    if used is not None and limit is not None:
+        used_text, limit_text = _number_text(used), _number_text(limit)
+        if f"{used_text} of {limit_text}" not in text:
+            if text and text[-1] not in ".!?":
+                text += "."
+            text += f" Current usage: {used_text} of {limit_text}."
+    if text and text[-1] not in ".!?":
+        text += "."
+    return text + f" Upgrade at {BILLING_URL}."
+
 
 def with_limit_contact(message: str) -> str:
     """Terminate ``message`` as a sentence and append the #5425 contact path.
@@ -627,6 +688,7 @@ def limit_refusal(message: str, *, code: str | None = None,
                   estimated: bool | None = None,
                   feature: str | None = None,
                   current_tier: str | None = None,
+                  tier: str | None = None,
                   **extra: object) -> QuotaExceededError:
     """The ONE constructor for an over-limit refusal (#7711).
 
@@ -639,12 +701,22 @@ def limit_refusal(message: str, *, code: str | None = None,
     Returns a :class:`QuotaExceededError`; ``str(exc)`` is the routed prose and
     ``quota_refusal_payload(exc)`` is the structured 402 detail. ``feature``
     selects the ``tier_required`` category and carries the gated feature name.
+
+    ``tier`` (or ``current_tier`` on entitlement refusals) is the resolved plan
+    tier. Only a confirmed ``free`` tier adds the canonical ``billing_url`` and
+    the immediate upgrade sentence (#18102); anonymous, paid, and non-billable
+    resources keep the existing refusal shape untouched.
     """
     if feature is not None:
         code = code or TIER_REQUIRED_CODE
         extra = {**extra, "feature": feature}
         if current_tier is not None:
             extra["current_tier"] = current_tier
+    plan_tier = tier if tier is not None else current_tier
+    if (_is_free_plan(plan_tier) and resource not in _NON_BILLABLE_RESOURCES
+            and _feature_billable(feature)):
+        message = _free_plan_billing_text(message, used=used, limit=limit)
+        extra = {**extra, "billing_url": BILLING_URL}
     return QuotaExceededError(
         with_limit_contact(message),
         resource=resource, used=used, limit=limit,
@@ -695,6 +767,11 @@ def member_limit_payload(message: str, *, used: int | None = None,
     ``resource="users"`` rather than minting a second code for one resource —
     the entitlement gate that sits beside it is the one that needs its own code
     (``tier_required``), because its remedy is the opposite one.
+
+    No ``tier`` kwarg on purpose (#18102): the accept-side seat caps are
+    another org's ceiling, where a nudge must never appear, and the invite-mint
+    caps are a paid Builder org whose remedy is the plan grid — no call site
+    has a confirmed Free plan to link from.
     """
     return quota_refusal_payload(limit_refusal(
         message, resource="users", used=used, limit=limit))
@@ -1981,7 +2058,8 @@ def check_extraction_allowance(
         return "meter-unavailable", None
     try:
         enforce_allowances(
-            {"max_extraction_tokens": limits["max_extraction_tokens"]},
+            {"max_extraction_tokens": limits["max_extraction_tokens"],
+             "tier": limits.get("tier")},
             org_id=org_id, resource="sessions",
             meters={"capture_extraction": lambda _: reading})
     except QuotaExceededError as error:
@@ -2231,6 +2309,7 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
                 f"Team documents limit reached ({limit}). Upgrade your plan "
                 f"to increase it.",
                 resource="documents", used=count, limit=limit,
+                tier=limits.get("tier"),
             )
         return _cache_denial
     limit = _validated_limit(limits, resource, org_id)
@@ -2250,6 +2329,7 @@ def enforce_org_limit(limits: dict | None, resource: str, sdk=None, *,
             f"Team {resource} limit reached ({limit}). Upgrade your plan "
             f"to increase it.",
             resource=resource, used=used, limit=limit,
+            tier=limits.get("tier"),
         )
     return _cache_denial
 

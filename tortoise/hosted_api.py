@@ -242,6 +242,7 @@ from tortoise.projection import (
     note_live_write_target,  # #12943: this module's raw-delete lanes are graph-CHOOSING
 )
 from tortoise.quota import (  # #5425/#7711 refusal factory; #4051 count-scope split
+    BILLING_URL,  # #18102 canonical Free-limit upgrade destination
     TENANT_GRAPH_RESOURCES,
     limit_refusal,  # #7711 the ONE over-limit refusal factory
     member_limit_payload,  # #5208 member-cap 402 detail
@@ -19737,7 +19738,8 @@ async def get_current_org_session_ungated(request: Request) -> dict:
 
 
 def _key_limit_refusal(
-        message: str = "Key limit reached — revoke an existing key") -> dict:
+        message: str = "Key limit reached — revoke an existing key",
+        *, tier: str | None = None) -> dict:
     """Build the structured 402 `detail` for an api_keys refusal (#4614).
 
     Called at raise sites that supply no count — the mint/rotate
@@ -19750,7 +19752,7 @@ def _key_limit_refusal(
     """
     from tortoise.quota import quota_refusal_payload
     return quota_refusal_payload(
-        limit_refusal(message, resource="api_keys"))
+        limit_refusal(message, resource="api_keys", tier=tier))
 
 
 #: The resources whose count reads the TENANT GRAPH (`quota._count_resource`'s
@@ -20573,11 +20575,16 @@ async def _capture_limits_and_pause(org: dict, *, extracting: bool, op: str,
     return remaining, pause
 
 
-def _processing_pause_warning(reason: str, period_end: str | None) -> str:
+def _processing_pause_warning(reason: str, period_end: str | None, *,
+                              tier: str | None = None) -> str:
     stored = "Raw sessions are still stored. Nothing is lost."
     if reason == "starter":
-        return ("You've used your starter data-processing tokens. "
-                f"{stored} Moving to a paid plan adds monthly processing capacity.")
+        warning = ("You've used your starter data-processing tokens. "
+                   f"{stored} Moving to a paid plan adds monthly processing "
+                   "capacity.")
+        if (tier or "").strip().lower() == "free":
+            warning += f" See plans at {BILLING_URL}"
+        return warning
     if reason == "monthly":
         renewal = "at the start of your next billing cycle"
         if isinstance(period_end, str):
@@ -20587,6 +20594,19 @@ def _processing_pause_warning(reason: str, period_end: str | None) -> str:
                 f"{stored} Processing resumes {renewal}.")
     return ("Processing is paused because we couldn't check usage. "
             f"{stored} Try processing this session again later.")
+
+
+def _free_starter_billing_url(org: dict, processing_pause) -> str | None:
+    """Structured billing URL only for a confirmed Free starter pause (#18102).
+
+    The raw session is stored and this is NOT a failure receipt; paid monthly
+    pauses and anonymous orgs keep their existing flow without a billing nudge.
+    """
+    if not processing_pause or processing_pause[0] != "starter":
+        return None
+    if (org.get("tier") or "").strip().lower() != "free":
+        return None
+    return BILLING_URL
 
 
 async def _check_capture_limits_off_loop(org: dict, *,
@@ -32230,7 +32250,8 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
         raise HTTPException(
             status_code=402,
             detail=_key_limit_refusal(
-                "API key limit reached (legacy mint — upgrade or revoke)"),
+                "API key limit reached (legacy mint — upgrade or revoke)",
+                tier=org.get("tier")),
         ) from None
 
     kid = minted["id"]
@@ -32610,7 +32631,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     except _KeyCapExceeded:
         raise HTTPException(
             status_code=402,
-            detail=_key_limit_refusal("API key limit reached."),
+            detail=_key_limit_refusal("API key limit reached.",
+                                      tier=org.get("tier")),
         ) from None
 
     kid = minted["id"]
@@ -35490,6 +35512,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # the checkpoint is neither begun nor committed. The Session records the
         # retryable paused lane, and a later re-POST plans the delta again.
         work = None
+    _pause_billing_url = _free_starter_billing_url(org, processing_pause)
 
     if recovery and (store_only or not retry_failed_capture or
                      prior_capture_extractor not in (None, "v2")):
@@ -35604,7 +35627,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 detail=quota_refusal_payload(limit_refusal(
                     f"Team points limit reached: {count} in use + {est} estimated " f"for this capture exceeds {max_points}. Upgrade your plan.",
                     resource="points", used=count, limit=max_points,
-                    estimate=est,
+                    estimate=est, tier=org.get("tier"),
                 )),
             )
 
@@ -36284,7 +36307,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         if not extract_enabled and not credit_paused:
             warnings.append(_CAPTURE_EXTRACTION_DISABLED_WARNING)
         if processing_pause:
-            warnings.append(_processing_pause_warning(*processing_pause))
+            warnings.append(
+                _processing_pause_warning(*processing_pause,
+                                          tier=org.get("tier")))
         await _account_capture({}, [])
         if _capture_redactions:
             warnings.append(_capture_redaction_warning(_capture_redactions))
@@ -36307,6 +36332,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 "held": [], "resolution_held": [], "first_capture": False,
                 **({"processing_pause_reason": processing_pause[0]}
                    if processing_pause else {}),
+                **({"billing_url": _pause_billing_url}
+                   if _pause_billing_url else {}),
                 **({"credit_pause_reason": credit_pause_reason}
                    if credit_paused and credit_pause_reason else {}),
                 "graph": {"id": tenant[1] if tenant else None,
@@ -38181,7 +38208,9 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
             session_id=session_id, ref=capture_error_ref)
         if processing_pause:
             # Only server-authored copy and a parsed ISO date reach this field.
-            extraction_warnings.append(_processing_pause_warning(*processing_pause))
+            extraction_warnings.append(
+                _processing_pause_warning(*processing_pause,
+                                          tier=org.get("tier")))
         if _warning_ref and not capture_error_ref:
             capture_error_ref = _warning_ref
         # ⛔ #16026: `stats` gets the same treatment — the extractor folds a RAW
@@ -38226,6 +38255,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 "extraction_mode": effective_mode,
                 **({"processing_pause_reason": processing_pause[0]}
                    if processing_pause else {}),
+                **({"billing_url": _pause_billing_url}
+                   if _pause_billing_url else {}),
                 # #2335 WI-2: customer error contract — curated headlines only on
                 # a hosted response. #16026: `diagnostics` stays PRESENT and is
                 # ALWAYS empty here — its raw strings are the leak (they ride the
@@ -45617,6 +45648,29 @@ async def _graph_quota_gate(org: dict) -> None:
         )
 
 
+def _free_second_graph_message() -> str:
+    """The Free second-graph refusal names the plan that actually grants it."""
+    try:
+        from tortoise.pricing import all_tiers, tier_display_name, tier_limits, tier_price
+
+        free_graphs = tier_limits("free").get("max_graphs_per_team")
+        # tier_display_name/tier_price/tier_limits resolve an UNKNOWN tier to the
+        # Free values — so a catalog without Solo must be detected here, not by
+        # catching an exception nothing raises.
+        if "solo" in all_tiers():
+            solo = tier_display_name("solo")
+            price = tier_price("solo")
+            graphs = tier_limits("solo").get("max_graphs_per_team")
+            if (isinstance(graphs, int) and isinstance(free_graphs, int)
+                    and graphs > free_graphs and price > 0):
+                return (f"Free includes {free_graphs} graph"
+                        f"{'' if free_graphs == 1 else 's'}."
+                        f" {solo} (${price}/mo) includes {graphs} graphs.")
+    except Exception:  # a pricing-artifact fault must not 500 the refusal
+        pass
+    return "Free includes 1 graph. Upgrade to a paid plan to create another graph."
+
+
 async def _provision_preflight(org: dict) -> None:
     """C2 (#2111, review #2b/arch): shared pre-flight for BOTH provision
     endpoints (key-driven create_org_graph + session alias create_graph).
@@ -45628,12 +45682,14 @@ async def _provision_preflight(org: dict) -> None:
     from tortoise.billing import effective_tier
     _tier = effective_tier(org)
     if _tier in _GRAPH_TIER_BLOCKED:
+        message = (_free_second_graph_message() if _tier == "free"
+                   else "Custom graphs require a paid plan. Upgrade to create multiple graphs.")
         raise HTTPException(
             status_code=402,
             detail=tier_required_payload(
-                "Custom graphs require the Builder plan. Upgrade to create multiple graphs.",
+                message,
                 feature="custom_graphs", current_tier=_tier),
-            headers={"X-Upgrade-CTA": "pro"},
+            headers={"X-Upgrade-CTA": "solo"},
         )
 
 
@@ -50921,6 +50977,9 @@ async def accept_invite(body: dict, request: Request,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
+                    # The accept-side seat cap is the TARGET org's ceiling — the
+                    # accepting user cannot upgrade it from their own Billing
+                    # page, so no billing nudge (#18102, same rule as team_join).
                     detail=member_limit_payload(
                         "Member limit reached — upgrade to invite more",
                         used=_cap_active, limit=_cap_max))
@@ -51413,6 +51472,9 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
+                    # The accept-side seat cap is the TARGET org's ceiling — the
+                    # accepting user cannot upgrade it from their own Billing
+                    # page, so no billing nudge (#18102, same rule as team_join).
                     detail=member_limit_payload(
                         "Member limit reached — upgrade to invite more",
                         used=_cap_active, limit=_cap_max))
@@ -51983,6 +52045,9 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
+                    # The accept-side seat cap is the TARGET org's ceiling — the
+                    # accepting user cannot upgrade it from their own Billing
+                    # page, so no billing nudge (#18102, same rule as team_join).
                     detail=member_limit_payload(
                         "Member limit reached — upgrade to invite more",
                         used=_cap_active, limit=_cap_max))
@@ -58773,7 +58838,8 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
                                 "SET k.revoked_at = NULL",
                                 params={"id": oldest[0][0], "now": now},
                             )
-                        raise HTTPException(status_code=402, detail=_key_limit_refusal())
+                        raise HTTPException(status_code=402, detail=_key_limit_refusal(
+                            tier=tier if org_row and org_row[0][0] else None))
                 else:
                     # #1828: at max_api_keys with no OTHER key to revoke, the
                     # recovery fallback dead-locks on the user's OWN persistent
@@ -58863,10 +58929,12 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
                             params={"tid": tid, "now": now},
                         ).result_set[0][0]
                         if max_keys is not None and recheck >= max_keys:
-                            raise HTTPException(status_code=402, detail=_key_limit_refusal())
+                            raise HTTPException(status_code=402, detail=_key_limit_refusal(
+                                tier=tier if org_row and org_row[0][0] else None))
                         rotated = True
                     else:
-                        raise HTTPException(status_code=402, detail=_key_limit_refusal())
+                        raise HTTPException(status_code=402, detail=_key_limit_refusal(
+                            tier=tier if org_row and org_row[0][0] else None))
             expires_at = None
             created_via = "recovery"
 
@@ -59087,7 +59155,8 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
                     detail="Too many active session keys — wait for expiry",
                 ) from None
             raise HTTPException(
-                status_code=402, detail=_key_limit_refusal()) from None
+                status_code=402, detail=_key_limit_refusal(
+                    tier=tier if (org_row or {}).get("tier") else None)) from None
         rotated = bool(minted.get("rotated"))
         rotated_key_prefix = minted.get("rotated_key_prefix")
         if purpose == "recovery":

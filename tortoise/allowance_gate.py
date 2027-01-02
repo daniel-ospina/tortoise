@@ -3085,5 +3085,6 @@ def _enforce_each_dimension(
                 # Omitted (None) when the figure is exact, so `quota.py`'s
                 # documented payload shape holds: only an ESTIMATE is labelled.
                 estimated=True if reading.estimated else None,
+                tier=limits.get("tier"),
             )
     return denial

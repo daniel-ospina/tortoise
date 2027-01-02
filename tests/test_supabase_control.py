@@ -1568,6 +1568,9 @@ class TestInvitationSeam:
         assert detail["resource"] == "users"
         assert (detail["used"], detail["limit"]) == (1, 1)
         assert "Member limit reached" in detail["message"]
+        # The TARGET org's seat cap cannot be lifted from the accepting user's
+        # Billing page, so no Free billing nudge (#18102).
+        assert "billing_url" not in detail
         # invite still pending — the gate fires BEFORE consumption
         assert fake.tables["invitations"][0]["status"] == "pending"
 

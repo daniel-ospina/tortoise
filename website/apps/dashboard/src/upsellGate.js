@@ -59,7 +59,7 @@ export function headerUpgradeEligible(team) {
 //   null       — no price id and no customer: nothing the nudge could do
 export function nudgeRoute(team) {
   if (!team) return null
-  if (headerUpgradeEligible(team) && team.checkout_price_id) return 'checkout'
+  if (headerUpgradeEligible(team) && (team.checkout_price_ids?.solo || team.checkout_price_ids?.pro)) return 'checkout'
   // Route on the SAME fail-safe the header uses: a PAID TIER whose status is
   // absent/unrecognized (e.g. a manually granted solo) is still a payer, and
   // checkout 409s on an active subscription — so it must reach the portal, not
@@ -89,11 +89,27 @@ export function errorStatus(error) {
 
 // The machine-readable refusal CATEGORY a banner value carries, when it
 // carries one. `api()` attaches `detail.code` from a structured error body
-// (#2789); a client-side notice or a legacy string detail has none (null).
-// #4614 makes this load-bearing: a 402 is no longer always a plan limit.
+// (#2789); hosted routes that use the #2728 `error_code` convention get it via
+// `err.error_code`, which is a refusal class too (#4614). A client-side notice
+// or a legacy string detail has none (null).
 export function errorCode(error) {
   if (error == null || typeof error === 'string') return null
-  return typeof error.code === 'string' ? error.code : null
+  if (typeof error.code === 'string') return error.code
+  return typeof error.error_code === 'string' ? error.error_code : null
+}
+
+// The refusal fields a structured 402 carries onto an Error, for the
+// hand-rolled fetch sites (invites, graph create) — `api()` attaches the same
+// fields itself. `PlanUpgrade` derives WHICH plan lifts the refusal from
+// `feature`/`resource`, so a site that copies only `code` sells the wrong tier.
+export function refusalClass(detail) {
+  if (!detail || typeof detail !== 'object') return {}
+  const out = {}
+  if (typeof detail.code === 'string') out.code = detail.code
+  if (typeof detail.error_code === 'string') out.error_code = detail.error_code
+  if (typeof detail.feature === 'string') out.feature = detail.feature
+  if (typeof detail.resource === 'string') out.resource = detail.resource
+  return out
 }
 
 export function normalizeError(error) {
@@ -120,9 +136,9 @@ const RATE_LIMIT_RE = /\brate[ -]?limit\b/i
 // banner must never sell one (#4614). `cohort_cost_cap` is a SPEND ceiling
 // (tortoise/cohort_cost.py) — buying a bigger plan does not lift it, so
 // nudging an upgrade would be an upsell the user can pay for and still hit.
-const NON_PLAN_402_CODES = new Set(['cohort_cost_cap'])
+const NON_PLAN_402_CODES = new Set(['cohort_cost_cap', 'BATCH_ACKNOWLEDGEMENT_REQUIRED'])
 
-// The banner's "— Upgrade plan" affordance.
+// The banner's upgrade nudge (rendered as <PlanUpgrade> since #18102).
 //
 // A STRUCTURED 402 is the canonical plan-limit refusal and always qualifies
 // (it also covers 402 details that do not contain the literal phrase, e.g. a
