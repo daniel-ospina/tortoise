@@ -82,7 +82,6 @@ _DISQUALIFYING_ERRORS = (
     KeyboardInterrupt,
     GeneratorExit,
 )
-_TRANSPORT_ERROR_NAMES = ("ConnectError", "NetworkError", "TransportError")
 
 
 def _walk_exceptions(
@@ -151,8 +150,7 @@ def _is_connection_failure(exc: BaseException, fork) -> bool:
     # Subgraph of chain, already proven within the node bound above.
     evidence, _ = _walk_exceptions(exc, positive_evidence=True)
     return any(
-        isinstance(link, (ConnectionError, fork.ConnectTimeout))
-        or type(link).__name__ in _TRANSPORT_ERROR_NAMES
+        isinstance(link, (ConnectionError, fork.ConnectError, fork.ConnectTimeout))
         for link in evidence
     )
 

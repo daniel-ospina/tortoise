@@ -435,6 +435,14 @@ def test_closed_port_requires_transport_evidence():
     timeout.__context__ = ExceptionGroup("unhandled errors in a TaskGroup", [connect])
     assert _is_connection_failure(timeout, httpx)
 
+    for name in ("ConnectError", "NetworkError", "TransportError"):
+        application_error = type(name, (Exception,), {})("failed before transport")
+        timeout.__context__ = ExceptionGroup("task failure", [application_error])
+        assert not _is_connection_failure(timeout, httpx)
+
+    timeout.__context__ = ExceptionGroup("task failure", [httpx.ConnectError("refused")])
+    assert _is_connection_failure(timeout, httpx)
+
     for error in (
         TypeError('Invalid "auth" argument'),
         AttributeError("'dict' object has no attribute 'model_dump'"),
@@ -456,7 +464,12 @@ def test_closed_port_requires_transport_evidence():
     class FakeConnectTimeout(Exception):
         pass
 
-    fake_fork = types.SimpleNamespace(ConnectTimeout=FakeConnectTimeout)
+    class FakeConnectError(Exception):
+        pass
+
+    fake_fork = types.SimpleNamespace(
+        ConnectError=FakeConnectError, ConnectTimeout=FakeConnectTimeout
+    )
     fake_wrapped = MCPError("Timed out while waiting for response.")
     fake_wrapped.__context__ = ExceptionGroup("tg", [FakeConnectTimeout("")])
     assert _is_connection_failure(fake_wrapped, fake_fork)
