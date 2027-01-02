@@ -74,7 +74,7 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: `mergify_config_guard.py` (`mergify-guard-recut`), `inbound_relay_sweep.py`
 #: (`inbound-relay-sweep`), `partial_close_guard.py` (`partial-close-guard`, #13946's WRITER).
 GH_JOBS = {
-    "python-ci.yml": ["canary-streak"],
+    "python-ci.yml": ["canary-streak", "ci-introduced-failure"],
     "finding-provenance.yml": ["classify", "provenance"],
     "availability-watchdog.yml": ["probe"],
     "availability-liveness.yml": ["check"],
@@ -141,6 +141,11 @@ GH_JOBS = {
     # puts `.github/scripts/runner-tools.sh` in the workspace, and runs `ensure gh`
     # before the gate step.
     "ai-review-gate.yml": ["ai-review-gate"],
+    "capacity-watch.yml": ["watch"],
+    "consent-key-drift.yml": ["check"],
+    "deploy-staleness.yml": ["check"],
+    "fly-secret-declaration-drift.yml": ["report"],
+    "test-graph-reaper.yml": ["reap"],
 }
 
 #: Jobs that use `gh` and are NOT covered, with the reason each one cannot simply take
@@ -515,6 +520,7 @@ def test_a_tool_that_cannot_be_provisioned_is_named_not_skipped(tmp_path):
 #: written, so binding it this way moves no verdict.
 _CONTRACT_RUN_RE = re.compile(
     r"^        run: (?:bash )?\.github/scripts/" + re.escape(CONTRACT_STEP)
+    + r"(?:[ \t]+jq)?(?:[ \t]+#.*)?[ \t]*$"
 )
 
 #: A step BEGINS at a sequence item under `steps:` — six spaces and a `-`. The dash may be
@@ -2077,65 +2083,25 @@ def _undeclared_gh_jobs(
     wired: set[tuple[str, str]],
     declared_gaps: set[tuple[str, str]],
 ) -> list[str]:
-    """`workflow::job` for every poolable gh-using job that carries no contract step.
-
-    ⛔ EXTRACTED SO THE COVERAGE ARM CAN BE PINNED, for the same reason
-    `_contract_violations` was. While this lived inline, reverting its cover test to the
-    loose `CONTRACT_STEP in text` left every test green (measured): the arm was right and
-    nothing exercised it, so a rebase could reinstate a scan that goes green on a job whose
-    contract step is commented out. `test_a_commented_out_or_printed_step_is_not_coverage`
-    pins it on a synthetic workflow, where a brand-new job is exactly what this exists to
-    catch.
-    """
+    """Return pool-eligible jobs whose gh use lacks a registry declaration."""
     undeclared: list[str] = []
     for path in _workflow_paths(workflows):
         for job, body in _jobs(path):
             text = "\n".join(body)
             if not _poolable_label(text):
                 continue
-            if not _gh_hazards(body, scripts):
-                continue
-            # Covered = carries the step (the property that matters) OR is declared.
-            # `GH_JOBS` is the separate POSITION pin, not the coverage record.
-            #
-            # ⛔ THE SAME PREDICATE AS THE ORDERING PIN — literally the same function's
-            # question, and it used to be the loose substring test one arm up.
-            # `CONTRACT_STEP in text` matched a COMMENTED-OUT step
-            # (`# run: bash .github/scripts/…`) and a prose one
-            # (`echo "if this 404s, run … ensure gh by hand"`) — so `_gh_hazards` correctly
-            # reported a `gh`-using job that had NO contract step, and THIS arm then
-            # suppressed the finding and the scan went GREEN. Measured on a synthetic
-            # workflow with an empty `GH_JOBS`/`KNOWN_UNCOVERED` (i.e. a brand-new job, which
-            # is exactly what this scan exists to catch): both shapes passed. Loose == strict
-            # across all 41 workflows / 92 jobs today (0 divergence), so this moves no live
-            # verdict — and it is the `#12133` prose these very steps carry.
-            #
-            # ⛔ AND A GUARDED STEP IS NOT COVERAGE EITHER (#12167 review). The strict
-            # predicate alone still accepted a contract step carrying `if:` or
-            # `continue-on-error:`, so a BRAND-NEW job — the only thing this scan exists to
-            # catch — was suppressed as covered while `_contract_violations` called the same
-            # block a violation. `_live_contract_step` reads the guard through the SAME
-            # `_step_defusers` the ordering arm uses, so the two cannot diverge again.
-            if _live_contract_step(body):
-                continue
             if (path.name, job) in wired or (path.name, job) in declared_gaps:
+                continue
+            # A contract step can be the only evidence of gh use when the helper
+            # scan cannot follow a job's call path.
+            if not (_live_contract_step(body) or _gh_hazards(body, scripts)):
                 continue
             undeclared.append(f"{path.name}::{job}")
     return undeclared
 
 
 def test_a_commented_out_or_printed_step_is_not_coverage(tmp_path):
-    """The coverage arm must not accept a step that only MENTIONS the remedy.
-
-    ⛔ FINDING #1 OF REVIEW ROUND 5, PINNED. Round 5 bound the ordering pin to a strict
-    predicate and left this sibling arm on `CONTRACT_STEP in text`. That substring test
-    matches a commented-out step and a printed one, so `_gh_hazards` correctly reported a
-    `gh`-using job with NO contract step and this arm then SUPPRESSED it: the scan went
-    green. Measured on a synthetic workflow with empty `GH_JOBS`/`KNOWN_UNCOVERED` — i.e. a
-    brand-new job, which is precisely what the scan exists to catch — both shapes passed.
-    Loose == strict across all 41 real workflows today (0 divergence), so this pin is the
-    only thing standing between the two.
-    """
+    """Decoys and guarded steps cannot satisfy the runner tool contract."""
 
     def synthetic(body: str) -> str:
         return (
@@ -2174,24 +2140,18 @@ def test_a_commented_out_or_printed_step_is_not_coverage(tmp_path):
         f"a job that only PRINTS the remedy reported no violation ({got!r})"
     )
 
-    # …and the control: the real step IS coverage, so the pin is not passing by flagging
-    # everything.
+    # A clean step still requires a registry entry.
     (tmp_path / "synthetic.yml").write_text(
         synthetic(
             "      - name: contract\n        run: bash .github/scripts/" + CONTRACT_STEP + "\n"
         )
     )
-    assert _undeclared_gh_jobs(tmp_path, _gh_executing_scripts(), set(), set()) == [], (
-        "a compliant synthetic job was reported as undeclared"
-    )
+    scripts = _gh_executing_scripts()
+    assert _undeclared_gh_jobs(tmp_path, scripts, set(), set()) == ["synthetic.yml::newjob"]
+    assert _undeclared_gh_jobs(
+        tmp_path, scripts, {("synthetic.yml", "newjob")}, set()
+    ) == []
 
-    # ⛔ AND A GUARDED STEP IS NOT COVERAGE (#12167 review). The strict `_CONTRACT_RUN_RE`
-    # predicate says nothing about guard keys, so a brand-new job whose contract step carries
-    # `if:`/`continue-on-error:` was suppressed as COVERED — while `_contract_violations` on
-    # the same block called it a violation. Measured on this head: `[]` from this arm and
-    # `['the contract step carries a `if:`', …]` from the ordering arm. The two arms must not
-    # be able to disagree; `_live_contract_step` reads the guard through the SAME
-    # `_step_defusers` the ordering arm uses.
     for where in ("before", "after"):
         guard = "        if: runner.os == 'Linux'\n"
         run_line = "        run: bash .github/scripts/" + CONTRACT_STEP + "\n"
@@ -2203,12 +2163,34 @@ def test_a_commented_out_or_printed_step_is_not_coverage(tmp_path):
         (tmp_path / "synthetic.yml").write_text(
             synthetic("      - name: peek\n        run: gh pr view 1 --json number\n" + step)
         )
-        got = _undeclared_gh_jobs(tmp_path, _gh_executing_scripts(), set(), set())
+        assert not _live_contract_step(step.splitlines())
+        got = _undeclared_gh_jobs(tmp_path, scripts, set(), set())
         assert got == ["synthetic.yml::newjob"], (
             f"a job whose ONLY contract step is guarded (`if:` {where} the run:) was accepted "
             f"as coverage — the scan went green on a step that can never provision anything "
             f"({got!r})"
         )
+
+
+@pytest.mark.parametrize(
+    ("suffix", "valid"),
+    [
+        ("", True),
+        (" jq # required tools", True),
+        (" || true", False),
+        ("; true", False),
+        (" &", False),
+    ],
+)
+def test_contract_step_requires_a_standalone_command(suffix, valid):
+    body = [
+        "    steps:",
+        "      - name: contract",
+        f"        run: bash .github/scripts/{CONTRACT_STEP}{suffix}",
+        "      - run: gh pr view 1 --json number",
+    ]
+    assert _live_contract_step(body) is valid
+    assert bool(_contract_violations("\n".join(body), frozenset())) is not valid
 
 
 def test_every_pool_eligible_gh_job_is_declared():
@@ -2226,7 +2208,7 @@ def test_every_pool_eligible_gh_job_is_declared():
     undeclared = _undeclared_gh_jobs(WORKFLOWS, _gh_executing_scripts(), wired, declared_gaps)
     assert not undeclared, (
         "these jobs use `gh` and ask for a label the fallback pool has served, but are "
-        f"neither covered nor declared as a gap: {undeclared}. Add the job to GH_JOBS and "
+        f"missing from GH_JOBS and KNOWN_UNCOVERED: {undeclared}. Add the job to GH_JOBS and "
         "run `bash .github/scripts/runner-tools.sh ensure gh` as its first shell step, or "
         "add it to KNOWN_UNCOVERED with the reason (#9018)"
     )
