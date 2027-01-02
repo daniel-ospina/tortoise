@@ -11,6 +11,21 @@ aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence c
 
 # Support drift — what moves when the evidence moves under a commitment
 
+> **Implementation scope, 2027-01-01** · [Owner decision on #14404](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-8292925665)
+>
+> The decision model in [Ontology §4.5](../ONTOLOGY.md) supersedes the lifecycle and menu assumptions in this draft.
+> A live decision records the options it considered and selected. Its existing `decisionReading` rows
+> supply the first comparison. There is no extra event at selection. Missing or incompatible readings
+> leave a gap. A refresh never reconstructs an earlier score from today's evidence.
+>
+> After a completed refresh, compare the same menu against the latest retained movement for those
+> readings, falling back to the close readings. Changes within solver tolerance are ignored.
+> A tied lead has no unique leader. Only a change between two unique leaders counts as a flip.
+> [CommitmentSupportMoved](../event-catalog.md) records changes without rewriting the choice.
+> The evidence IDs identify inputs touched by the refresh, without claiming a unique cause.
+> Only unrestricted callers can poll these global comparisons. Webhooks skip them.
+> Notification policy and the Attention Stream reader remain separate work.
+>
 > **This document was merged as `DECISION-REVERSAL.md` on 2026-12-01, and its subject was stated wrongly.**
 > It called the phenomenon a *decision reversal*, which asserts that **the decision changed**. A decision is an
 > act by a person or an agent, taken on a date, and it never changes. What changes is **the evidence behind it**.

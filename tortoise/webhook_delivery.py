@@ -104,6 +104,7 @@ from urllib.parse import urlsplit
 from tortoise.env_truthy import FALSY, env_flag
 from tortoise.operation_correlation import CORRELATION_KEYS
 
+from .hosted_coordination import CoordinationUnavailable, check_lease
 from .ids import ulid
 from .security import (
     env_int,
@@ -236,6 +237,7 @@ def _run(proj, cypher: str, params: dict | None = None):
 
     if _statement_writes(cypher):
         with _cache_write_authorized(WEBHOOK_WRITE_LANE):
+            check_lease()
             result = proj.g.query(cypher, params=params)
         # #12943: this gateway writes the cache without folding a record, so it
         # is one of the lanes the write-target registry would otherwise miss.
@@ -355,7 +357,7 @@ def ensure_subscription_schema(proj) -> None:
     ):
         try:
             _run(proj, stmt)
-        except DirectCacheWriteRefused:
+        except (CoordinationUnavailable, DirectCacheWriteRefused):
             # not "already exists": the write was REFUSED, so the schema flag
             # must not be set and the caller must not be told it succeeded.
             raise
@@ -382,9 +384,9 @@ def _validated_types(types) -> list[str]:
         return []
     if isinstance(types, str):
         types = [t.strip() for t in types.split(",") if t.strip()]
-    from .shared_state.events import event_types
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES, event_types
 
-    registered = event_types()
+    registered = event_types().keys() - POLL_ONLY_EVENT_TYPES
     unknown = [t for t in types if t not in registered]
     if unknown:
         raise ValueError(f"unknown event type: {unknown[0]}")
@@ -540,7 +542,7 @@ def _write_receipt(proj, *, sub_id: str, event: dict, attempt: int, status: str,
             "DETACH DELETE r",
             params={"sid": sub_id, "keep": MAX_RECEIPTS},
         )
-    except DirectCacheWriteRefused:
+    except (CoordinationUnavailable, DirectCacheWriteRefused):
         # Not "the prune is optional": a REFUSAL means the statement never
         # reached the store, so it propagates like every other refusal on this
         # path (see `_run`). The broad clause is for an engine that cannot prune.
@@ -782,12 +784,15 @@ class WebhookTransport:
             try:
                 with httpx.Client(timeout=attempt_timeout,
                                   **client_kwargs) as client:
+                    check_lease()
                     resp = client.post(pinned_url, content=body,
                                        headers=out_headers, extensions=extensions)
                 return resp.status_code, None
             except connect_errors as e:
                 error = redact_error(e)
                 continue
+            except CoordinationUnavailable:
+                raise
             except Exception as e:
                 return None, redact_error(e)
         return None, error or "no vetted address accepted the connection"
@@ -874,6 +879,8 @@ def _page_why_entries(proj, events: list[dict]) -> dict[str, dict]:
 
     try:
         return read_why_entries(proj, ids)
+    except CoordinationUnavailable:
+        raise
     except Exception as e:  # noqa: BLE001, RUF100 — enrichment never breaks egress
         logger.warning("webhook_delivery: why read failed: %s", redact_error(e))
         return {}
@@ -1311,6 +1318,8 @@ def _mark_delivered(proj, sub: dict, event: dict, http_status: int | None,
                        now=now, duration_ms=duration_ms)
     except DirectCacheWriteRefused:
         raise
+    except CoordinationUnavailable:
+        raise
     except Exception as e:  # noqa: BLE001, RUF100
         logger.warning(
             "webhook_delivery: delivered receipt not recorded for %s: %s",
@@ -1415,6 +1424,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
         head = event_head_seq(
             proj.g, tenant=event_record.resolve_tenant_for_proj(proj))
         subs = _due_subscriptions(proj, now_dt, head=head)
+    except CoordinationUnavailable:
+        raise
     except Exception as e:
         logger.warning("webhook_delivery: subscription read failed: %s",
                        redact_error(e))
@@ -1424,10 +1435,12 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
     ensure_subscription_schema(proj)
     from .crypto import decrypt_token_for
     from .event_store import MAX_PAGE, read_after
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES
 
     tenant_for_secret = event_record.resolve_tenant_for_proj(proj)
     secret_org_id = tenant_for_secret[0] if tenant_for_secret else None
     for sub in subs:
+        check_lease()
         summary["subscriptions"] += 1
         try:
             types = list(sub.get("types") or []) or None
@@ -1447,6 +1460,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
             page = max(1, min(int(batch), MAX_PAGE))
             events = read_after(proj, int(sub.get("cursor") or 0), types=types,
                                 limit=page)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("webhook_delivery: event read failed for %s: %s",
                            sub.get("sub_id"), redact_error(e))
@@ -1454,6 +1469,23 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
         if len(events) >= page:
             summary["more_pending"] += 1
         if not events:
+            continue
+        # Wildcard subscriptions also read passive rows. Cross an all-passive
+        # page without a POST or receipt. On mixed pages only successful
+        # delivery may advance past a deliverable row (preserve retry order).
+        end_seq = events[-1]["seq"]
+        events = [e for e in events if e["type"] not in POLL_ONLY_EVENT_TYPES]
+        if not events:
+            try:
+                _run(proj,
+                     "MATCH (s:ContextSubscription {sub_id:$id}) "
+                     "WHERE s.cursor IS NULL OR s.cursor < $cursor SET s.cursor=$cursor",
+                     params={"id": sub["sub_id"], "cursor": end_seq})
+            except DirectCacheWriteRefused:
+                raise
+            except Exception as e:
+                logger.warning("webhook_delivery: cursor update failed for %s: %s",
+                               sub.get("sub_id"), redact_error(e))
             continue
         # #8099: the precomputed why-blocks for this page, read ONCE before the
         # delivery loop (one bounded graph read per page; no assembly, no EP).
@@ -1466,6 +1498,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                 row_key=str(sub.get("sub_id") or secret_org_id or "unknown"),
                 column="secret",
             )
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.error("webhook_delivery: cannot decrypt secret for %s: %s",
                          sub.get("sub_id"), redact_error(e))
@@ -1480,6 +1514,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                              "subscription secret unreadable (encryption key "
                              "rotated or unset)", now_dt, 0)
             except DirectCacheWriteRefused:
+                raise
+            except CoordinationUnavailable:
                 raise
             except Exception as write_err:  # noqa: BLE001, RUF100
                 logger.warning(
@@ -1498,8 +1534,11 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                 "X-Tortoise-Seq": str(int(event.get("seq") or 0)),
                 "X-Tortoise-Signature": signature_header(secret, ts, body),
             }
+            check_lease()
             try:
                 http_status, error = transport.post(sub["url"], body, headers)
+            except CoordinationUnavailable:
+                raise
             except Exception as e:  # a transport that RAISES is a failed delivery
                 http_status, error = None, redact_error(e)
             http_status = _status_code(http_status)
@@ -1513,6 +1552,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                     # A §17.1 refusal is not a subscriber failure: it means this
                     # module's own write never landed, so it must be loud rather
                     # than counted (#9233 review P1).
+                    raise
+                except CoordinationUnavailable:
                     raise
                 except Exception as e:
                     # `_mark_delivered` advances the cursor FIRST and only lets a
@@ -1534,6 +1575,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                                 duration_ms):
                     summary["disabled"] += 1
             except DirectCacheWriteRefused:
+                raise
+            except CoordinationUnavailable:
                 raise
             except Exception as e:
                 logger.warning("webhook_delivery: failure write failed for %s: %s",

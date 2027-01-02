@@ -75,6 +75,12 @@ def _safe_msg(exc: Any) -> str:
 
 def _exc_err(exc: Exception, code: str | None = None, **extra: Any) -> dict:
     """Error envelope whose message is scrubbed by the server's scrubber."""
+    from tortoise.hosted_coordination import CoordinationUnavailable
+
+    if isinstance(exc, CoordinationUnavailable):
+        return _err(
+            "Sign-in is temporarily unavailable — try again in a moment.",
+            "control_plane_unavailable")
     return _err(_safe_msg(exc), code, **extra)
 
 
@@ -1699,9 +1705,19 @@ async def _configure_workspace_source_async(
         import asyncio
         return _strip_payload(await asyncio.to_thread(
             m.tortoise_graph_set_recording, recording, graph_id=graph_id))
-    out = configure_workspace_source(
-        source=source, action=action, enable=enable, recording=recording,
-        graph_id=graph_id, ctx=None, graph=graph)
+    import asyncio as _asyncio
+
+    try:
+        out = await _asyncio.to_thread(
+            configure_workspace_source,
+            source=source, action=action, enable=enable, recording=recording,
+            graph_id=graph_id, ctx=None, graph=graph)
+    except Exception as exc:
+        from tortoise.hosted_coordination import CoordinationUnavailable
+
+        if isinstance(exc, CoordinationUnavailable):
+            return _exc_err(exc)
+        raise
     if (isinstance(out, dict) and out.get("requires_user")
             and out.get("auth_url") and ctx is not None):
         out = dict(out)

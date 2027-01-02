@@ -28,6 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import record_projection as rp
 from tortoise import record_serve
 from tortoise.allowance_gate import (
@@ -351,7 +352,7 @@ class _FakePgStore:
         return _FakePgConn(self)
 
 
-class _FakePgConn:
+class _FakePgConn(Psycopg2ConnectionDouble):
     def __init__(self, store: _FakePgStore) -> None:
         self.store = store
         self.tenant_org_id: str | None = None
@@ -454,7 +455,7 @@ class _FakePgCursor:
         params = tuple(params or ())
         self._rows = []
         self.description = None
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self.conn.tenant_org_id = str(params[0]) if params else None
             return
         if sql == rp.TENANT_SCOPE_SQL:
@@ -595,15 +596,37 @@ def test_record_served_reads_see_updated_knowledge_immediately(
         assert listed["results"][0]["updatedAt"] == new_stamp
 
         # 3. GET /v1/talking-points — record-served portfolio + since cursor.
+        import tortoise.supabase_control as supabase_control
+
         async def _inline(fn, **_kwargs):
             return fn()
 
-        async def _fake_sdk_offload(_org, **_kwargs):
-            return sdk
+        async def _noop_cp(_fn, **_kwargs):
+            return None
 
+        async def _noop_vis(_org, _req):
+            return None
+
+        async def _forbid_sdk_offload(_org, **_kwargs):
+            raise AssertionError("_data_sdk_offloaded must not run on MODE_RECORD")
+
+        org = {
+            "org_id": store.org_id,
+            "graph_id": store.graph_id,
+            "graph_namespace": f"org_{store.org_id}_{store.graph_id}",
+            "scopes": ["graphs:read"],
+            "legacy_full_access": True,
+        }
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+        monkeypatch.setattr(
+            hosted_api, "_resolve_record_tenant",
+            lambda _org: (store.org_id, store.graph_id),
+        )
+        monkeypatch.setattr(hosted_api, "_cp_offload", _noop_cp)
+        monkeypatch.setattr(hosted_api, "_bind_http_ep_visibility_async", _noop_vis)
         monkeypatch.setattr(hosted_api, "_read_offload", _inline)
-        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _fake_sdk_offload)
-        body = asyncio.run(hosted_api.list_talking_points(org={}, since=old_stamp))
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _forbid_sdk_offload)
+        body = asyncio.run(hosted_api.list_talking_points(org=org, since=old_stamp))
         assert body["count"] == 1
         assert body["items"][0]["tags"] == out["tags"]
         assert body["items"][0]["updated_at"] == new_stamp

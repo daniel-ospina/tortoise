@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 17
+# tortoise-hook-version: 19
 # Tortoise memory injection for Claude Code — SessionStart hook.
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
@@ -277,16 +277,19 @@ print(platform.python_version())' 2>/dev/null || true)"
 # END tortoise-interp-guard (#4848)
 
 # Claude Code passes the hook payload as JSON on stdin: `{session_id, transcript_path,
-# source, ...}`. We only need `session_id` — see the drain below. Read it only when
-# stdin is NOT a terminal, so running this script by hand cannot hang on `cat`.
+# source, ...}`. We need `session_id` for continuity/drain and `source` so a
+# compaction SessionStart (`source=compact`) resets the continuity epoch and
+# requests the bounded post-compaction refresh (#17970). Read it only when stdin
+# is NOT a terminal, so running this script by hand cannot hang on `cat`.
 STDIN_JSON=""
 if [ ! -t 0 ]; then
   STDIN_JSON="$(cat 2>/dev/null || true)"
 fi
 HOOK_PY="$(command -v python3 || true)"
 LIVE_SESSION_ID=""
+HOOK_SOURCE=""
 if [ -n "$STDIN_JSON" ] && [ -n "$HOOK_PY" ]; then
-  LIVE_SESSION_ID="$(printf '%s' "$STDIN_JSON" | "$HOOK_PY" -c '
+  PARSED_HOOK="$(printf '%s' "$STDIN_JSON" | "$HOOK_PY" -c '
 import sys
 # CWE-427: `python3 -c` puts the process cwd at sys.path[0], so a planted
 # ./json.py in the session workspace would execute here at every SessionStart.
@@ -297,13 +300,29 @@ try:
     d = json.load(sys.stdin)
     sid = d.get("session_id") if isinstance(d, dict) else ""
     if isinstance(sid, str):
-        sid = sid.replace("\r", "").replace("\n", "").replace("\x00", "").strip()[:256]
+        sid = sid.replace("\r", "").replace("\n", "").replace("\x00", "").replace("\t", "").strip()[:256]
     else:
         sid = ""
-    print(sid)
+    src = d.get("source") if isinstance(d, dict) else ""
+    if not isinstance(src, str):
+        src = ""
+    src = src.replace("\r", "").replace("\n", "").replace("\x00", "").replace("\t", " ").strip()[:64]
+    print(sid + "\t" + src)
 except Exception:
-    print("")
+    print("\t")
 ' 2>/dev/null || true)"
+  if [ -n "$PARSED_HOOK" ]; then
+    case "$PARSED_HOOK" in
+      *$'\t'*)
+        LIVE_SESSION_ID="${PARSED_HOOK%%$'\t'*}"
+        HOOK_SOURCE="${PARSED_HOOK#*$'\t'}"
+        ;;
+      *)
+        LIVE_SESSION_ID="$PARSED_HOOK"
+        HOOK_SOURCE=""
+        ;;
+    esac
+  fi
 fi
 
 # ── The ONE HOME-scoped local-state derivation (#3797) ───────────────────
@@ -742,6 +761,12 @@ _run_digest() {
   local _ctx_args=("context" "--auto" "--harness" "claude")
   if [ -n "${LIVE_SESSION_ID:-}" ]; then
     _ctx_args+=("--session-id=${LIVE_SESSION_ID}")
+  fi
+  # #17970: a compaction SessionStart re-injects the bounded critical
+  # goals/decisions refresh (and resets the continuity epoch if PreCompact did
+  # not run) instead of relying on the pre-compaction delivery ledger.
+  if [ "${HOOK_SOURCE:-}" = "compact" ]; then
+    _ctx_args+=("--compaction-refresh")
   fi
   if [ -n "$TORTOISE_BIN" ]; then
     "$TORTOISE_BIN" "${_ctx_args[@]}" 2>/dev/null || true

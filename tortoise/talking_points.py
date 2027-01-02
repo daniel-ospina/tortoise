@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from typing import Any, ClassVar, Protocol, runtime_checkable
@@ -36,6 +36,7 @@ __all__ = [
     "TortoiseKnowledgeProvider",
     "parse_strict_iso8601",
     "poll_talking_points",
+    "poll_talking_points_from_record_rows",
     "read_portfolio",
     "read_talking_points",
     "resolve_graph_scope",
@@ -463,12 +464,40 @@ def _graph_handle(sdk: object) -> Any:
     )
 
 
-def _node_is_foreign(props: Mapping[str, Any], scope_id: str | None) -> bool:
+def _normalize_allowed_scope_ids(
+    scope_id: str,
+    allowed_scope_ids: Collection[str] | None,
+) -> frozenset[str]:
+    if allowed_scope_ids is None:
+        return frozenset({scope_id})
+    if isinstance(allowed_scope_ids, (str, bytes, bytearray)) or not isinstance(
+        allowed_scope_ids, Collection
+    ):
+        raise TalkingPointScopeError(
+            "allowed_scope_ids must be a collection of non-empty strings"
+        )
+    normalized = {scope_id}
+    for item in allowed_scope_ids:
+        if not isinstance(item, str) or not item.strip():
+            raise TalkingPointScopeError(
+                "allowed_scope_ids entries must be non-empty strings"
+            )
+        normalized.add(item.strip())
+    return frozenset(normalized)
+
+
+def _node_is_foreign(
+    props: Mapping[str, Any],
+    scope_id: str | Collection[str] | None,
+) -> bool:
     if scope_id is None:
         return False
+    allowed = (
+        frozenset({scope_id}) if isinstance(scope_id, str) else frozenset(scope_id)
+    )
     for key in GRAPH_ID_PROPERTIES:
         value = props.get(key)
-        if isinstance(value, str) and value.strip() and value.strip() != scope_id:
+        if isinstance(value, str) and value.strip() and value.strip() not in allowed:
             return True
     return False
 
@@ -508,22 +537,11 @@ def _normalize_filter_values(value: object, *, field: str) -> list[str] | None:
     )
 
 
-def read_talking_points(
-    sdk: object,
-    *,
+def _validate_talking_point_filters(
     since: str | None = None,
     status: str | Sequence[str] | None = None,
     tags: str | Sequence[str] | None = None,
-    graph_id: str | None = None,
-) -> list[dict[str, Any]]:
-    """Read the ``marketing:talkingPoint`` portfolio, ordered by ``(updated_at, id)``.
-
-    ``since`` is an inclusive lower bound (items updated at or after the
-    cursor) and must be a strict ISO-8601 timestamp with timezone; an invalid
-    cursor raises :class:`InvalidCursorError`, never an empty/full fallback.
-    ``status`` / ``tags`` filter the portfolio; ``graph_id`` (when supplied)
-    must match the SDK's graph scope and foreign-graph nodes are excluded.
-    """
+) -> tuple[datetime | None, list[str] | None, list[str] | None]:
     since_dt: datetime | None = None
     if since is not None:
         try:
@@ -540,57 +558,24 @@ def read_talking_points(
                 f"got {invalid[0]!r}"
             )
     tag_filter = _normalize_filter_values(tags, field="tags")
+    return since_dt, status_filter, tag_filter
 
-    scope_id = _checked_graph_scope(sdk, graph_id)
 
+def _shape_talking_points_rows(
+    raw_rows: Sequence[Any],
+    *,
+    since_dt: datetime | None,
+    status_filter: list[str] | None,
+    tag_filter: list[str] | None,
+    allowed_scope_ids: frozenset[str],
+    visible_ids: frozenset[str] | None,
+    served: bool,
+    graph: Any = None,
+) -> list[dict[str, Any]]:
     from .ep_visibility import (
         claims_with_hidden_incident_edges,
         is_id_visible,
-        resolve_visible_ids,
     )
-
-    visible_ids = resolve_visible_ids()
-    if visible_ids is not None and len(visible_ids) == 0:
-        return []
-
-    from . import record_serve as _record_serve
-
-    served = False
-    raw_rows: list[Any] = []
-    fallback_reason: str | None = None
-    record_reader = getattr(sdk, "_record_serve_skos_read", None)
-    if callable(record_reader):
-        served, record_rows, fallback_reason = record_reader(
-            "read_talking_points",
-            lambda conn, cur, org_id, graph_id: _record_serve.read_points_listing(
-                conn,
-                org_id=org_id,
-                graph_id=graph_id,
-                expanded_kinds=[MARKETING_TALKING_POINT_KIND],
-                include_retracted=True,
-                include_operators=False,
-                include_legacy_kind=True,
-                offset=0,
-                limit=None,
-                cur=cur,
-                visible_ids=visible_ids,
-            )[0],
-        )
-        if served:
-            raw_rows = list(record_rows or ())
-    graph = None
-    if not served:
-        graph = _graph_handle(sdk)
-        query = (
-            "MATCH (n:Point) "
-            "WHERE (n.pointKind = $kind OR n.point_kind = $kind OR n.kind = $kind) "
-            "AND (n.is_operator IS NULL OR n.is_operator = false) "
-            "RETURN properties(n)"
-        )
-        rows = _run_read_query(graph, query, {"kind": MARKETING_TALKING_POINT_KIND})
-        for row in rows:
-            props = row[0] if isinstance(row, (list, tuple)) and row else row
-            raw_rows.append(props)
 
     items: list[tuple[datetime, str, dict[str, Any], str | None]] = []
     for props in raw_rows:
@@ -600,7 +585,7 @@ def read_talking_points(
         node_id = node_id if isinstance(node_id, str) and node_id.strip() else None
         if visible_ids is not None and not is_id_visible(node_id, visible_ids):
             continue
-        if _node_is_foreign(props, scope_id):
+        if _node_is_foreign(props, allowed_scope_ids):
             continue
         try:
             item = talking_point_from_node(props).to_dict()
@@ -645,12 +630,153 @@ def read_talking_points(
                 item["ep_variance"] = None
 
     items.sort(key=lambda row: (row[0], row[1]))
-    if fallback_reason is not None:
-        _record_serve.note_fallback(fallback_reason)
     return [row[2] for row in items]
 
 
+def read_talking_points(
+    sdk: object,
+    *,
+    since: str | None = None,
+    status: str | Sequence[str] | None = None,
+    tags: str | Sequence[str] | None = None,
+    graph_id: str | None = None,
+    allowed_scope_ids: Collection[str] | None = None,
+    use_record_serve: bool = True,
+) -> list[dict[str, Any]]:
+    """Read the ``marketing:talkingPoint`` portfolio, ordered by ``(updated_at, id)``.
+
+    ``since`` is an inclusive lower bound (items updated at or after the
+    cursor) and must be a strict ISO-8601 timestamp with timezone; an invalid
+    cursor raises :class:`InvalidCursorError`, never an empty/full fallback.
+    ``status`` / ``tags`` filter the portfolio; ``graph_id`` (when supplied)
+    must match the SDK's graph scope and foreign-graph nodes are excluded.
+    """
+    since_dt, status_filter, tag_filter = _validate_talking_point_filters(
+        since, status, tags,
+    )
+
+    scope_id = _checked_graph_scope(sdk, graph_id)
+    effective_scope_ids = _normalize_allowed_scope_ids(scope_id, allowed_scope_ids)
+
+    from .ep_visibility import resolve_visible_ids
+
+    visible_ids = resolve_visible_ids()
+    if visible_ids is not None and len(visible_ids) == 0:
+        return []
+
+    from . import record_serve as _record_serve
+
+    served = False
+    raw_rows: list[Any] = []
+    fallback_reason: str | None = None
+    if use_record_serve:
+        record_reader = getattr(sdk, "_record_serve_skos_read", None)
+        if callable(record_reader):
+            served, record_rows, fallback_reason = record_reader(
+                "read_talking_points",
+                lambda conn, cur, org_id, graph_id: _record_serve.read_points_listing(
+                    conn,
+                    org_id=org_id,
+                    graph_id=graph_id,
+                    expanded_kinds=[MARKETING_TALKING_POINT_KIND],
+                    include_retracted=True,
+                    include_operators=False,
+                    include_legacy_kind=True,
+                    offset=0,
+                    limit=None,
+                    cur=cur,
+                    visible_ids=visible_ids,
+                )[0],
+            )
+            if served:
+                raw_rows = list(record_rows or ())
+    graph = None
+    if not served:
+        graph = _graph_handle(sdk)
+        query = (
+            "MATCH (n:Point) "
+            "WHERE (n.pointKind = $kind OR n.point_kind = $kind OR n.kind = $kind) "
+            "AND (n.is_operator IS NULL OR n.is_operator = false) "
+            "RETURN properties(n)"
+        )
+        rows = _run_read_query(graph, query, {"kind": MARKETING_TALKING_POINT_KIND})
+        for row in rows:
+            props = row[0] if isinstance(row, (list, tuple)) and row else row
+            raw_rows.append(props)
+
+    items = _shape_talking_points_rows(
+        raw_rows,
+        since_dt=since_dt,
+        status_filter=status_filter,
+        tag_filter=tag_filter,
+        allowed_scope_ids=effective_scope_ids,
+        visible_ids=visible_ids,
+        served=served,
+        graph=graph,
+    )
+    if fallback_reason is not None:
+        _record_serve.note_fallback(fallback_reason)
+    return items
+
+
 read_portfolio = read_talking_points
+
+
+def poll_talking_points_from_record_rows(
+    raw_rows: Sequence[Any],
+    *,
+    since: str | None = None,
+    status: str | Sequence[str] | None = None,
+    tags: str | Sequence[str] | None = None,
+    allowed_scope_ids: Collection[str],
+    visible_ids: frozenset[str] | None = None,
+) -> dict[str, Any]:
+    """Build the ``tortoise.talking_points.v1`` envelope from record-serve rows."""
+    since_dt, status_filter, tag_filter = _validate_talking_point_filters(
+        since, status, tags,
+    )
+    if (
+        allowed_scope_ids is None
+        or isinstance(allowed_scope_ids, (str, bytes, bytearray))
+        or not isinstance(allowed_scope_ids, Collection)
+    ):
+        raise TalkingPointScopeError(
+            "allowed_scope_ids must be a non-empty collection of non-empty strings"
+        )
+    normalized_items = []
+    for item in allowed_scope_ids:
+        if not isinstance(item, str) or not item.strip():
+            raise TalkingPointScopeError(
+                "allowed_scope_ids must be a non-empty collection of non-empty strings"
+            )
+        normalized_items.append(item.strip())
+    if not normalized_items:
+        raise TalkingPointScopeError(
+            "allowed_scope_ids must be a non-empty collection of non-empty strings"
+        )
+    normalized_scopes = frozenset(normalized_items)
+
+    if visible_ids is not None and len(visible_ids) == 0:
+        items: list[dict[str, Any]] = []
+    else:
+        items = _shape_talking_points_rows(
+            raw_rows,
+            since_dt=since_dt,
+            status_filter=status_filter,
+            tag_filter=tag_filter,
+            allowed_scope_ids=normalized_scopes,
+            visible_ids=visible_ids,
+            served=True,
+            graph=None,
+        )
+    cursor = items[-1]["updated_at"] if items else since
+    return {
+        "schema_version": TALKING_POINTS_SCHEMA_VERSION,
+        "items": items,
+        "count": len(items),
+        "since": since,
+        "cursor": cursor,
+    }
 
 
 def poll_talking_points(
@@ -660,10 +786,18 @@ def poll_talking_points(
     status: str | Sequence[str] | None = None,
     tags: str | Sequence[str] | None = None,
     graph_id: str | None = None,
+    allowed_scope_ids: Collection[str] | None = None,
+    use_record_serve: bool = True,
 ) -> dict[str, Any]:
     """Return the ``tortoise.talking_points.v1`` portfolio/cursor envelope."""
     items = read_talking_points(
-        sdk, since=since, status=status, tags=tags, graph_id=graph_id,
+        sdk,
+        since=since,
+        status=status,
+        tags=tags,
+        graph_id=graph_id,
+        allowed_scope_ids=allowed_scope_ids,
+        use_record_serve=use_record_serve,
     )
     cursor = items[-1]["updated_at"] if items else since
     return {

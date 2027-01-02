@@ -4531,6 +4531,7 @@ def test_the_event_store_declares_every_writer():
     # `_graph_metadata_write_scope`).
     assert set(surface) == {
         "ensure_event_schema", "next_seq", "reestablish_watermark",
+        "_begin_support_comparison",
         "append_event", "_delete_graph_events", "_refresh_first_seq",
     }, f"unexpected event_store handle surface: {sorted(surface)}"
 

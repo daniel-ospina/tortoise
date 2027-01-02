@@ -27,7 +27,7 @@ from tortoise.hook_install import count_canonical_markers, read_hook_version
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "tortoise" / "codex-hooks" / "session-end.sh"
-VERSION_MARKER = "# tortoise-hook-version: 8"
+VERSION_MARKER = "# tortoise-hook-version: 9"
 
 #: How long a DETACHED worker may take to reach its own completion event.
 #:
@@ -171,7 +171,7 @@ def test_hook_artifact_carries_the_version_marker():
     install then has no generation to compare and this REDs."""
     text = HOOK.read_text(encoding="utf-8")
     assert text.startswith(f"#!/usr/bin/env bash\n{VERSION_MARKER}\n"), text[:120]
-    assert read_hook_version(HOOK) == 8
+    assert read_hook_version(HOOK) == 9
     assert count_canonical_markers(HOOK) == 1, (
         "exactly one column-0 marker (an in-body mention is not a declaration)")
 

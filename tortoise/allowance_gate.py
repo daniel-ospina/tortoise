@@ -285,6 +285,7 @@ __all__ = [
     "CacheFoldDenial",
     "CapBand",
     "MeterReading",
+    "build_cache_fold_disclosure",
     "cache_fold_denial",
     "cache_fold_denial_scope",
     "carry_allowance_keys",
@@ -2060,6 +2061,19 @@ class CacheFoldDenial:
             "estimated": self.estimated,
             "detail": self.detail,
         }
+
+
+def build_cache_fold_disclosure(denial: CacheFoldDenial | None) -> dict[str, Any]:
+    """Build the canonical #17485 server-owned cache-fold disclosure dict."""
+    if denial is None:
+        return {}
+    return {
+        "residency": "record-only",
+        "cache_fold_denied": True,
+        "used_mb": (int(denial.used) if float(denial.used).is_integer() else denial.used),
+        "limit_mb": (int(denial.limit) if float(denial.limit).is_integer() else denial.limit),
+        "cache_fold": denial.as_dict(),
+    }
 
 
 #: The denial for the write IN FLIGHT — set by the gate, consumed by the fold.

@@ -9,6 +9,7 @@
 // Exit:  0 = all migrations applied + all assertions passed; 1 = any failure.
 import { PGlite } from '@electric-sql/pglite';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
+import { deepStrictEqual } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -775,6 +776,7 @@ const suites = [
   // is then mistaken for "the suite passes". Add the entry in the same commit as
   // the file.
   '20261030000001_oauth_consent_tickets.sql',  // #3524
+  '20261231240000_hosted_coordination.sql',  // #17954 shared coordination
   // #10025 — the default graph's stable-id row, and the ONE-live-default-row
   // invariant the singular `rows[0]` readers rely on: the partial unique index
   // is executed (a second live row is rejected, a tombstone beside an active one
@@ -865,6 +867,11 @@ const suites = [
   // against concurrently narrowed agent_grants (and burning on zero overlap).
   // NOTE: this list is EXPLICIT, not a glob.
   '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
+  // #17846 — append-only patch_connected_agent_grant update stamping
+  // delegation_depth = 0 when a non-delegated API key narrows to empty scopes,
+  // preventing (NULL, []) from flipping into legacy_full_access.
+  // NOTE: this list is EXPLICIT, not a glob.
+  '20270102005000_patch_connected_agent_empty_scopes_non_legacy.sql',  // #17846
   '20261229071703_oauth_signup_receipts.sql',  // #17703
   '20261229080000_org_credit_ledger.sql',  // #14245
   '20261231000000_signup_acquisition.sql',  // #17903
@@ -3051,6 +3058,63 @@ try {
       + 'the arm resolving by the raw spelling only, and a tgt_key holding the '
       + 'variant is the record holding an identity the fold does not');
   }
+
+  // (9b) #18001 — every declared structural predicate is transferred, not
+  //      only the original about*/extractedFrom subset. Each id-addressed rel
+  //      rides the same MOVE plan as `aboutAction`/`wasDerivedFrom`, so one
+  //      Object target exercises the new descriptors against Postgres.
+  const movedRels = [
+    'aboutObject', 'aboutSource', 'references', 'consideredIn', 'selectedIn',
+    'dependsOn', 'hasPart', 'ownedBy', 'managedBy', 'authoredBy', 'access',
+    'realises', 'serves', 'performs', 'produces', 'memberOf', 'participatesIn',
+    'holdsRole', 'reportsTo', 'wasDerivedFrom', 'aboutAction',
+  ];
+  const expandedPrefix = [
+    { type: 'PointAdded', ts: '2026-10-25T00:09:01Z', id: 'p1',
+      point: { id: 'p1', content: 'old claim', status: 'live' } },
+    { type: 'PointAdded', ts: '2026-10-25T00:09:02Z', id: 'p2',
+      point: { id: 'p2', content: 'new claim', status: 'live' } },
+    { type: 'ObjectRegistered', ts: '2026-10-25T00:09:03Z', id: 'obj-18001',
+      name: 'Work', objectKind: 'other' },
+    ...movedRels.map((rel) => ({
+      type: 'EntityLinked',
+      ts: '2026-10-25T00:09:04Z',
+      id: `p1->obj-18001:${rel}`,
+      src: 'p1', tgt: 'obj-18001',
+      source_label: 'Point', source_id: 'p1', target_label: 'Object',
+      target_id: 'obj-18001', edge_type: rel,
+    })),
+    { type: 'DirectEdgeCreated', ts: '2026-10-25T00:09:04Z',
+      id: 'obj-18001->p1:tests', src: 'obj-18001', tgt: 'p1',
+      source_label: 'Object', target_label: 'Point', edge_type: 'tests' },
+  ];
+  const expectedTest = {
+    rel_type: 'tests', src_label: 'Object', src_key: 'obj-18001',
+    tgt_label: 'Point', tgt_key: 'p1',
+  };
+  const beforeSupersede = await run('18001-expanded-prefix', expandedPrefix);
+  deepStrictEqual(beforeSupersede.filter((row) => row.rel_type === 'tests'),
+    [expectedTest], '#18001: the tests fixture must exist before supersede');
+
+  const expandedMoved = await run('18001-expanded-transfer', [
+    ...expandedPrefix,
+    { type: 'PointSuperseded', ts: '2026-10-25T00:09:05Z', id: 'p1',
+      new_id: 'p2', valid_from: '2026-10-25T00:09:05Z',
+      valid_to: '2026-10-25T00:09:06Z', expired_at: '2026-10-25T00:09:06Z' },
+    ...movedRels.map((rel) => ({
+      type: 'DirectEdgeRepoint', ts: '2026-10-25T00:09:06Z',
+      id: `p1->p2:${rel}:obj-18001`,
+      src: 'p1', tgt: 'obj-18001', target_label: 'Object', edge_type: rel,
+    })),
+  ]);
+  const expandedNew = expandedMoved.filter((row) => row.src_key === 'p2');
+  const expandedOld = expandedMoved.filter((row) => row.src_key === 'p1');
+  const movedTypes = expandedNew.map((row) => row.rel_type).sort();
+  deepStrictEqual(movedTypes, [...movedRels].sort(),
+    '#18001: the successor must receive the transferred predicates');
+  deepStrictEqual(expandedOld, [], '#18001: transferred rows must leave the old point');
+  deepStrictEqual(expandedMoved.filter((row) => row.rel_type === 'tests'),
+    [expectedTest], '#18001: the tests edge must stay attached to the old point');
 
   // (10) #10303 (#10139, review P1) — the descriptor CARRIES the retired edge's
   //      attributes (`sdk.supersede_point` emits them FLAT) and the record must

@@ -547,13 +547,9 @@ class TestProvisioningHooks:
         assert r.status_code == 200, r.text
         org_id = r.json()["org_id"]
         if not sweep_noise:
-            # The fixture quiesces the lifespan-armed work, so the request's own
-            # call must be the ONLY one recorded. Naming one sweep would go
-            # green the moment a different (or renamed) sweep started landing —
-            # which is precisely how this flake got in. Exact order, so any
-            # polluter fails here instead of as a 1-in-N flake elsewhere.
-            assert [c[0] for c in fake.rpc_calls] == ["provision_team"], (
-                "the boot sweep must be quiesced in supabase_client (#4816)")
+            assert [name for name, _ in fake.rpc_calls] == [
+                "hosted_lock_acquire", "provision_team", "hosted_lock_release",
+            ], "the boot sweep must be quiesced in supabase_client (#4816)"
         provision = rpc_call_named(fake, "provision_team")
         assert provision[0] == "provision_team"
         # exactly one provision, and the sweep (if seeded) is not it

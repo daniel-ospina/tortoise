@@ -414,25 +414,28 @@ def test_the_TARGET_is_not_hopped_to_its_own_successor(edge_sdk, rel):
 
 
 def test_a_rel_the_supersede_does_not_move_is_untouched(edge_sdk):
-    """The family is a SUBSET of the transfer set — `dependsOn` is not in it.
+    """The family is a SUBSET of the transfer set; `related` is a documented
+    non-transferable rel (#5025, ONTOLOGY §3.2), so it stays at the old point on
+    BOTH routes.
 
-    Anchor for the census: this is what "a rel supersede never moves" looks like
-    (the edge stays at the old point on BOTH routes), so a fix that widened the
-    emission to every structural rel would red here.
+    Anchor for the census: this is what "a rel supersede never moves" looks like.
+    An earlier revision used `dependsOn` here; #18001 made every declared
+    structural predicate except `related`/`tests`/`hasMember` transfer, so the
+    non-moved anchor moved to the rel whose contract pins it.
     """
     sdk, journal, tmp_path = edge_sdk
     ids = _world(sdk)
-    assert sdk._create_edge("dependsOn", ids["old"], ids["target"])["created"]
+    assert sdk._create_edge("related", ids["old"], ids["target"])["created"]
     sdk._supersede_point(ids["old"], ids["new"])
 
-    live = _edges(sdk._proj, "dependsOn")
+    live = _edges(sdk._proj, "related")
     assert live == {(ids["old"], ids["target"])}, live
     assert [r for r in _repoints(journal)
-            if r.get("edge_type") == "dependsOn"] == []
+            if r.get("edge_type") == "related"] == []
     rebuilt = FalkorProjection(str(tmp_path / "rebuilt.db"))
     try:
         rebuilt.rebuild_all(str(tmp_path), confirm_destructive=True)
-        assert _edges(rebuilt, "dependsOn") == live
+        assert _edges(rebuilt, "related") == live
     finally:
         rebuilt.close()
 
@@ -572,7 +575,12 @@ def test_the_writer_still_transfers_exactly_the_families_we_claim():
     assert frozenset(SUPERSEDE_STRUCTURAL_RELS) == STRUCTURAL_REPOINT_RELS, (
         "a rel the writer TRANSFERS but neither family classifies is #9836 one "
         "rel over: live moves it and no descriptor is emitted")
-    assert set(FAMILY) == set(ID_ADDRESSED_STRUCTURAL_RELS)
+    # The parametrized behaviour legs cover the two original representatives;
+    # the full family is pinned to the DECLARED structural vocabulary (#18001).
+    assert set(FAMILY) <= set(ID_ADDRESSED_STRUCTURAL_RELS)
+    for _rel in ("aboutAction", "aboutSource", "references", "consideredIn",
+                 "selectedIn", "dependsOn", "hasPart", "wasDerivedFrom"):
+        assert _rel in ID_ADDRESSED_STRUCTURAL_RELS, _rel
     assert not (ID_ADDRESSED_STRUCTURAL_RELS & DERIVABLE_STRUCTURAL_RELS), (
         "a rel cannot be snapshot-derivable AND id-addressed: the derivable set "
         "is the resurrection set, and the replay's delete-leg reasons about it")

@@ -43,7 +43,12 @@ class _FakeCP:
         self.representation = representation
         if self._raises is not None:
             raise self._raises
+        if fn in ("hosted_lock_acquire", "hosted_lock_release"):
+            return True
         return self._rows
+
+    def rpc_value(self, fn, body=None):
+        return self.rpc(fn, body, representation=True)
 
 
 def _patch(monkeypatch, cp, *, enabled=True):
@@ -206,9 +211,10 @@ def test_the_periodic_loop_also_arms_the_repair(monkeypatch):
     async def _one_pass():
         task = asyncio.create_task(ha._event_retention_loop(0.0))
         # Let the loop reach its first guarded step, then stop it.
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if cp.calls:
+        for _ in range(300):
+            await asyncio.sleep(0.005)
+            if any(fn == "metering_repair_period_bounds"
+                   for fn, _b in cp.calls):
                 break
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

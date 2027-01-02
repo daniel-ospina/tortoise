@@ -33,6 +33,11 @@ WHAT THIS FILE PINS, and what would red if it regressed:
 """
 from __future__ import annotations
 
+import json
+
+import pytest
+
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import record_projection as rp
 
 ORG = "org-14524"
@@ -77,7 +82,7 @@ class _InstrumentedCursor:
         pass
 
 
-class _InstrumentedConnection:
+class _InstrumentedConnection(Psycopg2ConnectionDouble):
     """A pooled-shaped connection: no connect count, one commit per record."""
 
     autocommit = False
@@ -170,6 +175,92 @@ def test_one_record_write_beats_the_14524_round_trip_baseline() -> None:
     assert "columns(" in attribution and "params=" in attribution
 
 
+def test_scope_only_paths_never_reference_the_allocator_table() -> None:
+    """A pre-allocator-migration record database must keep reading/writing.
+
+    #14524's combined prologue once joined `public.record_cursor` on EVERY
+    `scope_connection` call (read doors and `position=False`/SKOS-seed writes
+    included), so a database that had not reached
+    `20261116000001_record_cursor_allocator.sql` raised `42P01` before a single
+    record row could be read — paths that never touched the allocator table
+    before. The scope-only spelling carries set_config + the read-back/posture
+    in one round trip with a single `(org_id,)` bind and no such reference;
+    only an enumerated replay that consumes the presence row uses the joined
+    form.
+    """
+    for sql in (rp.TENANT_GUC_SCOPE_SQL, rp.TENANT_GUC_SCOPE_WARM_SQL):
+        assert f"public.{rp.RECORD_CURSOR_TABLE}" not in sql, sql
+        assert sql.count("%s") == 1, sql
+    for sql in (rp.TENANT_GUC_SQL, rp.TENANT_GUC_WARM_SQL):
+        assert f"public.{rp.RECORD_CURSOR_TABLE}" in sql, sql
+
+    class _PreMigrationCursor:
+        rowcount = 1
+
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None) -> None:
+            if f"public.{rp.RECORD_CURSOR_TABLE}" in sql:
+                exc = RuntimeError(
+                    'relation "public.record_cursor" does not exist')
+                exc.pgcode = "42P01"
+                raise exc
+            self._conn.executed.append((sql, list(params or ())))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_GUC_SCOPE_SQL:
+                return (ORG, False)
+            return None
+
+        def fetchall(self):
+            return []
+
+        def close(self) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class _PreMigrationConnection(Psycopg2ConnectionDouble):
+        autocommit = False
+
+        def __init__(self):
+            self.executed: list[tuple[str, list]] = []
+
+        def cursor(self):
+            return _PreMigrationCursor(self)
+
+    conn = _PreMigrationConnection()
+    rp.scope_connection(conn, ORG)
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL
+    assert conn.executed[0][1] == [ORG]
+
+    conn.executed.clear()
+    report = rp.replay([_record("PointAdded", "p-no-position")], conn,
+                       org_id=ORG, graph_id=GRAPH, start_seq=1,
+                       position=False, live_write=True)
+    assert report.events == 1
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL
+    assert conn.executed[0][1] == [ORG]
+
+    # An EMPTY enumerated replay is a no-op: it consumes no cursor presence row,
+    # so it must not pay the presence probe either — a zero-record call would
+    # otherwise raise `42P01` on this same pre-migration database.
+    conn.executed.clear()
+    report = rp.replay([], conn, org_id=ORG, graph_id=GRAPH, start_seq=1,
+                       position=True, live_write=True)
+    assert report.events == 0
+    assert conn.executed, "an empty replay issued no scope statement at all"
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL
+    assert conn.executed[0][1] == [ORG]
+
+
 def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> None:
     records = [
         _record("PointAdded", "p-batch-1"),
@@ -188,15 +279,48 @@ def test_multi_record_batch_keeps_contiguous_positions_and_execution_order() -> 
         (statement.sql, list(statement.params)) for statement in plan]
     # Journal positions are the caller's contiguous watermark in order.
     assert [journal[2] for journal in conn.journals] == [10, 11, 12]
-    # Each record's own mutations precede its position row (journal-first
-    # ordering is preserved per record, not batched ahead of all of them).
-    journal_indices = [index for index, (sql, _) in enumerate(conn.executed)
-                       if sql.startswith(rp._JOURNAL_INSERT_PREFIX)]
-    first_record_node = next(index for index, (sql, params) in
-                             enumerate(conn.executed)
-                             if "INSERT INTO public.node_identity" in sql
-                             and "p-batch-1" in (params or []))
-    assert first_record_node < journal_indices[0] < journal_indices[1]
+    # ⛔ INDEPENDENT PER-RECORD ANCHOR (#18007). The equality above is
+    # circular on ORDER: both sides come from `replay_plan`, so moving one
+    # record's journal row ahead of its own node writes keeps both lists equal.
+    # This assertion reads only the executed stream: each record's own node
+    # mutations must sit in the segment before THAT record's journal row, with
+    # its key taken from the executed journal payload — not from the plan.
+    journal_entries = [
+        (index, params)
+        for index, (sql, params) in enumerate(conn.executed)
+        if sql.startswith(rp._JOURNAL_INSERT_PREFIX)
+    ]
+    for record, (journal_index, journal_params) in zip(
+            records, journal_entries, strict=True):
+        payload = json.loads(journal_params[4])
+        assert payload["id"] == record["id"], (
+            f"journal row seq={journal_params[2]} belongs to {payload['id']!r} "
+            f"but record order says {record['id']!r}")
+        # Locate THIS record's node writes in the WHOLE executed stream by the
+        # record's own unique content marker (not by a segment boundary, which
+        # would miss a journal row slipped between two of its node writes).
+        marker = (record.get("new_content")
+                  or record["point"]["content"])
+        node_writes = [
+            index
+            for index, (sql, params) in enumerate(conn.executed)
+            if not sql.startswith(rp._JOURNAL_INSERT_PREFIX)
+            and ("public.node_identity" in sql or "public.point" in sql)
+            and (
+                marker in " ".join(str(p) for p in (params or []))
+                or (record["type"] == "PointAdded"
+                    and sql.startswith((
+                        "INSERT INTO public.node_identity",
+                        "INSERT INTO public.point"))
+                    and record["id"] in (params or []))
+            )
+        ]
+        assert node_writes, (
+            f"record {record['id']!r} (seq={journal_params[2]}) has NO node "
+            f"write at all: {[sql[:60] for sql, _ in conn.executed]}")
+        assert max(node_writes) < journal_index, (
+            f"record {record['id']!r} journal row at {journal_index} precedes "
+            f"its own node writes at {node_writes}")
 
 
 def test_live_timeout_bounds_are_one_round_trip_with_ordered_params() -> None:
@@ -241,11 +365,13 @@ def test_live_timeout_bounds_are_one_round_trip_with_ordered_params() -> None:
     assert params == ["2500", "5000"]
 
 
-def test_psycopg3_connection_keeps_the_two_statement_prologue() -> None:
+def test_psycopg3_subclass_keeps_the_two_statement_prologue() -> None:
     """psycopg3's extended protocol rejects multi-statement + binds (42601).
 
     The combined one-round-trip prologue is psycopg2-only; a psycopg v3
-    connection must still scope correctly through the two legacy statements.
+    connection — including an application-defined subclass whose own module is
+    NOT `psycopg` — must still scope through the two legacy statements, and
+    its autocommit flag must still be refused (#18007).
     """
     class _Cursor:
         def __init__(self, conn):
@@ -261,7 +387,13 @@ def test_psycopg3_connection_keeps_the_two_statement_prologue() -> None:
                 return (self._conn.tenant, False)
             return None
 
-    class _Psycopg3Connection:
+    class _Psycopg3Base:
+        """Stand-in for `psycopg.Connection`; the subclass lives in tests."""
+
+    _Psycopg3Base.__module__ = "psycopg"
+    _Psycopg3Base.__name__ = "Connection"
+
+    class _AppPsycopg3Connection(_Psycopg3Base):
         autocommit = False
 
         def __init__(self):
@@ -271,8 +403,268 @@ def test_psycopg3_connection_keeps_the_two_statement_prologue() -> None:
         def cursor(self):
             return _Cursor(self)
 
-    _Psycopg3Connection.__module__ = "psycopg"
-    conn = _Psycopg3Connection()
+    conn = _AppPsycopg3Connection()
+    assert type(conn).__module__ != "psycopg", (
+        "the fixture must model an APPLICATION subclass, not a class whose "
+        "own module was renamed")
     rp.scope_connection(conn, ORG)
     sqls = [sql for sql, _ in conn.executed]
     assert sqls == [rp._TENANT_SET_SQL, rp.TENANT_SCOPE_SQL], sqls
+
+    class _AutoPsycopg3Connection(_AppPsycopg3Connection):
+        autocommit = True
+
+    auto = _AutoPsycopg3Connection()
+    with pytest.raises(rp.RecordProjectionError, match="AUTOCOMMIT"):
+        rp.scope_connection(auto, ORG)
+    assert auto.executed == [], (
+        "an autocommit psycopg3 subclass reached a statement before refusing")
+
+
+def test_application_defined_psycopg2_subclass_keeps_combined_prologue_and_refusal() -> None:
+    """#18007: an application `connection_factory` subclass is still psycopg2.
+
+    The concrete class lives in the application module, but its MRO names
+    `psycopg2.extensions.connection`. The combined one-round-trip prologue
+    must still be chosen (psycopg2 simple-query interpolates), and an
+    autocommit handle must still be refused before any statement.
+    """
+    import psycopg2.extensions
+
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_GUC_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            if self._sql == rp.TENANT_GUC_SQL:
+                return (self._conn.tenant, False, None, None)
+            return None
+
+    class _AppConnection(psycopg2.extensions.connection):
+        @property
+        def autocommit(self) -> bool:
+            return self._autocommit
+
+        @autocommit.setter
+        def autocommit(self, value: bool) -> None:
+            self._autocommit = bool(value)
+
+        def __init__(self) -> None:
+            self._autocommit = False
+            self.tenant = ORG
+            self.executed: list[tuple[str, list | None]] = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _AppConnection()
+    assert isinstance(conn, psycopg2.extensions.connection)
+    assert type(conn).__module__ != "psycopg2.extensions", (
+        "the fixture must model an APPLICATION subclass, not the driver class")
+    rp.scope_connection(conn, ORG)
+    assert conn.executed == [(rp.TENANT_GUC_SCOPE_SQL, [ORG])], (
+        "an app-defined psycopg2 subclass lost the combined prologue: "
+        f"{conn.executed!r}")
+
+    auto = _AppConnection()
+    auto.autocommit = True
+    with pytest.raises(rp.RecordProjectionError, match="AUTOCOMMIT"):
+        rp.scope_connection(auto, ORG)
+    assert auto.executed == [], (
+        "an app-defined psycopg2 subclass bypassed the autocommit refusal: "
+        f"{auto.executed!r}")
+
+
+def test_single_statement_bridge_declares_no_combined_prologue() -> None:
+    """#18008: a bridge declaring single-statement semantics takes the two-statement prologue.
+
+    PGlite's prepared `query` RPC rejects multi-statement + binds, like
+    psycopg3's extended protocol. A connection can declare that capability and
+    must scope correctly through the legacy cold and warm statements while the
+    real psycopg2 driver keeps the combined one-round-trip prologue.
+    """
+    import psycopg2.extensions
+
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            if self._sql == rp.TENANT_SCOPE_VERIFY_SQL:
+                return (self._conn.tenant,)
+            return None
+
+    class _SingleStatementBridge(psycopg2.extensions.connection):
+        autocommit = False
+        supports_multi_statement_simple_query = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _SingleStatementBridge()
+    rp.scope_connection(conn, ORG)
+    sqls = [sql for sql, _ in conn.executed]
+    assert sqls == [rp._TENANT_SET_SQL, rp.TENANT_SCOPE_SQL], sqls
+    assert rp.TENANT_GUC_SQL not in sqls
+
+    # An explicit declaration also wins on the warm path (cached posture);
+    # the bridge is a real psycopg2 connection so the posture cache engages.
+    warm_conn = _SingleStatementBridge()
+    rp.scope_connection(warm_conn, ORG)
+    warm_conn.executed.clear()
+    rp.scope_connection(warm_conn, ORG)
+    assert [sql for sql, _ in warm_conn.executed] == [
+        rp._TENANT_SET_SQL, rp.TENANT_SCOPE_VERIFY_SQL]
+
+    # A psycopg2 connection (positive inheritance, no declaration) still takes
+    # the combined one-round-trip prologue.
+    class _Psycopg2Connection(psycopg2.extensions.connection):
+        autocommit = False
+
+        def __init__(self):
+            pass
+
+    assert rp._supports_combined_prologue(_Psycopg2Connection()) is True
+
+
+def test_unknown_driver_keeps_the_two_statement_prologue() -> None:
+    """#18007: the default is POSITIVE inheritance, not "not psycopg3".
+
+    A driver the module does not recognise — a wrapper, a new driver family, a
+    plain DB-API object — executes one parameterized statement per call and
+    rejects the combined message with `42601 cannot insert multiple commands
+    into a prepared statement`. Reverting the default to a permissive `return
+    True` would leave every other test in the suite green, so this pins it.
+    """
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            if self._sql == rp.TENANT_SCOPE_VERIFY_SQL:
+                return (self._conn.tenant,)
+            return None
+
+    class _UnknownDriver:
+        autocommit = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _UnknownDriver()
+    assert rp._supports_combined_prologue(conn) is False
+    rp.scope_connection(conn, ORG)
+    sqls = [sql for sql, _ in conn.executed]
+    assert sqls == [rp._TENANT_SET_SQL, rp.TENANT_SCOPE_SQL], sqls
+    assert rp.TENANT_GUC_SCOPE_SQL not in sqls
+
+
+def test_warm_scope_only_prologue_is_the_one_a_pooled_handle_pays() -> None:
+    """#18007: the scope-only WARM form runs on a real driver's second call.
+
+    `TENANT_GUC_SCOPE_WARM_SQL` selects only `tenant` (no `pg_roles` join, no
+    `record_cursor`), so the decoder supplies the cached posture and reports
+    `cursor_checked=False`. Only a real psycopg2 connection is memoized, which
+    is why a double's second call has to be modelled on the driver class
+    instead of `Psycopg2ConnectionDouble`.
+    """
+    import psycopg2.extensions
+
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+            self._sql = ""
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, list(params) if params else None))
+            self._sql = sql
+
+        def fetchone(self):
+            if self._sql == rp.TENANT_GUC_SCOPE_SQL:
+                return (self._conn.tenant, False)
+            if self._sql == rp.TENANT_GUC_SCOPE_WARM_SQL:
+                return (self._conn.tenant,)
+            return None
+
+    class _CombinedPsycopg2Connection(psycopg2.extensions.connection):
+        autocommit = False
+
+        def __init__(self):
+            self.tenant = ORG
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _CombinedPsycopg2Connection()
+    rp.scope_connection(conn, ORG)
+    assert conn.executed == [(rp.TENANT_GUC_SCOPE_SQL, [ORG])], conn.executed
+    conn.executed.clear()
+    rp.scope_connection(conn, ORG)
+    assert conn.executed == [
+        (rp.TENANT_GUC_SCOPE_WARM_SQL, [ORG])], conn.executed
+    assert rp.TENANT_SCOPE_SQL not in [sql for sql, _ in conn.executed]
+
+
+def test_autocommit_is_refused_on_a_handle_declaring_the_combined_capability() -> None:
+    """#18007: the refusal uses the SAME predicate that picks the prologue.
+
+    A non-psycopg handle that declares `supports_multi_statement_simple_query`
+    would be sent the combined message — whose read-back runs in one implicit
+    transaction — while the driver-only refusal let it through, so autocommit
+    would silently lose the GUC for every following plan statement.
+    """
+    class _Cursor:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=None):
+            self._conn.executed.append((sql, params))
+
+        def fetchone(self):
+            raise AssertionError("an autocommit handle reached a fetch")
+
+    class _DeclaringHandle:
+        autocommit = True
+        supports_multi_statement_simple_query = True
+
+        def __init__(self):
+            self.executed = []
+
+        def cursor(self):
+            return _Cursor(self)
+
+    conn = _DeclaringHandle()
+    with pytest.raises(rp.RecordProjectionError, match="AUTOCOMMIT"):
+        rp.scope_connection(conn, ORG)
+    assert conn.executed == [], (
+        f"an autocommit handle reached a statement: {conn.executed!r}")

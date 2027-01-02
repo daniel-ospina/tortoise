@@ -39,19 +39,17 @@ async function submit({ consent, login = false, status = 200, data = { user: { i
 }
 
 test('email signup identifies the BFF user without identities only with consent', async () => {
-  assert.deepEqual(await submit({ consent: 'granted' }), [
-    ['identify', 'u1'], ['user_signed_up', { provider: 'email' }],
-  ])
+  assert.deepEqual(await submit({ consent: 'granted' }), [['identify', 'u1']])
   for (const consent of ['denied', undefined]) assert.deepEqual(await submit({ consent }), [])
   assert.deepEqual(await submit({ consent: 'granted', data: { confirmationRequired: true } }), [])
   assert.deepEqual(await submit({ consent: 'granted', status: 400 }), [])
 })
 
 for (const error of ['session_unavailable', 'session_store_unavailable']) {
-  test(`confirmed email signup with ${error} tracks once with consent`, async () => {
+  test(`confirmed email signup with ${error} identifies once with consent`, async () => {
     const data = { error, accountCreated: true, confirmationRequired: false, user: { id: 'u1' } }
     assert.deepEqual(await submit({ consent: 'granted', status: 503, data }), [
-      ['identify', 'u1'], ['user_signed_up', { provider: 'email' }],
+      ['identify', 'u1'],
     ])
     assert.deepEqual(await submit({ consent: 'denied', status: 503, data }), [])
   })
@@ -75,19 +73,13 @@ test('returning password login never tracks a signup', async () => {
   assert.deepEqual(await submit({ consent: 'granted', login: true }), [])
 })
 
-test('email signup carries bounded UTMs into the request and PostHog event', async () => {
+test('email signup carries bounded UTMs into the request', async () => {
   const bodies = []
   const calls = await submit({
     consent: 'granted', bodies,
     search: '?utm_source=x&utm_medium=cpc&utm_campaign=launch&utm_content=ad1&utm_term=memory&extra=drop',
   })
-  assert.deepEqual(calls, [
-    ['identify', 'u1'],
-    ['user_signed_up', {
-      provider: 'email', utm_source: 'x', utm_medium: 'cpc',
-      utm_campaign: 'launch', utm_content: 'ad1', utm_term: 'memory',
-    }],
-  ])
+  assert.deepEqual(calls, [['identify', 'u1']])
   assert.deepEqual(bodies[0].utm, {
     utm_source: 'x', utm_medium: 'cpc', utm_campaign: 'launch',
     utm_content: 'ad1', utm_term: 'memory',
@@ -152,7 +144,7 @@ test('OAuth callback forwards bounded flow UTMs and drops malformed ones', async
       return Response.json({ access_token: 'access', refresh_token: 'refresh', user: { id: 'u1' } })
     }
     calls.push([url, options])
-    throw Error('analytics offline')
+    return new Response(null, { status: 204 })
   })
   const result = await onRequestGet({
     request: new Request('https://app.example/auth/callback?code=code', {
@@ -188,9 +180,10 @@ test('OAuth callback forwards bounded flow UTMs and drops malformed ones', async
     waitUntil: promise => pending2.push(promise),
   })
   await Promise.all(pending2)
-  assert.deepEqual(calls[1][1], {
-    method: 'POST', headers: { Authorization: 'Bearer access' }, redirect: 'error',
-  })
+  assert.equal(calls[1][1].method, 'POST')
+  assert.deepEqual(calls[1][1].headers, { Authorization: 'Bearer access' })
+  assert.equal(calls[1][1].redirect, 'error')
+  assert.ok(calls[1][1].signal instanceof AbortSignal)
 })
 
 const startBundle = buildSync({
@@ -226,11 +219,12 @@ test('auth/start persists only the bounded UTM allowlist in auth_flows', async (
   })
 })
 
-test('OAuth callback delegates after session mint and isolates telemetry failure', async t => {
+test('OAuth callback retries transient telemetry refusals and logs final failure without token', async t => {
   let kind = 'signin'
   let failStore = false
   const calls = []
   const pending = []
+  const warnings = []
   const db = {
     async exec() {},
     prepare(sql) {
@@ -246,6 +240,7 @@ test('OAuth callback delegates after session mint and isolates telemetry failure
       }
     },
   }
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url.startsWith('https://auth.example/')) {
       return Response.json({ access_token: 'access', refresh_token: 'refresh', user: { id: 'u1' } })
@@ -268,13 +263,115 @@ test('OAuth callback delegates after session mint and isolates telemetry failure
   assert.match(result.headers.get('Set-Cookie'), /__Host-session=/)
   assert.equal(pending.length, 1)
   await Promise.all(pending)
-  assert.deepEqual(calls, [['https://api.example/v1/onboarding/oauth-signup', {
-    method: 'POST', headers: { Authorization: 'Bearer access' }, redirect: 'error',
-  }]])
+  assert.equal(calls.length, 3)
+  assert.equal(calls[0][0], 'https://api.example/v1/onboarding/oauth-signup')
+  assert.equal(calls[0][1].method, 'POST')
+  assert.deepEqual(calls[0][1].headers, { Authorization: 'Bearer access' })
+  assert.equal(calls[0][1].redirect, 'error')
+  assert.ok(calls[0][1].signal instanceof AbortSignal)
+  assert.equal(warnings.length, 1)
+  const warning = JSON.parse(warnings[0])
+  assert.equal(warning.event, 'oauth_signup_telemetry')
+  assert.equal(warning.outcome, 'failed')
+  assert.equal(warning.reason, 'Error')
+  assert.equal(warning.status, null)
+  assert.equal(warning.attempts, 3)
+  assert.equal(warning.has_utm, false)
+  assert.ok(!warnings[0].includes('access'), 'bearer token must not be logged')
   kind = 'link'
   assert.equal((await callback()).status, 302)
   kind = 'signin'
   failStore = true
   assert.equal((await callback()).status, 503)
+  assert.equal(calls.length, 3)
+})
+
+test('OAuth callback retries a transient 504 and stops after a 204', async t => {
+  const calls = []
+  const pending = []
+  const warnings = []
+  const db = {
+    async exec() {},
+    prepare() {
+      return {
+        bind() { return this },
+        async first() {
+          return { flow_id: 'flow', verifier: 'verifier', kind: 'signin',
+            user_id: 'u1', expires_at: Date.now() + 5000 }
+        },
+        async run() { return { meta: { changes: 1 } } },
+      }
+    },
+  }
+  let status = 504
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.startsWith('https://auth.example/')) {
+      return Response.json({ access_token: 'access', refresh_token: 'refresh', user: { id: 'u1' } })
+    }
+    calls.push(url)
+    const responseStatus = status
+    status = 204
+    return new Response(null, { status: responseStatus })
+  })
+  await onRequestGet({
+    request: new Request('https://app.example/auth/callback?code=code', {
+      headers: { Cookie: '__Host-authflow=flow' },
+    }),
+    env: {
+      SESSIONS: db, API_ORIGIN: 'https://api.example',
+      SUPABASE_URL: 'https://auth.example', SUPABASE_ANON_KEY: 'anon',
+    },
+    waitUntil: promise => pending.push(promise),
+  })
+  await Promise.all(pending)
+  assert.deepEqual(calls, [
+    'https://api.example/v1/onboarding/oauth-signup',
+    'https://api.example/v1/onboarding/oauth-signup',
+  ])
+  assert.deepEqual(warnings, [])
+})
+
+test('OAuth callback logs a non-retryable status without retrying', async t => {
+  const calls = []
+  const pending = []
+  const warnings = []
+  const db = {
+    async exec() {},
+    prepare() {
+      return {
+        bind() { return this },
+        async first() {
+          return { flow_id: 'flow', verifier: 'verifier', kind: 'signin',
+            user_id: 'u1', expires_at: Date.now() + 5000 }
+        },
+        async run() { return { meta: { changes: 1 } } },
+      }
+    },
+  }
+  t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.startsWith('https://auth.example/')) {
+      return Response.json({ access_token: 'access', refresh_token: 'refresh', user: { id: 'u1' } })
+    }
+    calls.push(url)
+    return new Response(null, { status: 401 })
+  })
+  await onRequestGet({
+    request: new Request('https://app.example/auth/callback?code=code', {
+      headers: { Cookie: '__Host-authflow=flow' },
+    }),
+    env: {
+      SESSIONS: db, API_ORIGIN: 'https://api.example',
+      SUPABASE_URL: 'https://auth.example', SUPABASE_ANON_KEY: 'anon',
+    },
+    waitUntil: promise => pending.push(promise),
+  })
+  await Promise.all(pending)
   assert.equal(calls.length, 1)
+  assert.equal(warnings.length, 1)
+  const warning = JSON.parse(warnings[0])
+  assert.equal(warning.reason, 'http_status')
+  assert.equal(warning.status, 401)
+  assert.equal(warning.attempts, 1)
 })

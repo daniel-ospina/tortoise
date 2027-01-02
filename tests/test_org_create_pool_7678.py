@@ -475,7 +475,7 @@ def test_create_org_deletion_gate_is_not_on_the_bounded_pool(monkeypatch):
 
     monkeypatch.setattr(ha, "_cp_offload", _offload)
     monkeypatch.setattr(ha, "_create_org_supabase_lane", _lane)
-    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "get_control_plane", lambda: FakeControlPlane())
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(sc, "account_deletion_row",
                         lambda cp, uid: read.append(uid))
@@ -500,7 +500,7 @@ def test_create_org_fails_open_when_the_deletion_read_faults(monkeypatch):
         raise RuntimeError("postgrest down")
 
     monkeypatch.setattr(ha, "_create_org_supabase_lane", _lane)
-    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "get_control_plane", lambda: FakeControlPlane())
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(sc, "account_deletion_row", _boom)
 
@@ -516,7 +516,7 @@ def test_create_org_still_refuses_when_a_deletion_row_is_present(monkeypatch):
         return {"org_id": "o1", "name": name, "tier": "free"}
 
     monkeypatch.setattr(ha, "_create_org_supabase_lane", _lane)
-    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+    monkeypatch.setattr(sc, "get_control_plane", lambda: FakeControlPlane())
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(sc, "account_deletion_row",
                         lambda cp, uid: {"user_id": _USER})

@@ -85,7 +85,27 @@ INSTRUCTION_FILES: dict[str, str] = {
     "claude-code": "CLAUDE.md",
     "codex": "AGENTS.md",
     "cursor": "AGENTS.md",
+    "copilot": "AGENTS.md",
+    "gemini": "GEMINI.md",
+    "windsurf": "AGENTS.md",
+    "opencode": "AGENTS.md",
+    "aider": "CONVENTIONS.md",
+    "kiro": "AGENTS.md",
+    "cline": "AGENTS.md",
+    "kilocode": "AGENTS.md",
 }
+
+#: Harnesses with no MCP client (docs/onboarding recipes): onboarding installs
+#: the instruction block only and says so, instead of writing an MCP config
+#: no loader would read.
+INSTRUCTIONS_ONLY_HARNESSES: frozenset[str] = frozenset({"aider"})
+
+#: Added MCP-only harnesses with no capture/recall seam yet: onboarding warns
+#: that recall is not automatic instead of refusing an otherwise verified
+#: install over an out-of-scope hook seam.
+MCP_ONLY_HARNESSES: frozenset[str] = frozenset({
+    "copilot", "gemini", "windsurf", "opencode", "kiro", "cline", "kilocode",
+})
 
 BEGIN_MARK = "<!-- tortoise:mcp-first:begin v1 -->"
 END_MARK = "<!-- tortoise:mcp-first:end -->"
@@ -97,7 +117,15 @@ END_MARK = "<!-- tortoise:mcp-first:end -->"
 #: ("no capture/recall seam for 'claude-code'"), installed no hooks, and still
 #: exited 0. Normalising ONCE here keeps the alias from being a special case at
 #: every lookup.
-HARNESS_ALIASES: dict[str, str] = {"claude-code": "claude"}
+HARNESS_ALIASES: dict[str, str] = {
+    "claude-code": "claude",
+    "github-copilot": "copilot",
+    "copilot-cli": "copilot",
+    "copilot-vscode": "copilot",
+    "gemini-cli": "gemini",
+    "kilo": "kilocode",
+    "kilo-code": "kilocode",
+}
 
 #: The harnesses with a loader that has a lifecycle tier — a server is either
 #: connected at SESSION START or held behind a manual load call. Exactly one of the
@@ -282,16 +310,17 @@ def _other_active_declaration(harness: str, loaders, chosen: str | None,
             source, entry, _read, _status = mcp_selfcheck._read_entry_for_layers(
                 harness, base, rels,
                 walkup=loader.walkup_project is not False,
-                merge_mode=loader.merge_mode)
+                merge_mode=loader.merge_mode, loader=loader)
         except Exception:            # a layer we cannot read declares nothing
             continue
         if not source or entry is None:
             continue
         # `enabled: false` is a retained entry pi does not connect, and an entry pi's
         # validator rejects is dropped entirely — neither is a second connection.
-        if loader.disable_field and entry.get(loader.disable_field) is False:
+        if mcp_selfcheck.loader_entry_disabled(loader, entry):
             continue
-        if mcp_selfcheck._entry_validation_error(entry) is not None:
+        if (canonical_harness(harness) == "pi"
+                and mcp_selfcheck._entry_validation_error(entry) is not None):
             continue
         # ⛔ AND THE PROJECT-SCOPE `auth` EXCLUSION (round 8, P2). pi's built-in loader
         # DROPS a project entry that declares a credential provider — "auth is only
@@ -574,6 +603,39 @@ def bridge_entry(*, url: str | None = None,
     return entry
 
 
+def native_bridge_entry(harness: str, base: dict | None = None, *,
+                        url: str | None = None, python: str | None = None,
+                        loader: str | None = None) -> dict:
+    """Shape the credential-free bridge entry for `harness`'s native dialect.
+
+    The existing harnesses (`claude`, `codex`, `cursor`, `pi`) use the portable
+    `mcpServers` entry verbatim (`type: stdio`, command/args/env, `_comment`).
+    The seven added harnesses document narrower/different local-entry shapes:
+    Copilot wants `type: stdio` + `tools`; Gemini/Kiro/Windsurf/Cline omit
+    `type`; OpenCode/Kilo take a `command` ARRAY plus an `environment` map, and
+    Kilo adds `enabled`. Writing the wrong dialect would be a config the loader
+    ignores or rejects, so each shape is pinned by tests.
+    """
+    base = base if base is not None else bridge_entry(
+        url=url, python=python, harness=harness, loader=loader)
+    canonical = canonical_harness(harness)
+    command = base.get("command", DEFAULT_BRIDGE_COMMAND)
+    args = list(base.get("args") or [])
+    env = dict(base.get("env") or {})
+    if canonical == "copilot":
+        return {"type": "stdio", "command": command, "args": args,
+                "env": env, "tools": ["*"]}
+    if canonical in ("gemini", "windsurf", "kiro", "cline"):
+        return {"command": command, "args": args, "env": env}
+    if canonical == "opencode":
+        return {"type": "local", "command": [command, *args],
+                "environment": env}
+    if canonical == "kilocode":
+        return {"type": "local", "command": [command, *args],
+                "environment": env, "enabled": True}
+    return base
+
+
 # ── Config merge (idempotent, diffs shown, foreign entries preserved) ─────
 
 def _config_path(harness: str, project_dir: Path, *,
@@ -633,7 +695,9 @@ def _config_path(harness: str, project_dir: Path, *,
         # user one. Only a KNOWN gate flips it: `None` means "not established for
         # this loader", and inventing a policy from an unknown would move a
         # harness's config on a guess.
-        scope = "user" if primary.trust_gated_project is True else "project"
+        scope = ("user" if (primary.trust_gated_project is True
+                           or primary.default_scope == "user"
+                           or not primary.project) else "project")
     project_rels = list(primary.project)
     user_rels = list(primary.user)
     # ⛔ THE WRITE WALK IS THE LOADER'S WALK. `primary.walkup_project is False` means
@@ -671,7 +735,13 @@ def _config_path(harness: str, project_dir: Path, *,
             return found
     root = project_dir if primary.walkup_project is False else (
         mcp_selfcheck._repo_root(project_dir) or project_dir)
-    return root / (project_rels[0] if project_rels else ".mcp.json")
+    # ⛔ The layer to CREATE is not always the most specific READ layer: Devin's
+    # local override outranks its shared project file on read but is auto-excluded
+    # from Git, so `--scope project` must still create the shared, diff-reviewable
+    # file (`Loader.project_create`).
+    create_rel = primary.project_create or (
+        project_rels[0] if project_rels else ".mcp.json")
+    return root / create_rel
 
 
 _JSON_WS = " \t\n\r"
@@ -871,6 +941,141 @@ def _insert_member(text: str, name: str, entry: dict,
             + text[line_start:])
 
 
+def _splice_member_path(text: str, container: tuple[str, ...], name: str,
+                        entry: dict, *, scan_text: str | None = None) -> str:
+    """Splice `container -> name: entry` into JSON/JSONC text, preserving the rest.
+
+    Used for the nested dialect containers (`mcp.servers` on OpenCode, top-level
+    `mcp` on Kilo Code). `scan_text` is the comment-blanked copy whose offsets
+    match `text`; spans are read from it and written into `text`, so comments and
+    formatting outside the touched member survive byte for byte. Returns "" when
+    no splice is possible (the caller falls back to a whole-document dump).
+    """
+    scan = scan_text if scan_text is not None else text
+    decoder = json.JSONDecoder()
+    start = _skip_ws(scan, 0)
+    if start >= len(scan) or scan[start] != "{":
+        return ""
+    try:
+        _value, doc_end = decoder.raw_decode(scan, start)
+    except ValueError:
+        return ""
+
+    def has_comma_between(lo: int, hi: int) -> bool:
+        """Is there a real `,` in `text[lo:hi]` outside comments?"""
+        k = lo
+        while k < hi:
+            ch = text[k]
+            if ch in " \t\r\n":
+                k += 1
+                continue
+            if ch == "/" and k + 1 < hi and text[k + 1] == "/":
+                k += 2
+                while k < hi and text[k] not in "\r\n":
+                    k += 1
+                continue
+            if ch == "/" and k + 1 < hi and text[k + 1] == "*":
+                k += 2
+                while k + 1 < hi and not (text[k] == "*" and text[k + 1] == "/"):
+                    k += 1
+                k += 2
+                continue
+            return ch == ","
+        return False
+
+    def insert_member(obj_start: int, obj_end: int, key: str, value: dict) -> str:
+        """Insert `key: value` into the object, comment-safe (JSONC)."""
+        close = obj_end - 1
+        j = close - 1
+        while j > obj_start and scan[j] in " \t\r\n":
+            j -= 1
+        has_members = j > obj_start
+        trailing_comma = has_members and has_comma_between(j + 1, close)
+        nl = _newline_of(text)
+        dumped = json.dumps(value, indent=2, ensure_ascii=False)
+        line_start = text.rfind("\n", 0, close) + 1
+        close_on_own_line = scan[line_start:close].strip() == ""
+        base = scan[text.rfind("\n", 0, obj_start) + 1:obj_start]
+        base = base[:len(base) - len(base.lstrip())]
+        own = re.search(r'\n([ \t]*)"', scan[obj_start:close])
+        member_indent = own.group(1) if own else base + "  "
+        if not has_members and close_on_own_line:
+            line = f'{member_indent}"{key}": {dumped.replace(chr(10), nl + member_indent)}'
+            return text[:line_start] + line + nl + text[line_start:]
+        if not has_members:
+            if "\n" not in scan[obj_start:obj_end]:
+                compact = json.dumps(value, ensure_ascii=False)
+                member = f'"{key}": {compact}'
+                return text[:close] + member + text[close:]
+            line = f'{member_indent}"{key}": {dumped.replace(chr(10), nl + member_indent)}'
+            return text[:close] + line + nl + text[close:]
+        insert_text = text
+        extra = 0
+        if not trailing_comma:
+            insert_text = text[:j + 1] + "," + text[j + 1:]
+            extra = 1
+        body = dumped.replace("\n", nl + member_indent)
+        line = f'{member_indent}"{key}": {body}'
+        if close_on_own_line:
+            at = line_start + extra
+            return insert_text[:at] + line + nl + insert_text[at:]
+        at = close + extra
+        return insert_text[:at] + nl + line + nl + base + insert_text[at:]
+
+    def walk(obj_start: int, obj_end: int, keys: tuple[str, ...]) -> str:
+        if not keys:
+            span = _member_span(scan, name, obj_start)
+            if span is None:
+                return insert_member(obj_start, obj_end, name, entry)
+            value_start, value_end = span
+            nl = _newline_of(text)
+            line_start = text.rfind("\n", 0, value_start) + 1
+            indent = scan[line_start:value_start]
+            indent = indent[:len(indent) - len(indent.lstrip())]
+            dumped = json.dumps(entry, indent=2, ensure_ascii=False)
+            body = dumped.replace("\n", nl + indent)
+            return text[:value_start] + body + text[value_end:]
+        key = keys[0]
+        span = _member_span(scan, key, obj_start)
+        if span is not None:
+            value_start, value_end = span
+            if scan[value_start] != "{":
+                return ""
+            return walk(value_start, value_end, keys[1:])
+        nested: dict = {name: entry}
+        for deeper in reversed(keys[1:]):
+            nested = {deeper: nested}
+        return insert_member(obj_start, obj_end, key, nested)
+
+    return walk(start, doc_end, container)
+
+
+def _parse_config(text: str, config_format: str) -> object:
+    """Parse a config document; raises ValueError on invalid JSON/JSONC."""
+    if config_format == "jsonc":
+        return json.loads(mcp_selfcheck.strip_jsonc(text))
+    return json.loads(text)
+
+
+def _config_container(data: dict, container: tuple[str, ...]) -> dict | None:
+    """The server-name map at `container`, creating missing nested objects.
+
+    Returns None when an existing intermediate key is not an object (refusal, not
+    clobber). Mutates `data` to add missing containers so a later dump writes the
+    same document the splice would have produced.
+    """
+    cur: dict = data
+    for key in container:
+        nxt = cur.get(key)
+        if nxt is None:
+            nxt = {}
+            cur[key] = nxt
+        if not isinstance(nxt, dict):
+            return None
+        cur = nxt
+    return cur
+
+
 def _toml_table(entry: dict) -> str:
     """The equivalent `[mcp_servers.tortoise]` table, for a harness that reads TOML.
 
@@ -908,6 +1113,16 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     is RUNNING (#14904) — see `_config_path` and `bridge_entry`.
     """
     out = InstallResult(harness=harness)
+    canonical = canonical_harness(harness)
+    if canonical in INSTRUCTIONS_ONLY_HARNESSES:
+        out.refusals.append(
+            f"{harness}: no MCP client support (documented in website/setup.md) — "
+            f"no MCP config exists to register. The instruction block is written "
+            f"to {INSTRUCTION_FILES.get(canonical, 'CONVENTIONS.md')} by "
+            f"`tortoise onboard --harness {harness}`; load it with "
+            f"`aider --read {INSTRUCTION_FILES.get(canonical, 'CONVENTIONS.md')}` "
+            f"or `read:` in `.aider.conf.yml`")
+        return out
     loaders = mcp_selfcheck.active_loaders(harness, Path(project_dir).resolve())
     if not loaders and harness not in mcp_selfcheck._TOML_HARNESSES:
         # ⛔ NOTHING WOULD READ THE FILE. Writing one anyway is the exact defect
@@ -984,8 +1199,9 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             f"`mcpServers` in that file if this box should use only the loader "
             f"{tail}")
 
-    entry = bridge_entry(url=url, python=python, harness=harness,
-                         loader=loader_for_entry)
+    base_entry = bridge_entry(url=url, python=python, harness=harness,
+                              loader=loader_for_entry)
+    entry = native_bridge_entry(harness, base_entry)
     if harness in mcp_selfcheck._TOML_HARNESSES:
         # ⛔ FORMAT IS CHECKED BEFORE ANY PATH IS RESOLVED, AND THE PATH NAMED IS THE
         # ONE THE HARNESS READS. This used to run after `_config_path`, so a Codex
@@ -1048,25 +1264,43 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             f"written. Add this table to {path} by hand:\n"
             + _toml_table(entry))
         return out
+    _primary = _loaders[0] if _loaders else None
+    config_format = _primary.config_format if _primary else "json"
+    container = _primary.entry_container if _primary else ("mcpServers",)
     before = ""
     data: dict = {}
     if path.exists():
         try:
             before = _read_text(path)
-            data = json.loads(before)
+            data = _parse_config(before, config_format)
         except (OSError, ValueError) as exc:
             # A config we cannot parse is REFUSED, not clobbered — rewriting it
             # would delete servers we never read.
+            kind = "JSONC" if config_format == "jsonc" else "JSON"
             out.refusals.append(
-                f"{path}: not valid JSON ({type(exc).__name__}) — refusing to "
+                f"{path}: not valid {kind} ({type(exc).__name__}) — refusing to "
                 f"rewrite it; fix the file (or move it aside) and re-run")
             return out
     if not isinstance(data, dict):
         out.refusals.append(f"{path}: expected a JSON object at the top level")
         return out
-    servers = data.setdefault("mcpServers", {})
-    if not isinstance(servers, dict):
-        out.refusals.append(f"{path}: `mcpServers` is not an object")
+    if canonical == "kilocode" and container == ("mcp",):
+        # Kilo Code also reads OpenCode's `mcp.servers` shape. When that map is
+        # present (and owns the tortoise entry, or there is no top-level one),
+        # write there with the OpenCode entry dialect instead of creating a
+        # duplicate `mcp.tortoise` the verifier would ignore in favour of the
+        # existing nested entry.
+        mcp_block = data.get("mcp")
+        if isinstance(mcp_block, dict) and isinstance(mcp_block.get("servers"), dict):
+            nested = mcp_block["servers"]
+            if (mcp_selfcheck.SERVER_NAME in nested
+                    or mcp_selfcheck.SERVER_NAME not in mcp_block):
+                container = ("mcp", "servers")
+                entry = native_bridge_entry("opencode", base_entry)
+    servers = _config_container(data, container)
+    if servers is None:
+        out.refusals.append(
+            f"{path}: `{'.'.join(container)}` is not an object")
         return out
     existing = servers.get(mcp_selfcheck.SERVER_NAME)
     # ⛔ BEFORE the idempotency comparison, so the tier survives the write and
@@ -1085,8 +1319,16 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         _announce_stale("planned")
         return out                      # idempotent: byte-identical, no write
     servers[mcp_selfcheck.SERVER_NAME] = entry
-    spliced = _splice_entry(before, mcp_selfcheck.SERVER_NAME, entry) \
-        if before else ""
+    if before and container == ("mcpServers",):
+        spliced = _splice_entry(before, mcp_selfcheck.SERVER_NAME, entry)
+    elif before:
+        scan_text = (mcp_selfcheck.strip_jsonc(before)
+                     if config_format == "jsonc" else before)
+        spliced = _splice_member_path(
+            before, container, mcp_selfcheck.SERVER_NAME, entry,
+            scan_text=scan_text)
+    else:
+        spliced = ""
     if spliced:
         after = spliced
         redumped = False
@@ -1114,7 +1356,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     # structural surprise or a stale offset could otherwise land a file whose
     # parsed content differs from `data` — with `wrote:` still reporting success.
     try:
-        rewritten = json.loads(after)
+        rewritten = _parse_config(after, config_format)
     except ValueError as exc:
         out.refusals.append(
             f"{path}: the merged document did not re-parse "
@@ -1843,7 +2085,7 @@ def write_instructions(harness: str, project_dir: Path, *,
                        dry_run: bool = False) -> InstallResult:
     """Write the two sentences idempotently; show the diff; add nothing twice."""
     out = InstallResult(harness=harness)
-    name = INSTRUCTION_FILES.get(harness)
+    name = INSTRUCTION_FILES.get(canonical_harness(harness))
     if name is None:
         out.refusals.append(
             f"{harness}: no instruction file known — the two sentences were NOT "
@@ -1929,7 +2171,7 @@ def remove_instructions(harness: str, project_dir: Path, *,
                        dry_run: bool = False) -> InstallResult:
     """The reversal: remove ONLY the marked block (never a user's own text)."""
     out = InstallResult(harness=harness)
-    name = INSTRUCTION_FILES.get(harness)
+    name = INSTRUCTION_FILES.get(canonical_harness(harness))
     if name is None:
         out.refusals.append(
             f"{harness}: no instruction file known — nothing was removed")
@@ -1996,13 +2238,32 @@ def onboard(harness: str = "pi", *, project_dir: Path | None = None,
         if not removed.diffs and not removed.refusals:
             out.actions.append(
                 f"{harness}: no tortoise block in "
-                f"{INSTRUCTION_FILES.get(harness, 'the instruction file')} — "
+                f"{INSTRUCTION_FILES.get(canonical_harness(harness), 'the instruction file')} — "
                 f"nothing to remove")
         return out
 
     if verify_only:
         out.verdict = mcp_selfcheck.check(
             harness, project_dir=project_dir, live=live)
+        return out
+
+    if canonical_harness(harness) in INSTRUCTIONS_ONLY_HARNESSES:
+        target = INSTRUCTION_FILES.get(canonical_harness(harness), "CONVENTIONS.md")
+        # ⛔ `--no-instructions` is an EXPLICIT opt-out: this branch returns early,
+        # so the `if instructions:` gate further down is never reached and an
+        # unconditional write here ignored the flag and edited the user's file.
+        if not instructions:
+            out.actions.append(
+                f"{harness}: no MCP client support; --no-instructions — "
+                f"{target} left untouched")
+            return out
+        ins = write_instructions(harness, project_dir, dry_run=dry_run)
+        _absorb(out, ins)
+        verb = "would install" if dry_run else "installed"
+        out.actions.append(
+            f"{harness}: no MCP client support — {verb} the instruction block "
+            f"in {target} only; load it with `aider --read {target}` or `read:` "
+            f"in `.aider.conf.yml` (MCP not applicable)")
         return out
 
     # 0 · optional global credential handoff (#15816 / #2369): when the caller
@@ -2038,10 +2299,14 @@ def onboard(harness: str = "pi", *, project_dir: Path | None = None,
                 f"recall/retain are NOT automatic — re-run after fixing that")
         else:
             if canonical_harness(harness) not in CAPTURE_SEAM:
-                out.refusals.append(
+                message = (
                     f"hooks: no capture/recall seam for {harness!r} (known: "
                     f"{', '.join(sorted(CAPTURE_SEAM))}) — recall will not be "
                     f"automatic, and this installer does not invent one")
+                if canonical_harness(harness) in MCP_ONLY_HARNESSES:
+                    out.actions.append(message)
+                else:
+                    out.refusals.append(message)
             else:
                 res = install_capture(canonical_harness(harness), root=project_dir,
                                       dry_run=dry_run)
