@@ -11,7 +11,7 @@ import json
 import logging
 import math
 
-from . import event_store
+from . import event_record, event_store
 from .decision_readings import stored_close_readings
 from .ep_visibility import current_visibility_frame
 from .lifecycle_vocabulary import names_a_decision
@@ -43,21 +43,26 @@ def _decisions(graph, affected: set[str]) -> dict[str, str]:
     return result
 
 
-def _latest(proj, decisions: dict[str, str]) -> dict[str, dict]:
-    # One paged walk per refresh, shared by all candidates. A fixed latest-N
-    # window would silently reset quiet decisions to their original readings.
+def _latest(proj, decisions: dict[str, str]) -> tuple[dict[str, dict], str]:
     latest = {}
-    after = 0
-    while True:
-        page = event_store.read_after(proj, after, types=[SUPPORT_MOVED],
-                                      limit=event_store.MAX_PAGE)
-        if not page:
-            return latest
-        for event in page:
-            payload = event["payload"]
-            if payload["id"] in decisions:
-                latest[payload["id"]] = event
-        after = page[-1]["seq"]
+    graph_writes = event_record.writes_to_graph()
+    # A record-reading deployment can retain older baselines than its graph.
+    # Include both homes there, but use the graph head for the append condition
+    # because the mirror can lag a committed graph append.
+    homes = (False, True) if graph_writes and event_record.reads_from_record() else (graph_writes,)
+    for graph_only in homes:
+        after = 0
+        head = ""
+        while page := event_store.read_after(
+            proj, after, types=[SUPPORT_MOVED], limit=event_store.MAX_PAGE,
+            _graph_only=graph_only,
+        ):
+            for event in page:
+                decision = event["payload"]["id"]
+                if decision in decisions and event["seq"] > latest.get(decision, {}).get("seq", 0):
+                    latest[decision] = event
+            after, head = page[-1]["seq"], page[-1]["event_id"]
+    return latest, head
 
 
 def _leader(scores: dict[str, float], tol: float) -> str | None:
@@ -132,7 +137,7 @@ def record_movements(sdk, dreamer, result: dict) -> None:
         if not decisions:
             return
         event_store.ensure_event_schema(proj)
-        latest = _latest(proj, decisions)
+        latest, head = _latest(proj, decisions)
         epoch = dreamer._last_run_ep_version
     except DirectCacheWriteRefused:
         raise
@@ -141,17 +146,29 @@ def record_movements(sdk, dreamer, result: dict) -> None:
         return
     for decision, ended in decisions.items():
         try:
-            payload = _movement(sdk, decision, ended, latest.get(decision), affected, epoch)
-            if payload is None or sdk._ep_epoch() != epoch:
-                continue
-            # A retry from the same parent has one identity even with solver
-            # jitter. A later A→B→A→B transition has a different parent.
-            key = [SUPPORT_MOVED, decision, payload["reading_ids"], payload["previous_event_id"]]
-            event_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()
-            event_store.append_event(
-                proj, event_store.next_seq(proj), SUPPORT_MOVED, payload, event_id,
-                mirror_tenant=getattr(sdk, "_record_tenant", None) or None,
-            )
+            while sdk._ep_epoch() == epoch:
+                payload = _movement(sdk, decision, ended, latest.get(decision), affected, epoch)
+                if sdk._ep_epoch() != epoch:
+                    break
+                if payload is not None:
+                    key = [SUPPORT_MOVED, decision, payload["reading_ids"], payload["previous_event_id"]]
+                    event_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+                    try:
+                        appended = event_store.append_event(
+                            proj, event_store.next_seq(proj), SUPPORT_MOVED, payload, event_id,
+                            mirror_tenant=getattr(sdk, "_record_tenant", None) or None,
+                            _support_head=head,
+                        )
+                    except event_store.SupportParentChanged:
+                        latest, head = _latest(proj, decisions)
+                        continue
+                    if appended:
+                        head = event_id
+                    break
+                refreshed, current_head = _latest(proj, decisions)
+                if current_head == head:
+                    break
+                latest, head = refreshed, current_head
         except DirectCacheWriteRefused:
             raise
         except Exception:

@@ -21986,6 +21986,20 @@ class TortoiseSDK:
                 "`GET /health` reports it under `change_feed`, so the worker "
                 "holding it can be found. The missing events are NOT recovered "
                 "by a later successful write (#9208)" + first)
+        from .ep_visibility import (
+            current_visibility_frame,
+            is_id_visible,
+            is_operator_payload,
+            operator_visible_endpoints,
+            resolve_visible_ids,
+            strip_internal_ep_props,
+        )
+        from .shared_state.events import POLL_ONLY_EVENT_TYPES
+
+        # A global score depends on historical inputs we cannot authorize
+        # from today's menu. Even a space-only restriction must hide the row.
+        exclude = tuple(POLL_ONLY_EVENT_TYPES) if current_visibility_frame() else ()
+
         # Expired-cursor check: a NON-ZERO cursor pointing below the graph's
         # min seq was purged/compacted. after_seq == 0 is the "from the start"
         # sentinel (after=None) — it never expires, it just returns all
@@ -22008,25 +22022,13 @@ class TortoiseSDK:
                 # a cursor below it was purged/compacted → expired (410). Works
                 # even when the graph is empty after a full purge.
                 rows = proj.g.query(
-                    "MATCH (m:GraphEventMeta) RETURN m.first_seq"
+                    "MATCH (m:GraphEventMeta) RETURN CASE WHEN $scoped "
+                    "THEN coalesce(m.scoped_expired_through, m.first_seq) ELSE m.first_seq END",
+                    params={"scoped": bool(exclude)},
                 ).result_set
                 first_seq = rows[0][0] if rows and rows[0][0] is not None else None
                 if first_seq is not None and after_seq < int(first_seq):
                     raise ValueError("cursor expired — replay from tail")
-        from .ep_visibility import (
-            current_visibility_frame,
-            is_id_visible,
-            is_operator_payload,
-            operator_visible_endpoints,
-            resolve_visible_ids,
-            strip_internal_ep_props,
-        )
-        from .shared_state.events import POLL_ONLY_EVENT_TYPES
-
-        # A global score depends on historical inputs we cannot authorize
-        # from today's menu. Even a space-only restriction must hide the row.
-        exclude = tuple(POLL_ONLY_EVENT_TYPES) if current_visibility_frame() else ()
-
         def _page(after_seq):
             return read_after(proj, after_seq, types=types, limit=limit, exclude_types=exclude)
 

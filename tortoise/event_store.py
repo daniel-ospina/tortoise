@@ -96,6 +96,10 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+class SupportParentChanged(RuntimeError):
+    """Another support movement committed before the conditional append."""
+
+
 class ChangeFeedDegraded(RuntimeError):
     """The `:GraphEvent` change feed is KNOWN-INCOMPLETE in this process.
 
@@ -929,7 +933,8 @@ def reestablish_watermark(proj, carried_last_seq: int | None, *,
 
 def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
                  ts: str | None = None, *,
-                 mirror_tenant: tuple[str, str] | None = None) -> bool:
+                 mirror_tenant: tuple[str, str] | None = None,
+                 _support_head: str | None = None) -> bool:
     """Append a :GraphEvent node. True on append; False on a dup-skip OR a
     refused/failed write (the two are told apart below — do not read `False` as
     "nothing happened").
@@ -969,19 +974,20 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     if not event_record.writes_to_graph():
         return _write_record_append(
             proj, seq=seq, ts=ts, type_=type_, payload=payload,
-            event_id=event_id, tenant=mirror_tenant)
+            event_id=event_id, tenant=mirror_tenant, support_head=_support_head)
     # Dedup by event_id — APP-SIDE pre-check (FalkorDBLite has no
     # GRAPH.CONSTRAINT support; the unique constraint stays as the production
     # belt on FalkorDB Cloud, this check is the suspenders that also work in
     # tests). event_id is a server-side ULID, so a collision is a retry
     # artifact, never legitimate data — skip, never crash the mutation.
-    existing = proj.g.query(
-        "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",
-        params={"id": event_id},
-    ).result_set
-    if existing and existing[0][0] > 0:
-        logger.warning("event_store: duplicate event_id %r skipped", event_id)
-        return False
+    if _support_head is None:
+        existing = proj.g.query(
+            "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",
+            params={"id": event_id},
+        ).result_set
+        if existing and existing[0][0] > 0:
+            logger.warning("event_store: duplicate event_id %r skipped", event_id)
+            return False
     # §17.1 (#9124): the APPEND is graph metadata, declared. The row is not a
     # projection of a JSONL record — a payload-only emit writes one with no JSONL
     # record at all — and a rebuild does not replay it (#4664); the module
@@ -990,14 +996,28 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
     from .projection import _graph_metadata_write_scope
     try:
         with _graph_metadata_write_scope("event-store-append"):
-            proj.g.query(
-                "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, "
-                "event_id:$event_id, payload:$payload})",
-                params={
-                    "seq": int(seq), "ts": ts, "type": type_,
-                    "event_id": event_id, "payload": json.dumps(payload, ensure_ascii=False),
-                },
+            params = {
+                "seq": int(seq), "ts": ts, "type": type_,
+                "event_id": event_id, "payload": json.dumps(payload, ensure_ascii=False),
+            }
+            guard = ""
+            if _support_head is not None:
+                params["head"] = _support_head
+                guard = (
+                    "OPTIONAL MATCH (previous:GraphEvent {type:$type}) "
+                    "WITH previous ORDER BY previous.seq DESC LIMIT 1 "
+                    "WITH previous WHERE coalesce(previous.event_id, '') = $head "
+                    "AND coalesce(previous.seq, 0) < $seq "
+                )
+            result = proj.g.query(
+                guard + "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, "
+                "event_id:$event_id, payload:$payload}) RETURN e.event_id",
+                params=params,
             )
+            if _support_head is not None and not result.result_set:
+                raise SupportParentChanged
+    except SupportParentChanged:
+        raise
     except Exception as exc:  # noqa: BLE001, RUF100
         # Belt-and-suspenders: never crash the mutation on a store write error
         # — the read path dedups, and `_emit_event` is best-effort by contract.
@@ -1050,7 +1070,7 @@ def append_event(proj, seq: int, type_: str, payload: dict, event_id: str,
 
 def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
                          event_id: str,
-                         tenant: tuple[str, str] | None) -> bool:
+                         tenant: tuple[str, str] | None, support_head: str | None = None) -> bool:
     """`append_event`'s ``record_only`` arm — the record is the event's ONLY home.
 
     ⛔ THE FAILURE SEMANTICS ARE NOT THE MIRROR'S. On every graph-writing rung a
@@ -1077,7 +1097,8 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
         outcome = event_record.write_event(
             seq, type_, event_id, payload, ts=ts,
             tenant=tenant or event_record.resolve_tenant_for_proj(proj),
-            graph=str(getattr(proj, "graph_name", None) or ""))
+            graph=str(getattr(proj, "graph_name", None) or ""),
+            **({"_support_head": support_head} if support_head is not None else {}))
     except Exception as exc:  # noqa: BLE001, RUF100
         # The pre-insert prologue (`record_writer`'s DSN/tenant resolution) can
         # raise; the INSERT itself reports through the outcome. Neither is silent.
@@ -1089,6 +1110,8 @@ def _write_record_append(proj, *, seq: int, ts: str, type_: str, payload: dict,
             "is re-emitted (#13094 / #9208)",
             event_id, state["lost"], type(exc).__name__, exc)
         return False
+    if outcome.status == event_record.PARENT_CHANGED:
+        raise SupportParentChanged
     if outcome.status == event_record.MIRRORED:
         return True
     if outcome.status == event_record.DUPLICATE:
@@ -1303,7 +1326,8 @@ MAX_PAGE = 1000
 
 
 def read_after(proj, after_seq: int, types: list[str] | None = None,
-               limit: int = 100, *, exclude_types: Sequence[str] = ()) -> list[dict]:
+               limit: int = 100, *, exclude_types: Sequence[str] = (),
+               _graph_only: bool = False) -> list[dict]:
     """Return events with seq > after_seq, ordered seq ASC, deduped by event_id.
 
     `types` filters by event type if provided. Exclusions apply before paging,
@@ -1376,7 +1400,7 @@ def read_after(proj, after_seq: int, types: list[str] | None = None,
             "last seq you received (#8447).")
     from . import event_record
 
-    if event_record.reads_from_record():
+    if not _graph_only and event_record.reads_from_record():
         return _read_after_record(proj, after_seq, types, limit, exclude_types)
     params: dict = {"after": int(after_seq), "limit": limit}
     if types:
@@ -1808,6 +1832,23 @@ def delete_graph_events(graph, event_ids: Sequence[str], *,
     return deleted
 
 
+def _purge_graph_events(proj, selection: str, params: dict) -> int:
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES
+
+    # Publish the highest removed ordinary sequence in the same deletion query.
+    return _delete_graph_events(
+        proj.g,
+        selection + " WITH collect(n) AS expired, "
+        "max(CASE WHEN n.type IN $passive THEN null ELSE n.seq END) AS removed "
+        "OPTIONAL MATCH (m:GraphEventMeta) "
+        "WITH m, expired, removed, coalesce(m.scoped_expired_through, m.first_seq, 0) AS prior "
+        "FOREACH (meta IN CASE WHEN m IS NULL THEN [] ELSE [m] END | "
+        "SET meta.scoped_expired_through = CASE WHEN removed > prior THEN removed ELSE prior END) "
+        "WITH expired UNWIND expired AS n DETACH DELETE n RETURN count(*)",
+        {**params, "passive": list(POLL_ONLY_EVENT_TYPES)},
+    )
+
+
 def purge_expired(proj, retention_days: int = 30) -> int:
     """Delete :GraphEvent nodes older than `retention_days` (ISO8601 ts cutoff).
 
@@ -1845,10 +1886,8 @@ def purge_expired(proj, retention_days: int = 30) -> int:
     # bookkeeping, deleted by policy, and a rebuild recreates nothing here because
     # it never replays them (#4664).
     with _graph_metadata_write_scope("event-store-purge"):
-        deleted = _delete_graph_events(
-            proj.g,
-            "MATCH (n:GraphEvent) WHERE n.ts < $cutoff "
-            "WITH n LIMIT 10000 DETACH DELETE n RETURN count(*)",
+        deleted = _purge_graph_events(
+            proj, "MATCH (n:GraphEvent) WHERE n.ts < $cutoff WITH n LIMIT 10000",
             {"cutoff": cutoff})
     _refresh_first_seq(proj)
     return deleted
@@ -1881,10 +1920,8 @@ def purge_overflow(proj, max_events: int) -> int:
     # §17.1 (#9124): the size-cap purge is the same graph-metadata lane as
     # `purge_expired` above (retention by policy, never replayed by a rebuild).
     with _graph_metadata_write_scope("event-store-purge"):
-        deleted = _delete_graph_events(
-            proj.g,
-            "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow "
-            "DETACH DELETE n RETURN count(*)",
+        deleted = _purge_graph_events(
+            proj, "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
             {"overflow": overflow})
     _refresh_first_seq(proj)
     return deleted

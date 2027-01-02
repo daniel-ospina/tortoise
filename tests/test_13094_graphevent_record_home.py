@@ -2634,3 +2634,26 @@ def test_a_live_payload_only_emit_reaches_the_record_where_the_journal_does_not(
         assert cur.fetchone()[0] == 0, (
             "the journal is empty for this tenant — which is exactly why "
             "journal_event could not be the feed's home")
+
+
+@pytest_live
+def test_record_only_support_append_checks_committed_parent(monkeypatch, record_tenant, reader):
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+
+    _, tenant = record_tenant
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_ONLY)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    ts = "2026-12-01T00:00:00+00:00"
+    kind = "CommitmentSupportMoved"
+    first = {"id": "decision", "previous_event_id": None}
+    assert er.write_event(1, kind, "first", first, ts=ts, tenant=tenant,
+                          _support_head="").status == er.MIRRORED
+    assert er.write_event(2, kind, "stale", first, ts=ts, tenant=tenant,
+                          _support_head="").status == er.PARENT_CHANGED
+    second = {**first, "previous_event_id": "first"}
+    assert er.write_event(3, kind, "second", second, ts=ts, tenant=tenant,
+                          _support_head="first").status == er.MIRRORED
+    rows = er.record_rows(reader, org_id=tenant[0], graph_id=tenant[1])
+    assert [(row["event_id"], row["payload"]["previous_event_id"]) for row in rows] == [
+        ("first", None), ("second", "first"),
+    ]

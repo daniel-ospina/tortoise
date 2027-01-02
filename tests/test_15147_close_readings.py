@@ -887,3 +887,62 @@ def test_support_requires_comparable_scores_and_an_unrestricted_pass(sdk, monkey
     payload = event["payload"]
     assert payload["leader_before"] == payload["leader_now"] == a
     assert not payload["leader_flipped"] and payload["delta"][b] > 0
+
+
+def test_support_retries_when_another_movement_commits_first(sdk, monkeypatch):
+    from tortoise import event_store
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Original", "Challenger")]
+    sdk._set_point_baseline(a, 1.2, 1, source="set-by-author")
+    decision = sdk._write_question(
+        ["original", "challenger"], [], 0, option_entities=[a, b])["decision_id"]
+    _close(sdk, decision)
+    evidence = sdk._create_point("statement", "Audit supports challenger")["id"]
+    sdk._set_point_baseline(evidence, 90, 1, source="set-by-author")
+    sdk._create_operator("IMPL", evidence, [b])
+
+    append = event_store.append_event
+    inserted = False
+
+    def interleave(proj, seq, type_, payload, event_id, **kwargs):
+        nonlocal inserted
+        if type_ == "CommitmentSupportMoved" and not inserted:
+            inserted = True
+            earlier = {**payload, "now": {a: 0.4, b: 0.6}}
+            append(proj, seq, type_, earlier, event_id, **kwargs)
+            seq = event_store.next_seq(proj)
+        return append(proj, seq, type_, payload, event_id, **kwargs)
+
+    monkeypatch.setattr(event_store, "append_event", interleave)
+    sdk._dream(mode="local", require_calibration=False)
+    first, second = sdk.poll_events(types=["CommitmentSupportMoved"])["events"]
+    assert second["payload"]["previous_event_id"] == first["event_id"]
+    assert second["payload"]["before"] == first["payload"]["now"]
+    assert second["payload"]["now"][b] > first["payload"]["now"][b]
+
+
+def test_hidden_support_movement_does_not_expire_scoped_cursor(sdk, monkeypatch):
+    from tortoise import event_store
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "graph")
+    monkeypatch.setattr(sdk, "_maybe_purge_events", lambda proj: None)
+    proj = sdk._get_proj()
+    decision = sdk._create_point("statement", "Visible event subject")["id"]
+    payload = {"id": decision}
+    for type_ in ("PointAdded", "PointAdded"):
+        seq = event_store.next_seq(proj)
+        event_store.append_event(proj, seq, type_, payload, f"ordinary-{seq}")
+    cursor = sdk._encode_cursor(seq - 1)
+    with ep_visibility_scope({decision}):
+        before = sdk.poll_events(after=cursor)
+        assert [row["seq"] for row in before["events"]] == [seq]
+    event_store.append_event(
+        proj, event_store.next_seq(proj), "CommitmentSupportMoved", payload, "passive")
+    event_store.purge_overflow(proj, max_events=2)
+    with ep_visibility_scope({decision}):
+        assert sdk.poll_events(after=cursor) == before
+        event_store.purge_overflow(proj, max_events=0)
+        with pytest.raises(ValueError, match="cursor expired"):
+            sdk.poll_events(after=cursor)

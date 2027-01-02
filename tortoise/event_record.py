@@ -251,6 +251,7 @@ class MirrorOutcome:
 NOT_ARMED = "not_armed"
 MIRRORED = "mirrored"
 DUPLICATE = "duplicate"
+PARENT_CHANGED = "parent_changed"
 REFUSED = "refused"
 
 
@@ -485,7 +486,8 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
 def write_event(seq: int, type_: str, event_id: str, payload: Any,
                 *, ts: str, tenant: tuple[str, str] | None = None,
                 graph: str = "", connect: Any = None,
-                dsn: str | None = None) -> MirrorOutcome:
+                dsn: str | None = None,
+                _support_head: str | None = None) -> MirrorOutcome:
     """Write ONE row into `public.graph_event` as the AUTHORITY (`record_only`).
 
     The same INSERT, scope prologue and named-refusal ladder as
@@ -517,13 +519,14 @@ def write_event(seq: int, type_: str, event_id: str, payload: Any,
     (`event_store._write_record_append`).
     """
     return _write_event(seq, type_, event_id, payload, ts=ts, tenant=tenant,
-                        graph=graph, connect=connect, dsn=dsn)
+                        graph=graph, connect=connect, dsn=dsn, support_head=_support_head)
 
 
 def _write_event(seq: int, type_: str, event_id: str, payload: Any,
                  *, ts: str, tenant: tuple[str, str] | None,
                  graph: str, connect: Any,
-                 dsn: str | None = None) -> MirrorOutcome:
+                 dsn: str | None = None,
+                 support_head: str | None = None) -> MirrorOutcome:
     """The shared INSERT behind :func:`mirror_event` and :func:`write_event`."""
     resolved = _tenant(tenant)
     if resolved is None:
@@ -610,6 +613,19 @@ def _write_event(seq: int, type_: str, event_id: str, payload: Any,
                         f"{type(exc).__name__}: {exc}")
     try:
         with conn.cursor() as cur:
+            if support_head is not None:
+                lock_key = json.dumps(["support-movement", org_id, graph_id])
+                cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                            (lock_key,))
+                cur.execute(
+                    "SELECT event_id, seq FROM public.graph_event "
+                    "WHERE org_id = %s AND graph_id = %s AND type = %s "
+                    "ORDER BY seq DESC LIMIT 1", (org_id, graph_id, type_),
+                )
+                previous_id, previous_seq = cur.fetchone() or ("", 0)
+                if previous_id != support_head or previous_seq >= seq:
+                    conn.rollback()
+                    return MirrorOutcome(PARENT_CHANGED)
             cur.execute(INSERT_SQL, (
                 org_id, graph_id, int(seq), ts, type_, event_id,
                 json.dumps(payload, ensure_ascii=False),
