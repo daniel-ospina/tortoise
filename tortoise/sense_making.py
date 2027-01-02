@@ -5246,10 +5246,9 @@ class _DecisionRecordSource:
                         candidates.add(tail_id)
                     if tail_id == decision_id and head_id != decision_id:
                         candidates.add(head_id)
-                    elif _option_links_ok(tail_id) and head_id not in options:
+                    elif _option_links_ok(tail_id):
                         # Body 6: goal at idx0, option at idx>=1.
                         candidates.add(head_id)
-        candidates -= options
         candidates.discard(decision_id)
         kind_set = {str(k).lower() for k in goal_kinds}
         out: set[str] = set()
@@ -5325,6 +5324,7 @@ def _record_argument_hop_rows(
     seeds = [s for s in dict.fromkeys(frontier) if isinstance(s, str) and s]
     if not seeds:
         return [], [], []
+    seed_set = set(seeds)
     incident = record.relations(seeds, _RECORD_GRAPH_REL_TYPES)
     if not incident:
         return [], [], []
@@ -5393,6 +5393,11 @@ def _record_argument_hop_rows(
                     continue
                 dst_id = _record_endpoint_id(dst_props, dst_key)
                 if src_id == dst_id:
+                    continue
+                # Match the hot Cypher frontier query: at least one endpoint of
+                # each emitted operator pair must lie on the current frontier so
+                # multi-target operators cannot fan out past the 2-hop bound.
+                if not ({src_id, src_key, dst_id, dst_key} & seed_set):
                     continue
                 op_rows.append((
                     src_id, [src_label], _record_view_props(src_props),

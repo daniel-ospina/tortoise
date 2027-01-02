@@ -756,7 +756,7 @@ def test_primed_complete_cache_refreshes_partial_status_when_option_missing_and_
 ):
     """Missing-option path must not short-circuit the fresh partial declaration read (#18042 P1)."""
     from tortoise.sense_making import decision_argument_graph
-    from tortoise.sense_making_health import declaration_is_partial, projection_status
+    from tortoise.sense_making_health import projection_status
 
     sdk = journal_sdk
     ids = _seed_decision(sdk)
@@ -784,9 +784,8 @@ def test_primed_complete_cache_refreshes_partial_status_when_option_missing_and_
 
     graph = decision_argument_graph(sdk, ids["decision"])
     assert {o["option_id"] for o in graph["options"]} == {ids["opt_a"]}
-    assert declaration_is_partial(sdk, fresh=True) is True
-    # The route's immediate post-read projection_status call must see PARTIAL,
-    # never the stale primed COMPLETE entry.
+    # Call projection_status immediately (no intervening fresh read that would
+    # mask a short-circuited declaration refresh inside decision_argument_graph).
     status = projection_status(sdk=sdk, org={"org_id": "test_18042"})
     assert status == {
         "healthy": False,
@@ -794,6 +793,70 @@ def test_primed_complete_cache_refreshes_partial_status_when_option_missing_and_
         "partial_cache": True,
         "reason": "eviction_partial_cache",
     }
+
+
+def test_multitarget_operator_recovery_respects_two_hop_frontier_bound(
+    journal_sdk, monkeypatch,
+):
+    """Depth-2 recovery of A->[B, C] from frontier {B} must not emit sibling edge A->C (#18042 P2)."""
+    from tortoise.sense_making import decision_argument_graph
+
+    sdk = journal_sdk
+    dec = sdk.create_entity("event", "Pick", eventKind="decision")["node"]["id"]
+    opt = sdk.create_entity("object", "Option O", objectKind="core:Project")["node"]["id"]
+    sdk.link_entities("consideredIn", opt, dec)
+    claim_b = sdk.create_entity("point", "Claim B supporting O", status="live")["node"]["id"]
+    claim_a = sdk.create_entity("point", "Claim A supporting B and C", status="live")["node"]["id"]
+    claim_c = sdk.create_entity("point", "Sibling claim C outside 2-hop bound", status="live")["node"]["id"]
+    sdk.link_entities("supports", claim_b, opt, operator=True, direction="->")
+    multi_op = sdk._create_operator(
+        "IMPL", claim_a, [claim_b, claim_c], direction="->",
+    )
+    sdk._compute_confidence(require_calibration=False)
+
+    healthy = decision_argument_graph(sdk, dec)
+    healthy_pairs = {(e["from_id"], e["to_id"]) for e in healthy["edges"]}
+    assert (claim_b, opt) in healthy_pairs
+    assert (claim_a, claim_b) in healthy_pairs
+    assert (claim_a, claim_c) not in healthy_pairs
+
+    _evict_from_falkor(sdk, [multi_op["id"]])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+
+    faulted = decision_argument_graph(sdk, dec)
+    assert _topology(faulted) == _topology(healthy)
+    faulted_pairs = {(e["from_id"], e["to_id"]) for e in faulted["edges"]}
+    assert (claim_a, claim_b) in faulted_pairs
+    assert (claim_a, claim_c) not in faulted_pairs
+
+
+def test_evicted_goal_option_remains_in_both_options_and_affected_goals(
+    journal_sdk, monkeypatch,
+):
+    """A core:goal entity considered as an option stays in options AND affected_goals (#18042 P2)."""
+    from tortoise.sense_making import decision_argument_graph
+
+    sdk = journal_sdk
+    dec = sdk.create_entity("event", "Choose goal", eventKind="decision")["node"]["id"]
+    goal_opt = sdk.create_entity(
+        "object", "Target goal option", objectKind="core:goal",
+    )["node"]["id"]
+    sdk.link_entities("consideredIn", goal_opt, dec)
+    sdk._compute_confidence(require_calibration=False)
+
+    healthy = decision_argument_graph(sdk, dec)
+    assert [o["option_id"] for o in healthy["options"]] == [goal_opt]
+    assert [g["id"] for g in healthy["affected_goals"]] == [goal_opt]
+
+    _evict_from_falkor(sdk, [goal_opt])
+    sdk._mark_cache_skipped_write()
+    _declare_partial(sdk, monkeypatch)
+
+    faulted = decision_argument_graph(sdk, dec)
+    assert [o["option_id"] for o in faulted["options"]] == [goal_opt]
+    assert [g["id"] for g in faulted["affected_goals"]] == [goal_opt]
+    assert faulted["residency"] == "faulted-in"
 
 
 def test_neutralized_option_goal_edge_stays_excluded_on_the_record_arm(
