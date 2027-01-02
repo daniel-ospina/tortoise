@@ -96,7 +96,7 @@ undo the bridge write. `--harness aider` writes only the `CONVENTIONS.md` block.
 (`install-tortoise-skills.sh --harness …`) accepts every harness with a
 documented skills directory listed above.
 
-## Claude Code and Codex plugins
+## Claude Code, Codex, and GitHub Copilot plugins
 
 For Claude Code, Codex, and GitHub Copilot, the Tortoise plugin installs the
 hosted OAuth MCP server and the two core skills in one step (plus session capture
