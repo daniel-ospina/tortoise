@@ -459,13 +459,14 @@ jobs:
           # and two runs of this workflow (a `main` push and a `v*` tag push are
           # DIFFERENT concurrency groups, `publish-selfhost-${{ github.ref }}`)
           # collide on the port. Both are the #6673 class, measured on this fleet.
-          NAME="tortoise-smoke-$GITHUB_RUN_ID"
+          # #15888: host reapers recognize the tortoise-ci-* prefix if the runner dies.
+          NAME="tortoise-ci-smoke-$GITHUB_RUN_ID"
           # Drop the pulled image too: on a shared daemon it otherwise accumulates
           # (~10 GB each, docs/ops/ci-runner-x64.md). rm without -f is safe against
           # a concurrent run's live container (it refuses); || true keeps cleanup silent.
           trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; docker image rm "$IMG" >/dev/null 2>&1 || true' EXIT
           docker rm -f "$NAME" >/dev/null 2>&1 || true
-          docker run -d --name "$NAME" -p 127.0.0.1::8000 \
+          docker run -d --rm --label tortoise-ci-smoke=1 --name "$NAME" -p 127.0.0.1::8000 \
             -e TORTOISE_DB_URI='' \
             -e TORTOISE_DB_PATH=/data/smoke.db \
             "$IMG"

@@ -42,6 +42,7 @@ and the answer — changing one alone is the defect these tests exist for.
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import sys
 import tomllib
@@ -354,3 +355,19 @@ def test_a_missing_name_degrades_silently_for_a_forward_migration(tmp_path: Path
             shutil.copy(_SHIPPED / name, base_tree / name)
     with pytest.raises(record_projection.RecordProjectionError):
         table_columns(base_tree)
+
+
+def test_selfhost_smoke_container_can_be_reaped():
+    workflow = yaml.safe_load(_SELFHOST.read_text(encoding="utf-8"))
+    commands = [
+        line.strip()
+        for step in workflow["jobs"]["smoke"]["steps"]
+        for line in step.get("run", "").replace("\\\n", " ").splitlines()
+    ]
+    assert 'NAME="tortoise-ci-smoke-$GITHUB_RUN_ID"' in commands
+    docker_run, = (
+        shlex.split(line) for line in commands if line.startswith("docker run -d ")
+    )
+    assert "--rm" in docker_run
+    assert "--label" in docker_run
+    assert docker_run[docker_run.index("--label") + 1] == "tortoise-ci-smoke=1"
