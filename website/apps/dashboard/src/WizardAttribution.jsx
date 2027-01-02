@@ -7,6 +7,7 @@
 // selection). Selecting a radio never auto-submits — Continue is the commit for
 // every option, including Other and Prefer not to say.
 import { useEffect, useId, useRef, useState } from 'react'
+import { InlineSpinner } from './LoadingIndicator.jsx'
 import {
   WIZARD_ATTRIBUTION_OPTIONS,
   WIZARD_ATTRIBUTION_QUESTION,
@@ -168,7 +169,7 @@ export function WizardAttribution({
         {WIZARD_ATTRIBUTION_QUESTION}
       </h1>
       <p className="welcome-lede">{WIZARD_ATTRIBUTION_HELPER}</p>
-      <form onSubmit={(event) => { event.preventDefault(); commit(false) }}>
+      <form aria-busy={busy} onSubmit={(event) => { event.preventDefault(); commit(false) }}>
         <fieldset className="attribution-fieldset">
           <legend className="sr-only">{WIZARD_ATTRIBUTION_QUESTION}</legend>
           <div className="attribution-options">
@@ -211,13 +212,16 @@ export function WizardAttribution({
             type="submit"
             className="btn-primary"
             disabled={!selected || busy}
+            aria-busy={busy}
           >
+            {busy && <InlineSpinner />}
             {busy ? 'Saving…' : WIZARD_ATTRIBUTION_CONTINUE_LABEL}
           </button>
           <button
             type="button"
             className="ghost"
             disabled={busy}
+            aria-busy={busy}
             onClick={() => commit(true)}
           >
             {WIZARD_ATTRIBUTION_SKIP_LABEL}

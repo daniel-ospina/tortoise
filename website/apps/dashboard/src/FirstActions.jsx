@@ -1,4 +1,5 @@
 import { useId, useRef, useState, useEffect } from 'react'
+import { InlineSpinner } from './LoadingIndicator.jsx'
 import { buildMapHash } from './workspaceRoute.js'
 
 const mapDescription = {
@@ -46,7 +47,10 @@ export function FirstActions({ orgId, websiteStatus, options, selected, onSelect
               <circle key={x} cx={x} cy={y} r="3"/>)}
           </svg>
           <strong>See the map of my business</strong>
-          <span id={panel + '-status'} role="status">{mapDescription[websiteStatus]}</span>
+          <span id={panel + '-status'} role="status">
+            {websiteStatus === 'loading' && <InlineSpinner />}
+            {mapDescription[websiteStatus]}
+          </span>
           <small>Opens in a new tab ↗</small>
         </a>
       </div>
