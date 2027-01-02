@@ -75,13 +75,36 @@ def test_manifest_declares_a_valid_name_metadata_and_components():
 def test_manifest_overrides_default_hooks_discovery():
     """Codex discovers ``hooks/hooks.json`` when the manifest defines no
     ``hooks``; this plugin root's file is the CLAUDE capture seam, so the
-    Codex manifest must declare ``hooks`` explicitly to replace that default
-    and run no Claude hooks (``--harness claude``) inside Codex."""
+    Codex manifest must declare its own hooks file explicitly to replace that
+    default and never run Claude hooks (``--harness claude``) inside Codex.
+
+    #17970: the Codex plugin now bundles its own compaction-survival hooks
+    (PreCompact + PostCompact -> the same shared compact.sh script), so the
+    manifest points at ``.codex-plugin/hooks.json`` rather than ``{}``.  The
+    test still asserts the override cannot point at the Claude seam."""
     manifest = _load(MANIFEST)
     assert "hooks" in manifest, (
         "the Codex manifest must declare `hooks` explicitly — otherwise Codex "
         "loads plugins/tortoise/hooks/hooks.json, which is the Claude seam")
-    assert manifest["hooks"] == {}, manifest["hooks"]
+    hooks_ref = manifest["hooks"]
+    assert hooks_ref != {}, manifest["hooks"]
+    assert isinstance(hooks_ref, str) and hooks_ref.startswith("./.codex-plugin/"), hooks_ref
+    hooks_path = (PLUGIN_DIR / hooks_ref).resolve()
+    assert hooks_path.is_file(), hooks_path
+    assert PLUGIN_DIR.resolve() in hooks_path.parents
+    codex_hooks = _load(hooks_path)
+    assert set(codex_hooks["hooks"]) == {"PreCompact", "PostCompact"}
+    for event in ("PreCompact", "PostCompact"):
+        (entry,) = codex_hooks["hooks"][event]
+        (handler,) = entry["hooks"]
+        assert handler["type"] == "command"
+        assert "${PLUGIN_ROOT}" in handler["command"]
+        expected_phase = "pre" if event == "PreCompact" else "post"
+        assert handler["command"].endswith(f'compact.sh" {expected_phase}')
+        script = hooks_path.parent / "scripts" / "compact.sh"
+        assert script.is_file(), script
+        assert script.read_bytes() == (
+            REPO_ROOT / "tortoise" / "codex-hooks" / "compact.sh").read_bytes()
     claude_hooks = _load(PLUGIN_DIR / "hooks" / "hooks.json")
     assert "hooks" in claude_hooks, (
         "hooks/hooks.json is the Claude seam this override exists to avoid")

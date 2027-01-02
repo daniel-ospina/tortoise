@@ -79,6 +79,7 @@ PLUGIN_HOOKS = {
     "session-end.sh": ("SessionEnd", 60),
     "session-turn.sh": ("UserPromptSubmit", 30),
     "volunteer-turn.sh": ("UserPromptSubmit", 10),
+    "pre-compact.sh": ("PreCompact", 30),
 }
 
 

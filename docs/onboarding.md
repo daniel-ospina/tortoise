@@ -99,14 +99,19 @@ documented skills directory listed above.
 ## Claude Code and Codex plugins
 
 For Claude Code, Codex, and GitHub Copilot, the Tortoise plugin installs the
-hosted OAuth MCP server and the two core skills in one step (plus optional
-session capture and memory-injection hooks in Claude Code):
+hosted OAuth MCP server and the two core skills in one step (plus session capture
+and memory-injection/compaction-survival hooks in Claude Code, and
+compaction-survival hooks in Codex):
 
 - **Claude Code:** run `/plugin marketplace add daniel-ospina/tortoise` followed
   by `/plugin install tortoise@premise-labs`, then restart Claude Code and sign
   in when prompted.
 - **Codex:** add the `premise-labs` marketplace from `daniel-ospina/tortoise`
   and install the `tortoise` plugin, then sign in with your Tortoise account.
+  The plugin bundles compaction hooks (supported for manually installed Codex
+  Desktop plugins; review and trust them in `/hooks`). They reset the continuity
+  ledger on compaction while `tortoise install codex` installs the per-turn
+  injection hook that delivers the refresh.
 - **GitHub Copilot:** `copilot plugin marketplace add daniel-ospina/tortoise`
   then `copilot plugin install tortoise@premise-labs`; the bundle ships
   `.copilot-plugin/plugin.json` alongside the root and `.claude-plugin`

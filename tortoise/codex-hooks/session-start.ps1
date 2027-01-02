@@ -1,4 +1,4 @@
-# tortoise-hook-version: 8
+# tortoise-hook-version: 9
 # Tortoise SessionStart install-probe hook for Codex on Windows (#16781).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
