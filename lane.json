@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17981.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17954-stateless-ha"
+    },
+    {
+      "kind": "sha",
+      "value": "f402fddbe7f5ad312135fc79c4f50964a98eea1b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17981"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 83,
+  "ended_at": 1798849458,
+  "exit_code": 0,
+  "heartbeat_at": 1798849458,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17981-1798849375-p995921-879aad05",
+  "lease_until": 1798886058,
+  "pid": 995921,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798849375,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17981",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17981"
+}
