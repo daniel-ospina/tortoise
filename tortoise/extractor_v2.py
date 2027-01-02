@@ -515,6 +515,14 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
 
 DOCUMENT_EXTRACTION_POLICY = _document_extraction_policy()
 
+# #17939: the product document block is gated on the kinds #17068 wrote its
+# instructions for. Deliberately a pair (both must be offered) — the block
+# governs one offering end to end (identity, price attribution, direction,
+# value proposition), so a selection holding only one half is not a product
+# extraction and the commercial prose would be a distractor.
+_PRODUCT_DOCUMENT_GATE_KINDS = frozenset(
+    {"product-strategy:product", "product-strategy:valueProposition"})
+
 _PRODUCT_DOCUMENT_RULES = (
     "- PRODUCT IDENTITY & COMMERCIAL TERMS: emit ONE `product-strategy:product` "
     "per whole offering the company sells. A pricing tier or plan (Free, Pro, "
@@ -766,6 +774,15 @@ def _s2s4_rules(master: dict | None = None, *,
     post-extraction classifier assigns the kind), so a namespaced pack kind
     must not reappear here through its value declarations. The pack-HINT
     block is unaffected — a policy hint names no kind.
+
+    ``story`` (#17939) feeds ``_offered_pack_kinds`` so the product document
+    block below is gated on the SAME offered vocabulary the rendered PACK
+    KINDS section carries (compact selects by story; verbose offers all).
+    The gate keys on ``_PRODUCT_DOCUMENT_GATE_KINDS`` — the two kinds whose
+    instructions #17068 wrote — even though that block also constrains
+    ``customerSegment``/``feature`` edges: those are core kinds already in
+    the vocabulary, and the commercial rules only make sense when a product
+    is on offer.
     """
     if extract_mode == "document":
         value_rule = VALUE_FIDELITY_RULE.replace(
@@ -778,10 +795,8 @@ def _s2s4_rules(master: dict | None = None, *,
         )
         parts = [_document_extraction_policy(core_only=core_only), value_rule, op_rule]
         if not core_only and master:
-            offered = (_compact_pack_kinds(master, story)
-                        if os.environ.get("TORTOISE_EXTRACTOR_PROMPT", "").strip() == "compact"
-                        else master.get("pack_kinds", {}))
-            if {"product-strategy:product", "product-strategy:valueProposition"} <= offered.keys():
+            offered = _offered_pack_kinds(master, story)
+            if _PRODUCT_DOCUMENT_GATE_KINDS.issubset(offered):
                 parts.append(_PRODUCT_DOCUMENT_RULES)
         pack_rels = "" if core_only else _pack_relations_text(master)
         if pack_rels:
@@ -1239,9 +1254,14 @@ def master_kind_forms(master: dict) -> set[str]:
 # ontology + packs) — compact at section boundaries: select pack kinds by
 # story keywords, keep the definitions for every selected kind,
 # and NO chains section here (chains_text is the single source — dedup).
-# Research: 4,700-token S2 prompt → ~1,900-2,300 (~2-2.5x); evidence says
-# shorter context IMPROVES structured-output quality (lost-in-the-middle),
-# and "Mind Your Format" says A/B on the actual model — hence the toggle.
+# #17939 removed the short-definition filter (`_needs_gloss`), so the saving
+# is now story selection + omitted chains only: measured cl100k_base on the
+# shipped catalogue, a narrow story ("tranche") renders 2,502 tokens vs the
+# 4,836 verbose master (0.52x), while a story that matches no trigger falls
+# back to all kinds and renders 4,559 (0.94x — near verbose, and the full S2
+# document prompt 13,185 vs 13,462). Evidence still says shorter context
+# IMPROVES structured-output quality (lost-in-the-middle), and "Mind Your
+# Format" says A/B on the actual model — hence the toggle.
 
 # Pack namespace → trigger words (conservative: match → inject the section).
 _PACK_TRIGGERS = {
@@ -1872,15 +1892,34 @@ def _compact_pack_kinds(master: dict, story: str | None) -> dict:
                               _installed_pack_ns(master))
 
 
+def _prompt_render_mode() -> str:
+    """Single dispatch on the TORTOISE_EXTRACTOR_PROMPT toggle (#17939).
+
+    The master render and the document product gate must agree on which pack
+    kinds a prompt offers, so both read the toggle HERE rather than re-parsing
+    the env var at each site.
+    """
+    import os
+    return ("compact"
+            if os.environ.get("TORTOISE_EXTRACTOR_PROMPT", "").strip() == "compact"
+            else "verbose")
+
+
+def _offered_pack_kinds(master: dict, story: str | None) -> dict:
+    """Pack kinds this prompt renders: compact selects by story, verbose all."""
+    if _prompt_render_mode() == "compact":
+        return _compact_pack_kinds(master, story)
+    return master.get("pack_kinds") or {}
+
+
 def _render_master(master: dict, story: str | None = None, *,
                    core_only: bool | None = None) -> str:
-    import os
     if core_only is None:
         core_only = _classify_later_enabled()
     rng = _label_order_rng(story)
     if core_only:
         return _render_master_core_only(master, rng)
-    if os.environ.get("TORTOISE_EXTRACTOR_PROMPT", "").strip() == "compact":
+    if _prompt_render_mode() == "compact":
         return _render_master_compact(master, story, rng)
     return _render_master_verbose(master, rng)
 
