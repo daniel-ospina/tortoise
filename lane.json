@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18079.log"
+    },
+    {
+      "kind": "branch",
+      "value": "t3/company-strategy-ingestion"
+    },
+    {
+      "kind": "sha",
+      "value": "5c7f672749c052d6dc8525789d5f8f66a4ad753a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18079"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 43,
+  "ended_at": 1798889742,
+  "exit_code": 0,
+  "heartbeat_at": 1798889742,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-18079-1798889699-p2224830-02f62c04",
+  "lease_until": 1798926342,
+  "pid": 2224830,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798889699,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18079",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18079"
+}
