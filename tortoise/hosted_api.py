@@ -30352,6 +30352,9 @@ async def email_signup(request: Request):
         # confirmation funnel is opted in, so checkout metadata still resolves.
         await _record_signup_acquisition_off_loop(
             "record_email_signup", gb.get("id"), req.utm)
+        # #18055: the server-side creation path owns user_signed_up so a browser
+        # without analytics consent (or a navigating page) cannot drop it.
+        await _emit_signup_telemetry(gb.get("id"), "email", req.utm)
         return {
             "user_id": gb.get("id"),
             "email": req.email,
@@ -62095,8 +62098,36 @@ async def _record_signup_acquisition_off_loop(
         await _cp_offload(
             lambda: fn(get_control_plane(), user_id, utm),
             op="record_signup_acquisition", best_effort=True)
-    except Exception:
-        _logger.warning("signup acquisition write unavailable")
+    except Exception as exc:
+        _logger.warning(
+            "signup acquisition write unavailable: reason=write_error error_class=%s",
+            type(exc).__name__)
+
+
+async def _emit_signup_telemetry(
+    user_id: object, provider: str, utm: object
+) -> None:
+    """Emit ``user_signed_up`` server-side; never raises (#18055).
+
+    The authoritative account-creation paths own this lifecycle event so a
+    browser consent state, navigation, or dropped callback request cannot
+    silently lose it. Failures are logged with non-PII fields only (provider,
+    reason class); never the email, UTM values or bearer token.
+    """
+    uid = user_id if isinstance(user_id, str) else ""
+    if not uid.strip():
+        _logger.warning(
+            "signup telemetry skipped: event=user_signed_up provider=%s reason=missing_user_id",
+            provider)
+        return
+    try:
+        await _telemetry_hook_off_loop(
+            functools.partial(user_signed_up, uid, provider, utm),
+            op="user_signed_up")
+    except Exception as exc:
+        _logger.warning(
+            "signup telemetry failed: event=user_signed_up provider=%s reason=dispatch_error error_class=%s",
+            provider, type(exc).__name__)
 
 
 @app.post("/v1/onboarding/oauth-signup", status_code=204, include_in_schema=False)
@@ -62109,13 +62140,26 @@ async def track_oauth_signup(
     a missed callback, and DELETE RETURNING has one winner across Fly workers.
     #17903: the callback's bounded UTM body is attached to the signup record
     and the PostHog event on the winning claim.
+    #18055: non-claim outcomes are logged with non-PII reasons, and a storage
+    failure answers 503 so the callback/landing caller can retry the unclaimed
+    receipt instead of silently dropping the event.
     """
     from tortoise.supabase_control import get_control_plane, is_supabase_enabled
 
     sid = user.get("session_id")
-    if not sid or not is_supabase_enabled():
+    if not sid:
+        _logger.warning(
+            "oauth signup telemetry skipped: event=user_signed_up reason=missing_session_id")
         return
-    uid = user["user_id"]
+    if not is_supabase_enabled():
+        _logger.debug(
+            "oauth signup telemetry skipped: event=user_signed_up reason=supabase_disabled")
+        return
+    uid = str(user.get("user_id") or "")
+    if not uid.strip():
+        _logger.warning(
+            "oauth signup telemetry skipped: event=user_signed_up reason=missing_user_id")
+        return
     utm: dict[str, str] = {}
     try:
         raw = await _read_capped_body(
@@ -62127,7 +62171,10 @@ async def track_oauth_signup(
                 nested = payload.get("utm")
                 utm = acquisition.normalize_utm(
                     nested if isinstance(nested, dict) else payload)
-    except Exception:
+    except Exception as exc:
+        _logger.warning(
+            "oauth signup telemetry payload invalid: reason=unparseable_body error_class=%s",
+            type(exc).__name__)
         utm = {}
     try:
         rows = await _cp_offload(
@@ -62135,20 +62182,38 @@ async def track_oauth_signup(
                 "oauth_signup_receipts", method="DELETE", select=["provider"],
                 filters=[("user_id", "eq", uid), ("session_id", "eq", sid)]),
             op="claim_oauth_signup")
-        if rows:
-            provider = rows[0]["provider"]
-            try:
-                await _cp_offload(
-                    lambda: acquisition.record_oauth_signup(
-                        get_control_plane(), uid, provider, utm),
-                    op="record_signup_acquisition", best_effort=True)
-            except Exception:
-                _logger.warning("OAuth signup acquisition unavailable")
-            await _telemetry_hook_off_loop(
-                functools.partial(user_signed_up, uid, provider, utm),
-                op="user_signed_up")
-    except Exception:
-        _logger.warning("OAuth signup telemetry unavailable")
+    except HTTPException as exc:
+        _logger.warning(
+            "oauth signup telemetry failed: event=user_signed_up reason=claim_unavailable status=%s",
+            exc.status_code)
+        raise
+    except Exception as exc:
+        _logger.warning(
+            "oauth signup telemetry failed: event=user_signed_up reason=claim_unavailable error_class=%s",
+            type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Signup telemetry storage unavailable — retry later",
+            headers={"Retry-After": "1"}) from None
+    if not rows:
+        _logger.info(
+            "oauth signup telemetry skipped: event=user_signed_up reason=no_receipt")
+        return
+    provider = rows[0].get("provider") if isinstance(rows[0], dict) else None
+    if provider not in ("google", "github"):
+        _logger.warning(
+            "oauth signup telemetry failed: event=user_signed_up reason=invalid_provider")
+        return
+    try:
+        await _cp_offload(
+            lambda: acquisition.record_oauth_signup(
+                get_control_plane(), uid, provider, utm),
+            op="record_signup_acquisition", best_effort=True)
+    except Exception as exc:
+        _logger.warning(
+            "oauth signup acquisition unavailable: error_class=%s",
+            type(exc).__name__)
+    await _emit_signup_telemetry(uid, provider, utm)
 
 
 @app.post("/v1/onboarding/x-conversion", include_in_schema=False)
@@ -75705,21 +75770,22 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     else:
         _invalidate_mcp_auth_cache(
             key_id=agent.get("key_id"), org_id=org_id, user_id=user_id)
-        # Derive the committed api_keys.scopes directly from the pre-fetched
-        # key_row + committed saved_grant["capabilities"] (mirroring the RPC's
-        # exact scope-update rule without issuing a post-write DB read that
-        # could fail after commit).
+        # Derive the committed api_keys.scopes + delegation_depth directly from
+        # the pre-fetched key_row + committed saved_grant["capabilities"]
+        # (mirroring the RPC's exact update rule, including #17846's
+        # delegation_depth=0 stamp on empty narrowed scopes, without issuing a
+        # post-write DB read that could fail after commit).
         if isinstance(key_row, dict) and isinstance(key_ceiling, dict):
             cur_scopes = list(key_row.get("scopes") or [])
-            was_legacy = (
-                key_row.get("delegation_depth") is None and not cur_scopes
-            )
+            cur_deleg = key_row.get("delegation_depth")
+            was_legacy = (cur_deleg is None and not cur_scopes)
             final_caps = list(saved_grant["capabilities"])
             raw_extras = [
                 s for s in cur_scopes
                 if isinstance(s, str) and s and s not in ap.DATA_ACTION_API_SCOPES
             ]
             kept_extras = raw_extras if allow_extra_key_scopes else []
+            committed_deleg = cur_deleg
             if (req_caps is None
                     and set(final_caps) == set(key_ceiling["actions"])
                     and kept_extras == raw_extras):
@@ -75731,10 +75797,16 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 committed_scopes = (
                     ap.api_scopes_for_actions(final_caps) + kept_extras
                 )
-            if committed_scopes != cur_scopes:
+                if committed_deleg is None and not committed_scopes:
+                    committed_deleg = 0
+            if committed_scopes != cur_scopes or committed_deleg != cur_deleg:
                 key_ceiling = ap.compute_api_key_ceiling(
                     cp,
-                    {**key_row, "scopes": committed_scopes},
+                    {
+                        **key_row,
+                        "scopes": committed_scopes,
+                        "delegation_depth": committed_deleg,
+                    },
                     org_id,
                     org_graph_ids=caps_info.get("active_graph_ids"),
                 )
@@ -77560,6 +77632,110 @@ def _check_hosted_talking_point_graph_scope(
     return canonical_graph_id, allowed_scopes
 
 
+def _check_hosted_talking_point_record_scope(
+    org: dict,
+    tenant: tuple[str, str],
+    query_graph_id: str | None = None,
+) -> frozenset[str]:
+    """Verify policy, bound ``graph_id``, tenant match, and optional query scope before record reads."""
+    from tortoise.key_permissions import (
+        can_delete_graph,
+        can_read_graph,
+        can_write_graph,
+    )
+    from tortoise.talking_points import TalkingPointScopeError
+
+    has_bound_gid = "graph_id" in org and org.get("graph_id") is not None
+    raw_gid = org.get("graph_id") if has_bound_gid else None
+    gid = raw_gid if isinstance(raw_gid, str) and raw_gid.strip() and raw_gid.strip() != "default" else None
+    if has_bound_gid and gid is None:
+        raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+
+    policy = _effective_policy_for_org(org)
+    _both_all = (
+        getattr(policy, "read_mode", "none") == "all"
+        and getattr(policy, "write_mode", "none") == "all"
+    )
+    if not _both_all:
+        target_id = raw_gid if has_bound_gid else _policy_data_target_id(org)
+        if target_id is not None:
+            if not (
+                can_read_graph(policy, target_id)
+                or can_write_graph(policy, target_id)
+                or can_delete_graph(policy, target_id)
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error_code": "GRAPH_SCOPE_DENIED",
+                        "message": (
+                            "This credential's graph policy does not grant "
+                            "access to the targeted graph."
+                        ),
+                    },
+                )
+        elif (
+            getattr(policy, "read_mode", "none") != "all"
+            and getattr(policy, "write_mode", "none") != "all"
+            and getattr(policy, "delete_mode", None) != "all"
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error_code": "GRAPH_SCOPE_DENIED",
+                    "message": (
+                        "This credential's graph policy has no resolvable "
+                        "read, write, or delete target."
+                    ),
+                },
+            )
+
+    raw_ns = _data_graph_name(org)
+    expected_ns = raw_ns.strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
+    raw_public = _policy_data_target_id(org)
+    candidate_public_id = (
+        raw_public.strip()
+        if isinstance(raw_public, str) and raw_public.strip() and raw_public.strip() != "default"
+        else None
+    )
+    if candidate_public_id is not None and tenant[1] != candidate_public_id:
+        raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    allowed_scopes = frozenset(v for v in (expected_ns, candidate_public_id) if v is not None)
+    if not allowed_scopes:
+        raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    if query_graph_id is not None:
+        if not isinstance(query_graph_id, str) or not query_graph_id.strip():
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+        if query_graph_id.strip() not in allowed_scopes:
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    return allowed_scopes
+
+
+async def _assert_hosted_talking_point_graph_owned_off_loop(org: dict) -> None:
+    """Verify active-graph ownership and namespace without opening FalkorDB in Supabase mode (#2114)."""
+    gid = org.get("graph_id")
+    if not gid:
+        return
+    ns = _data_graph_name(org)
+    if not ns:
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "GRAPH_NOT_FOUND", "message": "graph not found for key"},
+        )
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        await _cp_offload(
+            lambda: _assert_graph_owned(org, gid, ns),
+            op="list_talking_points.graph_owned",
+        )
+    else:
+        await _graph_offload(
+            lambda: _assert_graph_owned(org, gid, ns),
+            op="list_talking_points.graph_owned",
+        )
+
+
 @app.get("/v1/talking-points")
 async def list_talking_points(
     since: str | None = None,
@@ -77577,12 +77753,17 @@ async def list_talking_points(
     ID). Invalid cursors/filters or repeated ``graph_id`` params return 400 and
     a mismatched ``graph_id`` returns a sanitized 403.
     """
+    import tortoise.talking_points as _tp_mod
     from tortoise import record_serve
+    from tortoise.cache_projection import CacheProjectionError
+    from tortoise.record_projection import RecordProjectionError, scope_connection
     from tortoise.talking_points import (
+        MARKETING_TALKING_POINT_KIND,
+        TALKING_POINTS_SCHEMA_VERSION,
         InvalidISO8601Error,
         TalkingPointContractError,
         TalkingPointScopeError,
-        poll_talking_points,
+        _validate_talking_point_filters,
     )
 
     _require_scope(org, "graphs:read", "list_talking_points")
@@ -77605,6 +77786,136 @@ async def list_talking_points(
         if not graph_id.strip():
             raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
         query_graph_id = graph_id.strip()
+
+    mode = record_serve.serve_mode()
+    fallback_reason: str | None = None
+    if mode != record_serve.MODE_OFF:
+        try:
+            _validate_talking_point_filters(since, status, [tag] if tag else None)
+        except (InvalidISO8601Error, TalkingPointContractError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _bind_actor_context(org)
+        await _bind_http_ep_visibility_async(org, request)
+        tenant = _resolve_record_tenant(org)
+        if tenant is None:
+            if mode == record_serve.MODE_RECORD:
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "this credential resolves no record tenant, so the read "
+                        "cannot be served from the record — absence is NOT established"
+                    ),
+                )
+            fallback_reason = record_serve.FALLBACK_RECORD_TENANT_UNRESOLVED
+        else:
+            try:
+                allowed_scopes = _check_hosted_talking_point_record_scope(
+                    org, tenant, query_graph_id,
+                )
+            except TalkingPointScopeError:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Graph scope does not match the authorized graph.",
+                ) from None
+            await _assert_hosted_talking_point_graph_owned_off_loop(org)
+            from tortoise.ep_visibility import resolve_visible_ids
+
+            _vis = resolve_visible_ids()
+            if _vis is not None and len(_vis) == 0:
+                return {
+                    "schema_version": TALKING_POINTS_SCHEMA_VERSION,
+                    "items": [],
+                    "count": 0,
+                    "since": since,
+                    "cursor": since,
+                }
+
+            def _record_refusal(exc=None):
+                if mode == record_serve.MODE_PREFER:
+                    never_ran = getattr(exc, "refused", False) is True
+                    return record_serve.CacheAnswerRequired(
+                        record_serve.FALLBACK_RECORD_LANE_REFUSED
+                        if never_ran
+                        else record_serve.FALLBACK_RECORD_BOUND_MISS
+                    )
+                return _record_read_unavailable()
+
+            def _fetch_and_poll_record() -> dict:
+                org_id, rec_graph_id = tenant
+                conn = None
+                try:
+                    conn = record_serve.open_record()
+                    cur = scope_connection(conn, org_id)
+                    try:
+                        rows = record_serve.read_points_listing(
+                            conn,
+                            org_id=org_id,
+                            graph_id=rec_graph_id,
+                            expanded_kinds=[MARKETING_TALKING_POINT_KIND],
+                            include_retracted=True,
+                            include_operators=False,
+                            include_legacy_kind=True,
+                            offset=0,
+                            limit=None,
+                            cur=cur,
+                            visible_ids=_vis,
+                        )[0]
+                    finally:
+                        with contextlib.suppress(Exception):
+                            cur.close()
+                except (
+                    record_serve.AnchorDidNotBind,
+                    record_serve.CacheAnswerRequired,
+                    record_serve.RecordUnavailable,
+                    record_serve.RecordReadBoundMiss,
+                    CacheProjectionError,
+                    RecordProjectionError,
+                    record_serve.RecordServeError,
+                ):
+                    raise
+                except Exception as exc:
+                    raise record_serve.RecordUnavailable(
+                        f"list_talking_points record read failed ({type(exc).__name__})"
+                    ) from exc
+                finally:
+                    if conn is not None:
+                        with contextlib.suppress(Exception):
+                            conn.close()
+                return _tp_mod.poll_talking_points_from_record_rows(
+                    rows,
+                    since=since,
+                    status=status,
+                    tags=[tag] if tag else None,
+                    allowed_scope_ids=allowed_scopes,
+                    visible_ids=_vis,
+                )
+
+            try:
+                return await _read_offload(
+                    _fetch_and_poll_record,
+                    op="list_talking_points.record",
+                    unavailable=_record_refusal,
+                    timeout=record_read_timeout_s(),
+                )
+            except record_serve.CacheAnswerRequired as needed:
+                if mode == record_serve.MODE_RECORD:
+                    raise _record_read_unavailable() from needed
+                fallback_reason = needed.reason
+            except (record_serve.RecordUnavailable, record_serve.RecordReadBoundMiss) as exc:
+                if mode == record_serve.MODE_RECORD:
+                    raise _record_read_unavailable() from exc
+                fallback_reason = (
+                    record_serve.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(exc, record_serve.RecordReadBoundMiss)
+                    else record_serve.FALLBACK_RECORD_UNAVAILABLE
+                )
+            except (
+                record_serve.RecordServeError,
+                CacheProjectionError,
+                RecordProjectionError,
+            ) as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+
     try:
         sdk = await _data_sdk_offloaded(org, attach_projection=True)
     except HTTPException:
@@ -77615,17 +77926,21 @@ async def list_talking_points(
         canonical_graph_id, allowed_scopes = _check_hosted_talking_point_graph_scope(
             org, sdk, query_graph_id,
         )
-        return await _read_offload(
-            lambda: poll_talking_points(
+        result = await _read_offload(
+            lambda: _tp_mod.poll_talking_points(
                 sdk,
                 since=since,
                 status=status,
                 tags=[tag] if tag else None,
                 graph_id=canonical_graph_id,
                 allowed_scope_ids=allowed_scopes,
+                use_record_serve=(fallback_reason is None),
             ),
             op="list_talking_points",
         )
+        if fallback_reason is not None:
+            record_serve.note_fallback(fallback_reason)
+        return result
     except TalkingPointScopeError:
         raise HTTPException(
             status_code=403,
