@@ -4535,6 +4535,7 @@ surfaces:
   - test_17072_sense_making_decisions_timeout.py
   - test_16989_onboarding_website_seed.py
   - test_17013_ep_visibility_offload.py
+  - test_17068_product_identity.py
   - test_17082_query_embed_budget.py
   - test_17082_sense_making_fast_paths.py
   - test_17106_billing_usage_meters.py
@@ -18747,6 +18748,7 @@ durations:
   test_16988_sense_making_projection_status.py: 7.6
   test_16989_onboarding_website_seed.py: 13.3
   test_17013_ep_visibility_offload.py: 0.5
+  test_17068_product_identity.py: 17.0  # new in #17068, flat weight pending JUnit census
   test_17082_query_embed_budget.py: 1.6
   test_17082_sense_making_fast_paths.py: 2.7
   test_17106_billing_usage_meters.py: 0.1

@@ -495,6 +495,20 @@ DOCUMENT_EXTRACTION_POLICY = (
     "non-compliance fact as `NAND` or `MITIGATES` (an actor/vendor failing "
     "to satisfy a requirement or SLA records non-compliance without refuting "
     "the requirement itself).\n"
+    "- PRODUCT IDENTITY & COMMERCIAL TERMS: emit ONE `product-strategy:product` "
+    "per whole offering the company sells. A pricing tier or plan (Free, Pro, "
+    "Starter, Personal, Business), add-on bundle, deployment variant (Hosted/Cloud), "
+    "release version (X 4 / v5), marketing tagline, or a legal defined-term alias "
+    "(\"the Service\") is NOT a separate product. Record prices, tiers, and "
+    "billing terms as `statement` points about the product (with exact quotes and "
+    "numbers); never mint them as product entities. Keep two genuinely distinct "
+    "products distinct even if they share a plan label (each price point attaches "
+    "to the product it names or describes, never to the shared tier label).\n"
+    "- VALUE PROPOSITIONS: when the excerpt states why a customer segment should "
+    "choose a product over alternatives (the outcome it delivers), emit a "
+    "`product-strategy:valueProposition` entity carrying that concise statement, "
+    "with a `statement` point quoting the source verbatim, and link it to the "
+    "product with the declared `realises` relation (`product -> valueProposition`).\n"
     "- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: emit declared core or pack "
     "relations ONLY when the excerpt explicitly asserts a relationship between "
     "two emitted entities (never for mere co-mention, discussion, or single-"
@@ -504,7 +518,14 @@ DOCUMENT_EXTRACTION_POLICY = (
     "`Entity -> Subject`, NEVER `Subject -> Entity`; `participatesIn`: "
     "`Subject -> Event`; containment & organisational membership: "
     "`container/group -> part/member` via `hasPart` — preferring any declared "
-    "pack containment predicate instead of adding a duplicate generic `hasPart`)."
+    "pack containment predicate instead of adding a duplicate generic `hasPart`). "
+    "For a company and its own product emit `product -[:ownedBy]-> organization` "
+    "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
+    "`organization -[:produces]-> product`; a product's target segment is "
+    "`product -[:targets]-> customerSegment` and a feature addressing a segment "
+    "is `feature -[:addresses]-> customerSegment`, NEVER "
+    "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
+    "are refused at write time — preserve the fact as a statement point instead)."
 )
 
 
@@ -512,7 +533,7 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
     """Return document-mode extraction policy respecting ``core_only`` gating."""
     if not core_only:
         return DOCUMENT_EXTRACTION_POLICY
-    return (
+    policy = (
         DOCUMENT_EXTRACTION_POLICY.replace(
             "SUBJECTS, OBJECTS, or PACK KINDS in the master list above",
             "SUBJECTS or OBJECTS in the master list above",
@@ -524,6 +545,21 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
             "and emit `\"unclassified\"` for domain-specific kinds outside core",
         )
     )
+    ownership_suffix = (
+        " For a company and its own product emit `product -[:ownedBy]-> organization` "
+        "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
+        "`organization -[:produces]-> product`; a product's target segment is "
+        "`product -[:targets]-> customerSegment` and a feature addressing a segment "
+        "is `feature -[:addresses]-> customerSegment`, NEVER "
+        "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
+        "are refused at write time — preserve the fact as a statement point instead)."
+    )
+    policy = policy.replace(ownership_suffix, "")
+    start = policy.find("- PRODUCT IDENTITY & COMMERCIAL TERMS: ")
+    end = policy.find("- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: ")
+    if start != -1 and end != -1 and start < end:
+        policy = policy[:start] + policy[end:]
+    return policy
 
 # #2453 companion (renders with ANTI_ROUTINE_EXCLUSION at the SAME
 # high-weight slot): the master-list carve-out alone was too weak for the
@@ -1342,9 +1378,10 @@ def _needs_gloss(kind: str, desc: str) -> bool:
     low = d.lower()
     if any(m in low for m in ("not", "uncertain", "≡", "link:", "never", "only")):
         return True
-    if len(d.split()) > 6:  # longer descriptions carry real semantics  # noqa: SIM103
-        return True
-    return False
+    # Six or more words carry real semantics: product-strategy:product's
+    # "A marketable offering the company sells" is 6 words and its boundary
+    # (against pricing tiers and variants) must reach the compact prompt (#17068).
+    return len(d.split()) >= 6
 
 
 def _select_pack_kinds(story: str | None, pack_kinds: dict,

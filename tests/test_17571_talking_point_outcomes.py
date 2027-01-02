@@ -21,6 +21,7 @@ import concurrent.futures
 import contextlib
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -2970,10 +2971,32 @@ def test_pg_outcome_graph_restore_and_cross_tenant_isolation(pg_outcome_env):
         sdk.close()
 
 
+def _exempt_from_uri_redirect(monkeypatch) -> None:
+    """Add this module's stem to TORTOISE_TEST_NO_REDIRECT (#18046).
+
+    Epic #1647's docker-lane redirect rewrites an explicit ``graph_name``
+    onto a session+path-hashed ``test_graph_<hex>`` name whenever
+    ``TORTOISE_DB_URI`` is in the ambient env — which every CI shard and
+    ``tools/test_lane.py`` export. The hosted public-``graph_id`` contract
+    below is ABOUT the literal canonical namespace ``org_<org_id>_g_<hex>``
+    binding a credential, so that rewrite makes the assertion a fiction.
+    ``TORTOISE_TEST_NO_REDIRECT`` is the documented seam
+    (``tests/test_org_graph_open_tripwire.py``); it is read at construction
+    time, so this must run before any SDK is built.
+    """
+    stems = {s.strip() for s in
+             os.environ.get("TORTOISE_TEST_NO_REDIRECT", "").split(",")
+             if s.strip()}
+    stems.add(Path(__file__).stem)
+    monkeypatch.setenv("TORTOISE_TEST_NO_REDIRECT", ",".join(sorted(stems)))
+
+
 def test_hosted_outcome_sink_public_graph_id_allow_and_fail_closed_deny(
     tmp_path, monkeypatch,
 ):
     import tortoise.supabase_control as supabase_control
+
+    _exempt_from_uri_redirect(monkeypatch)
 
     org_id = "o1"
     pub_gid = "g_0123456789abcdef"
