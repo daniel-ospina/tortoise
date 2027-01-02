@@ -53,6 +53,7 @@ import socket
 import sys
 import tempfile
 import threading
+from collections import deque
 
 # ⛔ The script's OWN DIRECTORY is sys.path[0], and it contains `tortoise/` and
 # `tortoise_client/` (the client dist's own packages), so an unscrubbed run grades
@@ -72,38 +73,72 @@ def _closed_port() -> int:
         return sock.getsockname()[1]
 
 
-def _cause_chain(exc: BaseException) -> list[BaseException]:
-    """The exception's cause/context chain, BOUNDED — a re-raised exception can
-    point at itself, and an unbounded walk over that hangs the gate (measured:
-    the pre-fix `TypeError` from inside the transport looped, and the gate never
-    returned instead of reporting the failure)."""
+_MAX_EXCEPTION_NODES = 25
+_DISQUALIFYING_ERRORS = (TypeError, AttributeError, ImportError)
+_TRANSPORT_ERROR_NAMES = ("ConnectError", "NetworkError", "TransportError")
+
+
+def _walk_exceptions(
+    exc: BaseException, limit: int = _MAX_EXCEPTION_NODES
+) -> tuple[list[BaseException], bool]:
+    """Walk reachable cause, context, and singleton-group exceptions.
+
+    Returns ``(nodes, truncated)``. Cycles are broken by object identity,
+    and exhausting ``limit`` with unvisited nodes remaining marks
+    ``truncated=True`` so callers fail closed rather than certifying an
+    uninspected tail.
+    """
     chain: list[BaseException] = []
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen and len(chain) < 25:
-        seen.add(id(current))
+    queued: set[int] = {id(exc)}
+    pending: deque[BaseException] = deque([exc])
+    while pending:
+        if len(chain) >= limit:
+            return chain, True
+        current = pending.popleft()
         chain.append(current)
+
         # FastMCP 4.2.10 translates ConnectTimeout into MCPError, leaving
         # the original transport exception in the task group's sole child.
-        # A mixed group cannot prove that every failure was network-related.
-        if isinstance(current, BaseExceptionGroup):
-            if len(current.exceptions) != 1:
-                break
-            current = current.exceptions[0]
-        else:
-            current = current.__cause__ or current.__context__
+        # Always inspect the group's own cause/context too, and never
+        # descend into a non-singleton group (a mixed group cannot prove
+        # every failure was network-related).
+        next_links: list[BaseException] = []
+        if isinstance(current, BaseExceptionGroup) and len(current.exceptions) == 1:
+            next_links.append(current.exceptions[0])
+        if current.__cause__ is not None:
+            next_links.append(current.__cause__)
+        if current.__context__ is not None:
+            next_links.append(current.__context__)
+        for nxt in next_links:
+            nxt_id = id(nxt)
+            if nxt_id not in queued:
+                queued.add(nxt_id)
+                pending.append(nxt)
+    return chain, False
+
+
+def _cause_chain(exc: BaseException) -> list[BaseException]:
+    """The exception's bounded cause/context/singleton-group walk."""
+    chain, _ = _walk_exceptions(exc)
     return chain
 
 
 def _is_connection_failure(exc: BaseException, fork) -> bool:
-    for link in _cause_chain(exc):
-        if isinstance(link, (TypeError, AttributeError, ImportError)):
+    chain, truncated = _walk_exceptions(exc)
+    if truncated:
+        return False
+    saw_transport = False
+    for link in chain:
+        if isinstance(link, _DISQUALIFYING_ERRORS):
             return False
-        if isinstance(link, (ConnectionError, fork.ConnectTimeout)):
-            return True
-        if type(link).__name__ in ("ConnectError", "NetworkError", "TransportError"):
-            return True
-    return False
+        if isinstance(link, BaseExceptionGroup) and len(link.exceptions) != 1:
+            return False
+        if (
+            isinstance(link, (ConnectionError, fork.ConnectTimeout))
+            or type(link).__name__ in _TRANSPORT_ERROR_NAMES
+        ):
+            saw_transport = True
+    return saw_transport
 
 
 def _transport_fork():

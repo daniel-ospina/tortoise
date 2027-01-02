@@ -449,6 +449,89 @@ def test_closed_port_requires_transport_evidence():
         timeout.__context__ = ExceptionGroup("mixed failures", [connect, error])
         assert not _is_connection_failure(timeout, httpx)
 
+    # Distinct httpx2-like fork must match only its own ConnectTimeout class.
+    import types
+
+    class FakeConnectTimeout(Exception):
+        pass
+
+    fake_fork = types.SimpleNamespace(ConnectTimeout=FakeConnectTimeout)
+    fake_wrapped = MCPError("Timed out while waiting for response.")
+    fake_wrapped.__context__ = ExceptionGroup("tg", [FakeConnectTimeout("")])
+    assert _is_connection_failure(fake_wrapped, fake_fork)
+    assert not _is_connection_failure(fake_wrapped, httpx)
+    httpx_wrapped = MCPError("Timed out while waiting for response.")
+    httpx_wrapped.__context__ = ExceptionGroup("tg", [httpx.ConnectTimeout("")])
+    assert not _is_connection_failure(httpx_wrapped, fake_fork)
+
+    disqualifiers = (
+        lambda: TypeError('Invalid "auth" argument'),
+        lambda: AttributeError("'dict' object has no attribute 'model_dump'"),
+        lambda: ImportError("missing client dependency"),
+    )
+    for fork in (httpx, fake_fork):
+        for make_err in disqualifiers:
+            # 1. Transport before disqualifier via __cause__.
+            connect_cause = fork.ConnectTimeout("")
+            connect_cause.__cause__ = make_err()
+            assert not _is_connection_failure(connect_cause, fork)
+            wrapped_cause = MCPError("Timed out while waiting for response.")
+            wrapped_cause.__context__ = ExceptionGroup("tg", [connect_cause])
+            assert not _is_connection_failure(wrapped_cause, fork)
+
+            # 2. Transport with transport __cause__ and disqualifier __context__.
+            connect_ctx = fork.ConnectTimeout("")
+            connect_ctx.__cause__ = ConnectionRefusedError()
+            connect_ctx.__context__ = make_err()
+            wrapped_ctx = MCPError("Timed out while waiting for response.")
+            wrapped_ctx.__context__ = ExceptionGroup("tg", [connect_ctx])
+            assert not _is_connection_failure(wrapped_ctx, fork)
+
+            # 3. Disqualifier before transport.
+            err_first = make_err()
+            err_first.__cause__ = fork.ConnectTimeout("")
+            assert not _is_connection_failure(err_first, fork)
+            wrapped_err = MCPError("Timed out while waiting for response.")
+            wrapped_err.__context__ = ExceptionGroup("tg", [err_first])
+            assert not _is_connection_failure(wrapped_err, fork)
+
+            # 4. Disqualifier on singleton ExceptionGroup's own __context__ and __cause__.
+            group_ctx = ExceptionGroup("tg", [fork.ConnectTimeout("")])
+            group_ctx.__context__ = make_err()
+            wrapped_group_ctx = MCPError("Timed out while waiting for response.")
+            wrapped_group_ctx.__context__ = group_ctx
+            assert not _is_connection_failure(wrapped_group_ctx, fork)
+
+            group_cause = ExceptionGroup("tg", [fork.ConnectTimeout("")])
+            group_cause.__cause__ = make_err()
+            wrapped_group_cause = MCPError("Timed out while waiting for response.")
+            wrapped_group_cause.__context__ = group_cause
+            assert not _is_connection_failure(wrapped_group_cause, fork)
+
+    # Mixed group masked behind a transport error must fail closed.
+    masked_mixed = httpx.ConnectTimeout("")
+    masked_mixed.__context__ = ExceptionGroup(
+        "mixed", [ConnectionRefusedError(), RuntimeError("other")]
+    )
+    assert not _is_connection_failure(masked_mixed, httpx)
+
+    # Truncation with transport at the front and a disqualifier past node 25 fails closed.
+    long_head = httpx.ConnectTimeout("")
+    tail = long_head
+    for _ in range(25):
+        nxt = RuntimeError("intermediate link")
+        tail.__cause__ = nxt
+        tail = nxt
+    tail.__cause__ = TypeError('Invalid "auth" argument')
+    assert not _is_connection_failure(long_head, httpx)
+
+    # A small cycle containing a transport error is not misclassified as truncated.
+    small_a = httpx.ConnectTimeout("")
+    small_b = RuntimeError("wrap")
+    small_a.__cause__ = small_b
+    small_b.__cause__ = small_a
+    assert _is_connection_failure(small_a, httpx)
+
     cycle = RuntimeError()
     cycle.__cause__ = cycle
     assert _cause_chain(cycle) == [cycle]
