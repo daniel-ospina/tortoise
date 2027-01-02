@@ -41,8 +41,11 @@ and the answer — changing one alone is the defect these tests exist for.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -354,3 +357,194 @@ def test_a_missing_name_degrades_silently_for_a_forward_migration(tmp_path: Path
             shutil.copy(_SHIPPED / name, base_tree / name)
     with pytest.raises(record_projection.RecordProjectionError):
         table_columns(base_tree)
+
+
+def _parse_docker_bool(raw: str) -> bool:
+    lowered = raw.lower()
+    if lowered in ("true", "1"):
+        return True
+    if lowered in ("false", "0"):
+        return False
+    raise AssertionError(f"invalid boolean value for --rm: {raw!r}")
+
+
+def _record_label(labels: dict[str, str], raw: str) -> None:
+    key, eq, value = raw.partition("=")
+    labels[key] = value if eq else ""
+
+
+def test_selfhost_smoke_container_can_be_reaped(tmp_path: Path):
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    docker_log = tmp_path / "docker.jsonl"
+
+    docker_stub = stub_bin / "docker"
+    docker_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['DOCKER_LOG'], 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1:2] == ['info']:\n"
+        "    print('x86_64')\n"
+        "elif sys.argv[1:2] == ['port']:\n"
+        "    print('127.0.0.1:45678')\n",
+        encoding="utf-8",
+    )
+    docker_stub.chmod(0o755)
+
+    curl_stub = stub_bin / "curl"
+    curl_stub.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in */mcp*) [ "${CURL_FAIL_MCP:-0}" = "1" ] && exit 1 ;; esac\n'
+        "printf '%s\n' '{\"status\":\"ready\",\"result\":{}}'\n",
+        encoding="utf-8",
+    )
+    curl_stub.chmod(0o755)
+
+    workflow = yaml.safe_load(_SELFHOST.read_text(encoding="utf-8"))
+    run_id = "987654321"
+    expected_name = f"tortoise-ci-smoke-{run_id}"
+    expected_img = "ghcr.io/example/tortoise:smoke-test"
+    env = {
+        **os.environ,
+        "PATH": f"{stub_bin}:{os.environ['PATH']}",
+        "GITHUB_RUN_ID": run_id,
+        "DOCKER_LOG": str(docker_log),
+    }
+
+    smoke_job = workflow["jobs"]["smoke"]
+    assert "if" not in smoke_job, "smoke job must not carry a skip condition"
+    assert not smoke_job.get("continue-on-error"), "smoke job must not swallow failures"
+
+    smoke_script: str | None = None
+    for step in smoke_job["steps"]:
+        assert "if" not in step, f"smoke step {step.get('name')!r} must not carry a skip condition"
+        assert not step.get("continue-on-error"), (
+            f"smoke step {step.get('name')!r} must not swallow failures"
+        )
+        run_script = step.get("run")
+        if not run_script:
+            continue
+        assert step.get("shell", "bash") == "bash", (
+            f"unexpected shell on smoke step {step.get('name')!r}: {step.get('shell')!r}"
+        )
+        before_count = (
+            len(docker_log.read_text(encoding="utf-8").splitlines())
+            if docker_log.exists()
+            else 0
+        )
+        script = run_script.replace(
+            "${{ needs.build-and-publish.outputs.image }}",
+            f"{expected_img},ghcr.io/example/tortoise:sha-test",
+        )
+        proc = subprocess.run(
+            ["bash", "-e", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, (
+            f"smoke step {step.get('name')!r} failed (rc={proc.returncode}):\n"
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        )
+        after_lines = (
+            docker_log.read_text(encoding="utf-8").splitlines()[before_count:]
+            if docker_log.exists()
+            else []
+        )
+        if any(json.loads(line)[:1] == ["run"] for line in after_lines if line.strip()):
+            smoke_script = script
+
+    calls = [
+        json.loads(line)
+        for line in docker_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    run_calls = [argv for argv in calls if argv and argv[0] == "run"]
+    assert len(run_calls) == 1, f"expected 1 docker run call, got {len(run_calls)}: {run_calls!r}"
+
+    args = run_calls[0][1:]
+    bool_flags = {"-d", "--detach", "--init"}
+    value_flags = {"-e", "--env", "-p", "--publish", "-v", "--volume"}
+    auto_remove = False
+    labels: dict[str, str] = {}
+    names: list[str] = []
+
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if not tok.startswith("-"):
+            break
+        if tok == "--rm":
+            auto_remove = True
+            i += 1
+        elif tok.startswith("--rm="):
+            auto_remove = _parse_docker_bool(tok.split("=", 1)[1])
+            i += 1
+        elif tok in ("--label", "-l"):
+            assert i + 1 < len(args), f"missing value for {tok}"
+            _record_label(labels, args[i + 1])
+            i += 2
+        elif tok.startswith(("--label=", "-l=")):
+            _record_label(labels, tok.split("=", 1)[1])
+            i += 1
+        elif tok.startswith("-l") and len(tok) > 2:
+            _record_label(labels, tok[2:])
+            i += 1
+        elif tok == "--name":
+            assert i + 1 < len(args), "missing value for --name"
+            names.append(args[i + 1])
+            i += 2
+        elif tok.startswith("--name="):
+            names.append(tok.split("=", 1)[1])
+            i += 1
+        elif tok in value_flags:
+            assert i + 1 < len(args), f"missing value for {tok}"
+            i += 2
+        elif any(tok.startswith(f"{flag}=") for flag in value_flags) or tok in bool_flags:
+            i += 1
+        else:
+            raise AssertionError(f"unrecognized docker run flag before image: {tok!r}")
+
+    assert i < len(args) and args[i] == expected_img, (
+        f"expected image {expected_img!r} after docker run options, got {args[i:]!r}"
+    )
+    assert auto_remove is True, f"smoke container must keep AutoRemove enabled, got {args!r}"
+    assert labels.get("tortoise-ci-smoke") == "1", (
+        f"smoke container must carry effective label tortoise-ci-smoke=1, got {labels!r}"
+    )
+    assert names == [expected_name], (
+        f"smoke container must run as {expected_name!r}, got {names!r}"
+    )
+    assert ["port", expected_name, "8000/tcp"] in calls, (
+        f"expected docker port on {expected_name!r}, got {calls!r}"
+    )
+    run_idx = next(idx for idx, argv in enumerate(calls) if argv and argv[0] == "run")
+    assert ["rm", "-f", expected_name] in calls[:run_idx], (
+        f"expected pre-launch docker rm -f on {expected_name!r} before docker run, got {calls!r}"
+    )
+    assert ["rm", "-f", expected_name] in calls[run_idx + 1 :], (
+        f"expected post-launch docker rm -f on {expected_name!r} after docker run, got {calls!r}"
+    )
+    assert smoke_script is not None
+    err_log = tmp_path / "docker-err.jsonl"
+    err_proc = subprocess.run(
+        ["bash", "-e", "-c", smoke_script],
+        env={**env, "DOCKER_LOG": str(err_log), "CURL_FAIL_MCP": "1"},
+        capture_output=True,
+        text=True,
+    )
+    assert err_proc.returncode != 0, "failing /mcp probe must fail the smoke step"
+    err_calls = [
+        json.loads(line)
+        for line in err_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    err_run_idxs = [idx for idx, argv in enumerate(err_calls) if argv and argv[0] == "run"]
+    assert len(err_run_idxs) == 1, f"expected 1 docker run on error path, got {err_calls!r}"
+    assert ["rm", "-f", expected_name] in err_calls[err_run_idxs[0] + 1 :], (
+        f"expected EXIT-trap docker rm -f on {expected_name!r} after failing /mcp, got {err_calls!r}"
+    )
