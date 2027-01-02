@@ -89,16 +89,15 @@ def _model(entities, points=None, *, relations=None):
 
 
 def test_compact_master_render_keeps_six_word_product_boundary():
-    assert v2._needs_gloss("product-strategy:product", "A marketable offering the company sells")
-    assert not v2._needs_gloss("core:WorkItem", "A unit of work")
     master = v2.build_master_list()
     rendered = v2._render_master_compact(master, None)
     assert "- product-strategy:product — A marketable offering the company sells" in rendered
     assert "- product-strategy:valueProposition — Why a customer segment should choose this product over alternatives" in rendered
 
 
-def test_document_policy_names_value_proposition_product_boundary_and_ownership():
-    policy = v2._document_extraction_policy(core_only=False)
+def test_document_policy_names_value_proposition_product_boundary_and_ownership(monkeypatch):
+    assert "product-strategy:" not in v2.DOCUMENT_EXTRACTION_POLICY
+    policy = v2.render_s2_prompt(core_only=False, extract_mode="document")
     assert "product-strategy:valueProposition" in policy
     assert "PRODUCT IDENTITY & COMMERCIAL TERMS" in policy
     assert "product -[:ownedBy]-> organization" in policy
@@ -108,6 +107,11 @@ def test_document_policy_names_value_proposition_product_boundary_and_ownership(
         v2.build_master_list(), extract_mode="document", session_date="2026-12-22"
     )
     assert "VALUE PROPOSITIONS" in prompt
+    monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", "compact")
+    for story, expected in [("product roadmap", True), ("tranche", False)]:
+        compact = v2.render_s2_prompt(story=story, core_only=False, extract_mode="document")
+        assert ("PRODUCT IDENTITY & COMMERCIAL TERMS" in compact) is expected
+        assert ("VALUE PROPOSITIONS" in compact) is expected
     core_policy = v2._document_extraction_policy(core_only=True)
     assert "product-strategy:" not in core_policy
     assert "PRODUCT IDENTITY" not in core_policy

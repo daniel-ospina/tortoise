@@ -439,28 +439,23 @@ ANTI_ROUTINE_EXCLUSION = (
     "only, never for durable substance."
 )
 
-DOCUMENT_EXTRACTION_POLICY = (
+_DOCUMENT_POLICY_TEMPLATE = (
     "DOCUMENT EXTRACTION POLICY (standalone declarative statements are durable "
     "domain records — NEVER treat declarative business/technical sentences as "
     "conversational filler NOOPs):\n"
     "- EXTRACT STANDALONE FACTS & ENTITIES: unlike casual chat, a document "
-    "excerpt records deliberate rules, entities, roles, accounts, products, "
-    "market segments, contracts, programmes, projects, tranches, holdings, "
-    "targets, mandates, incidents, events, claims, and relationships. Do NOT "
+    "excerpt records entities, events, rules, claims, and relationships. Do NOT "
     "return empty output for a declarative statement unless the text is trivial "
     "small talk or asserts no durable entity, event, claim, or relation.\n"
     "- SPECIFIC DECLARED KINDS (never emit bare layer labels): always choose "
-    "the most specific declared kind from SUBJECTS, OBJECTS, or PACK KINDS "
+    "the most specific declared kind from {kinds} "
     "in the master list above — including core kinds (`core:role` for job "
     "titles/offices even when held anonymously, `core:team` for internal groups/"
     "committees/departments, `core:organization` for companies, `core:standard` "
-    "or `core:rule` for policies/mandates, `core:agreement` for contracts) "
-    "and matching pack kinds in PACK KINDS (for commercial client/customer "
-    "accounts including any owned or managed account, buyer segments, "
-    "programmes, tranches, investments, mandates, allocation targets, or "
-    "technical incidents). NEVER emit `Object`, `Subject`, `Event`, or "
-    "`other` when a declared kind fits (demoted untyped accounts lose their "
-    "relations). NEVER mint entity nodes for pronouns, standalone dates or "
+    "or `core:rule` for policies, `core:agreement` for contracts). "
+    "Use the supplied definitions to distinguish overlapping kinds."
+    "{fallback} NEVER emit `Object`, `Subject`, `Event`, or `other` when a "
+    "declared kind fits. NEVER mint entity nodes for pronouns, standalone dates or "
     "time expressions, evaluative stances, or bare unlabelled percentages/"
     "amounts.\n"
     "- CONCISE VERBATIM ENTITY NAMES: name each entity using the concise, "
@@ -495,6 +490,32 @@ DOCUMENT_EXTRACTION_POLICY = (
     "non-compliance fact as `NAND` or `MITIGATES` (an actor/vendor failing "
     "to satisfy a requirement or SLA records non-compliance without refuting "
     "the requirement itself).\n"
+    "- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: emit declared core or pack "
+    "relations ONLY when the excerpt explicitly asserts a relationship between "
+    "two emitted entities (never for mere co-mention, discussion, or single-"
+    "entity statements, and do NOT emit `related` merely because people work "
+    "together, collaborate on, or are co-mentioned alongside a service or system). "
+    "Strictly respect declared `src -> dst` order (`ownedBy`/`managedBy`/`authoredBy`: "
+    "`Entity -> Subject`, NEVER `Subject -> Entity`; `participatesIn`: "
+    "`Subject -> Event`; containment & organisational membership: "
+    "`container/group -> part/member` via `hasPart` — preferring any declared "
+    "pack containment predicate instead of adding a duplicate generic `hasPart`)."
+)
+
+
+def _document_extraction_policy(*, core_only: bool = False) -> str:
+    """Use only the vocabulary offered by this extraction mode."""
+    kinds = "SUBJECTS or OBJECTS" if core_only else "SUBJECTS, OBJECTS, or PACK KINDS"
+    fallback = (
+        ' Emit `"unclassified"` for domain-specific kinds outside core.'
+        if core_only else ""
+    )
+    return _DOCUMENT_POLICY_TEMPLATE.format(kinds=kinds, fallback=fallback)
+
+
+DOCUMENT_EXTRACTION_POLICY = _document_extraction_policy()
+
+_PRODUCT_DOCUMENT_RULES = (
     "- PRODUCT IDENTITY & COMMERCIAL TERMS: emit ONE `product-strategy:product` "
     "per whole offering the company sells. A pricing tier or plan (Free, Pro, "
     "Starter, Personal, Business), add-on bundle, deployment variant (Hosted/Cloud), "
@@ -509,16 +530,6 @@ DOCUMENT_EXTRACTION_POLICY = (
     "`product-strategy:valueProposition` entity carrying that concise statement, "
     "with a `statement` point quoting the source verbatim, and link it to the "
     "product with the declared `realises` relation (`product -> valueProposition`).\n"
-    "- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: emit declared core or pack "
-    "relations ONLY when the excerpt explicitly asserts a relationship between "
-    "two emitted entities (never for mere co-mention, discussion, or single-"
-    "entity statements, and do NOT emit `related` merely because people work "
-    "together, collaborate on, or are co-mentioned alongside a service or system). "
-    "Strictly respect declared `src -> dst` order (`ownedBy`/`managedBy`/`authoredBy`: "
-    "`Entity -> Subject`, NEVER `Subject -> Entity`; `participatesIn`: "
-    "`Subject -> Event`; containment & organisational membership: "
-    "`container/group -> part/member` via `hasPart` — preferring any declared "
-    "pack containment predicate instead of adding a duplicate generic `hasPart`). "
     "For a company and its own product emit `product -[:ownedBy]-> organization` "
     "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
     "`organization -[:produces]-> product`; a product's target segment is "
@@ -528,38 +539,6 @@ DOCUMENT_EXTRACTION_POLICY = (
     "are refused at write time — preserve the fact as a statement point instead)."
 )
 
-
-def _document_extraction_policy(*, core_only: bool = False) -> str:
-    """Return document-mode extraction policy respecting ``core_only`` gating."""
-    if not core_only:
-        return DOCUMENT_EXTRACTION_POLICY
-    policy = (
-        DOCUMENT_EXTRACTION_POLICY.replace(
-            "SUBJECTS, OBJECTS, or PACK KINDS in the master list above",
-            "SUBJECTS or OBJECTS in the master list above",
-        ).replace(
-            "and matching pack kinds in PACK KINDS (for commercial client/customer "
-            "accounts including any owned or managed account, buyer segments, "
-            "programmes, tranches, investments, mandates, allocation targets, or "
-            "technical incidents)",
-            "and emit `\"unclassified\"` for domain-specific kinds outside core",
-        )
-    )
-    ownership_suffix = (
-        " For a company and its own product emit `product -[:ownedBy]-> organization` "
-        "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
-        "`organization -[:produces]-> product`; a product's target segment is "
-        "`product -> targets -> customerSegment` and a feature addressing a segment "
-        "is `feature -> addresses -> customerSegment`, NEVER "
-        "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
-        "are refused at write time — preserve the fact as a statement point instead)."
-    )
-    policy = policy.replace(ownership_suffix, "")
-    start = policy.find("- PRODUCT IDENTITY & COMMERCIAL TERMS: ")
-    end = policy.find("- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: ")
-    if start != -1 and end != -1 and start < end:
-        policy = policy[:start] + policy[end:]
-    return policy
 
 # #2453 companion (renders with ANTI_ROUTINE_EXCLUSION at the SAME
 # high-weight slot): the master-list carve-out alone was too weak for the
@@ -758,7 +737,7 @@ def _pack_relations_text(master: dict | None = None) -> str:
 
 def _s2s4_rules(master: dict | None = None, *,
                  core_only: bool = False,
-                 extract_mode: str = "session") -> str:
+                 extract_mode: str = "session", story: str | None = None) -> str:
     """The shared rule block inserted at the {anti_routine} slot of the S2
     and S4 mapping prompts: the anti-routine NOOP gate (#2424) paired with
     the value-fidelity rule (#2453) and the operator-structure rule (#2552).
@@ -798,6 +777,12 @@ def _s2s4_rules(master: dict | None = None, *,
             "the DOCUMENT EXTRACTION POLICY",
         )
         parts = [_document_extraction_policy(core_only=core_only), value_rule, op_rule]
+        if not core_only and master:
+            offered = (_compact_pack_kinds(master, story)
+                        if os.environ.get("TORTOISE_EXTRACTOR_PROMPT", "").strip() == "compact"
+                        else master.get("pack_kinds", {}))
+            if {"product-strategy:product", "product-strategy:valueProposition"} <= offered.keys():
+                parts.append(_PRODUCT_DOCUMENT_RULES)
         pack_rels = "" if core_only else _pack_relations_text(master)
         if pack_rels:
             parts.append(pack_rels)
@@ -1251,8 +1236,8 @@ def master_kind_forms(master: dict) -> set[str]:
 
 # ── Compact master render (pilot #1549 prompt-efficiency research) ────────
 # Toggle: TORTOISE_EXTRACTOR_PROMPT=compact. SAME vocabulary (the real
-# ontology + packs) — tighter presentation: kind names only (gloss retained
-# only when it disambiguates), selective pack injection by story keywords,
+# ontology + packs) — compact at section boundaries: select pack kinds by
+# story keywords, keep the definitions for every selected kind,
 # and NO chains section here (chains_text is the single source — dedup).
 # Research: 4,700-token S2 prompt → ~1,900-2,300 (~2-2.5x); evidence says
 # shorter context IMPROVES structured-output quality (lost-in-the-middle),
@@ -1368,20 +1353,6 @@ _PACK_TRIGGERS = {
     # `epistemic-team` (not a reserved namespace), silently stripping that
     # tenant's own kinds from compact-mode prompts.
 }
-
-
-def _needs_gloss(kind: str, desc: str) -> bool:
-    """Gloss only when it disambiguates (research: names-only for the rest)."""
-    d = desc.strip()
-    if not d:
-        return False
-    low = d.lower()
-    if any(m in low for m in ("not", "uncertain", "≡", "link:", "never", "only")):
-        return True
-    # Six or more words carry real semantics: product-strategy:product's
-    # "A marketable offering the company sells" is 6 words and its boundary
-    # (against pricing tiers and variants) must reach the compact prompt (#17068).
-    return len(d.split()) >= 6
 
 
 def _select_pack_kinds(story: str | None, pack_kinds: dict,
@@ -1894,6 +1865,13 @@ def _default_kind_classifier(model, installed_namespaces=None):
                           adjudicate_when_top1_in=frozenset({"statement"}))
 
 
+def _compact_pack_kinds(master: dict, story: str | None) -> dict:
+    """Document guidance and the closed list must see the same selection."""
+    kinds = master.get("pack_kinds", {})
+    return _select_pack_kinds(story, kinds, master.get("pack_refs"),
+                              _installed_pack_ns(master))
+
+
 def _render_master(master: dict, story: str | None = None, *,
                    core_only: bool | None = None) -> str:
     import os
@@ -1984,35 +1962,33 @@ def _values_suffixes(master: dict | None) -> dict[str, str]:
     return out
 
 
+def _master_group(title: str, rows: dict[str, str], rng=None,
+                  suffixes: dict[str, str] | None = None) -> str:
+    """Keep each label, authored definition and value declaration together."""
+    keys = list(rows)
+    if rng is not None:
+        rng.shuffle(keys)
+    lines = [f"\n{title}"]
+    for key in keys:
+        definition = rows[key].strip()
+        gloss = f" — {definition}" if definition and definition != key else ""
+        lines.append(f"- {key}{gloss}{(suffixes or {}).get(key, '')}")
+    return "\n".join(lines)
+
+
 def _render_master_compact(master: dict, story: str | None,
                            rng=None) -> str:
     lines = [
         "MASTER LIST — the closed vocabulary. EVERY kind you emit MUST come "
         "from this list. Do NOT mint kinds.",
     ]
-    _values = _values_suffixes(master)
-
-    def _group(title: str, d: dict, shuffle: bool = False,
-               suffixes: dict[str, str] | None = None) -> str:
-        keys = list(d)
-        if shuffle and rng is not None:
-            rng.shuffle(keys)
-        out = [f"\n{title}"]
-        for k in keys:
-            v = d[k]
-            base = f"- {k}" if not _needs_gloss(k, v) else f"- {k} — {v}"
-            out.append(base + ((suffixes or {}).get(k, "")))
-        return "\n".join(out)
-
-    lines.append(_group("OBJECTS (core)", master["objects"], shuffle=True))
-    lines.append(_group("SUBJECTS (core)", master["subjects"], shuffle=True))
-    lines.append(_group("POINTS", master["points"], shuffle=True))
-    lines.append(_group("EVENTS", master["events"], shuffle=True))
-    selected = _select_pack_kinds(story, master["pack_kinds"],
-                                  master.get("pack_refs"),
-                                  _installed_pack_ns(master))
-    lines.append(_group("PACK KINDS", selected, shuffle=True,
-                        suffixes=_values))
+    lines.append(_master_group("OBJECTS (core)", master["objects"], rng))
+    lines.append(_master_group("SUBJECTS (core)", master["subjects"], rng))
+    lines.append(_master_group("POINTS", master["points"], rng))
+    lines.append(_master_group("EVENTS", master["events"], rng))
+    selected = _compact_pack_kinds(master, story)
+    lines.append(_master_group("PACK KINDS", selected, rng,
+                               suffixes=_values_suffixes(master)))
     alt_block = _render_altitude_block(
         master,
         allowed_kinds=(
@@ -2053,7 +2029,7 @@ def _render_master_compact(master: dict, story: str | None,
         else:
             sub = dict(g)
         if sub:
-            lines.append(_group("MEMORY GRANULARITY", sub))
+            lines.append(_master_group("MEMORY GRANULARITY", sub))
     return _compact_guarantee_tail(master, lines)
 
 
@@ -2065,22 +2041,13 @@ def _render_master_verbose(master: dict, rng=None) -> str:
         "to the nearest listed kind or drop the item.",
     ]
 
-    def _group(title: str, d: dict, shuffle: bool = False,
-               suffixes: dict[str, str] | None = None) -> str:
-        keys = list(d)
-        if shuffle and rng is not None:
-            rng.shuffle(keys)
-        out = [f"\n{title}"]
-        out += [f"- {k} — {d[k]}{(suffixes or {}).get(k, '')}" for k in keys]
-        return "\n".join(out)
-
-    lines.append(_group("OBJECTS (core)", master["objects"], shuffle=True))
-    lines.append(_group("SUBJECTS (core)", master["subjects"], shuffle=True))
-    lines.append(_group("POINTS", master["points"], shuffle=True))
-    lines.append(_group("EVENTS", master["events"], shuffle=True))
-    lines.append(_group("PACK KINDS (from the pack manifests)",
-                        master["pack_kinds"], shuffle=True,
-                        suffixes=_values_suffixes(master)))
+    lines.append(_master_group("OBJECTS (core)", master["objects"], rng))
+    lines.append(_master_group("SUBJECTS (core)", master["subjects"], rng))
+    lines.append(_master_group("POINTS", master["points"], rng))
+    lines.append(_master_group("EVENTS", master["events"], rng))
+    lines.append(_master_group("PACK KINDS (from the pack manifests)",
+                               master["pack_kinds"], rng,
+                               suffixes=_values_suffixes(master)))
     alt_block = _render_altitude_block(master)
     if alt_block:
         lines.append(alt_block)
@@ -3421,7 +3388,7 @@ def render_s2_prompt(master: dict | None = None, *,
                 "pack_namespaces": pack_ns,
                 "chains_text": chains,
                 "anti_routine": _s2s4_rules(
-                    master, core_only=core_only, extract_mode=extract_mode),
+                    master, core_only=core_only, extract_mode=extract_mode, story=story),
                 "date_anchor": _date_anchor(
                     session_date, include_emission_rules=True),
                 "output_contract": contract,

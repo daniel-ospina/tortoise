@@ -8531,6 +8531,38 @@ def _declared_pack_relations() -> list[tuple[str, str, str]]:
     return rels
 
 
+def test_compact_definitions_survive_selection_and_reference_closure(monkeypatch):
+    """A short definition can be the only distinction between two kind labels."""
+    master = v2.build_master_list()
+    master["pack_kinds"]["venture:investment"] = "A stake in a company"
+    cases = [
+        (PORTFOLIO_STORY, "venture:investment"),
+        ("deploy code", "dev:code"),
+        ("product roadmap", "product-strategy:product"),
+    ]
+    for mode in ("compact", "verbose"):
+        monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", mode)
+        for story, kind in cases:
+            rendered = v2._render_master(master, story, core_only=False)
+            for key, definition in [(kind, master["pack_kinds"][kind]),
+                                    ("core:WorkItem", master["objects"]["core:WorkItem"])]:
+                assert any(key in row and definition in row for row in rendered.splitlines()), key
+
+
+def test_compact_schema_budget_with_and_without_selection():
+    import tiktoken
+
+    encode = tiktoken.get_encoding("cl100k_base").encode
+    master = v2.build_master_list()
+    verbose = len(encode(v2._render_master_verbose(master)))
+    full = v2._render_master_compact(master, "lunch was fine")
+    narrow = v2._render_master_compact(master, "tranche")
+    assert len(encode(narrow)) < 0.75 * verbose
+    assert len(encode(full)) < verbose
+    for kind, definition in master["pack_kinds"].items():
+        assert any(kind in row and definition in row for row in full.splitlines()), kind
+
+
 class TestCompactReferenceClosure:
     def test_a_referenced_kind_survives_selection(self):
         """The defect, asserted at the level it lives: the trigger words select

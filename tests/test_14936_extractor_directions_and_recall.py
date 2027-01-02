@@ -271,6 +271,13 @@ def test_document_mode_uses_document_policy_gates_pack_relations_and_preserves_s
     assert "DOCUMENT EXCERPT" in doc_sys and "DOCUMENT EXCERPT" in doc_user
     for absent_in_doc in ("ANTI-ROUTINE EXCLUSION", "ANTI-ROUTINE gate", "S1 story", "SOURCE TRANSCRIPT"):
         assert absent_in_doc not in doc_sys, absent_in_doc
+    for core_only in (False, True):
+        policy = v2._document_extraction_policy(core_only=core_only)
+        assert ("PACK KINDS" in policy) is not core_only
+        assert ('"unclassified"' in policy) is core_only
+        for example in ("programmes", "tranches", "investments", "mandates",
+                        "allocation targets", "technical incidents", "buyer segments"):
+            assert example not in policy.lower()
     assert "DOCUMENT EXTRACTION POLICY" in doc_sys
     assert "PACK RELATIONS" in doc_sys
     for expected_pred in ("partOfSprint", "assignedTo", "funds", "boundedBy", "constrainedBy", "decomposesInto"):
