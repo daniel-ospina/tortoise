@@ -179,6 +179,7 @@ type CallbackEnv = Env & { API_ORIGIN?: string };
 
 const SIGNUP_TELEMETRY_ATTEMPTS = 3;
 const SIGNUP_TELEMETRY_RETRY_DELAYS_MS = [100, 250];
+const MAX_RETRY_AFTER_MS = 2000;
 const SIGNUP_TELEMETRY_RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 function errorClassName(err: unknown): string {
@@ -227,6 +228,7 @@ async function notifyOauthSignup(
   let reason = "network_error";
   for (let i = 0; i < SIGNUP_TELEMETRY_ATTEMPTS; i++) {
     attempts += 1;
+    let delayMs = SIGNUP_TELEMETRY_RETRY_DELAYS_MS[i] ?? 250;
     const controller = new AbortController();
     const attemptTimer = setTimeout(
       () => controller.abort(), SIGNUP_TELEMETRY_ATTEMPT_TIMEOUT_MS);
@@ -242,6 +244,13 @@ async function notifyOauthSignup(
       status = res.status;
       reason = "http_status";
       if (!SIGNUP_TELEMETRY_RETRY_STATUSES.has(res.status)) break;
+      if (res.status === 503) {
+        const header = res.headers.get("Retry-After") ?? "";
+        const seconds = /^\d+(?:\.\d+)?$/.test(header) ? Number(header) : 0;
+        if (Number.isFinite(seconds) && seconds > 0) {
+          delayMs = Math.max(delayMs, Math.min(seconds * 1000, MAX_RETRY_AFTER_MS));
+        }
+      }
     } catch (err) {
       status = null;
       reason = errorClassName(err);
@@ -249,7 +258,7 @@ async function notifyOauthSignup(
       clearTimeout(attemptTimer);
     }
     if (i < SIGNUP_TELEMETRY_ATTEMPTS - 1) {
-      await sleep(SIGNUP_TELEMETRY_RETRY_DELAYS_MS[i] ?? 250);
+      await sleep(delayMs);
     }
   }
   console.warn(JSON.stringify({

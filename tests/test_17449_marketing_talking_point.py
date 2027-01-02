@@ -2464,3 +2464,30 @@ def test_hosted_talking_points_record_filters_cursor_sort_and_tag_semantics(monk
     finally:
         hosted_api.app.dependency_overrides.clear()
         hosted_api.app.dependency_overrides.update(prev)
+
+
+def test_selfhost_talking_points_graph_id_query(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tortoise import selfhost_api
+
+    sdk = _sdk(tmp_path, "repeated-graph-id")
+    monkeypatch.setattr("tortoise.talking_points._graph_scope_id", lambda _sdk: "a")
+    real_close = sdk.close
+    monkeypatch.setattr(sdk, "close", lambda: None)
+    monkeypatch.setattr(selfhost_api, "_sdk", lambda: sdk)
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    app = FastAPI()
+    app.include_router(selfhost_api.router)
+    try:
+        with TestClient(app) as client:
+            repeated = client.get("/v1/talking-points?graph_id=a&graph_id=b")
+            assert repeated.status_code == 400
+            assert repeated.json() == {"detail": "Repeated graph_id query parameter is refused."}
+            assert client.get("/v1/talking-points?graph_id=a").status_code == 200
+
+        parameters = app.openapi()["paths"]["/v1/talking-points"]["get"]["parameters"]
+        assert any(p["name"] == "graph_id" and p["in"] == "query" for p in parameters)
+    finally:
+        real_close()

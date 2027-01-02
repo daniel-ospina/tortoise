@@ -369,9 +369,13 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
     # A HALF-written record, plus a provenance gap on the row that survived.
     _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
                       params={"i": lost["eventId"]})
-    _graph(sdk).query(
-        "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
-        params={"i": kept["eventId"]})
+
+    def unlink_source():
+        _graph(sdk).query(
+            "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
+            params={"i": kept["eventId"]})
+
+    unlink_source()
 
     completed = decision_readings.close_readings(sdk, decision_id,
                                                  if_absent=True)
@@ -380,9 +384,7 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
         "the row the retry did NOT rewrite still carries its gap")
 
     # …and the fast path (nothing left to write) reports it too.
-    _graph(sdk).query(
-        "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
-        params={"i": kept["eventId"]})
+    unlink_source()
     again = decision_readings.close_readings(sdk, decision_id, if_absent=True)
     assert again["written"] == []
     assert again["reason"] == "already recorded"
@@ -804,6 +806,23 @@ def test_close_reading_sub_writes_skip_the_connection_advisory(sdk):
     finally:
         sdk._connection_report = real_report
     assert sdk_mod._composite_write_active() is False
+
+
+def test_support_drift_matches_only_affected_claim_ids(sdk):
+    from tortoise.support_drift import _decisions
+
+    graph = _graph(sdk)
+    graph.query(
+        "CREATE (d:Event {eventId:'decision', eventKind:'decision', status:'live', endedAt:'closed'}), "
+        "(o:Object {id:'option'})-[:consideredIn]->(d), "
+        "(:Subject {id:'direct'})-[:NAND]->(o), "
+        "(op:Point {is_operator:true})-[:IMPL]->(o), "
+        "(op)-[:IMPL]->(:Event {id:'input'}), "
+        "(:Point {name:'unrelated'})-[:consideredIn]->(d)"
+    )
+    for claim_id in ("option", "direct", "input"):
+        assert _decisions(graph, {claim_id}) == {"decision": "closed"}
+    assert _decisions(graph, {"unrelated"}) == {}
 
 
 def test_support_moves_preserve_selection_and_reuse_close_readings(sdk, tmp_path):

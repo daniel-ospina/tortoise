@@ -3859,8 +3859,9 @@ _SECRET_SHAPES: tuple[tuple[str, re.Pattern[str], str | _SpanSelector], ...] = (
 #: scan is ~15 ms/MB each (~0.9 s/MB for the whole table), and on real capture
 #: transcripts almost no text contains any anchor, so the skip removes the
 #: scan for the common case without changing a single match decision (#17745).
-#: `tests/test_capture_secret_redaction_4911.py` pins the alignment and covers
-#: the positive corpus through the skip.
+#: The module-level assert and zip(strict=True) enforce equal table lengths.
+#: tests/test_capture_secret_redaction_4911.py checks alignment, branch
+#: redaction, and whether the positive samples require each individual hint.
 _SECRET_RULE_HINTS: tuple[tuple[str, ...], ...] = (
     ("tt_", "tk_"),                                   # tortoise_api_key
     ("oat_",),                                         # tortoise_oauth_access_token

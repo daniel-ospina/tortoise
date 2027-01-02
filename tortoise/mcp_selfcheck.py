@@ -344,6 +344,8 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
     # servers for GitHub Copilot CLI" + VS Code "MCP configuration reference"):
     # user `$COPILOT_HOME/mcp-config.json` (or `~/.copilot/mcp-config.json`),
     # workspace-root `.mcp.json`; the CLI also walks up reading `.github/mcp.json`.
+    # Copilot requires folder trust but exposes no readable trust store. Leave
+    # trust_gated_project unset for static checks and install at user scope by default.
     "copilot": (
         Loader("copilot", (".mcp.json", ".github/mcp.json"),
                ("~/.copilot/mcp-config.json",), None,
@@ -1707,7 +1709,7 @@ def active_layers(harness: str, project_dir: Path | None = None) -> tuple[str, .
 def inactive_layers(harness: str, project_dir: Path | None = None) -> tuple[str, ...]:
     """Declared layers that NO enabled loader reads — the ones that green falsely."""
     active = set(active_layers(harness, project_dir))
-    return tuple(rel for rel in HARNESS_CONFIG_PATHS.get(harness, ())
+    return tuple(rel for rel in HARNESS_CONFIG_PATHS.get(_harness_key(harness), ())
                  if rel not in active)
 
 #: The credential stores, in the product's own documented order (#1708 D5).
@@ -4777,7 +4779,7 @@ def tier_origin(harness: str, tier_source: str) -> str:
         target = Path(tier_source).resolve()
     except OSError:
         return f"declared on the entry in {tier_source}"
-    for rel in HARNESS_CONFIG_PATHS.get(harness, ()):
+    for rel in HARNESS_CONFIG_PATHS.get(_harness_key(harness), ()):
         if not rel.startswith("~"):
             continue
         try:
