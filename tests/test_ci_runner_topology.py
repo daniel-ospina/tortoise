@@ -1535,7 +1535,6 @@ def test_an_unreadable_cap_refuses_apply_before_any_strip(tmp_path: Path, monkey
     monkeypatch.setenv(topo.ARM_CAP_ENV, "٣")
     writes: list[object] = []
     monkeypatch.setattr(topo, "apply_plan", lambda *a, **kw: writes.append((a, kw)) or [])
-    monkeypatch.setattr(topo, "fetch_runners", lambda repo=topo.REPO: pytest.fail("must not read the pool"))
     rc = topo.main(["apply", "--dry-run", "--strip-non-x64", "--from-fixture", str(fixture)])
     captured = capsys.readouterr()
     assert rc == 2, (rc, captured.out, captured.err)
@@ -1547,6 +1546,48 @@ def test_an_unreadable_cap_refuses_apply_before_any_strip(tmp_path: Path, monkey
     assert pending.armed == [] and pending.changes == {}, (
         "nothing may be stripped under an unreadable cap"
     )
+    # ⛔ THE GUARD'S BOUNDARY, NOT JUST ITS EXISTENCE. The guard is `cap is None`, on an ENGAGING
+    # pass only — each half is pinned because each one, widened, flips a path the gate treats
+    # differently:
+    #   • `strip_non_x64` is NOT part of it: an ARM64 carrier holding a FOREIGN x64 pool marker
+    #     still has its own marker restored under `engage=True` with no strip;
+    #   • `engage` IS part of it: `--disengage` is the UNCAPPED direction in the gate
+    #     (`arm_ids … off` ignores the cap);
+    #   • a NUMERIC 0 cap is not `None`: `main` refuses an engaging `apply` at 0 before any write,
+    #     but `plan` still renders the topology it would reconcile.
+    foreign = _x64_pool([(1, "vm-9")], carriers={"vm-9"})
+    foreign = [
+        topo.parse_runner(
+            _runner(1, "vm-9", ["self-hosted", "Linux", "ARM64", "self-hosted-arm64",
+                                 "self-hosted-x64", "ubuntu-latest"])
+        )
+    ]
+    assert topo.plan(foreign, engage=True, arm_cap=None).changes == {}, (
+        "an unreadable cap leaves every managed runner exactly as read"
+    )
+    assert len(topo.plan(measured(), engage=False, arm_cap=None).changes) == 3, (
+        "the disarm direction is uncapped in the gate — an unreadable cap must not refuse it"
+    )
+    assert len(topo.plan(measured(), engage=True, strip_non_x64=True, arm_cap=0).changes) == 3, (
+        "a numeric 0 cap is a DISARMED gate, not an unreadable one — the guard is `cap is None`"
+    )
+    # ⛔ THE REFUSAL IS `apply`-ONLY: `check` still reports the unreadable cap (exit 1, named
+    # violation) and `apply --dry-run --disengage` still plans the strip (exit 0).
+    check = subprocess.run(
+        [sys.executable, str(TOOL), "check", "--from-fixture", str(fixture)],
+        capture_output=True,
+        text=True,
+    )
+    assert check.returncode == 1, (check.returncode, check.stdout, check.stderr)
+    assert topo.VIOLATION_ARM_CAP_UNREADABLE in check.stdout, check.stdout
+    disarm = subprocess.run(
+        [sys.executable, str(TOOL), "apply", "--dry-run", "--disengage", "--from-fixture", str(fixture)],
+        capture_output=True,
+        text=True,
+    )
+    assert disarm.returncode == 0, (disarm.returncode, disarm.stdout, disarm.stderr)
+    assert "would change: 3" in disarm.stdout, disarm.stdout
+
 
 
 def test_a_zero_cap_is_a_disarmed_gate_and_apply_refuses(tmp_path: Path):

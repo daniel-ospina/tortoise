@@ -133,7 +133,8 @@ and "the write landed, an owner decision remains" as the same byte):
     0  clean
     1  the write did not take, the read-back failed, a capacity gate fired, or a violation this
        tool should have closed survived the reconcile
-    2  usage refusal (a fixture write without `--dry-run`, a disarmed engaging cap)
+    2  usage refusal (a fixture write without `--dry-run`, a disarmed engaging cap, an engaging
+       cap that cannot be read — `ci_runner_gate.sh` refuses the same pass)
     3  every planned write landed AND the pool was read back, but an OWNER-GATED residual remains
        (#6897/#9878) — re-run with `--strip-non-x64`, or record the reopen on #10912
 
