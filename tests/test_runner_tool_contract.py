@@ -2554,6 +2554,8 @@ def _shell_pipelines(opening: str) -> list[list[tuple[int, int]]]:
                 i += 1
             if op == "<<" and i < n and opening[i] in "-<":
                 i += 1
+            if op == ">" and i < n and opening[i] == "|":
+                i += 1
             if i < n and opening[i] == "&":
                 j = i + 1
                 if j < n and (opening[j].isdigit() or opening[j] == "-"):
@@ -2564,8 +2566,18 @@ def _shell_pipelines(opening: str) -> list[list[tuple[int, int]]]:
                 else:
                     i += 1
             continue
+        if opening.startswith("&>>", i):
+            i += 3
+            continue
+        if opening.startswith("&>", i):
+            i += 2
+            continue
         if opening.startswith("&&", i) or opening.startswith("||", i):
             separators.append((i, i + 2, opening[i : i + 2]))
+            i += 2
+            continue
+        if opening.startswith("|&", i):
+            separators.append((i, i + 2, "|"))
             i += 2
             continue
         if ch in ";&|":
@@ -3071,6 +3083,18 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
             "      - run: |\n          cat <<'DOC' > notes.txt; \"bash\" -c true\n"
             "          {command}\n          DOC",
             False,
+        ),
+        (
+            "      - run: |\n          bash &> log <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          bash &>> log <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'EOF' |& bash\n          {command}\n          EOF",
+            True,
         ),
     ],
 )
