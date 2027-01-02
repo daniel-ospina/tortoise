@@ -748,17 +748,17 @@ def plan(
             )
         elif engage and runner in armable and not in_arm:
             # ⛔ THE CAP IS REPORTED, NOT SILENTLY APPLIED. A runner left unarmed because lower ids
-            # hold the slots is the ruling working; a runner still carrying the label from an
-            # earlier, wider arm is capacity somebody already committed. Both are named, so the
-            # residual cannot read as a clean pool — and widening it is the #10912 reopen, not
-            # something this verb may decide.
+            # hold the slots is the configured bound working (the default `all` arms every eligible
+            # runner — owner ruling 2026-11-18, agent-infra#4085); a runner still carrying the label
+            # from an earlier, wider arm is capacity somebody already committed. Both are named, so
+            # the residual cannot read as a clean pool.
             result.over_cap[runner.name] = (
                 f"is beyond the engaging-arm cap ({cap}) the gate that owns "
-                f"{FALLBACK_LABEL!r} applies ({ARM_CAP_ENV}, OWNER RULING 2026-11-02 — "
-                f"daniel-ospina/tortoise#9878); it "
+                f"{FALLBACK_LABEL!r} applies ({ARM_CAP_ENV}, default `all` — owner ruling "
+                f"2026-11-18, agent-infra#4085); it "
                 + ("keeps the label it already carries — removing it is `--disengage`"
                    if runner.serves_fallback
-                   else "is not armed; widening the arm is the #10912 reopen, never a lane edit")
+                   else f"is not armed; widen the arm by raising {ARM_CAP_ENV} or setting it to `all`")
             )
         if engage and not strip_non_x64 and runner.host == HOST_LABEL_ARM64 and runner.serves_fallback:
             # ⛔ THE STRIP IS NOT OURS TO PERFORM BY DEFAULT. Removing `ubuntu-latest` from a

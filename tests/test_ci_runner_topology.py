@@ -1363,6 +1363,14 @@ def test_unbounded_engage(monkeypatch, value):
     assert not pending.over_cap
 
 
+def test_the_cap_lever_name_and_default_are_pinned():
+    """Pinned without the gate: every other test reads `topo.ARM_CAP_ENV`, so a rename of the
+    lever would pass them all while silently diverging from the gate's own variable.
+    """
+    assert topo.ARM_CAP_ENV == "CI_GATE_FALLBACK_ARM_MAX"
+    assert topo.ARM_CAP_DEFAULT == "all"
+
+
 @pytest.mark.skipif(
     not (REPO_ROOT / "scripts" / "ci_runner_gate.sh").is_file(),
     reason="agent-infra scripts are not materialised here (`tools/link_agent_infra_scripts.py`)",
@@ -1374,8 +1382,6 @@ def test_the_cap_string_matches_the_gate_it_mirrors():
     assignment is exact enough to fail when either side renames the lever.
     """
     gate = (REPO_ROOT / "scripts" / "ci_runner_gate.sh").read_text()
-    assert topo.ARM_CAP_ENV == "CI_GATE_FALLBACK_ARM_MAX"
-    assert topo.ARM_CAP_DEFAULT == "all"
     assert 'FALLBACK_ARM_MAX="${CI_GATE_FALLBACK_ARM_MAX:-all}"' in gate, (
         "the gate no longer declares the cap this tool mirrors — re-read #9878 before changing "
         "either side"
