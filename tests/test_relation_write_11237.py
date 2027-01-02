@@ -1263,7 +1263,17 @@ def test_multi_kind_conflicting_orientations_abstain():
         ("participatesIn", ["core:meeting", "core:team"], ["core:meeting", "core:team"]),
     ):
         edge = _multi_kind_plan(predicate, left, right)
-        assert (edge.src_id, edge.dst_id, edge.orientation) == ("obj-e", "obj-t", None)
+        assert (edge.predicate, edge.src_id, edge.dst_id, edge.orientation) == (
+            predicate, "obj-e", "obj-t", None)
+
+    edges, drops = plan_relation_edges(
+        [{"src": "A", "dst": "B", "predicate": "partOf"}],
+        {"A": [("a", "dev:issue"), ("a", "dev:theme")],
+         "B": [("b", "dev:epic")]},
+    )
+    assert not edges
+    drop, = drops
+    assert drop.predicate == "partOf"
 
 
 def test_multi_kind_fallbacks_reverse_only_on_matching_pairs(monkeypatch):

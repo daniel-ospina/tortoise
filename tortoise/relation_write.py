@@ -2146,7 +2146,8 @@ def plan_relation_edges(
         # spelling ambiguity are never guessed through — the plan falls through
         # to the story's own verb.
         planned = []
-        if declared_edges:
+        # A forward-only hierarchy lookup cannot settle competing orientations.
+        if declared_edges and len(matches) <= 1:
             _src_spellings = _declared_kind_spellings(src_kinds, declared_edges)
             _dst_spellings = _declared_kind_spellings(dst_kinds, declared_edges)
             # Which declared kind PAIRS these candidates denote — read from the
