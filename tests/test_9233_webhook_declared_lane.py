@@ -1202,85 +1202,87 @@ def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
 
 
 #: What a statement block DOES to the refusing exception. `raises`: every path
-#: re-raises it bare. `exits`: no path re-raises it, but every path leaves the
-#: handler (so nothing after the block is reachable). `may_continue`: some path
-#: can fall through and finish the handler normally — the swallow shape.
-_RAISES = "raises"
-_EXITS = "exits"
-_MAY_CONTINUE = "may_continue"
+#: The reachable TERMINATIONS of a block, as a set — one term per path.
+#: `"raise"`: that path re-raises the refusal bare. `"exit"`: that path leaves the
+#: handler without propagating it (`break`/`return`/`continue`/`raise OtherError`)
+#: — the swallow. `"fall"`: that path reaches the end of the block and the handler
+#: completes normally — also the swallow.
+_RAISE_T = "raise"
+_EXIT_T = "exit"
+_FALL_T = "fall"
 
 
-def _block_outcome(stmts) -> str:
-    """Outcome of a statement list, in execution order.
+def _block_terms(stmts) -> frozenset[str]:
+    """The set of reachable terminations of a statement list, in order.
 
-    PATH-SENSITIVE on purpose: a bare `raise` is only a re-raise when control
-    actually REACHES it, and when EVERY path through the handler reaches one.
-    A `break`/`return`/`continue` (or a `raise OtherError`) before the raise
-    exits first, and an `if flag: raise` with no `else` completes normally on
-    the false path — both scatter the refusal (#18130 review: `break` inserted
-    before the schema handler's bare raise left the index unbuilt while this
-    pin still called the handler armed).
+    PATH-SENSITIVE on purpose: a bare `raise` re-raises only when control
+    actually REACHES it, and the handler is armed only when EVERY path through
+    it does. A set (not a single outcome) is what makes a CONDITIONAL exit
+    visible: `if flag: break` followed by `raise` terminates in `{"exit",
+    "raise"}` — one path scatters the refusal — so the handler is unarmed
+    (#18130 review: a `break` before the schema handler's bare raise left the
+    index unbuilt while this pin still called the handler armed).
     """
+    cur: frozenset[str] = frozenset({_FALL_T})
     for stmt in stmts:
-        outcome = _stmt_outcome(stmt)
-        if outcome != _MAY_CONTINUE:
-            return outcome
-    return _MAY_CONTINUE
+        if _FALL_T not in cur:
+            break                  # nothing after this statement is reachable
+        cur = (cur - {_FALL_T}) | _stmt_terms(stmt)
+    return cur
 
 
-def _stmt_outcome(stmt) -> str:
+def _stmt_terms(stmt) -> frozenset[str]:
     if isinstance(stmt, ast.Raise):
         if stmt.exc is None and stmt.cause is None:
-            return _RAISES
-        return _EXITS            # `raise OtherError` replaces the refusal
+            return frozenset({_RAISE_T})
+        return frozenset({_EXIT_T})   # `raise OtherError` replaces the refusal
     if isinstance(stmt, ast.Return | ast.Break | ast.Continue):
-        return _EXITS
+        return frozenset({_EXIT_T})
     if isinstance(stmt, ast.If):
         # No `else` means the false path falls through to the next statement.
-        return _combine_outcomes(
-            _block_outcome(stmt.body),
-            _block_outcome(stmt.orelse) if stmt.orelse else _MAY_CONTINUE)
+        return (_block_terms(stmt.body)
+                | (_block_terms(stmt.orelse) if stmt.orelse
+                   else frozenset({_FALL_T})))
     if isinstance(stmt, ast.With | ast.AsyncWith):
-        return _block_outcome(stmt.body)
+        return _block_terms(stmt.body)
     if isinstance(stmt, ast.Match):
-        # Without a wildcard case a non-matching value falls through.
-        has_wildcard = any(
-            isinstance(case.pattern, ast.MatchAs)
-            and case.pattern.pattern is None for case in stmt.cases)
-        if not stmt.cases or not has_wildcard:
-            return _MAY_CONTINUE
-        return _combine_all([_block_outcome(case.body) for case in stmt.cases])
+        # Without an unguarded wildcard case a value can fall through, and a
+        # guarded `case _ if flag` can fail its guard.
+        exhaustive = (stmt.cases
+                      and any(isinstance(c.pattern, ast.MatchAs)
+                              and c.pattern.pattern is None
+                              and c.guard is None for c in stmt.cases)
+                      and not any(c.guard is not None for c in stmt.cases))
+        terms: frozenset[str] = frozenset()
+        for case in stmt.cases:
+            terms |= _block_terms(case.body)
+        return terms if exhaustive else terms | {_FALL_T}
     if isinstance(stmt, ast.Try | ast.TryStar):
-        # A `try` body can raise into its own handlers, and a nested handler's
-        # bare `raise` re-raises THAT inner exception, not this handler's
-        # refusal — so a nested try credits nothing either way.
+        # A `finally` that EXITS discards the in-flight exception (the refusal),
+        # so it overrides whatever the body did; a bare `raise` in `finally`
+        # re-raises the active exception. Otherwise a `try` with handlers or an
+        # `else` can swallow on its own, so it stays fail-closed (unarmed).
+        if stmt.finalbody:
+            fin = _block_terms(stmt.finalbody)
+            if _EXIT_T in fin:
+                return frozenset({_EXIT_T})
+            if fin == frozenset({_RAISE_T}):
+                return frozenset({_RAISE_T})
         if stmt.handlers or stmt.orelse:
-            return _MAY_CONTINUE
-        return _block_outcome(stmt.body)
+            return frozenset({_FALL_T})
+        return _block_terms(stmt.body)
     # Loops may execute zero times or `break` out, and a nested function's
     # `raise` is not this handler's; both credit nothing.
-    return _MAY_CONTINUE
-
-
-def _combine_outcomes(*outcomes: str) -> str:
-    first = outcomes[0]
-    if all(o == first for o in outcomes):
-        return first
-    if all(o in (_RAISES, _EXITS) for o in outcomes):
-        return _EXITS          # every path leaves, but not all re-raise
-    return _MAY_CONTINUE
-
-
-def _combine_all(outcomes: list[str]) -> str:
-    return _combine_outcomes(*outcomes) if outcomes else _MAY_CONTINUE
+    return frozenset({_FALL_T})
 
 
 def _has_bare_raise(stmts) -> bool:
     """Does EVERY path through this handler block reach a bare `raise`?
 
-    `ast.Raise.exc is None and cause is None` is the AST shape of bare `raise`.
+    `ast.Raise.exc is None and cause is None` is the AST shape of bare `raise`;
+    any other termination (`exit` or `fall`) on ANY path makes it unarmed.
     """
-    return _block_outcome(stmts) == _RAISES
+    return _block_terms(stmts) == frozenset({_RAISE_T})
 
 
 def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
@@ -1449,11 +1451,24 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         "DirectCacheWriteRefused):\n return\n raise\n",
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n continue\n raise\n",
+        # a CONDITIONAL exit before the raise swallows it on that path
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  break\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  return\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  raise OtherError\n raise\n",
+        # a `finally` that exits discards the in-flight refusal
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  raise\n finally:\n  return\n",
         # a CONDITIONAL raise does not cover the false path
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n if flag:\n  raise\n",
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n if flag:\n  raise\n else:\n  pass\n",
+        # a guarded wildcard match is not exhaustive
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n match v:\n  case _ if flag:\n   raise\n"
         "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n",
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n logger.warning('swallowed')\n",
@@ -1602,6 +1617,25 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "        if flag:\n"
         "            raise\n")
     assert _swallowing_write_path_handlers(conditional_raise)[0] == ["caller:5"]
+
+    # A CONDITIONAL exit before the arm swallows the refusal on that path.
+    conditional_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        if flag:\n"
+        "            return\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(conditional_exit)[0] == ["caller:5"]
+
+    # `finally` exiting on the way out discards the in-flight refusal.
+    finally_return = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        try:\n"
+        "            raise\n"
+        "        finally:\n"
+        "            return\n")
+    assert _swallowing_write_path_handlers(finally_return)[0] == ["caller:5"]
 
     nested_tuple_arm = ast.parse(
         prefix + "    except ((CoordinationUnavailable, "
