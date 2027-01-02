@@ -1276,6 +1276,13 @@ def test_multi_kind_conflicting_orientations_abstain():
     assert drop.predicate == "partOf"
 
 
+def test_multi_kind_produces_uses_declared_pair_before_voice_fallback():
+    edge = _multi_kind_plan(
+        "produces", ["dev:issue", "dev:epic"], ["dev:issue", "dev:code"])
+    assert (edge.predicate, edge.src_id, edge.dst_id, edge.orientation) == (
+        "hasPart", "obj-e", "obj-t", None)
+
+
 def test_multi_kind_fallbacks_reverse_only_on_matching_pairs(monkeypatch):
     from tortoise import relation_guards
 

@@ -1009,7 +1009,8 @@ def _declared_orientation_match(predicate: str, src_kind: str | None,
                           stated_kinds: tuple[str | None, str | None] | None = None,
                           stated_names: tuple[str | None, str | None] | None = None,
                           pair_names: tuple[str | None, str | None] | None = None,
-                          registry: object = None
+                          registry: object = None,
+                          include_active_voice: bool = True,
                           ) -> tuple[dict | None, str] | None:
     """Return (correction or None, predicate) for a match, None for no match.
 
@@ -1075,6 +1076,8 @@ def _declared_orientation_match(predicate: str, src_kind: str | None,
                  if pred.casefold() == known), None)
         if (canonical_meaning is not None
                 and verdict.outcome != ORIENTATION_AS_ASKED):
+            if not include_active_voice and _produces_is_active(predicate):
+                return None
             # The MEANING's verdict is computed from the STATED order — the
             # extractor already emits the ORIENTED order plus
             # `stated_src`/`stated_dst`, so re-applying a voice rule to the
@@ -1500,7 +1503,7 @@ def _containment_orientation(
 
 def _pair_orientation(
     predicate, src_kind, dst_kind, *, declared_pairs, semantics,
-    stated_names, pair_names, registry, containment_rows,
+    stated_names, pair_names, registry, containment_rows, include_active_voice=True,
 ) -> tuple[dict | None, str] | None:
     """Keep an affirmative unchanged order distinct from a nonmatching pair."""
     if _subject_or_unresolved_ownership_abstain(predicate, src_kind, dst_kind):
@@ -1511,7 +1514,8 @@ def _pair_orientation(
         match = _declared_orientation_match(
             predicate, src_kind, dst_kind, declared_pairs, semantics=semantics,
             stated_kinds=stated, stated_names=stated_names,
-            pair_names=pair_names, registry=registry)
+            pair_names=pair_names, registry=registry,
+            include_active_voice=include_active_voice)
         if match is not None:
             return match
     allow_owned = declared_pairs is not None
@@ -2076,11 +2080,21 @@ def plan_relation_edges(
                     predicate, src_kind, dst_kind, declared_pairs=declared_pairs,
                     semantics=semantics, stated_names=(_guard_src, _guard_dst),
                     pair_names=(src, dst), registry=registry,
-                    containment_rows=containment_rows)
+                    containment_rows=containment_rows, include_active_voice=False)
                 if match is not None:
                     payload, verb = match
                     matches.setdefault((payload is not None, verb), match)
         orientation = None
+        if not matches and _is_produces and _produces_is_active(predicate):
+            # Voice is a fallback for the whole statement, independent of kinds.
+            match = _pair_orientation(
+                predicate, next(iter(src_kinds), None), next(iter(dst_kinds), None),
+                declared_pairs=declared_pairs, semantics=semantics,
+                stated_names=(_guard_src, _guard_dst), pair_names=(src, dst),
+                registry=registry, containment_rows=containment_rows)
+            if match is not None:
+                payload, verb = match
+                matches[(payload is not None, verb)] = match
         if len(matches) == 1:
             orientation, predicate = next(iter(matches.values()))
             if orientation is not None:
