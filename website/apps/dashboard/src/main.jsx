@@ -5019,12 +5019,13 @@ function claimIntentInFlight() {
   }
 
   // Back can restore the outgoing document, including its disabled buttons.
+  // The `tt_checkout_org` pin is deliberately kept: a Back then Forward through
+  // Stripe completes payment in this still-open tab, and the returning
+  // `?session_id=…` read needs the workspace the checkout was started for
+  // (the poll already ignores a pin that is not the current workspace).
   React.useEffect(() => {
     const restore = event => {
-      if (event.persisted) {
-        clearCheckoutOrg()
-        setCheckoutPending(false)
-      }
+      if (event.persisted) setCheckoutPending(false)
     }
     window.addEventListener('pageshow', restore)
     return () => window.removeEventListener('pageshow', restore)

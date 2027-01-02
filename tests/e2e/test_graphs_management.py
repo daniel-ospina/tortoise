@@ -443,6 +443,9 @@ def test_back_from_checkout_reenables_upgrade(page: Page) -> None:
     expect(page.locator("section").get_by_role("button", name="Opening checkout…")).to_be_disabled()
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
     expect(upgrade).to_be_enabled()
+    # The workspace pin survives the Back so a Forward-completed checkout still
+    # returns to the workspace it was started for.
+    assert page.evaluate("window.sessionStorage.getItem('tt_checkout_org')") == ORG_ID
 
 
 def test_cancelled_checkout_returns_to_billing_with_upgrade_ready(page: Page) -> None:
