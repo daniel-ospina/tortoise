@@ -115,6 +115,8 @@ class FakeTrello:
         # (possibly malformed) 200 payload.
         self.probe_errors: dict[str, Exception] = {}
         self.probe_raw: dict[str, object] = {}
+        # Fault injection for token validation on /members/me.
+        self.member_error: Exception | None = None
         self.calls: list[tuple[str, dict]] = []
 
     def __call__(self, method, path, params):
@@ -123,6 +125,8 @@ class FakeTrello:
             raise TrelloAPIError("trello_auth_failed", status=401,
                                  permanent=True)
         if path == "/members/me":
+            if self.member_error is not None:
+                raise self.member_error
             return dict(self.member)
         if path == "/members/me/boards":
             return [dict(b) for b in self.boards]
@@ -931,6 +935,35 @@ def test_probe_errors_map_to_sync_retryable_or_permanent(sdk) -> None:
     with pytest.raises(SyncRetryableError):
         adapter.poll_events(connector=connector, cursor=cursor,
                             credential="tok-1")
+
+
+def test_probe_revoked_token_with_card_deny_parks_connector(sdk) -> None:
+    """A per-card 401/403 re-validates the token: when the token itself is
+    revoked the validation call must raise and park the connector, not keep
+    the card alive silently."""
+    fake = FakeTrello(cards=[_card(), _card("card2")])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID]})
+    adapter = TrelloConnector(
+        config={"api_key": "unused", "token": "unused"},
+        transport=fake, clock=lambda: T0)
+    worker = ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-trello",
+        adapters={"trello": adapter}, clock=lambda: T0)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor = cp.tables["connectors"][0]["sync_cursor"]
+
+    fake.cards = [_card("card2")]
+    fake.probe_errors["card1"] = TrelloAPIError(
+        "trello_auth_failed", status=401, permanent=True)
+    fake.member_error = TrelloAPIError(
+        "trello_auth_failed", status=401, permanent=True)
+    me_calls = len([p for p, _ in fake.calls if p == "/members/me"])
+    with pytest.raises(SyncPermanentError):
+        adapter.poll_events(
+            connector={"config": {"board_ids": [BOARD_ID]}},
+            cursor=cursor, credential="tok-1")
+    assert len([p for p, _ in fake.calls if p == "/members/me"]) == me_calls + 1
 
 
 def test_cursorless_replay_carries_event_kind_and_signature(sdk) -> None:
