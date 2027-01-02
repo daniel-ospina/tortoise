@@ -15297,7 +15297,7 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     `edges_remaining_at_old` is the complementary count — the edges incident to
     old that the write neither repoints nor removes (e.g. `related`, `TAGGED`,
     an inbound `CORRECTS`, an `alreadyDecided` operator edge, or a direct
-    IMPL/NAND whose far endpoint carries none of the four epistemic labels and
+    IMPL/NAND whose far endpoint lacks an id or an epistemic label and
     is therefore preserved at old by the writer — all reported via
     `edges_kept_attached`). Without it a caller cannot read the residual blast
     radius from any field. The `CORRECTS` edge the write ADDS is not included
@@ -15686,8 +15686,8 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     # repoint MERGE anchors on the label that ACTUALLY resolved each endpoint
     # (#8622 / #7902): a direct IMPL/NAND may connect ANY two of
     # :Point/:Subject/:Object/:Event (owner ruling #7813), so a far endpoint
-    # carrying any of the four is transferred to the successor. A far endpoint
-    # with NONE of them cannot be re-anchored, and since #18001 the writer
+    # also needs a usable id. Without both, it cannot be re-anchored,
+    # and since #18001 the writer
     # PRESERVES that old edge (no delete, no repoint descriptor) — reported as
     # kept_attached / still remaining at old, not dropped.
     seen_direct: set = set()
@@ -15723,7 +15723,7 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
                 handled_old_edge_ids.add(rid)
                 dropped.append({"type": rtype, "other": tid,
                                 "reason": "far endpoint IS the successor — delete-only"})
-            elif not (set(t_labels or ()) & set(EPISTEMIC_LABELS)):
+            elif tid in (None, "") or not (set(t_labels or ()) & set(EPISTEMIC_LABELS)):
                 # #8622: the writer transferred this edge before #8622 only
                 # when the far endpoint was a :Point. It now resolves the
                 # label that carries an epistemic endpoint and transfers it —
@@ -15736,9 +15736,11 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
                     "type": rtype,
                     "from": old_id if direction == "out" else tid,
                     "to": tid if direction == "out" else old_id,
-                    "reason": "far endpoint carries none of "
-                              ":Point/:Subject/:Object/:Event — the repoint "
-                              "cannot be anchored; old edge preserved",
+                    "reason": ("repoint cannot be anchored; old edge preserved"
+                               if tid in (None, "") else
+                               "far endpoint carries none of "
+                               ":Point/:Subject/:Object/:Event — the repoint "
+                               "cannot be anchored; old edge preserved"),
                 })
             else:
                 handled_old_edge_ids.add(rid)

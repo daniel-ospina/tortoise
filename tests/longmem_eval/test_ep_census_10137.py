@@ -21,7 +21,7 @@ catch a wrong predicate, epsilon or neutral mean that the stub-based coverage in
 The three graphs are the #10137 populations, measured on the issue:
 
 1. drafts only, no operator — EP can never reach a claim (structural);
-2. IMPL over the uniform priors — COVERED (every claim stamped) and yet every
+2. mutual coherence over uniform priors — COVERED (every claim stamped) and yet every
    posterior is exactly ``0.50``, the uniform prior being that model's fixed
    point. This is the "covered but inert" shape the issue does not name, and
    the one a "belief-activated" claim could be published from;
@@ -67,14 +67,15 @@ def _claim(sdk: TortoiseSDK, content: str, *, status: str = "live") -> str:
                             status=status)["id"]
 
 
-def _impl_pair(sdk: TortoiseSDK) -> tuple[str, str, str]:
-    """Two IMPL operators over three live claims, no source evidence: the
-    uniform ``Beta(1,1)`` priors are the model's fixed point."""
+def _coherence_pair(sdk: TortoiseSDK) -> tuple[str, str, str]:
+    """Mutual coherence sends weight * (mean - 0.5) in both directions.
+    Uniform claims stay neutral, whereas IMPL supports even at 0.5.
+    """
     a = _claim(sdk, "conclusion A")
     b = _claim(sdk, "premise B")
     c = _claim(sdk, "premise C")
-    sdk._create_operator("IMPL", b, [a])
-    sdk._create_operator("IMPL", c, [a])
+    sdk._create_operator("coherence", b, [a], direction="<->")
+    sdk._create_operator("coherence", c, [a], direction="<->")
     return a, b, c
 
 
@@ -117,7 +118,7 @@ def test_operatorless_graph_is_structural_and_diagnosed(sdk):
 def test_covered_graph_over_uniform_priors_reads_zero_off_neutral(sdk):
     """The shape that makes ``questions_with_ep / questions`` insufficient:
     every claim carries a posterior, every posterior is the neutral 0.50."""
-    _impl_pair(sdk)
+    _coherence_pair(sdk)
     _claim(sdk, "unrelated draft", status="draft")
 
     manifest = _manifest_of(sdk)
@@ -154,7 +155,7 @@ def test_covered_graph_over_uniform_priors_reads_zero_off_neutral(sdk):
 def test_a_real_source_baseline_moves_the_census(sdk):
     """The census is not hard-wired to zero: the same graph with a source
     baseline moves all three claims off the neutral mean."""
-    _, b, _c = _impl_pair(sdk)
+    _, b, _c = _coherence_pair(sdk)
     sdk._set_point_baseline(b, 6.0, 2.0)
 
     manifest = _manifest_of(sdk)
@@ -460,7 +461,7 @@ def test_the_census_agrees_with_the_canonical_read(sdk):
     a wrong epsilon or a wrong neutral mean all still passed. Here the rows
     come from a hand-written Cypher query and the arithmetic from this test.
     """
-    a, b, c = _impl_pair(sdk)
+    a, b, c = _coherence_pair(sdk)
     sdk._set_point_baseline(b, 6.0, 2.0)
     manifest = _manifest_of(sdk)
 

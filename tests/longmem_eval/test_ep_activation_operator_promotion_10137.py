@@ -30,7 +30,7 @@ so the belief layer contributed nothing while the graph held both the evidence
 and the operator that should carry it. After the fix::
 
     operators: 1, factors: 1, no_op_reason: None
-    conclusion posterior (1.5714, 1.0717)  confidence 0.5945
+    conclusion confidence above its neutral prior
 
 The assertions below are on that OBSERVABLE — the conclusion claim's persisted
 confidence — not on the query text, so a different route to the same wiring
@@ -41,6 +41,7 @@ Hermetic embedded harness (``tests/test_dream_noop_3139.py`` pattern): a temp
 """
 from __future__ import annotations
 
+import math
 import shutil
 import sys
 import tempfile
@@ -53,13 +54,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from tools.longmem_eval import ep_activation as epa  # noqa: E402, RUF100
 from tortoise.sdk import TortoiseSDK  # noqa: E402, RUF100
 
-#: A real move is >= 0.03 (#10137's own calibration: an IMPL over the uniform
-#: prior lands ~1.9e-15 from neutral, a genuine contribution 0.03+).
-_REAL_MOVE = 0.03
-#: The measured confidence the evidenced premise pushes its conclusion to. Pinned
-#: so a silent change to the IMPL message math surfaces here rather than as a
-#: shifted benchmark number.
-_CONCLUSION_CONFIDENCE = 0.5945
+# Tilted-Beta IMPL applies weight 4 to the premise mean. For a uniform
+# conclusion the density is proportional to exp(tilt * x) on [0, 1].
+# Its mean is the log derivative of (exp(tilt) - 1) / tilt.
+_TILT = 4.0 * (6.0 / (6.0 + 2.0))
+_CONCLUSION_CONFIDENCE = 1 / (1 - math.exp(-_TILT)) - 1 / _TILT
 
 
 @pytest.fixture
@@ -112,7 +111,7 @@ def _assert_contributed(sdk, manifest, conclusion, oid) -> None:
         "the conclusion claim is still UNMEASURED after an operator over live "
         "claims was activated — the belief layer contributed nothing (#10137)"
     )
-    assert conf > 0.5 + _REAL_MOVE, (
+    assert conf > 0.5 + 0.03, (
         f"the conclusion reads {conf!r}; its evidenced premise (0.75) should "
         "have pushed it above the neutral prior"
     )

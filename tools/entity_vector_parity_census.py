@@ -925,8 +925,8 @@ def render(report: dict, graph_name: str) -> str:
     elif not report["ready"]:
         lines.append(
             f"VERDICT: PARITY holds on {scope}, but a strip is still REFUSED by the "
-            "WRITE GATE (see the blocked lines above): the graph fold still writes "
-            "some of these labels, so a strip would be undone by the next write")
+            "WRITE GATE (see the blocked lines above for each refusing or unevaluated "
+            "gate).")
     else:
         lines.append(
             f"VERDICT: PARITY on {scope} — the record holds a readable vector for "
