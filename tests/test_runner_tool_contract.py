@@ -48,7 +48,7 @@ import shutil
 import subprocess
 import tarfile
 import tokenize
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -2579,6 +2579,7 @@ def _command_segments(code: str):
 
 
 _SHELL_FD_PATHS = {"/dev/stdin": "0", "/dev/stdout": "1", "/dev/stderr": "2"}
+_SHELL_FD_PATH = re.compile(r"/(?:dev/fd|proc/(?:self|thread-self)/fd)/([0-9]+)")
 
 
 def _redirected_shell_fds(command: str) -> set[str]:
@@ -2600,9 +2601,11 @@ def _redirected_shell_fds(command: str) -> set[str]:
         descriptor = target.removesuffix("-") if operator in {"<&", ">&"} else ""
         duplicate = descriptor.isascii() and descriptor.isdecimal()
         if not duplicate:
-            descriptor = _SHELL_FD_PATHS.get(target, "")
-            if target.startswith("/dev/fd/"):
-                descriptor = target.removeprefix("/dev/fd/")
+            path = str(PurePosixPath(target))
+            if path.startswith("//"):
+                path = path[1:]
+            match = _SHELL_FD_PATH.fullmatch(path)
+            descriptor = match[1] if match else _SHELL_FD_PATHS.get(path, "")
         if descriptor.isascii() and descriptor.isdecimal():
             descriptor = descriptor.lstrip("0") or "0"
             sources[fd] = sources.get(descriptor, descriptor)
@@ -3461,6 +3464,14 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         ),
         (
             "      - run: |\n          cat <<'DOC' >& /dev/stdout | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >/proc/self/fd/1 | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' > /dev//stdout | bash\n          {command}\n          DOC",
             True,
         ),
         (
