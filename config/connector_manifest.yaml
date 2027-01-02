@@ -54,6 +54,23 @@ connectors:
       limit: 100
       days: 30
 
+  trello:
+    name: "Trello Boards, Lists & Cards"
+    module: "tortoise.connectors.trello"
+    class: "TrelloConnector"
+    # active: false keeps connector_loader from instantiating an ambient env
+    # poller (same convention as slack/linear). Tenant syncs run through the
+    # #2639/#7881 sync worker, which registers TrelloConnector as the 'trello'
+    # event adapter; the hosted /v1/connectors/trello/connect endpoint stores
+    # the encrypted api_key+token credential on the connector row.
+    active: false
+    config:
+      api_key: ""  # Set TRELLO_API_KEY env var (public app key)
+      token: ""  # Set TRELLO_TOKEN env var; tenant tokens live encrypted on the connector row
+      board_ids: []  # empty = mirror every open board visible to the token
+      limit: 1000  # board cards / actions page size (Trello max 1000)
+      include_comments: true
+
   supabase_org:
     name: "Supabase Org Data → Tortoise"
     module: "connectors.supabase_org"
