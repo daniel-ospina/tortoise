@@ -633,7 +633,7 @@ def _carry_trello_event_kind(proj: Any,
                 new_kind, new_ended = _TRELLO_CARD_RESTORED, None
         elif incoming_closed:
             new_kind = _TRELLO_CARD_ARCHIVED
-            new_ended = raw.get("endedAt") or existing_ended
+            new_ended = existing_ended or raw.get("endedAt")
         elif existing_ended_set:
             new_kind, new_ended = _TRELLO_CARD_RESTORED, None
         else:

@@ -67330,7 +67330,8 @@ async def connect_trello_connector(
             token=body.token)
 
     try:
-        member = await _cp_offload(_validate, op="trello_validate_token")
+        member = await _cp_offload(_validate, op="trello_validate_token",
+                                   pool="oauth")
     except TrelloAPIError as exc:
         if exc.code == "trello_auth_failed":
             raise HTTPException(
@@ -67407,13 +67408,14 @@ async def connect_trello_connector(
         return row, sync_job
 
     try:
-        row, sync_job = await _cp_offload(_upsert, op="trello_connector_upsert")
+        row, sync_job = await _cp_offload(_upsert, op="trello_connector_upsert",
+                                          pool="oauth")
     except RuntimeError as exc:
         if "HTTP 409" in str(exc):
             # Lost a concurrent create race: the row now exists, rotate it.
             try:
                 row, sync_job = await _cp_offload(
-                    _upsert, op="trello_connector_upsert")
+                    _upsert, op="trello_connector_upsert", pool="oauth")
             except RuntimeError:
                 raise HTTPException(
                     status_code=409, detail="A connector was created concurrently; retry") from None
@@ -67459,7 +67461,8 @@ async def list_trello_boards(
             token=body.token, include_closed=body.include_closed)
 
     try:
-        boards = await _cp_offload(_list, op="trello_list_boards")
+        boards = await _cp_offload(_list, op="trello_list_boards",
+                                   pool="oauth")
     except TrelloAPIError as exc:
         if exc.code == "trello_auth_failed":
             raise HTTPException(

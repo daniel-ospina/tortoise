@@ -329,6 +329,11 @@ def test_board_card_pagination_walks_pages_and_has_a_loop_guard() -> None:
     assert "before" not in card_calls[0][1]
     assert card_calls[1][1]["before"] == "card1"
     assert card_calls[0][1]["limit"] == 2
+    # `before` is a creation-time filter, so the walk must ask for reverse-id
+    # order (Trello's only documented sort on this endpoint, default `none`).
+    # Under the default the page can skip cards past the limit and still look
+    # complete to the deletion diff.
+    assert {call[1]["sort"] for call in card_calls} == {"-id"}
 
     # An upstream that ignores `before` must not loop forever.
     looping = FakeTrello(cards=cards, ignore_before=True)
@@ -686,6 +691,26 @@ def test_cursorless_replay_reconciles_event_kind_with_current_state(sdk) -> None
         "MATCH (e:Event {eventId:'trello-card-card1'}) "
         "RETURN e.eventKind, e.endedAt").result_set[0])
     assert row == ["trello.card.archived", archived_at]
+
+    # Edited WHILE archived (cursor intact) → updated + a fresh endedAt; a
+    # later cursor-less replay must keep THAT instant, not the replay's now.
+    now["t"] = T0.replace(day=18)
+    fake.cards = [_card(name="Edited while archived", list_id=LIST_DOING,
+                        closed=True)]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    edited = list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0])
+    assert edited[0] == "trello.card.updated" and edited[1]
+    now["t"] = T0.replace(day=20)
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0]) == [
+            "trello.card.archived", edited[1]]
 
     # Restored while cursor is lost: Event becomes restored/open, not archived.
     now["t"] = T0.replace(day=24)

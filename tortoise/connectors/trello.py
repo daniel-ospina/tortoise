@@ -771,6 +771,13 @@ class TrelloConnector:
             params: dict[str, Any] = {
                 "fields": _CARD_FIELDS,
                 "filter": "all",
+                # `before` is a CREATION-TIME filter, so the walk needs the one
+                # ordering Trello documents that is coherent with it: `-id`
+                # reverse-id (newest first). The default `none` follows board
+                # order, where page 2 can silently skip cards past the limit —
+                # and a short page then reads as a COMPLETE scan, tombstoning
+                # live WorkItems.
+                "sort": "-id",
                 "limit": page_limit,
                 "checklists": "all",
                 "checkItems": "all",
