@@ -503,7 +503,7 @@ function SetupGuideCard({ state, loading, onResume }) {
       <div className="card">
         <div className="card-val">—</div>
         <div className="card-label">Setup guide</div>
-        <div className="setup-guide-degraded dim">Couldn't load setup status — refresh to retry.</div>
+        <div className="setup-guide-degraded dim">Couldn't load setup status. Refresh to retry.</div>
       </div>
     )
   }
@@ -512,7 +512,7 @@ function SetupGuideCard({ state, loading, onResume }) {
       <div className="card">
         <div className="card-val">Unavailable</div>
         <div className="card-label">Setup guide</div>
-        <div className="setup-guide-degraded dim">Graph read failed — retry shortly</div>
+        <div className="setup-guide-degraded dim">Graph read failed. Retry shortly</div>
       </div>
     )
   }
@@ -527,10 +527,10 @@ function SetupGuideCard({ state, loading, onResume }) {
   return (
     <div className="card setup-guide-card">
       <div className="card-val">{g.done}/{g.total}</div>
-      <div className="card-label">Setup guide{g.currentStep ? ` · next: ${g.rows.find((r) => r.id === g.currentStep)?.label || g.currentStep}` : ''}</div>
+      <div className="card-label">Setup finishes automatically when you start using Tortoise.</div>
       <ul className="setup-guide-rows">
         {g.rows.map((r) => (
-          <li key={r.id} className={r.done ? 'done' : ''} aria-label={`${r.label}${r.done ? ' — done' : ''}`}>
+          <li key={r.id} className={r.done ? 'done' : ''} aria-label={`${r.label}${r.done ? ', done' : ''}`}>
             {r.done ? '✓ ' : '· '}{r.label}{r.counted ? '' : ' (info)'}
           </li>
         ))}

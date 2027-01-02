@@ -84,12 +84,14 @@ from tortoise.analytics import (  # #528 server analytics (fail-safe, no-op with
     ATTRIBUTION_QUESTION_VERSION,
     ATTRIBUTION_SOURCE_LABELS,
     api_key_created,
+    capability_used,
     first_api_call,
     first_api_call_pending,
     onboarding_attribution_answered,
     onboarding_attribution_shown,
     onboarding_attribution_skipped,
     onboarding_decide_complete,
+    onboarding_first_use,
     onboarding_seed_complete,
     plan_upgraded,
     subscription_started,
@@ -24664,6 +24666,10 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     # `_maybe_file_harness_connected` runs sync FalkorDB I/O — calling it
     # inline would re-open the #3718 "no sync I/O on the loop" invariant the
     # `asyncio.to_thread` write above exists to hold.
+    if _credential_is_agent(org) or org.get("graph_id"):
+        capability_used(org["org_id"], "memory_capture", "api")
+    else:
+        await _observe_workspace_use(org["org_id"], "memory_capture")
     if _credential_is_agent(org) and not org.get("graph_id"):
         try:
             await run_control_plane_call(
@@ -27301,6 +27307,8 @@ async def search(q: str, limit: int = Query(10, ge=1, le=100), org: dict = Depen
             response["status"] = status_out["status"]
         if _residency_on and "residency" in status_out:
             response["residency"] = status_out["residency"]
+    if out and q.strip():
+        capability_used(org["org_id"], "memory_recall", "api")
     return response
 
 
@@ -36292,6 +36300,14 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         if failures:
             warnings.append(_journal_write_failure_warning(failures))
         tenant = _resolve_record_tenant(org)
+        # Durable transcripts count even if their graph projection is deferred.
+        if (not recovery and not session_existed and _turn_texts
+                and _capture_write["session_recorded"]):
+            surface = "mcp" if request is None else "api"
+            if org.get("graph_id"):
+                capability_used(org["org_id"], "session_save", surface)
+            else:
+                await _observe_workspace_use(org["org_id"], "session_save", surface=surface)
         # Partial keeps intake's staged body retryable. There is no async
         # extraction task to acknowledge or mark as in flight.
         return _build_write_verb(
@@ -37274,7 +37290,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         #       Session vanished in that window.
         # Normal replays (session present throughout) are unaffected: the receipt
         # lands and stays (T1-P12 convergence preserved).
-        def _session_alive() -> bool:
+        def _session_alive() -> bool | None:
             try:
                 rows = proj.g.query(
                     "MATCH (s:Session {id:$sid}) RETURN count(s)",
@@ -37283,8 +37299,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 return bool(rows) and int(rows[0][0]) > 0
             except Exception:
                 # graph read failed — do not skip/clear a receipt on a failed
-                # read (fail-open: the receipt follows the committed capture).
-                return True
+                # read (fail-open for the receipt, never evidence of real use).
+                return None
 
         def _sweep_orphaned_writes() -> None:
             """Best-effort removal of the nodes THIS capture wrote after the
@@ -37450,6 +37466,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # A historical recovery preserves the original capture receipt: writing
         # a fresh timestamp would reactivate a harness the user turned off. It
         # still runs the session-alive re-check and orphan sweep below.
+        saved_session = False
         alive_now = await _run_off_loop_fail_open(_session_alive)
         if alive_now is _DISPATCH_FAILED:
             # FAIL-OPEN IN THE SAME DIRECTION AS A FAILED READ: the receipt follows
@@ -37458,7 +37475,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 "capture receipt probe did not complete (dispatch failed or the "
                 "probe raised; fail-open: the receipt is retained)")
             alive_now = True
-        if alive_now:
+        if alive_now is not False:
             try:
                 # #4625: write-only — the return is discarded here, and this is
                 # the per-capture hot path (see ``_update_onboarding_state``).
@@ -37496,6 +37513,11 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                     "session capture receipt write failed (non-fatal)")
             else:
                 still_alive = await _run_off_loop_fail_open(_session_alive)
+                saved_session = (still_alive is True and not recovery
+                                 and not session_existed and bool(_turn_texts))
+                if saved_session:
+                    capability_used(org["org_id"], "session_save",
+                                    "mcp" if request is None else "api")
                 if still_alive is _DISPATCH_FAILED:
                     # A failed probe must NOT be read as "the session is gone":
                     # compensation on a failed dispatch would delete a live
@@ -37505,7 +37527,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                         "failed or the re-check raised; fail-open: the receipt is "
                         "retained)")
                     still_alive = True
-                if not still_alive:
+                if still_alive is False:
                     # The delete won between the pre-check and the receipt PATCH
                     # — compensate (the response still 200s; the capture itself
                     # was valid). Bucket-aware like the delete-side recompute:
@@ -37740,6 +37762,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # guard. The attach is resolved HERE, not on the loop: this closure
                 # runs on the capture pool, where the cold open belongs (#7500).
                 default_proj = completion_sdk._get_proj()
+                _preserve_legacy_completion(default_proj, org["org_id"], legacy_mirror)
                 created = bool(_os.write_completed_step(
                     default_proj, org["org_id"], "capture-disclosed",
                     status_from_mirror=legacy_mirror)["created"])
@@ -37748,7 +37771,11 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
                 # construct a store path (#7500 — see `_maybe_apply_completion`'s
                 # docstring). The capture's `proj` is NOT a substitute: it is the
                 # capture graph (see the block above).
-                _maybe_apply_completion(org["org_id"], sdk=completion_sdk)
+                if saved_session:
+                    _record_first_use(default_proj, org["org_id"], "session_save",
+                                      legacy=legacy_mirror, sdk=completion_sdk)
+                else:
+                    _maybe_apply_completion(org["org_id"], sdk=completion_sdk)
                 return created
 
             first_capture = False if completion_sdk is None else await _run_off_loop(
@@ -59166,7 +59193,7 @@ def _emit_context_injection_telemetry(
     org: dict, *, surface: str, result: object, latency_ms: int,
     session_id: str | None = None, turn_index: int | None = None,
     strategy: str | None = None,
-    surfaced_scores: dict | None = None,
+    surfaced_scores: dict | None = None, manual: bool = False,
 ) -> None:
     """Schedule best-effort injection telemetry off the request path (#17224).
 
@@ -59181,6 +59208,9 @@ def _emit_context_injection_telemetry(
             ids = _mf.surfaced_ids_from_volunteer(result)
         degraded = (result.get("degraded_reason")
                     if isinstance(result, dict) else None)
+        if ids and not degraded:
+            capability_used(org.get("org_id"), "memory_recall" if manual else "auto_injection",
+                            "api" if manual else "hook")
         _mf.emit_injection_event(
             _mf.resolve_tenant(org),
             surface=surface,
@@ -59251,7 +59281,7 @@ async def session_context(
     _emit_context_injection_telemetry(
         org, surface="session_digest", result=result,
         latency_ms=int((_time.monotonic() - t0) * 1000),
-        session_id=session_id, strategy="session_digest")
+        session_id=session_id, strategy="session_digest", manual=intent == "manual")
     return result
 
 
@@ -60641,6 +60671,63 @@ def _maybe_apply_completion(org_id: str, *, sdk=None) -> bool:
         return False
 
 
+def _preserve_legacy_completion(proj, org_id: str, legacy: bool) -> None:
+    """A genuine write adds agent steps that end the legacy fallback.
+    Preserve an existing completion before those steps mask its evidence.
+    """
+    if not legacy:
+        return
+    node = _os.read_onboarding_node(proj, org_id)
+    if (node and node.get("status") == _os.STATUS_ACTIVE
+            and _os.resolve_wire_completion(_os.STATUS_ACTIVE, legacy,
+                                            _os.completed_steps(proj, org_id))):
+        _os.write_status(proj, org_id, _os.STATUS_COMPLETE)
+
+
+def _record_first_use(proj, org_id: str, source: str, *, legacy: bool,
+                      sdk=None) -> bool:
+    """Only post-commit observers may create this edge. Retry the gate even
+    on replay in case a previous status write failed after the edge landed.
+    """
+    # An existing completion must not enter today's activation cohort.
+    if sdk is not None:
+        node = _os.read_onboarding_node(proj, org_id)
+        if node and node.get("status") == _os.STATUS_COMPLETE:
+            return False
+        if legacy and _os.resolve_wire_completion(
+                (node or {}).get("status"), legacy, _os.completed_steps(proj, org_id)):
+            return False
+    step = "first-use-observed"
+    if _os.write_completed_step(proj, org_id, step, status_from_mirror=legacy).get("created"):
+        _emit_onboarding_step_events(
+            [step], distinct_id=org_id, org_id=org_id, source=source)
+    if sdk is None:
+        return _maybe_apply_completion(org_id)
+    return _maybe_apply_completion(org_id, sdk=sdk)
+
+
+async def _observe_workspace_use(org_id: str, capability: str, *, surface: str = "dashboard") -> None:
+    """Dashboard writes and integration callbacks have an authenticated workspace."""
+    def observe():
+        capability_used(org_id, capability, surface)
+        sdk = _org_sdk(org_id)
+        try:
+            legacy = bool(_get_onboarding_state(org_id).get("onboarding_complete"))
+            proj = sdk._get_proj()
+            if capability == "memory_capture":
+                _preserve_legacy_completion(proj, org_id, legacy)
+                _os.write_completed_step(proj, org_id, "first-points-filed",
+                                         status_from_mirror=legacy)
+            _record_first_use(proj, org_id, capability, legacy=legacy, sdk=sdk)
+        finally:
+            sdk.close()
+
+    try:
+        await _run_off_loop(_ONBOARDING_WRITE_EXECUTOR, observe)
+    except Exception:
+        _logger.warning("Workspace usage observation failed after commit", exc_info=True)
+
+
 def _maybe_file_harness_connected(org_id: str) -> None:
     """#3670: file ``harness-connected`` off a server-observed AGENT write.
 
@@ -60698,12 +60785,14 @@ def _maybe_file_harness_connected(org_id: str) -> None:
                 "org graph to write (org=%s, step not filed)", org_id)
             return
         try:
-            _os.write_completed_step(
-                _sdk._get_proj(), org_id, "harness-connected",
-                status_from_mirror=legacy_mirror)
+            proj = _sdk._get_proj()
+            _preserve_legacy_completion(proj, org_id, legacy_mirror)
+            for step in ("harness-connected", "first-points-filed"):
+                _os.write_completed_step(proj, org_id, step,
+                                         status_from_mirror=legacy_mirror)
+            _record_first_use(proj, org_id, "memory_capture", legacy=legacy_mirror, sdk=_sdk)
         finally:
             _sdk.close()
-        _maybe_apply_completion(org_id)
     except Exception:
         _logger.exception(
             "onboarding auto-file (harness-connected) failed (non-fatal, "
@@ -60727,7 +60816,8 @@ def _maybe_file_harness_connected(org_id: str) -> None:
 # no W11 event), and ``connection-written`` (#3451 — a client-observed trace
 # of the config WRITE, not a funnel transition).
 _ONBOARDING_STEP_EVENTS = {
-    "first-points-filed": onboarding_seed_complete,
+    "anchors-seeded": onboarding_seed_complete,
+    "first-use-observed": onboarding_first_use,
     "decide-completed": onboarding_decide_complete,
 }
 
@@ -60814,7 +60904,9 @@ def _update_onboarding_state(org_id: str, _echo: bool = True,
     # the only steps a funnel event may be emitted for.
     created_steps: list[str] = []
     for k, v in fields.items():
-        if k in _os.STEP_IDS:
+        if k in {"first-use-observed", "anchors-seeded"}:
+            _report_unregistered("onboarding_state", "server_owned_step", {k})
+        elif k in _os.STEP_IDS:
             if _os.write_completed_step(
                     _org_proj(org_id), org_id, k).get("created"):
                 created_steps.append(k)
@@ -62898,7 +62990,7 @@ _CHECKPOINT_STEPS: frozenset[str] = frozenset({
     "connection-written",     # #3451: MCP config WRITTEN (client-observed;
                               # the server cannot see the user's config file)
     "harness-connected",      # W2: harness connected
-    "first-points-filed",     # W3: org-anchor Subject filed (seed)
+    "first-points-filed",     # Legacy agent checkpoint, never an identity seed
     "decide-completed",       # W3: real decide protocol
     "capture-disclosed",      # W6: memory-capture disclosure
     "catalog-presented",      # W8: catalog presented (agent path)
@@ -63227,25 +63319,11 @@ class _OrgSeedSurface:
 
 
 def _next_onboarding_step(org_id: str, proj) -> str | None:
-    """First incomplete fork-aware step after the seed (the decide nudge
-    target): self fork → decide; build/compact → harness-connected (the
-    #3913 build gate is the two observed acts; first-points-filed is written
-    by the seed itself, so after a successful seed only harness-connected can
-    still be open). 'done' when the gate already satisfied the status."""
+    """Identity setup alone cannot tell us how a workspace will be used."""
     node = _os.read_onboarding_node(proj, org_id)
     if node is None or node.get("status") == _os.STATUS_COMPLETE:
         return "done"
-    steps = set(_os.completed_steps(proj, org_id))
-    # #3913: build no longer trails catalog-presented — build and compact share
-    # the reduced post-seed checklist (the seed files first-points-filed).
-    if bool(node.get("compact")) or node.get("fork") == _os.FORK_BUILD:
-        order = ("harness-connected",)
-    else:
-        order = ("harness-connected", "decide-completed")
-    for step in order:
-        if step not in steps:
-            return step
-    return "done"
+    return "first-use-observed"
 
 
 @_embed_metered
@@ -63263,7 +63341,7 @@ def _run_onboarding_seed(org_id: str, *, org_name: str | None = None,
     Contract (WF-2 / DM-3): gaps/collisions → NO graph writes
     (all-or-nothing — a disambiguation round never leaves a half-seed);
     seeded → two Subjects (compact: org-anchor seed-lite only) + memberOf
-    + onboards edge/org_subject_id + first-points-filed step edge
+    + onboards edge/org_subject_id + anchors-seeded step edge
     (created-signal) + fork-aware gate eval. Graph-down → 503 fail-loud
     (FLOW-bearing write, retry-safe).
 
@@ -63373,19 +63451,19 @@ def _run_onboarding_seed(org_id: str, *, org_name: str | None = None,
                               "disambiguated name (suffix/canonical key) — "
                               "distinct identities are never merged."),
             }
-        # node ↔ anchor link (DM-1) + first-points-filed step edge + gate
+        # node ↔ anchor link (DM-1) + anchors-seeded step edge + gate
         legacy_mirror = bool(_get_onboarding_state(org_id).get(
             "onboarding_complete"))
         org_subject = report["org_subject"]
         onboards = _os.write_onboards_edge(proj, org_id, org_subject["id"])
         step = _os.write_completed_step(
-            proj, org_id, "first-points-filed",
+            proj, org_id, "anchors-seeded",
             status_from_mirror=legacy_mirror)
         if step.get("created"):
             # #2006 (W11): the edge's new creation is the once-per-org fact
             # (a replay reports created=False and emits nothing).
             _emit_onboarding_step_events(
-                ["first-points-filed"],
+                ["anchors-seeded"],
                 distinct_id=_onboarding_distinct_id(
                     org_id, user_id=person_user_id),
                 org_id=org_id, source="seed")
@@ -63405,7 +63483,7 @@ def _run_onboarding_seed(org_id: str, *, org_name: str | None = None,
         "person_kind_normalized": report["person_kind_normalized"],
         "member_of": report["member_of"],
         "onboards": onboards,
-        "steps": {"first-points-filed": step},
+        "steps": {"anchors-seeded": step},
         "next": _next_onboarding_step(org_id, _org_proj(org_id)),
         "onboarding": _get_onboarding_projection(org_id),
     }
@@ -63431,7 +63509,7 @@ async def onboarding_seed(body: OnboardingSeedRequest,
     is not this org/user → disambiguation); call with explicit
     user-confirmed names to file. Gaps/collisions write NOTHING — never
     invented identity, never silent merge. Seeded → two Subjects + memberOf
-    + onboards edge + first-points-filed step edge + fork-aware gate eval.
+    + onboards edge + anchors-seeded step edge + fork-aware gate eval.
 
     Dual-auth (session JWT OR tt_ key) like the checkpoint; the org always
     comes from the auth context. """
@@ -63481,7 +63559,7 @@ async def onboarding_seed(body: OnboardingSeedRequest,
 # provisioning context carries the user's own display name (auth metadata —
 # user-provided at signup/OAuth). When only an email-prefix derivation would
 # be available, the starter seed files the org-anchor Subject only (the org
-# name IS user-confirmed at org-create) and leaves the first-points-filed
+# name IS user-confirmed at org-create) and leaves the anchors-seeded
 # step pending — the connect-time interactive W3 seed then files the person
 # Subject + memberOf with a user-confirmed name. Both legs are REAL data;
 # nothing is ever invented or silently derived on the provisioning path.
@@ -63500,7 +63578,7 @@ def _run_starter_seed(org_id: str, *, org_name: str | None = None,
     (naturalPerson, user_id/email) + the memberOf link WHEN a user-provided
     display name is present. On success links the onboarding node (onboards
     edge / org_subject_id) and — when the person anchor was filed too (the
-    full starter structure) — marks the first-points-filed seed step (W3
+    full starter structure) — marks the anchors-seeded seed step (W3
     semantics: the org-anchor seed). A pending step otherwise stays with the
     connect-time interactive seed (never-invented-identity). Idempotent:
     replay reuses the canonical anchors (created=False). Graph-down → 503
@@ -63559,14 +63637,14 @@ def _run_starter_seed(org_id: str, *, org_name: str | None = None,
         step = None
         if include_person:
             step = _os.write_completed_step(
-                proj, org_id, "first-points-filed",
+                proj, org_id, "anchors-seeded",
                 status_from_mirror=legacy_mirror)
             if step.get("created"):
                 # #2006 (W11): provisioning-time seed step — same structural
                 # gate as the interactive seed (only ONE of the two writers
                 # can ever see created=True for a given org).
                 _emit_onboarding_step_events(
-                    ["first-points-filed"],
+                    ["anchors-seeded"],
                     distinct_id=_onboarding_distinct_id(
                         org_id, user_id=person_user_id),
                     org_id=org_id, source="starter_seed")
@@ -63589,7 +63667,7 @@ def _run_starter_seed(org_id: str, *, org_name: str | None = None,
             "person_created": report["person_created"],
             "person_kind_normalized": report["person_kind_normalized"],
             "member_of": report["member_of"],
-            "steps": {"first-points-filed": step},
+            "steps": {"anchors-seeded": step},
         })
     return resp
 
@@ -66322,6 +66400,7 @@ async def github_callback(code: str | None = None, state: str | None = None,
             )
         await _run_off_loop(
             _ONBOARDING_WRITE_EXECUTOR, _store_github_callback_registry)
+    await _observe_workspace_use(org_id, "integration")
     await _update_onboarding_state_off_loop(
         org_id, github_connected=True)
     # Auto-index after connect (Task 5, amend 11): background first-run
@@ -69019,6 +69098,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     "index state persist failed (team=%s): %s", org_id, e)
 
             if terminal_status == "completed":
+                if totals["repos_processed"]:
+                    capability_used(org_id, "integration", "sync")
                 _job(status="completed", progress=100,
                      points_created=totals["points_created"],
                      statements_superseded=totals["statements_superseded"],
@@ -70554,6 +70635,8 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
                     repo_staged.values(),
                     key=lambda r: str(r.get("doc_id") or "")))
 
+        if totals["documents_indexed"] or totals["documents_updated"]:
+            capability_used(org_id, "integration", "sync")
         _job(status="completed", progress=100,
              documents_indexed=totals["documents_indexed"],
              documents_updated=totals["documents_updated"],

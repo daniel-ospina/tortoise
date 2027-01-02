@@ -268,8 +268,8 @@ class TestSeed:
         assert edges == 1
         assert r["onboards"]["subject_id"] == r["org_subject"]["id"]
         assert set(state["completed_steps"]) == {
-            "team-named", "harness-connected", "first-points-filed"}
-        assert state["next"] == "decide-completed"
+            "team-named", "harness-connected", "anchors-seeded"}
+        assert state["next"] == "first-use-observed"
 
     def test_resume_is_idempotent_never_restarts(self, db_env):
         """Re-running the seed (resume, never restart) reuses the anchors —
@@ -291,7 +291,7 @@ class TestSeed:
         assert sorted(subjects) == ["Acme", "Ada"]
         assert edges == 1
         assert first["org_subject"]["id"] == second["org_subject"]["id"]
-        assert state["completed_steps"].count("first-points-filed") == 1
+        assert state["completed_steps"].count("anchors-seeded") == 1
 
     def test_both_prompts_are_required_never_invented(self, db_env):
         """DM-3 on self-hosted: there is no JWT / teams.name / email to derive
@@ -362,7 +362,7 @@ class TestDecide:
 
     def test_non_decision_write_never_claims_a_decision(self, db_env):
         """#3784 fail-closed: a write that did not observe a decision must not
-        file `decide-completed` — the org stays incomplete."""
+        file `decide-completed`, even though real use completes onboarding."""
         sdk = _sdk()
         try:
             sh.seed_selfhost_anchors(sdk, org_name="Acme", person_name="Ada")
@@ -371,8 +371,8 @@ class TestDecide:
         finally:
             sdk.close()
         assert "decide-completed" not in state["completed_steps"]
-        assert state["onboarding_complete"] is False
-        assert state["next"] == "decide-completed"
+        assert state["onboarding_complete"] is True
+        assert state["next"] is None
 
     def test_decide_before_the_prompts_still_files_the_canonical_gate(
             self, db_env):
@@ -392,7 +392,7 @@ class TestDecide:
         assert state["onboarding_complete"] is True
         assert set(state["completed_steps"]) == {
             "team-named", "harness-connected", "first-points-filed",
-            "decide-completed"}
+            "decide-completed", "first-use-observed"}
         # #2007: this is the node-ABSENT path — no init and no seed ran, so the
         # step writes are what create the node. It must still be born
         # fork='self' (the create-on-write seam and the create-only init
@@ -522,10 +522,10 @@ class TestRestSurface:
             assert r.status_code == 200, r.text
             body = r.json()
             assert body["status"] == "seeded"
-            assert body["next"] == "decide-completed"
+            assert body["next"] == "first-use-observed"
             state = tc.get("/v1/onboarding/state").json()
             assert set(state["completed_steps"]) == {
-                "harness-connected", "first-points-filed", "team-named"}
+                "harness-connected", "anchors-seeded", "team-named"}
             assert state["onboarding_complete"] is False
 
             # a missing prompt is a 422, never an invented identity
@@ -549,7 +549,7 @@ class TestMcpTools:
                                      person_name="Ada").get("status")
             state = tortoise_onboarding_state()
         assert state["fork"] == "self"
-        assert "first-points-filed" in state["completed_steps"]
+        assert "anchors-seeded" in state["completed_steps"]
         assert "onboarding_complete" in state
 
     def test_seed_tool_asks_for_both_answers(self, db_env):
@@ -577,8 +577,9 @@ class TestMcpTools:
                 org_name="Acme", person_name="Ada")["status"] == "seeded"
             # a plain statement observes connection + a filed point only
             tortoise_create_point(kind="statement", content="setup prompt")
-            assert tortoise_onboarding_state()["onboarding_complete"] is False
-            # the decision-shaped write is the decide — the gate closes
+            assert tortoise_onboarding_state()["onboarding_complete"] is True
+            assert "decide-completed" not in tortoise_onboarding_state()["completed_steps"]
+            # Decision progress is independent of completed setup.
             tortoise_create_point(kind="decision", content="We pick option A")
             state = tortoise_onboarding_state()
         assert state["onboarding_complete"] is True

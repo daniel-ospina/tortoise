@@ -1,33 +1,8 @@
-"""#2006 (W11) — onboarding funnel telemetry: seed_complete + decide_complete.
+"""Activation and usage have distinct lifetimes (#17705).
 
-The two events ride the EXISTING PostHog seam (``tortoise/analytics.py``) and
-are gated on **structural dedup**: ``onboarding.state.write_completed_step``
-returns ``created=True`` only for the write that NEWLY creates the
-``COMPLETED_STEP`` edge, and every writer emits only when it observed that
-transition. The edge is the domain fact, so the events are exact-once per
-EDGE CREATION by construction — restart-safe and multi-worker-safe, with no
-threshold, no second dedup store and no in-process set. (``first-points-filed``
-is write-once, so for it that is once per org forever; ``decide-completed`` is
-the one W11 edge with a sanctioned removal path — the #3912 false-completion
-repair — after which a genuine re-completion creates the edge again and
-re-emits. See ``analytics.onboarding_decide_complete``. The residual
-funnel-accuracy question is filed as #4458.)
-
-The two exact-once tests (each would go RED if emission were ungated):
-
-* ``test_repeat_write_emits_exactly_once`` — the core: the second write of the
-  same step reports ``created=False`` and emits NOTHING.
-* ``test_two_writers_race_on_the_same_step_emit_one_event`` — the actual
-  property the issue asks for ("not the multi-worker-racy in-process set"):
-  the agent checkpoint and the MCP auto-complete both write the SAME edge and
-  exactly one event is emitted in total, in either order.
-
-``test_capture_failure_never_breaks_the_write_path`` is the separate R19
-guard: a raising PostHog client must not turn a committed write into an error.
-
-DB-free: the edge store is a miniature ``COMPLETED_STEP`` store with the real
-once-only MERGE semantics, and the graph/projection/gate legs are stubbed, so
-the assertions target exactly the write-path dedup this issue owns.
+New graph edges gate the seed, first-use and decision milestones. A genuine
+decision can re-emit after a false edge is repaired (#3912). Usage events
+continue on every successful action, including after setup has completed.
 """
 from __future__ import annotations
 
@@ -145,29 +120,59 @@ def _checkpoint(client, step):
 
 # ── the core: exact-once per edge creation ────────────────────────────
 
+@pytest.mark.parametrize("capability", ["business_map", "integration", "memory_capture"])
+@pytest.mark.asyncio
+async def test_workspace_use_does_not_require_an_agent(monkeypatch, emitted, edges, capability):
+    from types import SimpleNamespace
+
+    node = {"status": "active", "fork": None}
+    sdk = SimpleNamespace(_get_proj=lambda: object(), close=lambda: None)
+    monkeypatch.setattr(hosted_api, "_org_sdk", lambda org_id: sdk)
+    monkeypatch.setattr(onboarding_state, "read_onboarding_node", lambda *args: node)
+
+    def complete(org_id, *, sdk):
+        assert (org_id, "first-use-observed") in edges.edges
+        node["status"] = "complete"
+        return True
+
+    monkeypatch.setattr(hosted_api, "_maybe_apply_completion", complete)
+    await hosted_api._observe_workspace_use(ORG, capability)
+    await hosted_api._observe_workspace_use(ORG, capability)
+    assert node["status"] == "complete"
+    expected = {(ORG, "first-use-observed")}
+    if capability == "memory_capture":
+        expected.add((ORG, "first-points-filed"))
+    assert edges.edges == expected
+    assert len(_events(emitted, "onboarding_first_use")) == 1
+    assert len(_events(emitted, "capability_used")) == 2
+
+
+def test_recall_is_usage_only_when_a_memory_was_returned(emitted, monkeypatch):
+    from tortoise import memory_feedback
+
+    monkeypatch.setattr(memory_feedback, "emit_injection_event", lambda *args, **kw: None)
+    monkeypatch.setattr(memory_feedback, "resolve_tenant", lambda org: None)
+    monkeypatch.setattr(memory_feedback, "surfaced_ids_from_session_context",
+                        lambda result: result["ids"])
+    for ids, manual, reason in [([], True, None), (["private"], False, "error"),
+                                (["private"], True, None), (["private"], False, None)]:
+        hosted_api._emit_context_injection_telemetry(
+            {"org_id": ORG}, surface="session_digest", manual=manual, latency_ms=2,
+            result={"ids": ids, "degraded_reason": reason})
+    assert [e["properties"]["capability"] for e in emitted] == ["memory_recall", "auto_injection"]
+    assert "private" not in str(emitted)
+
+
 class TestExactOnce:
-    def test_repeat_write_emits_exactly_once(self, client, edges, emitted):
-        """The CORE test: a duplicate write of the same step emits exactly
-        one event — the second call's created=False emits NOTHING.
-
-        Mutating the emission to ignore the gate (e.g. passing
-        ``created_steps + noop_steps``) turns this RED with 2 events."""
+    def test_checkpoints_never_mint_seed_or_usage_events(self, client, edges, emitted):
+        for step in ("first-use-observed", "anchors-seeded"):
+            assert _checkpoint(client, step).status_code == 422
+            assert (ORG, step) not in edges.edges
         first = _checkpoint(client, "first-points-filed")
-        assert first.status_code == 200, first.text
         assert first.json()["created_steps"] == ["first-points-filed"]
-
-        second = _checkpoint(client, "first-points-filed")
-        assert second.status_code == 200, second.text
-        assert second.json()["created_steps"] == []
-        assert second.json()["noop_steps"] == ["first-points-filed"]
-
-        evs = _events(emitted, "onboarding_seed_complete")
-        assert len(evs) == 1, (
-            f"expected exactly one onboarding_seed_complete, got {evs}")
-        assert evs[0]["properties"] == {"org_id": ORG, "source": "checkpoint"}
-        assert evs[0]["distinct_id"] == USER  # actor UUID (funnel join)
-        # no decide event ever fired from a seed step
-        assert _events(emitted, "onboarding_decide_complete") == []
+        assert _checkpoint(client, "first-points-filed").json()["noop_steps"] == ["first-points-filed"]
+        for event in ('capability_used', 'onboarding_seed_complete', 'onboarding_first_use'):
+            assert not _events(emitted, event)
 
     def test_decide_step_emits_decide_complete_once(self, client, edges,
                                                     emitted):
@@ -190,13 +195,21 @@ class TestExactOnce:
         assert _events(emitted, "onboarding_seed_complete") == []
         assert _events(emitted, "onboarding_decide_complete") == []
 
-    def test_mcp_replay_emits_nothing(self, client, edges, emitted, org_ctx):
-        """The MCP auto-complete's step set is idempotent: the second pass
-        creates no edge and therefore emits no event."""
-        mcp._maybe_onboarding_auto_complete(decision_observed=True)
-        first = len(emitted)
-        mcp._maybe_onboarding_auto_complete(decision_observed=True)
-        assert len(emitted) == first, "a replay emitted a funnel event"
+    def test_usage_continues_after_first_use(self, client, edges, emitted, org_ctx):
+        import time
+
+        mcp._maybe_onboarding_auto_complete()
+        mcp._onboarding_state_cache[ORG] = (time.time(), True)
+        mcp._maybe_onboarding_auto_complete()
+        assert len(_events(emitted, "onboarding_first_use")) == 1
+        usage = _events(emitted, "capability_used")
+        assert len(usage) == 2
+        for event in usage:
+            props = event["properties"]
+            assert props["capability"] == "memory_capture"
+            assert props["surface"] == "mcp"
+            assert props["occurred_at"].endswith("+00:00")
+            assert props["$groups"] == {"company": ORG}
 
 
 # ── #4458: the one sanctioned REMOVAL path re-emits ──────────────────
@@ -257,42 +270,24 @@ class TestRepairReEmission:
 # ── the property the issue names: cross-writer dedup ──────────────────
 
 class TestMultiWriter:
-    def test_two_writers_race_on_the_same_step_emit_one_event(
-            self, client, edges, emitted, org_ctx):
-        """Two DIFFERENT writers write the same seed edge; exactly ONE event.
-
-        Writer 1 = the agent checkpoint (POST /v1/onboarding/state/checkpoint);
-        writer 2 = the MCP auto-complete (tortoise/mcp_server.py). They share
-        no process state: the dedup is the edge itself, which is why this is
-        not the multi-worker-racy in-process set."""
-        assert _checkpoint(client, "first-points-filed").status_code == 200
-        mcp._maybe_onboarding_auto_complete()
-
-        assert edges.writes.count("first-points-filed") == 2, edges.writes
-        evs = _events(emitted, "onboarding_seed_complete")
-        assert len(evs) == 1, (
-            f"two writers produced {len(evs)} seed events: {evs}")
-        assert evs[0]["properties"]["source"] == "checkpoint"
-
-    def test_writer_order_does_not_change_the_count(self, client, edges,
-                                                    emitted, org_ctx):
-        """Same property with the MCP writer first — the event attributes to
-        whichever writer created the edge, and the total is still one."""
-        mcp._maybe_onboarding_auto_complete()
-        assert _checkpoint(client, "first-points-filed").status_code == 200
-
-        assert edges.writes.count("first-points-filed") == 2, edges.writes
-        evs = _events(emitted, "onboarding_seed_complete")
-        assert len(evs) == 1, evs
-        assert evs[0]["properties"]["source"] == "mcp_auto"
+    @pytest.mark.parametrize("checkpoint_first", [True, False])
+    def test_verified_use_and_checkpoint_are_distinct(
+            self, client, edges, emitted, org_ctx, checkpoint_first):
+        writers = [lambda: _checkpoint(client, "first-points-filed"),
+                   mcp._maybe_onboarding_auto_complete]
+        for write in writers if checkpoint_first else reversed(writers):
+            write()
+        assert edges.writes.count("first-points-filed") == 2
+        assert not _events(emitted, "onboarding_seed_complete")
+        assert len(_events(emitted, "onboarding_first_use")) == 1
 
     def test_mcp_decision_observation_emits_both_events_once(
             self, client, edges, emitted, org_ctx):
         mcp._maybe_onboarding_auto_complete(decision_observed=True)
-        seed = _events(emitted, "onboarding_seed_complete")
+        seed = _events(emitted, "onboarding_first_use")
         decide = _events(emitted, "onboarding_decide_complete")
         assert len(seed) == 1 and len(decide) == 1, (seed, decide)
-        assert seed[0]["properties"]["source"] == "mcp_auto"
+        assert seed[0]["properties"]["source"] == "decision"
         assert decide[0]["properties"] == {"org_id": ORG,
                                           "source": "mcp_auto"}
 
@@ -302,7 +297,7 @@ class TestMultiWriter:
         claim the decide funnel event either."""
         mcp._maybe_onboarding_auto_complete(decision_observed=False)
         assert _events(emitted, "onboarding_decide_complete") == []
-        assert len(_events(emitted, "onboarding_seed_complete")) == 1
+        assert len(_events(emitted, "onboarding_first_use")) == 1
 
 
 # ── the seam's fail-safe promise ──────────────────────────────────────
@@ -397,7 +392,7 @@ class TestSeedWriters:
     def test_starter_seed_emits_once_and_replay_is_silent(
             self, seed_env, emitted):
         """The provisioning-time seed runner (#2360) — the SECOND writer of
-        first-points-filed that the design round missed. It must emit on its
+        anchors-seeded. It must emit on its
         OWN created result, and the shared edge still yields one event."""
         res = hosted_api._run_starter_seed(
             ORG, org_name="Acme", person_name="Alex",
@@ -416,7 +411,7 @@ class TestSeedWriters:
 
     def test_starter_seed_without_person_files_no_step_and_no_event(
             self, seed_env, emitted):
-        """No person anchor → no first-points-filed edge → no funnel event."""
+        """No person anchor → no anchors-seeded edge → no funnel event."""
         res = hosted_api._run_starter_seed(ORG, org_name="Acme")
         assert res["status"] == "seeded", res
         assert _events(emitted, "onboarding_seed_complete") == []

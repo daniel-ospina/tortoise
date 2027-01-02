@@ -194,6 +194,12 @@ def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeyp
 
 
 def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(sense_making_client, monkeypatch):
+    usage = []
+
+    async def observe(org_id, capability):
+        usage.append(capability)
+
+    monkeypatch.setattr(ha, "_observe_workspace_use", observe)
     client, org_state, seed_sdk = sense_making_client
     org_state["org"] = _base_org(membership_role="owner")
     sdk = seed_sdk()
@@ -271,6 +277,7 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
         json={"from_id": draft_init, "to_id": goal, "predicate": "hasPart", "direction": "->"},
     )
     assert bad_struct_dir.status_code == 422, bad_struct_dir.text
+    assert usage == []
     lnk = client.post(
         "/v1/relations/link",
         json={"from_id": draft_init, "to_id": goal, "predicate": "addresses", "direction": "->"},
@@ -280,6 +287,7 @@ def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(s
     prom = client.post(f"/v1/sense-making/entities/{draft_init}/promote", json={})
     assert prom.status_code == 200, prom.text
     assert prom.json()["status"] == "live"
+    assert usage[-1] == "business_map"
 
     patch_r = client.patch(f"/v1/sense-making/entities/{draft_init}", json={"name": "Zero-downtime rollout"})
     assert patch_r.status_code == 200, patch_r.text

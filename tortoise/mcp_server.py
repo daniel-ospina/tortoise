@@ -8674,10 +8674,14 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
     #
     # #3926: gate on the typed failure result, never on key presence — a user
     # prop named "error" must not suppress the observation.
-    if not isinstance(result, _SafeError):
+    if (not isinstance(result, _SafeError) and isinstance(result, dict)
+            and not result.get("deduped") and result.get("created") is not False):
         _entity_type = str(type or "").strip().lower()
-        _node = result.get("node") if isinstance(result, dict) else None
-        if _entity_type in _OBSERVING_ENTITY_TYPES:
+        _node = result.get("node")
+        identity = result.get("identity") or {}
+        if isinstance(identity, dict) and identity.get("outcome") == "resolved":
+            return result
+        if _entity_type in _OBSERVING_ENTITY_TYPES and _node:
             # Read the PERSISTED kind (the arm returns the node it wrote), never the
             # one that was asked for — the same rule `tortoise_create_point` applies
             # two hundred lines up, because the kind guard can re-route it (#9287).
@@ -8686,6 +8690,9 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
             _maybe_onboarding_auto_complete(
                 decision_observed=(str(_recorded_kind or "").strip().lower()
                                    in DECISION_SHAPED_POINT_KINDS))
+        elif (_entity_type in {"object", "subject"} and _node
+              and isinstance(identity, dict) and identity.get("outcome") == "minted"):
+            _maybe_onboarding_auto_complete(point_observed=False)
         elif _entity_type == "event":
             # #15763 (#15147): the live decision model records a decision as an
             # :Event with eventKind 'decision' (or namespaced 'core:decision')
@@ -8694,7 +8701,7 @@ def tortoise_create_entity(type: str, name: str, props: Any = None,
             _recorded_event_kind = (_node.get("eventKind")
                                     if isinstance(_node, dict) else None)
             if _is_decision_event_kind(_recorded_event_kind):
-                _maybe_onboarding_auto_complete(decision_observed=True)
+                _maybe_onboarding_auto_complete(decision_observed=True, point_observed=False)
     return result
 
 
@@ -12557,7 +12564,7 @@ def tortoise_onboarding_seed(org_name: str | None = None,
     user-confirmed names to file. Returns status:
     'needs_confirmation' (gaps[] — ask the user), 'collision'
     (collisions[] — ask for a disambiguated name), or 'seeded'
-    (two Subjects + memberOf + org_subject_id + first-points-filed).
+    (two Subjects + memberOf + org_subject_id + anchors-seeded).
     Compact orgs seed-lite (org-anchor Subject only, no person ask)."""
     # C5 #2114: the anchors file into the org DEFAULT graph — graph-bound
     # keys rejected (REST twin onboarding seed parity).
@@ -13286,8 +13293,8 @@ def tortoise_onboarding_github_status() -> dict:
 # step the write does not evidence records a fact the user never produced,
 # and the Setup guide then reports complete for work that did not happen.
 
-def _run_onboarding_auto_complete_sync(org_id: str,
-                                       decision_observed: bool) -> None:
+def _run_onboarding_auto_complete_sync(org_id: str, decision_observed: bool,
+                                       point_observed: bool = True) -> None:
     """Execute hosted onboarding step recording + completion check (#16154)."""
     now = _time.time()
     try:
@@ -13295,9 +13302,9 @@ def _run_onboarding_auto_complete_sync(org_id: str,
             _emit_onboarding_step_events,
             _get_onboarding_projection,
             _get_onboarding_state,
-            _maybe_apply_completion,
             _onboarding_distinct_id,
             _org_proj,
+            _record_first_use,
         )
         from tortoise.onboarding.state import (
             write_completed_step as _os_write_step,
@@ -13307,10 +13314,17 @@ def _run_onboarding_auto_complete_sync(org_id: str,
         prog = projection.get("onboarding_complete")
         if isinstance(prog, bool) and prog:
             _onboarding_state_cache[org_id] = (now, True)
-            return  # already complete
+            # A later first decision remains a distinct milestone. Leave
+            # grandfathered workspaces out of new activation cohorts.
+            steps = projection.get("completed_steps") or []
+            if ("first-use-observed" not in steps or not decision_observed
+                    or "decide-completed" in steps):
+                return
         # File ONLY the steps this write observed (#3784). Idempotent FWW
         # edges — a replay is a no-op.
-        observed = ["harness-connected", "first-points-filed"]
+        observed = ["harness-connected"]
+        if point_observed:
+            observed.append("first-points-filed")
         if decision_observed:
             observed.append("decide-completed")
         legacy_mirror = bool(
@@ -13329,7 +13343,8 @@ def _run_onboarding_auto_complete_sync(org_id: str,
                     org_id=org_id, source="mcp_auto")
         # Server-owned status → the canonical fork-aware gate decides, never
         # this function (monotonic; a no-op if already complete).
-        if _maybe_apply_completion(org_id):
+        source = "decision" if decision_observed else "mcp_work"
+        if _record_first_use(proj, org_id, source, legacy=legacy_mirror):
             # The helper returned a real TRANSITION to complete — cache the
             # tools/list verdict. An already-complete org never reaches here
             # (the projection short-circuit above cached it), and caching
@@ -13347,12 +13362,10 @@ def _run_queued_onboarding_job(org_id: str, decision_observed: bool,
     """Run one deduplicated onboarding job, coalescing decision observations."""
     try:
         while True:
-            _run_onboarding_auto_complete_sync(org_id, decision_observed)
+            _run_onboarding_auto_complete_sync(org_id, decision_observed, state["point"])
             with _onboarding_jobs_lock:
-                if (not decision_observed
-                        and state.get("pending_decision")):
-                    decision_observed = True
-                    state["pending_decision"] = False
+                if state.pop("pending", False):
+                    decision_observed = state["decision"]
                     continue
                 if _onboarding_jobs_inflight.get(org_id) is state:
                     _onboarding_jobs_inflight.pop(org_id, None)
@@ -13363,72 +13376,36 @@ def _run_queued_onboarding_job(org_id: str, decision_observed: bool,
                 _onboarding_jobs_inflight.pop(org_id, None)
 
 
-def _maybe_onboarding_auto_complete(*,
-                                    decision_observed: bool = False) -> None:
-    """After a successful agent write, record the onboarding facts that
-    write is itself evidence for, then let the canonical gate decide
-    completion. Idempotent: steps are FWW edges, replay is a no-op.
+def _mcp_usage(capability: str) -> None:
+    from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_org_id
+    org_id = _current_org_id.get()
+    if org_id and org_id != SELFHOST_ORG_ID:
+        from tortoise.analytics import capability_used
+        capability_used(org_id, capability, "mcp")
 
-    Observed steps (#3784) — the step's own label is the claim, so the
-    server may file it only on the event the label describes:
-    - ``harness-connected`` + ``first-points-filed``: a successful agent
-      tool call IS the observation for both — the harness reached the
-      server, and the two triggering tools file points (label: "Seed your
-      first memory").
-    - ``decide-completed`` (label: "Make your first decision"): filed ONLY
-      when the caller observed a decision-shaped write —
-      ``tortoise_file_decision`` / ``tortoise_write_question`` succeeded,
-      ``tortoise_create_point`` / ``tortoise_create_entity(type="point")``
-      PERSISTED a pointKind in ``DECISION_SHAPED_POINT_KINDS`` (``decision``
-      or ``option``), or ``tortoise_create_entity(type="event")`` PERSISTED an
-      eventKind matching ``DECISION_SHAPED_EVENT_KINDS`` (``decision`` or
-      ``core:decision``, #15763). Ordinary events (meeting, deployment, etc.),
-      plain ``statement`` points, and ``criterion``/``evidence`` alone observe
-      no decision (a reason is not a decision).
-    - ``catalog-presented`` (label: "Review the catalog"): NEVER inferred
-      from a write. Its presentation is observed by the agent catalog
-      checkpoint (``hosted_api._CHECKPOINT_STEPS``), or asserted by an
-      external caller through ``PATCH /v1/onboarding/state``
-      (``catalog_presented``). The dashboard used to render-mark it on a
-      build-fork pick, but that writer is deleted; the id stays an accepted,
-      OPTIONAL record either way. #3913 (owner ruling 2026-09-20): it is NO
-      LONGER a build-gate requirement — the build fork completes on the two
-      observed acts above — so it is never a completion input.
 
-    Status is SERVER-OWNED and fork-aware: completion is delegated to
-    ``hosted_api._maybe_apply_completion`` (the canonical
-    ``state.completion_gate_satisfied`` eval, honouring fork=None→self,
-    compact-first and fork_unsure_at), so this function can never flip an
-    org to complete while a required step is missing.
-
-    ``decision_observed`` is keyword-only and defaults to False: a caller
-    that forgets to declare its observation fails CLOSED (claims no
-    decision), never open.
-
-    Caches the ``tools/list`` verdict ``True`` only when ``_maybe_apply_completion``
-    reports a real transition to complete; that helper pops the entry itself,
-    so a completion is visible immediately.
-
-    Only fires in HTTP (hosted) mode with a real org_id — stdio is a no-op;
-    the SELFHOST placeholder org is delegated to the self-hosted twin
-    (``onboarding/selfhost.py`` — graph-only, no Supabase, #2007 W12)."""
+def _maybe_onboarding_auto_complete(*, decision_observed: bool = False,
+                                    point_observed: bool = True) -> None:
+    """Count committed work before deduplicating the one-time setup writes."""
     from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_org_id
     org_id = _current_org_id.get()
     if not org_id:
-        return  # stdio/operator: no onboarding state
-    if org_id == SELFHOST_ORG_ID:
-        # #2007 (W12): the self-hosted observation lane. Same rule (#3784),
-        # no control plane: a successful agent write observes
-        # harness-connected + first-points-filed, a decision-shaped write
-        # additionally observes decide-completed, and the canonical
-        # fork-aware gate decides completion (monotonic). Fail-open.
-        from tortoise.onboarding import selfhost as _sh
-        _sh.observe_selfhost_write(decision_observed=decision_observed)
         return
-    # Fast check: if the 60s cache says complete, skip.
+    if org_id == SELFHOST_ORG_ID:
+        from tortoise.onboarding import selfhost as _sh
+        _sh.observe_selfhost_write(decision_observed=decision_observed,
+                                   point_observed=point_observed)
+        return
+    _mcp_usage("decision" if decision_observed else
+               "memory_capture" if point_observed else "mcp_work")
+    # Do not mutate the default graph with a key restricted to another graph.
+    from tortoise.mcp_auth import _current_cred_bound_graph_id, _current_graph_is_default
+    if _current_cred_bound_graph_id.get() and _current_graph_is_default.get() is not True:
+        return
     now = _time.time()
     cached = _onboarding_state_cache.get(org_id)
-    if cached is not None and now - cached[0] < _ONBOARDING_STATE_TTL and cached[1]:
+    if (not decision_observed and cached is not None
+            and now - cached[0] < _ONBOARDING_STATE_TTL and cached[1]):
         return  # already known complete
     _o0 = _time.perf_counter()
     if _mcp_post_write_offload_active(org_id):
@@ -13443,11 +13420,14 @@ def _maybe_onboarding_auto_complete(*,
         with _onboarding_jobs_lock:
             state = _onboarding_jobs_inflight.get(org_id)
             if state is not None:
-                if decision_observed:
-                    state["pending_decision"] = True
+                if ((decision_observed and not state["decision"])
+                        or (point_observed and not state["point"])):
+                    state["pending"] = True
+                    state["decision"] |= decision_observed
+                    state["point"] |= point_observed
                 deduped = True
             else:
-                state = {"pending_decision": False}
+                state = {"decision": decision_observed, "point": point_observed}
                 _onboarding_jobs_inflight[org_id] = state
                 deduped = False
         if deduped:
@@ -13476,12 +13456,10 @@ def _maybe_onboarding_auto_complete(*,
         with _onboarding_jobs_lock:
             if _onboarding_jobs_inflight.get(org_id) is state:
                 _onboarding_jobs_inflight.pop(org_id, None)
-            decision_observed = (
-                decision_observed or bool(state.get("pending_decision")))
-            state["pending_decision"] = False
+            decision_observed, point_observed = state["decision"], state["point"]
     _outcome = "ok"
     try:
-        _run_onboarding_auto_complete_sync(org_id, decision_observed)
+        _run_onboarding_auto_complete_sync(org_id, decision_observed, point_observed)
     except BaseException:
         _outcome = "error"
         raise

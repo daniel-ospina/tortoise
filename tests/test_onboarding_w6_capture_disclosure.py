@@ -124,6 +124,55 @@ def _disclosed_edges(org_id):
 
 
 class TestFirstCaptureDisclosure:
+    @pytest.mark.parametrize("path", ["memory", "agent", "session"])
+    def test_legacy_completion_survives_first_observation(self, monkeypatch, path):
+        import asyncio
+
+        tc, org_id = _registered_client()
+        try:
+            proj = _proj(org_id)
+            onboarding_state.write_completed_step(proj, org_id, "anchors-seeded")
+            assert onboarding_state.read_onboarding_node(proj, org_id)["status"] == "active"
+            _ha._write_jsonb_fields_cas(org_id, {"onboarding_complete": True})
+            assert tc.get("/v1/onboarding/state").json()["onboarding"]["onboarding_complete"] is True
+            activated = []
+            monkeypatch.setitem(_ha._ONBOARDING_STEP_EVENTS, "first-use-observed",
+                                lambda *args: activated.append(args))
+            if path == "memory":
+                asyncio.run(_ha._observe_workspace_use(org_id, "memory_capture"))
+                expected = "first-points-filed"
+            elif path == "agent":
+                _ha._maybe_file_harness_connected(org_id)
+                expected = "harness-connected"
+            else:
+                _capture(tc, f"legacy-{uuid.uuid4().hex[:8]}")
+                expected = "capture-disclosed"
+            steps = onboarding_state.completed_steps(proj, org_id)
+            assert expected in steps
+            assert not activated
+            assert "first-use-observed" not in steps
+            assert onboarding_state.read_onboarding_node(proj, org_id)["status"] == "complete"
+        finally:
+            tc.__exit__(None, None, None)
+
+    def test_verified_session_activates_once_and_replay_is_not_usage(self, monkeypatch):
+        from tortoise import hosted_api
+        events = []
+        monkeypatch.setattr(hosted_api, "capability_used", lambda *args: events.append(args))
+        tc, org_id = _registered_client()
+        try:
+            sid = f"usage-{uuid.uuid4().hex[:8]}"
+            _capture(tc, sid)
+            _capture(tc, sid)
+            _capture(tc, sid + "-second")
+            assert events == [(org_id, "session_save", "api")] * 2
+            steps = onboarding_state.completed_steps(_proj(org_id), org_id)
+            assert "first-use-observed" in steps
+            assert "decide-completed" not in steps
+            assert tc.get("/v1/onboarding/state").json()["onboarding"]["onboarding_complete"] is True
+        finally:
+            tc.__exit__(None, None, None)
+
     def test_first_capture_writes_capture_disclosed_checkpoint(self):
         """The org's FIRST capture writes the graph-held capture-disclosed
         checkpoint + answers first_capture=true (the MCP/agent caller fires

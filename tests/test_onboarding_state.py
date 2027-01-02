@@ -35,11 +35,13 @@ from tortoise.onboarding.state import (
 # ── canonical list / card subset ─────────────────────────────
 
 class TestCanonicalList:
-    def test_seven_canonical_steps_in_display_order(self):
+    def test_canonical_steps_in_display_order(self):
         assert tuple(STEP_IDS) == (
             "team-named",
             "connection-written",
             "harness-connected",
+            "anchors-seeded",
+            "first-use-observed",
             "first-points-filed",
             "decide-completed",
             "capture-disclosed",
@@ -52,19 +54,30 @@ class TestCanonicalList:
     def test_card_subset_is_subset_of_canonical(self):
         assert set(CARD_STEPS) <= set(STEP_IDS)
 
-    def test_card_subset_has_three_members(self):
-        assert len(set(CARD_STEPS)) == 3
+    def test_card_counts_only_verified_use(self):
+        assert CARD_STEPS == ("first-use-observed",)
 
     def test_capture_disclosed_not_counted_in_card(self):
         # "capture-disclosed before decide must NOT render '4 of 4'" — the
         # disclosure is canonical but NEVER a counted card row.
         assert "capture-disclosed" not in CARD_STEPS
 
-    def test_card_and_gate_steps_are_fork_aware(self):
-        # decide is the self-fork card row; catalog-presented is NOT a counted
-        # row (#3913 — the build fork renders no extra row).
-        assert "decide-completed" in CARD_STEPS
-        assert "catalog-presented" not in CARD_STEPS
+    def test_only_real_use_is_independently_sufficient(self):
+        for fork in (None, "self", "build"):
+            for compact in (False, True):
+                assert onboarding_state.completion_gate_satisfied(
+                    ["first-use-observed"], fork, compact, fork_unsure_at=True)
+                for step in ("anchors-seeded", "first-points-filed", "capture-disclosed",
+                             "connection-written", "decide-completed"):
+                    assert not onboarding_state.completion_gate_satisfied([step], fork, compact)
+
+    def test_setup_checkpoints_cannot_activate_a_newly_seeded_workspace(self):
+        setup = ["team-named", "anchors-seeded", "harness-connected",
+                 "first-points-filed", "capture-disclosed", "decide-completed"]
+        for fork in (None, "self", "build"):
+            assert not onboarding_state.completion_gate_satisfied(setup, fork, False)
+        assert onboarding_state.resolve_wire_completion(
+            "active", True, ["team-named", "anchors-seeded"])
 
     def test_connection_written_is_canonical_but_not_a_counted_row(self):
         # #3451: the config-write trace is canonical (accepted + recorded) but
@@ -435,7 +448,7 @@ class TestModuleHygiene:
                           src, re.S)
         assert block, "SETUP_GUIDE_COUNTED not found in setupGuide.js"
         ids = re.findall(r"'([a-z0-9-]+)'", block.group(1))
-        assert len(ids) == 3
+        assert tuple(ids) == CARD_STEPS
         assert set(ids) <= set(STEP_IDS)
         assert "capture-disclosed" not in ids
         assert "team-named" not in ids

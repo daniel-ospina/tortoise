@@ -442,6 +442,16 @@ class TestHalfRepairIsRetrySafe:
         assert _os.find_false_decide_completion(
             proj, org)["verdict"] == "no-edge"
 
+    def test_verified_use_survives_removal_of_a_false_decision(self):
+        org = _new_org()
+        _seed(org)
+        proj = _sdk(org)._get_proj()
+        _os.write_completed_step(proj, org, "first-use-observed")
+        result = _os.repair_false_decide_completion(proj, org, apply=True)
+        assert result["edge_removed"] and not result["status_regressed"]
+        assert _os.read_onboarding_node(proj, org)["status"] == _os.STATUS_COMPLETE
+        assert _os.find_false_decide_completion(proj, org)["verdict"] == "no-edge"
+
     def test_grandfathered_half_repair_converges(self):
         """Guard and repair must AGREE on the grandfathered class: the repair
         deliberately leaves the status (jsonb may still grant completion), so

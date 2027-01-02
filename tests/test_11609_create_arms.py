@@ -448,7 +448,14 @@ class TestTheCompletionSignalMovedWithTheDoor:
         assert calls == [{"decision_observed": False}], (
             "the observation read the REQUESTED kind instead of the persisted one")
 
-    def test_a_non_point_arm_never_observes(self, observed):
+    def test_only_a_newly_minted_work_item_counts_as_mcp_work(self, observed):
+        calls, install = observed
+        for outcome in ("minted", "resolved"):
+            install({"node": {"id": "w1"}, "identity": {"outcome": outcome}})
+            mcp_server.tortoise_create_entity(type="object", name="Release plan")
+        assert calls == [{"point_observed": False}]
+
+    def test_a_non_point_arm_needs_a_confirmed_write(self, observed):
         """A retirement may not widen the observation as a side effect."""
         calls, install = observed
         install({"node": {"id": "s1", "subjectKind": "core:product"},
@@ -469,7 +476,7 @@ class TestTheCompletionSignalMovedWithTheDoor:
         mcp_server.tortoise_create_entity(
             type="event", name="Q4 priority decision",
             props={"eventKind": event_kind})
-        assert calls == [{"decision_observed": True}], (
+        assert calls == [{"decision_observed": True, "point_observed": False}], (
             f"a persisted {event_kind!r} Event did not observe decide-completed: {calls}")
 
     @pytest.mark.parametrize("event_kind", ["meeting", "deployment", "humanApproval"])

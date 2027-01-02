@@ -295,6 +295,13 @@ def tortoise_search(query: str | None = None,
             after=after, before=before, title=title, body=body, repo=repo,
         )
 
+    def _recall(reply):
+        if (isinstance(query, str) and query.strip() and entity_type == "point"
+                and isinstance(reply, dict) and not reply.get("error")
+                and (reply.get("results") or reply.get("result"))):
+            _server()._mcp_usage("memory_recall")
+        return reply
+
     def _paged_reply(rows_in, envelope, *, clean_now=True):
         cleaned = (_filter_clean_rows(rows_in, contested_only=contested_only,
                                       min_confidence=min_confidence)
@@ -327,7 +334,7 @@ def tortoise_search(query: str | None = None,
         )
         if "count" in out:
             out["count"] = len(page)
-        return out
+        return _recall(out)
 
     def _scan_query(population: str):
         # Hybrid search takes no offset; fetch one wide window and page locally.
@@ -396,7 +403,7 @@ def tortoise_search(query: str | None = None,
             rows, env = _rows_of(res)
             rows = _annotate_points(rows)
             if not local:
-                return _clean_search_rows({**(env or {}), "results": rows})
+                return _recall(_clean_search_rows({**(env or {}), "results": rows}))
             if stop is None:
                 stop = (env or {}).get("total", len(rows))
             cleaned = _filter_clean_rows(rows, contested_only=contested_only,
@@ -417,8 +424,8 @@ def tortoise_search(query: str | None = None,
             res = _mode_call(None)
             if mode == "issue_insight" and isinstance(res, dict):
                 return _strip_payload(res)
-            return _clean_search_rows(res, contested_only=contested_only,
-                                      min_confidence=min_confidence)
+            return _recall(_clean_search_rows(res, contested_only=contested_only,
+                                      min_confidence=min_confidence))
 
         # Only graph search applies relationship filters, even without query text.
         if not has_query and not (relationship_filter or traversal_path):
@@ -483,8 +490,8 @@ def tortoise_search(query: str | None = None,
                     limit=limit, min_confidence=min_confidence,
                     order_by=sort_val,
                 )
-            return _clean_search_rows(res, contested_only=contested_only,
-                                      min_confidence=min_confidence)
+            return _recall(_clean_search_rows(res, contested_only=contested_only,
+                                      min_confidence=min_confidence))
         if need_filter or offset or scope == "history":
             rows, env = _scan_query("history" if scope == "history" else "current")
             return _paged_reply(rows, env)
@@ -499,8 +506,8 @@ def tortoise_search(query: str | None = None,
         )
         if mode == "issue_insight" and isinstance(res, dict):
             return _strip_payload(res)
-        return _clean_search_rows(res, contested_only=contested_only,
-                                  min_confidence=min_confidence)
+        return _recall(_clean_search_rows(res, contested_only=contested_only,
+                                  min_confidence=min_confidence))
     except QueryOmitted:
         # The transport already sent its final refusal. Consume the omitted
         # embedding here so the abandoned dispatch ends without a tool error.
@@ -951,6 +958,9 @@ def commit_subgraph(bundle: dict, graph: str | None = None,
     result = m._safe(write, bundle, promotion_policy=promotion_policy)
     if _is_safe_error(result) or "error" in result:
         return result
+    created = result["created"]
+    if isinstance(created, dict) and any(created.get(k) for k in ("points", "entities", "connections")):
+        m._maybe_onboarding_auto_complete(point_observed=bool(created.get("points")))
     return {"batch_id": result["batch_id"], "refs": result["ids"]["refs"],
             "created": result["created"], "deduped": result["deduped"],
             "warnings": result["warnings"]}
@@ -1392,6 +1402,8 @@ def conclude_decision(decision_id: str = "", option_id: str | None = None,
         # A skipped cache fold or nonresident decision already has a reason.
         if last is not None and "close_readings" not in last:
             last["close_readings"] = sdk._write_close_readings(decision_id)
+        if not replay:
+            m._maybe_onboarding_auto_complete(decision_observed=True, point_observed=False)
         return {"decision_id": decision_id, "selected": selected,
                 "ended_at": persisted_ended,
                 "last_write": _strip_payload(last) if isinstance(last, dict) else None}

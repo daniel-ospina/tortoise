@@ -465,11 +465,19 @@ def test_the_door_SERVES_the_over_cap_capture_and_leaves_no_verdict_behind(
       this request writes AFTER the record phase inherit a verdict about a write
       that already happened, and `_create_point` can refuse on it.
     """
+    from tortoise import hosted_api as ha
+    saved = []
+
+    async def observe(org_id, capability, *, surface):
+        saved.append((org_id, capability))
+
+    monkeypatch.setattr(ha, "_observe_workspace_use", observe)
     clear_cache_fold_denial()
     run = _drive_door(monkeypatch, tmp_path, session_id="s-door-served",
                       record_tenant=True)
     receipt = run.receipt
 
+    assert saved == [(ORG, "session_save")]
     # 1. SERVED — the ruling, not a refusal.
     assert isinstance(receipt, dict), receipt
     assert receipt.get("status") != "error", receipt

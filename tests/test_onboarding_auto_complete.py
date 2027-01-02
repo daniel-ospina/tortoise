@@ -112,14 +112,14 @@ def org_ctx(monkeypatch):
 # ── the auto-complete contract ────────────────────────────────
 
 class TestObservedSteps:
-    def test_plain_point_write_files_only_the_two_inferred_steps(
+    def test_plain_point_records_use_without_claiming_a_decision(
             self, monkeypatch, org_ctx):
         """#3784 core: a write that observed no decision files no decision."""
         rec = _Recorder()
         rec.install(monkeypatch)
         mcp._maybe_onboarding_auto_complete()
 
-        assert rec.step_ids == ["harness-connected", "first-points-filed"]
+        assert rec.step_ids == ["harness-connected", "first-points-filed", "first-use-observed"]
         assert "decide-completed" not in rec.step_ids, (
             "a plain point write recorded `decide-completed` — the exact fact "
             "the user never produced (#3784)")
@@ -130,7 +130,7 @@ class TestObservedSteps:
         rec.install(monkeypatch)
         mcp._maybe_onboarding_auto_complete(decision_observed=True)
         assert rec.step_ids == [
-            "harness-connected", "first-points-filed", "decide-completed"]
+            "harness-connected", "first-points-filed", "decide-completed", "first-use-observed"]
 
     def test_build_fork_never_infers_catalog_presented(self, monkeypatch, org_ctx):
         """#3784: `catalog-presented` ("Review the catalog") is observed where
@@ -147,7 +147,7 @@ class TestObservedSteps:
             expected = ["harness-connected", "first-points-filed"]
             if decision:  # a decision is a decision on any fork
                 expected.append("decide-completed")
-            assert rec.step_ids == expected
+            assert rec.step_ids == [*expected, "first-use-observed"]
 
     def test_grandfathered_projection_short_circuits(self, monkeypatch, org_ctx):
         """An already-complete projection writes nothing (legacy completer is
@@ -242,7 +242,7 @@ class TestFailClosedContract:
         seen: list[bool] = []
         monkeypatch.setattr(
             _selfhost_lane, "observe_selfhost_write",
-            lambda *, decision_observed=False, sdk=None:
+            lambda *, decision_observed=False, point_observed=True, sdk=None:
                 seen.append(decision_observed))
         token = _current_org_id.set(SELFHOST_ORG_ID)
         try:
@@ -322,18 +322,21 @@ class _FakeGraph:
 class TestRealGateIntegration:
     """The REAL fork-aware gate, through the REAL _maybe_apply_completion."""
 
-    def test_self_fork_point_write_leaves_the_org_active(
-            self, monkeypatch, org_ctx):
-        """#3784 end-to-end: a plain point write cannot complete a self-fork
-        org — the decide step is missing and the gate says so."""
+    def test_real_point_completes_without_a_decision(self, monkeypatch, org_ctx):
         g = _FakeGraph(fork="self")
         g.install(monkeypatch)
         mcp._maybe_onboarding_auto_complete()
-        assert g.steps == {"team-named", "harness-connected",
-                           "first-points-filed"}
-        assert g.node["status"] == "active"
-        assert g.status_writes == []
-        assert mcp._onboarding_state_cache.get(ORG) is None
+        assert g.steps == {"team-named", "harness-connected", "first-points-filed",
+                           "first-use-observed"}
+        assert g.status_writes == ["complete"]
+
+    def test_decision_event_needs_no_memory(self, monkeypatch, org_ctx):
+        g = _FakeGraph(fork="self")
+        g.install(monkeypatch)
+        mcp._maybe_onboarding_auto_complete(decision_observed=True, point_observed=False)
+        assert "first-points-filed" not in g.steps
+        assert "decide-completed" in g.steps
+        assert g.status_writes == ["complete"]
 
     def test_self_fork_decision_write_completes(self, monkeypatch, org_ctx):
         g = _FakeGraph(fork="self")
@@ -344,15 +347,12 @@ class TestRealGateIntegration:
         assert g.status_writes == ["complete"]
         assert mcp._onboarding_state_cache[ORG][1] is True
 
-    def test_fork_unsure_org_is_never_auto_completed(
-            self, monkeypatch, org_ctx):
-        """#2407: fork still unanswered → the gate refuses, even with the
-        full self checklist done."""
+    def test_real_use_does_not_require_a_preference(self, monkeypatch, org_ctx):
         g = _FakeGraph(fork=None, fork_unsure_at="2026-09-17T00:00:00Z")
         g.install(monkeypatch)
         mcp._maybe_onboarding_auto_complete(decision_observed=True)
-        assert g.node["status"] == "active"
-        assert g.status_writes == []
+        assert g.node["fork"] is None
+        assert g.status_writes == ["complete"]
 
     def test_build_fork_completes_on_the_two_observed_acts(
             self, monkeypatch, org_ctx):
@@ -363,7 +363,7 @@ class TestRealGateIntegration:
         g.install(monkeypatch)
         mcp._maybe_onboarding_auto_complete()
         assert g.steps == {"team-named", "harness-connected",
-                           "first-points-filed"}
+                           "first-points-filed", "first-use-observed"}
         assert "catalog-presented" not in g.steps
         assert g.node["status"] == "complete"
         assert g.status_writes == ["complete"]
@@ -378,7 +378,7 @@ class TestRealGateIntegration:
 
         def _partial(proj, org_id, step_id, *, status_from_mirror=None):
             # simulate a graph that stored only the harness act
-            if step_id == "first-points-filed":
+            if step_id in {"first-points-filed", "first-use-observed"}:
                 return {"created": False, "step_id": step_id}
             g.steps.add(step_id)
             return {"created": True, "step_id": step_id}

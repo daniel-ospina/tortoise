@@ -1,12 +1,7 @@
 """#1999 (W3) hosted seed endpoint — docker-lane integration tests.
 
-POST /v1/onboarding/seed — the interactive ontology-precise seed:
-exactly two Subjects (Organization/organization + User/naturalPerson linked
-memberOf), collision detection (never silent merge of distinct identities),
-person→naturalPerson normalization, never-invented identity (email-derived
-person name requires confirmation), fork-aware completion (self = two
-Subjects + decide + connected; build/compact complete on the two observed
-acts — connected + first-points-filed, #3913).
+POST /v1/onboarding/seed creates linked identity records. A new seed never
+credits memory capture or activates a workspace, including compact setup.
 
 Runs in the docker lane (TORTOISE_DB_URI) — real FalkorDB graph assertions
 (Subject kinds, memberOf edge, onboards edge/org_subject_id, step-edge
@@ -154,7 +149,7 @@ class TestSeedEndpoint:
             assert person_gap["derived"] == \
                 derive_display_name_from_email(email)
             assert _subjects(org_id) == {}          # no writes at all
-            assert "first-points-filed" not in _completed(org_id)
+            assert "anchors-seeded" not in _completed(org_id)
         finally:
             tc.__exit__(None, None, None)
 
@@ -182,7 +177,7 @@ class TestSeedEndpoint:
 
     def test_seed_files_two_subjects_member_of(self):
         """DE2E-4: exactly 2 Subjects (organization + naturalPerson) linked
-        memberOf; org_subject_id + onboards edge; first-points-filed step
+        memberOf; org_subject_id + onboards edge; anchors-seeded step
         edge; status stays active on the self fork (decide pending)."""
         tc, org_id, _email = _registered()
         try:
@@ -191,7 +186,7 @@ class TestSeedEndpoint:
                     json={"step": "harness-connected"})
             res = _seed(tc, org_name="Acme Labs", person_name="Alex Johnson")
             assert res["status"] == "seeded", res
-            assert res["steps"]["first-points-filed"]["created"] is True
+            assert res["steps"]["anchors-seeded"]["created"] is True
             subs = _subjects(org_id)
             assert set(subs) == {"Acme Labs", "Alex Johnson"}
             assert subs["Acme Labs"]["subjectKind"] == "organization"
@@ -207,16 +202,18 @@ class TestSeedEndpoint:
                 "MATCH (n:OnboardingState {org_id: $oid})-[:onboards]->"
                 "(s:Subject) RETURN s.id", oid=org_id).result_set
             assert rows[0][0] == subs["Acme Labs"]["id"]
-            assert "first-points-filed" in _completed(org_id)
+            assert "anchors-seeded" in _completed(org_id)
+            assert "first-points-filed" not in _completed(org_id)
+            assert "first-use-observed" not in _completed(org_id)
             assert node["status"] == "active"  # self fork: decide still needed
             assert res["onboarding"]["onboarding_complete"] is False
-            assert res["next"] == "decide-completed"
+            assert res["next"] == "first-use-observed"
         finally:
             tc.__exit__(None, None, None)
 
     def test_seed_replay_idempotent(self):
         """Replay: canonical ids stable, memberOf/onboards not duplicated,
-        first-points-filed step edge no-op (created False)."""
+        anchors-seeded step edge no-op (created False)."""
         tc, org_id, _email = _registered()
         try:
             r1 = _seed(tc, org_name="Acme", person_name="Alex")
@@ -224,7 +221,7 @@ class TestSeedEndpoint:
             assert r2["status"] == "seeded"
             assert r2["org_subject"]["id"] == r1["org_subject"]["id"]
             assert r2["user_subject"]["id"] == r1["user_subject"]["id"]
-            assert r2["steps"]["first-points-filed"]["created"] is False
+            assert r2["steps"]["anchors-seeded"]["created"] is False
             assert len(_subjects(org_id)) == 2
             assert len(_member_of_edges(org_id)) == 1
         finally:
@@ -246,7 +243,7 @@ class TestSeedEndpoint:
             assert res["collisions"][0]["existing_id"].startswith("sub-")
             assert "Alex" not in _subjects(org_id)
             assert _subjects(org_id)[name]["org_id"] == "team-other"  # untouched
-            assert "first-points-filed" not in _completed(org_id)
+            assert "anchors-seeded" not in _completed(org_id)
         finally:
             tc.__exit__(None, None, None)
 
@@ -324,9 +321,7 @@ class TestSeedJourney:
                 json={"step": "harness-connected"})
         return tc, org_id
 
-    def test_self_fork_completes_only_with_decide(self):
-        """Completion is fork-aware: two Subjects + connected WITHOUT decide
-        → status active; decide-completed → complete."""
+    def test_seed_and_agent_checkpoints_do_not_prove_real_use(self):
         tc, _org_id = self._self_fork_setup()
         try:
             res = _seed(tc, org_name="Acme", person_name="Alex")
@@ -334,8 +329,8 @@ class TestSeedJourney:
             assert res["onboarding"]["onboarding_complete"] is False
             r = tc.post("/v1/onboarding/state/checkpoint",
                         json={"step": "decide-completed"})
-            assert r.json()["onboarding"]["status"] == "complete"
-            assert r.json()["onboarding"]["onboarding_complete"] is True
+            assert r.json()["onboarding"]["status"] == "active"
+            assert r.json()["onboarding"]["onboarding_complete"] is False
             r2 = tc.post("/v1/onboarding/state/checkpoint",
                          json={"step": "decide-completed"})
             assert r2.json()["noop_steps"] == ["decide-completed"]
@@ -354,15 +349,15 @@ class TestSeedJourney:
                         json={"last_decide_attempt": "failed"})
             assert r.json()["onboarding"]["last_decide_attempt"] == "failed"
             assert r.json()["onboarding"]["status"] == "active"
-            # retry succeeds → decide-completed → complete; attempt cleared
+            # The checkpoint clears the attempt without proving product use.
             r2 = tc.post("/v1/onboarding/state/checkpoint",
                          json={"step": "decide-completed"})
-            assert r2.json()["onboarding"]["status"] == "complete"
+            assert r2.json()["onboarding"]["status"] == "active"
             assert r2.json()["onboarding"]["last_decide_attempt"] is None
-            # a later 503 must NOT regress the completed decide
+            # A later 503 cannot undo the decision checkpoint.
             r3 = tc.post("/v1/onboarding/state/checkpoint",
                          json={"last_decide_attempt": "failed"})
-            assert r3.json()["onboarding"]["status"] == "complete"
+            assert r3.json()["onboarding"]["status"] == "active"
         finally:
             tc.__exit__(None, None, None)
 
@@ -378,10 +373,8 @@ class TestSeedJourney:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_build_fork_completes_on_the_seed_plus_connected(self):
-        """#3913: build fork — the seed files first-points-filed, so a prior
-        harness-connected checkpoint means the two observed acts are in and
-        the org completes WITHOUT any decide or catalog-presented."""
+    def test_build_seed_and_connection_do_not_prove_use(self):
+        """An anchor and connection alone do not record real work."""
         tc, _org_id, _email = _registered()
         try:
             tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
@@ -394,12 +387,12 @@ class TestSeedJourney:
                         json={"step": "decide-completed"})
             assert r.json()["onboarding"]["status"] == "active"
             res = _seed(tc, org_name="Acme", person_name="Alex")
-            assert res["onboarding"]["status"] == "complete"
-            assert res["next"] == "done"
+            assert res["onboarding"]["status"] == "active"
+            assert res["next"] == "first-use-observed"
             # catalog-presented is an accepted, optional record
             r2 = tc.post("/v1/onboarding/state/checkpoint",
                          json={"step": "catalog-presented"})
-            assert r2.json()["onboarding"]["status"] == "complete"
+            assert r2.json()["onboarding"]["status"] == "active"
         finally:
             tc.__exit__(None, None, None)
 
@@ -416,8 +409,7 @@ class TestSeedJourney:
 
     def test_compact_seed_lite_org_anchor_only(self):
         """Compact org (product-literate second org): seed-lite files the
-        org-anchor Subject only (no person ask); completes on
-        first-points-filed + connected — no decide, no person Subject."""
+        org-anchor Subject only. It still needs real work to complete."""
         from tortoise.hosted_api import _run_onboarding_seed
         tc, org_id, _email = self._compact_team()
         try:
@@ -431,14 +423,14 @@ class TestSeedJourney:
             node = onboarding_state.read_onboarding_node(
                 _proj(org_id), org_id)
             assert node["org_subject_id"] == subs["Second Org"]["id"]
-            # compact gate: first-points-filed + connected → complete
+            # A compact seed is also just identity setup.
             from tortoise.hosted_api import _maybe_apply_completion
             onboarding_state.write_completed_step(
                 _proj(org_id), org_id, "harness-connected")
             _maybe_apply_completion(org_id)
             node = onboarding_state.read_onboarding_node(
                 _proj(org_id), org_id)
-            assert node["status"] == "complete"
+            assert node["status"] == "active"
             assert node.get("last_decide_attempt") is None
         finally:
             tc.__exit__(None, None, None)
@@ -536,7 +528,9 @@ class TestStarterSeed:
             node = onboarding_state.read_onboarding_node(
                 _proj(org_id), org_id)
             assert node["org_subject_id"] == subs["Acme Labs"]["id"]
-            assert "first-points-filed" in _completed(org_id)
+            assert "anchors-seeded" in _completed(org_id)
+            assert "first-points-filed" not in _completed(org_id)
+            assert "first-use-observed" not in _completed(org_id)
             # ZERO demo/sample Points on the fresh org
             assert _point_count(org_id) == 0
             # the Overview digest reads 0 (never the demo's count filed)
@@ -549,7 +543,7 @@ class TestStarterSeed:
     def test_starter_seed_org_only_when_no_person_name(self):
         """Never-invented-identity: with no user-provided person name the
         starter seed files the org-anchor Subject ONLY (org name IS
-        user-confirmed) and leaves first-points-filed pending — the
+        user-confirmed) and leaves anchors-seeded pending — the
         connect-time interactive seed files the person + memberOf with a
         user-confirmed name (reusing the org anchor)."""
         tc, org_id, _email = _registered()
@@ -565,7 +559,7 @@ class TestStarterSeed:
             subs = _subjects(org_id)
             assert set(subs) == {"Acme Labs"}
             assert subs["Acme Labs"]["subjectKind"] == "organization"
-            assert "first-points-filed" not in _completed(org_id)
+            assert "anchors-seeded" not in _completed(org_id)
             assert _member_of_edges(org_id) == set()
             assert _point_count(org_id) == 0
             # handoff: the interactive W3 seed completes the pair on connect
@@ -578,7 +572,9 @@ class TestStarterSeed:
             assert res["user_subject"]["subjectKind"] == "naturalPerson"
             assert _member_of_edges(org_id) == \
                 {("Alex Johnson", "Acme Labs")}
-            assert "first-points-filed" in _completed(org_id)
+            assert "anchors-seeded" in _completed(org_id)
+            assert "first-points-filed" not in _completed(org_id)
+            assert "first-use-observed" not in _completed(org_id)
         finally:
             tc.__exit__(None, None, None)
 

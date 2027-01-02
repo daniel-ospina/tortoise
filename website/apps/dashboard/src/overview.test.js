@@ -693,8 +693,8 @@ test('next action: active flow surfaces the CURRENT step label (DE2E-6)', () => 
   const g = setupGuide(state)
   const a = overviewNextAction(g)
   assert.equal(a.kind, 'active')
-  assert.equal(a.step, 'decide-completed')
-  assert.equal(a.value, 'Make your first decision')
+  assert.equal(a.step, 'first-use-observed')
+  assert.match(a.value, /memory.*session.*decision.*map.*integration/)
 })
 
 test('next action: complete flow collapses (no false checklist)', () => {
@@ -815,7 +815,7 @@ test('#5352 (D): the OBSERVATION decides the done copy — the collapse alone do
   // still be negative (asserted against the real default so a progress-keyed
   // mutation fails with a message that names it):
   const progressedNoEdge = { status: 'complete', fork: 'self',
-    completed_steps: ['first-points-filed'], ...FLOW }
+    completed_steps: ['first-use-observed'], ...FLOW }
   const progressedGuide = setupGuide(progressedNoEdge)
   assert.equal(progressedGuide.collapsed, true)
   assert.ok(progressedGuide.done > 0, 'precondition: the guide has real progress')
@@ -893,7 +893,7 @@ test('#2361 vocab anchor: count-of-record surfaces share ONE term (memories)', (
   assert.ok(!/\bpoints?\b/.test(digest), 'digest never says "point(s)"')
 
   const g = setupGuide({ status: 'active', fork: 'self', completed_steps: [] })
-  const seedRow = g.rows.find((r) => r.id === 'first-points-filed')
+  const seedRow = g.rows.find((r) => r.id === 'first-use-observed')
   assert.ok(seedRow, 'the first-memory step renders')
   assert.ok(/memor(y|ies)/.test(seedRow.label), 'setup-guide step uses the anchor term')
   assert.ok(!/\bpoints?\b/.test(seedRow.label), 'setup-guide step never says "point(s)"')
