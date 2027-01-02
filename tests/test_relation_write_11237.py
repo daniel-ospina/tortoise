@@ -1295,6 +1295,16 @@ def test_multi_kind_produces_uses_declared_pair_before_voice_fallback():
     }
 
 
+def test_produces_spelling_respects_explicit_realises_meaning():
+    edges, _ = plan_relation_edges(
+        [{"src": "Software", "dst": "Code",
+          "predicate": "produces", "semantics": "realises"}],
+        {"Software": [("software", "dev:software")],
+         "Code": [("code", "dev:code")]},
+    )
+    assert [(edge.src_id, edge.dst_id) for edge in edges] == [("code", "software")]
+
+
 def test_multi_kind_fallbacks_reverse_only_on_matching_pairs(monkeypatch):
     from tortoise import relation_guards
 

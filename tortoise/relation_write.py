@@ -1051,9 +1051,10 @@ def _declared_orientation_match(predicate: str, src_kind: str | None,
             orient_declared_pair,
         )
 
+        active_produces = (_produces_is_active(predicate)
+                           and _relation_meaning(predicate, semantics) == "produces")
         # The extractor has already applied the active voice to these endpoints.
-        if (_produces_is_active(predicate)
-                and _relation_meaning(predicate, semantics) == "produces"
+        if (active_produces
                 and stated_names is not None and pair_names is not None
                 and pair_names != stated_names and pair_names == stated_names[::-1]):
             return None, predicate
@@ -1082,7 +1083,7 @@ def _declared_orientation_match(predicate: str, src_kind: str | None,
                  if pred.casefold() == known), None)
         if (canonical_meaning is not None
                 and verdict.outcome != ORIENTATION_AS_ASKED):
-            if not include_active_voice and _produces_is_active(predicate):
+            if not include_active_voice and active_produces:
                 return None
             # The MEANING's verdict is computed from the STATED order — the
             # extractor already emits the ORIENTED order plus
@@ -1115,7 +1116,7 @@ def _declared_orientation_match(predicate: str, src_kind: str | None,
                               if registry is not None
                               else declared_relation_pairs_by_meaning()) or {}) \
                         .get(canonical_meaning) or ()
-                    if _produces_is_active(predicate):
+                    if active_produces:
                         # the passive row's pair is stated product -> producer;
                         # the active word places producer -> product.
                         pairs = tuple((to, frm) for frm, to in pairs)
