@@ -2333,11 +2333,10 @@ def _substitutions(text: str) -> list[str]:
 
 
 def _runs_shell(opening: str) -> bool:
-    """Does any non-inert command in the opening line execute a shell?"""
+    """Does any non-inert command in the opening line run a shell on its stdin?"""
 
     def executes_shell(segment: list[tuple[str, str]]) -> bool:
-        command: str | None = None
-        probe_position = False
+        words: list[str] = []
         skip_target = False
         for kind, text in segment:
             if kind == "redir-fd":
@@ -2349,17 +2348,23 @@ def _runs_shell(opening: str) -> bool:
             if skip_target:
                 skip_target = False
                 continue
-            if kind != "word":
-                continue
+            if kind == "word":
+                words.append(text)
+        for text in words:
             for inner in _substitutions(text):
                 if inner.strip() and executes_shell(_shell_tokens(inner)):
                     return True
+        command: str | None = None
+        probe_position = False
+        shell_at: int | None = None
+        for index, text in enumerate(words):
             if command is None:
                 if _ASSIGNMENT.match(text):
                     continue
                 command = text.rsplit("/", 1)[-1].strip("()")
                 if command in _SHELL_NAMES:
-                    return True
+                    shell_at = index
+                    break
                 probe_position = command == "command"
                 continue
             if command in _SHELL_WRAPPERS:
@@ -2368,8 +2373,20 @@ def _runs_shell(opening: str) -> bool:
                     if text in {"-v", "-V"}:
                         return False
                 if _SHELL_WORD.search(text):
-                    return True
-        return False
+                    shell_at = index
+                    break
+        if shell_at is None:
+            return False
+        # `bash -c STRING` takes its script from the argument; the document is stdin.
+        args = words[shell_at + 1 :]
+        if " " in words[shell_at]:
+            args = words[shell_at].split()[1:] + args
+        for arg in args:
+            if arg == "--":
+                break
+            if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
+                return False
+        return True
 
     segment: list[tuple[str, str]] = []
     for kind, text in _shell_tokens(opening):
@@ -2513,6 +2530,8 @@ def _shell_pipelines(opening: str) -> list[list[tuple[int, int]]]:
     separators: list[tuple[int, int, str]] = []
     i = 0
     n = len(opening)
+    paren_depth = 0
+    brace_depth = 0
     while i < n:
         ch = opening[i]
         if ch == "'":
@@ -2545,6 +2564,32 @@ def _shell_pipelines(opening: str) -> list[list[tuple[int, int]]]:
             continue
         if ch == "\\" and i + 1 < n:
             i += 2
+            continue
+        if ch == "(":
+            paren_depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            if paren_depth:
+                paren_depth -= 1
+            i += 1
+            continue
+        if ch == "{":
+            if (i == 0 or opening[i - 1] in " \t;&|(") and i + 1 < n and opening[i + 1] in " \t\n":
+                brace_depth += 1
+            i += 1
+            continue
+        if ch == "}":
+            if (
+                brace_depth
+                and (i == 0 or opening[i - 1] in " \t;")
+                and (i + 1 == n or opening[i + 1] in " \t;|&)")
+            ):
+                brace_depth -= 1
+            i += 1
+            continue
+        if paren_depth or brace_depth:
+            i += 1
             continue
         if ch in "<>":
             op = ch
@@ -2603,11 +2648,16 @@ def _shell_pipelines(opening: str) -> list[list[tuple[int, int]]]:
 def _document_executes_as_shell(
     opening: str, pipelines: list[list[tuple[int, int]]], at: int
 ) -> bool:
-    """Does the pipeline owning the redirect at `at` run its input through a shell?"""
+    """Does the pipeline owning the redirect at `at` run its document through a shell?
+
+    Only the command owning the redirect and the stages downstream of it can receive
+    the document; a shell upstream (`bash -c true | cat <<'DOC'`) never reads it.
+    """
     for pipeline in pipelines:
-        if not any(start <= at < end for start, end in pipeline):
+        owners = [index for index, (start, end) in enumerate(pipeline) if start <= at < end]
+        if not owners:
             continue
-        return any(_runs_shell(opening[start:end]) for start, end in pipeline)
+        return any(_runs_shell(opening[start:end]) for start, end in pipeline[owners[0] :])
     return False
 
 
@@ -3095,6 +3145,34 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         (
             "      - run: |\n          cat <<'EOF' |& bash\n          {command}\n          EOF",
             True,
+        ),
+        (
+            "      - run: |\n          {{ bash; }} <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ cat <<'EOF'; }} | bash\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          ( cat <<'EOF'; ) | bash\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ {{ cat <<'EOF'; }}; }} | bash\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ true && bash; }} <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          bash -c true | cat <<'DOC'\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          bash -c true <<'DOC' | cat\n          {command}\n          DOC",
+            False,
         ),
     ],
 )
