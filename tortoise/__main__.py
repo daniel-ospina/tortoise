@@ -13059,9 +13059,17 @@ def _cmd_session_drain(api_key: str | None, api_url: str | None,
               "this pass ran WITHOUT the one-drainer exclusion",
               file=_sys.stderr)
     if summary.lost_claim:
-        print("spool drain: this pass no longer held the drain claim (a peer took "
-              "it over) — stopping rather than draining twice",
-              file=_sys.stderr)
+        if getattr(summary, "lost_claim_reason", None) == "write_failed":
+            # A failed refresh WRITE is not a peer takeover: the restored record
+            # was still ours, but its lease had expired, so resuming would let a
+            # contender take it over beside this pass (#14518 follow-up).
+            print("spool drain: the drain claim lease expired and its refresh could "
+                  "not be written — stopping rather than draining beside a peer",
+                  file=_sys.stderr)
+        else:
+            print("spool drain: this pass no longer held the drain claim (a peer took "
+                  "it over) — stopping rather than draining twice",
+                  file=_sys.stderr)
     if summary.held_unresolved_destination:
         print(f"spool drain: held {summary.held_unresolved_destination} legacy "
               "spool entr"

@@ -54,6 +54,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import event_record as er
 from tortoise import event_store
 
@@ -157,7 +158,7 @@ class _Cursor:
         return list(self._owner.rows)
 
 
-class _FakeRecord:
+class _FakeRecord(Psycopg2ConnectionDouble):
     """An injected `connect` seam: it records the statements the mirror issues."""
 
     def __init__(self, *, rowcount=1, rows=None, fail_with=None,
@@ -428,11 +429,13 @@ def test_a_mirror_row_carries_the_five_node_properties_field_for_field(monkeypat
             7, "PointAdded", "ev-7", {"id": "p7", "note": "ñ"},
             ts="2026-12-01T00:00:00+00:00", connect=lambda _dsn: record)
     assert outcome.status == er.MIRRORED
-    # Three statements: the tenant-scope prologue (GUC + posture), then the
-    # INSERT. The prologue is asserted because its ABSENCE is what a real
-    # Postgres caught — `new row violates row-level security policy`.
-    assert len(record.statements) == 3, [s[0][:40] for s in record.statements]
+    # Two statements: the combined tenant-scope prologue (#14524 — set_config +
+    # GUC read-back/role posture in one round trip), then the INSERT. The
+    # prologue is asserted because its ABSENCE is what a real Postgres caught —
+    # `new row violates row-level security policy`.
+    assert len(record.statements) == 2, [s[0][:40] for s in record.statements]
     assert "set_config('app.current_org_id'" in record.statements[0][0]
+    assert "current_setting('app.current_org_id'" in record.statements[0][0]
     sql, params = record.statements[-1]
     assert sql == er.INSERT_SQL
     assert params == ("org-13094", "graph-13094", 7,

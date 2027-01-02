@@ -1,4 +1,6 @@
-// tortoise-hook-version: 51
+// tortoise-hook-version: 52
+// Generation 52 (#14508, #14518): paired header only for the capture half's
+// drain-claim integrity fix.
 // Generation 48 (#11674) changes only this header to keep both Pi hooks
 // on the same install contract.
 //

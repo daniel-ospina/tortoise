@@ -166,13 +166,31 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from ._record_errors import StaleSourceRevisionError, _RetryableAnalyticTxError
+from ._record_errors import (
+    OutcomeSinkRecordUnavailableError,
+    StaleSourceRevisionError,
+    _AppendVetoedError,
+    _RetryableAnalyticTxError,
+)
 
 LOGGER = logging.getLogger(__name__)
 _ANALYTIC_PRE_WRITE_GUARD: ContextVar[Callable[[Mapping[str, Any]], None] | None] = ContextVar(
     "tortoise_analytic_pre_write_guard",
     default=None,
 )
+_REQUIRE_RECORD_OWNED_ORDINAL: ContextVar[bool] = ContextVar(
+    "tortoise_require_record_owned_ordinal",
+    default=False,
+)
+
+
+@contextlib.contextmanager
+def _require_record_owned_ordinal():
+    token = _REQUIRE_RECORD_OWNED_ORDINAL.set(True)
+    try:
+        yield
+    finally:
+        _REQUIRE_RECORD_OWNED_ORDINAL.reset(token)
 
 
 @contextlib.contextmanager
@@ -878,6 +896,11 @@ def write(event: Mapping[str, Any], *,
         durable = getattr(log, "durable", True) if log is not None else True
 
     journal_skipped = _record_owns_position(durable=durable, tenant=tenant)
+    if not journal_skipped and _REQUIRE_RECORD_OWNED_ORDINAL.get():
+        raise OutcomeSinkRecordUnavailableError(
+            "record-owned ordinal required for transactional outcome write, "
+            "but record_owns_position returned False"
+        )
     _pre_guard = _ANALYTIC_PRE_WRITE_GUARD.get()
     if _pre_guard is not None:
         _pre_guard(event)
@@ -990,7 +1013,21 @@ def write(event: Mapping[str, Any], *,
                 _session_delivery.reset(session_token)
                 _source_delivery.reset(token)
     except Exception as exc:
-        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
+        try:
+            from .record_projection import (
+                OutcomeSinkCollisionError as _OutcomeCollision,
+            )
+        except ImportError:
+            _OutcomeCollision = ()
+        if isinstance(
+            exc,
+            (
+                StaleSourceRevisionError,
+                _RetryableAnalyticTxError,
+                _AppendVetoedError,
+                _OutcomeCollision,
+            ),
+        ):
             if not journal_skipped and log is not None and event.get("event_id"):
                 _rb_ev_id = str(event["event_id"])
                 _rb_ok = _rollback_uncommitted_journal_event(log, _rb_ev_id)

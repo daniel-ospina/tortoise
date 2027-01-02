@@ -1858,6 +1858,14 @@ CENSUS_EVIDENCE: dict[str, tuple[tuple[str, str, str], ...]] = {
          "derived_embedding.encode("),
         ("tortoise/sdk.py", "create_entity",
          '"ObjectRegistered"'),),
+    # `#18012` — the same shape one layer down: the synchronous fallback of the
+    # `#17955` deferred record-embedding path reaches the gated seam
+    # (`derived_embedding.encode`) and hands the vector to
+    # `record_writer::_update_record_embedding`; it issues no store itself, so the
+    # needle is the gated CALL that makes it a write path for the derivation.
+    "tortoise.record_writer::_deferred_sync_record_vector": (
+        ("tortoise/record_writer.py", "_deferred_sync_record_vector",
+         "vec = _de.encode("),),
 }
 
 
@@ -2015,6 +2023,27 @@ WRITER_LABEL_OVERRIDES: dict[str, str] = {
     # fold, `Point` via `_absorbed_point_write`) are separately visible in this population through
     # the writers that store them, so an unserved label cannot hide behind this entry.
     "tortoise.sdk::create_entity": "Object",
+    # `#18012` — `tortoise.record_writer::_deferred_sync_record_vector` is the
+    # synchronous fallback of the `#17955` deferred record-embedding path: it
+    # reaches the gated seam (`derived_embedding.encode` → `encode_for_row`) and
+    # RETURNS the vector to `_submit_one_deferred_record_embedding`, which hands it
+    # to `_update_record_embedding`. It issues no Cypher and no store at all, so the
+    # derivation classes it a WRITE path whose label no Cypher names — the exact
+    # shape `#13447` recorded for `derived_embedding::encode` and
+    # `fill_missing_row_vectors` (and `#13220` for `derived_embedding_columns`).
+    #
+    # ⛔ THE OVERRIDE NAMES ONE LABEL BECAUSE THE FIELD IS SINGLE-VALUED, and the
+    # choice is representative rather than exhaustive: the record columns this
+    # fallback feeds are `public.subject` / `public.object` / `public.event`
+    # (`record_writer::_RECORD_DEFERRABLE_EMBEDDINGS`), whose graph labels
+    # (`Subject`, `Object`, `Event`) are each separately visible in this population
+    # through the writers that store them on a node (`projection.entities::
+    # _upsert_subject`, `::_upsert_object`, `::_event_plain_merge`) and through the
+    # executed cache-projection arm (`cache_projection_store_labels()`), so an
+    # unserved label cannot hide behind this entry. What the override must NOT do is
+    # name a label the function never touches: `Object` is the derived-entity label
+    # this path feeds, the same representative `derived_embedding::encode` names.
+    "tortoise.record_writer::_deferred_sync_record_vector": "Object",
 }
 
 

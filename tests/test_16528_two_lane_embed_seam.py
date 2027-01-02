@@ -1121,11 +1121,17 @@ def test_a_write_valve_is_bounded_under_sustained_query_traffic(monkeypatch):
     stop = threading.Event()
 
     import contextlib
+    import itertools
+
+    query_ids = itertools.count()
 
     def _hammer():
+        # Distinct texts: the #17955 query cache intentionally serves repeated
+        # identical queries without touching the collector, which would make
+        # this test's "sustained query traffic" hammer a no-op.
         while not stop.is_set():
             with contextlib.suppress(BaseException):
-                embed_seam.encode_query("q")
+                embed_seam.encode_query(f"q-{next(query_ids)}")
 
     hammers = [threading.Thread(target=_hammer, daemon=True)
                for _ in range(4)]

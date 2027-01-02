@@ -122,9 +122,10 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
     assert len([r for r in caplog.records if "OVERDUE" in r.getMessage()]) == 0
 
     # One full window later with NO worker running: every graph is unknown
-    # coverage, but only d (eligible at T0, never scheduled) is one full window
-    # PAST DUE; a/b/e completed at T0 have due_at=T0+window -> overdue_after
-    # T0+2*window; c failed with retry due T0+60 -> overdue_after T0+60+window.
+    # coverage. a/b had successful observations at T0 -> next deadline T0+W,
+    # overdue_after T0+2W. c failed and e capped at T0 without a successful
+    # observation (#17957): their missed deadline stays T0, so they are overdue
+    # at T0+W alongside d (never scheduled, eligible T0).
     caplog.clear()
     later = cs.run_due_sweep(
         cp=cp, roster=[], observe=observe,         now=T0 + timedelta(seconds=WINDOW + 1), window_seconds=WINDOW,
@@ -134,25 +135,33 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
         "completed_empty": 0, "completed_observed": 0, "capped": 0,
         "failed": 0, "unknown": 5,
     }
-    assert [e["graph_id"] for e in cov2["overdue"]] == ["g_d"]
-    assert cov2["overdue"][0]["owner"] == cs.DEFAULT_OWNER
-    assert cov2["overdue"][0]["next_retry_at"] == (
+    assert [e["graph_id"] for e in cov2["overdue"]] == [
+        "g_c", "g_d", "g_e"]
+    assert all(e["owner"] == cs.DEFAULT_OWNER for e in cov2["overdue"])
+    assert all(e["next_retry_at"] == (
         T0 + timedelta(seconds=WINDOW + 1)).isoformat()
+        for e in cov2["overdue"])
     act2 = later["overdue_action"]
     assert act2["actioned"] is True
-    assert act2["overdue_total"] == 1
-    assert act2["entries"][0]["graph_id"] == "g_d"
-    assert act2["entries"][0]["owner"] == cs.DEFAULT_OWNER
-    assert act2["entries"][0]["next_retry_at"] == (
+    assert act2["overdue_total"] == 3
+    assert [e["graph_id"] for e in act2["entries"]] == [
+        "g_c", "g_d", "g_e"]
+    assert all(e["owner"] == cs.DEFAULT_OWNER for e in act2["entries"])
+    assert all(e["next_retry_at"] == (
         T0 + timedelta(seconds=WINDOW + 1)).isoformat()
-    assert act2["durable"] == []  # missing row: reported, nothing to flag
+        for e in act2["entries"])
+    durable2 = {r["graph_id"]: r for r in act2["durable"]}
+    assert set(durable2) == {"g_c", "g_e"}  # d has no row to flag
+    assert all(r["flagged"] is True for r in durable2.values())
     logs2 = [r for r in caplog.records if "OVERDUE" in r.getMessage()]
     assert len(logs2) == 1
-    assert "g_d" in logs2[0].getMessage()
+    for gid in ("g_c", "g_d", "g_e"):
+        assert gid in logs2[0].getMessage()
     assert cs.DEFAULT_OWNER in logs2[0].getMessage()
 
     # Two full windows later, still no worker: all five are now one full window
-    # PAST DUE; scheduled rows get durable flags (owner + next retry).
+    # PAST DUE; scheduled rows get durable flags (owner + next retry). c/e were
+    # flagged in the prior window so this new window increments their count.
     caplog.clear()
     later2 = cs.run_due_sweep(
         cp=cp, roster=[], observe=observe,         now=T0 + timedelta(seconds=2 * WINDOW + 2), window_seconds=WINDOW,
@@ -171,12 +180,13 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
         assert durable[gid]["next_retry_at"]
         row = _row(cp, gid)
         assert row["overdue_owner"] == cs.DEFAULT_OWNER
-        assert row["overdue_count"] == 1
+        assert row["overdue_count"] == (2 if gid in ("g_c", "g_e") else 1)
         assert row["overdue_flagged_at"] is not None
     assert "g_d" not in durable
     logs3 = [r for r in caplog.records if "OVERDUE" in r.getMessage()]
     assert len(logs3) == 1
-    assert "g_d" in logs3[0].getMessage()
+    for gid in ("g_a", "g_b", "g_c", "g_d", "g_e"):
+        assert gid in logs3[0].getMessage()
     assert cs.DEFAULT_OWNER in logs3[0].getMessage()
 
     # Same-window repeat is throttled (durable already_flagged + operator
@@ -188,7 +198,8 @@ def test_capstone_daily_window_coverage_and_accountable_overdue_action(caplog):
     assert repeat["overdue_action"]["actioned"] is False
     assert [r for r in caplog.records if "OVERDUE" in r.getMessage()] == []
     for gid in ("g_a", "g_b", "g_c", "g_e"):
-        assert _row(cp, gid)["overdue_count"] == 1
+        assert _row(cp, gid)["overdue_count"] == (
+            2 if gid in ("g_c", "g_e") else 1)
 
 
 def test_capstone_restart_concurrent_stale_and_coalescing():

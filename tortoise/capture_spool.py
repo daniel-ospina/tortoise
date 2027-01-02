@@ -842,6 +842,11 @@ class FlushSummary:
     #: correct response is to stop being the second drainer, which the pass has
     #: already done.
     lost_claim: bool = False
+    #: ⛔ WHY it stopped, so a WRITE FAILURE is not reported as a peer takeover
+    #: (review follow-up to #14518): `"takeover"` (the record is not ours) or
+    #: `"write_failed"` (ours, but the lease had expired and the refresh write
+    #: could not be published). Mirrors the Pi leg's `lostClaimReason`.
+    lost_claim_reason: str | None = None
     #: #14350: the claim could not be CREATED, so this pass ran WITHOUT the
     #: cross-process exclusion. Never a silent state — see
     #: `tortoise.drain_claim.DrainClaimUnavailable` — and never a silent WORRY
@@ -2120,8 +2125,16 @@ def _sweep_stale_temp_files(root: Path, max_age_s: float = 300.0) -> None:
     own temp files is safe. Best-effort.
     """
     now = time.time()
+    # A drain-claim protocol temp (moving marker/quarantine) owned by a LIVE
+    # process is not scratch: deleting it while that process is suspended would
+    # let a contender acquire and the resumed owner displace a LIVE holder
+    # (#14508 follow-up). The drain_claim scanner owns expiry for those; a dead
+    # owner still ages out here on the bound.
+    from tortoise import drain_claim
     for directory in (root, _entries_dir(root)):
         for stale in directory.glob("*.tmp-*"):
+            if drain_claim.claim_temp_owner_alive(stale):
+                continue
             with contextlib.suppress(OSError):
                 if now - stale.stat().st_mtime > max_age_s:
                     stale.unlink()
@@ -6627,6 +6640,7 @@ def flush_spool(
         from tortoise.drain_claim import DEFAULT_TTL_S as _CLAIM_TTL_S
         from tortoise.drain_claim import (
             DrainClaimUnavailable,
+            _unresolved_quarantine_present,
             acquire,
             claim_path,
             holder,
@@ -6695,7 +6709,18 @@ def flush_spool(
             # None and `None.line(root)` raise AttributeError — on the routine
             # contention path, where the hook's stderr is discarded (review finding).
             held = holder(root)
-            summary.claim_holder = held.line(root) if held is not None else None
+            if held is not None:
+                summary.claim_holder = held.line(root)
+            elif _unresolved_quarantine_present(claim_path(root)):
+                # ⛔ The Pi leg's sentence for the same state (R6): a claim that
+                # could not be restored is preserved in the quarantine and there
+                # is no readable holder to name — answering the generic "another
+                # drainer holds this spool" named a holder nobody observed.
+                summary.claim_holder = (
+                    "a claim could not be restored and is preserved in the quarantine "
+                    "(holder unknown) — nothing attempted")
+            else:
+                summary.claim_holder = None
             return summary
     try:
         return _flush_claimed(
@@ -6711,6 +6736,26 @@ def flush_spool(
         if claim is not None:
             with contextlib.suppress(Exception):
                 claim.release()
+
+
+def _claim_lost_outcome(claim) -> str | None:
+    """Reclaim a lapsed lease after ``renew`` refused; ``None`` = the pass continues.
+
+    A failed refresh WRITE must be distinguishable from a peer TAKEOVER (review
+    follow-up to #14518): the three answers are ``None`` when the lease is ours
+    again or still unexpired, otherwise the ``drain_claim`` reason
+    (``"takeover"`` / ``"write_failed"``) so the operator line names the cause
+    that actually happened instead of blaming a peer nobody observed.
+    """
+    from tortoise import drain_claim
+
+    reclaim = getattr(claim, "reclaim", None)
+    if not callable(reclaim):
+        return drain_claim.RECLAIM_TAKEOVER
+    outcome = reclaim()
+    if drain_claim.reclaim_succeeded(outcome):
+        return None
+    return outcome if isinstance(outcome, str) else drain_claim.RECLAIM_TAKEOVER
 
 
 def _flush_claimed(
@@ -6850,10 +6895,12 @@ def _flush_claimed(
         # merge-gate review). `reclaim` re-arms it with the same compare-and-swap, and
         # only while the record on disk is OURS: a real takeover still wins and still
         # stops us. `lost_claim` is set only when NEITHER answers.
-        if (claim is not None and not claim.renew_if_due()
-                and not (callable(getattr(claim, "reclaim", None)) and claim.reclaim())):
-            summary.lost_claim = True
-            break
+        if claim is not None and not claim.renew_if_due():
+            lost_reason = _claim_lost_outcome(claim)
+            if lost_reason is not None:
+                summary.lost_claim = True
+                summary.lost_claim_reason = lost_reason
+                break
         try:
             _flush_one(root, meta, sid, summary, batch_post or post, now_ms,
                        only_session_id, exclude_session_id, bounds,
@@ -6915,11 +6962,12 @@ def _flush_claimed(
             # Same rule as the top of the loop: a lease that lapsed during OUR own
             # work (here, a bounded run of capacity yields) is re-armed when the record
             # on disk is still ours; a real takeover still stops us.
-            if (claim is not None and not claim.renew()
-                    and not (callable(getattr(claim, "reclaim", None))
-                             and claim.reclaim())):
-                summary.lost_claim = True
-                break
+            if claim is not None and not claim.renew():
+                lost_reason = _claim_lost_outcome(claim)
+                if lost_reason is not None:
+                    summary.lost_claim = True
+                    summary.lost_claim_reason = lost_reason
+                    break
             summary.capacity_stopped = False
             continue  # same index: retry THIS entry
         index += 1

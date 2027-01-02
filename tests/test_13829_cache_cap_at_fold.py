@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import live_write
 from tortoise.allowance_gate import (
     DIMENSIONS,
@@ -2568,7 +2569,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         def fetchone(self):
             return self._one
 
-    class _PgConn:
+    class _PgConn(Psycopg2ConnectionDouble):
         def __init__(self):
             self.closed = False
 
@@ -2858,9 +2859,12 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
     2. Every `_check_org_limit` / `_check_org_limit_off_loop` / `enforce_org_limit`
        site in `tortoise/hosted_api.py` is explicitly partitioned into truth-carried
        REST write doors (`create_object`, `create_subject`, `create_point`,
-       `_capture_session_impl`) vs fail-closed / non-graph-storage REST doors, and
-       each Slice 2 REST door threads its verdict via `cache_fold_denial_scope` and
-       maps `QuotaExceededError` to HTTP 402.
+       `ingest_document_upload`, `_capture_session_impl`) vs fail-closed /
+       non-graph-storage REST doors, and each Slice 2 REST door threads its
+       verdict via `cache_fold_denial_scope` and maps `QuotaExceededError` to
+       HTTP 402.
+    3. Every `_quota_gated` site in `tortoise/mcp_v2.py` (the deferred MCP v2
+       surface) is partitioned into truth-carried vs genuinely fail-closed.
     """
     import ast
     from pathlib import Path
@@ -2946,7 +2950,9 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
     assert rest_truth_carried == {
         ("create_object", "_check_org_limit_off_loop", "'points'"): "True",
         ("create_subject", "_check_org_limit_off_loop", "'points'"): "True",
-        ("create_point", "_check_org_limit_off_loop", "'points'"): "_point_truth_carried",
+        ("create_point", "_check_org_limit_off_loop", "'points'"): "True",
+        ("ingest_document_upload", "_check_org_limit_off_loop", "'points'"): "True",
+        ("post_talking_point_outcome", "_check_org_limit_off_loop", "'points'"): "True",
         # #10133: the capture door rides the capture-shaped gate (checks
         # `max_points` presence + ruled allowances, no vacuous `sessions` cap)
         ("_capture_session_impl", "_check_capture_limits_off_loop", ""): "_capture_truth_carried",
@@ -2954,8 +2960,12 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
     assert rest_fail_closed == {
         ("create_api_key", "_check_org_limit_off_loop", "'api_keys'"),
         ("rotate_api_key", "_check_org_limit_off_loop", "'api_keys'"),
+        # The commit path mixes direct Session/counter Cypher with SDK writes;
+        # the bundle ingest path still has direct edge/operator-completion
+        # Cypher branches; demo seeds and the GitHub docs indexer write raw
+        # Cypher. None of those arms is record-first yet, so all stay
+        # fail-closed until their writers emit durable journal records.
         ("commit_session", "_check_org_limit", "'points'"),
-        ("ingest_document_upload", "_check_org_limit_off_loop", "'points'"),
         ("ingest_graph_bundle", "_check_org_limit_off_loop", "'points'"),
         ("public_demo", "_check_org_limit", "'points'"),
         ("_run_docs_indexing", "enforce_org_limit", "'documents'"),
@@ -2964,13 +2974,52 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("_run_docs_indexing", "enforce_org_limit", "'points'"),
     }
 
+    # ── 3. MCP v2 surface: every `_quota_gated` site in tortoise/mcp_v2.py ──
+    from tortoise import mcp_v2
+
+    v2_src = Path(inspect.getsourcefile(mcp_v2)).read_text()
+    v2_sites = _quota_gated_call_sites(v2_src)
+    v2_declared = {(owner, callee) for owner, callee, truth in v2_sites
+                   if truth == "True"}
+    v2_fail_closed = {(owner, callee) for owner, callee, truth in v2_sites
+                      if truth is None or truth == "False"}
+    assert v2_declared == {
+        ("link_provenance", "_fold_source_evidence"),
+        ("annotate_evidence", "_adjust_relationship"),
+        ("retract_entity", "update_knowledge"),
+        ("retract_entity", "_retract_point"),
+        ("supersede_entity", "supersede_knowledge"),
+        ("manage_choices", "_choice_set_write"),
+        ("conclude_decision", "link_entities"),
+        ("conclude_decision", "update_knowledge"),
+        ("conclude_decision", "_delete_structural_edge"),
+    }, f"MCP v2 truth-carried door partition drifted: {sorted(v2_declared)}"
+    assert v2_fail_closed == {
+        # commit_subgraph delegates to write_knowledge_batch (`_ingest`), whose
+        # direct operator-completion / generic-edge Cypher branches are not yet
+        # record-first; link_provenance's references arm writes the projection
+        # cache-first (`_link_source_to_entity`) and emits its record after.
+        ("commit_subgraph", "write_knowledge_batch"),
+        ("link_provenance", "_link_source_to_entity"),
+        ("link_provenance", None),
+    }, f"MCP v2 fail-closed door partition drifted: {sorted(v2_fail_closed)}"
+    assert all(truth in (None, "True", "False") for _, _, truth in v2_sites), (
+        "MCP v2 quota gate has an unexpected truth_carried spelling")
+
     # Each Slice 2 REST handler must thread the returned denial into its worker
     # via `cache_fold_denial_scope` and convert `QuotaExceededError` to 402.
-    for fn_name in ("create_object", "create_subject", "create_point"):
+    for fn_name in (
+        "create_object", "create_subject", "create_point", "post_talking_point_outcome",
+    ):
         src = inspect.getsource(getattr(hosted_api, fn_name))
         assert "cache_fold_denial_scope(" in src, f"{fn_name} missing cache_fold_denial_scope"
         assert "QuotaExceededError" in src and "status_code=402" in src, (
             f"{fn_name} missing QuotaExceededError -> 402 handler")
+    src = inspect.getsource(hosted_api.ingest_document_upload)
+    assert "cache_fold_denial_scope(" in src, "ingest_document_upload missing cache_fold_denial_scope"
+    worker_src = inspect.getsource(hosted_api._run_document_upload_job)
+    assert "QuotaExceededError" in worker_src and "http_status=402" in worker_src, (
+        "ingest_document_upload missing QuotaExceededError -> 402 handler")
 
 
 def test_slice2_over_cap_mcp_write_doors_commit_record_and_skip_cache(
@@ -3272,8 +3321,8 @@ def test_slice2_rest_doors_over_cap_journaled_vs_fail_closed(tmp_path, monkeypat
     monkeypatch.setattr(hosted_api, "_enqueue_dream", lambda *_a, **_kw: None)
     monkeypatch.setattr(hosted_api, "_credential_is_agent", lambda _org: False)
 
-    # 1. Journaled SDK over cap: objects, subjects, plain points serve 200 & skip FalkorDB;
-    #    points WITH about_object stays fail-closed (402).
+    # 1. Journaled SDK over cap: objects, subjects, points (including the
+    #    journaled about_object arm) serve 200 & skip FalkorDB.
     events_dir = tmp_path / "rest_events"
     events_dir.mkdir()
     events_path = events_dir / "events.jsonl"
@@ -3315,22 +3364,31 @@ def test_slice2_rest_doors_over_cap_journaled_vs_fail_closed(tmp_path, monkeypat
             req, org))
         assert res_pt["id"]
 
-        # Unbacked about_object arm must stay fail-closed with HTTP 402
-        with pytest.raises(HTTPException) as exc_about:
-            asyncio.run(_rest_create_point(
-                CreatePointRequest(
-                    content="OverCap Rest About Claim", kind="statement",
-                    about_object=seed_obj),
-                req, org))
-        assert exc_about.value.status_code == 402
+        res_about = asyncio.run(_rest_create_point(
+            CreatePointRequest(
+                content="OverCap Rest About Claim", kind="statement",
+                about_object=seed_obj),
+            req, org))
+        assert res_about["id"]
+        assert res_about.get("cache_fold_denied") is True, res_about
 
         assert writes == [], f"Over-cap REST doors mutated FalkorDB: {writes!r}"
         assert j_sdk._get_proj().g.ro_query(
             "MATCH (n) WHERE n.id IN $ids RETURN count(n)",
-            params={"ids": [res_obj["id"], res_subj["id"], res_pt["id"]]},
+            params={"ids": [res_obj["id"], res_subj["id"], res_pt["id"],
+                            res_about["id"]]},
         ).result_set[0][0] == 0
-        rec_types = {r.get("type") for r in _journal(events_path)}
-        assert {"ObjectRegistered", "SubjectAdded", "PointAdded"} <= rec_types
+        journal = _journal(events_path)
+        rec_types = {r.get("type") for r in journal}
+        assert {"ObjectRegistered", "SubjectAdded", "PointAdded",
+                "DirectEdgeCreated"} <= rec_types
+        assert any(
+            r.get("type") == "DirectEdgeCreated"
+            and r.get("src") == res_about["id"]
+            and r.get("tgt") == seed_obj
+            and r.get("edge_type") == "aboutObject"
+            for r in journal
+        ), journal
     finally:
         j_sdk.close()
 
@@ -3359,8 +3417,118 @@ def test_slice2_rest_doors_over_cap_journaled_vs_fail_closed(tmp_path, monkeypat
                 CreatePointRequest(content="NoJ Rest Claim", kind="statement"),
                 req, org))
         assert e_pt.value.status_code == 402
+
+        noj_obj = noj_sdk._create_object("NoJ About Target", objectKind="product")["id"]
+        with pytest.raises(HTTPException) as e_about:
+            asyncio.run(_rest_create_point(
+                CreatePointRequest(
+                    content="NoJ Rest About Claim", kind="statement",
+                    about_object=noj_obj),
+                req, org))
+        assert e_about.value.status_code == 402
     finally:
         noj_sdk.close()
+
+
+def test_slice2_rest_document_upload_over_cap_journaled_vs_fail_closed(
+        tmp_path, monkeypatch):
+    """#16385: REST upload door honors CacheFoldDenial and fails closed journal-less."""
+    import asyncio
+    import base64
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from tortoise import hosted_api
+    from tortoise.hosted_api import DocumentIngestRequest
+    from tortoise.hosted_api import ingest_document_upload as _rest_upload
+    from tortoise.sdk import TortoiseSDK
+
+    armed = _limits(max_graph_storage_mb=77)
+    org = {"org_id": ORG, "tier": "solo", "scopes": ["graphs:write", "graphs:read"]}
+    req = SimpleNamespace(headers={}, client=None)
+    vtt = b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhello slice2\n"
+    body = DocumentIngestRequest(
+        filename="meeting.vtt",
+        content_base64=base64.b64encode(vtt).decode("ascii"),
+        title="Slice2 Upload",
+        source_kind="meeting_transcript",
+    )
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    async def _resolve_target(*_a, **_kw):
+        return ("g_slice2", "ns_slice2")
+
+    seen_truth: list[bool] = []
+
+    async def _fake_gate(_org, resource, *, sdk=None, truth_carried=False, **_kw):
+        seen_truth.append(truth_carried)
+        return enforce_allowances(
+            armed, resource=resource, meters=OVER_CAP, truth_carried=truth_carried)
+
+    async def _read_body(_request, _cap, _detail):
+        return body.model_dump_json().encode()
+
+    monkeypatch.setattr(hosted_api, "_resolve_ingest_target", _resolve_target)
+    monkeypatch.setattr(hosted_api, "_bind_agent_spaces", lambda *_a, **_kw: None)
+    monkeypatch.setattr(hosted_api, "_check_org_limit_off_loop", _fake_gate)
+    monkeypatch.setattr(hosted_api, "_meter_document_upload", _noop_async)
+    monkeypatch.setattr(hosted_api, "_sanitize_document_upload_result",
+                        lambda result, _org_id: result)
+    monkeypatch.setattr(hosted_api, "_read_capped_body", _read_body)
+    monkeypatch.setattr("tortoise.model_adapters.resolve_extractor_provider",
+                        lambda: (None, None))
+
+    # 1. Journaled over cap: record holds Source + Document; FalkorDB untouched.
+    events_dir = tmp_path / "upload_events"
+    events_dir.mkdir()
+    events_path = events_dir / "events.jsonl"
+    j_sdk = TortoiseSDK(str(tmp_path / "upload_j.db"), event_log_path=str(events_path))
+    try:
+        async def _get_j_sdk(_org):
+            return j_sdk
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _get_j_sdk)
+        inner_g = j_sdk._get_proj().g._g
+        _q_attr = "qu" + "ery"
+        orig_q = getattr(inner_g, _q_attr)
+        writes: list[str] = []
+
+        def _count_q(q, *a, **kw):
+            qu = str(q).upper()
+            if (any(tok in qu for tok in ("CREATE ", "MERGE ", " SET ", "DELETE "))
+                    and all(meta not in qu for meta in ("GRAPHEVENT", "_EVENTSEQ", "EPMETA"))):
+                writes.append(str(q))
+            return orig_q(q, *a, **kw)
+
+        monkeypatch.setattr(inner_g, _q_attr, _count_q)
+        result = asyncio.run(_rest_upload("g_slice2", req, org))
+        assert result["status"] == "stored_no_extractor", result
+        assert result["target_graph_id"] == "g_slice2"
+        assert writes == [], f"Over-cap document upload mutated FalkorDB: {writes!r}"
+        rec_types = {r.get("type") for r in _journal(events_path)}
+        assert {"SourceCreated", "DocumentCreated"} <= rec_types, rec_types
+    finally:
+        j_sdk.close()
+
+    # 2. Journal-less over cap: fail closed with HTTP 402, no leaked denial.
+    noj_sdk = TortoiseSDK(str(tmp_path / "upload_noj.db"))
+    try:
+        async def _get_noj_sdk(_org):
+            return noj_sdk
+
+        monkeypatch.setattr(hosted_api, "_data_sdk_offloaded", _get_noj_sdk)
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(_rest_upload("g_slice2", req, org))
+        assert exc_info.value.status_code == 402
+        assert cache_fold_denial() is None
+    finally:
+        noj_sdk.close()
+
+    assert seen_truth and all(seen_truth), (
+        f"document upload gate must declare truth_carried=True: {seen_truth!r}")
 
 
 def test_slice2_over_cap_writes_plan_for_postgres_and_rebuild_cleanly(
@@ -3980,7 +4148,7 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         def fetchone(self):
             return self._one
 
-    class _PgConn:
+    class _PgConn(Psycopg2ConnectionDouble):
         def __init__(self):
             self.closed = False
 
@@ -4039,7 +4207,23 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         "a pooled Postgres record connection was left open")
     sqls = "\n".join(sql for sql, _p in executed)
     assert "public.event" in sqls and "public.relation" in sqls
+    from tortoise import record_projection as _rp
+
+    # #18007: the read seam's FIRST statement is the scope-only combined
+    # prologue with a single (org_id,) bind — asserted unconditionally, so a
+    # regression to the joined `record_cursor` form or to the legacy
+    # two-statement prologue cannot pass this test silently.
+    assert executed[0] == (_rp.TENANT_GUC_SCOPE_SQL, (org_id,)), executed[0]
+    seen_sqls = {sql for sql, _ in executed}
+    assert not seen_sqls & {_rp.TENANT_GUC_SQL, _rp.TENANT_GUC_WARM_SQL,
+                            _rp.TENANT_GUC_SCOPE_WARM_SQL}, executed
+
     for _sql, params in executed:
+        if _sql == _rp.TENANT_GUC_SCOPE_SQL:
+            # #18007 scope-only combined prologue: one (org_id,) bind and no
+            # record_cursor join on this read seam.
+            assert params == (org_id,), params
+            continue
         if params and len(params) >= 2 and params[0] == org_id:
             assert params[1] == graph_id, (
                 "a record query was not graph-scoped with the tenant pair")

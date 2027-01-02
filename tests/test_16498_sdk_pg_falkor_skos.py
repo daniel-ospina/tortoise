@@ -28,6 +28,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble  # noqa: E402
 from tortoise import record_projection as rp  # noqa: E402
 from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope  # noqa: E402
 from tortoise.concept_cache import (  # noqa: E402
@@ -234,7 +235,7 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
                 self._rows: list = []
 
             def execute(self, sql: str, params=()):
-                if sql == rp.TENANT_GUC_SQL:
+                if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
                     self._conn.tenant_org_id = params[0] if params else None
                     self._rows = []
                     return
@@ -290,7 +291,7 @@ def test_evicted_entities_update_tags_in_postgres_and_refuse_missing_ids(
             def __exit__(self, *exc):
                 return False
 
-        class _FakeConn:
+        class _FakeConn(Psycopg2ConnectionDouble):
             def __init__(self) -> None:
                 self.tenant_org_id: str | None = None
 
@@ -568,7 +569,7 @@ def test_manage_source_trust_succeeds_for_evicted_source_without_cache_denial(
                 self._rows: list = []
 
             def execute(self, sql: str, params=()):
-                if sql == rp.TENANT_GUC_SQL:
+                if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
                     self._conn.tenant_org_id = params[0] if params else None
                     self._rows = []
                 elif sql == rp.TENANT_SCOPE_SQL:
@@ -595,7 +596,7 @@ def test_manage_source_trust_succeeds_for_evicted_source_without_cache_denial(
             def __exit__(self, *exc):
                 return False
 
-        class _RlsSourceConn:
+        class _RlsSourceConn(Psycopg2ConnectionDouble):
             def __init__(self) -> None:
                 self.tenant_org_id: str | None = None
 

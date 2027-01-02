@@ -33,6 +33,7 @@ from typing import ClassVar
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import cache_projection as cp
 from tortoise import export as _export
 from tortoise import record_projection as rp
@@ -142,7 +143,7 @@ class _RecordingCursor:
         return []
 
 
-class _RecordingConnection:
+class _RecordingConnection(Psycopg2ConnectionDouble):
     def __init__(self) -> None:
         self.executed: list[str] = []
         self.guc = None

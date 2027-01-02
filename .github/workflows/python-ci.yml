@@ -5287,6 +5287,7 @@ jobs:
             tests/test_9078_record_written_by_production_path.py \
             tests/test_17523_identity_admission.py \
             tests/test_17795_decision_connections.py \
+            tests/test_18042_decision_graph_record_fault_in.py::test_postgres_record_decision_graph_fault_in \
             tests/test_16614_lexical_rls_rpc.py \
             tests/test_14000_postgres_bm25.py \
             tests/test_16656_lifecycle_events_rls_rpc.py \
@@ -5314,6 +5315,7 @@ jobs:
             tests/test_memory_injection_feedback_17224.py \
             tests/test_17664_cold_exact_relevance.py::test_point_space_sql_projection \
             tests/test_17571_outcome_receipts_migration.py \
+            tests/test_17571_talking_point_outcomes.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit.xml" -o junit_family=xunit1 \

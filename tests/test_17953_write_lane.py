@@ -48,7 +48,8 @@ def test_only_interactive_handlers_submit_to_write_lane():
                 kwargs = {kw.arg: kw.value for kw in node.keywords}
                 if name == "_write_offload":
                     op = getattr(kwargs.get("op"), "value", None)
-                    if (hosted and handler in {"create_object", "create_subject", "create_point"}
+                    if (hosted and handler in {"create_object", "create_subject", "create_point",
+                                               "post_talking_point_outcome"}
                             and op in {f"write.{handler}", "write.create_point.idem_open",
                                        "write.create_point.idem_lookup", "write.create_point.idem_acquire",
                                        "write.create_point.idem_release"}):

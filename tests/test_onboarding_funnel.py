@@ -124,7 +124,7 @@ def test_oauth_only_first_verified_session_can_claim(client, cp, events):
 
     claims.update(user_id=USER, session_id=sid)
     cp.fail_query(table="oauth_signup_receipts", method="DELETE")
-    assert client.post(OAUTH).status_code == 204
+    assert client.post(OAUTH).status_code == 503
     assert events == []
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert [r.status_code for r in pool.map(client.post, [OAUTH] * 4)] == [204] * 4
@@ -134,6 +134,45 @@ def test_oauth_only_first_verified_session_can_claim(client, cp, events):
 
 
 XCONV = "/v1/onboarding/x-conversion"
+
+
+def test_oauth_signup_failure_logging_is_structured_and_non_pii(
+        client, cp, events, caplog):
+    sid = str(uuid4())
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": sid, "email": "private@example.com"}
+    with caplog.at_level("INFO"):
+        assert client.post(OAUTH).status_code == 204  # no receipt
+    assert "reason=no_receipt" in caplog.text
+    assert "private@example.com" not in caplog.text
+    assert sid not in caplog.text
+
+    cp.seed("oauth_signup_receipts", [{
+        "user_id": USER, "session_id": sid, "provider": "github"}])
+    cp.fail_query(table="oauth_signup_receipts", method="DELETE")
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        r = client.post(OAUTH)
+    assert r.status_code == 503, r.text
+    assert r.headers.get("retry-after") == "1"
+    assert "reason=claim_unavailable" in caplog.text
+    assert sid not in caplog.text
+    assert events == []
+    assert client.post(OAUTH).status_code == 204
+    assert events == [{
+        "event": "user_signed_up", "distinct_id": USER,
+        "properties": {"provider": "github"},
+    }]
+
+
+def test_oauth_signup_missing_session_id_logs_skip(
+        client, cp, events, caplog):
+    hosted_api.app.dependency_overrides[get_current_user] = lambda: {
+        "user_id": USER, "session_id": None}
+    with caplog.at_level("WARNING"):
+        assert client.post(OAUTH).status_code == 204
+    assert "reason=missing_session_id" in caplog.text
+    assert events == []
 
 
 def test_oauth_signup_persists_utm_and_consumes_x_conversion_once(client, cp, events):

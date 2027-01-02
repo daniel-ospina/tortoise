@@ -2794,6 +2794,17 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # Out-sinks (`read_status_out`, `_truncation_out`) are instruments, not levers: the
         # `/v1/search` door names them too.
         "tools/read_wave_latency.py": frozenset({"run"}),
+        # ⛔ A MIRROR of the SHIPPED DOOR, on the tool's OWN stated contract: it
+        # measures "when default hybrid retrieval misses required evidence"
+        # (#10464), and `read_answer` says in its own body it is there to
+        # "Observe the shipped door without duplicating its defaults or routing
+        # logic" by calling `sdk.search_knowledge` with no lever kwargs. The
+        # rerank is part of that shipped door (`search_knowledge` runs the
+        # lever), so opting this probe out with `_rerank_candidates=False`
+        # would make its sufficiency ledger describe a reader neither `/v1/search`
+        # nor the MCP `tortoise_search` runs — the same ground
+        # `tools/read_wave_latency.py` and `tools/miss_rate_m5.py` hold.
+        "tools/tiering_premise.py": frozenset({"read_answer"}),
         # ⛔ A MIRROR of `extractor_v2._fts_rows`, on the probe's OWN stated contract:
         # its docstring says it re-runs "the capture leg's EXACT call shape
         # (``extractor_v2._fts_rows``)", and the call passes the same TWO lever flags

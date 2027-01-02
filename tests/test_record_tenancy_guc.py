@@ -74,6 +74,7 @@ from typing import Any, ClassVar
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import cache_projection as cp
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
@@ -108,7 +109,7 @@ class RecordingCursor:
     def execute(self, sql: str, params: Any = None) -> None:
         self._conn.executed.append((sql, None if params is None else list(params)))
         self._conn.last_sql = sql
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc_set = params[0] if params else None
 
     def fetchone(self) -> tuple[Any, ...] | None:
@@ -150,7 +151,7 @@ class RecordingCursor:
 _UNREADABLE = object()
 
 
-class RecordingConnection:
+class RecordingConnection(Psycopg2ConnectionDouble):
     """Remembers every statement it was asked to execute, and nothing else."""
 
     def __init__(self, guc_lost: bool = False, role_posture: Any = False,
@@ -189,7 +190,8 @@ class RecordingConnection:
         self.closed += 1
 
     def prologues(self) -> list[list[Any] | None]:
-        return [params for sql, params in self.executed if sql == rp.TENANT_GUC_SQL]
+        return [params for sql, params in self.executed
+                if sql in rp.TENANT_GUC_PROLOGUE_SQLS]
 
     def plan_statements(self) -> list[tuple[str, list[Any] | None]]:
         """Everything that is not the scope (prologue + its verification).
@@ -205,7 +207,7 @@ class RecordingConnection:
         # Identity, not substring (#9600 review cycle 5, P3): a statement that
         # merely mentioned `current_setting` used to disappear from this list,
         # which is exactly the "statement the seam invented" this pins.
-        scope_and_probes = (rp.TENANT_GUC_SQL, rp.TENANT_SCOPE_SQL,
+        scope_and_probes = (*rp.TENANT_GUC_PROLOGUE_SQLS, rp.TENANT_SCOPE_SQL,
                             rp.CURSOR_PRESENCE_SQL)
         return [(sql, params) for sql, params in self.executed
                 if sql not in scope_and_probes]
@@ -262,13 +264,21 @@ def test_the_guc_is_transaction_local_and_hardcoded_not_interpolated() -> None:
     interpolated into SQL is an injection surface the fold never has.
     """
     sql = rp.TENANT_GUC_SQL
+    set_statement = sql.split(";", 1)[0].strip()
 
-    assert sql == "SELECT set_config('app.current_org_id', %s, true)"
-    assert sql.count("%s") == 1, "the org id must be bound, never interpolated"
-    assert sql.rstrip().endswith("true)"), (
+    assert set_statement == "SELECT set_config('app.current_org_id', %s, true)"
+    assert set_statement.count("%s") == 1, (
+        "the org id must be bound, never interpolated")
+    assert set_statement.endswith("true)"), (
         "is_local must be true — a session-scoped tenant leaks onto a pooled "
         "connection reused by the next tenant"
     )
+    # #14524: the read-back travels in the same round trip as a second SQL
+    # statement, whose only extra bind is the graph id for the cursor probe.
+    assert sql.count("%s") == 2, (
+        "the combined prologue binds exactly (org_id, graph_id) — no tenant "
+        "value may be interpolated")
+    assert sql.count("set_config(") == 1
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -291,7 +301,7 @@ def test_the_prologue_carries_the_org_the_plan_writes() -> None:
     conn = RecordingConnection()
     rp.replay(RECORDS, conn, org_id=ORG, graph_id=GRAPH)
 
-    assert conn.prologues() == [[ORG]]
+    assert conn.prologues() == [[ORG, GRAPH]]
     # …and the plan then binds that same org everywhere it names a tenant:
     # every parameter list that carries the org column carries THIS org.
     plan = rp.replay_plan(RECORDS, org_id=ORG, graph_id=GRAPH)
@@ -476,9 +486,9 @@ def test_two_tenants_on_one_connection_each_get_their_own_prologue() -> None:
     first_run = len(conn.executed)
     rp.replay(RECORDS, conn, org_id="org_b", graph_id="graph_b")
 
-    assert conn.prologues() == [["org_a"], ["org_b"]]
+    assert conn.prologues() == [["org_a", "graph_a"], ["org_b", "graph_b"]]
     second = [params for _, params in conn.executed[first_run:]]
-    assert second[0] == ["org_b"]
+    assert second[0] == ["org_b", "graph_b"]
     assert all("org_a" not in (p or []) for p in second), (
         "the previous tenant leaked onto the reused connection"
     )
@@ -523,7 +533,7 @@ def test_the_live_door_sets_the_prologue_too() -> None:
 
     writer.write(RECORDS, org_id=ORG, graph_id=GRAPH)
 
-    assert conn.prologues() == [[ORG]]
+    assert conn.prologues() == [[ORG, GRAPH]]
     assert conn.executed[0][0] == rp.TENANT_GUC_SQL
 
 
@@ -588,7 +598,7 @@ def test_the_reader_installs_the_tenant_scope_before_it_reads() -> None:
         "the reader read the record WITHOUT scoping the connection to the org "
         "it filters on — under the app role every policy reads NULL and returns "
         "zero rows, silently")
-    assert conn.executed[0][0] == rp.TENANT_GUC_SQL, (
+    assert conn.executed[0][0] == rp.TENANT_GUC_SCOPE_SQL, (
         "the scope must precede the first SELECT — a row read before the GUC is "
         "set is a row read across tenants")
     assert any(sql == rp.TENANT_SCOPE_SQL for sql, _ in conn.executed), (
@@ -624,7 +634,7 @@ def test_the_reconciler_verb_reads_through_that_same_reader() -> None:
 
     cp.read_record_view(conn, org_id=ORG, graph_id=GRAPH)
 
-    scope_at = conn.executed.index((rp.TENANT_GUC_SQL, [ORG]))
+    scope_at = conn.executed.index((rp.TENANT_GUC_SCOPE_SQL, [ORG]))
     first_select = next(
         i for i, (sql, _) in enumerate(conn.executed)
         if sql.startswith("SELECT * FROM public."))

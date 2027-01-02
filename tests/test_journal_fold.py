@@ -825,3 +825,26 @@ def test_structural_repoint_name_target_deleted_later_mints_nothing():
     assert all(not (op.kind == "repoint_structural"
                     and op.payload.get("create_allowed"))
                for op in state.direct_edge_ops)
+
+
+def test_fold_events_applies_dedupe_recorded_and_rejected_review_props():
+    state = fold_events([
+        _pt("p1", dedup_target_id="manual"),
+        _pt("p2", dedup_target_id="dup-1"),
+        {
+            "type": "DedupeRecorded",
+            "id": "p1",
+            "point": {"id": "p1", "dedup_target_id": None},
+        },
+        {
+            "type": "DedupeRejected",
+            "id": "p2",
+            "point": {"id": "p2", "dedup_reviewed": "reject", "dedup_target_id": None, "reviewed": True},
+        },
+    ])
+    p1 = state.typed_nodes[("Point", "p1")]
+    assert "dedup_target_id" not in p1
+    p2 = state.typed_nodes[("Point", "p2")]
+    assert p2["dedup_reviewed"] == "reject"
+    assert p2["reviewed"] is True
+    assert "dedup_target_id" not in p2

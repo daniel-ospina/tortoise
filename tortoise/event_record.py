@@ -55,9 +55,9 @@ establishes for the ordinal cutover:
 
 ⛔ DEFAULT OFF IS NOT A PREFERENCE. Unarmed is byte-identical for every
 deployment: zero statements, no socket, no fold (§2.0's "the cache stays fully
-populated while the sequence lands"). An armed mirror costs THREE statements plus a commit per
-append — the tenant-scope prologue (`set_config` + its read-back/role-posture
-verify, `record_projection.scope_connection`) and then the INSERT, on a possibly
+populated while the sequence lands"). An armed mirror costs TWO round trips plus a commit per
+append — the combined tenant-scope prologue (`set_config` + its read-back/role-posture
+verify in one simple-query message, `record_projection.scope_connection`) and then the INSERT, on a possibly
 POOLED borrow. A real cost, paid only by a deployment that asked for it, which is
 why the flag is per-box and explicit rather than implied by the DSN alone. ⛔ The
 prologue is not removable: it is what makes the INSERT legal under RLS (measured —

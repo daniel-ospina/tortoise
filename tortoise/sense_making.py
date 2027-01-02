@@ -1535,6 +1535,67 @@ def _edge_display_label(
     return _camel_to_title(verb).capitalize() if verb else "Related"
 
 
+def _mitigation_row_entry(
+    mit_id: str,
+    raw_props: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """One mitigation Point's payload, or None when it is not live.
+
+    The ONE shaper shared by the hot-graph read and the durable-record fault-in
+    (#18042), so the two stores cannot shape a mitigation differently.
+    """
+    props = dict(raw_props or {})
+    terminal = is_terminal_status(
+        props.get("status"),
+        bool(props.get("outdated")),
+        is_closed=props.get("isClosed"),
+        stage_slot=props.get("pipelineSlot"),
+    )
+    status = status_as_reported(props.get("status"))
+    if terminal or status == "draft":
+        return None
+    charge = props.get("mitigation_charge")
+    magnitude = props.get("mitigation_magnitude")
+    strength = props.get("mitigation_strength")
+    if charge is None and magnitude is None:
+        eff_charge = MITIGATION_CHARGE_DEFAULT
+        eff_magnitude = legacy_strength_grade(strength)
+    else:
+        eff_charge = charge or MITIGATION_CHARGE_DEFAULT
+        eff_magnitude = magnitude or MITIGATION_MAGNITUDE_DEFAULT
+    try:
+        declared_mult = mitigation_multiplier(eff_charge, eff_magnitude)
+    except ValueError:
+        declared_mult = 2.0 if eff_charge == "increase" else 0.625
+    raw_conf = belief_value(
+        confidence=props.get("confidence"),
+        posterior_alpha=props.get("posterior_alpha"),
+        posterior_beta=props.get("posterior_beta"),
+        ep_alpha=props.get("ep_alpha"),
+        ep_beta=props.get("ep_beta"),
+    )
+    eff_factor = mitigation_modulator_for_row(
+        strength,
+        charge,
+        magnitude,
+        confidence=raw_conf if raw_conf is not None else 0.5,
+    )
+    content = str(props.get("content") or props.get("name") or "").removeprefix("[MITIGATION] ").strip()
+    ep_info = _format_ep_state(props)
+    return {
+        "id": mit_id,
+        "content": content,
+        "charge": eff_charge,
+        "magnitude": eff_magnitude,
+        "multiplier": declared_mult,
+        "effective_factor": round(eff_factor, 4),
+        "action_label": "Raises relevance" if eff_charge == "increase" else "Lowers relevance",
+        "ep_state": ep_info["ep_state"],
+        "belief": ep_info["belief"],
+        "belief_label": ep_info["belief_label"],
+    }
+
+
 def _mitigations_for_operators(
     g: Any,
     operator_ids: Sequence[str],
@@ -1553,56 +1614,10 @@ def _mitigations_for_operators(
     for op_id, mit_id, raw_props in rows:
         if not op_id or not mit_id or not _admit_node(visibility, mit_id):
             continue
-        props = dict(raw_props or {})
-        terminal = is_terminal_status(
-            props.get("status"),
-            bool(props.get("outdated")),
-            is_closed=props.get("isClosed"),
-            stage_slot=props.get("pipelineSlot"),
-        )
-        status = status_as_reported(props.get("status"))
-        if terminal or status == "draft":
+        entry = _mitigation_row_entry(mit_id, raw_props)
+        if entry is None:
             continue
-        charge = props.get("mitigation_charge")
-        magnitude = props.get("mitigation_magnitude")
-        strength = props.get("mitigation_strength")
-        if charge is None and magnitude is None:
-            eff_charge = MITIGATION_CHARGE_DEFAULT
-            eff_magnitude = legacy_strength_grade(strength)
-        else:
-            eff_charge = charge or MITIGATION_CHARGE_DEFAULT
-            eff_magnitude = magnitude or MITIGATION_MAGNITUDE_DEFAULT
-        try:
-            declared_mult = mitigation_multiplier(eff_charge, eff_magnitude)
-        except ValueError:
-            declared_mult = 2.0 if eff_charge == "increase" else 0.625
-        raw_conf = belief_value(
-            confidence=props.get("confidence"),
-            posterior_alpha=props.get("posterior_alpha"),
-            posterior_beta=props.get("posterior_beta"),
-            ep_alpha=props.get("ep_alpha"),
-            ep_beta=props.get("ep_beta"),
-        )
-        eff_factor = mitigation_modulator_for_row(
-            strength,
-            charge,
-            magnitude,
-            confidence=raw_conf if raw_conf is not None else 0.5,
-        )
-        content = str(props.get("content") or props.get("name") or "").removeprefix("[MITIGATION] ").strip()
-        ep_info = _format_ep_state(props)
-        by_op.setdefault(op_id, []).append({
-            "id": mit_id,
-            "content": content,
-            "charge": eff_charge,
-            "magnitude": eff_magnitude,
-            "multiplier": declared_mult,
-            "effective_factor": round(eff_factor, 4),
-            "action_label": "Raises relevance" if eff_charge == "increase" else "Lowers relevance",
-            "ep_state": ep_info["ep_state"],
-            "belief": ep_info["belief"],
-            "belief_label": ep_info["belief_label"],
-        })
+        by_op.setdefault(op_id, []).append(entry)
     return by_op
 
 
@@ -4541,13 +4556,1006 @@ def _weighted_option_signal(opt_id: str, edges: Sequence[Mapping[str, Any]]) -> 
     return f"{base} · mitigated link" if has_mit else base
 
 
+# ── #18042: durable-record fault-in for the decision argument graph ──────────
+#
+# The argument graph is projected from the hot FalkorDB cache, which is a
+# DERIVED, PARTIAL store by design (STORAGE-ARCHITECTURE.md §2.0). Under the
+# eviction sweep (#13989) a decision whose subgraph fell outside the known-hot
+# set answered as a HOLLOW decision — `nodes=[]`, `edges=[]`, half the options —
+# while the authoritative record still held every row. The residency marker's
+# own rule (§17.2/§17.3) is that under a PARTIAL declaration a zero-hit answer
+# is a RESIDENCY MISS, never a finding of absence: so the record is asked,
+# read-only, and the missing rows are faulted in. `_rank_options` and
+# `participation_roles` already read the same truth store (#16404, #17511);
+# this is the argument projection's own arm.
+#
+# ⛔ Read-only: no cache projection, no record write. The record answers the
+# ontology row and the topology; EP state (`confidence`/posteriors/`ep_alpha`) is
+# derived cache state the record refuses by name (§17.5), so a record-sourced
+# node honestly reports `ep_state: absent` and an edge whose source bears no
+# readable belief weighs "Unmeasured" rather than fabricating one (#11702).
+
+#: Relation types the argument-graph hop loop walks, in record spelling (a
+#: `coherence` operator is stored on the `IMPL` relation — `op_type` carries
+#: the mechanism). Mirrors the hot Cypher's own `type(r) IN [...]` list.
+_RECORD_GRAPH_REL_TYPES: tuple[str, ...] = (
+    "IMPL", "NAND", "addresses", "dependsOn", "produces", "causes",
+    "realises", "serves",
+)
+_RECORD_OPERATOR_REL_TYPES: tuple[str, ...] = ("IMPL", "NAND", "hasPart")
+#: Mechanism relations an operator's typed edges carry in the argument-graph
+#: hop loop (the hot Cypher's own `type(r) IN [...]` mechanism spellings).
+_RECORD_OPERATOR_EDGE_REL_TYPES: tuple[str, ...] = ("IMPL", "NAND")
+_RECORD_STRUCTURAL_REL_TYPE_SET: frozenset[str] = frozenset(
+    {"addresses", "dependsOn", "produces", "causes", "realises", "serves"}
+)
+#: Labels a record row can carry for the endpoints this projection reads.
+_RECORD_EPISTEMIC_LABEL_SET: frozenset[str] = frozenset(
+    (*EPISTEMIC_LABELS, "Source")
+)
+_RECORD_LABEL_TUPLE: tuple[str, ...] = (*EPISTEMIC_LABELS, "Source")
+#: Label priority for resolving an id whose label is unknown (options, goals) —
+#: the same layer order the hot resolver's index arms walk.
+_RECORD_RESOLVE_LABELS: tuple[str, ...] = ("Object", "Point", "Subject", "Event")
+_RECORD_RELATION_COLUMNS: tuple[str, ...] = (
+    "rel_type", "src_label", "src_key", "tgt_label", "tgt_key",
+    "idx", "direction", "label", "weight", "confidence",
+)
+_RECORD_RELATION_SELECT = (
+    "SELECT rel_type, src_label, src_key, tgt_label, tgt_key, "
+    "       idx, direction, label, weight, confidence "
+    "FROM public.relation "
+)
+
+
+def _record_field(row: Any, index: int, name: str) -> Any:
+    """One cursor field, tolerating both tuple and mapping cursors."""
+    if isinstance(row, Mapping):
+        return row.get(name)
+    if not row or len(row) <= index:
+        return None
+    return row[index]
+
+
+def _record_relation_row(row: Any) -> dict[str, Any] | None:
+    """Normalise one `public.relation` row into the record-edge shape."""
+    rel = _record_field(row, 0, "rel_type")
+    src_label = _record_field(row, 1, "src_label")
+    src_key = _record_field(row, 2, "src_key")
+    tgt_label = _record_field(row, 3, "tgt_label")
+    tgt_key = _record_field(row, 4, "tgt_key")
+    if not all(isinstance(part, str) and part
+               for part in (rel, src_label, src_key, tgt_label, tgt_key)):
+        return None
+    raw_idx = _record_field(row, 5, "idx")
+    try:
+        idx = int(raw_idx or 0)
+    except (TypeError, ValueError):
+        idx = 0
+    return {
+        "rel": rel,
+        "src_label": src_label,
+        "src": src_key,
+        "tgt_label": tgt_label,
+        "tgt": tgt_key,
+        "idx": idx,
+        "direction": _record_field(row, 6, "direction"),
+        "label": _record_field(row, 7, "label"),
+        "weight": _record_field(row, 8, "weight"),
+        "confidence": _record_field(row, 9, "confidence"),
+    }
+
+
+def _record_endpoint_id(
+    props: Mapping[str, Any] | None,
+    key: str,
+) -> str:
+    """The canonical endpoint id the hot rows' `coalesce(id, eventId, url)` names."""
+    if isinstance(props, Mapping):
+        canonical = _entity_id_of(props)
+        if canonical:
+            return canonical
+    return key
+
+
+def _record_view_props(props: Mapping[str, Any]) -> dict[str, Any]:
+    """Record node props carrying the graph reader's baseline-state fields.
+
+    The record refuses derived EP state by name (§17.5) and keeps the ONE
+    authoritative input — the author-set baseline (`baseline_source` /
+    `baseline_alpha` / `baseline_beta`, #7955). A baseline-only node in the hot
+    cache reads `ep_state: baseline` with the prior mean (`ep_alpha` /
+    `ep_beta` / `baseline_set`), so the same state is re-derived here; a
+    posterior (`measured`) state is NEVER fabricated, and a point with no
+    author baseline stays `absent` (#11702).
+    """
+    out = dict(props or {})
+    if belief_value(
+        confidence=out.get("confidence"),
+        posterior_alpha=out.get("posterior_alpha"),
+        posterior_beta=out.get("posterior_beta"),
+        ep_alpha=out.get("ep_alpha"),
+        ep_beta=out.get("ep_beta"),
+    ) is not None:
+        return out
+    if out.get("baseline_source") != "set-by-author":
+        return out
+    from .weights import point_prior_from_record_props
+
+    alpha, beta, immutable = point_prior_from_record_props(out)
+    if not immutable:
+        return out
+    out.setdefault("ep_alpha", alpha)
+    out.setdefault("ep_beta", beta)
+    out.setdefault("baseline_set", True)
+    return out
+
+
+class _DecisionRecordSource:
+    """Read-only durable-record view of a decision subgraph (#18042).
+
+    Two arms, the same pair the truth-store readers already serve (#16404,
+    #17511): Postgres (`sdk._truth_store_source()` → ``"pg"``) and the local
+    JSONL journal snapshot (``"jsonl"``). Node props and the journal fold are
+    cached on the instance, which lives for ONE read call — never across calls.
+    A record that cannot answer must not be reported as a complete graph: the
+    caller only reaches the record when the hot cache could not prove its
+    answer complete, so record reads propagate their failure (→ 5xx / degraded)
+    instead of returning a silently hollow 200.
+    """
+
+    def __init__(self, sdk: Any, kind: str, scope: Any) -> None:
+        self.sdk = sdk
+        self.kind = kind
+        self.scope = scope
+        self._node_cache: dict[tuple[str, str], dict[str, Any] | None] = {}
+        self._snapshot: dict[str, Any] | None = None
+        self._jsonl_relations: list[dict[str, Any]] | None = None
+
+    # ── nodes ──
+
+    def _jsonl_snapshot(self) -> dict[str, Any]:
+        if self._snapshot is None:
+            getter = getattr(self.sdk, "_journal_truth_snapshot", None)
+            snap = getter() if callable(getter) else None
+            self._snapshot = snap if isinstance(snap, dict) else {}
+        return self._snapshot
+
+    def read_nodes(
+        self,
+        wanted: Sequence[tuple[str, str]],
+        *,
+        strict: bool = True,
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Hydrate `(label, key)` coords from the record — batched per label.
+
+        ``strict`` (default) lets a record read failure propagate so the caller
+        cannot serve a silently incomplete decision graph.
+        """
+        missing: list[tuple[str, str]] = []
+        for label, key in wanted:
+            if (not isinstance(label, str) or label not in _RECORD_EPISTEMIC_LABEL_SET
+                    or not isinstance(key, str) or not key):
+                continue
+            if (label, key) not in self._node_cache:
+                missing.append((label, key))
+        if missing:
+            missing = list(dict.fromkeys(missing))
+            if self.kind == "jsonl":
+                snap = self._jsonl_snapshot()
+                typed = snap.get("typed_nodes") or {}
+                aliases = snap.get("aliases") or {}
+                for label, key in missing:
+                    props = typed.get((label, key)) if isinstance(typed, Mapping) else None
+                    if props is None and isinstance(aliases, Mapping):
+                        canonical = aliases.get(key)
+                        if isinstance(canonical, str) and isinstance(typed, Mapping):
+                            props = typed.get((label, canonical))
+                    self._node_cache[(label, key)] = (
+                        dict(props) if isinstance(props, Mapping) and props else None
+                    )
+            else:
+                from . import record_serve
+
+                org_id, graph_id = self.scope
+                by_label: dict[str, list[str]] = {}
+                for label, key in missing:
+                    by_label.setdefault(label, []).append(key)
+                try:
+                    with self.sdk._scoped_pg_record(org_id) as (conn, cur):
+                        for label, keys in by_label.items():
+                            batch = record_serve.read_nodes_batch(
+                                conn, org_id=org_id, graph_id=graph_id,
+                                label=label, keys=keys, cur=cur,
+                            )
+                            for key in keys:
+                                props = (batch or {}).get(key)
+                                self._node_cache[(label, key)] = (
+                                    dict(props)
+                                    if isinstance(props, dict) and props else None
+                                )
+                except Exception:
+                    if strict:
+                        raise
+                    logger.debug("decision graph record node read failed", exc_info=True)
+                    for coord in missing:
+                        self._node_cache.setdefault(coord, None)
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        for label, key in wanted:
+            if not isinstance(label, str) or not isinstance(key, str):
+                continue
+            props = self._node_cache.get((label, key))
+            if isinstance(props, dict) and props:
+                out[(label, key)] = props
+        return out
+
+    def resolve_any(
+        self,
+        ids: Sequence[str],
+    ) -> dict[str, tuple[str, dict[str, Any]]]:
+        """Resolve ids of UNKNOWN label from the record → `{id: (label, props)}`."""
+        wanted = [i for i in dict.fromkeys(ids or ()) if isinstance(i, str) and i]
+        out: dict[str, tuple[str, dict[str, Any]]] = {}
+        remaining = list(wanted)
+        for label in _RECORD_RESOLVE_LABELS:
+            if not remaining:
+                break
+            batch = self.read_nodes([(label, key) for key in remaining])
+            for key in list(remaining):
+                props = batch.get((label, key))
+                if props and key not in out:
+                    out[key] = (label, props)
+                    remaining.remove(key)
+        if remaining and self.kind == "pg":
+            lookup = getattr(self.sdk, "_lookup_nodes_by_label_in_record", None)
+            if callable(lookup):
+                hits = lookup(remaining, labels=_RECORD_LABEL_TUPLE)
+                for (label, key), props in (hits or {}).items():
+                    if (key in remaining and key not in out
+                            and isinstance(props, dict) and props):
+                        out[key] = (str(label), props)
+        return out
+
+    def decision_node(
+        self,
+        decision_id: str,
+    ) -> tuple[str, list[str], dict[str, Any]] | None:
+        """The decision Event from the record as `(did, labels, props)`."""
+        if not isinstance(decision_id, str) or not decision_id:
+            return None
+        if self.kind == "jsonl":
+            snap = self._jsonl_snapshot()
+            typed = snap.get("typed_nodes") or {}
+            aliases = snap.get("aliases") or {}
+            candidates = [decision_id]
+            canonical = aliases.get(decision_id) if isinstance(aliases, Mapping) else None
+            if isinstance(canonical, str) and canonical not in candidates:
+                candidates.append(canonical)
+            for key in candidates:
+                props = typed.get(("Event", key)) if isinstance(typed, Mapping) else None
+                if not isinstance(props, Mapping) or not props:
+                    continue
+                canonical_id = str(props.get("id") or props.get("eventId") or key)
+                return canonical_id, ["Event"], dict(props)
+            return None
+        org_id, graph_id = self.scope
+        # A record read failure must propagate (→ 5xx), never become a 404
+        # "Decision not found": the caller only reaches here because the hot
+        # cache already missed, and a record that could not answer is not
+        # evidence of absence (§17.2/#18042).
+        with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+            cur.execute(
+                "SELECT node_key, id, event_id FROM public.event "
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND (node_key = %s OR id = %s OR event_id = %s) LIMIT 1",
+                (org_id, graph_id, decision_id, decision_id, decision_id),
+            )
+            row = cur.fetchone()
+        key = _record_field(row, 0, "node_key")
+        if not isinstance(key, str) or not key:
+            return None
+        props = self.read_nodes([("Event", key)], strict=True).get(("Event", key))
+        if not props:
+            return None
+        out = dict(props)
+        canonical = _record_field(row, 1, "id") or key
+        out.setdefault("id", canonical)
+        out.setdefault("eventId", _record_field(row, 2, "event_id") or canonical)
+        return str(canonical), ["Event"], out
+
+    # ── relations ──
+
+    def _snapshot_relations(self) -> list[dict[str, Any]]:
+        if self._jsonl_relations is not None:
+            return self._jsonl_relations
+        snap = self._jsonl_snapshot()
+        labels = snap.get("labels") or {}
+        aliases = snap.get("aliases") or {}
+        rows: list[dict[str, Any]] = []
+        for edge in snap.get("edges") or ():
+            if not isinstance(edge, Mapping):
+                continue
+            rel = edge.get("rel")
+            src_raw, tgt_raw = edge.get("src"), edge.get("tgt")
+            if (not isinstance(rel, str) or not rel
+                    or not isinstance(src_raw, str) or not isinstance(tgt_raw, str)):
+                continue
+            src = (aliases.get(src_raw, src_raw)
+                   if isinstance(aliases, Mapping) else src_raw)
+            tgt = (aliases.get(tgt_raw, tgt_raw)
+                   if isinstance(aliases, Mapping) else tgt_raw)
+            src_label = edge.get("src_label") or (
+                labels.get(src) if isinstance(labels, Mapping) else None)
+            tgt_label = edge.get("tgt_label") or (
+                labels.get(tgt) if isinstance(labels, Mapping) else None)
+            try:
+                idx = int(edge.get("idx") or 0)
+            except (TypeError, ValueError):
+                idx = 0
+            rows.append({
+                "rel": rel,
+                "src_label": src_label,
+                "src": src,
+                "tgt_label": tgt_label,
+                "tgt": tgt,
+                "idx": idx,
+                "direction": edge.get("direction"),
+                "label": edge.get("label"),
+                "weight": edge.get("weight"),
+                "confidence": edge.get("confidence"),
+            })
+        self._jsonl_relations = rows
+        return rows
+
+    def relations(
+        self,
+        seed_keys: Sequence[str],
+        rel_types: Sequence[str] | None,
+    ) -> list[dict[str, Any]]:
+        """Relation rows touching *seed_keys* (either endpoint), read-only."""
+        seeds = sorted({k for k in seed_keys if isinstance(k, str) and k})
+        if not seeds:
+            return []
+        types = tuple(dict.fromkeys(rel_types)) if rel_types else None
+        if self.kind == "jsonl":
+            seed_set = set(seeds)
+            type_set = set(types) if types else None
+            return [
+                r for r in self._snapshot_relations()
+                if (r["src_label"] in _RECORD_EPISTEMIC_LABEL_SET
+                    and r["tgt_label"] in _RECORD_EPISTEMIC_LABEL_SET
+                    and (type_set is None or r["rel"] in type_set)
+                    and (r["src"] in seed_set or r["tgt"] in seed_set))
+            ]
+        org_id, graph_id = self.scope
+        sql = _RECORD_RELATION_SELECT + (
+            "WHERE org_id = %s AND graph_id = %s "
+            "AND (src_key = ANY(%s) OR tgt_key = ANY(%s)) "
+            "AND src_label = ANY(%s) AND tgt_label = ANY(%s)"
+        )
+        params: list[Any] = [org_id, graph_id, seeds, seeds,
+                             list(_RECORD_LABEL_TUPLE), list(_RECORD_LABEL_TUPLE)]
+        if types:
+            sql += " AND rel_type = ANY(%s)"
+            params.append(list(types))
+        with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+        return [r for r in (_record_relation_row(raw) for raw in rows or ()) if r]
+
+    def relations_from_point(
+        self,
+        point_keys: Sequence[str],
+        rel_types: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        """Typed edges whose source is one of the given operator Points."""
+        points = sorted({k for k in point_keys if isinstance(k, str) and k})
+        types = tuple(dict.fromkeys(rel_types))
+        if not points or not types:
+            return []
+        if self.kind == "jsonl":
+            point_set, type_set = set(points), set(types)
+            return [
+                r for r in self._snapshot_relations()
+                if (r["src_label"] == "Point" and r["src"] in point_set
+                    and r["rel"] in type_set
+                    and r["tgt_label"] in _RECORD_EPISTEMIC_LABEL_SET)
+            ]
+        org_id, graph_id = self.scope
+        with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+            cur.execute(
+                _RECORD_RELATION_SELECT +
+                "WHERE org_id = %s AND graph_id = %s "
+                "AND src_label = 'Point' AND src_key = ANY(%s) "
+                "AND rel_type = ANY(%s) AND tgt_label = ANY(%s)",
+                (org_id, graph_id, points, list(types),
+                 list(_RECORD_LABEL_TUPLE)),
+            )
+            rows = cur.fetchall()
+        return [r for r in (_record_relation_row(raw) for raw in rows or ()) if r]
+
+    # ── read-model arms ──
+
+    def resolve_nodes(
+        self,
+        ids: Sequence[str],
+        *,
+        registry: Any = None,
+        visibility: ReadVisibilityPolicy | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Node views for ids of unknown label, in `_ro_resolve_batch` shape."""
+        resolved = self.resolve_any(ids)
+        out: dict[str, dict[str, Any]] = {}
+        for req in dict.fromkeys(ids or ()):
+            hit = resolved.get(req)
+            if hit is None:
+                continue
+            label, props = hit
+            if is_operator_node(props):
+                continue
+            node = _project_node(
+                _record_view_props(props), [label], registry=registry)
+            canonical = _entity_id_of(props)
+            if not canonical or not _admit_node(visibility, canonical):
+                continue
+            out[req] = node
+            out.setdefault(canonical, node)
+        return out
+
+    def mitigations_for_operators(
+        self,
+        operator_ids: Sequence[str],
+        *,
+        visibility: ReadVisibilityPolicy | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        ops = sorted({k for k in operator_ids if isinstance(k, str) and k})
+        if not ops:
+            return {}
+        if self.kind == "jsonl":
+            op_set = set(ops)
+            rows = [
+                r for r in self._snapshot_relations()
+                if r["rel"] == "mitigated_by" and r["src"] in op_set
+            ]
+        else:
+            org_id, graph_id = self.scope
+            with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    _RECORD_RELATION_SELECT +
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = 'mitigated_by' AND src_key = ANY(%s)",
+                    (org_id, graph_id, ops),
+                )
+                raw_rows = cur.fetchall()
+            rows = [r for r in (_record_relation_row(raw) for raw in raw_rows or ()) if r]
+        props_by = self.read_nodes([(r["tgt_label"], r["tgt"]) for r in rows])
+        from .weights import point_confidence_from_record_props
+
+        by_op: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            op_id, mit_id = row["src"], row["tgt"]
+            if not isinstance(mit_id, str) or not mit_id:
+                continue
+            if not _admit_node(visibility, mit_id):
+                continue
+            props = props_by.get((row["tgt_label"], mit_id))
+            if not isinstance(props, Mapping) or not props:
+                continue
+            hydrated = dict(props)
+            if hydrated.get("confidence") is None:
+                # Mirrors the scenario overlay (#16404): the record carries the
+                # author baseline, the derived confidence mirror lives only in
+                # the cache, so re-derive the prior mean the graph reader would
+                # have reported rather than defaulting to a neutral 0.5.
+                hydrated["confidence"] = point_confidence_from_record_props(hydrated)
+            entry = _mitigation_row_entry(mit_id, hydrated)
+            if entry is None:
+                continue
+            by_op.setdefault(op_id, []).append(entry)
+        return by_op
+
+    def source_rows(
+        self,
+        claim_ids: Sequence[str],
+    ) -> list[tuple[str, dict[str, Any], str]]:
+        """`(sid, sprops, fid)` Source rows backing *claim_ids* (#18042)."""
+        claims = sorted({k for k in claim_ids if isinstance(k, str) and k})
+        if not claims:
+            return []
+        claim_set = set(claims)
+        rel_types = ("references", "extractedFrom")
+        if self.kind == "jsonl":
+            rows = [
+                r for r in self._snapshot_relations()
+                if r["rel"] in rel_types and (
+                    (r["src_label"] == "Source" and r["tgt"] in claim_set)
+                    or (r["tgt_label"] == "Source" and r["src"] in claim_set)
+                )
+            ]
+        else:
+            org_id, graph_id = self.scope
+            with self.sdk._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    _RECORD_RELATION_SELECT +
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type IN ('references', 'extractedFrom') "
+                    "AND ((src_label = 'Source' AND tgt_key = ANY(%s)) "
+                    "  OR (tgt_label = 'Source' AND src_key = ANY(%s)))",
+                    (org_id, graph_id, claims, claims),
+                )
+                raw_rows = cur.fetchall()
+            rows = [r for r in (_record_relation_row(raw) for raw in raw_rows or ()) if r]
+        wanted: list[tuple[str, str]] = []
+        for row in rows:
+            if row["src_label"] == "Source":
+                wanted.append((row["src_label"], row["src"]))
+            if row["tgt_label"] == "Source":
+                wanted.append((row["tgt_label"], row["tgt"]))
+        props_by = self.read_nodes(wanted)
+        out: list[tuple[str, dict[str, Any], str]] = []
+        for row in rows:
+            if row["src_label"] == "Source":
+                coord, fid = (row["src_label"], row["src"]), row["tgt"]
+            elif row["tgt_label"] == "Source":
+                coord, fid = (row["tgt_label"], row["tgt"]), row["src"]
+            else:
+                continue
+            sprops = props_by.get(coord)
+            if not isinstance(sprops, Mapping) or not sprops:
+                continue
+            sid = _entity_id_of(sprops) or coord[1]
+            out.append((sid, dict(sprops), fid))
+        return out
+
+    def goal_link_ids(
+        self,
+        decision_id: str,
+        option_ids: Sequence[str],
+        *,
+        goal_kinds: Sequence[str],
+        visibility: ReadVisibilityPolicy | None = None,
+    ) -> set[str]:
+        """Goal ids linked to *decision_id* / its options in the record (#18042).
+
+        Mirrors the predicate set of `decision_linked_goal_ids` (direct links on
+        the decision, 2-hop links via its options, operator-carried links and
+        the reversed operator-input link) closely enough to restore the
+        `affected_goals` block when the hot graph lost those rows.
+        """
+        if not isinstance(decision_id, str) or not decision_id:
+            return set()
+        options = {o for o in option_ids or () if isinstance(o, str) and o}
+        seeds = sorted({decision_id, *options})
+        rows = self.relations(seeds, None)
+        if not rows:
+            return set()
+        wanted: list[tuple[str, str]] = []
+        for row in rows:
+            wanted.append((row["src_label"], row["src"]))
+            wanted.append((row["tgt_label"], row["tgt"]))
+        props_by = self.read_nodes(wanted)
+        operator_ids: set[str] = set()
+        for row in rows:
+            for lbl, key in ((row["src_label"], row["src"]),
+                             (row["tgt_label"], row["tgt"])):
+                if lbl != "Point" or key in operator_ids:
+                    continue
+                props = props_by.get((lbl, key))
+                if isinstance(props, Mapping) and is_operator_node(props):
+                    operator_ids.add(key)
+        operator_ids.discard(decision_id)
+        # A visibility-denied operator must not carry a link into the answer —
+        # `decision_linked_goal_ids` drops such rows too (`_visible(op_id)`).
+        operator_ids = {
+            op for op in operator_ids if _admit_node(visibility, op)
+        }
+        op_edges: list[dict[str, Any]] = []
+        if operator_ids:
+            op_edges = self.relations_from_point(
+                sorted(operator_ids), _RECORD_OPERATOR_REL_TYPES)
+            extra: list[tuple[str, str]] = []
+            for row in op_edges:
+                extra.append((row["src_label"], row["src"]))
+                extra.append((row["tgt_label"], row["tgt"]))
+            if extra:
+                props_by = {**props_by, **self.read_nodes(extra)}
+        link_preds = _DECISION_LINK_PREDICATES
+        candidates: set[str] = set()
+
+        def _is_operator_coord(label: Any, key: Any) -> bool:
+            return label == "Point" and isinstance(key, str) and key in operator_ids
+
+        def _option_links_ok(opt_id: Any) -> bool:
+            """Option-hop filter of `decision_linked_goal_ids` (#16673)."""
+            if opt_id not in options:
+                return False
+            opt_props: Mapping[str, Any] | None = None
+            for cand_label in _RECORD_LABEL_TUPLE:
+                candidate_props = props_by.get((cand_label, opt_id))
+                if isinstance(candidate_props, Mapping) and candidate_props:
+                    opt_props = candidate_props
+                    break
+            if opt_props is None:
+                return True
+            if opt_props.get("outdated"):
+                return False
+            return str(opt_props.get("status") or "live") not in (
+                "retracted", "superseded", "deprecated", "deleted",
+            )
+
+        for row in rows:
+            rel = row["rel"]
+            if rel == "INPUT" or rel in _SKOS_EXCLUDED_RELS:
+                continue
+            s_id = _record_endpoint_id(
+                props_by.get((row["src_label"], row["src"])), row["src"])
+            t_id = _record_endpoint_id(
+                props_by.get((row["tgt_label"], row["tgt"])), row["tgt"])
+            if s_id == t_id:
+                continue
+            if _is_operator_coord(row["src_label"], row["src"]) or \
+                    _is_operator_coord(row["tgt_label"], row["tgt"]):
+                continue
+            if decision_id in (s_id, t_id):
+                candidates.add(t_id if s_id == decision_id else s_id)
+            elif rel in link_preds:
+                # Hot body 2 (`decision_linked_goal_ids`) drops neutralized
+                # edges (`coalesce(r.direction, '->') <> '-'`).
+                if str(row.get("direction") or "->") == "-":
+                    continue
+                if _option_links_ok(s_id):
+                    candidates.add(t_id)
+                if _option_links_ok(t_id):
+                    candidates.add(s_id)
+        for op_id in sorted(operator_ids):
+            op_props = props_by.get(("Point", op_id))
+            if not isinstance(op_props, Mapping):
+                continue
+            if (str(op_props.get("status") or "live") != "live"
+                    or op_props.get("outdated")
+                    or str(op_props.get("direction") or "->") == "-"):
+                continue
+            idx0: list[tuple[str, str]] = []
+            later: list[tuple[str, str]] = []
+            for edge in op_edges:
+                if edge["src_label"] != "Point" or edge["src"] != op_id:
+                    continue
+                if edge["rel"] not in link_preds:
+                    continue
+                # Hot `op_live`: coalesce(op.direction, r.direction, '->') <> '-'.
+                if str(op_props.get("direction") or edge.get("direction") or "->") == "-":
+                    continue
+                coord = (
+                    _record_endpoint_id(
+                        props_by.get((edge["tgt_label"], edge["tgt"])),
+                        edge["tgt"]),
+                    edge["tgt_label"],
+                )
+                if edge["idx"] >= 1:
+                    later.append(coord)
+                else:
+                    idx0.append(coord)
+            if not idx0 or not later:
+                continue
+            for head_id, _head_label in idx0:
+                head_anchor = head_id == decision_id or _option_links_ok(head_id)
+                for tail_id, _tail_label in later:
+                    if head_id == tail_id:
+                        continue
+                    if head_anchor:
+                        candidates.add(tail_id)
+                    if tail_id == decision_id and head_id != decision_id:
+                        candidates.add(head_id)
+                    elif _option_links_ok(tail_id):
+                        # Body 6: goal at idx0, option at idx>=1.
+                        candidates.add(head_id)
+        candidates.discard(decision_id)
+        kind_set = {str(k).lower() for k in goal_kinds}
+        out: set[str] = set()
+        for gid in sorted(candidates):
+            if not _admit_node(visibility, gid):
+                continue
+            label = None
+            props: Mapping[str, Any] | None = None
+            for cand_label in _RECORD_LABEL_TUPLE:
+                candidate_props = props_by.get((cand_label, gid))
+                if isinstance(candidate_props, Mapping) and candidate_props:
+                    label, props = cand_label, candidate_props
+                    break
+            if label is None or props is None:
+                continue
+            if is_operator_node(props):
+                continue
+            kind = str(props.get("objectKind") or props.get("pointKind") or "").lower()
+            if not kind or kind not in kind_set:
+                continue
+            if label not in ("Object", "Point"):
+                continue
+            if is_terminal_status(
+                props.get("status"), bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            ):
+                continue
+            out.add(gid)
+        return out
+
+
+def _decision_record_source(sdk: Any) -> _DecisionRecordSource | None:
+    """The durable-record view for a decision-graph read, or None when unarmed."""
+    getter = getattr(sdk, "_truth_store_source", None)
+    if not callable(getter):
+        return None
+    try:
+        source = getter()
+    except Exception:
+        return None
+    if not isinstance(source, tuple) or len(source) != 2:
+        return None
+    kind, scope = source
+    if kind not in ("pg", "jsonl"):
+        return None
+    return _DecisionRecordSource(sdk, kind, scope)
+
+
+def _record_declaration_partial(sdk: Any) -> bool:
+    """Is the graph's residency declaration partial? Missing telemetry is quiet."""
+    try:
+        from .sense_making_health import declaration_is_partial
+
+        # A cached COMPLETE read can go stale when eviction flips the marker to
+        # PARTIAL; the fallback decision must use the CURRENT declaration or a
+        # decision whose options stayed resident serves a hollow graph (#18042).
+        return declaration_is_partial(sdk, fresh=True)
+    except Exception:
+        return False
+
+
+def _record_argument_hop_rows(
+    record: _DecisionRecordSource,
+    frontier: Sequence[str],
+) -> tuple[list[tuple], list[tuple], list[tuple]]:
+    """Record-sourced `(op_rows, direct_rows, struct_rows)` for *frontier*.
+
+    Each row carries the SAME tuple shape the hot Cypher returns, endpoint
+    labels and props included, so the caller's single classification pass
+    applies identically to both stores — no second edge shaper to drift.
+    """
+    seeds = [s for s in dict.fromkeys(frontier) if isinstance(s, str) and s]
+    if not seeds:
+        return [], [], []
+    seed_set = set(seeds)
+    incident = record.relations(seeds, _RECORD_GRAPH_REL_TYPES)
+    if not incident:
+        return [], [], []
+    wanted: list[tuple[str, str]] = []
+    for row in incident:
+        wanted.append((row["src_label"], row["src"]))
+        wanted.append((row["tgt_label"], row["tgt"]))
+    props_by = record.read_nodes(wanted)
+
+    candidate_ops: set[str] = set()
+    for row in incident:
+        for lbl, key in ((row["src_label"], row["src"]),
+                         (row["tgt_label"], row["tgt"])):
+            if lbl != "Point" or not isinstance(key, str):
+                continue
+            props = props_by.get((lbl, key))
+            if isinstance(props, Mapping) and is_operator_node(props):
+                candidate_ops.add(key)
+    op_edges: list[dict[str, Any]] = []
+    if candidate_ops:
+        op_edges = record.relations_from_point(
+            sorted(candidate_ops), _RECORD_OPERATOR_EDGE_REL_TYPES)
+        extra: list[tuple[str, str]] = []
+        for row in op_edges:
+            extra.append((row["src_label"], row["src"]))
+            extra.append((row["tgt_label"], row["tgt"]))
+        if extra:
+            props_by = {**props_by, **record.read_nodes(extra)}
+
+    operator_ids: set[str] = set()
+    op_rows: list[tuple] = []
+    for op_id in sorted(candidate_ops):
+        op_props = props_by.get(("Point", op_id))
+        if not isinstance(op_props, Mapping) or not is_operator_node(op_props):
+            continue
+        if (str(op_props.get("status") or "live") != "live"
+                or op_props.get("outdated")
+                or str(op_props.get("direction") or "->") == "-"):
+            continue
+        operator_ids.add(op_id)
+        indexed: list[tuple[str, str]] = []
+        others: list[dict[str, Any]] = []
+        for edge in op_edges:
+            if edge["src_label"] != "Point" or edge["src"] != op_id:
+                continue
+            if edge["rel"] not in _RECORD_OPERATOR_EDGE_REL_TYPES:
+                continue
+            if edge["idx"] >= 1:
+                others.append(edge)
+            else:
+                indexed.append((edge["tgt_label"], edge["tgt"]))
+        if not indexed or not others:
+            continue
+        op_mech = op_props.get("op_type")
+        op_label = op_props.get("label")
+        op_direction = op_props.get("direction")
+        for src_label, src_key in dict.fromkeys(indexed):
+            src_props = props_by.get((src_label, src_key))
+            if not isinstance(src_props, Mapping) or not src_props:
+                continue
+            src_id = _record_endpoint_id(src_props, src_key)
+            for edge in others:
+                dst_label, dst_key = edge["tgt_label"], edge["tgt"]
+                dst_props = props_by.get((dst_label, dst_key))
+                if not isinstance(dst_props, Mapping) or not dst_props:
+                    continue
+                dst_id = _record_endpoint_id(dst_props, dst_key)
+                if src_id == dst_id:
+                    continue
+                # Match the hot Cypher frontier query: at least one endpoint of
+                # each emitted operator pair must lie on the current frontier so
+                # multi-target operators cannot fan out past the 2-hop bound.
+                if not ({src_id, src_key, dst_id, dst_key} & seed_set):
+                    continue
+                op_rows.append((
+                    src_id, [src_label], _record_view_props(src_props),
+                    dst_id, [dst_label], _record_view_props(dst_props),
+                    op_id,
+                    str(op_mech or edge["rel"]),
+                    str(op_label or edge.get("label") or op_mech or edge["rel"]),
+                    str(op_direction or edge.get("direction") or "->"),
+                ))
+
+    dir_rows: list[tuple] = []
+    struct_rows: list[tuple] = []
+    for row in incident:
+        rel = row["rel"]
+        if row["src_label"] == "Point" and row["src"] in operator_ids:
+            continue
+        is_struct = rel in _RECORD_STRUCTURAL_REL_TYPE_SET
+        if rel not in _RECORD_OPERATOR_REL_TYPES and not is_struct:
+            continue
+        src_props = props_by.get((row["src_label"], row["src"]))
+        tgt_props = props_by.get((row["tgt_label"], row["tgt"]))
+        if (not isinstance(src_props, Mapping) or not src_props
+                or not isinstance(tgt_props, Mapping) or not tgt_props):
+            continue
+        if is_operator_node(src_props) or is_operator_node(tgt_props):
+            continue
+        src_id = _record_endpoint_id(src_props, row["src"])
+        tgt_id = _record_endpoint_id(tgt_props, row["tgt"])
+        if src_id == tgt_id:
+            continue
+        direction = str(row.get("direction") or "->")
+        if direction == "-":
+            continue
+        if is_struct:
+            struct_rows.append((
+                src_id, [row["src_label"]], _record_view_props(src_props),
+                tgt_id, [row["tgt_label"]], _record_view_props(tgt_props),
+                rel, str(row.get("label") or rel), direction,
+            ))
+        else:
+            raw_label = row.get("label")
+            dir_rows.append((
+                src_id, [row["src_label"]], _record_view_props(src_props),
+                tgt_id, [row["tgt_label"]], _record_view_props(tgt_props),
+                rel, str(raw_label or rel), raw_label, direction,
+            ))
+    return op_rows, dir_rows, struct_rows
+
+
+def _shape_arg_edge_record(
+    *,
+    sid: str,
+    slbls: Any,
+    sprops: Any,
+    tid: str,
+    tlbls: Any,
+    tprops: Any,
+    operator_id: str | None,
+    edge_kind: str,
+    mechanism: str,
+    predicate: str,
+    direction: str,
+    visibility: ReadVisibilityPolicy | None,
+    label: Any = None,
+    edge_class: str | None = None,
+) -> dict[str, Any] | None:
+    """The single filter+shape every argument-graph edge row passes through.
+
+    Shared by the hot Cypher blocks and the durable-record fault-in (#18042), so
+    the two stores cannot classify or shape an edge differently.
+    """
+    if not _admit_edge(visibility, sid, tid, operator_id=operator_id):
+        return None
+    if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
+        return None
+    if predicate in _SKOS_EXCLUDED_RELS or direction == "-":
+        return None
+    # Structural readers already filter by relation type; the label is display data.
+    if (edge_class != "structural"
+            and predicate not in _ARGUMENT_PREDICATES
+            and predicate not in _STRUCTURAL_BUSINESS_PREDICATES):
+        return None
+    klass = edge_class or (
+        "structural" if predicate in _STRUCTURAL_BUSINESS_PREDICATES else "argument"
+    )
+    rec = {
+        "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
+        "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
+        "operator_id": operator_id, "edge_kind": edge_kind,
+        "edge_class": klass,
+        "mechanism": mechanism, "predicate": predicate, "direction": direction,
+    }
+    if label is not None:
+        rec["label"] = label
+    return rec
+
+
+def _merge_source_rows(
+    rows: Sequence[Any],
+    src_by_id: dict[str, dict[str, Any]],
+    *,
+    visibility: ReadVisibilityPolicy | None,
+) -> bool:
+    """Fold `(sid, sprops, fid)` source rows into *src_by_id* in place.
+
+    Returns True when the rows added a Source or a `for_entity_ids` link —
+    the caller's `record_used` marker depends on the LINK too, not just on
+    the source count.
+    """
+    changed = False
+    for sid, sprops, fid in rows or ():
+        if not sid or not _admit_node(visibility, sid):
+            continue
+        entry = src_by_id.get(sid)
+        if entry is None:
+            sp = dict(sprops or {})
+            entry = {
+                "id": sid,
+                "title": sp.get("title") or sp.get("name") or sp.get("url") or sid,
+                "url": sp.get("url"),
+                "credibility_tier": sp.get("credibilityTier"),
+                "for_entity_ids": [],
+            }
+            src_by_id[sid] = entry
+            changed = True
+        if fid and _admit_node(visibility, fid) and fid not in entry["for_entity_ids"]:
+            entry["for_entity_ids"].append(fid)
+            changed = True
+    return changed
+
+
 def decision_argument_graph(
     sdk: Any,
     decision_id: str,
     *,
     visibility: ReadVisibilityPolicy | None = None,
 ) -> dict[str, Any]:
-    """Project a Decision's ranked options and depth-2 epistemic argument graph."""
+    """Project a Decision's ranked options and depth-2 epistemic argument graph.
+
+    Shares one truth-store snapshot scope across the call (#16461) so the
+    durable-record fault-in does not pay a pooled connection and a JSONL fold
+    per reader.
+    """
+    scope_factory = getattr(sdk, "_truth_snapshot_scope", None)
+    if callable(scope_factory):
+        with scope_factory():
+            return _decision_argument_graph_impl(
+                sdk, decision_id, visibility=visibility
+            )
+    return _decision_argument_graph_impl(sdk, decision_id, visibility=visibility)
+
+
+def _decision_argument_graph_impl(
+    sdk: Any,
+    decision_id: str,
+    *,
+    visibility: ReadVisibilityPolicy | None = None,
+) -> dict[str, Any]:
     proj = sdk._get_proj()
     g = proj.g
     registry = _safe_registry()
@@ -4556,12 +5564,26 @@ def decision_argument_graph(
         if registry is not None
         else {"goal", "core:goal"}
     )
+    # #18042: the durable record is asked only when the hot read needs it
+    # (a missing decision/option, or a PARTIAL residency declaration, where an
+    # empty hot answer is a residency miss and never an absence finding).
+    record = _decision_record_source(sdk)
+    record_used = False
 
     d_rows = g.ro_query(
         "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
         f"RETURN coalesce(d.id, d.eventId) AS did, labels(d), {_entity_scalar_map('d')} AS props LIMIT 1",
         params={"did": decision_id},
     ).result_set
+    decision_from_record = False
+    if not d_rows and record is not None:
+        # A record read failure propagates (5xx) rather than becoming a false
+        # "Decision not found" 404 for a decision that may well exist.
+        rec_decision = record.decision_node(decision_id)
+        if rec_decision is not None:
+            d_rows = [rec_decision]
+            decision_from_record = True
+            record_used = True
     if not d_rows:
         raise SenseMakingNotFoundError(f"Decision not found: {decision_id!r}")
     resolved_did, d_labels, d_raw = d_rows[0]
@@ -4600,6 +5622,28 @@ def decision_argument_graph(
 
     visible_opt_ids = [r["option_id"] for r in ranked_rows if _admit_node(visibility, r.get("option_id"))]
     opt_meta = _ro_resolve_batch(g, visible_opt_ids, registry=registry, visibility=visibility)
+    missing_opt_ids: list[str] = []
+    if record is not None:
+        missing_opt_ids = [oid for oid in visible_opt_ids if oid not in opt_meta]
+        if missing_opt_ids:
+            rec_opt_meta = record.resolve_nodes(
+                missing_opt_ids, registry=registry, visibility=visibility)
+            if rec_opt_meta:
+                # The hot cache stays the first source; the record fills gaps.
+                opt_meta = {**rec_opt_meta, **opt_meta}
+                record_used = True
+    # Refresh the residency declaration unconditionally (never short-circuited
+    # by decision_from_record, missing_opt_ids, or record availability): when
+    # projection_status primed a short-TTL COMPLETE entry just before eviction,
+    # the route's post-read projection_status call must still observe PARTIAL
+    # even when the record cannot restore every option (#18042).
+    cache_is_partial = _record_declaration_partial(sdk)
+    # A declared PARTIAL cache cannot prove its own answer complete (§17.3), so
+    # the record fills the whole argument neighbourhood rather than only the
+    # gaps a hit count happened to reveal.
+    needs_record_graph = record is not None and (
+        decision_from_record or bool(missing_opt_ids) or cache_is_partial
+    )
 
     # Depth-2 epistemic neighbourhood touching options & decision node (operators & direct IMPL/NAND/coherence)
     arg_nodes_by_id: dict[str, dict[str, Any]] = {}
@@ -4608,6 +5652,7 @@ def decision_argument_graph(
     hop_frontier = list(dict.fromkeys([*visible_opt_ids, resolved_did]))
     visited_hop = set(hop_frontier)
     raw_edge_records: list[dict[str, Any]] = []
+    record_endpoint_ids: set[str] = set()
 
     for _depth in range(2):
         if not hop_frontier:
@@ -4655,26 +5700,15 @@ def decision_argument_graph(
             params={"ids": hop_frontier},
         ).result_set
         for sid, slbls, sprops, tid, tlbls, tprops, op_id, mech, pred, direction in op_rows:
-            if not _admit_edge(visibility, sid, tid, operator_id=op_id):
-                continue
-            if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
-                continue
-            if pred in _SKOS_EXCLUDED_RELS or direction == "-":
-                continue
-            if (pred not in _ARGUMENT_PREDICATES
-                    and pred not in _STRUCTURAL_BUSINESS_PREDICATES):
-                continue
-            edge_class = (
-                "structural" if pred in _STRUCTURAL_BUSINESS_PREDICATES
-                else "argument"
+            rec = _shape_arg_edge_record(
+                sid=sid, slbls=slbls, sprops=sprops, tid=tid, tlbls=tlbls,
+                tprops=tprops, operator_id=op_id, edge_kind="operator",
+                mechanism=mech, predicate=pred, direction=direction,
+                visibility=visibility,
             )
-            raw_edge_records.append({
-                "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
-                "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
-                "operator_id": op_id, "edge_kind": "operator",
-                "edge_class": edge_class,
-                "mechanism": mech, "predicate": pred, "direction": direction,
-            })
+            if rec is None:
+                continue
+            raw_edge_records.append(rec)
             for nid in (sid, tid):
                 if nid not in visited_hop:
                     visited_hop.add(nid)
@@ -4709,26 +5743,16 @@ def decision_argument_graph(
             params={"ids": hop_frontier},
         ).result_set
         for sid, slbls, sprops, tid, tlbls, tprops, mech, pred, raw_label, direction in dir_rows:
-            if not _admit_edge(visibility, sid, tid) or direction == "-":
-                continue
-            if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
-                continue
-            if (pred not in _ARGUMENT_PREDICATES
-                    and pred not in _STRUCTURAL_BUSINESS_PREDICATES):
-                continue
-            edge_class = (
-                "structural" if pred in _STRUCTURAL_BUSINESS_PREDICATES
-                else "argument"
+            rec = _shape_arg_edge_record(
+                sid=sid, slbls=slbls, sprops=sprops, tid=tid, tlbls=tlbls,
+                tprops=tprops, operator_id=None, edge_kind="direct",
+                mechanism=mech, predicate=pred, direction=direction,
+                label=_direct_edge_stored_label(raw_label, mech),
+                visibility=visibility,
             )
-            raw_edge_records.append({
-                "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
-                "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
-                "operator_id": None, "edge_kind": "direct",
-                "edge_class": edge_class,
-                "mechanism": mech, "predicate": pred,
-                "label": _direct_edge_stored_label(raw_label, mech),
-                "direction": direction,
-            })
+            if rec is None:
+                continue
+            raw_edge_records.append(rec)
             for nid in (sid, tid):
                 if nid not in visited_hop:
                     visited_hop.add(nid)
@@ -4768,34 +5792,136 @@ def decision_argument_graph(
             params={"ids": hop_frontier},
         ).result_set
         for sid, slbls, sprops, tid, tlbls, tprops, rtype, pred, direction in struct_rows:
-            if not _admit_edge(visibility, sid, tid) or direction == "-":
+            rec = _shape_arg_edge_record(
+                sid=sid, slbls=slbls, sprops=sprops, tid=tid, tlbls=tlbls,
+                tprops=tprops, operator_id=None, edge_kind="direct",
+                mechanism=rtype, predicate=pred, direction=direction,
+                edge_class="structural", visibility=visibility,
+            )
+            if rec is None:
                 continue
-            if is_operator_node(dict(sprops or {})) or is_operator_node(dict(tprops or {})):
-                continue
-            if pred in _SKOS_EXCLUDED_RELS:
-                continue
-            raw_edge_records.append({
-                "from_id": sid, "from_labels": list(slbls or []), "from_props": dict(sprops or {}),
-                "to_id": tid, "to_labels": list(tlbls or []), "to_props": dict(tprops or {}),
-                "operator_id": None, "edge_kind": "direct",
-                "edge_class": "structural",
-                "mechanism": rtype, "predicate": pred, "direction": direction,
-            })
+            raw_edge_records.append(rec)
             for nid in (sid, tid):
                 if nid not in visited_hop:
                     visited_hop.add(nid)
                     next_frontier.append(nid)
 
+        # #18042: the same rows faulted in from the durable record. Deduped
+        # against what the hot read already carried, so the cache always wins
+        # and a record row never re-prices a resident edge.
+        if needs_record_graph:
+            rec_op_rows, rec_dir_rows, rec_struct_rows = _record_argument_hop_rows(
+                record, hop_frontier)
+            existing = {
+                (r["from_id"], r["to_id"], r["predicate"], r["operator_id"])
+                for r in raw_edge_records
+            }
+            rec_shaped: list[dict[str, Any]] = []
+            for sid, slbls, sprops, tid, tlbls, tprops, op_id, mech, pred, direction in rec_op_rows:
+                rec = _shape_arg_edge_record(
+                    sid=sid, slbls=slbls, sprops=sprops, tid=tid, tlbls=tlbls,
+                    tprops=tprops, operator_id=op_id, edge_kind="operator",
+                    mechanism=mech, predicate=pred, direction=direction,
+                    visibility=visibility,
+                )
+                if rec is not None:
+                    rec_shaped.append(rec)
+            for sid, slbls, sprops, tid, tlbls, tprops, mech, pred, raw_label, direction in rec_dir_rows:
+                rec = _shape_arg_edge_record(
+                    sid=sid, slbls=slbls, sprops=sprops, tid=tid, tlbls=tlbls,
+                    tprops=tprops, operator_id=None, edge_kind="direct",
+                    mechanism=mech, predicate=pred, direction=direction,
+                    label=_direct_edge_stored_label(raw_label, mech),
+                    visibility=visibility,
+                )
+                if rec is not None:
+                    rec_shaped.append(rec)
+            for sid, slbls, sprops, tid, tlbls, tprops, rtype, pred, direction in rec_struct_rows:
+                rec = _shape_arg_edge_record(
+                    sid=sid, slbls=slbls, sprops=sprops, tid=tid, tlbls=tlbls,
+                    tprops=tprops, operator_id=None, edge_kind="direct",
+                    mechanism=rtype, predicate=pred, direction=direction,
+                    edge_class="structural", visibility=visibility,
+                )
+                if rec is not None:
+                    rec_shaped.append(rec)
+            for rec in rec_shaped:
+                key = (rec["from_id"], rec["to_id"], rec["predicate"], rec["operator_id"])
+                if key in existing:
+                    continue
+                existing.add(key)
+                rec["_from_record"] = True
+                raw_edge_records.append(rec)
+                record_endpoint_ids.add(rec["from_id"])
+                record_endpoint_ids.add(rec["to_id"])
+                record_used = True
+                for nid in (rec["from_id"], rec["to_id"]):
+                    if nid not in visited_hop:
+                        visited_hop.add(nid)
+                        next_frontier.append(nid)
+
         hop_frontier = next_frontier
 
     op_ids = [r["operator_id"] for r in raw_edge_records if r["operator_id"]]
     mit_by_op = _mitigations_for_operators(g, op_ids, visibility=visibility)
+    if needs_record_graph and op_ids:
+        # Under a PARTIAL cache an operator's resident mitigation list cannot
+        # prove completeness either: ask the record for every operator and
+        # union by mitigation id with the resident entries taking precedence.
+        rec_mits = record.mitigations_for_operators(
+            list(dict.fromkeys(op_ids)), visibility=visibility)
+        if rec_mits:
+            merged_mits = {oid: list(v) for oid, v in mit_by_op.items()}
+            for oid, entries in rec_mits.items():
+                current = merged_mits.setdefault(oid, [])
+                resident_ids = {m.get("id") for m in current}
+                extra = [m for m in entries if m.get("id") not in resident_ids]
+                if extra:
+                    current.extend(extra)
+                    record_used = True
+            mit_by_op = merged_mits
+
+    # Preserve live resident node state (including derived EP confidence) for
+    # endpoints of record-recovered edges that are still hot in FalkorDB — e.g.
+    # when only the operator node was evicted (#18042 review P2).
+    hot_nodes_by_id: dict[str, dict[str, Any]] = {}
+    for rec in raw_edge_records:
+        if rec.get("_from_record"):
+            continue
+        sid, tid = rec["from_id"], rec["to_id"]
+        if sid not in hot_nodes_by_id:
+            hot_nodes_by_id[sid] = _project_node(
+                rec["from_props"], rec["from_labels"], registry=registry
+            )
+        if tid not in hot_nodes_by_id:
+            hot_nodes_by_id[tid] = _project_node(
+                rec["to_props"], rec["to_labels"], registry=registry
+            )
+    resident_endpoints: dict[str, dict[str, Any]] = {}
+    if record_endpoint_ids:
+        unresolved_rec_endpoints = sorted(record_endpoint_ids - set(hot_nodes_by_id))
+        if unresolved_rec_endpoints:
+            resident_endpoints = _ro_resolve_batch(
+                g, unresolved_rec_endpoints, registry=registry, visibility=visibility,
+            )
 
     excluded_arg_ids = set(visible_opt_ids) | {resolved_did}
     for rec in raw_edge_records:
         sid, tid = rec["from_id"], rec["to_id"]
-        snode = _project_node(rec["from_props"], rec["from_labels"], registry=registry)
-        tnode = _project_node(rec["to_props"], rec["to_labels"], registry=registry)
+        if rec.get("_from_record"):
+            snode = (
+                hot_nodes_by_id.get(sid)
+                or resident_endpoints.get(sid)
+                or _project_node(rec["from_props"], rec["from_labels"], registry=registry)
+            )
+            tnode = (
+                hot_nodes_by_id.get(tid)
+                or resident_endpoints.get(tid)
+                or _project_node(rec["to_props"], rec["to_labels"], registry=registry)
+            )
+        else:
+            snode = hot_nodes_by_id[sid]
+            tnode = hot_nodes_by_id[tid]
         if snode["is_terminal"] or tnode["is_terminal"]:
             continue
         if sid not in excluded_arg_ids and sid not in arg_nodes_by_id:
@@ -4876,22 +6002,12 @@ def decision_argument_graph(
             params={"ids": all_claim_ids},
         ).result_set
         src_by_id: dict[str, dict[str, Any]] = {}
-        for sid, sprops, fid in s_rows:
-            if not sid or not _admit_node(visibility, sid):
-                continue
-            entry = src_by_id.get(sid)
-            if entry is None:
-                sp = dict(sprops or {})
-                entry = {
-                    "id": sid,
-                    "title": sp.get("title") or sp.get("name") or sp.get("url") or sid,
-                    "url": sp.get("url"),
-                    "credibility_tier": sp.get("credibilityTier"),
-                    "for_entity_ids": [],
-                }
-                src_by_id[sid] = entry
-            if fid and _admit_node(visibility, fid) and fid not in entry["for_entity_ids"]:
-                entry["for_entity_ids"].append(fid)
+        _merge_source_rows(s_rows, src_by_id, visibility=visibility)
+        if needs_record_graph:
+            rec_source_rows = record.source_rows(all_claim_ids)
+            if rec_source_rows and _merge_source_rows(
+                    rec_source_rows, src_by_id, visibility=visibility):
+                record_used = True
         sources = list(src_by_id.values())
 
     # Affected goals use the same shared definition as grounding and search.
@@ -4902,9 +6018,29 @@ def decision_argument_graph(
             g, [resolved_did], registry=registry, visibility=visibility
         ).get(str(resolved_did), set())
     )
+    if needs_record_graph:
+        rec_goal_ids = record.goal_link_ids(
+            resolved_did,
+            visible_opt_ids,
+            goal_kinds=sorted(goal_kinds),
+            visibility=visibility,
+        )
+        if rec_goal_ids:
+            merged_goal_ids = sorted(set(linked_goal_ids) | rec_goal_ids)
+            if merged_goal_ids != linked_goal_ids:
+                record_used = True
+                linked_goal_ids = merged_goal_ids
     resolved_goals = _ro_resolve_batch(
         g, linked_goal_ids, registry=registry, visibility=visibility
     )
+    if needs_record_graph and linked_goal_ids:
+        missing_goal_ids = [gid for gid in linked_goal_ids if gid not in resolved_goals]
+        if missing_goal_ids:
+            rec_goals = record.resolve_nodes(
+                missing_goal_ids, registry=registry, visibility=visibility)
+            if rec_goals:
+                resolved_goals = {**rec_goals, **resolved_goals}
+                record_used = True
     for gid in linked_goal_ids:
         gnode = resolved_goals.get(gid)
         if not gnode or gnode.get("is_terminal") or gid in seen_goals:
@@ -4989,7 +6125,7 @@ def decision_argument_graph(
     affected_goals_out = [_enrich_node(goal, "goal") for goal in affected_goals]
 
     visible_selected = [oid for oid in roles_res["selected"] if _admit_node(visibility, oid)]
-    return {
+    graph_out = {
         "decision": _enrich_node({
             **dec_node,
             "decision_id": resolved_did,
@@ -5005,6 +6141,19 @@ def decision_argument_graph(
         "ranking_unavailable": ranking_unavailable,
         "ranking_error": ranking_error,
     }
+    if record_used:
+        # #18042 + #13103: the answer was completed from the durable record —
+        # the recorded residency verdict plus the #13103 wire pair, rather than
+        # flipping `projection_status` (which stays an honest reading of the
+        # CACHE, #16988), and one counted fault-in for the #13103 metric.
+        from .record_serve import FALLBACK_NOT_RESIDENT, note_fallback
+        from .residency import RESIDENCY_FAULTED_IN, RESIDENCY_FIELD
+
+        graph_out[RESIDENCY_FIELD] = RESIDENCY_FAULTED_IN
+        graph_out["servedFrom"] = "record"
+        graph_out["fallbackReason"] = FALLBACK_NOT_RESIDENT
+        note_fallback(FALLBACK_NOT_RESIDENT)
+    return graph_out
 
 
 def entity_history_and_sources(
@@ -5699,6 +6848,7 @@ def resolve_kind_altitude(
     proj: Any = None,
     registry: Any = None,
     caches: tuple[Any, ...] | None = None,
+    meta_cache: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> str | None:
     """Resolve effective SKOS ``Concept.behavior.altitude`` for a kind (#10061 / #16667).
 
@@ -5714,6 +6864,7 @@ def resolve_kind_altitude(
         layer,
         caches=resolved_caches,
         registry=registry,
+        meta_cache=meta_cache,
     )
     return meta.get("altitude")
 
