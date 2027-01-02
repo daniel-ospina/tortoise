@@ -2207,6 +2207,7 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 _SHELL_SEPARATORS = frozenset({"&&", "||", ";", "&", "|"})
 
 
+_SHELL_DYNAMIC_WORD = "\0"
 _ANSI_C_NUMERIC_ESCAPE = re.compile(
     r"x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})"
 )
@@ -2235,6 +2236,7 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
         if ch == "'" or line.startswith("$'", i):
             word_quoted = True
             ansi = line.startswith("$'", i)
+            quoted_start = len(word)
             i += 2 if ansi else 1
             while i < len(line):
                 if ansi and line[i] == "\\" and i + 1 < len(line):
@@ -2253,6 +2255,8 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
                     break
                 word.append(line[i])
                 i += 1
+            if ansi and "\0" in word[quoted_start:]:
+                del word[word.index("\0", quoted_start) :]
             continue
         if ch == '"':
             word_quoted = True
@@ -2574,6 +2578,9 @@ def _command_segments(code: str):
     yield code[start:]
 
 
+_SHELL_FD_PATHS = {"/dev/stdin": "0", "/dev/stdout": "1", "/dev/stderr": "2"}
+
+
 def _redirected_shell_fds(command: str) -> set[str]:
     tokens = _shell_tokens(command)
     sources: dict[str, str | None] = {}
@@ -2584,21 +2591,30 @@ def _redirected_shell_fds(command: str) -> set[str]:
         default_fd = "0" if operator.startswith("<") else "1"
         fd = (text[: len(text) - len(operator)] or default_fd).lstrip("0") or "0"
         target = ""
-        if operator in {"<&", ">&"} and index + 1 < len(tokens):
-            target_kind, target_text = tokens[index + 1]
-            if target_kind == "word":
-                target = target_text
-        target_fd = target.removesuffix("-")
-        if target_fd.isascii() and target_fd.isdecimal():
-            target_fd = target_fd.lstrip("0") or "0"
-            sources[fd] = sources.get(target_fd, target_fd)
-            if target.endswith("-") and target_fd != fd:
-                sources[target_fd] = None
+        if index + 1 < len(tokens) and tokens[index + 1][0] == "word":
+            target = tokens[index + 1][1]
+        if operator in {"<<", "<<-", "<<<"}:
+            sources[fd] = None
+            continue
+
+        descriptor = target.removesuffix("-") if operator in {"<&", ">&"} else ""
+        duplicate = descriptor.isascii() and descriptor.isdecimal()
+        if not duplicate:
+            descriptor = _SHELL_FD_PATHS.get(target, "")
+            if target.startswith("/dev/fd/"):
+                descriptor = target.removeprefix("/dev/fd/")
+        if descriptor.isascii() and descriptor.isdecimal():
+            descriptor = descriptor.lstrip("0") or "0"
+            sources[fd] = sources.get(descriptor, descriptor)
+            if duplicate and target.endswith("-") and descriptor != fd:
+                sources[descriptor] = None
+        elif _SHELL_DYNAMIC_WORD in target or "$" in target:
+            sources[fd] = _SHELL_DYNAMIC_WORD
         else:
             sources[fd] = None
-            if operator in {"&>", "&>>"} or (text == ">&" and target != "-"):
-                sources["2"] = None
-    return {fd for fd, source in sources.items() if fd != source}
+        if operator in {"&>", "&>>"} or (text == ">&" and target != "-" and not duplicate):
+            sources["2"] = sources[fd]
+    return {fd for fd, source in sources.items() if source not in {fd, _SHELL_DYNAMIC_WORD}}
 
 
 _ShellCommand = tuple[int, int, list | None, set[str] | None]
@@ -2691,7 +2707,7 @@ def _shell_command_tree(opening: str) -> list[list[_ShellCommand]]:
                 j = skip_braced(j + 1)
             if j != nested_start:
                 parts.append(opening[start:nested_start])
-                parts.append("x")
+                parts.append(_SHELL_DYNAMIC_WORD)
                 start = j
                 continue
             if ch in "'\"\\":
@@ -3429,6 +3445,22 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         ),
         (
             "      - run: |\n          cat <<'DOC' | bash 0<&$'\\460'\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >&$'1\\0junk' | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<&$(printf 0)\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >/dev/stdout | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >& /dev/stdout | bash\n          {command}\n          DOC",
             True,
         ),
         (
