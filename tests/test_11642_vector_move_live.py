@@ -36,6 +36,8 @@ import pytest
 
 from tortoise import record_vector
 
+pytestmark = pytest.mark.record_postgres
+
 #: The recorded tenant scope the seeded rows live under. Deliberately unique to
 #: this file: `journal_event` is APPEND-ONLY by trigger, so a scope a sibling
 #: test also writes would make "the leg returned N rows" unattributable.

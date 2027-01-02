@@ -63,6 +63,8 @@ from tortoise.projection import FalkorProjection, _GuardedGraph
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 #: The four write doors `_instrument` patches, snapshotted as they are at IMPORT

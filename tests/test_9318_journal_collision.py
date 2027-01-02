@@ -78,6 +78,8 @@ from tortoise import record_projection as rp
 from tortoise import record_writer as rw
 from tortoise.log import EventLog
 
+pytestmark = pytest.mark.record_postgres
+
 #: The throwaway-Postgres env var the record legs already use (#9551).
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 

@@ -29,6 +29,8 @@ from tortoise.embeddings import EmbeddingModel
 from tortoise.indexer.github_indexer import GitHubIndexer
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 TITLE = "Login crashes after refresh"
 REPO = "acme/widget"
 

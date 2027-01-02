@@ -4385,6 +4385,8 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_15628_cross_capture_contradiction.py
+  - test_16956_rc8a_altitude_cache_hoisting.py
   - test_17544_batch.py
   - test_17544_mcp.py
   - test_17544_refresh.py
@@ -4397,10 +4399,17 @@ surfaces:
   - test_17758_empty_prior_guard.py
   - test_17817_a6_embedding_integrity.py
   - test_17817_slice1_bounded_execution.py
+  - test_17817_slice2_intake_door.py
   - test_17817_slice3_gate_coalescing.py
   - test_17817_slice3_session_run_overlap.py
   - test_17844_mcp_get.py
   - test_17885_decision_menu.py
+  - test_17918_reversed_role_false_nand.py
+  - test_17953_write_lane.py
+  - test_17955_embed_resilience.py
+  - test_17957_overdue_deadline.py
+  - test_17970_compaction_survival.py
+  - test_18042_decision_graph_record_fault_in.py
   # #9879: atomic point write — embedded/SDK concurrency, the overlapping
   # abandoned-retry reproducer, and the record-lane advisory-lock double
   # (+ a live Postgres leg when TEST_RECORD_DB_URI is set).
@@ -4603,6 +4612,7 @@ surfaces:
   - test_extractor_pair.py
   - test_fix_python_runpath.py
   - test_grok_plugin_bundle.py
+  - test_hosted_coordination.py
   - test_journal_fold.py
   - test_key_permissions.py
   # #8692: dual-registered with `api` so changes in `tortoise/team_permissions.py`
@@ -4875,6 +4885,7 @@ surfaces:
   - test_reconciliation_actions.py
   - test_reconciliation_feedback.py
   - test_reconciliation_inbox.py
+  - test_record_postgres_selection.py
   # #14907 (new file, this PR): the `record` verb's on/off surface —
   # `tortoise record on|off --harness <h>` (`tortoise/__main__.py`'s `_cmd_record`)
   # and the installer seams it calls in `tortoise/capture_install.py`. Every test
@@ -4907,6 +4918,7 @@ surfaces:
   - test_scratch_tenant.py
   - test_sense_making_perf_and_skos_broader.py
   - test_session_link_relink.py
+  - test_tiering_premise.py
   - test_volunteer_latency_and_why_snapshot.py
   - test_volunteer_noise_calibration_17442.py
   - test_w3a_business_spine_ui.py

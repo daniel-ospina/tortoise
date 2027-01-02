@@ -60,6 +60,8 @@ from tortoise import record_allocator as ra
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS = REPO_ROOT / "supabase" / "migrations"
 MIGRATION_NAME = "20261116000001_record_cursor_allocator.sql"

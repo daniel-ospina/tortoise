@@ -40,6 +40,8 @@ from tortoise.projection import FalkorProjection
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 _DIM = EMBEDDING_DIM if isinstance(EMBEDDING_DIM, int) else 384
 _EMBED_PATCH = "tortoise.embeddings.compute_embedding"
 

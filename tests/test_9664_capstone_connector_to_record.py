@@ -59,6 +59,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.record_postgres
+
 #: The record's database — the same variable `test_9078` uses, and the one the
 #: `test-record-postgres` job exports (`.github/actions/postgres-provision`).
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
@@ -913,7 +915,13 @@ def test_ci_runs_this_file_in_the_armed_record_job():
     assert job is not None, (
         "`test-record-postgres` is gone — that job is the only place the record "
         "is armed, so this file would never run armed anywhere (#9551)")
+    from tools.select_record_postgres_tests import select_record_postgres_files
+
+    repo_root = Path(__file__).resolve().parent.parent
     runs = "\n".join(str(step.get("run", "")) for step in job.get("steps") or [])
-    assert Path(__file__).name in runs, (
-        f"`test-record-postgres` does not run {Path(__file__).name}: the capstone "
+    assert "tools/select_record_postgres_tests.py" in runs and "-m record_postgres" in runs, (
+        "`test-record-postgres` no longer invokes tools/select_record_postgres_tests.py "
+        "with -m record_postgres")
+    assert f"tests/{Path(__file__).name}" in select_record_postgres_files(repo_root), (
+        f"`test-record-postgres` does not select {Path(__file__).name}: the capstone "
         "legs would skip in every other job and the job would stay green")

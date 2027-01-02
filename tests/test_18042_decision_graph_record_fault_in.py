@@ -1008,6 +1008,7 @@ def test_merge_source_rows_reports_link_only_additions():
     ) is False
 
 
+@pytest.mark.record_postgres
 def test_postgres_record_decision_graph_fault_in(tmp_path, monkeypatch):
     """Real Postgres record leg (#18042): evicted decision graph faults in."""
     dsn = os.environ.get("TEST_RECORD_DB_URI")

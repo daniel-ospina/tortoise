@@ -23,6 +23,8 @@ import pytest
 from tortoise import record_writer as rw
 from tortoise import skos_type_seeder as seeder
 
+pytestmark = pytest.mark.record_postgres
+
 ORG, GRAPH = "org-15094", "graph-15094"
 DSN = "postgresql://record.test/db"
 

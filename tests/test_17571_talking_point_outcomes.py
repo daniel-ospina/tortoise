@@ -53,6 +53,8 @@ from tortoise.body_limits import CappedBodyMiddleware
 from tortoise.sdk import TortoiseSDK
 from tortoise.talking_points import resolve_graph_scope
 
+pytestmark = pytest.mark.record_postgres
+
 ROUTE_PATH = "/v1/talking-points/outcomes"
 _INT64_MAX = (1 << 63) - 1
 

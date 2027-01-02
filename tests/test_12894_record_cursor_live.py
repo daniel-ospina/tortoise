@@ -60,10 +60,13 @@ from tortoise import record_allocator as ra
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("TEST_RECORD_DB_URI"),
-    reason="TEST_RECORD_DB_URI not set — no Postgres carrying the record migrations",
-)
+pytestmark = [
+    pytest.mark.record_postgres,
+    pytest.mark.skipif(
+        not os.environ.get("TEST_RECORD_DB_URI"),
+        reason="TEST_RECORD_DB_URI not set — no Postgres carrying the record migrations",
+    ),
+]
 
 #: One record that expands to node/identity mutations AND a position row, so a
 #: write is never vacuous. `PointAdded` is the epistemic layer's cheapest shape.

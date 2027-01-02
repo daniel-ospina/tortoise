@@ -33,6 +33,8 @@ import pytest
 from tortoise import record_lexical as rl
 from tortoise.sparse import or_query_terms, underscore_run_terms
 
+pytestmark = pytest.mark.record_postgres
+
 ROOT = Path(__file__).resolve().parent.parent
 
 #: The five-row `#8933` identifier fixture from tools/m3_fts_leg_recall.py.

@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import pytest
 
+pytestmark = pytest.mark.record_postgres
+
 SUPABASE = Path(__file__).resolve().parents[1] / "supabase"
 RECEIPTS = "20261229071703_oauth_signup_receipts.sql"
 

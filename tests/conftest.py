@@ -3857,6 +3857,9 @@ _V2_RETIRED_TEST_MODULES = {
 def pytest_collection_modifyitems(session, config, items):
     from pathlib import Path as _Path
     tests_dir = _Path(__file__).resolve().parent
+    capstone_suffix = "tests/test_9567_record_capstone.py"
+    non_capstone = []
+    capstone = []
     for item in items:
         item_path = getattr(item, "path", None)
         if item_path is None:
@@ -3869,5 +3872,14 @@ def pytest_collection_modifyitems(session, config, items):
                 "TestEveryPointerResolvesInOneHop", "TestTheDestinationPerformsTheAbsorbedOperation",
                 "TestProtectedDoorsStayLive",
             }:
-                continue
-            item.add_marker(pytest.mark.skip(reason=_V2_RETIRED_TEST_MODULES[stem]))
+                pass
+            else:
+                item.add_marker(pytest.mark.skip(reason=_V2_RETIRED_TEST_MODULES[stem]))
+        # Keep tests/test_9567_record_capstone.py strictly last when collected with other modules:
+        # its D10 policy drill re-applies the tenancy migration last (#9567, agent-infra#5113).
+        if item_path.as_posix().endswith(capstone_suffix):
+            capstone.append(item)
+        else:
+            non_capstone.append(item)
+    if capstone and non_capstone:
+        items[:] = non_capstone + capstone
