@@ -137,10 +137,10 @@ def test_ambiguous_endpoint_is_refused_not_guessed():
     Mutation: delete the `len(ids) > 1` arm of `_endpoint_reason` and the name
     collision is guessed through (executed: the plan then raises `TypeError`
     unpacking two ids, so the row REDs). ⛔ It is NOT the `len(ids) != 1` guard
-    in `_entity_kind` — that guard could never fire, because `_endpoint_reason`
+    in the old `_entity_kind` helper — that guard could never fire, because `_endpoint_reason`
     refuses every failing input first, and naming it certified cover the row did
     not have (agent-infra#3442 rule 3; #11548 review F2). That dead guard is
-    gone: `_entity_kind` now states the precondition instead of re-checking it.
+    gone: `_entity_kinds` states the precondition instead of re-checking it.
     """
     index = {
         "lumen auth": [("obj-1", "organization"), ("subj-1", "organization")],
@@ -236,7 +236,7 @@ def test_a_multi_kind_endpoint_is_payload_order_independent():
 
     Layer-1 identity is ``(name, kind)`` but two Object-kind writes under one
     name collapse onto ONE graph node, so ``entity_index`` records that node
-    twice with two kinds in payload order. ``_entity_kind`` picked the first
+    twice with two kinds in payload order. The old ``_entity_kind`` picked the first
     recorded kind, so the same capture planned the declared ``hasPart`` when the
     declared kind was listed first and the story's ``dependsOn`` when it was
     not. Every recorded kind is now tried against the declaration, and only

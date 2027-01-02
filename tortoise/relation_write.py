@@ -2005,6 +2005,7 @@ def plan_relation_edges(
                       if isinstance(_stated_dst, str) and _stated_dst.strip()
                       else dst)
         _is_produces = _relation_meaning(predicate, semantics) == "produces"
+        _stated_predicate = predicate
         src_id, src_kinds = _entity_kinds(endpoints, src)
         dst_id, dst_kinds = _entity_kinds(endpoints, dst)
 
@@ -2086,23 +2087,47 @@ def plan_relation_edges(
                 src_id, dst_id = dst_id, src_id
                 src_kinds, dst_kinds = dst_kinds, src_kinds
 
-        # Compare the actual oriented IDs, including extractor-preoriented rows.
-        if (_is_produces
-                and (dst, src) in realised_pairs
-                and _realises_in_plan_by_ids(
-                    edges, src_id=src_id,
-                    dst_id=dst_id)):
-            _drop_once(
-                drops, seen_drops, src=src, dst=dst, predicate=predicate,
-                semantics=semantics,
-                reason=(
-                    f"`{src} produces {dst}` and a planned `realises` over the "
-                    f"same pair are ONE fact from opposite ends — one fact, one "
-                    f"edge (#15674): `realises` records concrete thing -> "
-                    f"capability and the competing `produces` edge is not "
-                    f"written alongside it. `realises` is the spelling PLANNED "
-                    f"for this fact"))
-            continue
+        # The twin identity is the STORED direction the produces MEANING
+        # records for its STATED endpoints — not the planner's oriented ids.
+        # A directly-declared `produces` pair resolves `as_asked` on the
+        # orientation leg, while the active word still records target -> source
+        # (`_meaning_orientation_outcome`, ONTOLOGY §8), so comparing the leg's
+        # oriented ids kept an inverse `produces` twin beside the planned
+        # `realises` edge (and dropped a same-direction one) for those pairs.
+        if _is_produces and (dst, src) in realised_pairs:
+            _guard_src_id, _guard_src_kinds = _entity_kinds(endpoints, _guard_src)
+            _guard_dst_id, _guard_dst_kinds = _entity_kinds(endpoints, _guard_dst)
+            _twin_outcomes = {
+                _outcome
+                for _src_kind in _guard_src_kinds or (None,)
+                for _dst_kind in _guard_dst_kinds or (None,)
+                if (_outcome := _meaning_orientation_outcome(
+                    _stated_predicate, semantics, _src_kind, _dst_kind,
+                    registry)) is not None}
+            if ("reversed_orientation" in _twin_outcomes
+                    and "as_asked" in _twin_outcomes):
+                # Conflicting kind-pair witnesses: never guess a stored order.
+                _expected_realises = None
+            elif "reversed_orientation" in _twin_outcomes:
+                _expected_realises = (_guard_dst_id, _guard_src_id)
+            else:
+                _expected_realises = (_guard_src_id, _guard_dst_id)
+            if (_expected_realises is not None
+                    and _realises_in_plan_by_ids(
+                        edges, src_id=_expected_realises[0],
+                        dst_id=_expected_realises[1])):
+                _drop_once(
+                    drops, seen_drops, src=src, dst=dst,
+                    predicate=_stated_predicate,
+                    semantics=semantics,
+                    reason=(
+                        f"`{src} produces {dst}` and a planned `realises` over the "
+                        f"same pair are ONE fact from opposite ends — one fact, one "
+                        f"edge (#15674): `realises` records concrete thing -> "
+                        f"capability and the competing `produces` edge is not "
+                        f"written alongside it. `realises` is the spelling PLANNED "
+                        f"for this fact"))
+                continue
         if orientation is None and _member_of_orientation is not None:
             orientation = _member_of_orientation
 

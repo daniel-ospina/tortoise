@@ -490,3 +490,34 @@ def test_meaning_declaration_pairs_fold_the_semantics_case(monkeypatch):
     assert pairs is not None
     assert pairs.get("produces") == (
         ("venture:asset", "venture:program"),), pairs
+
+
+def test_realises_suppresses_inverse_produces_on_directly_declared_pairs():
+    """#18034 review: a directly-declared `produces` pair resolves `as_asked`
+    on the orientation leg, while the active word still records target ->
+    source (`<-`, ONTOLOGY §8). The one-fact-one-edge twin identity follows the
+    meaning's stored order, so the inverse spelling drops and a same-direction
+    pair keeps both edges.
+    """
+    for left, right, kind_left, kind_right in (
+        ("Issue", "Code", "dev:issue", "dev:code"),
+        ("Product", "Rev", "product-strategy:product", "finance:revenueStream"),
+    ):
+        idx = {left: [("id-l", kind_left)], right: [("id-r", kind_right)]}
+        inverse = [
+            {"src": right, "dst": left, "predicate": "realises"},
+            {"src": left, "dst": right, "predicate": "produces"},
+        ]
+        for rels in (inverse, list(reversed(inverse))):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert [(e.predicate, e.src_id, e.dst_id) for e in edges] == [
+                ("realises", "id-r", "id-l")], edges
+            assert len(drops) == 1 and drops[0].predicate == "produces"
+        same = [
+            {"src": left, "dst": right, "predicate": "realises"},
+            {"src": left, "dst": right, "predicate": "produces"},
+        ]
+        for rels in (same, list(reversed(same))):
+            edges, drops = plan_relation_edges(rels, idx)
+            assert not drops, [d.reason for d in drops]
+            assert {e.predicate for e in edges} == {"realises", "produces"}
