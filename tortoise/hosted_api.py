@@ -75563,21 +75563,22 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
     else:
         _invalidate_mcp_auth_cache(
             key_id=agent.get("key_id"), org_id=org_id, user_id=user_id)
-        # Derive the committed api_keys.scopes directly from the pre-fetched
-        # key_row + committed saved_grant["capabilities"] (mirroring the RPC's
-        # exact scope-update rule without issuing a post-write DB read that
-        # could fail after commit).
+        # Derive the committed api_keys.scopes + delegation_depth directly from
+        # the pre-fetched key_row + committed saved_grant["capabilities"]
+        # (mirroring the RPC's exact update rule, including #17846's
+        # delegation_depth=0 stamp on empty narrowed scopes, without issuing a
+        # post-write DB read that could fail after commit).
         if isinstance(key_row, dict) and isinstance(key_ceiling, dict):
             cur_scopes = list(key_row.get("scopes") or [])
-            was_legacy = (
-                key_row.get("delegation_depth") is None and not cur_scopes
-            )
+            cur_deleg = key_row.get("delegation_depth")
+            was_legacy = (cur_deleg is None and not cur_scopes)
             final_caps = list(saved_grant["capabilities"])
             raw_extras = [
                 s for s in cur_scopes
                 if isinstance(s, str) and s and s not in ap.DATA_ACTION_API_SCOPES
             ]
             kept_extras = raw_extras if allow_extra_key_scopes else []
+            committed_deleg = cur_deleg
             if (req_caps is None
                     and set(final_caps) == set(key_ceiling["actions"])
                     and kept_extras == raw_extras):
@@ -75589,10 +75590,16 @@ def _patch_connected_agent_sync(cp, user_id: str, agent_id: str,
                 committed_scopes = (
                     ap.api_scopes_for_actions(final_caps) + kept_extras
                 )
-            if committed_scopes != cur_scopes:
+                if committed_deleg is None and not committed_scopes:
+                    committed_deleg = 0
+            if committed_scopes != cur_scopes or committed_deleg != cur_deleg:
                 key_ceiling = ap.compute_api_key_ceiling(
                     cp,
-                    {**key_row, "scopes": committed_scopes},
+                    {
+                        **key_row,
+                        "scopes": committed_scopes,
+                        "delegation_depth": committed_deleg,
+                    },
                     org_id,
                     org_graph_ids=caps_info.get("active_graph_ids"),
                 )

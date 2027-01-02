@@ -1123,6 +1123,8 @@ class FakeControlPlane:
                     eff.discard("write")
                 final_caps = [a for a in ap.ACTIONS if a in eff]
 
+            cur_deleg = krow.get("delegation_depth")
+            new_deleg = cur_deleg
             raw_extras = [
                 s for s in cur_scopes
                 if isinstance(s, str) and s and s not in ap.DATA_ACTION_API_SCOPES
@@ -1136,12 +1138,20 @@ class FakeControlPlane:
                 new_key_scopes = []
             else:
                 new_key_scopes = ap.api_scopes_for_actions(final_caps) + kept_extras
-            if new_key_scopes != cur_scopes:
+                # #17846: Narrowing a non-delegated key (`delegation_depth is None`)
+                # to empty scopes (`[]`) must stamp `delegation_depth = 0` so
+                # `(None, [])` never reclassifies the key as `legacy_full_access`.
+                if new_deleg is None and not new_key_scopes:
+                    new_deleg = 0
+            if new_key_scopes != cur_scopes or new_deleg != cur_deleg:
                 patched_keys = self.query(
                     "api_keys", method="PATCH", select=["id"],
                     filters=[("id", "eq", key_id), ("org_id", "eq", org_id),
                              ("revoked_at", "is", None)],
-                    json_body={"scopes": new_key_scopes},
+                    json_body={
+                        "scopes": new_key_scopes,
+                        "delegation_depth": new_deleg,
+                    },
                 )
                 if not patched_keys:
                     raise RuntimeError(
