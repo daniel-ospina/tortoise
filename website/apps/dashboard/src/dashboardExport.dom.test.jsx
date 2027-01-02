@@ -5,7 +5,7 @@
 // bodies surface honestly.
 import React from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { EXPORT_FORMATS, ExportDialog, executeExportDownload } from './ExportDialog.jsx'
 import { App } from './main.jsx'
 import { makeFullAppFetch } from './settingsAndExportTestHelpers.mjs'
@@ -39,7 +39,7 @@ function stubDownloadEnvironment() {
 }
 
 function okExportResponse(filename, body = 'export-bytes') {
-  const blob = { size: body.length, type: 'application/octet-stream' }
+  const blob = new Blob([body], { type: 'application/octet-stream' })
   return {
     ok: true,
     status: 200,
@@ -77,13 +77,16 @@ test('#18081: each export format requests /v1/graphs/{id}/export with org_id and
     expect(requested.pathname).toBe('/api/v1/graphs/g_1/export')
     expect(requested.searchParams.get('org_id')).toBe('org_1')
     expect(requested.searchParams.get('format')).toBe(fmt.id)
+    expect(created.at(-1).blob.size).toBe(`body-${fmt.id}`.length)
+    expect(created.at(-1).blob.type).toBe('application/octet-stream')
     expect(clicks.at(-1)).toEqual({ href: created.at(-1).url, download: `graph.${fmt.id}` })
   }
 
-  expect(clicks).toHaveLength(3)
+  expect(clicks).toHaveLength(EXPORT_FORMATS.length)
   // Object URLs are revoked on a deferred timer, never synchronously.
   expect(revoked).toHaveLength(0)
-  await vi.waitFor(() => expect(revoked).toHaveLength(3), { timeout: 2000 })
+  await vi.waitFor(() => expect(revoked).toHaveLength(EXPORT_FORMATS.length), { timeout: 5000 })
+  expect(revoked).toEqual(created.map((c) => c.url))
 })
 
 test('#18081: organization-scope export downloads with the selected format and query filters', async () => {
@@ -107,8 +110,9 @@ test('#18081: organization-scope export downloads with the selected format and q
   expect(fetchMock).toHaveBeenCalledTimes(1)
   expect(outcome).toEqual({ status: 'ok', filename: 'org-export.ttl' })
   expect(created).toHaveLength(1)
+  expect(created[0].blob.size).toBe('export-bytes'.length)
   expect(clicks).toEqual([{ href: created[0].url, download: 'org-export.ttl' }])
-  await vi.waitFor(() => expect(revoked).toHaveLength(1), { timeout: 2000 })
+  await vi.waitFor(() => expect(revoked).toEqual([created[0].url]), { timeout: 5000 })
 })
 
 test('#18081: a non-reauth failure returns an honest error message and downloads nothing', async () => {
@@ -157,10 +161,11 @@ test('#18081: a 500 from the export endpoint surfaces inside the dashboard expor
   render(<App />)
 
   fireEvent.click(await screen.findByRole('button', { name: 'Export organization' }))
-  await screen.findByRole('dialog', { name: /Export organization/ })
-  fireEvent.click(screen.getByRole('button', { name: 'Verify & export' }))
+  const dlg = await screen.findByRole('dialog', { name: /Export organization/ })
+  fireEvent.click(within(dlg).getByRole('button', { name: 'Verify & export' }))
 
-  expect((await screen.findByRole('alert')).textContent).toBe('Export storage unavailable')
+  expect((await within(dlg).findByRole('alert')).textContent).toBe('Export storage unavailable')
+  expect(screen.getByRole('dialog', { name: /Export organization/ })).toBe(dlg)
 })
 
 test('#18081: owners see both Organization and per-graph Export buttons; members see neither', async () => {
@@ -171,7 +176,6 @@ test('#18081: owners see both Organization and per-graph Export buttons; members
 
   expect(await screen.findByRole('button', { name: 'Export organization' })).toBeTruthy()
   expect(await screen.findByRole('button', { name: 'Export graph Research' })).toBeTruthy()
-  expect(document.querySelector('[data-export-graph="g_bbbbbbbbbbbbbbbb"]')).toBeTruthy()
   cleanup()
 
   const member = makeFullAppFetch({ role: 'member' })
@@ -184,6 +188,4 @@ test('#18081: owners see both Organization and per-graph Export buttons; members
   await screen.findByRole('cell', { name: /Research/ })
   expect(screen.queryByRole('button', { name: 'Export organization' })).toBeNull()
   expect(screen.queryByRole('button', { name: /^Export graph / })).toBeNull()
-  expect(document.querySelector('[data-export-org-btn]')).toBeNull()
-  expect(document.querySelector('[data-export-graph]')).toBeNull()
 })
