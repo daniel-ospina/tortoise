@@ -161,9 +161,10 @@ def _edge_props_by_id(sdk, src_id: str, dst_id: str) -> list[dict]:
 
 
 _ENTITIES = [
-    {"name": "retry storm", "kind": "occurrence", "lifecycle": "created"},
-    {"name": "deadline slip", "kind": "occurrence", "lifecycle": "created"},
-    {"name": "retry budget", "kind": "occurrence", "lifecycle": "created"},
+    {"name": "retry storm", "kind": "dev:bug", "lifecycle": "created"},
+    {"name": "deadline slip", "kind": "dev:incident", "lifecycle": "created"},
+    {"name": "retry budget", "kind": "dev:theme", "lifecycle": "created"},
+    {"name": "retry budget rollout", "kind": "dev:epic", "lifecycle": "created"},
 ]
 
 
@@ -191,7 +192,8 @@ def test_relation_leg_writes_object_object_edges(_lane, monkeypatch):
     """
     result = _emission(_ENTITIES, [
         {"src": "retry storm", "dst": "deadline slip", "predicate": "causes"},
-        {"src": "retry budget", "dst": "retry storm", "predicate": "hasPart"},
+        {"src": "retry budget", "dst": "retry budget rollout",
+         "predicate": "hasPart"},
         {"src": "retry storm", "dst": "deadline slip", "predicate": "supports"},
     ])
     cap = _capture(_lane, monkeypatch, result)
@@ -205,7 +207,7 @@ def test_relation_leg_writes_object_object_edges(_lane, monkeypatch):
     # identity is the MECHANISM, not the stated verb. The fold is COUNTED and
     # NAMED on the receipt rather than silently dropped.
     assert ("IMPL", "retry storm", "deadline slip", "causes") in edges, edges
-    assert ("hasPart", "retry budget", "retry storm", "") in edges, edges
+    assert ("hasPart", "retry budget", "retry budget rollout", "") in edges, edges
     assert len([e for e in edges if e[0] == "IMPL"
                 and e[1] == "retry storm" and e[2] == "deadline slip"]) == 1, edges
     assert written["folded"] == 1, written
@@ -305,7 +307,8 @@ def test_relation_leg_is_idempotent_across_a_re_finalise(_lane, monkeypatch):
     """
     rels = [
         {"src": "retry storm", "dst": "deadline slip", "predicate": "causes"},
-        {"src": "retry budget", "dst": "retry storm", "predicate": "hasPart"},
+        {"src": "retry budget", "dst": "retry budget rollout",
+         "predicate": "hasPart"},
     ]
     _capture(_lane, monkeypatch, _emission(_ENTITIES, rels))
     first = _edge_counts(_lane["sdk"])
@@ -392,8 +395,9 @@ def test_relation_leg_carries_no_narrative_text(_lane, monkeypatch):
         {"name": "lumen auth", "kind": "team", "lifecycle": "created"},
     ], [
         {"src": "retry storm", "dst": "deadline slip", "predicate": "causes"},
-        {"src": "retry budget", "dst": "retry storm", "predicate": "hasPart"},
-        {"src": "retry storm", "dst": "lumen auth", "predicate": "ownedBy"},
+        {"src": "retry budget", "dst": "retry budget rollout",
+         "predicate": "hasPart"},
+        {"src": "retry budget", "dst": "lumen auth", "predicate": "ownedBy"},
     ])
     result["summary"] = story
     result["embed_list"] = {"summary": story}
@@ -427,11 +431,15 @@ def test_fold_lane_relations_reach_the_commit_leg(_lane, monkeypatch):
     import tortoise.extractor_v2 as ev2
 
     embed = {
-        "entities": _ENTITIES, "events": [], "points": [], "operators": [],
+        "entities": [
+            *_ENTITIES,
+            {"name": "retry handler", "kind": "dev:software", "lifecycle": "created"},
+        ],
+        "events": [], "points": [], "operators": [],
         "relations": [
             {"src": "retry storm", "dst": "deadline slip",
              "predicate": "causes"},
-            {"src": "retry budget", "dst": "retry storm",
+            {"src": "retry storm", "dst": "retry handler",
              "predicate": "related"},
         ],
         "chain_notes": [], "link_before_create": [],
@@ -445,4 +453,4 @@ def test_fold_lane_relations_reach_the_commit_leg(_lane, monkeypatch):
         cap["relation_write"]
     edges = _edges(_lane["sdk"])
     assert ("IMPL", "retry storm", "deadline slip", "causes") in edges, edges
-    assert ("related", "retry budget", "retry storm", "") in edges, edges
+    assert ("related", "retry storm", "retry handler", "") in edges, edges
