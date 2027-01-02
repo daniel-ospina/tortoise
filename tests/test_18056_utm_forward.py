@@ -107,16 +107,22 @@ PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
     ("over the 256-char bound", {"utm_content": "a" * 300}),
     ("empty value", {"utm_content": ""}),
     ("whitespace-only value", {"utm_term": "   "}),
-    # Each rejected character class gets its OWN case: a combined `bad<script>`
-    # value is still rejected when a twin starts accepting `<` or `>` (the
-    # co-occurring `(`, `)` and `/` trip it), so the bucket cannot isolate one
-    # widened character.
-    ("angle delimiter", {"utm_medium": "bad<script>"}),
-    ("paren delimiter", {"utm_content": "a(b"}),
-    ("slash delimiter", {"utm_term": "a/b"}),
-    ("html delimiters", {"utm_source": "bad<script>alert(1)</script>"}),
-    ("quote delimiter", {"utm_medium": 'a"b'}),
+    # ONE out-of-vocabulary character per case, and nothing else rejected in
+    # the same value: `bad<script>` is still dropped by a twin that starts
+    # accepting `<` alone (the co-occurring `>` trips it), so a multi-character
+    # bucket cannot isolate a widened character.
+    ("angle open", {"utm_medium": "bad<script"}),
+    ("angle close", {"utm_medium": "bad>script"}),
+    ("paren open", {"utm_content": "a(b"}),
+    ("paren close", {"utm_content": "a)b"}),
+    ("slash", {"utm_term": "a/b"}),
+    ("semicolon", {"utm_term": "a;b"}),
+    ("ampersand", {"utm_term": "a&b"}),
+    ("hash", {"utm_term": "a#b"}),
+    ("single quote", {"utm_term": "a'b"}),
+    ("double quote", {"utm_medium": 'a"b'}),
     ("control character", {"utm_campaign": "a\tb"}),
+    ("newline", {"utm_campaign": "a\nb"}),
     # Bound-then-validate, not validate-then-bound: the canonical order trims,
     # slices to the bound and then validates, so the invalid tail is cut away
     # and the prefix survives. A twin that validates FIRST drops the value.
