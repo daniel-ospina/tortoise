@@ -63,7 +63,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NoReturn
 
 from tortoise.connectors.event_feed import ConnectorEvent, ConnectorEventBatch
 
@@ -701,11 +701,14 @@ class TrelloConnector:
 
     def _probe_card(self, card_id: str, *, api_key: str,
                     token: str) -> dict[str, Any] | None:
-        """``GET /cards/{id}`` — the card itself, or None when it is gone.
+        """``GET /cards/{id}`` — the card itself, or None ONLY when it is gone.
 
         Disambiguates "removed from every watched board" from "moved to a
-        board this connector does not poll": only the upstream 404 is a
+        board this connector does not poll": only the upstream 404 proves a
         deletion, so a live card is never labelled ``trello.card.deleted``.
+        A 400/other request error or a malformed response is NOT proof the
+        card is gone — return a non-None "still unknown/alive" value so the
+        caller keeps the mirrored state and re-probes on the next poll.
         """
         try:
             data = self._get(
@@ -713,10 +716,46 @@ class TrelloConnector:
                 {"fields": "id,idBoard,idList,closed,dateLastActivity"},
                 api_key=api_key, token=token)
         except TrelloAPIError as exc:
-            if exc.code in ("trello_not_found", "trello_request_failed"):
+            if exc.code == "trello_not_found":
                 return None
+            if exc.code == "trello_request_failed":
+                logger.warning(
+                    "Trello card %s probe failed (%s) — keeping mirrored "
+                    "state and re-probing next poll", card_id, exc.code)
+                return {"id": card_id, "probe": "unknown"}
             raise
-        return dict(data) if isinstance(data, Mapping) else None
+        if not isinstance(data, Mapping):
+            logger.warning(
+                "Trello card %s probe returned a malformed payload — keeping "
+                "mirrored state and re-probing next poll", card_id)
+            return {"id": card_id, "probe": "unknown"}
+        return dict(data)
+
+    def _skip_unreadable_board(self, exc: TrelloAPIError, board_id: str, *,
+                               api_key: str, token: str) -> bool:
+        """Decide whether one board's read failure should skip that board.
+
+        One unreadable board — gone (404), rejected (400), or access revoked
+        while the token still works (401/403 after validating the token) —
+        must not dead-letter the tenant's whole connector. Returns True when
+        the caller should skip the board; returns False for fatal errors so
+        the caller re-raises them.
+        """
+        if exc.code in ("trello_not_found", "trello_request_failed"):
+            logger.warning(
+                "Trello board %s not readable (%s) — skipped this poll",
+                board_id, exc.code)
+            return True
+        if exc.code == "trello_auth_failed":
+            # Access to ONE board can be revoked while the token still works,
+            # so confirm the credential before letting a single board fail the
+            # sync. A bad token raises here and stays fatal.
+            self.validate_token(api_key=api_key, token=token)
+            logger.warning(
+                "Trello board %s denied but the token is valid — skipped "
+                "this poll", board_id)
+            return True
+        return False
 
     def _polled_boards(self, connector: Mapping[str, Any] | None, *,
                        api_key: str, token: str) -> list[dict[str, Any]]:
@@ -724,8 +763,14 @@ class TrelloConnector:
         if configured:
             boards: list[dict[str, Any]] = []
             for board_id in configured:
-                board = self._fetch_board(board_id, api_key=api_key,
-                                          token=token)
+                try:
+                    board = self._fetch_board(board_id, api_key=api_key,
+                                              token=token)
+                except TrelloAPIError as exc:
+                    if self._skip_unreadable_board(
+                            exc, board_id, api_key=api_key, token=token):
+                        continue
+                    raise
                 if board is None:
                     logger.warning(
                         "Trello configured board %s not found or inaccessible "
@@ -936,25 +981,8 @@ class TrelloConnector:
                     board_id, api_key=api_key, token=token,
                     include_comments=include_comments, max_pages=max_pages)
             except TrelloAPIError as exc:
-                if exc.code in ("trello_not_found", "trello_request_failed"):
-                    # One board the connector cannot read — gone, or a
-                    # configured id Trello rejects — must not dead-letter the
-                    # tenant's whole connector: the job would be parked and NO
-                    # board would mirror. Skipping it leaves its cards in the
-                    # cursor (an unpolled board is never a deletion).
-                    logger.warning(
-                        "Trello board %s not readable (%s) — skipped this poll",
-                        board_id, exc.code)
-                    continue
-                if exc.code == "trello_auth_failed":
-                    # Access to ONE board can be revoked while the token still
-                    # works for the rest, so confirm the credential before
-                    # letting a single board fail the sync. A bad token raises
-                    # here and stays fatal.
-                    self.validate_token(api_key=api_key, token=token)
-                    logger.warning(
-                        "Trello board %s denied but the token is valid — "
-                        "skipped this poll", board_id)
+                if self._skip_unreadable_board(
+                        exc, board_id, api_key=api_key, token=token):
                     continue
                 raise
             entry = {
@@ -1100,13 +1128,7 @@ class TrelloConnector:
             if isinstance(raw_prev_cards, Mapping) else {}
         now = _iso(self._clock())
 
-        include_comments, page_limit, max_pages = self._poll_options(connector)
-        try:
-            scanned = self._scan_boards(
-                api_key=api_key, token=token, connector=connector,
-                include_comments=include_comments, page_limit=page_limit,
-                max_pages=max_pages)
-        except TrelloAPIError as exc:
+        def _raise_sync_error(exc: TrelloAPIError) -> NoReturn:
             if exc.code == "trello_rate_limited":
                 raise SyncRetryableError("trello_rate_limited") from None
             if exc.permanent or exc.code in (
@@ -1114,6 +1136,15 @@ class TrelloConnector:
                     "trello_not_found"):
                 raise SyncPermanentError(exc.code) from None
             raise SyncRetryableError("trello_api_unavailable") from None
+
+        include_comments, page_limit, max_pages = self._poll_options(connector)
+        try:
+            scanned = self._scan_boards(
+                api_key=api_key, token=token, connector=connector,
+                include_comments=include_comments, page_limit=page_limit,
+                max_pages=max_pages)
+        except TrelloAPIError as exc:
+            _raise_sync_error(exc)
 
         events: list[ConnectorEvent] = []
         new_states: dict[str, dict[str, Any]] = {}
@@ -1198,7 +1229,11 @@ class TrelloConnector:
             # card may have MOVED to a board this connector does not poll.
             # One probe tells the two apart, so a live card is never labelled
             # `deleted` in the graph.
-            alive = self._probe_card(card_id, api_key=api_key, token=token)
+            try:
+                alive = self._probe_card(
+                    card_id, api_key=api_key, token=token)
+            except TrelloAPIError as exc:
+                _raise_sync_error(exc)
             if alive is not None:
                 # Still exists upstream, just not on a watched board: keep the
                 # mirrored state and re-probe next poll (so a LATER deletion is

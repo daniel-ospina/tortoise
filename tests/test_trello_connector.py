@@ -42,6 +42,7 @@ from tortoise.connectors.event_feed import build_connector_event_worker  # noqa:
 from tortoise.connectors.sync_worker import (  # noqa: E402
     ConnectorSyncWorker,
     SyncPermanentError,
+    SyncRetryableError,
 )
 from tortoise.connectors.trello import (  # noqa: E402
     TrelloAPIError,
@@ -110,6 +111,10 @@ class FakeTrello:
         # Cards that exist upstream but are NOT on the polled board(s) — what
         # `GET /cards/{id}` returns for a card moved to an unselected board.
         self.upstream_cards: dict[str, dict] = {}
+        # Fault injection for GET /cards/{id}: a raised API error or a raw
+        # (possibly malformed) 200 payload.
+        self.probe_errors: dict[str, Exception] = {}
+        self.probe_raw: dict[str, object] = {}
         self.calls: list[tuple[str, dict]] = []
 
     def __call__(self, method, path, params):
@@ -129,6 +134,10 @@ class FakeTrello:
             raise TrelloAPIError("trello_not_found", status=404,
                                  permanent=True)
         if len(parts) == 2 and parts[0] == "cards":
+            if parts[1] in self.probe_errors:
+                raise self.probe_errors[parts[1]]
+            if parts[1] in self.probe_raw:
+                return self.probe_raw[parts[1]]
             for card in self.cards:
                 if str(card.get("id")) == parts[1]:
                     return dict(card)
@@ -601,12 +610,33 @@ def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
             self.vanish: set[str] = set()
             self.reject: set[str] = set()
             self.denied: set[str] = set()
+            # Metadata succeeds, but a sub-resource read fails for this board.
+            self.sub_fail: dict[str, TrelloAPIError] = {}
 
         def __call__(self, method, path, params):
             parts = [p for p in path.split("/") if p]
+            if len(parts) == 2 and parts[0] == "boards":
+                board_id = parts[1]
+                self.calls.append((path, dict(params)))
+                if board_id in self.vanish:
+                    raise TrelloAPIError("trello_not_found", status=404,
+                                         permanent=True)
+                if board_id in self.reject:
+                    raise TrelloAPIError("trello_request_failed", status=400,
+                                         permanent=True)
+                if board_id in self.denied:
+                    raise TrelloAPIError("trello_auth_failed", status=401,
+                                         permanent=True)
+                for board in self.boards:
+                    if board["id"] == board_id:
+                        return dict(board)
+                raise TrelloAPIError("trello_not_found", status=404,
+                                     permanent=True)
             if len(parts) == 3 and parts[0] == "boards":
                 board_id, resource = parts[1], parts[2]
                 self.calls.append((path, dict(params)))
+                if board_id in self.sub_fail:
+                    raise self.sub_fail[board_id]
                 if board_id in self.vanish:
                     raise TrelloAPIError("trello_not_found", status=404,
                                          permanent=True)
@@ -680,6 +710,28 @@ def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
         "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
     ).result_set[0][0] == "Write onboarding doc"
 
+    # Metadata reads, but a sub-resource fails mid-scan: still skip only that
+    # board and keep its cards (no tombstone, connector stays healthy).
+    fake.denied.discard("b1")
+    for code, status, permanent in (
+            ("trello_not_found", 404, True),
+            ("trello_request_failed", 400, True),
+            ("trello_auth_failed", 401, True)):
+        fake.sub_fail["b1"] = TrelloAPIError(code, status=status,
+                                             permanent=permanent)
+        assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+        sub = worker.run_one(T0)
+        assert sub is not None and sub.status == "done", sub
+        assert proj.g.query(
+            "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+        ).result_set[0][0] is False
+        assert "card1" in (cp.tables["connectors"][0]["sync_cursor"]
+                            .get("cards") or {})
+        assert proj.g.query(
+            "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
+        ).result_set[0][0] == "Write onboarding doc"
+    fake.sub_fail.clear()
+
 
 def test_card_moved_to_an_unselected_board_is_not_deleted(sdk) -> None:
     """Absence from the watched boards is not proof of deletion: a card the
@@ -714,6 +766,114 @@ def test_card_moved_to_an_unselected_board_is_not_deleted(sdk) -> None:
     assert proj.g.query(
         "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
     ).result_set[0][0] is True
+
+
+def test_probe_failure_or_malformed_reply_keeps_card_alive(sdk) -> None:
+    """Only an upstream 404 proves deletion. A 400 probe or a malformed 200
+    response must keep the mirrored WorkItem alive and in the cursor."""
+    fake = FakeTrello(cards=[_card(), _card("card2")])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID]})
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+
+    fake.cards = [_card("card2")]
+    fake.probe_errors["card1"] = TrelloAPIError(
+        "trello_request_failed", status=400, permanent=True)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    rejected = worker.run_one(T0)
+    assert rejected is not None and rejected.status == "done", rejected
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+    ).result_set[0][0] is False
+    assert "card1" in (cp.tables["connectors"][0]["sync_cursor"]
+                        .get("cards") or {})
+
+    fake.probe_errors.clear()
+    fake.probe_raw["card1"] = ["not", "a", "mapping"]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    malformed = worker.run_one(T0)
+    assert malformed is not None and malformed.status == "done", malformed
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+    ).result_set[0][0] is False
+
+    # A genuine 404 still tombstones the card.
+    fake.probe_raw.clear()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+    ).result_set[0][0] is True
+
+
+def test_probe_errors_map_to_sync_retryable_or_permanent(sdk) -> None:
+    """The deletion probe's API errors go through the same TrelloAPIError
+    mapping as the board scan: rate-limit/timeout retry, revoked token parks."""
+    fake = FakeTrello(cards=[_card(), _card("card2")])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID]})
+    adapter = TrelloConnector(
+        config={"api_key": "unused", "token": "unused"},
+        transport=fake, clock=lambda: T0)
+    worker = ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-trello",
+        adapters={"trello": adapter}, clock=lambda: T0)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    cursor = cp.tables["connectors"][0]["sync_cursor"]
+    assert "card1" in cursor["cards"]
+
+    connector = {"config": {"board_ids": [BOARD_ID]}}
+    fake.cards = [_card("card2")]
+    fake.probe_errors["card1"] = TrelloAPIError(
+        "trello_rate_limited", status=429)
+    with pytest.raises(SyncRetryableError):
+        adapter.poll_events(connector=connector, cursor=cursor,
+                            credential="tok-1")
+    fake.probe_errors["card1"] = TrelloAPIError(
+        "trello_auth_failed", status=401, permanent=True)
+    with pytest.raises(SyncPermanentError):
+        adapter.poll_events(connector=connector, cursor=cursor,
+                            credential="tok-1")
+    fake.probe_errors["card1"] = TrelloAPIError(
+        "trello_api_unavailable", status=503)
+    with pytest.raises(SyncRetryableError):
+        adapter.poll_events(connector=connector, cursor=cursor,
+                            credential="tok-1")
+
+
+def test_cursorless_replay_carries_event_kind_and_signature(sdk) -> None:
+    """A reconciled replay record must also reconcile the ConnectorEvent
+    envelope (event_kind/signature) so metrics/ledger consumers agree with the
+    graph and no consumer sees the superseded `created` transition."""
+    from tortoise.connectors.event_feed import _carry_trello_event_kind
+
+    fake = FakeTrello(cards=[_card()])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID]})
+    adapter = TrelloConnector(
+        config={"api_key": "unused", "token": "unused"},
+        transport=fake, clock=lambda: T0)
+    worker = ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-trello",
+        adapters={"trello": adapter}, clock=lambda: T0)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    proj = sdk._get_proj()
+
+    fake.cards = [_card(closed=True)]
+    batch = adapter.poll_events(
+        connector={"config": {"board_ids": [BOARD_ID]}}, cursor=None,
+        credential="tok-1")
+    replay = batch.events[0]
+    assert replay.event_kind == "trello.card.created"
+    suffix = replay.signature.split("|", 1)[1]
+    carried = _carry_trello_event_kind(proj, replay)
+    assert carried.event_kind == "trello.card.archived"
+    assert carried.signature == f"trello.card.archived|{suffix}"
+    record = next(r for r in carried.records
+                  if str(r.get("eventKind") or "").startswith("trello.card."))
+    assert record["eventKind"] == "trello.card.archived"
 
 
 def test_trello_erasure_tombstone_withholds_reingested_card(sdk) -> None:

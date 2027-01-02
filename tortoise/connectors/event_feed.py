@@ -578,6 +578,7 @@ def _carry_trello_event_kind(proj: Any,
     ``startedAt`` instead of overwriting them.
     """
     records: list[Mapping[str, Any]] | None = None
+    carried_kind = event.event_kind
     for index, raw in enumerate(event.records):
         if not isinstance(raw, Mapping):
             continue
@@ -660,8 +661,23 @@ def _carry_trello_event_kind(proj: Any,
         patched["eventKind"] = new_kind
         patched["endedAt"] = new_ended
         records[index] = patched
+        carried_kind = new_kind
     if records is None:
         return event
+    if carried_kind != event.event_kind:
+        # Keep the envelope consistent with the reconciled record: any
+        # consumer of `event_kind` (metrics/ledger) must see the same
+        # transition the graph writes, and the signature must not claim the
+        # superseded kind.
+        old_kind = event.event_kind or ""
+        signature = event.signature
+        if signature:
+            tail = (signature.split("|", 1)[1]
+                    if "|" in signature and signature.startswith(old_kind)
+                    else signature)
+            signature = f"{carried_kind}|{tail}"
+        return replace(event, records=tuple(records),
+                       event_kind=carried_kind, signature=signature)
     return replace(event, records=tuple(records))
 
 
