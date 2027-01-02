@@ -1427,13 +1427,11 @@ def _tp_record_row(
     ep_variance: float | None = None,
     graph_id_prop: str | None = None,
 ) -> dict:
+    from tortoise.record_projection import table_columns
+
     props: dict = {
-        "id": node_key,
         "talking_point_id": tp_id,
         "statement": statement,
-        "status": status,
-        "updated_at": updated_at,
-        "tags": list(tags) if tags is not None else ["distilled"],
         "ep_confidence": 0.72,
     }
     if ep_variance is not None:
@@ -1442,22 +1440,28 @@ def _tp_record_row(
         props["graphId"] = graph_id_prop
     if props_extra:
         props.update(props_extra)
-    return {
-        "org_id": "o1",
-        "graph_id": "g_0123456789abcdef",
-        "node_key": node_key,
-        "id": node_key,
-        "content": statement,
-        "point_kind": point_kind,
-        "kind_concept_id": kind_concept_id,
-        "status": status,
-        "outdated": False,
-        "is_operator": False,
-        "op_type": None,
-        "created_at": updated_at,
-        "ingested_at": updated_at,
-        "props": props,
-    }
+    row = dict.fromkeys(table_columns()["point"])
+    row.update(
+        {
+            "org_id": "o1",
+            "graph_id": "g_0123456789abcdef",
+            "node_key": node_key,
+            "id": node_key,
+            "content": statement,
+            "point_kind": point_kind,
+            "kind_concept_id": kind_concept_id,
+            "status": status,
+            "tags": list(tags) if tags is not None else ["distilled"],
+            "outdated": False,
+            "is_operator": False,
+            "op_type": None,
+            "created_at": updated_at,
+            "updated_at": updated_at,
+            "ingested_at": updated_at,
+            "props": props,
+        }
+    )
+    return row
 
 
 def _tp_projected_props(
@@ -1486,8 +1490,12 @@ def _tp_projected_props(
         props_extra=props_extra,
     )
     projected = dict(row["props"])
+    projected.setdefault("id", node_key)
+    projected.setdefault("status", status)
+    projected.setdefault("tags", list(tags) if tags is not None else ["distilled"])
     projected.setdefault("content", statement)
     projected.setdefault("updatedAt", updated_at)
+    projected.setdefault("updated_at", updated_at)
     if point_kind is not None:
         projected["pointKind"] = point_kind
     return projected
@@ -1562,11 +1570,6 @@ def test_talking_points_record_listing_real_sql_projection_and_wire_conversion(m
     events: list[str] = []
     sql_log: list[tuple[str, tuple]] = []
     conn = _make_fake_record_conn([canonical_row, legacy_row, concept_only_row], events, sql_log)
-
-    import tortoise.record_projection as record_projection
-
-    monkeypatch.setattr(record_projection, "table_columns", lambda: {"point": frozenset(canonical_row.keys())})
-    monkeypatch.setattr(record_projection, "column_types", lambda: {"point": {}})
 
     raw_rows, total = record_serve.read_points_listing(
         conn,
