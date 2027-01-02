@@ -8,33 +8,20 @@ Why a logical dump, not an RDB file:
 - The self-hosted RDB path (BGSAVE file copy) remains `scripts/daily-backup.sh` +
   `tortoise/backup.py` (#101/#171). This module is the hosted/multi-tenant equivalent:
   AES-256-GCM encrypted archives in Cloudflare R2 (S3-compatible), registry metadata,
-  verified restore into a temp graph followed by an atomic swap (delete live → copy temp).
+  verified restore into a temp graph followed by a guarded rename transaction.
 
 Pipeline (per org graph):
   create_backup:  dump_graph → encrypt (AES-256-GCM) → upload dump.enc + manifest.json
                   → stamp Org.backup_latest_at in the registry graph.
   restore_backup: download → sha256 verify vs manifest → decrypt → load into temp
                   graph → verify node+edge counts against the AUTHENTICATED payload
-                  → empty-backup-over-live guard → pre-restore safety copy of the
-                  live graph → delete live → GRAPH.COPY temp → live → boolean-index
-                  audit (#3154 — GRAPH.COPY can drop the `false` postings of a
-                  copied boolean index)
-                  → cleanup.
-                  Both GRAPH.COPY copies run over the restore's OWN read bound
-                  (#3813) — an ordinary request's socket_timeout forbids a copy
-                  longer than 60s at any legal configuration.
-                  Any verification failure leaves the live graph untouched; a swap
-                  failure leaves the verified temp + pre-restore copies recoverable.
+                  → empty-backup-over-live guard → move live to rollback and
+                  staging to live if live is unchanged. Never replay a lost EXEC.
   prune_backups:  keep N daily + M weekly (newest-first).
 
 Env (restore):
 - TORTOISE_RESTORE_SWAP_TIMEOUT_S — explicit read bound (seconds) for the
-  restore's GRAPH.COPY copies. Default 120, clamped to [60, 3600]. See
-  _restore_swap_timeout_s.
-- TORTOISE_RESTORE_SWAP_SETTLE_S — how long, after that read bound expires,
-  the restore keeps polling the copy's DESTINATION for its outcome before
-  reporting a timeout (#4233). Default: the read bound. See
-  _restore_swap_settle_s.
+  publication transaction. Default 120, clamped to [60, 3600].
 
 Env:
 - TORTOISE_BACKUP_KEY — base64 32-byte ACTIVE key for AES-256-GCM (encrypt
@@ -64,12 +51,13 @@ import sqlite3
 import struct
 import tempfile
 import threading
-import time
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol  # noqa: UP035
+
+from redis.client import Pipeline as _RedisPipeline
 
 from tortoise.backup_ledger import (
     BACKUP_OBJECT_SUFFIXES,
@@ -81,13 +69,6 @@ from tortoise.backup_ledger import (
     object_digest,
     serialize_ledger,
     verify_ledger,
-)
-from tortoise.fork_slot import (
-    ForkSlotRecovery,
-    ForkSlotWedgedError,
-    fork_slot_is_wedged,
-    is_fork_refusal,
-    recover_fork_slot,
 )
 from tortoise.index_catalogue import (  # #3154/#3441: the ONE presence check
     index_catalogue_has_field,
@@ -182,18 +163,13 @@ class StorageUnavailable(RuntimeError):
     (object key, prefix, bucket), so it describes our storage layout and must
     never reach a tenant-facing body (#15356).
 
-    ⛔ It is deliberately NOT used for the graph-copy/swap arms
-    (`Restore swap failed … verified temp graph … intact`): those stay plain
-    ``RuntimeError`` so the SAFETY statement they carry is relayed to the
-    customer, with the foreign text removed from the message instead.
-
     This module raises two very different populations as ``RuntimeError``, and
     they need opposite treatment at an API boundary:
 
     * **this class** — a foreign fault, text is the leak: genericise the detail
       and keep the full text server-side under a quotable reference.
     * **a plain ``RuntimeError``** — CURATED by this layer (`TORTOISE_BACKUP_KEY`
-      / `R2_*` / `TORTOISE_BACKUP_STORAGE` missing, the fork-wedged restore
+      / `R2_*` / `TORTOISE_BACKUP_STORAGE` missing, the restore publication
       safety state). Those name no tenant data and are the operator's ONLY
       remedy, so a boundary must RELAY them.
 
@@ -1228,7 +1204,7 @@ def _restore_event_meta(g, event_meta) -> None:
     counter (everything purged) restores the exact watermark — e.g.
     ``last_seq=3, first_seq=4``, so ``next_seq`` continues at 4.
 
-    Runs in the temp graph, so the later ``GRAPH.COPY`` temp→live carries the
+    Runs in the temp graph, so publication carries the
     watermark (it is written before ``restore_graph`` returns, i.e. before
     the caller's count verification and swap).
     """
@@ -2101,7 +2077,7 @@ def restore_graph(g, dump: dict, *, allow_dangling_edges: bool = False,
         )
     # #3902: re-seed the per-graph event-log counter AFTER the edge phase and
     # BEFORE the count verification / the caller's temp→live swap, so the
-    # GRAPH.COPY carries the watermark into the live graph. The counter node
+    # Publication carries the watermark into the live graph. The counter node
     # is export-skip state — it is excluded from the node count below.
     _restore_event_meta(g, dump.get("event_meta"))
 
@@ -3436,8 +3412,7 @@ def _audit_copied_boolean_indexes(
     ``n.is_operator = false`` matches ZERO rows on such a copy while
     ``NOT n.is_operator`` and ``n.is_operator = true`` stay correct and
     ``typeof(n.is_operator)`` still reports Boolean (the DATA is intact — the
-    index is corrupt). The restore/import swap (``temp → live``) and the
-    pre-restore safety copy are both GRAPH.COPYs, so an un-audited copy
+    index is corrupt). An un-audited copy
     can silently degrade EP anchor selection, the calibration gate and dedup on
     the restored graph.
 
@@ -3601,226 +3576,13 @@ def _audit_copied_boolean_indexes(
     return present
 
 
-def _graph_copy_or_diagnose(
-    graph,
-    dst_name: str,
-    *,
-    db,
-    site: str,
-    copy: Callable[[], None] | None = None,
-) -> ForkSlotRecovery | None:
-    """``graph.copy(dst_name)``, recovering a wedged module-fork slot (#3845).
-
-    A plain ``GRAPH.COPY`` is the only operation that forks a Redis MODULE
-    child. On the embedded lane that child can deadlock in the server's log
-    path (see :mod:`tortoise.fork_slot`), permanently occupying the single
-    module-fork slot — after which every later copy is refused and the whole
-    DR family stays red until a restart.
-
-    Detection is EVIDENCE-based, never a guess:
-
-    * a copy that raises the engine's fork-refusal response (``could not
-      fork``) is a wedge by construction; and
-    * a copy that failed for ANY other reason (the restore's OWN bound
-      excepted — see below) is *also* a wedge when our own daemon is still
-      carrying a module-fork child that has outlived
-      :data:`_FORK_CHILD_HUNG_AGE_S` — a child that old for a graph this
-      small is parked, not working.
-
-    On either signal the hung child(ren) of OUR socket are reaped (which is
-    what actually releases the slot — Redis's ``checkChildrenDone`` calls
-    ``resetChildState``), and the copy is retried on the freed slot. The retry
-    is inherently racy (a fresh fork can lose the same race), so it is BOUNDED:
-    when it keeps hitting the wedge the caller gets a
-    :class:`ForkSlotWedgedError` rather than an endless loop. Returns the
-    recovery when a wedge was handled, ``None`` on the clean path. Any other
-    copy failure is re-raised unchanged.
-
-    ``copy`` (#3813): the copy STEP to retry. Defaults to ``graph.copy(dst_name)``
-    — the wedge recovery here is otherwise orthogonal to *how* the copy is
-    issued. The restore sites pass ``_graph_copy_with_restore_bound`` so the
-    copy runs over the restore's own generous read bound while STILL getting
-    this detect→reap→retry recovery. On the restore path a CLIENT READ TIMEOUT
-    is never treated as a wedge: the server may still be copying, and reaping a
-    fork child to retry would issue a SECOND server-side fork while the first
-    may still be running (#3813) — as well as misreporting a timeout as a wedge
-    (#3845). Only the restore's own bound raises ``RestoreCopyTimeoutError``,
-    so the documented default ``copy is None`` path is untouched and keeps
-    #3924's ``is_fork_refusal(...) or fork_slot_is_wedged(...)``
-    classification (a plain read timeout there is still a wedge candidate).
-    """
-    last_recovery: ForkSlotRecovery | None = None
-    last_exc: BaseException | None = None
-    for attempt in range(1, _FORK_COPY_ATTEMPTS + 1):
-        try:
-            if copy is None:
-                graph.copy(dst_name)
-            else:
-                copy()
-            return last_recovery
-        except Exception as exc:
-            last_exc = exc
-            # #3813 x #3845: on the RESTORE path the copy runs over its own
-            # generous bound, and only that bound raises
-            # ``RestoreCopyTimeoutError`` (chaining the real client timeout as
-            # ``__cause__``). A client read timeout there is NEVER a wedge: the
-            # server may still be copying, so reaping the fork child and
-            # re-issuing would start a SECOND server-side fork while the first
-            # may still be running, and would misreport a timeout as a wedge.
-            # The check is deliberately the restore's OWN exception TYPE, not
-            # ``_is_client_read_timeout``: the documented ``copy is None``
-            # default path (#3924) must keep its ``is_fork_refusal(...) or
-            # fork_slot_is_wedged(...)`` classification unchanged.
-            if isinstance(exc, RestoreCopyTimeoutError):
-                raise
-            wedged = is_fork_refusal(exc) or fork_slot_is_wedged(
-                db, min_age_s=_FORK_CHILD_HUNG_AGE_S)
-            if not wedged:
-                raise  # an ordinary copy failure — not ours to reinterpret
-
-        # Wedge confirmed. Recover the SLOT (not just this call): until the
-        # hung child is reaped, every later GRAPH.COPY on this server is
-        # refused, so freeing it is the whole point.
-        recovery = recover_fork_slot(db)
-        if not recovery.recovered:
-            raise ForkSlotWedgedError(
-                site=site, dst_name=dst_name, recovery=recovery) from last_exc
-        last_recovery = recovery
-        logger.warning(
-            "#3845: %s fork slot was wedged — released it (%s); retrying "
-            "GRAPH.COPY -> %s (attempt %d/%d)",
-            site, recovery.detail, dst_name, attempt, _FORK_COPY_ATTEMPTS,
-        )
-
-    raise ForkSlotWedgedError(
-        site=site, dst_name=dst_name,
-        recovery=last_recovery or ForkSlotRecovery(
-            wedged=True, detail="every retry re-wedged the slot"),
-    ) from last_exc
-
-
-def _promote_payload_fork_free(
-    live_g,
-    payload: dict,
-    *,
-    live_name: str,
-    temp_name: str,
-    expected_nodes: int,
-    expected_edges: int,
-    allow_dangling_edges: bool = False,
-    allow_unserved_vectors: bool = False,
-) -> dict:
-    """Install a VERIFIED payload into ``live_g`` with NO ``GRAPH.COPY``.
-
-    The last-resort path when the module-fork slot cannot be released: rebuild
-    the live graph from the authenticated payload through the SAME fork-free
-    logical path that built the verified temp graph. Correctness is not
-    weakened — this never reports success it did not achieve:
-
-    * the live graph must be EMPTY first (the logical restore APPENDS; the
-      pre-swap delete is best-effort, so emptiness is re-checked here);
-    * the restored counts must match the counts the temp graph was verified
-      against — node count exactly, and edges counted together with a legacy
-      payload's dropped unlinkable edges exactly as
-      :func:`_restore_into_temp_verify_swap`'s temp verification counts them
-      (``counts["edges"] + dropped_edges``), with ``allow_dangling_edges``
-      threaded through so the SAME payload the temp verify accepted is not
-      re-refused here, else it raises; and
-    * a failure names the verified temp graph as intact and the live graph as
-      NOT restored — the temp graph is never presented as the live one.
-    """
-    # Fail closed on a non-empty destination: restoring on top of existing
-    # nodes would duplicate data while still satisfying the count check only
-    # by luck. Re-delete, then confirm emptiness by reading the graph.
-    try:
-        live_g.delete()
-    except Exception as e:
-        logger.warning(
-            "#3845: live graph delete before fork-free promotion reported: %s", e)
-    try:
-        rows = live_g.query("MATCH (n) RETURN count(n)").result_set
-        live_now = int(rows[0][0]) if rows else 0
-    except Exception as e:
-        raise RuntimeError(
-            f"Restore swap failed (fork slot wedged; fork-free promotion could "
-            f"not verify {live_name} is empty) — verified temp graph "
-            f"{temp_name} intact"
-        ) from e
-    if live_now:
-        raise RuntimeError(
-            f"Restore swap failed (fork slot wedged; {live_name} still holds "
-            f"{live_now} nodes — refusing to append the restore) — verified "
-            f"temp graph {temp_name} intact"
-        )
-    promoted = restore_graph(
-        live_g, payload, allow_dangling_edges=allow_dangling_edges,
-        allow_unserved_vectors=allow_unserved_vectors)
-    if (promoted.get("nodes") != expected_nodes
-            or promoted.get("edges") + int(promoted.get("dropped_edges", 0))
-            != expected_edges):
-        raise RestoreVerificationError(
-            f"Restore swap failed (fork slot wedged; fork-free promotion "
-            f"restored {promoted.get('nodes')}/{expected_nodes} nodes, "
-            f"{promoted.get('edges')} edges "
-            f"(+{int(promoted.get('dropped_edges', 0))} dropped unlinkable), "
-            f"expected {expected_edges} — verified temp "
-            f"graph {temp_name} intact"
-        )
-    return promoted
-
-
-#: A module-fork child older than this is parked, not working: a healthy
-#: ``GRAPH.COPY`` of a DR-sized graph completes in milliseconds. Used only to
-#: classify a FAILED copy as a wedge when the engine's refusal text is absent.
-_FORK_CHILD_HUNG_AGE_S = 2.0
-
-#: Bounded detect → reap → retry rounds for one copy. The retry forks again and
-#: can lose the very race it is recovering from, so an unbounded loop would be
-#: the wedge in a different costume; on exhaustion the caller gets a
-#: :class:`ForkSlotWedgedError`.
-_FORK_COPY_ATTEMPTS = 3
-
-
-# ── #3813: the restore's GRAPH.COPY must not inherit an ordinary request's
-#    read bound ────────────────────────────────────────────────────────────
-#
-# ``GRAPH.COPY`` is a LONG-RUNNING, SERVER-SIDE operation. FalkorDB forks a
-# child that encodes the source graph to a temp file, the parent decodes it
-# and installs the destination key, and the CLIENT is blocked for the whole
-# copy (FalkorDB ``cmd_copy.c``: ``_Graph_Copy`` → ``RedisModule_Fork``, then
-# ``LoadGraphFromFile`` → ``RedisModule_ReplyWithCString(ctx, "OK")``).
-#
-# On the ordinary client that read is governed by ``socket_timeout``, which
-# #2850 deliberately bounds at ``_DB_TIMEOUT_MAX_S`` = 60s: right for an
-# ordinary request (a stalled call must not park a thread — or, on the paths
-# that call the client synchronously from the event loop, the loop), WRONG for
-# a copy that legitimately outlives it. A restore of a large enough graph
-# therefore fails at ANY legal configuration — and it fails *misleadingly*:
-# when the read bound expires, redis-py tears the connection down mid-parse and
-# the originating ``redis.exceptions.TimeoutError: Timeout reading from
-# socket`` surfaces as ``ValueError: I/O operation on closed file``. That is a
-# CLIENT timeout reported as a dead connection, which the swap then reports as
-# a failed copy.
-#
-# The swap (and the pre-restore safety copy — the same class of operation) run
-# on a client whose read bound belongs to the operation: EXPLICIT, generous,
-# and still FINITE — ``None``/infinite is redis-py's "block forever", the
-# #2850 failure mode this module must not reintroduce.
 _RESTORE_SWAP_TIMEOUT_DEFAULT_S = 120.0
-#: Floor: must NOT be BELOW ``projection._DB_TIMEOUT_MAX_S`` (60s) — the
-#: largest read bound a *legal* ordinary configuration can reach. Equality at
-#: 60 is deliberate: an operator who sets exactly the ordinary ceiling gets no
-#: restore headroom, by choice. The DEFAULT (120s) is what supplies the
-#: headroom the swap exists for.
 _RESTORE_SWAP_TIMEOUT_MIN_S = 60.0
-#: Ceiling: keeps a wedged copy bounded. It is NOT inside the scheduled
-#: drill's committed RTO — the copy bounded here can itself outlive the
-#: 900s (``hosted_api._DRILL_RTO_S``) drill RTO.
 _RESTORE_SWAP_TIMEOUT_MAX_S = 3600.0
 
 
 def _restore_swap_timeout_s() -> float:
-    """Resolve the restore swap's own GRAPH.COPY read bound, in seconds.
+    """Resolve the restore swap's own transaction read bound, in seconds.
 
     ``TORTOISE_RESTORE_SWAP_TIMEOUT_S`` (default
     ``_RESTORE_SWAP_TIMEOUT_DEFAULT_S``), clamped to
@@ -3860,113 +3622,21 @@ def _restore_swap_timeout_s() -> float:
     return v
 
 
-#: Floor for a POSITIVE settle value. Below this a value can only busy-spin
-#: (it is not a disable switch — a non-positive value falls back to the read
-#: bound, see :func:`_restore_swap_settle_s`).
-_RESTORE_SWAP_SETTLE_MIN_S = 0.05
+class _RestorePipeline(_RedisPipeline):
+    """Release outstanding watches by closing the single-use connection."""
+
+    def reset(self) -> None:
+        # redis-py resets both inside execute() and on context exit. Sending
+        # UNWATCH there can reconnect after a timeout and mask the original
+        # publication failure. Disconnecting already clears every watch.
+        if self.watching and self.connection is not None:
+            self.connection.disconnect()
+            self.watching = False
+        super().reset()
 
 
-def _restore_swap_settle_s() -> float:
-    """Resolve the post-timeout OUTCOME-poll bound, in seconds.
-
-    ``TORTOISE_RESTORE_SWAP_SETTLE_S``. Empty, non-numeric, non-finite and
-    non-positive values all fall back to the read bound
-    (:func:`_restore_swap_timeout_s`) — a settle of ``0`` is NOT a "disable"
-    switch, because a restore that reports a failure without checking the
-    operation is the #4233 false-red. A positive value is then clamped to
-    ``[0.05, _RESTORE_SWAP_TIMEOUT_MAX_S]`` (each clamp logged, like the
-    read bound's resolver).
-
-    Why it exists (#4233): a client read bound ends the blocking READ; it does
-    not cancel the server-side ``GRAPH.COPY`` (#3813). Under a contended runner
-    the bound can expire while the copy is still progressing, and the wall
-    clock alone cannot distinguish that from a genuinely broken copy — so the
-    bound is a hypothesis and the destination's node and edge COUNTS are the
-    verdict. The
-    default equals the read bound, so each COPY's client-side budget is finite
-    at 2x that bound; a restore issues the pre-restore safety copy AND the
-    swap, and ``_graph_copy_or_diagnose`` may retry a wedged copy.
-    """
-    raw = os.environ.get("TORTOISE_RESTORE_SWAP_SETTLE_S")
-    if raw is None or not str(raw).strip():
-        return _restore_swap_timeout_s()
-    try:
-        v = float(raw)
-    except (TypeError, ValueError):
-        logger.warning("TORTOISE_RESTORE_SWAP_SETTLE_S=%r is not a number — "
-                       "using the read bound", raw)
-        return _restore_swap_timeout_s()
-    if not math.isfinite(v) or v <= 0:
-        logger.warning("TORTOISE_RESTORE_SWAP_SETTLE_S=%r is not a finite "
-                       "positive bound — using the read bound", raw)
-        return _restore_swap_timeout_s()
-    if v < _RESTORE_SWAP_SETTLE_MIN_S:
-        logger.warning("TORTOISE_RESTORE_SWAP_SETTLE_S=%r is below the %.2fs "
-                       "floor — clamping", raw, _RESTORE_SWAP_SETTLE_MIN_S)
-        return _RESTORE_SWAP_SETTLE_MIN_S
-    if v > _RESTORE_SWAP_TIMEOUT_MAX_S:
-        logger.warning("TORTOISE_RESTORE_SWAP_SETTLE_S=%r exceeds the %.0fs "
-                       "ceiling — clamping", raw, _RESTORE_SWAP_TIMEOUT_MAX_S)
-        return _RESTORE_SWAP_TIMEOUT_MAX_S
-    return v
-
-
-class RestoreCopyTimeoutError(RuntimeError):
-    """A restore GRAPH.COPY outlived its own (generous) read bound (#3813).
-
-    Deliberately its OWN type, with its own wording. A CLIENT read timeout is
-    neither a dead connection nor a failed copy — the server may still be
-    copying. The message states a TIMEOUT, names the graph that is left intact
-    and identifiable, and states that the destination was NOT restored, so a
-    timeout can never be read as a successful (or merely failed) swap.
-    """
-
-    def __init__(self, *, role: str, timeout_s: float, intact_name: str,
-                 dst_name: str) -> None:
-        self.role = role
-        self.timeout_s = timeout_s
-        self.intact_name = intact_name
-        self.dst_name = dst_name
-        super().__init__(
-            f"{role} timed out after {timeout_s:.0f}s — the server-side "
-            f"GRAPH.COPY may still be running; {intact_name} intact, "
-            f"{dst_name} NOT restored"
-        )
-
-
-def _restore_copy_client(db):
-    """A DB client whose READ BOUND belongs to the restore, not a request.
-
-    Derived from ``db``'s OWN connection — same server, same unix socket /
-    host+port, same credentials, same db index (the pool's
-    ``connection_class`` is preserved, so a unix-domain embedded client stays
-    one) — with an explicit generous ``socket_timeout`` (#3813) and NO retry.
-
-    No retry is deliberate on both counts: retrying multiplies the wait, and
-    it re-issues the copy (a second server-side fork) while the first may
-    still be running.
-
-    #7357 — the client is built through ``guarded_client`` (the #6882 seam) so
-    ``GRAPH.COPY`` reaches the same command channel every other in-package
-    client does, and picks up the instance-outage note that ``cypher_guard``
-    appends when the container restarts/reloads or is OOM-killed mid-request.
-    The note is the WHOLE gain on this channel: ``_guard_execute_command``
-    inspects only ``_GRAPH_QUERY_COMMANDS`` and ``GRAPH.COPY`` is not one of
-    them (it carries no Cypher statement for the ``=~`` operator guard to
-    read), so that arm is inert here — same sentence as
-    ``acl_graph_users._admin_client``'s. The leg that used to surface BARE is a
-    NON-timeout transport failure — ``ConnectionError: Connection closed by
-    server``, which ``_is_client_read_timeout`` does not convert — and it now
-    says the instance went away rather than reading as a bad write. The
-    read-TIMEOUT leg is #4233's and unchanged: ``_graph_copy_with_restore_bound``
-    either proves the copy settled or raises ``RestoreCopyTimeoutError`` ("the
-    server-side GRAPH.COPY may still be running; <src> intact, <dst> NOT
-    restored"), and the note now rides on that error's ``__cause__`` instead of
-    replacing it.
-    ⛔ The #3813 read bound is NOT touched by this: the pool below is still the
-    restore's own (generous ``socket_timeout``, no retry), which is the whole
-    reason this client exists rather than reusing an ordinary one.
-    """
+def _restore_swap_client(db):
+    """Same endpoint, DB, credentials and socket class, with no retry of EXEC."""
     import redis as _redis
     from redis.backoff import NoBackoff
     from redis.retry import Retry as _Retry
@@ -3975,136 +3645,16 @@ def _restore_copy_client(db):
     pool = getattr(base, "connection_pool", None)
     if pool is None:
         raise RuntimeError(
-            "restore copy needs a redis connection pool to derive its own "
+            "restore swap needs a redis connection pool to derive its own "
             f"read bound from; {type(db).__name__} exposes none"
         )
     kwargs = dict(pool.connection_kwargs)
-    # #3813: the one line that decouples the restore's copy from an ordinary
-    # request's read bound. Dropping it puts the copy back on the ordinary
-    # client (see tests/test_dr_endpoints.py::TestRestoreSwapReadBound).
     kwargs["socket_timeout"] = _restore_swap_timeout_s()
     kwargs["retry"] = _Retry(NoBackoff(), 0)
-    # #6882's ONE construction seam, not a raw ``redis.Redis``: the client's
-    # own ``execute_command`` then carries the #7357 outage note. (The #7357
-    # note is the whole gain: ``GRAPH.COPY`` is not in
-    # ``_GRAPH_QUERY_COMMANDS``, so the ``=~`` operator arm never runs on this
-    # channel.) (Not its connection entries either: a plain ``redis.Redis``
-    # leaves ``self.connection`` as ``None`` at init, so ``_guard_connection``
-    # has nothing to bind — harmless, because execute_command is the only
-    # command channel this client exposes.) The pool, its
-    # ``connection_class`` and the #3813 bound are passed through untouched.
     from tortoise.cypher_guard import guarded_client
 
     return guarded_client(_redis.Redis, connection_pool=_redis.ConnectionPool(
         connection_class=pool.connection_class, **kwargs))
-
-
-def _issue_graph_copy(client, src_name: str, dst_name: str) -> None:
-    """``GRAPH.COPY src → dst`` over ``client`` (the swap's single seam).
-
-    Split out so where the bound applies is testable: the bound belongs to the
-    CLIENT the command is issued over, not to the command string.
-    """
-    client.execute_command("GRAPH.COPY", src_name, dst_name)
-
-
-#: Poll interval for the post-timeout OUTCOME wait. Small enough to catch a
-#: copy that lands just after the read bound, large enough not to hammer
-#: ``GRAPH.LIST`` for the whole settle window.
-_RESTORE_SWAP_SETTLE_POLL_S = 0.25
-
-
-def _restore_copy_settled(db, src_name: str, dst_name: str) -> bool:
-    """True when a timed-out copy's DESTINATION matches the SOURCE's counts.
-
-    For the restore's two copies — whose destination is either freshly deleted
-    (the swap) or brand new (the pre-restore safety copy) — a destination the
-    copy itself created, holding the source's node AND edge COUNTS, is the
-    operation's success condition (#4233). Both counts are re-read LIVE, so a
-    torn install (fewer nodes or edges) cannot be accepted. That is COUNT
-    parity, not byte/content equality: a destination whose counts match but
-    whose content differs would pass — acceptable because it cannot be a
-    pre-existing graph (``dst_preexisting`` refuses those) and a torn
-    ``GRAPH.COPY`` loses counts.
-    (The comparison is what makes the check sound; nothing here relies on the
-    engine's install ordering.)
-
-    Assumes a QUIESCED destination: a concurrent writer to a real (non-drill)
-    live graph can add nodes between the copy and this probe, which then reads
-    as a mismatch — the copy is reported as a timeout (a false NEGATIVE). THE
-    CONVERSE IS NOT EXCLUDED: because the evidence is COUNT parity, a
-    coincidental match from a concurrent writer (or a same-count different
-    content) would be accepted. It cannot be a PRE-EXISTING graph
-    (``_graph_present`` refuses those), but it is not a content fingerprint.
-    Refusing to settle when ``_graph_present`` cannot read the listing is
-    likewise a fail-closed false negative.
-
-    Deliberately never QUERIES a graph ``GRAPH.LIST`` does not name: a Cypher
-    read on a missing graph CREATES an empty one (verified on FalkorDB
-    4.20.4), and on the swap's freshly-deleted ``live_name`` that would leave
-    an empty live graph behind a FAILED restore — the wipe-then-empty class
-    the pre-restore safety copy exists to prevent.
-    """
-    try:
-        names = set(db.list_graphs() or [])
-        if dst_name not in names or src_name not in names:
-            return False
-        dst_g = db.select_graph(dst_name)
-        src_g = db.select_graph(src_name)
-        dst_nodes = int(dst_g.query(
-            "MATCH (n) RETURN count(n)").result_set[0][0])
-        src_nodes = int(src_g.query(
-            "MATCH (n) RETURN count(n)").result_set[0][0])
-        if dst_nodes != src_nodes:
-            return False
-        dst_edges = int(dst_g.query(
-            "MATCH ()-[r]->() RETURN count(r)").result_set[0][0])
-        src_edges = int(src_g.query(
-            "MATCH ()-[r]->() RETURN count(r)").result_set[0][0])
-    except Exception:
-        return False
-    return dst_edges == src_edges
-
-
-def _graph_present(db, name: str) -> bool:
-    """Whether ``name`` exists, FAIL-CLOSED to ``True`` on a probe failure.
-
-    Used only to decide whether a timed-out copy's destination could have been
-    produced by that copy: an unreadable listing must never authorize treating
-    a pre-existing graph as the copy's output. A probe failure is LOGGED so a
-    refusal it causes is distinguishable from a genuinely pre-existing
-    destination (both otherwise surface as the same timeout).
-    """
-    try:
-        return name in set(db.list_graphs() or [])
-    except Exception as e:
-        logger.warning(
-            "_graph_present(%s): graph listing failed (%s) — treating it as "
-            "PRESENT so an unreadable probe can never authorize a settle",
-            name, e,
-        )
-        return True
-
-
-def _await_restore_copy_settled(db, src_name: str, dst_name: str) -> bool:
-    """Poll :func:`_restore_copy_settled` until the settle bound expires.
-
-    A condition-based wait (#4233): returns as soon as the destination
-    matches the source's node and edge counts, so a copy that merely outlived
-    the read bound is
-    recognised as the SUCCESS it is. A poll can itself block while the server
-    is busy finishing the copy (the engine serves no other command from that
-    handler), so the wall clock is re-checked after every attempt — a completed
-    copy always wins over an expired deadline.
-    """
-    deadline = time.monotonic() + _restore_swap_settle_s()
-    while True:
-        if _restore_copy_settled(db, src_name, dst_name):
-            return True
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return False
-        time.sleep(min(_RESTORE_SWAP_SETTLE_POLL_S, remaining))
 
 
 def _is_client_read_timeout(exc: BaseException) -> bool:
@@ -4127,70 +3677,6 @@ def _is_client_read_timeout(exc: BaseException) -> bool:
             return True
         e = e.__cause__ or e.__context__
     return False
-
-
-def _graph_copy_with_restore_bound(db, src_name: str, dst_name: str, *,
-                                   role: str, intact_name: str,
-                                   settled: list[bool] | None = None) -> None:
-    """Run a long GRAPH.COPY for the restore over its own read bound (#3813).
-
-    Runs over the restore's own read bound (#3813). Raises
-    ``RestoreCopyTimeoutError`` when that bound expires and the copy's outcome
-    is NOT proven complete (see ``settled`` below); keeping the originating
-    timeout as ``__cause__`` means callers report a TIMEOUT rather than a dead
-    connection or a failed copy.
-
-    ``settled`` (#4233): optional out-param. ``True`` is appended when the
-    bound expired but the copy's OUTCOME proved it completed, so a caller can
-    surface the overrun (the #3845 ``fork_slot`` precedent) instead of leaving
-    it only in the log.
-    """
-    client = _restore_copy_client(db)
-    # A timed-out copy may only be resolved by a destination IT produced. If
-    # the destination already existed when the copy was issued (the swap's
-    # best-effort live-delete failed), completing is not evidence of success,
-    # so the settle check is refused up front. Fail-closed: an unreadable
-    # listing counts as present.
-    dst_preexisting = _graph_present(db, dst_name)
-    try:
-        _issue_graph_copy(client, src_name, dst_name)
-    except Exception as e:
-        if not _is_client_read_timeout(e):
-            raise
-        # #4233: the read bound is not the operation's verdict — it ends OUR
-        # blocking read; the server-side GRAPH.COPY is not cancelled (#3813)
-        # and may still be running. Ask the OPERATION what happened before
-        # reporting a timeout, so a slow-but-correct copy (a contended runner)
-        # cannot false-red a restore that actually succeeded.
-        if (not dst_preexisting
-                and _await_restore_copy_settled(db, src_name, dst_name)):
-            logger.warning(
-                "%s: client read bound (%.0fs) expired, but the server-side "
-                "GRAPH.COPY completed — %s now matches the source's node and "
-                "edge counts",
-                role, _restore_swap_timeout_s(), dst_name,
-            )
-            if settled is not None:
-                settled.append(True)
-        else:
-            raise RestoreCopyTimeoutError(
-                role=role, timeout_s=_restore_swap_timeout_s(),
-                intact_name=intact_name, dst_name=dst_name,
-            ) from e
-    finally:
-        try:
-            # redis-py's ``Redis.close()`` is a NO-OP for the socket when a
-            # pool was supplied to the constructor (it returns early on
-            # ``auto_close_connection_pool=False``), releasing only a cached
-            # ``self.connection`` — which ``close()`` here never set. The
-            # derived pool owns the socket, so disconnect it deterministically;
-            # otherwise each derived client (one per copy attempt — the
-            # pre-restore and swap sites together can build up to 2 ×
-            # ``_FORK_COPY_ATTEMPTS`` per restore) leaks its socket until GC.
-            client.close()
-            client.connection_pool.disconnect()
-        except Exception:
-            pass
 
 
 #: The Cypher predicate naming a graph's CONTENT nodes — the complement of
@@ -4269,6 +3755,34 @@ def count_data_nodes(db, graph_name: str) -> int:
     return _data_node_count(db.select_graph(graph_name))
 
 
+def _restore_versions(db, live_name: str) -> list[str]:
+    """Exact restore keys owned by this live graph, for tenant erasure only."""
+    # Embedded list_graphs swallows transport errors. A failed enumeration
+    # must keep the org purge retryable, even if live is already absent.
+    client = getattr(db, "connection", None) or db.client
+    names = client.execute_command("GRAPH.LIST")
+    pattern = re.compile(re.escape(live_name) + r":_(?:pre_)?restore_[0-9a-f]{32}_[0-9]{8}T[0-9]{12}Z")
+    versions = []
+    for key in names:
+        name = key.decode() if isinstance(key, bytes) else key
+        if pattern.fullmatch(name):
+            versions.append(name)
+    return versions
+
+
+def _queue_empty_graph_effect(pipe, name: str) -> None:
+    """Give a read-created empty graph a replayable effect before RENAMENX.
+
+    FalkorDB omits reads from its append-only log. A rename of an implicit
+    empty key therefore fails on replay. Version 6 also elides create+delete
+    within one query. Two commands in the watched transaction keep the
+    temporary node invisible to readers and target only our own marker.
+    """
+    marker = secrets.token_hex(16)
+    pipe.execute_command("GRAPH.QUERY", name, f"CREATE ({{restoreToken:'{marker}'}})")
+    pipe.execute_command("GRAPH.QUERY", name, f"MATCH (n {{restoreToken:'{marker}'}}) DELETE n")
+
+
 def _restore_into_temp_verify_swap(
     db,
     payload: dict,
@@ -4302,14 +3816,9 @@ def _restore_into_temp_verify_swap(
         dangling edge the export-skip class does not explain keeps failing
         closed.
 
-    Flow: restore into ``{live_name}_restore_{ts}_{rnd}`` → verify node+edge
-    counts → empty-backup-over-live guard → pre-restore safety copy of the
-    live graph → delete live → GRAPH.COPY temp → live → cleanup staging and
-    pre-restore copies. Any failure before the swap leaves the live graph
-    untouched; a swap failure leaves the verified temp + pre-restore copies
-    recoverable. Both GRAPH.COPY copies run over the restore's OWN generous,
-    explicit read bound (#3813) — never an ordinary request's, which forbids a
-    copy longer than 60s at any legal configuration.
+    Watch live throughout staging. Move the old version to a unique rollback
+    key and publish the verified version in one transaction. A lost response
+    requires reconciliation, even when live and staging had identical counts.
     """
     if expected_nodes is None:
         # #1625: derive the expected count from the AUTHENTICATED dump content
@@ -4346,246 +3855,64 @@ def _restore_into_temp_verify_swap(
             "with count verification disabled"
         )
 
-    ts = datetime.now(timezone.utc)  # noqa: UP017
-    # Millisecond + random suffix — two restores of the same graph within one
-    # millisecond must not share a staging graph (a retry racing the original
-    # would contaminate counts).
-    ts_str = f"{ts.strftime('%Y%m%dT%H%M%S')}{ts.microsecond // 1000:03d}Z_{secrets.token_hex(4)}"
-    temp_name = f"{live_name}_restore_{ts_str}"
-    pre_name = f"{live_name}_pre_restore_{ts_str}"
-    temp_g = db.select_graph(temp_name)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")  # noqa: UP017
+    suffix = f"{secrets.token_hex(16)}_{ts}"
+    temp_name = f"{live_name}:_restore_{suffix}"
+    pre_name = f"{live_name}:_pre_restore_{suffix}"
+    client = _restore_swap_client(db)
     try:
-        counts = restore_graph(
-            temp_g, payload, allow_dangling_edges=allow_dangling_edges,
-            allow_unserved_vectors=allow_unserved_vectors)
-    except Exception:
-        # validation failure (unsafe label, dangling edge, malformed edge) —
-        # drop the staging graph; the live graph was never touched
-        try:  # noqa: SIM105
-            temp_g.delete()
-        except Exception:
-            pass
-        raise
+        with _RestorePipeline(
+            client.connection_pool, client.response_callbacks, transaction=True, shard_hint=None,
+        ) as pipe:
+            try:
+                pipe.watch(live_name, pre_name)
+                if pipe.exists(temp_name, pre_name):
+                    raise RuntimeError("Restore swap refused: recovery key already exists")
+                # GRAPH.QUERY can create a missing graph. Check absence on the
+                # watched connection before querying any live data.
+                had_live = bool(pipe.exists(live_name))
+                if had_live and pipe.pttl(live_name) != -1:
+                    raise RuntimeError("Restore swap refused: cannot retain previous graph")
+            except Exception as exc:
+                raise RuntimeError("Restore swap refused before staging") from exc
 
-    # Verify against the DECRYPTED/AUTHENTICATED payload — a tampered manifest
-    # can never disable verification (the caller's sha256 chain gates this).
-    if counts["nodes"] != expected_nodes:
-        # Partial restore — drop the staging graph (unlike the copy-failure
-        # path below, this temp graph is a failed partial restore, not a
-        # verified recovery copy). Live graph untouched.
-        try:  # noqa: SIM105
-            temp_g.delete()
-        except Exception:
-            pass
-        raise RestoreVerificationError(
-            f"Restore verification failed: {counts['nodes']} nodes restored, "
-            f"expected {expected_nodes} — live graph untouched"
-        )
-    if counts["edges"] + int(counts.get("dropped_edges", 0)) != expected_edges:
-        try:  # noqa: SIM105
-            temp_g.delete()
-        except Exception:
-            pass
-        raise RestoreVerificationError(
-            f"Restore verification failed: {counts['edges']} edges restored "
-            f"(+{int(counts.get('dropped_edges', 0))} dropped unlinkable), "
-            f"expected {expected_edges} — live graph untouched"
-        )
-
-    # Empty-backup guard (issue #101 class): a backup taken after a wipe (0
-    # nodes) must not silently REPLACE live data on restore — the operator
-    # would see "verified ✓" while the live graph is destroyed again. The live
-    # count read FAILS CLOSED: a query failure is NOT treated as "graph
-    # missing" — only a confirmed-absent graph (via list_graphs) is safe to
-    # proceed on. A read failure must never authorize a destructive delete.
-    #
-    # #1625: count NON-SKIP nodes (same predicate as dump_graph/expected_nodes)
-    # — a live graph holding only internal bookkeeping (the R2/R3 FTS-migration
-    # Meta marker) is effectively EMPTY of user data, so an empty content
-    # backup must not be rejected for it (the guard exists to protect real
-    # data, not runtime markers).
-    live_g = db.select_graph(live_name)
-    try:
-        live_nodes = _data_node_count(live_g)
-    except Exception:
-        # Fail closed: only a CONFIRMED-absent graph (via GRAPH.LIST) is safe to
-        # proceed on. A query failure OR a list_graphs failure (dead connection —
-        # exactly the incident-time scenario) aborts with the temp cleaned up;
-        # a read failure must never authorize a destructive delete.
-        try:
-            graph_present = live_name in set(db.list_graphs())
-        except Exception:
-            graph_present = True  # cannot confirm absence → treat as present
-        if graph_present:
-            try:  # noqa: SIM105
-                temp_g.delete()
-            except Exception:
-                pass
-            raise RestoreVerificationError(  # noqa: B904
-                "Cannot verify live graph state before restore — aborting (fail closed)"
-            )
-        live_nodes = 0  # confirmed absent (dropped graph) — nothing to protect
-    if live_nodes > 0 and expected_nodes == 0:
-        try:  # noqa: SIM105
-            temp_g.delete()
-        except Exception:
-            pass
-        raise RestoreVerificationError(
-            f"Refusing to restore an empty backup over a live graph with "
-            f"{live_nodes} nodes — live graph untouched"
-        )
-
-    # Pre-restore safety copy: before the destructive delete, snapshot the live
-    # graph so the swap is reversible even if the process dies mid-window
-    # (the 2026-08-05 "wipe followed by any write re-saves the empty state"
-    # failure chain). Best-effort — skipped when live is empty/missing.
-    fork_slot: ForkSlotRecovery | None = None
-    pre_g = None
-    pre_settled: list[bool] = []
-    if live_nodes > 0:
-        try:
-            # #3845: a wedged module-fork slot refuses this copy too. The copy
-            # is best-effort, but the RECOVERY is not — releasing the slot here
-            # is what lets the swap below use a fork at all instead of the
-            # fork-free fallback. #3813: a long server-side copy, so the copy
-            # STEP runs over the restore's own read bound rather than an
-            # ordinary request's socket_timeout. #4233: record an overrun here
-            # too, so an RTO breach caused by the pre-restore copy is
-            # attributable (it is the other half of the restore's copy budget).
-            recovery = _graph_copy_or_diagnose(
-                live_g, pre_name, db=db, site="pre-restore safety copy",
-                copy=lambda: _graph_copy_with_restore_bound(
-                    db, live_name, pre_name,
-                    role="Pre-restore safety copy", intact_name=live_name,
-                    settled=pre_settled,
-                ),
-            )
-            if recovery is not None:
-                fork_slot = recovery
-            pre_g = db.select_graph(pre_name)
-            # #3154: a boolean index corrupted by this copy would silently
-            # break `= false` predicates on the DR fallback copy. Repair and
-            # log loudly, but never abort an otherwise-healthy restore over
-            # a best-effort safety copy.
-            _audit_copied_boolean_indexes(
-                pre_g, graph_name=pre_name,
-                stage="pre-restore safety copy", raise_on_failure=False,
-            )
-        except ForkSlotWedgedError as e:
-            # Best-effort copy; the swap below still gets its chance (and its
-            # own fork-free fallback). Report the wedge distinctly — never as
-            # a generic "copy failed".
-            fork_slot = e.recovery
-            logger.warning("pre-restore safety copy skipped — %s", e)
-        except Exception as e:
-            logger.warning("pre-restore copy failed (continuing): %s", e)
-
-    # Swap: delete live graph then promote the verified temp graph. Delete is
-    # best-effort: the disaster-recovery path restores into a graph that was
-    # DROPPED/lost — a missing graph raises on delete but the copy below seeds
-    # it. A genuine delete failure surfaces as a copy failure ("destination key
-    # already exists") and the verified temp graph remains intact.
-    swap_settled: list[bool] = []
-    try:
-        live_g.delete()
-    except Exception as e:
-        logger.warning("live graph delete failed (proceeding to copy): %s", e)
-    try:
-        # #3845: the swap's copy gets the detect→reap→retry wedge recovery;
-        # #3813: and it runs over the restore's OWN generous read bound, so a
-        # copy that outlives an ordinary request's socket_timeout still
-        # completes instead of being torn down.
-        recovery = _graph_copy_or_diagnose(
-            temp_g, live_name, db=db, site="restore swap",
-            copy=lambda: _graph_copy_with_restore_bound(
-                db, temp_name, live_name,
-                role="Restore swap",
-                intact_name=f"verified temp graph {temp_name}",
-                # #4233: record a copy that outlived the read bound but was
-                # proven complete, so the drill record can attribute an RTO
-                # breach (the #3845 fork_slot precedent).
-                settled=swap_settled,
-            ),
-        )
-        if recovery is not None:
-            fork_slot = recovery
-    except RestoreCopyTimeoutError as e:
-        # A CLIENT read timeout is NOT a dead connection and NOT a failed copy:
-        # the server may still be copying. Say *timeout*, leave the verified
-        # temp graph intact and identifiable, and never imply the live graph
-        # was restored. Handled BEFORE ForkSlotWedgedError so a timeout is
-        # never reinterpreted as a wedge (#3813).
-        logger.error(
-            "%s — the server-side copy may still be running; verified temp "
-            "graph %s intact, live graph %s NOT restored",
-            e, temp_name, live_name,
-        )
-        raise
-    except ForkSlotWedgedError as e:
-        # The module-fork slot is wedged and could not be released. Do NOT fail
-        # the restore on a fork primitive: promote the already-VERIFIED,
-        # authenticated payload into the live graph through the fork-free
-        # logical path (the one that built the temp graph). The result is
-        # re-verified against the same counts before success is reported.
-        fork_slot = e.recovery
-        logger.warning(
-            "#3845: restore swap: fork slot wedged and not recoverable — "
-            "falling back to a FORK-FREE promotion of the verified temp "
-            "graph %s into %s (%s)", temp_name, live_name, e.recovery.detail,
-        )
-        try:
-            _promote_payload_fork_free(
-                live_g, payload,
-                live_name=live_name, temp_name=temp_name,
+            counts, empty_live = _stage_restore(
+                db, payload, temp_name=temp_name, live_name=live_name if had_live else None,
                 expected_nodes=expected_nodes, expected_edges=expected_edges,
                 allow_dangling_edges=allow_dangling_edges,
                 allow_unserved_vectors=allow_unserved_vectors,
             )
-        except Exception as promo_exc:
-            logger.exception(
-                "fork-free promotion failed for %s — temp graph %s intact",
-                live_name, temp_name,
-            )
-            # #15356 review P1: the SAFETY statement ("verified temp graph …
-            # intact") is the customer's whole remedy before a retry, so it
-            # stays relayed — but the foreign exception's text is NOT
-            # interpolated into it. The `logger.exception` above carries it.
-            raise RuntimeError(
-                f"Restore swap failed (fork slot wedged; fork-free promotion "
-                f"failed) — verified temp graph {temp_name} intact"
-            ) from promo_exc
-    except Exception as e:
-        logger.exception(
-            "GRAPH.COPY temp→live failed for %s — temp graph %s intact",
-            live_name, temp_name,
-        )
-        # #15356 review P1: keep the safety statement, drop the foreign text.
-        raise RuntimeError(
-            f"Restore swap failed — verified temp graph {temp_name} intact"
-        ) from e
-    # #3154: audit the swapped graph BEFORE declaring success — GRAPH.COPY is
-    # the corrupting step, and a silently dead `n.is_operator = false` on the
-    # live graph disables EP/calibration/dedup without any error. A failure
-    # here leaves the verified temp and pre-restore copies intact.
-    try:
-        _audit_copied_boolean_indexes(
-            db.select_graph(live_name), graph_name=live_name, stage="restore swap"
-        )
-    except RuntimeError:
-        logger.exception(
-            "#3154: boolean-index audit failed after the swap for %s — "
-            "verified temp graph %s and pre-restore copy %s left intact",
-            live_name, temp_name, pre_name,
-        )
-        raise
-    # Success: remove the transient staging + pre-restore copies
-    for g in (temp_g, pre_g):
-        if g is not None:
             try:
-                g.delete()
-            except Exception as e:
-                logger.warning("cleanup of %s failed: %s", getattr(g, "name", "?"), e)
+                pipe.watch(temp_name)
+                # Redis does not undo a successful command when a later one
+                # fails. Check both sources and the destination before MULTI.
+                if (pipe.pttl(temp_name) != -1 or pipe.exists(pre_name)
+                        or bool(pipe.exists(live_name)) != had_live):
+                    raise RuntimeError("Restore keys changed during staging")
+                pipe.multi()
+                if empty_live:
+                    _queue_empty_graph_effect(pipe, live_name)
+                if not expected_nodes:
+                    _queue_empty_graph_effect(pipe, temp_name)
+                if had_live:
+                    pipe.renamenx(live_name, pre_name)
+                pipe.renamenx(temp_name, live_name)
+                moves = 2 if had_live else 1
+                if pipe.execute()[-moves:] != [True] * moves:
+                    raise RuntimeError("Incomplete restore transaction")
+            except Exception as exc:
+                # redis-py can also report a disconnect as WatchError. Neither
+                # an exception nor count parity proves which version is live.
+                status = "timed out" if _is_client_read_timeout(exc) else "failed"
+                raise RuntimeError(
+                    f"Restore swap {status} — outcome unknown. Check live {live_name}, "
+                    f"staging {temp_name} and rollback {pre_name} before retrying."
+                ) from exc
+    finally:
+        client.connection_pool.disconnect()
 
+    if had_live:
+        logger.info("Restore of %s retained previous graph %s", live_name, pre_name)
     if stamp is not None:
         try:
             stamp()
@@ -4596,19 +3923,56 @@ def _restore_into_temp_verify_swap(
         "restored": counts,
         "restored_at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017
     }
-    if pre_settled or swap_settled:
-        # #4233: a GRAPH.COPY outlived the restore's read bound and was proven
-        # complete by its outcome — either the pre-restore safety copy or the
-        # swap. Reported distinctly (the #3845 `fork_slot` precedent) so a
-        # drill that breaches the RTO because of it is attributable, not just
-        # visible as a longer duration. The WARNING log names which copy.
-        result["copy_read_bound_overrun"] = True
-    if fork_slot is not None:
-        # #3845: report the wedge DISTINCTLY from a slow copy, and what was
-        # done about it, so an operator sees "fork slot wedged" rather than a
-        # misleading "copy failed".
-        result["fork_slot"] = fork_slot.as_dict()
+    if had_live:
+        result["rollback_graph"] = pre_name
     return result
+
+
+def _stage_restore(
+    db, payload: dict, *, temp_name: str, live_name: str | None,
+    expected_nodes: int, expected_edges: int, allow_dangling_edges: bool,
+    allow_unserved_vectors: bool,
+) -> tuple[dict, bool]:
+    """Discard invalid input before publication. Keep verified data on swap errors."""
+    temp_g = db.select_graph(temp_name)
+    try:
+        counts = restore_graph(
+            temp_g, payload, allow_dangling_edges=allow_dangling_edges,
+            allow_unserved_vectors=allow_unserved_vectors)
+        if counts["nodes"] != expected_nodes:
+            raise RestoreVerificationError(
+                f"Restore verification failed: {counts['nodes']} nodes restored, "
+                f"expected {expected_nodes} — live graph untouched"
+            )
+        dropped = int(counts.get("dropped_edges", 0))
+        if counts["edges"] + dropped != expected_edges:
+            raise RestoreVerificationError(
+                f"Restore verification failed: {counts['edges']} edges restored "
+                f"(+{dropped} dropped unlinkable), expected {expected_edges} — live graph untouched"
+            )
+        empty_live = False
+        if live_name is not None:
+            # Internal bookkeeping alone does not constitute live user data.
+            try:
+                live = db.select_graph(live_name)
+                live_nodes = _data_node_count(live)
+                if live_nodes == 0:
+                    empty_live = live.query("MATCH (n) RETURN count(n)").result_set[0][0] == 0
+            except Exception as exc:
+                raise RestoreVerificationError(
+                    "Cannot verify live graph state before restore — aborting (fail closed)"
+                ) from exc
+            if live_nodes > 0 and expected_nodes == 0:
+                raise RestoreVerificationError(
+                    f"Refusing to restore an empty backup over a live graph with "
+                    f"{live_nodes} nodes — live graph untouched"
+                )
+        _audit_copied_boolean_indexes(temp_g, graph_name=temp_name, stage="restore swap")
+        return counts, empty_live
+    except Exception:
+        with contextlib.suppress(Exception):
+            temp_g.delete()
+        raise
 
 
 def restore_backup(
@@ -4658,7 +4022,7 @@ def restore_backup(
     the live graph live on the same server.
 
     ``target_graph`` (drill mode): when set, ALL live-phase operations (empty-guard
-    read, pre-restore safety copy, live delete, swap copy) bind to ``target_graph``
+    read, rollback retention and publication) bind to ``target_graph``
     while the fail-closed graph-ISOLATION checks (manifest + decrypted payload) bind
     to the canonical ``graph_name``. This is what makes a drill scratch-only: it
     restores a real org archive into ``_drill_*`` and can never touch the live org
@@ -4667,11 +4031,8 @@ def restore_backup(
     ``drill``: skips the registry end-stamp (``Org.backup_restored_at``) so a drill
     performs ZERO production writes.
 
-    Flow: restore into ``{live}_restore_{ts}_{rnd}`` → verify node+edge counts
-    against the decrypted payload → empty-backup-over-live guard → pre-restore safety
-    copy of the live graph → delete live → GRAPH.COPY temp → live → cleanup staging
-    and pre-restore copies. Any failure before the swap leaves the live graph
-    untouched; a swap failure leaves the verified temp + pre-restore copies intact.
+    Returns the retained previous version as ``rollback_graph`` when replacing
+    an existing graph. See _restore_into_temp_verify_swap for failure handling.
     """
     _validate_org_id(org_id)
     live_name = target_graph or graph_name

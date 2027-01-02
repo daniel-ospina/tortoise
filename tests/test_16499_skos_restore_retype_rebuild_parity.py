@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._live_utils import drop_test_graph
 from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import cache_projection as cp
 from tortoise import consistency
@@ -190,8 +191,13 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
     }
 
     proj = _make_proj()
+    suffix = os.urandom(8).hex()
+    direct = f"test_skos_restore_direct_{suffix}"
+    legacy = f"test_skos_legacy_behavior_{suffix}"
+    live = f"test_skos_restore_swap_{suffix}"
+    dedup = f"test_skos_dedup_{suffix}"
     try:
-        target = proj.db.select_graph("test_skos_restore_direct")
+        target = proj.db.select_graph(direct)
         counts = restore_graph(target, snap)
         assert counts["nodes"] == len(snap["nodes"]) + 1
         assert counts["edges"] == len(snap["edges"])
@@ -237,7 +243,7 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
             ],
             "edges": [],
         }
-        legacy_g = proj.db.select_graph("test_skos_legacy_behavior")
+        legacy_g = proj.db.select_graph(legacy)
         restore_graph(legacy_g, legacy_dump)
         legacy_props = legacy_g.ro_query(
             "MATCH (c:Concept {id:$id}) RETURN properties(c)",
@@ -251,10 +257,10 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
 
         # _restore_into_temp_verify_swap reconciles expected_nodes with restored skos_schemes.
         swap_res = _restore_into_temp_verify_swap(
-            proj.db, snap, live_name="test_skos_restore_swap"
+            proj.db, snap, live_name=live
         )
         assert swap_res["restored"]["nodes"] == len(snap["nodes"]) + 1
-        live_g = proj.db.select_graph("test_skos_restore_swap")
+        live_g = proj.db.select_graph(live)
         assert live_g.ro_query(
             "MATCH (s:ConceptScheme {id:$id}) RETURN s.slug", params={"id": scheme_id}
         ).result_set == [["custom:topics"]]
@@ -298,7 +304,7 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
                 },
             ],
         }
-        dedup_g = proj.db.select_graph("test_skos_dedup")
+        dedup_g = proj.db.select_graph(dedup)
         dedup_counts = restore_graph(dedup_g, dedup_dump)
         assert dedup_counts["nodes"] == 1
         assert dedup_g.ro_query(
@@ -332,6 +338,8 @@ def test_hosted_backup_restore_graph_restores_record_skos_schemes_without_duplic
         with pytest.raises(ValueError, match="skos_schemes"):
             restore_graph(_NoWriteGraph(), missing_identity)
     finally:
+        for name in (direct, legacy, live, dedup):
+            drop_test_graph(proj, name=name)
         proj.close()
 
 
@@ -453,8 +461,9 @@ def test_retype_updates_kind_concept_id_and_repoints_or_drops_stale_has_kind_edg
 
     # Retyped dump restores cleanly into FalkorDB with zero stale HAS_KIND edges.
     proj = _make_proj()
+    target = f"test_retype_restore_{os.urandom(8).hex()}"
     try:
-        g = proj.db.select_graph("test_retype_restore")
+        g = proj.db.select_graph(target)
         counts = restore_graph(g, out)
         assert counts == {"nodes": len(nodes), "edges": 3}
         hk_rows = g.ro_query(
@@ -465,6 +474,7 @@ def test_retype_updates_kind_concept_id_and_repoints_or_drops_stale_has_kind_edg
             ["pt-kept", ["Point"], pt_stmt_cid],
         ]
     finally:
+        drop_test_graph(proj, name=target)
         proj.close()
 
 

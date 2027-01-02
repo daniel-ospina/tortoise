@@ -610,23 +610,10 @@ ROUTED_SELECT_GRAPH_SITES: dict[str, dict[str, str]] = {
         # #2304 tombstoned-oldest sweep E2E — custom-graph seed named
         # team_team_x_g_dead (namespace registry row kind:'custom')
         '"team_team_x_g_dead"': "endpoint-constrained",  # custom drill seed write
-        # #3813 read-bound guards — these call `_restore_into_temp_verify_swap`
-        # DIRECTLY (never the drill endpoint): the test seeds a raw source and
-        # a raw stale target, hands the target's name to the helper as
-        # `live_name`, and reads it back. Test-constructed, not
-        # production-shape — nothing resolves org_swap_*/org_bound_* from a
-        # registry, so `endpoint-constrained` would be false here.
-        '"org_swap_source"': "test-constructed",   # seeded source for the swap
-        '"org_swap_target"': "test-constructed",   # live target + read-back
+        '"org_settle_source"': "test-constructed",  # source used by rebaseline guards
+        # The read-bound test passes raw graph names directly to the swap helper.
         '"org_bound_source"': "test-constructed",  # seeded source (ordinary-bound guard)
         '"org_bound_target"': "test-constructed",  # live target (ordinary-bound guard)
-        # #4233 outcome-settle guards — same direct-helper shape as the #3813
-        # block above: a raw source and a raw destination whose names are
-        # handed straight to `_restore_into_temp_verify_swap` /
-        # `_graph_copy_with_restore_bound` / `_restore_copy_settled` and read
-        # back. Test-constructed, not production-shape.
-        '"org_settle_source"': "test-constructed",  # seeded source
-        '"org_settle_target"': "test-constructed",  # destination + read-back
     },
     "test_eval_ingest_cache.py": {
         'f"org_{namespace}"': "endpoint-constrained",  # #2626 regression — own-graph cleanup delete (namespace=icache-<tag>-<uuid>, docker lane)

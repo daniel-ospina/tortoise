@@ -346,7 +346,7 @@ def test_restore_old_dump_without_event_meta_rederives_counter():
 
 def test_restore_backup_swap_preserves_counter(monkeypatch):
     """Acceptance 4 (#3902): the counter written into the temp graph is
-    carried by GRAPH.COPY temp→live, so the LIVE graph continues the seq."""
+    published with the verified graph, so the LIVE graph continues the seq."""
     from tortoise.event_store import next_seq
 
     _set_env_key(monkeypatch)
@@ -512,9 +512,10 @@ def test_create_backup_list_and_restore_swap(monkeypatch, legacy):
             source_dump["edges"], source_dump["nodes"]
         )
         assert live.query("MATCH (p:Point {id:'pt-x'}) RETURN count(p)").result_set[0][0] == 0
-        # staging graph cleaned up on success (no temp leak) — exact set, not
-        # naming-coupled substring
-        assert set(proj.db.list_graphs()) == {"tortoise", "registry_tortoise"}
+        rollback = result["rollback_graph"]
+        assert set(proj.db.list_graphs()) == {"tortoise", "registry_tortoise", rollback}
+        previous = proj.db.select_graph(rollback)
+        assert previous.query("MATCH (p:Point {id:'pt-x'}) RETURN count(p)").result_set == [[1]]
         # registry restore stamp
         row = registry.query(
             "MATCH (t:Team {id:'team_x'}) RETURN t.backup_restored_at"
@@ -580,7 +581,7 @@ def test_empty_graph_full_pipeline(monkeypatch):
         assert result["restored"] == {"nodes": 0, "edges": 0}
         live = proj.db.select_graph("tortoise")
         assert live.query("MATCH (n) RETURN count(n)").result_set[0][0] == 0
-        assert set(proj.db.list_graphs()) == {"tortoise", "registry_tortoise"}
+        assert set(proj.db.list_graphs()) == {"tortoise", "registry_tortoise", result["rollback_graph"]}
         proj.close()
 
 
@@ -844,56 +845,46 @@ def test_restore_integrity_failure_keeps_live_graph(monkeypatch):
         proj.close()
 
 
-def test_restore_copy_failure_leaves_temp_intact(monkeypatch):
-    """Swap failure: live graph deleted, verified temp graph remains recoverable."""
+@pytest.mark.parametrize("committed", [False, True])
+def test_restore_disconnect_preserves_both_versions(monkeypatch, tmp_path, committed):
+    from redis.client import Pipeline
+
     import tortoise.hosted_backup as hb
 
-    _set_env_key(monkeypatch)
-    with tempfile.TemporaryDirectory() as tmp:
-        proj = _make_proj(tmp)
+    proj = _make_proj(str(tmp_path))
+    try:
         _seed(proj.g)
-        registry = proj.db.select_graph("registry_tortoise")
-        registry.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
-        store = MemoryStorage()
-        create_backup(proj, registry, store, org_id="team_x", graph_name="tortoise")
-        dump_key = [k for k in store.list("backups/team_x/") if k.endswith("dump.enc")][0]  # noqa: RUF015
+        payload = dump_graph(proj.g, graph_name="tortoise")
+        proj.g.query("MATCH (p:Point {id:'pt-0'}) SET p.content='previous'")
+        attempts = []
+        stamps = []
+        execute = Pipeline.execute
 
-        real_copy = hb._issue_graph_copy
+        def disconnect(pipe, *args, **kwargs):
+            if not pipe.watching:
+                return execute(pipe, *args, **kwargs)
+            attempts.append(True)
+            conn = pipe.connection
+            if committed:
+                execute(pipe, *args, **kwargs)
+            conn.disconnect()
+            raise ConnectionError("private transport detail")
 
-        def _boom_copy(redis_client, src_name, dst_name):
-            if dst_name == "tortoise":  # only the temp→live promotion fails
-                raise RuntimeError("copy boom")
-            return real_copy(redis_client, src_name, dst_name)
-
-        # #3813: the swap's GRAPH.COPY is now issued through the restore's own
-        # client (its own read bound), so the failpoint lives at that seam
-        # instead of ``falkordb.Graph.copy``.
-        monkeypatch.setattr(hb, "_issue_graph_copy", _boom_copy)
-        # #15356: the message carries the SAFETY statement (which the route
-        # relays to the customer) — it no longer interpolates the underlying
-        # foreign exception's text, so the assertion names the contract rather
-        # than the leak. `test_dr_endpoints.py` pins the 503 half of the same
-        # contract ("names the verified temp graph as intact").
-        # `match=` is an `re.search`, so the POSITIVE half alone cannot prove
-        # the foreign text was dropped (review round 2 P2) — assert its absence
-        # explicitly, or re-interpolating `: {e}` stays green here.
-        with pytest.raises(
-            RuntimeError, match=r"verified temp graph .* intact"
-        ) as excinfo:
-            restore_backup(
-                proj.db, registry, store, dump_key,
-                org_id="team_x", graph_name="tortoise",
+        monkeypatch.setattr(Pipeline, "execute", disconnect)
+        with pytest.raises(RuntimeError, match="Restore swap") as exc:
+            hb._restore_into_temp_verify_swap(
+                proj.db, payload, live_name="tortoise", stamp=lambda: stamps.append(True),
             )
-        assert "copy boom" not in str(excinfo.value), excinfo.value
-        # live graph is GONE (deleted before copy) and the verified temp graph
-        # survives with full content — the documented recovery copy. The
-        # pre-restore safety copy of the original live graph also survives.
-        graphs = proj.db.list_graphs()
-        assert "tortoise" not in graphs
-        extras = [g for g in graphs if g != "registry_tortoise"]
-        assert len(extras) == 2  # _restore_ (verified) + _pre_restore_ (original)
-        for g in extras:
-            assert proj.db.select_graph(g).query("MATCH (n) WHERE NOT n:Meta RETURN count(n)").result_set[0][0] == 6
+        assert "private transport detail" not in str(exc.value)
+        assert attempts == [True] and not stamps
+        live = "tortoise"
+        recovery, = set(proj.db.list_graphs()) - {live}
+        assert recovery in str(exc.value)
+        for key, value in ((live, "content 0" if committed else "previous"),
+                           (recovery, "previous" if committed else "content 0")):
+            graph = proj.db.select_graph(key)
+            assert graph.query("MATCH (p:Point {id:'pt-0'}) RETURN p.content").result_set == [[value]]
+    finally:
         proj.close()
 
 
@@ -1353,40 +1344,37 @@ def test_org_id_validation(monkeypatch):
         proj.close()
 
 
-def test_restore_live_delete_failure_leaves_recovery_copy(monkeypatch):
-    """live_g.delete() raising: live graph untouched, verified temp survives."""
-    from falkordb import Graph
+@pytest.mark.parametrize("race", ["update", "create", "rollback"])
+def test_restore_never_overwrites_concurrent_write(monkeypatch, tmp_path, race):
+    import tortoise.hosted_backup as hb
 
-    _set_env_key(monkeypatch)
-    with tempfile.TemporaryDirectory() as tmp:
-        proj = _make_proj(tmp)
+    proj = _make_proj(str(tmp_path))
+    try:
         _seed(proj.g)
-        registry = proj.db.select_graph("registry_tortoise")
-        registry.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
-        store = MemoryStorage()
-        create_backup(proj, registry, store, org_id="team_x", graph_name="tortoise")
-        dump_key = [k for k in store.list("backups/team_x/") if k.endswith("dump.enc")][0]  # noqa: RUF015
+        payload = dump_graph(proj.g, graph_name="tortoise")
+        if race == "create":
+            proj.g.delete()
+        restore = hb.restore_graph
+        writes = []
 
-        real_delete = Graph.delete
+        def competing_write(stage, *args, **kwargs):
+            result = restore(stage, *args, **kwargs)
+            key = stage.name.replace("_restore_", "_pre_restore_") if race == "rollback" else "tortoise"
+            writes.append(key)
+            query = ("MATCH (p:Point {id:'pt-0'}) SET p.content='writer'" if race == "update"
+                     else "CREATE (:Point {id:'pt-0', content:'writer'})")
+            proj.db.select_graph(key).query(query)
+            return result
 
-        def _boom_delete(self):
-            if self.name == "tortoise":
-                raise RuntimeError("delete boom")
-            return real_delete(self)
-
-        monkeypatch.setattr(Graph, "delete", _boom_delete)
-        with pytest.raises(RuntimeError, match="Restore swap failed"):
-            restore_backup(
-                proj.db, registry, store, dump_key,
-                org_id="team_x", graph_name="tortoise",
-            )
-        # live graph intact (delete failed → copy onto existing key fails) and
-        # the verified temp recovery copy + pre-restore snapshot exist
-        assert proj.g.query("MATCH (n) WHERE NOT n:Meta RETURN count(n)").result_set[0][0] == 6
-        extras = [g for g in proj.db.list_graphs() if g not in ("tortoise", "registry_tortoise")]
-        assert len(extras) == 2  # _restore_ + _pre_restore_
-        for g in extras:
-            assert proj.db.select_graph(g).query("MATCH (n) WHERE NOT n:Meta RETURN count(n)").result_set[0][0] == 6
+        monkeypatch.setattr(hb, "restore_graph", competing_write)
+        with pytest.raises(RuntimeError, match="Restore swap"):
+            hb._restore_into_temp_verify_swap(proj.db, payload, live_name="tortoise")
+        key, = writes
+        assert proj.db.select_graph(key).query(
+            "MATCH (p:Point {id:'pt-0'}) RETURN p.content").result_set == [["writer"]]
+        if race == "rollback":
+            assert proj.g.query("MATCH (p:Point {id:'pt-0'}) RETURN p.content").result_set == [["content 0"]]
+    finally:
         proj.close()
 
 

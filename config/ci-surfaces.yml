@@ -2107,7 +2107,7 @@ surfaces:
   # pins only THAT the clients go through the seam; this file pins WHAT the
   # seam says on each channel.
   # #7357: the instance-outage NOTE on the two in-package raw clients
-  # (`hosted_backup._restore_copy_client`, `acl_graph_users._admin_client`).
+  # (`hosted_backup._restore_swap_client`, `acl_graph_users._admin_client`).
   # DUAL-REGISTERED with `core` (its fallback surface — see the #7357 block
   # there, which is load-bearing for `tortoise/retry.py` and
   # `tortoise/cypher_guard.py`, NEITHER of which matches a named pattern).
@@ -2943,11 +2943,9 @@ surfaces:
   # tortoise/hosted_backup.py's restore/import swap; hosted_backup.py is
   # therefore added to SOURCE_PATTERNS["api"] + CORE_ALSO so both an api-only
   # and a hosted_backup.py-only change select it (the #2938 precedent).
-  # #3845: a hung GRAPH.COPY fork child holds its server's module-fork slot
-  # forever, so every later redisFork fails EEXIST and the whole DR/drill family
-  # blocks on a server that can never fork again. Pins tortoise/fork_slot.py
-  # against the hosted_backup.py copy sites, so it owns to `api` for the same
-  # reason as test_graphcopy_boolean_index_3154.py below (#2159 first-match).
+  # #3845 covers a wedged module fork slot. The same suite exercises
+  # hosted_backup.py publication without a fork and verifies both versions
+  # after restart (#8828), so keep it in api (#2159 first-match).
   - test_fork_slot_wedge_3845.py
   - test_graphcopy_boolean_index_3154.py
   - test_hosted_api.py

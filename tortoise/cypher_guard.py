@@ -35,7 +35,7 @@ and a runtime marker assertion on a real embedded projection.
 ⛔ THE TWO BARE ``redis.Redis`` CLIENTS ARE WIRED NOW (#7357) — they used to be
 this paragraph's exceptions, because the #6882 SCAN matches only
 ``FalkorDB(...)`` / ``guarded_client(...)`` and a module that builds a bare
-``redis.Redis(...)`` passes it unguarded: ``hosted_backup._restore_copy_client``
+``redis.Redis(...)`` passes it unguarded: ``hosted_backup._restore_swap_client``
 (raw on purpose, #3813) and ``acl_graph_users``' admin client. Both are now
 constructed THROUGH :func:`guarded_client` (``guarded_client(redis.Redis, …)``),
 so their command channels carry this module's guard AND the #7357
@@ -1902,12 +1902,12 @@ class _GuardedExecuteCommand:
 
     ⛔ AND THE TWO IN-PACKAGE CLIENTS THAT BUILD THEIR OWN ``redis.Redis`` were
     the OTHER half of that caveat, now closed (#7357): "in-package" was never
-    the test — going through THIS seam is. ``hosted_backup._restore_copy_client``
-    (a client on purpose, #3813: the restore's ``GRAPH.COPY`` must not inherit an
+    the test — going through THIS seam is. ``hosted_backup._restore_swap_client``
+    (a client on purpose, #3813: the restore transaction must not inherit an
     ordinary request's read bound — that bound is unchanged) and
     ``acl_graph_users``' admin client are both constructed through
-    ``guarded_client(redis.Redis, …)``, so a transport failure there arrives
-    with this note like every other guarded channel.
+    ``guarded_client(redis.Redis, …)``, so direct commands carry this note. The
+    restore pipeline handles lost transaction replies separately.
     """
 
     __slots__ = ("__weakref__", "_client", "_raw")
@@ -2417,7 +2417,7 @@ def guarded_client(base_client, *args, **kwargs):
     regardless of which call site queries it. A raw vendor client built
     *outside* the package (e.g. ``graph-scripts/``, ``apps/graph-viz/``,
     ``docs/runbook/``, ``tests/``) is not covered. The two IN-package modules
-    that build a bare ``redis.Redis`` (``hosted_backup._restore_copy_client``,
+    that build a bare ``redis.Redis`` (``hosted_backup._restore_swap_client``,
     ``acl_graph_users``' admin client) now come through HERE as well — for their
     command channels' #7357 outage note (their verbs carry no Cypher, so the
     operator arm is inert there), not for a FalkorDB handle they never yield;
