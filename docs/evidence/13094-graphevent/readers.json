@@ -26,13 +26,16 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "828",
+      "line": "1016",
       "reader": "append_event (the write)",
       "snippets": [
+        "OPTIONAL MATCH (previous:GraphEvent {type:$type})",
+        "WITH previous ORDER BY previous.seq DESC LIMIT 1",
+        "WITH meta WHERE coalesce(meta.ep_version, 0) = $epoch",
         "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, ",
         "event_id:$event_id, payload:$payload})"
       ],
-      "needs": "an insert",
+      "needs": "an insert, optionally conditional on the latest row and belief epoch",
       "class": "maintenance",
       "why": "the store's only writer."
     },
@@ -84,19 +87,21 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1191",
+      "line": "1915",
       "reader": "purge_expired",
       "snippets": [
-        "MATCH (n:GraphEvent) WHERE n.ts < $cutoff",
-        "WITH n LIMIT 10000 DETACH DELETE n RETURN count(*)"
+        "MATCH (n:GraphEvent) WHERE n.ts < $cutoff WITH n LIMIT 10000",
+        "max(CASE WHEN n.type IN $passive THEN null ELSE n.seq END) AS removed",
+        "SET meta.scoped_expired_through = CASE WHEN removed > prior THEN removed ELSE prior END",
+        "WITH expired UNWIND expired AS n DETACH DELETE n RETURN count(*)"
       ],
-      "needs": "predicate delete",
+      "needs": "limited predicate delete and scoped watermark update",
       "class": "maintenance",
       "why": "retention by policy (#13084 owns the policy); SQL-shaped."
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1205",
+      "line": "1939",
       "reader": "purge_overflow (count)",
       "snippets": [
         "MATCH (n:GraphEvent) RETURN count(n)"
@@ -107,13 +112,13 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1215",
+      "line": "1949",
       "reader": "purge_overflow (delete)",
       "snippets": [
         "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
-        "DETACH DELETE n RETURN count(*)"
+        "WITH expired UNWIND expired AS n DETACH DELETE n RETURN count(*)"
       ],
-      "needs": "ordered, limited delete",
+      "needs": "ordered, limited delete and scoped watermark update",
       "class": "maintenance",
       "why": "size-cap purge, same shape as `purge_expired`."
     },
