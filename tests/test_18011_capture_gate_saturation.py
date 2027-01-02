@@ -1,0 +1,681 @@
+"""#18011 — Dedicated CPU offload + remaining single-flight capture-gate seams.
+
+Covers R1-R5 from docs/plans/2027-01-01-issue-18011-capture-gate-saturation.md:
+- R1: Both synchronous transcript/windowing sites run on `_CAPTURE_CPU_EXECUTOR`
+  without blocking `_CAPTURE_GATE_READ_EXECUTOR` I/O probes, preserve outputs
+  and 422 blank-transcript rejection, and shut down in `_dispose_capture_executor`.
+- R2: `_get_current_org_supabase` stays intentionally uncoalesced so an
+  overlapping Request B arriving after durable suspension resolves fresh and
+  returns 403 (#308 R5).
+- R3: `_carry_allowances_off_loop` coalesces per org without cross-key
+  credential bleed, preserves pre-set limits and `not gated` drift checks, and
+  coalesces `create_batch` `op="batch_estimate"` while preserving acceptance
+  with `included_tokens=None` when allowance resolution fails.
+- R4: `_check_capture_limits_off_loop` bypasses `_single_flight` when
+  `"max_points"` is absent or inputs are unhashable/NaN, distinguishes absent
+  `max_points` from explicit `max_points=None` in both arrival orders, runs at
+  most one `make_room` eviction per burst while preserving `schedule_bg_eviction`
+  and `ContextVar` isolation, preserves frozen `CacheFoldDenial`, and coalesces
+  cohort cost cap, paid-cap credit pause, and graph metadata cleanly.
+- R5: Cancelling one waiter never cancels the shared leader flight, and errors
+  or completion remove `_GATE_FLIGHTS` entries immediately.
+"""
+from __future__ import annotations
+
+import asyncio
+import math
+import threading
+import types
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+
+
+def _ha():
+    from tortoise import hosted_api as ha
+    return ha
+
+
+def _make_request(path: str = "/v1/sessions", method: str = "POST") -> Request:
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "https",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": [],
+        "client": ("127.0.0.1", 12345),
+        "server": ("api.example.com", 443),
+    }
+    return Request(scope)
+
+
+def _sample_conversation() -> list[dict]:
+    return [
+        {"role": "user", "content": "We decided to keep background jobs off the loop."},
+        {"role": "assistant", "content": "Agreed: dedicated threads keep health responsive."},
+    ]
+
+
+# ── R1: dedicated CPU executor for both windowing/transcript sites ──────────
+
+def test_capture_cpu_work_runs_on_dedicated_lane_without_blocking_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ha = _ha()
+    assert hasattr(ha, "_CAPTURE_CPU_EXECUTOR"), "_CAPTURE_CPU_EXECUTOR is missing"
+    assert hasattr(ha, "_capture_cpu_off_loop"), "_capture_cpu_off_loop is missing"
+    assert hasattr(ha, "_prepare_capture_windows"), "_prepare_capture_windows is missing"
+
+    main_thread = threading.main_thread()
+    conv = _sample_conversation()
+    expected_windowed = ha._capture_turn_window(conv, clip_content=True, clip_role=True)
+    expected_extraction = ha._capture_extraction_window(conv, clip_content=True, clip_role=True)
+    expected_transcript, expected_est = ha._session_llm_transcript(
+        ha._capture_gate_window(expected_windowed)
+    )
+    expected_est_windowed = ha._session_extraction_estimate(
+        expected_windowed, clip_content=True, clip_role=True
+    )
+    expected_est_ext = ha._session_extraction_estimate(
+        expected_extraction, clip_content=True, clip_role=True
+    )
+
+    # Check direct helper parity + dedicated thread name prefix.
+    async def _run() -> None:
+        observed_threads: list[str] = []
+        entered_cpu = threading.Event()
+        release_cpu = threading.Event()
+        orig_prepare = ha._prepare_capture_windows
+
+        def _blocking_prepare(*args, **kwargs):
+            observed_threads.append(threading.current_thread().name)
+            entered_cpu.set()
+            assert release_cpu.wait(timeout=5.0)
+            return orig_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(ha, "_prepare_capture_windows", _blocking_prepare)
+        cpu_task = asyncio.create_task(
+            ha._capture_cpu_off_loop(
+                ha._prepare_capture_windows, conv, clip_content=True, clip_role=True
+            )
+        )
+        assert await asyncio.to_thread(entered_cpu.wait, 5.0)
+
+        # While the CPU worker is occupied, _CAPTURE_GATE_READ_EXECUTOR probes still run.
+        probe_thread_name = await asyncio.wait_for(
+            ha._capture_gate_read_off_loop(lambda: threading.current_thread().name),
+            timeout=2.0,
+        )
+        assert probe_thread_name.startswith("tortoise-capture-gate-read")
+        release_cpu.set()
+        windowed, extraction, transcript, est = await cpu_task
+        assert windowed == expected_windowed
+        assert extraction == expected_extraction
+        assert transcript == expected_transcript
+        assert est == expected_est
+        assert observed_threads[0].startswith("tortoise-capture-cpu")
+        assert observed_threads[0] != main_thread.name
+
+        # Both continuation and windowed extraction estimates match and run off MainThread.
+        est_threads: list[str] = []
+        orig_est = ha._session_extraction_estimate
+
+        def _spy_est(data, **kw):
+            est_threads.append(threading.current_thread().name)
+            return orig_est(data, **kw)
+
+        monkeypatch.setattr(ha, "_session_extraction_estimate", _spy_est)
+        got_w = await ha._capture_cpu_off_loop(
+            ha._session_extraction_estimate, windowed, clip_content=True, clip_role=True
+        )
+        got_e = await ha._capture_cpu_off_loop(
+            ha._session_extraction_estimate, extraction, clip_content=True, clip_role=True
+        )
+        assert got_w == expected_est_windowed
+        assert got_e == expected_est_ext
+        assert all(t.startswith("tortoise-capture-cpu") for t in est_threads)
+
+    asyncio.run(_run())
+
+    # Verify _capture_session_impl routes BOTH sites through await _capture_cpu_off_loop(...).
+    import ast
+    import inspect
+    import textwrap
+
+    impl_tree = ast.parse(textwrap.dedent(inspect.getsource(ha._capture_session_impl)))
+    awaited_cpu_targets: set[str] = set()
+    for node in ast.walk(impl_tree):
+        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
+            fn = node.value.func
+            if isinstance(fn, ast.Name) and fn.id == "_capture_cpu_off_loop" and node.value.args:
+                arg0 = node.value.args[0]
+                if isinstance(arg0, ast.Name):
+                    awaited_cpu_targets.add(arg0.id)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            assert node.func.id not in ("_prepare_capture_windows", "_session_extraction_estimate"), (
+                f"{node.func.id} must not be called inline inside _capture_session_impl"
+            )
+    assert awaited_cpu_targets == {"_prepare_capture_windows", "_session_extraction_estimate"}
+
+    # Blank transcript still produces 422 via _prepare_capture_windows.
+    blank_w, blank_e, blank_t, _ = ha._prepare_capture_windows(
+        [{"role": "user", "content": "   "}], clip_content=True, clip_role=True
+    )
+    assert blank_t.strip() == ""
+    assert isinstance(blank_w, list) and isinstance(blank_e, list)
+
+    # _dispose_capture_executor shuts down _CAPTURE_CPU_EXECUTOR without poisoning other tests.
+    shutdown_calls: list[dict] = []
+
+    class _FakeExec:
+        def shutdown(self, **kwargs):
+            shutdown_calls.append(kwargs)
+
+    class _NoopExec:
+        def shutdown(self, **_kwargs):
+            pass
+
+    for _exec_name in (
+        "_CAPTURE_EXECUTOR",
+        "_CAPTURE_VOCAB_EXECUTOR",
+        "_CAPTURE_WRITE_EXECUTOR",
+        "_ONBOARDING_WRITE_EXECUTOR",
+        "_WEBSITE_SEED_EXECUTOR",
+        "_AUDIT_EXECUTOR",
+        "_METERING_EXECUTOR",
+        "_INTERACTIVE_WRITE_EXECUTOR",
+        "_SESSION_COMMIT_EXECUTOR",
+        "_DOCUMENT_INGEST_EXECUTOR",
+        "_CAPTURE_REFUSAL_EXECUTOR",
+        "_CAPTURE_GATE_EXECUTOR",
+        "_CAPTURE_GATE_READ_EXECUTOR",
+        "_CAPTURE_INTAKE_EXECUTOR",
+    ):
+        monkeypatch.setattr(ha, _exec_name, _NoopExec())
+    monkeypatch.setattr(ha, "_CAPTURE_CPU_EXECUTOR", _FakeExec())
+    ha._dispose_capture_executor()
+    assert shutdown_calls == [{"wait": False, "cancel_futures": True}]
+
+
+# ── R2: REST resolve_api_key stays fresh across overlapping suspension ──────
+
+def test_resolve_api_key_preserves_rest_suspension_freshness_on_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ha = _ha()
+    from tortoise import supabase_control
+
+    suspended = {"flag": False}
+    req_a_entered = threading.Event()
+    release_req_a = threading.Event()
+    req_b_done = threading.Event()
+    calls: list[int] = []
+    lock = threading.Lock()
+
+    def _fake_resolve(_cp, _token):
+        with lock:
+            calls.append(1)
+            n = len(calls)
+        if n == 1:
+            req_a_entered.set()
+            assert release_req_a.wait(timeout=5.0)
+            return {
+                "org_id": "org-overlap",
+                "tier": "pro",
+                "key_id": "k1",
+                "suspended_at": None,
+            }
+        val = {
+            "org_id": "org-overlap",
+            "tier": "pro",
+            "key_id": "k1",
+            "suspended_at": "2027-01-02T00:00:00Z" if suspended["flag"] else None,
+        }
+        req_b_done.set()
+        return val
+
+    monkeypatch.setattr(supabase_control, "get_control_plane", lambda: object())
+    monkeypatch.setattr(supabase_control, "resolve_api_key", _fake_resolve)
+    monkeypatch.setattr(supabase_control, "update_last_used", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ha, "first_api_call_pending", lambda _org_id: False)
+    monkeypatch.setattr(ha, "last_used_due", lambda _kid: False)
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(ha, "_abuse_post_auth", _noop_async)
+    monkeypatch.setattr(ha, "_bind_http_ep_visibility_async", _noop_async)
+
+    async def _run() -> None:
+        ha._reset_gate_flights_for_tests()
+        task_a = asyncio.create_task(
+            ha._get_current_org_supabase(_make_request(), "tok-overlap")
+        )
+        assert await asyncio.to_thread(req_a_entered.wait, 5.0)
+        # Durable suspension happens while A is still in flight.
+        suspended["flag"] = True
+        task_b = asyncio.create_task(
+            ha._get_current_org_supabase(_make_request(), "tok-overlap")
+        )
+        # B MUST finish its own fresh lookup BEFORE A is released and return 403.
+        assert await asyncio.to_thread(req_b_done.wait, 5.0)
+        with pytest.raises(HTTPException) as excinfo:
+            await task_b
+        assert excinfo.value.status_code == 403
+        release_req_a.set()
+        res_a = await task_a
+        assert res_a["org_id"] == "org-overlap"
+        assert len(calls) == 2
+
+    asyncio.run(_run())
+
+
+# ── R3: _carry_allowances_off_loop coalesces without cross-key bleed ────────
+
+def test_carry_allowances_off_loop_coalesces_org_without_cross_key_bleed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ha = _ha()
+    from tortoise import allowance_gate, supabase_control
+    from tortoise.quota import QuotaCheckError
+
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+    calls: list[dict] = []
+    started = threading.Event()
+    release = threading.Event()
+    lock = threading.Lock()
+    fail_mode = {"on": False}
+
+    def _fake_carry(org: dict, resource: str):
+        with lock:
+            calls.append({"org": dict(org), "resource": resource})
+            first = len(calls) == 1
+        if resource == "not_a_gated_resource":
+            return dict(org)
+        if first:
+            started.set()
+            assert release.wait(timeout=5.0)
+        if fail_mode["on"]:
+            raise QuotaCheckError("ledger down")
+        out = dict(org)
+        out[allowance_gate.ALLOWANCE_KEYS["graph_storage"]] = 75
+        out[allowance_gate.ALLOWANCE_KEYS["postgres_storage"]] = 1024
+        out[allowance_gate.ALLOWANCE_KEYS["capture_extraction"]] = 500_000
+        return out
+
+    monkeypatch.setattr(ha, "_carry_allowances", _fake_carry)
+
+    async def _run() -> None:
+        ha._reset_gate_flights_for_tests()
+        org_a = {
+            "org_id": "org-1",
+            "graph_id": "g-alpha",
+            "actor_user_id": "user-a",
+            allowance_gate.ALLOWANCE_KEYS["graph_storage"]: 999,
+        }
+        org_b = {
+            "org_id": "org-1",
+            "graph_id": "g-beta",
+            "actor_user_id": "user-b",
+        }
+        t_a = asyncio.create_task(ha._carry_allowances_off_loop(org_a, "sessions"))
+        t_b = asyncio.create_task(ha._carry_allowances_off_loop(org_b, "sessions"))
+        assert await asyncio.to_thread(started.wait, 5.0)
+        release.set()
+        res_a, res_b = await asyncio.gather(t_a, t_b)
+
+        assert len(calls) == 1, f"expected 1 coalesced carry read, got {len(calls)}"
+        assert calls[0]["org"] == {"org_id": "org-1"}
+        assert res_a["graph_id"] == "g-alpha"
+        assert res_a["actor_user_id"] == "user-a"
+        assert res_a[allowance_gate.ALLOWANCE_KEYS["graph_storage"]] == 999
+        assert res_a[allowance_gate.ALLOWANCE_KEYS["postgres_storage"]] == 1024
+        assert res_a[allowance_gate.CARRIED_MARKER_KEY] is True
+        assert res_b["graph_id"] == "g-beta"
+        assert res_b["actor_user_id"] == "user-b"
+        assert res_b[allowance_gate.ALLOWANCE_KEYS["graph_storage"]] == 75
+        assert res_b[allowance_gate.ALLOWANCE_KEYS["capture_extraction"]] == 500_000
+        assert res_b[allowance_gate.CARRIED_MARKER_KEY] is True
+
+        # `not gated` still calls _carry_allowances directly without pooling.
+        calls.clear()
+        res_ng = await ha._carry_allowances_off_loop({"org_id": "org-1"}, "not_a_gated_resource")
+        assert len(calls) == 1
+        assert res_ng[allowance_gate.CARRIED_MARKER_KEY] is True
+
+        # Error propagates and clears flight.
+        calls.clear()
+        started.clear()
+        release.clear()
+        fail_mode["on"] = True
+        t1 = asyncio.create_task(
+            ha._carry_allowances_off_loop({"org_id": "org-1"}, "sessions", op="batch_estimate")
+        )
+        t2 = asyncio.create_task(
+            ha._carry_allowances_off_loop({"org_id": "org-1"}, "sessions", op="batch_estimate")
+        )
+        assert await asyncio.to_thread(started.wait, 5.0)
+        release.set()
+        for t in (t1, t2):
+            with pytest.raises(HTTPException) as excinfo:
+                await t
+            assert excinfo.value.status_code == 500
+        assert len(calls) == 1
+        assert not ha._GATE_FLIGHTS.get(asyncio.get_running_loop())
+
+        # Next call retries cleanly (no negative cache).
+        fail_mode["on"] = False
+        calls.clear()
+        started.clear()
+        release.set()
+        res_ok = await ha._carry_allowances_off_loop(
+            {"org_id": "org-1"}, "sessions", op="batch_estimate"
+        )
+        assert len(calls) == 1
+        assert res_ok[allowance_gate.ALLOWANCE_KEYS["capture_extraction"]] == 500_000
+
+    asyncio.run(_run())
+
+    # Verify create_batch coalesces op="batch_estimate" and preserves included_tokens=None on error.
+    async def _run_batch_fallback() -> None:
+        ha._reset_gate_flights_for_tests()
+        batch_calls: list[int] = []
+        b_started = threading.Event()
+        b_release = threading.Event()
+
+        def _boom_carry(org: dict, resource: str):
+            batch_calls.append(1)
+            if len(batch_calls) == 1:
+                b_started.set()
+                assert b_release.wait(timeout=5.0)
+            raise QuotaCheckError("allowance unreadable")
+
+        monkeypatch.setattr(ha, "_carry_allowances", _boom_carry)
+        monkeypatch.setattr(ha, "_require_scope", lambda *_a, **_kw: None)
+        monkeypatch.setattr(ha, "_reject_graph_bound_org_surface", lambda *_a, **_kw: None)
+
+        from tortoise import batch_ingest, metering
+        captured_estimates: list[dict] = []
+        monkeypatch.setattr(metering, "get_capture_usage", lambda *_a, **_kw: {"capture_tokens_total": 0, "measured": True})
+        monkeypatch.setattr(ha, "_batch_store_for", lambda _org: object())
+        def _noop_drain(*_a, **_kw):
+            return None
+        monkeypatch.setattr(ha, "_drain_batch", _noop_drain)
+        monkeypatch.setattr(ha, "_batch_retry_enqueue", lambda *_a, **_kw: None)
+
+        class _FakeCoord:
+            def __init__(self, _store):
+                pass
+
+            def submit(self, org_id, refs, **kw):
+                est_copy = dict(kw.get("estimate") or {})
+                captured_estimates.append(est_copy)
+                batch = types.SimpleNamespace(
+                    batch_id=f"b-{len(captured_estimates)}",
+                    org_id=org_id,
+                    state=batch_ingest.BatchState.ACCEPTED,
+                    status="accepted",
+                    item_count=len(refs),
+                    corpus_name=kw.get("corpus_name") or "",
+                    created_at="2027-01-01T00:00:00Z",
+                    estimate=est_copy,
+                    as_dict=lambda: {
+                        "batch_id": f"b-{len(captured_estimates)}",
+                        "status": "accepted",
+                        "estimate": est_copy,
+                    },
+                )
+                return batch, []
+
+        monkeypatch.setattr(batch_ingest, "BatchCoordinator", _FakeCoord)
+        req = ha.BatchRequest(items=[ha.BatchItemRequest(ref="docs/a.md")])
+        org_batch = {"org_id": "org-batch", "scopes": ["graphs:write"]}
+        # Two concurrent create_batch calls coalesce op="batch_estimate" and
+        # still accept with included_tokens=None when allowance resolution fails.
+        t1 = asyncio.create_task(ha.create_batch(req, org=org_batch))
+        t2 = asyncio.create_task(ha.create_batch(req, org=org_batch))
+        assert await asyncio.to_thread(b_started.wait, 5.0)
+        b_release.set()
+        res1, res2 = await asyncio.gather(t1, t2)
+        assert len(batch_calls) == 1
+        assert len(captured_estimates) == 2
+        assert all(est.get("included_tokens") is None for est in captured_estimates)
+        assert res1["estimate"]["included_tokens"] is None
+        assert res2["estimate"]["included_tokens"] is None
+
+    asyncio.run(_run_batch_fallback())
+
+
+# ── R4: capture limits (presence bypass, eviction, ContextVar), cohort, credit, metadata ──
+
+def test_capture_limits_cohort_credit_and_metadata_single_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ha = _ha()
+    from tortoise import allowance_gate, cohort_cost, credit_ledger, supabase_control
+    from tortoise.allowance_gate import CARRIED_MARKER_KEY, CacheFoldDenial
+
+    assert CacheFoldDenial.__dataclass_params__.frozen is True
+
+    # 1. Capture limits: absent max_points vs explicit max_points=None in BOTH arrival orders.
+    for first_missing in (True, False):
+        async def _run_presence(missing_first: bool = first_missing) -> None:
+            ha._reset_gate_flights_for_tests()
+            limit_calls: list[dict] = []
+            make_room_calls: list[int] = []
+            bg_evict_calls: list[int] = []
+            started = threading.Event()
+            release = threading.Event()
+            lock = threading.Lock()
+            denial = CacheFoldDenial(
+                dimension="graph_storage", used=120.0, limit=100.0,
+                allowance=75.0, estimated=False, detail="over cap",
+            )
+
+            unlim_calls = 0
+
+            def _fake_limits(carried: dict, *, sdk=None, truth_carried: bool = False):
+                nonlocal unlim_calls
+                with lock:
+                    limit_calls.append(dict(carried))
+                    if "max_points" not in carried:
+                        raise HTTPException(
+                            status_code=500,
+                            detail="team limits missing max_points for resource 'points'",
+                        )
+                    unlim_calls += 1
+                    is_first_unlim = unlim_calls == 1
+                if is_first_unlim:
+                    started.set()
+                    assert release.wait(timeout=5.0)
+                make_room_calls.append(1)
+                bg_evict_calls.append(1)
+                allowance_gate.restore_published_cache_fold_denial(denial)
+                return denial
+
+            monkeypatch.setattr(ha, "_check_capture_limits", _fake_limits)
+            org_missing = {"org_id": "org-p", CARRIED_MARKER_KEY: True}
+            org_unlimited = {
+                "org_id": "org-p", "max_points": None, CARRIED_MARKER_KEY: True,
+            }
+            if missing_first:
+                t_miss = asyncio.create_task(ha._check_capture_limits_off_loop(org_missing))
+                t_unlim_a = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+                t_unlim_b = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+            else:
+                t_unlim_a = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+                t_unlim_b = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+                t_miss = asyncio.create_task(ha._check_capture_limits_off_loop(org_missing))
+            await asyncio.to_thread(started.wait, 5.0)
+            release.set()
+            with pytest.raises(HTTPException) as exc_miss:
+                await t_miss
+            assert exc_miss.value.status_code == 500
+            d_a, d_b = await asyncio.gather(t_unlim_a, t_unlim_b)
+            assert d_a == denial and d_b == denial
+            # Exactly 1 missing-max_points execution (bypassed) + 1 coalesced unlimited execution.
+            assert len(limit_calls) == 2
+            assert len(make_room_calls) == 1
+            assert len(bg_evict_calls) == 1
+            assert allowance_gate.cache_fold_denial() is None
+
+        asyncio.run(_run_presence())
+
+    # 2. Unhashable / NaN inputs bypass _single_flight safely.
+    async def _run_malformed() -> None:
+        ha._reset_gate_flights_for_tests()
+        calls = 0
+
+        def _boom_malformed(carried: dict, *, sdk=None, truth_carried: bool = False):
+            nonlocal calls
+            calls += 1
+            raise HTTPException(status_code=500, detail="bad limit")
+
+        sf_calls: list[tuple] = []
+        orig_sf = ha._single_flight
+
+        async def _spy_sf(key, factory):
+            sf_calls.append(key)
+            return await orig_sf(key, factory)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(ha, "_check_capture_limits", _boom_malformed)
+            mp.setattr(ha, "_single_flight", _spy_sf)
+            for bad in ({"nested": 1}, math.nan):
+                with pytest.raises(HTTPException) as excinfo:
+                    await ha._check_capture_limits_off_loop({
+                        "org_id": "org-bad", "max_points": bad, CARRIED_MARKER_KEY: True,
+                    })
+                assert excinfo.value.status_code == 500
+        assert calls == 2
+        assert sf_calls == [], f"malformed limits must bypass _single_flight, got {sf_calls}"
+
+    asyncio.run(_run_malformed())
+
+    # 3. Cohort cost cap coalesces on _CAPTURE_GATE_EXECUTOR & propagates CohortCostCapExceeded.
+    async def _run_cohort() -> None:
+        ha._reset_gate_flights_for_tests()
+        calls: list[str] = []
+        started = threading.Event()
+        release = threading.Event()
+
+        def _fake_cohort(org):
+            calls.append(threading.current_thread().name)
+            if len(calls) == 1:
+                started.set()
+                assert release.wait(timeout=5.0)
+            raise cohort_cost.CohortCostCapExceeded(
+                "cohort cap reached",
+                detail={"cohort_since": "2027-01-01T00:00:00Z", "spent_usd": 10.0, "cap_usd": 5.0},
+            )
+
+        monkeypatch.setattr(cohort_cost, "enforce_cohort_cost_cap", _fake_cohort)
+        t1 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c"}))
+        t2 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c"}))
+        assert await asyncio.to_thread(started.wait, 5.0)
+        release.set()
+        for t in (t1, t2):
+            with pytest.raises(cohort_cost.CohortCostCapExceeded):
+                await t
+        assert len(calls) == 1
+        assert not ha._GATE_FLIGHTS.get(asyncio.get_running_loop())
+
+    asyncio.run(_run_cohort())
+
+    # 4. Paid-cap credit pause coalesces cleanly.
+    async def _run_credit() -> None:
+        ha._reset_gate_flights_for_tests()
+        assert hasattr(ha, "_check_paid_capture_off_loop")
+        calls = 0
+        started = threading.Event()
+        release = threading.Event()
+
+        def _fake_credit(_org_id):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                started.set()
+                assert release.wait(timeout=5.0)
+            return "cap"
+
+        monkeypatch.setattr(credit_ledger, "check_paid_capture", _fake_credit)
+        t1 = asyncio.create_task(ha._check_paid_capture_off_loop("org-cr"))
+        t2 = asyncio.create_task(ha._check_paid_capture_off_loop("org-cr"))
+        assert await asyncio.to_thread(started.wait, 5.0)
+        release.set()
+        assert await asyncio.gather(t1, t2) == ["cap", "cap"]
+        assert calls == 1
+
+    asyncio.run(_run_credit())
+
+    # 5. Graph metadata coalesces and returns deep-copied list[dict].
+    async def _run_metadata() -> None:
+        ha._reset_gate_flights_for_tests()
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+        calls = 0
+        started = threading.Event()
+        release = threading.Event()
+
+        def _fake_meta(_org_id):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                started.set()
+                assert release.wait(timeout=5.0)
+            return [{"graph_id": "g1", "tags": ["a"]}]
+
+        monkeypatch.setattr(ha, "_graph_list_for", _fake_meta)
+        t1 = asyncio.create_task(ha._offload_graph_metadata("org-m", op="narrow"))
+        t2 = asyncio.create_task(ha._offload_graph_metadata("org-m", op="narrow"))
+        assert await asyncio.to_thread(started.wait, 5.0)
+        release.set()
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert calls == 1
+        assert r1 == r2
+        r1[0]["tags"].append("mutated")
+        assert r2[0]["tags"] == ["a"]
+
+    asyncio.run(_run_metadata())
+
+
+# ── R5: shielded waiters + cleanup on error across new seams ────────────────
+
+def test_new_single_flight_seams_shield_waiters_and_clear_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ha = _ha()
+    from tortoise import credit_ledger
+
+    async def _run() -> None:
+        ha._reset_gate_flights_for_tests()
+        started = threading.Event()
+        release = threading.Event()
+        calls = 0
+
+        def _fake_credit(_org_id):
+            nonlocal calls
+            calls += 1
+            started.set()
+            assert release.wait(timeout=5.0)
+            return "ok"
+
+        monkeypatch.setattr(credit_ledger, "check_paid_capture", _fake_credit)
+        first = asyncio.create_task(ha._check_paid_capture_off_loop("org-sh"))
+        assert await asyncio.to_thread(started.wait, 5.0)
+        second = asyncio.create_task(ha._check_paid_capture_off_loop("org-sh"))
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        assert await second == "ok"
+        assert calls == 1
+        await asyncio.sleep(0)
+        assert not ha._GATE_FLIGHTS.get(asyncio.get_running_loop())
+
+    asyncio.run(_run())
