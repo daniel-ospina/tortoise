@@ -65,33 +65,40 @@ def test_strict_decision_bars(unknown, failed, saved, expected):
     assert verdict(32, 0, 8, 8)[0] == "REFUTED"
 
 
-def test_the_frozen_registration_is_reproducible_after_the_lane_commit_is_gone(monkeypatch):
+def test_the_frozen_registration_survives_live_source_edits(tmp_path, monkeypatch):
     import json
+    import shutil
 
     from tools import tiering_premise
 
-    monkeypatch.setattr(tiering_premise, "_resolvable", lambda ref: False)  # dead lane SHA
-    rows, questions, digest = corpus("f" * 40)
+    evidence = "docs/evidence/5009-premise"
+    snapshot = tmp_path / evidence
+    snapshot.mkdir(parents=True)
+    for name in ("prereg.json", "rows.json"):
+        shutil.copyfile(tiering_premise.ROOT / evidence / name, snapshot / name)
+
+    prereg = snapshot / "prereg.json"
+    spec = json.loads(prereg.read_text())
+    for path in spec["sources"].values():
+        live = tmp_path / path
+        live.parent.mkdir(parents=True, exist_ok=True)
+        live.write_text("updated documentation" if live.suffix == ".md" else '{"turns": []}')
+
+    # No Git history, including the original lane and squash commits.
+    monkeypatch.setattr(tiering_premise, "ROOT", tmp_path)
+    monkeypatch.setattr(tiering_premise, "_resolvable", lambda ref: False)
+    rows, questions, digest = corpus(tiering_premise.REGISTRATION)
     assert digest == CORPUS_SHA256 and len(rows) == 401 and len(questions) == 32
 
-    frozen = tiering_premise._frozen
-
-    def altered(match, change):
-        def read(ref, name):
-            text = frozen(ref, name)
-            return change(text) if match(name) else text
-        return read
-
-    monkeypatch.setattr(tiering_premise, "_frozen", altered(
-        lambda n: n.endswith("prereg.json"), lambda t: json.dumps(
-            json.loads(t) | {"bars": "weakened"})))
+    prereg.write_text(json.dumps(spec | {"bars": "weakened"}))
     with pytest.raises(ValueError, match="frozen preregistration"):
-        corpus("f" * 40)
+        corpus(tiering_premise.REGISTRATION)
+    prereg.write_text(json.dumps(spec))
 
-    monkeypatch.setattr(tiering_premise, "_frozen", altered(
-        lambda n: n.endswith(".md"), lambda t: t + " extra"))
-    with pytest.raises(ValueError, match="Corpus differs"):
-        corpus("f" * 40)
+    for key in ("packs:1", "residence:1"):
+        (snapshot / "rows.json").write_text(json.dumps(rows | {key: rows[key] + " extra"}))
+        with pytest.raises(ValueError, match="Corpus differs"):
+            corpus(tiering_premise.REGISTRATION)
 
 
 def test_the_preregistered_question_floor_is_enforced(monkeypatch):
