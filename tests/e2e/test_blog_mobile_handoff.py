@@ -10,7 +10,7 @@ The fixture response carries a STRICT `script-src 'self'` CSP (no
 `'unsafe-inline'`): any inline script or inline handler added to the CTA would
 be refused by the browser and surface as a console CSP violation.
 
-Run:  python -m pytest tests/e2e/test_blog_mobile_handoff.py -q
+Run:  TORTOISE_TEST_CARVE_OUT=1 python -m pytest tests/e2e/test_blog_mobile_handoff.py -q
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, expect
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BLOG_JS = (REPO_ROOT / "website" / "blog" / "blog.js").read_text(encoding="utf-8")
