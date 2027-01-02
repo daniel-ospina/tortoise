@@ -1396,7 +1396,9 @@ export function formatDate(iso: string | null): string {
 // vocabulary-checked like the dashboard's acquisition UTM contract
 // (`website/apps/dashboard/functions/_shared/auth/utm.ts`): an unknown key,
 // control character, or out-of-vocabulary value is dropped fail-closed.
-export const HANDOFF_DESTINATION = `${SITE_URL}/tortoise/docs#mcp`;
+const HANDOFF_BASE_URL = `${SITE_URL}/tortoise/docs`;
+const HANDOFF_FRAGMENT = "mcp";
+export const HANDOFF_DESTINATION = `${HANDOFF_BASE_URL}#${HANDOFF_FRAGMENT}`;
 export const HANDOFF_UTM_KEYS = [
   "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term",
 ] as const;
@@ -1413,7 +1415,7 @@ function handoffUtmParams(search: string | URLSearchParams | null | undefined): 
 }
 
 export function sanitizeHandoffUtm(input: URLSearchParams): Record<string, string> {
-  const out: Record<string, string> = {};
+  const entries: string[][] = [];
   for (const key of HANDOFF_UTM_KEYS) {
     const raw = input.get(key);
     if (typeof raw !== "string") continue;
@@ -1421,36 +1423,34 @@ export function sanitizeHandoffUtm(input: URLSearchParams): Record<string, strin
     if (!value) continue;
     if (value.length > HANDOFF_UTM_VALUE_MAX) value = value.slice(0, HANDOFF_UTM_VALUE_MAX);
     if (!HANDOFF_UTM_VALUE_RE.test(value)) continue;
-    out[key] = value;
+    entries.push([key, value]);
   }
-  return out;
+  return Object.fromEntries(entries);
+}
+
+function buildHandoffUrl(utms: Record<string, string>, keys: readonly string[]): string {
+  const selected: string[][] = [];
+  for (const key of keys) {
+    const value = utms[key];
+    if (value !== undefined) selected.push([key, value]);
+  }
+  selected.push(["ref", "mobile_handoff"]);
+  return `${HANDOFF_BASE_URL}?${new URLSearchParams(selected).toString()}#${HANDOFF_FRAGMENT}`;
 }
 
 export function handoffUrl(search: string | URLSearchParams | null | undefined): string {
   const utms = sanitizeHandoffUtm(handoffUtmParams(search));
-  const dest = new URL(HANDOFF_DESTINATION);
-  for (const key of HANDOFF_UTM_KEYS) {
-    const value = utms[key];
-    if (value !== undefined) dest.searchParams.set(key, value);
-  }
-  dest.searchParams.set("ref", "mobile_handoff");
-  return dest.toString();
+  return buildHandoffUrl(utms, HANDOFF_UTM_KEYS);
 }
 
 export function handoffMailtoUrl(search: string | URLSearchParams | null | undefined): string {
   const utms = sanitizeHandoffUtm(handoffUtmParams(search));
   const subject = "2-min Tortoise MCP setup for your laptop";
-  const build = (keys: string[]): string => {
-    const dest = new URL(HANDOFF_DESTINATION);
-    for (const key of keys) {
-      const value = utms[key];
-      if (value !== undefined) dest.searchParams.set(key, value);
-    }
-    dest.searchParams.set("ref", "mobile_handoff");
-    const body = `Tortoise MCP setup (2 minutes):\r\n${dest.toString()}`;
+  const build = (selected: string[]): string => {
+    const body = `Tortoise MCP setup (2 minutes):\r\n${buildHandoffUrl(utms, selected)}`;
     return `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   };
-  let keys = HANDOFF_UTM_KEYS.filter((key) => utms[key] !== undefined);
+  let keys: string[] = HANDOFF_UTM_KEYS.filter((key) => utms[key] !== undefined);
   let url = build(keys);
   while (url.length > HANDOFF_MAILTO_MAX && keys.length > 0) {
     keys = keys.slice(0, -1);
