@@ -12103,6 +12103,8 @@ function claimIntentInFlight() {
     docsWantOn,
     indexJob,
     docsJob,
+    indexBusy,
+    docsBusy,
     memoryBusy,
     memoryErrors,
     onToggleIssues: toggleIssues,
@@ -16112,6 +16114,7 @@ function MemorySources(props) {
     state, stateUnavailable = false, loading, wizardHarness, github,
     issuesWantOn, docsWantOn,
     indexJob, docsJob,
+    indexBusy = false, docsBusy = false,
     memoryBusy, memoryErrors,
     reposList, reposLoaded, reposLoadFailed, docsScope, issuesScope, branchLists,
     graphs = [],
@@ -16169,6 +16172,13 @@ function MemorySources(props) {
     requestedOpenSeq = 0,
     onRequestedOpenHandled = null,
   } = props
+
+  // #18083: a Sync button reports busy only for its own sync job (indexBusy /
+  // docsBusy or a starting/started job), never for a source toggle PATCH.
+  const issuesSyncing = Boolean(indexBusy)
+    || Boolean(indexJob && (indexJob.status === 'starting' || indexJob.status === 'started'))
+  const docsSyncing = Boolean(docsBusy)
+    || Boolean(docsJob && (docsJob.status === 'starting' || docsJob.status === 'started'))
 
   // #1894: relative-time ticker — keeps "Indexed · 2 min ago" and the job
   // status lines fresh WITHOUT a poll or reload. Declared BEFORE the early
@@ -16986,9 +16996,9 @@ function MemorySources(props) {
               <p className="dim small" aria-live="polite">
                 {availableReposCount != null ? `Connected (${availableReposCount} ${availableReposCount === 1 ? 'repo' : 'repos'} available). ` : 'Connected. '}
                 {githubLastIndexed ? `Last synced ${githubLastIndexed}. ` : ''}
-                <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')} aria-busy={memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
-                  {(memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')) && <InlineSpinner />}
-                  {indexJob && indexJob.status === 'started' ? 'Syncing…' : 'Sync now'}
+                <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || issuesSyncing} aria-busy={issuesSyncing}>
+                  {issuesSyncing && <InlineSpinner />}
+                  {issuesSyncing ? 'Syncing…' : 'Sync now'}
                 </button>
               </p>
               {/* #1845 / #16014: repo-scope selector (explicit All repos vs
@@ -17279,9 +17289,9 @@ function MemorySources(props) {
                   the mechanism, which is true in both modes. */}
               <p className="dim small">With All repos selected, everything you can access is synced. Pick specific repositories to narrow it down.</p>
               <p className="dim small">
-                <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'} aria-busy={memoryBusy === 'docs'}>
-                  {memoryBusy === 'docs' && <InlineSpinner />}
-                  {memoryBusy === 'docs' ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
+                <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs' || docsSyncing} aria-busy={docsSyncing}>
+                  {docsSyncing && <InlineSpinner />}
+                  {docsSyncing ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
                 </button>{' '}
                 {docsIndexed ? 'to refresh your synced docs.' : 'to bring docs from your repositories into your Organization.'}
               </p>

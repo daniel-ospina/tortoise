@@ -77,6 +77,8 @@ function memorySourceProps(overrides = {}) {
     docsWantOn: false,
     indexJob: null,
     docsJob: null,
+    indexBusy: false,
+    docsBusy: false,
     memoryBusy: null,
     memoryErrors: {},
     isOwnerAdmin: true,
@@ -454,8 +456,14 @@ describe('MemorySources (wizard data-sources step) loading feedback', () => {
     }
   })
 
-  test('#18083: only the source toggle being saved reports busy', async () => {
+  test('#18083: only the source toggle being saved reports busy — not the Sync button or unrelated toggles', async () => {
+    const connectedState = {
+      github_connected: true, session_recording: false, capture_extract: true,
+      auto_inject: true, github_docs_indexed: false, github_indexed_at: null,
+      issues_enabled: true,
+    }
     const base = memorySourceProps({
+      state: connectedState,
       issuesWantOn: true,
       github: { busy: false, connected: true, repos: 1 },
       memoryBusy: 'issues',
@@ -468,11 +476,23 @@ describe('MemorySources (wizard data-sources step) loading feedback', () => {
     expect(issuesSwitch.getAttribute('aria-busy')).toBe('true')
     expect(issuesSwitch.disabled).toBe(true)
     expect(view.container.querySelector('#integration-panel-issues .inline-spinner')).toBeTruthy()
+    // The Sync button is rendered in this connected state, and it is NOT busy
+    // while only the source toggle PATCH is in flight.
+    const syncBtn = screen.getByRole('button', { name: 'Sync now' })
+    expect(syncBtn.getAttribute('aria-busy')).toBe('false')
+    expect(syncBtn.querySelector('.inline-spinner')).toBeNull()
     const extractSwitch = screen.getByRole('switch', { name: 'Extract sessions into memory' })
     const autoInjectSwitch = screen.getByRole('switch', { name: 'Automatic memory injection' })
     expect(extractSwitch.getAttribute('aria-busy')).toBe('false')
     expect(autoInjectSwitch.getAttribute('aria-busy')).toBe('false')
     expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(1)
+
+    // A real sync job DOES drive the Sync button busy state.
+    view.rerender(<MemorySources {...base} memoryBusy="" indexJob={{ status: 'started', job_id: 'j1' }} />)
+    const syncingBtn = screen.getByRole('button', { name: 'Syncing…' })
+    expect(syncingBtn.getAttribute('aria-busy')).toBe('true')
+    expect(syncingBtn.querySelector('.inline-spinner')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'GitHub Issues as a data source' }).getAttribute('aria-busy')).toBe('false')
 
     view.rerender(<MemorySources {...base} memoryBusy="" />)
     const settledSwitch = await screen.findByRole('switch', { name: 'GitHub Issues as a data source' })
