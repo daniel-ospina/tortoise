@@ -1282,6 +1282,19 @@ def test_multi_kind_produces_uses_declared_pair_before_voice_fallback():
     assert (edge.predicate, edge.src_id, edge.dst_id, edge.orientation) == (
         "hasPart", "obj-e", "obj-t", None)
 
+    # The extractor can already have applied the active voice to each fact.
+    edges, drops = plan_relation_edges(
+        [{"src": dst, "dst": src, "predicate": "produces",
+          "stated_src": src, "stated_dst": dst}
+         for src, dst in (("A", "B"), ("B", "A"))],
+        {"A": [("a", "core:capability"), ("a", "dev:issue")],
+         "B": [("b", "core:capability"), ("b", "dev:code")]},
+    )
+    assert not drops
+    assert {(edge.predicate, edge.src_id, edge.dst_id) for edge in edges} == {
+        ("produces", "a", "b"), ("produces", "b", "a"),
+    }
+
 
 def test_multi_kind_fallbacks_reverse_only_on_matching_pairs(monkeypatch):
     from tortoise import relation_guards

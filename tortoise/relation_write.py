@@ -1051,6 +1051,12 @@ def _declared_orientation_match(predicate: str, src_kind: str | None,
             orient_declared_pair,
         )
 
+        # The extractor has already applied the active voice to these endpoints.
+        if (_produces_is_active(predicate)
+                and _relation_meaning(predicate, semantics) == "produces"
+                and stated_names is not None and pair_names is not None
+                and pair_names != stated_names and pair_names == stated_names[::-1]):
+            return None, predicate
         verdict = orient_declared_pair(
             predicate, src_kind, dst_kind, declared=declared)
         if verdict.outcome == ORIENTATION_REVERSED:
