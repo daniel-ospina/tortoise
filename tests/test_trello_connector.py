@@ -785,6 +785,24 @@ def test_first_observed_closed_card_replay_preserves_ended_at(sdk) -> None:
     assert replay == first
 
 
+def test_skos_legacy_kind_map_migration_covers_trello_kind() -> None:
+    """Latest DB-trigger `_skos_resolve_legacy()` carries the Trello source kind
+    (and keeps the Notion kinds from the prior redefinition)."""
+    latest = None
+    for path in sorted((REPO_ROOT / "supabase" / "migrations").glob("*.sql")):
+        text = path.read_text()
+        if "CREATE OR REPLACE FUNCTION public._skos_resolve_legacy()" in text:
+            latest = (path, text)
+    assert latest is not None
+    path, sql = latest
+    assert path.name == (
+        "20270102010001_record_skos_legacy_kind_map_trello_18052.sql")
+    for kind in ("trello_card", "notion_page", "notion_database_entry"):
+        assert f"WHEN '{kind}' THEN 'core:sourceTypes:core:{kind}'" in sql
+        assert (f"WHEN 'core:{kind}' THEN "
+                f"'core:sourceTypes:core:{kind}'") in sql
+
+
 def test_event_worker_and_manifest_register_trello(sdk) -> None:
     cp = _connector_cp()
     worker = build_connector_event_worker(
