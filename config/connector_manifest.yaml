@@ -54,6 +54,23 @@ connectors:
       limit: 100
       days: 30
 
+  trello:
+    name: "Trello Boards, Lists & Cards"
+    module: "tortoise.connectors.trello"
+    class: "TrelloConnector"
+    # active: false keeps connector_loader from instantiating an ambient env
+    # poller (same convention as slack/linear). Tenant syncs run through the
+    # #2639/#7881 sync worker, which registers TrelloConnector as the 'trello'
+    # event adapter; the hosted /v1/connectors/trello/connect endpoint stores
+    # the encrypted api_key+token credential on the connector row.
+    active: false
+    config:
+      api_key: ""  # Set TRELLO_API_KEY env var (public app key)
+      token: ""  # Set TRELLO_TOKEN env var; tenant tokens live encrypted on the connector row
+      board_ids: []  # empty = mirror every open board visible to the token
+      limit: 1000  # board cards / actions page size (Trello max 1000)
+      include_comments: true
+
   supabase_org:
     name: "Supabase Org Data → Tortoise"
     module: "connectors.supabase_org"
@@ -64,18 +81,23 @@ connectors:
       supabase_key: ""   # Set SUPABASE_SERVICE_KEY env var (#324)
 
   # ── #14907: tiles the dashboard grid was missing ──────────────────────────
-  # These three have NO connector module yet: they are the dashboard's
-  # "coming soon" tiles, and their entry HERE is what makes a "Register
-  # interest" click recordable at all — `tortoise.demand.demand_tile_inventory()`
-  # is DEMAND_DECLARED_TILES plus every key in this file, and a key that is in
-  # neither is silently dropped by the write path (the shape
-  # tests/test_integrations_grid_inventory.py exists to catch).
+  # `asana` and `google_drive` have NO connector module yet: they are the
+  # dashboard's "coming soon" tiles, and their entry HERE is what makes a
+  # "Register interest" click recordable at all —
+  # `tortoise.demand.demand_tile_inventory()` is DEMAND_DECLARED_TILES plus
+  # every key in this file, and a key that is in neither is silently dropped by
+  # the write path (the shape tests/test_integrations_grid_inventory.py exists
+  # to catch).
   #
   # `active: false` is load-bearing: `tortoise.connector_loader` skips an
   # inactive entry BEFORE importing it, so naming a module that does not exist
   # is inert. Flipping one of these to `active: true` while shipping only a TILE
   # (no module) would fail loudly at load, which is the right failure — the
   # entry records demand, it does not claim a connector.
+  #
+  # `notion` (#18082) now names a real module/class but stays `active: false`
+  # by default: token-first enablement (NOTION_API_KEY), activated per
+  # environment rather than on every self-host boot.
   asana:
     name: "Asana Tasks & Projects"
     module: ""
@@ -92,7 +114,13 @@ connectors:
 
   notion:
     name: "Notion Pages & Databases"
-    module: ""
-    class: ""
-    active: false
-    config: {}
+    module: "tortoise.connectors.notion"
+    class: "NotionConnector"
+    active: false  # #18082: token-first (NOTION_API_KEY); activate per environment
+    config:
+      api_key: ""  # Set NOTION_API_KEY env var (secret_ / ntn_...) (#324)
+      page_ids: []  # explicit root pages; empty = workspace search order
+      database_ids: []  # explicit databases/data sources to query items from
+      limit: 100
+      days: 30
+      max_depth: 5

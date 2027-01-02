@@ -321,7 +321,7 @@ GUI surfaces are modifications to existing pages + one new pricing section (El D
 │  ✓ Your team is ready!                        │
 │  Team: <team-name> · Tier: Free               │
 │  ┌─ Your API key ──────────────────────────┐  │
-│  │ tt_a1b2c3d4e5f6...      [📋 Copy]      │  │
+│  │ tt_••••••••••••...      [📋 Copy]      │  │
 │  │ ⚠ shown once — store it in .env         │  │
 │  └────────────────────────────────────────┘  │
 │  A · Connect your agent (MCP config block)   │

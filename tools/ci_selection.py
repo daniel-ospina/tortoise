@@ -468,6 +468,25 @@ SOURCE_PATTERNS = {
                    # #1349/#3332/#3616 silent-drop class as the entries below.
                    "website/tortoise-for-product-teams.html",
                    "website/assets/tortoise-pricing.js",
+                   # #18056: the cookie-less UTM forwarder loaded by the four
+                   # marketing pages and the blog SSR head. `website/` is in
+                   # NON_PYTHON_PREFIXES, so without this row a diff that edits
+                   # ONLY this script selected NOTHING — measured:
+                   # `select(["website/assets/utm-forward.js"])` -> surfaces=[],
+                   # leaving its unit + Playwright e2e suite asleep on the one
+                   # file it grades (the same #1349/#3332/#3616 silent-drop class
+                   # as its neighbours).
+                   "website/assets/utm-forward.js",
+                   # The Node unit suite that grades the forwarder; the Python
+                   # wrapper spawns it as a subprocess
+                   # (`test_18056_utm_forward.py::test_node_unit_suite_passes`).
+                   # Without this entry an `.mjs`-only diff selected `core` only,
+                   # never the `onboarding` surface that owns the forwarder — so
+                   # the selection depended on the guard's dual `core` row alone.
+                   # Measured with that `core` row removed:
+                   # `select(["tests/js/utm_forward.test.mjs"])` -> surfaces=["core"]
+                   # with the wrapper ABSENT.
+                   "tests/js/utm_forward.test.mjs",
                    # #13645: this page's own preview card. The card guard resolves
                    # EVERY page's `og:image` and holds it to its declared type,
                    # size and a 40 KB content floor, so a replaced card is a

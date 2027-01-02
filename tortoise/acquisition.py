@@ -56,6 +56,17 @@ UTM_VALUE_MAX = 256
 #: delimiters are rejected outright, never escaped into logs or HTML.
 _UTM_VALUE_RE = re.compile(r"^[A-Za-z0-9._~+\-:=% ]+$")
 
+#: Exactly the set JavaScript's ``String.prototype.trim()`` strips (ECMAScript
+#: WhiteSpace + LineTerminator). Python's ``str.strip()`` strips a DIFFERENT
+#: set — it adds the C0 separators ``\x1c``-``\x1f`` and NEL ``\x85`` and misses
+#: BOM ``\ufeff`` — so a plain ``.strip()`` accepted server-side ``"\x1cabc"``
+#: that the three browser twins drop, and dropped ``"\ufeffabc"`` they accept.
+#: ``tests/test_18056_utm_forward.py`` pins the four twins to one trim set.
+UTM_TRIM_CHARS = (
+    "\t\n\x0b\x0c\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
 _X_CONVERSION_FIELDS = ("user_id", "provider")
 
 
@@ -74,7 +85,7 @@ def normalize_utm(raw: object) -> dict[str, str]:
         value = raw.get(key)
         if not isinstance(value, str):
             continue
-        value = value.strip()
+        value = value.strip(UTM_TRIM_CHARS)
         if not value:
             continue
         value = value[:UTM_VALUE_MAX]

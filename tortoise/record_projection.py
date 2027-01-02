@@ -605,6 +605,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `public.journal_event`. NOT a node table.
     "20261231010000_record_outcome_sink_receipts.sql",
     "20261231165437_record_entity_trgm.sql",
+    # #18082 — the SKOS legacy kind-map gains the two Notion source kinds;
+    # contributes no column or table (registry closure, same shape as #16871).
+    "20270102010000_record_skos_legacy_kind_map_notion_18082.sql",
+    # #18052 — the SKOS legacy kind-map gains the Trello source kind; creates
+    # no column or table (same forward-redefinition shape as #18082).
+    "20270102010001_record_skos_legacy_kind_map_trello_18052.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -9162,6 +9168,11 @@ _EVENT_CONNECTOR_SOURCE_KINDS: frozenset[str] = frozenset({
     "linear_card",
     "slack_message",
     "linear_cycle",
+    # #18082: Notion connector kinds.
+    "notion_page",
+    "notion_database_entry",
+    # #18052: Trello card mirror.
+    "trello_card",
 })
 
 

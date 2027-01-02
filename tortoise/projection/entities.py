@@ -1027,6 +1027,10 @@ _CONNECTOR_SOURCE_KINDS: frozenset = frozenset({
     # mirroring the github.py wiring comment): a cycle event missing
     # sourceUrl must still materialize via its registered kind.
     "linear_cycle",
+    # #18082: Notion connector kinds (page + database item).
+    "notion_page", "notion_database_entry",
+    # #18052: Trello cards mirrored as core:WorkItem with a real card URL.
+    "trello_card",
 })
 
 

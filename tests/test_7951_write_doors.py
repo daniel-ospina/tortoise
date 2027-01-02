@@ -117,6 +117,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 from pathlib import Path
 
 import pytest
@@ -259,6 +260,15 @@ _DOORS: dict[tuple[str, str], tuple[str, int]] = {
         ("exempt:no-production-caller", 1),
     ("tortoise/connectors/linear.py", "LinearConnector.ingest"):
         ("exempt:no-journal-handle", 1),
+    # #18082: the Notion connector's manifest/pipeline fold — same class as
+    # linear/slack (bare projection, no journal handle, one `proj.apply`).
+    ("tortoise/connectors/notion.py", "NotionConnector.ingest"):
+        ("exempt:no-journal-handle", 1),
+    # #18052: the Trello connector's projection fold — same class as
+    # notion/linear (bare projection, no journal handle, two `proj.apply`
+    # calls: the ObjectRegistered + EventRecorded pair).
+    ("tortoise/connectors/trello.py", "TrelloConnector.ingest"):
+        ("exempt:no-journal-handle", 2),
     ("tortoise/connectors/slack.py", "SlackConnector.ingest"):
         ("exempt:no-journal-handle", 1),
     ("tortoise/connectors/slack.py", "SlackConnector._fold_webhook_event"):
@@ -655,9 +665,12 @@ def test_connector_ingest_holds_no_journal_handle():
     module docstring's boundary.)"""
     from tortoise.connectors.github import GitHubConnector
     from tortoise.connectors.linear import LinearConnector
+    from tortoise.connectors.notion import NotionConnector
     from tortoise.connectors.slack import SlackConnector
+    from tortoise.connectors.trello import TrelloConnector
 
-    for cls in (GitHubConnector, LinearConnector, SlackConnector):
+    for cls in (GitHubConnector, LinearConnector, NotionConnector,
+                SlackConnector, TrelloConnector):
         params = list(inspect.signature(cls.ingest).parameters)
         assert params == ["self", "proj"], (
             f"{cls.__name__}.ingest now takes {params} — if a journal/sdk handle "
@@ -672,7 +685,9 @@ def test_connector_ingest_holds_no_journal_handle():
         # whack-a-mole; the handle itself is the boundary, so its mere use in
         # `ingest` is the reversal.
         source = inspect.getsource(cls.ingest)
-        assert "self.api" not in source, (
+        # `self.api\b`, not a bare substring: `self.api_key` is a credential
+        # attribute (#18082 NotionConnector), NOT the journal handle.
+        assert re.search(r"self\.api\b", source) is None, (
             f"{cls.__name__}.ingest now uses `self.api` (the journal handle) — "
             "its `exempt:no-journal-handle` reason has reversed and the "
             "connector-surface change must route `ingest` through the "

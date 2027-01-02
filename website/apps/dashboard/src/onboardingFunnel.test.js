@@ -286,7 +286,31 @@ test('OAuth callback retries transient telemetry refusals and logs final failure
   assert.equal(calls.length, 3)
 })
 
-test('OAuth callback retries a transient 504 and stops after a 204', async t => {
+for (const [status, retryAfter, delay] of [
+  [504, '1', 100],
+  [503, '1', 1000],
+  [503, undefined, 100],
+  [503, 'invalid', 100],
+  [503, '120', 2000],
+  [503, '0.01', 100],
+  [503, '-1', 100],
+  [503, '0', 100],
+  [503, ' ', 100],
+]) {
+  test(`OAuth callback retries ${status} with Retry-After ${retryAfter} after ${delay}ms`, async t => {
+    const waits = []
+    const timer = globalThis.setTimeout
+    t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+      if (ms === 4000) return timer(fn, ms, ...args)
+      waits.push(ms)
+      return timer(fn, 0, ...args)
+    })
+    await retryUntilSuccess(t, status, retryAfter)
+    assert.deepEqual(waits, [delay])
+  })
+}
+
+async function retryUntilSuccess(t, status, retryAfter) {
   const calls = []
   const pending = []
   const warnings = []
@@ -303,7 +327,6 @@ test('OAuth callback retries a transient 504 and stops after a 204', async t => 
       }
     },
   }
-  let status = 504
   t.mock.method(console, 'warn', (...args) => warnings.push(args.join(' ')))
   t.mock.method(globalThis, 'fetch', async (url) => {
     if (url.startsWith('https://auth.example/')) {
@@ -312,7 +335,8 @@ test('OAuth callback retries a transient 504 and stops after a 204', async t => 
     calls.push(url)
     const responseStatus = status
     status = 204
-    return new Response(null, { status: responseStatus })
+    const headers = retryAfter == null ? {} : { 'Retry-After': retryAfter }
+    return new Response(null, { status: responseStatus, headers })
   })
   await onRequestGet({
     request: new Request('https://app.example/auth/callback?code=code', {
@@ -330,7 +354,7 @@ test('OAuth callback retries a transient 504 and stops after a 204', async t => 
     'https://api.example/v1/onboarding/oauth-signup',
   ])
   assert.deepEqual(warnings, [])
-})
+}
 
 test('OAuth callback logs a non-retryable status without retrying', async t => {
   const calls = []

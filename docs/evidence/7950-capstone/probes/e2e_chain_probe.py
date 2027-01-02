@@ -212,6 +212,8 @@ RECORD_MIGRATIONS = [
     "20261230183000_record_memory_feedback_scores.sql",
     "20261231010000_record_outcome_sink_receipts.sql",
     "20261231165437_record_entity_trgm.sql",
+    "20270102010000_record_skos_legacy_kind_map_notion_18082.sql",
+    "20270102010001_record_skos_legacy_kind_map_trello_18052.sql",
 ]
 DSN = os.environ.get(
     "CAPSTONE_PG_DSN", "postgresql://postgres:cap@127.0.0.1:15499/capstone")

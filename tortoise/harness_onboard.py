@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import mcp_selfcheck
+from .mcp_selfcheck import HARNESS_ALIASES as HARNESS_ALIASES
+from .mcp_selfcheck import canonical_harness as canonical_harness
 
 #: The hosted default the repo's own `.mcp.json` already documents. A caller that
 #: self-hosts passes `--url`; the bridge takes over `api_url` from a stored
@@ -109,23 +111,6 @@ MCP_ONLY_HARNESSES: frozenset[str] = frozenset({
 
 BEGIN_MARK = "<!-- tortoise:mcp-first:begin v1 -->"
 END_MARK = "<!-- tortoise:mcp-first:end -->"
-
-#: `--harness` values that are ALIASES of a canonical harness. `claude-code` is
-#: advertised by the CLI and resolves the same config/instruction files as
-#: `claude`, but `CAPTURE_SEAM` has no `claude-code` key — so looking the seam up
-#: with the raw value refused a seam that is exactly the right artifact
-#: ("no capture/recall seam for 'claude-code'"), installed no hooks, and still
-#: exited 0. Normalising ONCE here keeps the alias from being a special case at
-#: every lookup.
-HARNESS_ALIASES: dict[str, str] = {
-    "claude-code": "claude",
-    "github-copilot": "copilot",
-    "copilot-cli": "copilot",
-    "copilot-vscode": "copilot",
-    "gemini-cli": "gemini",
-    "kilo": "kilocode",
-    "kilo-code": "kilocode",
-}
 
 #: The harnesses with a loader that has a lifecycle tier — a server is either
 #: connected at SESSION START or held behind a manual load call. Exactly one of the
@@ -469,10 +454,6 @@ def _carry_tier_fields(out: InstallResult, harness: str, path: Path,
                 f"(#14897)"
                 + (" (planned)" if dry_run else ""))
 
-
-def canonical_harness(harness: str) -> str:
-    """The harness key the seam/version tables are keyed by."""
-    return HARNESS_ALIASES.get(harness, harness)
 
 #: THE TWO SENTENCES (#14607 part B), plus the one command that makes them
 #: actionable. Wording is the issue's own; the fix line is the AX admission test
