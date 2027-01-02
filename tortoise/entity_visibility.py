@@ -250,11 +250,17 @@ def parse_external_id_sources(raw: object) -> list[dict[str, Any]]:
 
 
 def alias_source_map(raw: object) -> dict[str, list[str]]:
+    from .journal_fold import _writable_id_value
+
     out: dict[str, list[str]] = {}
     for rec in parse_alias_sources(raw):
+        if not _writable_id_value(rec["alias"]):
+            continue
         key = _alias_key(rec["alias"])
         if key:
-            out[key] = list(rec.get("sources") or [])
+            # Dropping just one unreadable ID could make a mixed source public.
+            ids = rec["sources"]
+            out[key] = ids if all(map(_writable_id_value, ids)) else []
     return out
 
 
@@ -395,6 +401,57 @@ def encode_alias_sources(records: Sequence[Mapping[str, Any]]) -> str:
         {"alias": rec.get("alias"), "sources": list(rec.get("sources") or [])}
         for rec in records
     ])
+
+
+def subject_alias_candidates(incoming: Mapping) -> tuple[list[str], str | None]:
+    """Return admitted spellings and the stored lookup spelling to retire, if any."""
+    from .alias_policy import MAX_ENTITY_ALIASES, normalize_entity_aliases
+
+    # Reserve one slot for the surviving name, known only under the PostgreSQL row lock.
+    candidates = normalize_entity_aliases(
+        incoming["aliases"], filter_generic=False, limit=MAX_ENTITY_ALIASES + 1,
+    )
+    # Bundle registration consumes the alias used as the incoming name. Explicitly
+    # restating it as an alias preserves its original spelling and source instead.
+    key = alias_key(incoming.get("name"))
+    return candidates, None if any(alias_key(a) == key for a in candidates) else key
+
+
+def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
+    """Fold a registration's aliases and their source records as one unit."""
+    from .alias_policy import derive_alias_text, union_entity_aliases
+
+    if not incoming.get("aliases"):
+        return {}
+    stored = existing.get("aliases")
+    if isinstance(stored, str):
+        stored = [stored]
+    elif not isinstance(stored, (list, tuple, set)):
+        stored = []
+    candidates, retired = subject_alias_candidates(incoming)
+    aliases = union_entity_aliases(
+        [a for a in stored if isinstance(a, str) and alias_key(a) != retired],
+        candidates, canonical_name=existing.get("name") or incoming.get("name"),
+        filter_generic=False,
+    )
+    known = {alias_key(a) for a in stored if isinstance(a, str)}
+    if not aliases and (retired is None or retired not in known):
+        return {}
+    # A repeated spelling cannot replace private provenance or supply a
+    # missing source for a legacy alias under a more permissive scope.
+    old = alias_source_map(existing.get(ALIAS_SOURCE_PROP))
+    new = alias_source_map(incoming.get(ALIAS_SOURCE_PROP))
+    records = []
+    for alias in aliases:
+        key = alias_key(alias)
+        sources = old if key in known else new
+        if key in sources:
+            records.append({"alias": alias, "sources": sources[key]})
+    return {
+        "aliases": aliases,
+        "_aliasText": derive_alias_text(aliases) or "",
+        ALIAS_SOURCE_PROP: encode_alias_sources(records),
+    }
 
 
 def encode_external_id_sources(records: Sequence[Mapping[str, Any]]) -> str:

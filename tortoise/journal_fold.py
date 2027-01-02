@@ -75,6 +75,44 @@ def normalize_event(ev: Any) -> dict:
     return ev
 
 
+def valid_subject_name(name: object) -> bool:
+    if not isinstance(name, str):
+        return False
+    # Validate the string content that JSON persists, even for str subclasses.
+    name = str.__str__(name)
+    return bool(name.strip()) and _writable_id_value(name)
+
+
+def require_subject_name(name: object) -> None:
+    """Live registrations must fail before emitting a record replay would ignore."""
+    if not valid_subject_name(name):
+        raise ValueError("name must be a non-empty string")
+
+
+def subject_registration_props(existing: dict | None, incoming: dict) -> dict:
+    """Return the SubjectAdded patch. Only EntityMutated can rename or restatus."""
+    from .entity_visibility import subject_alias_props
+
+    props = dict(incoming)
+    if existing is not None:
+        # Absence at birth also latches: absent status reads as live.
+        props.pop("status", None)
+        # A registration can set or refresh a vector only for the surviving name,
+        # and a missing/null incoming vector never erases an established one.
+        if incoming.get("embedding") is None or (
+            existing.get("name") is not None and incoming.get("name") != existing["name"]
+        ):
+            props.pop("embedding", None)
+        for key in ("name", "canonical_name"):
+            if existing.get(key) is not None:
+                props.pop(key, None)
+    for key in ("aliases", "aliasSources", "_aliasText"):
+        props.pop(key, None)
+    # Preserve explicit empty values when registration retires the final alias.
+    props.update(subject_alias_props(existing or {}, incoming))
+    return props
+
+
 def _norm_rel(rel: str) -> str:
     """Canonical relation name: the legacy ``uses`` alias is ``access``."""
     return "access" if rel == "uses" else rel
@@ -953,6 +991,9 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
     ev = normalize_event(raw_event)
     etype = raw_event.get("type") or ev.get("type")
 
+    if etype == "SubjectAdded" and not valid_subject_name(ev.get("name")):
+        return state
+
     # 1. Historical live-token model + alias-owner recording at journal seq.
     _update_live_for_event(state, raw_event, ev, etype)
     if etype in ("DirectEdgeCreated", "DirectEdgeDeleted", "DirectEdgeRepoint"):
@@ -1120,9 +1161,10 @@ def reduce_event(state: JournalFoldState, raw_event: Any, seq: int = 0) -> Journ
             props = {k: v for k, v in ev.items()
                      if k not in envelope and k != "id"}
             props["id"] = sid
+            existing = state.typed_nodes.get(("Subject", sid))
             state._merge_node(
-                sid, "Subject", props,
-                birth_seq=seq if ("Subject", sid) not in state.typed_nodes else None)
+                sid, "Subject", subject_registration_props(existing, props),
+                birth_seq=seq if existing is None else None)
     elif etype == "EventRecorded":
         src_ev = (ev.get("event")
                   if isinstance(ev.get("event"), dict) else ev)

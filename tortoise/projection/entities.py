@@ -2801,7 +2801,7 @@ class _EntityHandlers:
         # below (never by the raw extra-props lane), so a replay restores the
         # exact array the live write unioned. `_aliasText` is the derived flat
         # mirror RediSearch can index (#5444); it is never caller-supplied.
-        "aliases", "_aliasText",
+        "aliases", "_aliasText", "aliasSources",
         "kindConceptId", "kind_concept_id",
     })
     _OBJECT_HANDLED: frozenset = frozenset({
@@ -6438,28 +6438,27 @@ class _EntityHandlers:
         incoming = ev.get("aliases")
         if not incoming:
             return
-        name = str(ev.get("name") or "")
-        existing_rows = self._ro_query(
-            f"MATCH (n:{label} {{id: $id}}) RETURN n.aliases",
-            params={"id": node_id},
-        ).result_set
-        existing = existing_rows[0][0] if existing_rows else None
-        aliases = union_entity_aliases(
-            existing, incoming, canonical_name=name, filter_generic=False)
-        if not aliases:
-            return
-        # The WRITE goes through the layer's own extra-props lane rather than a
-        # second hand-rolled `SET`: it is the projection's one home for writing
-        # props the fold does not declare, and a private `SET` here would be a
-        # second writer of the same rule (and an untyped receiver the
-        # `sdk_privatise` ratchet counts). `aliases`/`_aliasText` are neither
-        # meta nor handled keys, and a list of strings is persistable, so the
-        # lane writes exactly the two names this rule owns.
-        self._persist_extra_props(
-            f"MATCH (n:{label} {{id: $id}})", {"id": node_id},
-            {"aliases": aliases,
-             "_aliasText": derive_alias_text(aliases)},
-            frozenset())
+        match = f"MATCH (n:{label} {{id: $id}})"
+        params = {"id": node_id}
+        if label == "Subject":
+            from tortoise.entity_visibility import subject_alias_props
+
+            rows = self._ro_query(
+                match + " RETURN n.name, n.aliases, n.aliasSources", params=params,
+            ).result_set
+            if not rows:
+                return
+            name, aliases, sources = rows[0]
+            props = subject_alias_props(
+                {"name": name, "aliases": aliases, "aliasSources": sources}, ev)
+        else:
+            rows = self._ro_query(match + " RETURN n.aliases", params=params).result_set
+            aliases = union_entity_aliases(
+                rows[0][0] if rows else None, incoming,
+                canonical_name=str(ev.get("name") or ""), filter_generic=False)
+            props = {"aliases": aliases, "_aliasText": derive_alias_text(aliases)}
+        if props and (label == "Subject" or props.get("aliases")):
+            self._persist_extra_props(match, params, props, frozenset())
 
     def _upsert_subject(self, ev: dict) -> None:
         """MERGE the Subject by its opaque ``id``; ``name`` is a property."""
@@ -6477,7 +6476,9 @@ class _EntityHandlers:
         if not _writable_id(sid):
             _log_identity_skip("Subject", sid, "id (MERGE key)")
             return
-        if not _writable_id(name):
+        from tortoise.journal_fold import valid_subject_name
+
+        if not valid_subject_name(name):
             _log_identity_skip("Subject", name, "name")
             return
         # Compute embedding for Subject name (#7845)
@@ -6613,6 +6614,18 @@ class _EntityHandlers:
             _embed_key_guard.acquire()
         try:
             if _writes_embedding:
+                # Decide before claiming a generation or clearing a vector.
+                # MERGE preserves even a legacy empty string; only null adopts a name.
+                # A matching surviving name still lands refreshed vectors (#4524).
+                rows = self.g.query(
+                    "MATCH (s:Subject {id:$key}) "
+                    "WHERE s.name IS NOT NULL AND s.name <> $name RETURN s.id",
+                    params={"key": sid, "name": name},
+                ).result_set
+                if rows:
+                    embedding = None
+                    _deferred_text = None
+            if embedding is not None or _deferred_text is not None:
                 # Claim the write token BEFORE the clear/MERGE: any older
                 # deferred landing then sees a newer token and skips, and the
                 # claim and landing's check+write share the per-key lock.

@@ -1729,6 +1729,115 @@ rp.replay_plan([{"type": "PointTeleported", "id": "p1"}], org_id="o", graph_id="
   process.exit(1);
 }
 
+// The skipped pgvector migration also adds the JSONB input column. Provide
+// just that column inside this rollback so WASM executes the same upsert.
+try {
+  await db.exec(`
+    BEGIN;
+    ALTER TABLE public.subject ADD COLUMN IF NOT EXISTS embedding jsonb;
+    INSERT INTO public.organizations (id, name, graph_name)
+      VALUES ('alias-org', 'alias-org', 'org_alias-org');
+    INSERT INTO public.graphs (id, org_id, name, namespace)
+      VALUES ('alias-graph', 'alias-org', 'alias-graph', 'org_alias-org_alias-graph');
+  `);
+  const plan = JSON.parse(execFileSync('python3', ['-c', `
+import json
+import unicodedata
+from tortoise.entity_visibility import encode_alias_sources
+from tortoise.record_projection import replay_plan, to_dollar_placeholders
+
+records, derived = [], {}
+variants = ["Block \\U0001ccd6", "q\\u0301\\U000113ce", "\\U000105d2\\u0307"]
+for key, second_name, initial, later in [
+    ("keep", "River", [1, 0], None), ("refresh", "River", [1, 0], [0, 1]),
+    ("fill", "River", None, [1, 0]), ("reject", "Ocean", None, [0, 1]),
+    ("retain", "Ocean", [1, 0], [0, 1]),
+]:
+    for name, vector, source, aliases in [
+        ("River", initial, "first", ["Team ➊.", "Group Ⅱ.", "Room ².", "The\\u00a0東.", "Cafe\\u0301.", "#➋", *variants]),
+        (second_name, later, "second", ["Team ➊", "Group II", "Room 2", "東", "Café", "➋",
+                                        *(unicodedata.normalize("NFKC", s) for s in variants), "Delta"]),
+    ]:
+        if vector:
+            derived[len(records)] = {"embedding": vector + [0] * 382}
+        records.append(dict(type="SubjectAdded", id=key, name=name, aliases=aliases,
+            ts="2026-12-01T00:00:00Z", aliasSources=encode_alias_sources([
+                dict(alias=a, sources=[source]) for a in aliases])))
+        if source == "first" and key == "keep":
+            records.append(dict(type="EntityMutated", id=key, label="Subject", op="revise",
+                ts=records[-1]["ts"], state={"aliasSources": "\\u00a0\\x1c" + records[-1]["aliasSources"] + "\\x85\\u2003"}))
+first = dict(type="SubjectAdded", id="scalar", name="River", ts="2026-12-01T00:00:00Z")
+records.extend([first,
+    dict(type="EntityMutated", id="scalar", label="Subject", op="revise", ts=first["ts"], state={"aliases": 7}),
+    dict(first, aliases=["Brook"], aliasSources=encode_alias_sources([dict(alias="Brook", sources=["first"])]))])
+for key, aliases, encoded in [
+    ("orphan", 7, '{"Brook":["first"]}'),
+    ("duplicate", ["Brook"], '{"Brook":["x"],"The Brook":["second"],"Brook":["first"]}'),
+    ("escaped", ["Ｂrook", "Sea"], r'{"Brook":["first","\\u0000"],"\\ud800":["x"],"Sea":["first"]}'),
+]:
+    records.extend([dict(first, id=key),
+        dict(type="EntityMutated", id=key, label="Subject", op="revise", ts=first["ts"],
+             state={"aliases": aliases, "aliasSources": encoded}),
+        dict(first, id=key, aliases=["Brook"], aliasSources="[]")])
+ann = dict(first, id="retire", name="Ann", aliases=["annie"], aliasSources=encode_alias_sources([
+    dict(alias="annie", sources=["first"])]))
+records.extend([ann, dict(ann, name="Annie", aliases=[]), dict(ann, name="Annie", aliases=["ANN"])])
+plan = replay_plan(records, org_id="alias-org", graph_id="alias-graph", derived=derived)
+print(json.dumps([to_dollar_placeholders(s) for s in plan], ensure_ascii=False))
+`], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
+  for (const [sql, params] of plan) await db.query(sql, params);
+  const { rows } = await db.query(`
+    SELECT node_key, name, props, embedding FROM public.subject WHERE org_id = 'alias-org'
+  `);
+  execFileSync('python3', ['-c', `
+import json, sys
+from tortoise.entity_visibility import filter_scoped_entity_payload
+
+rows = json.load(sys.stdin)
+assert {r["node_key"] for r in rows} == {
+    "keep", "refresh", "fill", "reject", "retain", "scalar", "orphan", "duplicate", "escaped", "retire",
+}
+for row in rows:
+    if row["node_key"] == "retire":
+        assert row["name"] == "Ann"
+        props = row["props"]
+        assert (props["aliases"], props["_aliasText"], props["aliasSources"]) == ([], "", "[]")
+        continue
+    assert row["name"] == "River"
+    props = row["props"]
+    if row["node_key"] in {"orphan", "duplicate", "escaped"}:
+        escaped = row["node_key"] == "escaped"
+        assert props["aliases"] == (["Ｂrook", "Sea"] if escaped else ["Brook"]), props
+        assert filter_scoped_entity_payload(props, visible_ids={"first"})["aliases"] == (["Sea"] if escaped else [])
+        if row["node_key"] == "orphan":
+            assert props["aliasSources"] == "[]"
+        if row["node_key"] == "duplicate":
+            assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == ["Brook"]
+        continue
+    if row["node_key"] == "scalar":
+        assert props["aliases"] == ["Brook"] and props["_aliasText"] == "Brook", props
+        original, added = ["Brook"], []
+    else:
+        expected_vec = (
+            None if row["node_key"] == "reject"
+            else [0, 1] + [0] * 382 if row["node_key"] == "refresh"
+            else [1, 0] + [0] * 382
+        )
+        assert row["embedding"] == expected_vec, (row["node_key"], row["embedding"])
+        original = ["Team ➊.", "Group Ⅱ.", "Room ².", "The 東.", "Cafe\\u0301.", "#➋",
+                    "Block \\U0001ccd6", "q\\u0301\\U000113ce", "\\U000105d2\\u0307"]
+        added = ["Delta"]
+    assert props["aliases"] == original + added, props
+    assert filter_scoped_entity_payload(props, visible_ids={"first"})["aliases"] == original, props
+    assert filter_scoped_entity_payload(props, visible_ids={"second"})["aliases"] == added, props
+`], { cwd: REPO_ROOT, input: JSON.stringify(rows) });
+  await db.exec('ROLLBACK');
+  console.log('✓ Subject re-mentions preserve Unicode alias scope and surviving vectors');
+} catch (e) {
+  console.error(`✗ Subject re-mention replay failed: ${e.message}`);
+  process.exit(1);
+}
+
 // ── #16015: a replay that OMITS `behavior` must not wipe what is stored ─────
 //
 // `public.concept.behavior` is `NOT NULL DEFAULT '{}'`, so a replay always binds a
@@ -1946,7 +2055,22 @@ try {
     target_label: 'Subject',
   });
   const segment = join(tmpdir(), `9553c4-${process.pid}.jsonl`);
-  writeFileSync(segment, `${pointRecord}\n${subjectRecord}\n${descriptor}\n`);
+  const subject = JSON.parse(subjectRecord);
+  const mention = (name, aliases, sources, event_id) => JSON.stringify({
+    ...subject, name, aliases, event_id, aliasSources: JSON.stringify(sources),
+  });
+  const brook = { alias: 'Brook', sources: ['first'] };
+  const sea = { alias: 'Sea', sources: ['second'] };
+  writeFileSync(segment, [
+    pointRecord,
+    mention(null, ['Ghost'], [], 'missing-name'),
+    mention('  ', ['Ghost'], [], 'blank-name'),
+    mention(subject.name, ['Brook', 'Legacy'], [brook], subject.event_id),
+    mention('Ocean', ['TEAM-X', 'BROOK', 'Legacy', 'Sea'], [
+      { alias: 'BROOK', sources: ['second'] }, { alias: 'Legacy', sources: ['second'] }, sea,
+    ], 'second-mention'),
+    descriptor,
+  ].join('\n') + '\n');
   const emitted = JSON.parse(execFileSync(
     'python3',
     ['-c', PROJECTION_PY, join(REPO_ROOT, 'tortoise', 'record_projection.py'),
@@ -2011,12 +2135,18 @@ try {
   }
   unlinkSync(segment);
   const named = await db.query(
-    `SELECT name FROM public.subject
+    `SELECT name, props FROM public.subject
       WHERE org_id = $1 AND graph_id = $2 AND node_key = 'sub1'`, tenant);
   if (named.rows[0]?.name !== 'team-x') {
     throw new Error(
       'the Subject row keyed by sub1 does not carry name=team-x — the name '
       + `column is what keeps the name addressable after the key move (#9881): ${JSON.stringify(named.rows)}`);
+  }
+  const props = named.rows[0].props;
+  if (JSON.stringify(props.aliases) !== JSON.stringify(['Brook', 'Legacy', 'Sea'])
+      || props._aliasText !== 'Brook Legacy Sea'
+      || props.aliasSources !== JSON.stringify([brook, sea])) {
+    throw new Error(`Subject alias replay changed spelling or provenance: ${JSON.stringify(props)}`);
   }
   console.log('✓ #9553: a structural `ownedBy` edge lands one `relation` row '
     + '(Point/p1 -> Subject/sub1, the Subject filed by its ID with the name kept '

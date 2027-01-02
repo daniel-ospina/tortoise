@@ -5279,6 +5279,7 @@ jobs:
             tests/test_16222_session_membership.py \
             tests/test_16303_corrects_table_restore.py \
             tests/test_16304_record_repeat_preserves_content.py \
+            tests/test_subject_remention.py::test_postgres_subject_remention \
             tests/test_16310_record_repeat_preserves_created_at.py \
             tests/test_16311_record_source_list_types.py \
             tests/test_16333_record_document_omit_preserves_fields.py \

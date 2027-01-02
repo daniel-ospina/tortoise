@@ -23023,11 +23023,12 @@ class TortoiseSDK:
                     _key = ("Subject", sid)
                     _props = {k: v for k, v in ev.items()
                               if k not in _envelope and v is not None}
-                    _props.setdefault("id", sid)
-                    replayed[_key] = (
-                        {**replayed[_key], **_props}
-                        if _key in replayed else dict(_props)
-                    )
+                    from .journal_fold import subject_registration_props, valid_subject_name
+
+                    if not valid_subject_name(ev.get("name")):
+                        continue
+                    patch = subject_registration_props(replayed.get(_key), _props)
+                    replayed.setdefault(_key, {}).update(patch)
             elif etype == "EventRecorded":
                 if "Event" not in label_set:
                     continue
@@ -26077,6 +26078,15 @@ class TortoiseSDK:
             if etype == create_type:
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
+                    if label == "Subject":
+                        from .journal_fold import subject_registration_props, valid_subject_name
+
+                        if not valid_subject_name(ev.get("name")):
+                            continue
+                        fields = {k: ev[k] for k in ("name", "canonical_name", "status") if k in ev}
+                        patch = subject_registration_props(nodes.get(nid), fields)
+                        nodes.setdefault(nid, {}).update(patch)
+                        continue
                     prev = dict(nodes.get(nid) or {})
                     if ev.get("name"):
                         prev["name"] = ev["name"]
@@ -54296,13 +54306,18 @@ class TortoiseSDK:
                             )
                     if incoming_aliases:
                         _prev_al = ent_aliases.get(write_tok)
-                        _merged_al = union_entity_aliases(
-                            _prev_al,
-                            incoming_aliases,
-                            canonical_name=name,
-                            filter_generic=False,
-                        )
-                        if _merged_al:
+                        if ent_label == "Subject":
+                            from .entity_visibility import subject_alias_props
+
+                            _merged_al = subject_alias_props(
+                                {"name": ent_stored_name.get(write_tok), "aliases": _prev_al},
+                                {"name": name, "aliases": incoming_aliases},
+                            ).get("aliases")
+                        else:
+                            _merged_al = union_entity_aliases(
+                                _prev_al, incoming_aliases, canonical_name=name, filter_generic=False,
+                            )
+                        if _merged_al or (ent_label == "Subject" and _merged_al == []):
                             if isinstance(_prev_al, (list, tuple)):
                                 for _old_a in _prev_al:
                                     if isinstance(_old_a, str):
@@ -89548,6 +89563,13 @@ class TortoiseSDK:
             t, props, _guard, _layer_note, _source_spec, _source_gap, _source_envelope_applied
         )
         if t == "subject":
+            from .journal_fold import require_subject_name
+
+            require_subject_name(name)
+            # JSON can render several distinct keys as the same name.
+            for key, value in _raw_items(props):
+                if _matching_name(key, ("name",)):
+                    require_subject_name(value)
             # #12047: a role Subject may DECLARE who holds it. The prop is a write
             # SHORTHAND for the sanctioned ``holdsRole`` edge (ONTOLOGY §3.6 —
             # deliberately distinct from ``memberOf``, ``:206``), following the

@@ -153,9 +153,12 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 import weakref
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
+from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -5759,6 +5762,252 @@ def _pg_analytic_event_sql(
     return (stale_or_resurrect, merged_props_sql, is_analytic)
 
 
+@cache
+def _unicode_nfkc_map() -> tuple[str, str]:
+    """PG16 knows Unicode 15. Unicode 16 added outlined ASCII letters and digits."""
+    outlined = "".join(map(chr, range(0x1CCD6, 0x1CCFA)))
+    return outlined, unicodedata.normalize("NFKC", outlined)
+
+
+@cache
+def _unicode_composition_data() -> tuple[str, str, str, str, str]:
+    """Supplement PG16 only for scripts with new Unicode 16 marks or compositions."""
+    # Arabic, Todhri, Garay, Tulu-Tigalari, Gurung Khema, Kirat Rai and Ol Onal.
+    newer = (
+        "\u0897\U000105c0-\U000105ff\U00010d69-\U00010d6d"
+        "\U00011380-\U000113ff\U00016100-\U00016139"
+        "\U00016d40-\U00016d7f\U0001e5ee\U0001e5ef"
+    )
+    if not unicodedata.combining("\U000113ce"):
+        return "(?!)", "", "", "{}", "{}"
+
+    is_new = re.compile(f"[{newer}]").fullmatch
+    marks, classes, decompositions, pairs = [], [], {}, {}
+    for ch in map(chr, range(128, 0x110000)):
+        if cc := unicodedata.combining(ch):
+            # Parallel strings let translate() look up a class without parsing JSON.
+            marks.append(ch)
+            classes.append(chr(cc))
+        if not is_new(ch):
+            continue
+        decomposition = unicodedata.decomposition(ch)
+        if decomposition and not decomposition.startswith("<"):
+            decompositions[ch] = unicodedata.normalize("NFD", ch)
+            pair = "".join(chr(int(code, 16)) for code in decomposition.split())
+            if len(pair) == 2 and unicodedata.normalize("NFC", pair) == ch:
+                pairs[pair] = ch
+    return (
+        f"[{newer}]", "".join(marks), "".join(classes),
+        json.dumps(decompositions, ensure_ascii=False),
+        json.dumps(pairs, ensure_ascii=False),
+    )
+
+
+@cache
+def _unicode_casefold_map() -> tuple[str, str, str]:
+    """Avoid locale-sensitive lower(). Only expansions need a JSON lookup."""
+    simple, expansions = {}, {}
+    for ch in map(chr, range(0x110000)):
+        folded = ch.casefold()
+        if folded != ch:
+            (simple if len(folded) == 1 else expansions)[ch] = folded
+    return (
+        "".join(simple), "".join(simple.values()),
+        json.dumps(expansions, ensure_ascii=False, separators=(",", ":")),
+    )
+
+
+@cache
+def _unicode_alias_classes() -> tuple[str, str]:
+    """Compact PostgreSQL bracket ranges for Python's alphanumerics and whitespace."""
+    def ranges(matches: Callable[[str], bool]) -> str:
+        parts = []
+        for matched, run in groupby(map(chr, range(0x110000)), matches):
+            if matched:
+                span = "".join(run)
+                parts.append(span if len(span) == 1 else f"{span[0]}-{span[-1]}")
+        return "".join(parts)
+
+    return ranges(str.isalnum), ranges(str.isspace)
+
+
+def _subject_alias_merge(record: Mapping) -> _SqlExpr:
+    """Bind admitted spellings before conflict resolution, including the incoming name.
+
+    The surviving name is only known under the row lock. One extra candidate
+    allows for removing that name before applying the alias limit. Keep each
+    source record with its spelling so a duplicate cannot grant visibility.
+    """
+    from tortoise.alias_policy import (
+        MAX_ENTITY_ALIAS_CHARS,
+        MAX_ENTITY_ALIAS_WORDS,
+        MAX_ENTITY_ALIASES,
+    )
+    from tortoise.entity_visibility import alias_key, alias_source_map, subject_alias_candidates
+
+    sources = alias_source_map(record.get("aliasSources"))
+    admitted, retired = subject_alias_candidates(record)
+    candidates = []
+    for alias in admitted:
+        candidates.append([alias, sources.get(alias_key(alias))])
+    alnum, whitespace = _unicode_alias_classes()
+    ws = "[" + "".join(rf"\u{ord(ch):04x}" if ch != "-" else ch for ch in whitespace) + "]"
+    # Fold source spellings with the same key as the aliases. Keep them
+    # outside the winners so unattached provenance never admits an alias.
+    sql = rf"""(
+        WITH raw_sources AS (
+            SELECT regexp_replace(subject.props->>'aliasSources', '^{ws}+|{ws}+$', '', 'g') AS raw
+        ), stored AS (
+            -- json_each decodes even unrelated strings. Reserve "" for an
+            -- unrepresentable token; a real empty ID trims away like a space.
+            SELECT CASE WHEN raw IS JSON AND raw ~ '\\u|""' THEN (
+                SELECT string_agg(CASE
+                    WHEN token[1] = '""' THEN '" "'
+                    WHEN left(token[1], 1) = '"' AND NOT pg_input_is_valid(token[1], 'jsonb')
+                        THEN '""'
+                    ELSE token[1] END, '' ORDER BY pos)
+                FROM regexp_matches(raw, '"(?:[^"\\]|\\.)*"|[^"]+', 'g')
+                    WITH ORDINALITY tokens(token, pos)
+            ) ELSE raw END AS encoded FROM raw_sources
+        ), source_map AS (
+            -- json.loads replaces a duplicate value without moving the key.
+            SELECT DISTINCT ON (key) key, value, min(ord) OVER (PARTITION BY key) AS first_ord
+            FROM stored, json_each(
+                CASE WHEN encoded IS JSON OBJECT THEN encoded::json ELSE '{{}}'::json END)
+                WITH ORDINALITY entries(key, value, ord)
+            ORDER BY key, ord DESC
+        ), source_records AS (
+            SELECT src, ord FROM stored, json_array_elements(
+                CASE WHEN encoded IS JSON ARRAY THEN encoded::json ELSE '[]'::json END)
+                WITH ORDINALITY records(src, ord)
+            UNION ALL
+            SELECT json_build_object('alias', key, 'sources', value), first_ord FROM source_map
+        ), stored_aliases AS (
+            SELECT ord,
+                   btrim(regexp_replace(item #>> '{{}}', '{ws}+', ' ', 'g')) AS spelling
+            FROM jsonb_array_elements(CASE jsonb_typeof(subject.props->'aliases')
+                WHEN 'array' THEN subject.props->'aliases'
+                WHEN 'string' THEN jsonb_build_array(subject.props->'aliases')
+                ELSE '[]'::jsonb END) WITH ORDINALITY a(item, ord)
+            WHERE jsonb_typeof(item) = 'string'
+        ), spellings AS (
+            SELECT 0 AS side, 0 AS ord, COALESCE(NULLIF(subject.name, ''), EXCLUDED.name) AS spelling,
+                   NULL::text AS provenance
+            UNION ALL
+            SELECT 1, ord, spelling, NULL FROM stored_aliases
+            UNION ALL
+            SELECT 2, ord, item->>0, item->>1
+            FROM json_array_elements(%s::json) WITH ORDINALITY incoming(item, ord)
+            UNION ALL
+            SELECT 3, ord, src->>'alias', (
+                SELECT CASE WHEN bool_or(value::text = '""') THEN '[]' ELSE
+                    COALESCE('[' || string_agg(to_json(trimmed.id)::text, ',' ORDER BY pos)
+                        FILTER (WHERE trimmed.id <> '') || ']', '[]') END
+                FROM json_array_elements(CASE json_typeof(ids)
+                    WHEN 'array' THEN ids WHEN 'string' THEN json_build_array(ids)
+                    ELSE '[]'::json END) WITH ORDINALITY ids_list(value, pos)
+                CROSS JOIN LATERAL (
+                    SELECT regexp_replace(value #>> '{{}}', '^{ws}+|{ws}+$', '', 'g') AS id
+                ) trimmed
+                WHERE json_typeof(value) = 'string')
+            FROM source_records
+            CROSS JOIN LATERAL (SELECT COALESCE(src->'sources', src->'scope_ids') AS ids) s
+            WHERE json_typeof(src->'alias') = 'string'
+        ), expanded AS (
+            SELECT *, CASE WHEN octet_length(spelling) = length(spelling)
+                           THEN '0-9A-Za-z' ELSE %s END AS alnum,
+                CASE WHEN octet_length(spelling) = length(spelling) THEN spelling
+                ELSE translate(translate(spelling, '‘’ʼ', repeat(chr(39), 3)), %s, %s)
+                END AS mapped
+            FROM spellings
+        ), composed AS MATERIALIZED (
+            SELECT *, normalize(mapped, NFKC) AS surface FROM expanded
+        ), normalized AS MATERIALIZED (
+            -- A mark unknown to PG16 can interrupt both ordering and composition.
+            -- Decompose again so it can move across an already composed accent.
+            SELECT *, btrim(regexp_replace(CASE WHEN octet_length(surface) = length(surface)
+                OR length(surface) < 2 OR surface COLLATE "C" !~ %s THEN surface ELSE (
+                WITH RECURSIVE letters AS (
+                    SELECT pos, sub, part, COALESCE(ascii(NULLIF(translate(part, %s, %s), part)), 0) AS cc
+                    FROM unnest(string_to_array(normalize(surface, NFD), NULL)) WITH ORDINALITY chars(ch, pos),
+                         unnest(string_to_array(COALESCE(%s::jsonb ->> ch, ch), NULL))
+                             WITH ORDINALITY parts(part, sub)
+                ), runs AS (
+                    SELECT *, count(*) FILTER (WHERE cc = 0) OVER (ORDER BY pos, sub) AS run
+                    FROM letters
+                ), ordered AS (
+                    SELECT part, cc, row_number() OVER (ORDER BY run, cc, pos, sub) AS idx FROM runs
+                ), compose(idx, prefix, starter, marks, last_cc) AS (
+                    SELECT 0::bigint, ''::text, ''::text, ''::text, 0
+                    UNION ALL
+                    SELECT o.idx,
+                        CASE WHEN joined IS NULL AND cc = 0 THEN prefix || starter || marks ELSE prefix END,
+                        COALESCE(joined, CASE WHEN cc = 0 THEN part ELSE starter END),
+                        CASE WHEN joined IS NOT NULL THEN marks WHEN cc = 0 THEN '' ELSE marks || part END,
+                        CASE WHEN joined IS NULL THEN cc ELSE last_cc END
+                    FROM compose c JOIN ordered o ON o.idx = c.idx + 1
+                    CROSS JOIN LATERAL (
+                        SELECT CASE WHEN starter <> '' AND (last_cc = 0 OR last_cc < cc)
+                            THEN COALESCE(%s::jsonb ->> (starter || part),
+                                CASE WHEN length(normalize(starter || part, NFC)) = 1
+                                    THEN normalize(starter || part, NFC) END) END AS joined
+                    ) pair
+                )
+                SELECT prefix || starter || marks FROM compose ORDER BY idx DESC LIMIT 1
+            ) END, '{ws}+', ' ', 'g')) AS nfkc FROM composed
+        ), folded AS MATERIALIZED (
+            -- All Python whitespace has already been collapsed to ASCII space.
+            SELECT *, '[' || alnum || '_]' AS word, '[' || alnum || ']' AS letter_or_number,
+                regexp_replace(btrim(CASE WHEN octet_length(nfkc) = length(nfkc)
+                THEN lower(nfkc COLLATE "C")
+                ELSE (SELECT string_agg(COALESCE(expansions ->> ch, ch), '' ORDER BY pos)
+                      FROM (SELECT translate(nfkc, %s, %s) AS simple, %s::jsonb AS expansions) translated,
+                           unnest(string_to_array(simple, NULL)) WITH ORDINALITY letters(ch, pos))
+                END) COLLATE "C", '^(?:(?:the|an|a)(?=[ _]) *)+', '') AS raw
+            FROM normalized
+        ), unhashed AS (
+            SELECT *, regexp_replace(raw, '^#+(?=' || word || ')', '') AS token FROM folded
+        ), separated AS (
+            SELECT *, btrim(regexp_replace(regexp_replace(token,
+                '(?<=' || word || ')\.|(?<=.)[-–—−](?=.)|^[-–—−](?!' || letter_or_number ||
+                ')|(?<!' || letter_or_number || ')[-–—−]$', ' ', 'g'),
+                $sep$[ _\\/,;:|&'"()\[\]{{}}<>@!?]+$sep$, ' ', 'g')) AS clean
+            FROM unhashed
+        ), keyed AS (
+            SELECT *, CASE WHEN clean ~ word THEN clean WHEN clean = '' THEN token ELSE raw END AS key
+            FROM separated
+        ), retirement AS (
+            SELECT %s::text AS key
+        ), winners AS (
+            SELECT DISTINCT ON (key) * FROM keyed
+            WHERE side IN (0, 2) OR (side = 1 AND key IS DISTINCT FROM (SELECT key FROM retirement)
+                AND length(spelling) BETWEEN 1 AND {MAX_ENTITY_ALIAS_CHARS}
+                AND regexp_count(spelling COLLATE "C", letter_or_number || '+') <= {MAX_ENTITY_ALIAS_WORDS})
+            ORDER BY key, side, ord
+        ), admitted AS (
+            -- Even filtered legacy spellings retain ownership of their sources.
+            SELECT *, CASE WHEN EXISTS (
+                SELECT 1 FROM keyed old WHERE old.side = 1 AND old.key = w.key
+            ) THEN (
+                SELECT src.provenance FROM keyed src WHERE src.side = 3 AND src.key = w.key
+                ORDER BY src.ord DESC LIMIT 1
+            ) ELSE provenance END AS sources
+            FROM winners w WHERE side > 0 ORDER BY side, ord LIMIT {MAX_ENTITY_ALIASES}
+        )
+        SELECT CASE WHEN count(*) = 0 AND NOT EXISTS (
+            SELECT 1 FROM keyed JOIN retirement USING (key) WHERE side = 1
+        ) THEN '{{}}'::jsonb ELSE jsonb_build_object(
+            'aliases', COALESCE(jsonb_agg(spelling ORDER BY side, ord), '[]'::jsonb),
+            '_aliasText', COALESCE(string_agg(spelling, ' ' ORDER BY side, ord), ''),
+            'aliasSources', '[' || COALESCE(string_agg(
+                '{{"alias":' || to_json(spelling)::text || ',"sources":' || sources || '}}',
+                ',' ORDER BY side, ord), '') || ']') END
+        FROM admitted
+    )"""
+    return _SqlExpr(sql, (json.dumps(candidates, ensure_ascii=False, separators=(",", ":")),
+                          alnum, *_unicode_nfkc_map(), *_unicode_composition_data(), *_unicode_casefold_map(), retired))
+
+
 def _upsert_statement(
     org_id: str,
     graph_id: str,
@@ -5770,6 +6019,7 @@ def _upsert_statement(
     insert_only: bool = False,
     skip_unbound: bool = False,
     document: bool = False,
+    subject_registration: Mapping | None = None,
     gate: _SqlExpr | None = None,
 ) -> Statement:
     columns = ["org_id", "graph_id", "node_label", "node_key", *col_values, "props"]
@@ -5856,6 +6106,13 @@ def _upsert_statement(
         )
 
     def assignment(column: str) -> str:
+        if subject_registration is not None and column == "name":
+            return "name = COALESCE(subject.name, EXCLUDED.name)"
+        if subject_registration is not None and column == "embedding":
+            return ("embedding = CASE "
+                    "WHEN subject.name IS NULL OR subject.name = EXCLUDED.name "
+                    "THEN COALESCE(EXCLUDED.embedding, subject.embedding) "
+                    "ELSE subject.embedding END")
         if node.table == "event" and _ev_stale_sql is not None:
             if column == "event_status" and _ev_is_analytic is not None:
                 return (
@@ -5928,20 +6185,28 @@ def _upsert_statement(
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
     if updates:
         updates += ", "
-    # ⛔ `||` is a MERGE, not a replace (a later partial carrier that omits a key
-    # keeps the earlier value) — and it is a merge over ALREADY-DECIDED values.
-    # #15708 considered unioning `aliases` here in SQL and rejected it: the array's
-    # contents are admitted, deduped and capped by `alias_policy` on the write, and
-    # `_aliasText`'s ORDER is part of its value, so a SQL-side union/re-derivation
-    # would be a SECOND implementation of the policy with a different ordering —
-    # live and replay would then disagree on the very property the record exists to
-    # reproduce. The union lives in the writer (`projection.entities`), which sees
-    # the stored array; this layer stores what it was given.
     merged = (
         _ev_merged_props
         if _ev_merged_props is not None
         else _merged_props(node.table, f"{node.table}.props || EXCLUDED.props", col_values, tail)
     )
+    if subject_registration is not None:
+        incoming = "EXCLUDED.props"
+        if "canonical_name" in tail:
+            incoming += (
+                " - CASE WHEN subject.props->>'canonical_name' IS NULL THEN ARRAY[]::text[] "
+                "ELSE ARRAY['canonical_name'] END"
+            )
+            merged = f"subject.props || ({incoming})"
+        if subject_registration.get("aliases"):
+            # Only the alias patch may replace stored fields. An empty patch is a no-op.
+            aliases = _subject_alias_merge(subject_registration)
+            merged = (
+                f"subject.props || ({incoming} - 'aliases' - 'aliasSources' - '_aliasText') "
+                f"|| {aliases.sql}"
+            )
+            params.extend(aliases.params)
+            param_columns.extend(["props"] * len(aliases.params))
     updates += f"props = {merged}"
     source = f"VALUES ({placeholders})"
     where: list[str] = []
@@ -11270,7 +11535,14 @@ def _declared_mutations(
         # resolve for that spelling. The label decides, exactly as the writer does.
         from tortoise.alias_policy import derive_alias_text
 
-        if "aliases" in props:
+        if record_type == "SubjectAdded":
+            from tortoise.journal_fold import subject_registration_props, valid_subject_name
+
+            if not valid_subject_name(props.get("name")):
+                return []
+
+            props = subject_registration_props(None, props)
+        elif "aliases" in props:
             _raw_aliases = props["aliases"]
             if node.label != "Point" and isinstance(_raw_aliases, str):
                 _raw_aliases = [_raw_aliases]
@@ -11562,6 +11834,7 @@ def _declared_mutations(
             tail, insert_only=_use_insert_only,
             skip_unbound=node.table == "source",
             document=record_type == "DocumentCreated",
+            subject_registration=record if record_type == "SubjectAdded" else None,
             gate=session_gate if node.table == "session" else None,
         )
         if _use_insert_only:

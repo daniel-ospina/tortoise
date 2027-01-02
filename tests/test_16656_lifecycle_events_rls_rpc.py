@@ -169,6 +169,7 @@ def test_16656_migration_hardened_five_invariants_and_index_predicate_parity() -
     expected_col_names = [
         col.strip().split(".")[-1].strip().lower()
         for col in rpc_select[len("SELECT "):].split(",")
+        if col.strip().startswith("e.")  # Only the RPC columns, excluding the joined journal name.
     ]
     returned_names = [
         part.strip().split()[0].lower()
@@ -388,7 +389,7 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
     assert len(diag_got) == 1
     assert diag_skew_conn.rollbacks == 0
     assert any(
-        "FROM public.journal_event" in s for s, _ in diag_skew_cur.executed
+        s.startswith(cp._LIFECYCLE_EVENTS_SQL) for s, _ in diag_skew_cur.executed
     ), "present psycopg2 Diagnostics must still take the migration-skew fallback"
 
     # 5. Fail-closed: 42501 MUST NOT fall back
@@ -405,7 +406,7 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
             targets=["Alpha"], target_ids=["obj-1"],
         )
     assert exc_info.value.pgcode == "42501"
-    assert not any("FROM public.journal_event" in s for s, _ in refused_cur.executed)
+    assert not any(s.startswith(cp._LIFECYCLE_EVENTS_SQL) for s, _ in refused_cur.executed)
 
     # 6. Unrelated 42883 MUST NOT fall back (including a 42883 raised INSIDE the
     #    RPC body, which psycopg2 reports with a PL/pgSQL CONTEXT line naming the
@@ -419,7 +420,7 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
             other_cur, org_id="org_a", graph_id="g1",
             targets=["Alpha"], target_ids=["obj-1"],
         )
-    assert not any("FROM public.journal_event" in s for s, _ in other_cur.executed)
+    assert not any(s.startswith(cp._LIFECYCLE_EVENTS_SQL) for s, _ in other_cur.executed)
 
     def _inside_rpc_42883(sql, params):
         context = (
@@ -439,7 +440,7 @@ def test_16656_lifecycle_events_rpc_dispatch_savepoint_fallback_and_fail_closed(
             targets=["Alpha"], target_ids=["obj-1"],
         )
     assert not any(
-        "FROM public.journal_event" in s for s, _ in inside_cur.executed
+        s.startswith(cp._LIFECYCLE_EVENTS_SQL) for s, _ in inside_cur.executed
     )
 
     # 7. Truncation guard still triggers when raw row count reaches `limit`
@@ -645,6 +646,13 @@ def test_16656_live_pg16_all_five_arms_indexed_under_rls_and_tenant_isolated() -
             #    and ZERO Seq Scan on public.journal_event.
             app_conn = psycopg2.connect(app_dsn)
             try:
+                # A fresh session has never defined the tenant setting, even as an empty string.
+                with app_conn.cursor() as unscoped:
+                    with pytest.raises(psycopg2.Error) as missing:
+                        unscoped.execute(cp._LIFECYCLE_EVENTS_RPC_SQL, (g1, batch_names, batch_ids, None))
+                    assert missing.value.pgcode == "42501"
+                app_conn.rollback()
+
                 def _flush_stats() -> tuple[dict[str, int], int]:
                     fc = app_conn.cursor()
                     fc.execute("SELECT pg_stat_force_next_flush()")
