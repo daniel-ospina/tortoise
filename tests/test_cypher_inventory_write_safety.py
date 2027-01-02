@@ -225,21 +225,40 @@ def test_a_HARDLINK_to_git_metadata_is_refused(scratch, capsys):
 
 
 def test_an_UPPERCASE_dot_GIT_component_is_refused(scratch, capsys):
-    """`.GIT/config` is the same directory on a case-insensitive filesystem (macOS default).
-
-    A round-3 reviewer found this arm missing: `part.lower() == ".git"` is what makes the
-    guard case-insensitive, and `grep -c '.GIT'` in the tool answered **0**, so reverting
-    `part.lower()` to `part` left every test green while re-opening the fail-open on every
-    case-insensitive checkout.
-    """
+    """On case-insensitive filesystems, git init already created the target."""
     repo = scratch
+    git_config = repo / ".git" / "config"
+    git_before = git_config.read_bytes()
     target = repo / ".GIT" / "config"
-    assert ".GIT" in target.parts and ".git" not in target.parts, (
-        "premise: the component is upper-case, so only a case-insensitive test sees it")
+    target_before = target.read_bytes() if target.exists() else None
+
     rc = census.main(["--render", ".GIT/config"])
-    assert rc == 2, (
-        f"a `.GIT` component is git metadata and must be refused — got {rc}")
-    assert not target.exists(), "the render created `.GIT/config`"
+
+    assert rc == 2
+    assert git_config.read_bytes() == git_before
+    if target_before is None:
+        assert not target.exists(), "the render created `.GIT/config`"
+    else:
+        assert target.read_bytes() == target_before
+    assert "GIT METADATA" in capsys.readouterr().err
+
+
+def test_pre_existing_UPPERCASE_dot_GIT_config_is_preserved(scratch, capsys):
+    """Exercise preservation even when .GIT and .git are distinct directories."""
+    repo = scratch
+    git_config = repo / ".git" / "config"
+    git_before = git_config.read_bytes()
+    target = repo / ".GIT" / "config"
+    if not target.exists():
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(b"existing config\n")
+    target_before = target.read_bytes()
+
+    rc = census.main(["--render", ".GIT/config"])
+
+    assert rc == 2
+    assert target.read_bytes() == target_before
+    assert git_config.read_bytes() == git_before
     assert "GIT METADATA" in capsys.readouterr().err
 
 
