@@ -1,31 +1,5 @@
-/* Tortoise consent manager — issues #658 / #736.
- *
- * Single consent state gating PostHog (deployed on the tortoise funnel
- * pages) and the Google Tag Manager container (GTM-WQR34GSC — the single
- * tag container for GA4 and, when their tags are added, X / LinkedIn).
- * GTM loads ONLY on "granted"; on decline/undecided it never loads, so no
- * ad/analytics tags can fire. The Meta Pixel loader is a dormant stub
- * (placeholder ID, fail-safe) until a real pixel ID exists.
- *
- * Fail-safe: with no real PostHog project key configured this module does
- * NOTHING — no network calls, no banner, no localStorage writes.
- *
- * Automated browsers (navigator.webdriver — Playwright/E2E) never get the
- * banner overlay, but consent-state handling and PostHog init run exactly
- * as in a real browser (PostHog still loads opted-out; no events until
- * consent) — keeps same-viewport and mocked-click tests stable.
- *
- * Consent flow (PostHog's documented CMP pattern — posthog.com/docs/privacy/data-collection):
- *   - posthog-js is ALWAYS loaded (so opted-out users are still counted as
- *     visits) but initialized with `opt_out_capturing_by_default: true` +
- *     `cookieless_mode: 'on_reject'` — nothing is captured and no cookies
- *     are set until the user consents.
- *   - Accept  -> posthog.opt_in_capturing()  (persisted via local_storage)
- *   - Decline -> posthog.opt_out_capturing() (stays opted out)
- *
- * US Cloud is used (owner decision 2026-08-08 — the controller is US-based);
- * the loader derives https://us-assets.i.posthog.com/static/array.js from the
- * api_host below.
+/* Analytics permission is local to this origin. No optional scripts before
+ * a grant. Advertising and session recording are outside this choice.
  */
 (function () {
   "use strict";
@@ -39,47 +13,47 @@
   var STORAGE_KEY = "tortoise_consent"; // "granted" | "denied" | absent = undecided
   var API_HOST = "https://us.i.posthog.com"; // US Cloud (default — region locked at project creation)
 
+  var memoryChoice;
   function readConsent() {
+    if (memoryChoice !== undefined) return memoryChoice;
     try {
-      return localStorage.getItem(STORAGE_KEY);
+      var value = localStorage.getItem(STORAGE_KEY);
+      return value === "granted" || value === "denied" ? value : null;
     } catch (e) {
       return null;
     }
   }
 
-  // Public getter for the GTM / Meta Pixel loaders — they must check
-  // `window.consentState() === "granted"` before loading.
-  window.consentState = function () {
-    return readConsent();
-  };
+  function remember(value) {
+    try {
+      localStorage.setItem(STORAGE_KEY, value);
+      memoryChoice = undefined;
+    } catch (e) {
+      // A blocked store limits the choice to this page. Never leave an
+      // earlier grant behind if the storage quota prevented withdrawal.
+      memoryChoice = value;
+      if (value === "denied") {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (ignored) {}
+      }
+    }
+  }
+
+  window.consentState = readConsent;
 
   // ── Fail-safe: no real key configured -> stay fully inert. ──────────────
   if (!POSTHOG_KEY || POSTHOG_KEY.indexOf("__") === 0) {
     return;
   }
 
-  var bannerRendered = false;
-
+  var choices;
+  var applied;
   function hideBanner() {
     var banner = document.getElementById("consent-banner");
-    if (banner) {
-      banner.parentNode && banner.parentNode.removeChild(banner);
-    }
-    bannerRendered = false;
+    if (banner) banner.remove();
+    choices.hidden = false;
   }
 
-  // ── Consent-decision seam (#13645) ──────────────────────────────────────
-  // PostHog is loaded opted OUT, so a page that captures on load loses the
-  // page view of every visitor who accepts the banner AFTER it ran — the
-  // funnel then shows clicks with no denominator, and a pre-consent beacon
-  // would be the privacy defect this module exists to prevent. A page cannot
-  // see the decision through `consentState()` alone (it is a poll), so emit
-  // it: `tortoise:consent` with `{ state: "granted" | "denied" }`, dispatched
-  // AFTER the opt-in/opt-out has been applied and after the consent-gated
-  // loaders have been activated. Listeners registered before this module runs
-  // (an inline page script, since this file is deferred) receive it, and the
-  // ALREADY-CONSENTED path at the bottom of `init()` emits it too, so a
-  // return visit is counted without a second decision.
+  // Funnel pages need the decision after opt-in, including on a return visit.
   function announceConsent(state) {
     try {
       window.dispatchEvent(new CustomEvent("tortoise:consent", { detail: { state: state } }));
@@ -89,63 +63,61 @@
   }
 
   function onAccept() {
-    try {
-      localStorage.setItem(STORAGE_KEY, "granted");
-    } catch (e) {
-      /* storage unavailable — proceed for this session */
+    if (applied === "granted") {
+      hideBanner();
+      choices.focus();
+      return;
     }
-    if (window.posthog && typeof window.posthog.opt_in_capturing === "function") {
-      window.posthog.opt_in_capturing();
-    }
-    hideBanner();
-    // Consent granted — activate the consent-gated GTM container + Meta
-    // loader too (GTM carries GA4; X/LinkedIn tags when they are added).
-    loadConsentedAnalytics();
-    announceConsent("granted");
+    remember("granted");
+    init();
+    // Return focus only when the visitor opened the controls in the footer.
+    if (reopened) choices.focus({ preventScroll: true });
   }
 
   function onDecline() {
-    try {
-      localStorage.setItem(STORAGE_KEY, "denied");
-    } catch (e) {
-      /* storage unavailable — proceed for this session */
-    }
-    if (window.posthog && typeof window.posthog.opt_out_capturing === "function") {
-      window.posthog.opt_out_capturing();
-    }
-    hideBanner();
-    announceConsent("denied");
+    remember("denied");
+    init();
+    if (reopened) choices.focus({ preventScroll: true });
   }
 
-  // Banner markup lives here (shared module) and is injected at runtime —
-  // site design tokens: --bg #060b14, --surface #0d1a2d, --accent #06b6d4,
-  // --text #cbd5e1, --text-dim #94a3b8, --border #1e293b, mono font.
-  function renderBanner() {
-    // Automated browsers (Playwright/E2E) never get the overlay — keeps
-    // same-viewport and mocked-click tests stable while real browsers do.
-    // Consent state + PostHog init stay intact (PostHog still loads
-    // opted-out; no events until consent).
-    if (navigator.webdriver) {
-      return;
-    }
-    if (bannerRendered || document.getElementById("consent-banner")) {
-      return;
-    }
+  function stopAnalytics() {
+    var client = window.posthog;
+    if (!client) return;
+    // Drop any queued opt-in and events if the SDK is still downloading.
+    if (Array.isArray(client)) client.length = 0;
+    try { client.opt_out_capturing(); } catch (e) { /* optional SDK */ }
+  }
+
+  function installControls() {
+    choices = document.createElement("button");
+    choices.id = "privacy-choices";
+    choices.type = "button";
+    choices.textContent = "Privacy choices";
+    choices.addEventListener("click", function () {
+      renderBanner(true);
+      document.getElementById("consent-decline").focus();
+    });
+    // Some pages hide their footer until the visitor completes a form.
+    var footer = document.querySelector(".footer-links, .footer-legal, footer");
+    (footer && footer.getClientRects().length ? footer : document.body).appendChild(choices);
     var style = document.createElement("style");
     style.id = "consent-banner-style";
     style.textContent =
+      "#privacy-choices{font:inherit;font-size:0.8rem;min-height:44px;background:none;border:0;color:inherit;" +
+      "text-decoration:underline;cursor:pointer;padding:0.5rem}" +
       "#consent-banner{position:fixed;left:0;right:0;bottom:0;z-index:9999;" +
       "background:#0d1a2d;border-top:1px solid #1e293b;padding:0.9rem 1.25rem;" +
       "font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,'Cascadia Code','Fira Code','JetBrains Mono',monospace;" +
       "font-size:0.8rem;color:#cbd5e1;box-shadow:0 -4px 24px rgba(0,0,0,0.45)}" +
+      "#consent-inline #consent-banner{position:static;padding:0.75rem;box-shadow:none}" +
       "#consent-banner:focus{outline:none}" +
       "#consent-banner .consent-banner-inner{display:flex;flex-wrap:wrap;align-items:center;" +
       "justify-content:space-between;gap:0.75rem 1.25rem;width:100%;margin:0 auto;max-width:72rem}" +
       "#consent-banner .consent-banner-text{margin:0;color:#94a3b8;line-height:1.5;max-width:38rem;flex:1 1 22rem}" +
       "#consent-banner .consent-banner-text a{color:#06b6d4;text-decoration:none}" +
       "#consent-banner .consent-banner-text a:hover{text-decoration:underline}" +
-      "#consent-banner .consent-banner-actions{display:flex;gap:0.6rem;flex-shrink:0;margin-left:auto}" +
-      "#consent-banner button{font-family:inherit;font-size:0.78rem;padding:0.45rem 1rem;" +
+      "#consent-banner .consent-banner-actions{display:flex;gap:0.6rem;flex-wrap:wrap;margin-left:auto}" +
+      "#consent-banner button{font-family:inherit;font-size:0.78rem;min-height:44px;padding:0.45rem 1rem;" +
       "border-radius:6px;cursor:pointer;border:1px solid #1e293b;background:transparent;" +
       "color:#cbd5e1;transition:border-color .15s,color .15s,background .15s}" +
       "#consent-banner .consent-accept{background:#06b6d4;border-color:#06b6d4;" +
@@ -153,23 +125,30 @@
       "#consent-banner .consent-accept:hover{background:#22d3ee;border-color:#22d3ee}" +
       "#consent-banner .consent-decline:hover{border-color:#94a3b8;color:#fff}";
 
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  var reopened = false;
+  function renderBanner(fromChoices) {
+    if (document.getElementById("consent-banner")) return;
+    reopened = !!fromChoices;
+    choices.hidden = true;
     var banner = document.createElement("div");
     banner.id = "consent-banner";
     banner.setAttribute("role", "dialog");
     banner.setAttribute("aria-label", "Cookie and analytics consent");
     banner.innerHTML =
       '<div class="consent-banner-inner">' +
-      '<p class="consent-banner-text">We use cookies and analytics to understand how the product is used ' +
-      'and improve it. See our <a href="https://premiselabs.co/privacy">Privacy Policy</a>.</p>' +
+      '<p class="consent-banner-text">Allow optional analytics? PostHog can count page visits on this site ' +
+      'to help us improve sign-up. You can change your mind anytime. See our <a href="https://premiselabs.co/privacy">Privacy Policy</a>.</p>' +
       '<div class="consent-banner-actions">' +
-      '<button type="button" id="consent-accept" class="consent-accept">Accept</button>' +
-      '<button type="button" id="consent-decline" class="consent-decline">Decline</button>' +
+      '<button type="button" id="consent-decline" class="consent-decline">' +
+      (applied === "granted" ? "Withdraw" : "Decline") + '</button>' +
+      '<button type="button" id="consent-accept" class="consent-accept">Allow analytics</button>' +
       "</div>" +
       "</div>";
 
-    (document.head || document.documentElement).appendChild(style);
-    document.body.appendChild(banner);
-    bannerRendered = true;
+    (document.getElementById("consent-inline") || document.body).appendChild(banner);
 
     var accept = document.getElementById("consent-accept");
     var decline = document.getElementById("consent-decline");
@@ -186,7 +165,12 @@
     banner.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         e.preventDefault();
-        onDecline();
+        if (applied === "granted") {
+          hideBanner();
+          choices.focus();
+        } else {
+          onDecline();
+        }
         return;
       }
       if (e.key !== "Tab") return;
@@ -233,7 +217,7 @@
         for (void 0 !== a ? u = e[a] = [] : a = "posthog", u.people = u.people || [],
           u.toString = function (t) { var e = "posthog"; return "posthog" !== a && (e += "." + a), t || (e + " (stub)"), e; },
           u.people.toString = function () { return u.toString(1) + ".people (stub)"; },
-          o = "init capture register register_once register_for_session unregister unregister_for_session " +
+          o = ("init capture register register_once register_for_session unregister unregister_for_session " +
             "getFeatureFlag getFeatureFlagResult isFeatureEnabled reloadFeatureFlags " +
             "updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSessionId " +
             "getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey getNextSurveyStep identify " +
@@ -242,7 +226,7 @@
             "get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording " +
             "sessionRecordingStarted captureException loadToolbar get_property getSessionProperty " +
             "createPersonProfile opt_in_capturing opt_out_capturing has_opted_in_capturing " +
-            "has_opted_out_capturing clear_opt_in_out_capturing debug".split(" "),
+            "has_opted_out_capturing clear_opt_in_out_capturing debug").split(" "),
           n = 0; n < o.length; n++) g(u, o[n]);
         e._i.push([i, s, a]);
       }, e.__SV = 1);
@@ -251,23 +235,20 @@
     posthog.init(POSTHOG_KEY, {
       api_host: API_HOST,
       opt_out_capturing_by_default: true,
-      cookieless_mode: "on_reject",
-      opt_out_capturing_persistence_type: "local_storage",
+      cross_subdomain_cookie: false,
+      persistence: "localStorage",
+      disable_session_recording: true,
+      before_send: function (event) {
+        return readConsent() === "granted" ? event : null;
+      },
+      opt_out_capturing_persistence_type: "localStorage",
       autocapture: false, // no autocapture before consent; explicit captures only
     });
   }
 
-  // ── Consent-gated Google Tag Manager loader + Meta Pixel stub ───────────
-  // GTM is the SINGLE tag container (owner decision, #736): GA4 and, when
-  // their tags are added, X (Twitter) + LinkedIn all fire from container
-  // GTM-WQR34GSC. The container loads ONLY when consent is "granted" —
-  // never on Decline or undecided — so if GTM never loads, none of those
-  // tags can fire. The container ID is public (it appears in page source).
-  //
-  // GA4 is now delivered VIA GTM — the former direct gtag loader
-  // (GA_MEASUREMENT_ID "__GA4_MEASUREMENT_ID__") was removed at #736; the
-  // GA4 config tag lives in container GTM-WQR34GSC (Google tag id
-  // G-QP6D2BGC2B, stream "Tortoise landing").
+  // The existing container includes advertising. Keep it dormant until
+  // analytics-only operation is verified and publication separately approved.
+  var GTM_ANALYTICS_VERIFIED = false;
   var GTM_CONTAINER_ID = "GTM-WQR34GSC";
   var META_PIXEL_ID = "__META_PIXEL_ID__"; // dormant stub (fail-safe)
   var gtmLoaded = false;
@@ -323,36 +304,43 @@
     if (window.consentState() !== "granted") {
       return; // never load on Decline / undecided
     }
-    loadGTM();
-    loadMetaPixel();
+    if (GTM_ANALYTICS_VERIFIED) loadGTM();
   }
 
   function init() {
-    // Defensive: never double-render if this module were ever loaded twice.
-    if (document.getElementById("consent-banner-style")) {
+    var state = readConsent();
+    if (!choices) {
+      if (document.getElementById("consent-banner-style")) return;
+      installControls();
+      window.addEventListener("storage", function (event) {
+        if (event.key !== STORAGE_KEY && event.key !== null) return;
+        if (event.storageArea !== window.localStorage) return;
+        memoryChoice = undefined;
+        init();
+      });
+      window.addEventListener("pageshow", function (event) {
+        if (event.persisted) init();
+      });
+    }
+    if (applied === state) {
+      if (state) hideBanner();
       return;
     }
-    loadPostHog();
-
-    var state = readConsent();
+    var previous = applied;
+    applied = state;
+    hideBanner();
     if (state === "granted") {
-      // Already consented on a previous visit — activate capture immediately.
+      loadPostHog();
       if (window.posthog && typeof window.posthog.opt_in_capturing === "function") {
         window.posthog.opt_in_capturing();
       }
-      // Consent already given — activate the consent-gated loaders too.
       loadConsentedAnalytics();
-      // …and tell the page (see `announceConsent`): a return visit is counted
-      // without a second decision.
       announceConsent("granted");
-    } else if (state === "denied") {
-      if (window.posthog && typeof window.posthog.opt_out_capturing === "function") {
-        window.posthog.opt_out_capturing();
-      }
-      announceConsent("denied");
     } else {
-      // Undecided — stay opted out by default; show the banner.
-      renderBanner();
+      if (previous === "granted") stopAnalytics();
+      if (state === "denied" || previous === "granted") announceConsent("denied");
+      // Keep unattended tests unobstructed. Explicit choices remain accessible.
+      if (!state && !navigator.webdriver) renderBanner();
     }
   }
 

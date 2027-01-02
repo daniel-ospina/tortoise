@@ -69,6 +69,16 @@ test('503 without explicit creation and a valid user ID emits no signup events',
   }
 })
 
+test('signup never queues advertising, including analytics-only and pending confirmation', async () => {
+  for (const consent of [undefined, 'denied', 'granted']) {
+    for (const data of [{ user: { id: 'u1', email: 'synthetic' } }, { confirmationRequired: true }]) {
+      const conversions = []
+      await submit({ consent, data, conversions })
+      assert.deepEqual(conversions, [])
+    }
+  }
+})
+
 test('returning password login never tracks a signup', async () => {
   assert.deepEqual(await submit({ consent: 'granted', login: true }), [])
 })

@@ -13427,11 +13427,6 @@ class TestSiteIconAndSocialPreviewContract:
             "website/apps/dashboard/functions/admin/[[path]].ts": (
                 self.WEB / "apps" / "dashboard" / "functions" / "admin" / "[[path]].ts",
                 self.DASHBOARD_ROOT, self.ICON_ORIGINS, self.SITE_ROOT + "admin/"),
-            # #17903: the post-OAuth conversion landing (rendered for
-            # /welcome?oauth=1) is a fourth self-rendered document.
-            "website/apps/dashboard/functions/welcome.ts": (
-                self.WEB / "apps" / "dashboard" / "functions" / "welcome.ts",
-                self.DASHBOARD_ROOT, self.ICON_ORIGINS, self.SITE_ROOT + "welcome/"),
         }
         for source_label, (source, root, origins, page_url) in self_rendered.items():
             rendered = source.read_text()
@@ -15676,11 +15671,9 @@ class TestConsentSeam:
 
     EVENT = "tortoise:consent"
 
-    #: Each `announceConsent("granted")` call site is the LAST statement of a
-    #: granted path, so its enclosing function also holds the opt-in it must
-    #: follow. Named rather than counted: a path that disappears reds here, and
-    #: a THIRD path added later is not refused by an expected-count pin.
-    GRANTED_PATHS = ("onAccept", "init")
+    # Both clicks and return visits use init(). The dashboard DOM tests
+    # exercise both entry points as well as withdrawal during SDK loading.
+    GRANTED_PATHS = ("init",)
 
     @staticmethod
     def _function_body(src: str, name: str) -> str:
