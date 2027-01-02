@@ -826,6 +826,38 @@ def _resolve_event_record(
     return rec, False
 
 
+def _bind_connector_events(proj, events: Sequence[ConnectorEvent],
+                           scope: Mapping[str, Any] | None) -> tuple[ConnectorEvent, ...]:
+    """Bind once, before the worker gates, journals or compensates a batch."""
+    from tortoise.github_identity import bind_records, issue_bindings
+
+    events = tuple(events)
+    bindings = issue_bindings(
+        proj, (r["targetObjectId"] for e in events if e.provider == "github"
+               for r in e.records if r.get("sourceKind") == "github_issue"
+               and r.get("targetObjectId")), scope)
+    bound = []
+    for event in events:
+        if event.provider == "github" and event.event_kind.startswith("github.issue."):
+            records = tuple(dict(r) for r in event.records)
+            bind_records(bindings, records)
+            for record in records:
+                if record.get("sourceKind") != "github_issue" or not record.get("targetObjectId"):
+                    continue
+                stored = bindings[record["targetObjectId"].lower()]
+                coordinate = stored.get("externalCoordinate") or record["subject"]
+                if coordinate.lower() != record["subject"].lower():
+                    raise ValueError("Conflicting GitHub issue coordinate")
+                event = replace(
+                    event, records=records, event_id=record["eventId"], subject=record["subject"],
+                    world_coordinate=coordinate,
+                    delivery_key=event.delivery_key.replace(
+                        f"poll:{event.event_id}:", f"poll:{record['eventId']}:", 1))
+                break
+        bound.append(event)
+    return tuple(bound)
+
+
 def admit_connector_events(
     sdk: Any,
     events: Sequence[ConnectorEvent],
@@ -849,6 +881,18 @@ def admit_connector_events(
     if not events:
         return EventAdmissionReport()
 
+    return _admit_bound_events(
+        sdk, _bind_connector_events(sdk._get_proj(), events, admission_scope),
+        coordinate_gate=coordinate_gate, admission_scope=admission_scope,
+        ledger_record=ledger_record)
+
+
+def _admit_bound_events(
+    sdk: Any, events: Sequence[ConnectorEvent], *,
+    coordinate_gate: Callable[[ConnectorEvent], bool] | None,
+    admission_scope: Mapping[str, Any] | None,
+    ledger_record: Callable[[str, str], None] | None,
+) -> EventAdmissionReport:
     proj = sdk._get_proj()
     apply_and_journal = sdk._apply_and_journal
 
@@ -872,7 +916,7 @@ def admit_connector_events(
             _event_is_stale_lifecycle(proj, event)
             or _event_is_stale_pr(proj, event)
         )
-        event_was_created = False
+        created_event_id = ""
         event_was_existing = False
         event_created_ids: list[str] = []
         event_touched_ids: list[str] = []
@@ -906,7 +950,8 @@ def admit_connector_events(
                 if coordinate:
                     record.setdefault("externalCoordinate", coordinate)
             if label == "Event":
-                event_was_created = event_was_created or not existed
+                if not existed:
+                    created_event_id = identity
                 event_was_existing = event_was_existing or existed
             record_eid = str(record.get("eventId") or "")
             frozen_history = (
@@ -979,9 +1024,9 @@ def admit_connector_events(
                 event_created_ids.append(sid)
         created_by_event.append((event_key, tuple(event_created_ids)))
         touched_by_event.append((event_key, tuple(event_touched_ids)))
-        if event_was_created:
+        if created_event_id:
             created += 1
-            created_event_ids.append(event_key)
+            created_event_ids.append(created_event_id)
         elif (event_was_existing
               or any(r.get("type") == "EventRecorded"
                      for r in event.records)):

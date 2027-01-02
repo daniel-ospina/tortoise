@@ -41,6 +41,7 @@ import os
 import threading
 import time
 from contextlib import suppress
+from functools import partialmethod
 from pathlib import Path
 
 import httpx
@@ -2561,7 +2562,6 @@ def _measure_capture_graph_work(monkeypatch, turns: int, sid: str,
         lambda _self, windowed, session_id, now, **kw: ([], {}))
 
     graph_cls = type(ha_mod._make_sdk(namespace="registry")._get_proj().g)
-    orig_query = graph_cls.query
     records: list[tuple[str, str, float]] = []
     writer_threads: list[str] = []
     alive_probes = {"n": 0}
@@ -2570,7 +2570,7 @@ def _measure_capture_graph_work(monkeypatch, turns: int, sid: str,
     # not a hosted-module alias (hosted no longer imports it).
     orig_writer = sdk_mod._write_capture_turns
 
-    def _timed_query(self, cypher, *args, **kwargs):
+    def _timed_query(self, method, cypher, *args, **kwargs):
         started = time.perf_counter()
         try:
             if " ".join(cypher.split()) == _SESSION_ALIVE:
@@ -2581,7 +2581,7 @@ def _measure_capture_graph_work(monkeypatch, turns: int, sid: str,
                     and alive_probes["n"] >= session_gone)
                 if gone:
                     return _SessionAliveAnswered(False)
-            return orig_query(self, cypher, *args, **kwargs)
+            return method(self, cypher, *args, **kwargs)
         finally:
             records.append((threading.current_thread().name,
                             " ".join(cypher.split()),
@@ -2591,9 +2591,6 @@ def _measure_capture_graph_work(monkeypatch, turns: int, sid: str,
         writer_threads.append(threading.current_thread().name)
         return orig_writer(*args, **kwargs)
 
-    monkeypatch.setattr(graph_cls, "query", _timed_query)
-    monkeypatch.setattr(sdk_mod, "_write_capture_turns", _wrapped_writer)
-
     async def _run():
         async with _verdict_async_client(app, base_url="http://test") as ac:
             return await ac.post(
@@ -2602,9 +2599,12 @@ def _measure_capture_graph_work(monkeypatch, turns: int, sid: str,
                                        else _capture_conv(turns)),
                       "session_id": sid})
 
-    resp = asyncio.run(_run())
-    monkeypatch.setattr(graph_cls, "query", orig_query)
-    monkeypatch.setattr(sdk_mod, "_write_capture_turns", orig_writer)
+    # Read-only graph calls can block the event loop just as writes can.
+    with monkeypatch.context() as capture:
+        for method in ("query", "ro_query"):
+            capture.setattr(graph_cls, method, partialmethod(_timed_query, getattr(graph_cls, method)))
+        capture.setattr(sdk_mod, "_write_capture_turns", _wrapped_writer)
+        resp = asyncio.run(_run())
     # #5049: the capture route is not exempt from the transport wait bound, so a
     # 504 here is a non-answer — INCONCLUSIVE, never the bare FAIL every caller
     # (both `_measure_on_loop_graph_work` and this helper's direct callers)
@@ -2917,7 +2917,7 @@ def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(
 #: substring of the whitespace-normalised cypher, so a reformat cannot hide one.
 _CAPTURE_TAIL_STATEMENTS = {
     # the entity-linking pass — target resolution, per-turn, and its SET
-    "ENDS WITH $suffix": "entity-link target resolution",
+    "o.name ENDS WITH": "entity-link target resolution",
     "s.entity_links_attempted": "entity-link counters",
     # the onboarding state writes (#2002 first-capture checkpoint + receipt)
     "MERGE (n:OnboardingState {org_id: $org_id})": "the onboarding state write",
@@ -3061,7 +3061,7 @@ def test_the_capture_post_write_tail_never_runs_on_the_event_loop(
     (`n.posterior_alpha, n.ep_alpha` — `_measure_capture_graph_work` stubs the
     extractor to emit nothing, so `if extracted:` is never entered). An inline
     copy of either would NOT red here. The link PASS is still caught by its
-    sibling needle (`ENDS WITH $suffix`); the enrichment read is UNCOVERED — see
+    sibling needle (`o.name ENDS WITH`); the enrichment read is UNCOVERED — see
     the residual note on `_TAIL_MUST_BE_ISSUED` below, so nobody reads this
     test's green as evidence about that leg.
     """
@@ -3145,7 +3145,7 @@ def test_the_capture_post_write_tail_never_runs_on_the_event_loop(
 #:   * `s.entity_links_attempted` — its SET fires only when the linking pass
 #:     ATTEMPTED a link, and `_resolve_targets` never creates an Object, so with
 #:     an empty graph nothing resolves. The link PASS itself IS covered, by its
-#:     sibling needle `ENDS WITH $suffix`.
+#:     sibling needle `o.name ENDS WITH`.
 #:   * the write-verb enrichment read (`n.posterior_alpha, n.ep_alpha`) —
 #:     `_measure_capture_graph_work` stubs the extractor to emit nothing, so
 #:     the write-verb leg's `if extracted:` branch is never entered and

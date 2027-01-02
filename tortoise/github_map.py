@@ -42,6 +42,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from .github_identity import issue_repo
+
 # ── Vocabulary ─────────────────────────────────────────────────────
 EVENT_SUFFIX_CREATED = "created"
 EVENT_SUFFIX_CLOSED = "closed"
@@ -119,6 +121,10 @@ def _norm_issue(issue: dict) -> dict:
     closed_at = str(closed_at or "")
     return {
         "number": number,
+        "githubIssueId": str(issue.get("databaseId") or (
+            issue.get("id") if isinstance(issue.get("id"), int) else "") or ""),
+        "githubNodeId": str(issue.get("node_id") or (
+            issue.get("id") if isinstance(issue.get("id"), str) else "") or ""),
         "title": str(_get("title", default="") or ""),
         # #8019: `gh issue list --json state` returns `OPEN`/`CLOSED` while
         # REST and the webhook return lower case. Lower-casing here — the one
@@ -263,7 +269,8 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
                     ux_rating: str = "",
                     synced_at: str | None = None,
                     previous_props: dict | None = None,
-                    include_canonical: bool = True) -> dict | None:
+                    include_canonical: bool = True,
+                    bound_repo: str | None = None) -> dict | None:
     """Map a GitHub issue → pm:issue WorkItem Object (ObjectRegistered).
 
     Stamps the provider-agnostic canonical drift binding (``canonicalSystem``,
@@ -276,6 +283,8 @@ def issue_to_object(issue: dict, repo: str, *, routed_team: str = "",
     n = _norm_issue(issue)
     if not n["title"] or not n["number"]:
         return None
+    repo = bound_repo or issue_repo(
+        repo, n["number"], n["url"], str(issue.get("repository_url") or ""))
     if not include_canonical:
         return _issue_to_object_core(
             n, repo, routed_team, routed_role, routed_product, complexity,
@@ -368,6 +377,7 @@ def _issue_to_object_core(
         "id": f"github-issue-{repo}-{n['number']}",
         "name": f"{repo}#{n['number']}",
         "object_kind": "pm:issue",
+        **{k: n[k] for k in ("githubIssueId", "githubNodeId") if n[k]},
         "title": n["title"],
         "url": n["url"],
         "createdAt": n["created_at"],
@@ -384,7 +394,8 @@ def _issue_to_object_core(
 # ── Events ─────────────────────────────────────────────────────────
 
 def issue_to_event(issue: dict, repo: str,
-                   previous_state: str | None = None) -> dict | None:
+                   previous_state: str | None = None, *,
+                   bound_repo: str | None = None) -> dict | None:
     """Map a GitHub issue → EventRecorded (the SINGLE event vocabulary).
 
     ``previous_state=None`` (first ingest / poll path) → the ``-created``
@@ -400,6 +411,8 @@ def issue_to_event(issue: dict, repo: str,
     n = _norm_issue(issue)
     if not n["title"] or not n["number"]:
         return None
+    repo = bound_repo or issue_repo(
+        repo, n["number"], n["url"], str(issue.get("repository_url") or ""))
     state = n["state"]
     if previous_state is None:
         suffix = EVENT_SUFFIX_CREATED
@@ -415,6 +428,7 @@ def issue_to_event(issue: dict, repo: str,
     return {
         "type": "EventRecorded",
         "eventId": f"github-issue-{repo}-{n['number']}-{suffix}",
+        **{k: n[k] for k in ("githubIssueId", "githubNodeId") if n[k]},
         "eventKind": kind,
         "subject": f"issue:{repo}#{n['number']}",
         # `object` references the pm:issue Object by NAME — the projection's

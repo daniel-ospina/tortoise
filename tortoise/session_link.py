@@ -176,46 +176,33 @@ def _resolve_targets(proj, refs: list[dict[str, str]]) -> list[str]:
     multiple hits are an honest no-match rather than a guessed aboutObject
     edge (see the module docstring trigger rule).
     """
+    from .ep_visibility import resolve_visible_ids
+
+    visible = resolve_visible_ids()
+    visibility = {} if visible is None else {"visible": list(visible)}
+
+    def matches(predicate: str, key: str) -> list:
+        return proj.g.ro_query(
+            "MATCH (o:Object) WHERE o.objectKind='pm:issue' AND " + predicate
+            + (" AND o.id IN $visible" if visibility else "") + " RETURN o.id LIMIT 2",
+            params={"key": key, **visibility},
+        ).result_set
+
     targets: list[str] = []
-    seen: set[str] = set()
     for ref in refs:
         num = ref["num"]
-        ids: list[str] = []
         if ref["form"] == "url":
-            # Deterministic id — org/repo is known from the URL.
-            ids = [_object_id(f"{ref['org']}/{ref['repo']}", int(num))]
-        # else (repo_num/bare_num): org unknown — no deterministic id (the
-        # org-less github-issue-{repo}-{n} fast path is dead; the indexer
-        # mints org-qualified ids only), resolved by name suffix below.
-        for oid in ids:
-            if oid in seen:
-                continue
-            rows = proj.g.query(
-                "MATCH (o:Object {id:$id}) RETURN count(o)",
-                params={"id": oid},
-            ).result_set
-            if rows and rows[0][0]:
-                seen.add(oid)
-                targets.append(oid)
-                break
+            repo = f"{ref['org']}/{ref['repo']}"
+            rows = matches("toLower(o.id) = $key", _object_id(repo, int(num)).lower())
+            if not rows:
+                # Legacy WorkItems have opaque ids. A qualified URL must never
+                # fall through to a different owner's same-named repository.
+                rows = matches("o.name = $key", f"{repo}#{num}")
         else:
-            # Name-suffix resolution: `{repo}#{n}` matches a WorkItem Object
-            # whose name ends with `{repo}#{n}` (the indexer names objects
-            # `{org}/{repo}#{n}`); bare `#n` matches any pm:issue Object whose
-            # name ends with `#{n}`. EXACTLY-ONE rule: a single match links;
-            # zero OR multiple matches ⇒ no-op (honest — the suffix cannot
-            # disambiguate org).
             suffix = f"{ref['repo']}#{num}" if ref["repo"] else f"#{num}"
-            rows = proj.g.query(
-                "MATCH (o:Object) WHERE o.objectKind='pm:issue' "
-                "AND o.name ENDS WITH $suffix RETURN o.id",
-                params={"suffix": suffix},
-            ).result_set
-            if len(rows) == 1:
-                oid = rows[0][0]
-                if oid not in seen:
-                    seen.add(oid)
-                    targets.append(oid)
+            rows = matches("o.name ENDS WITH $key", suffix)
+        if len(rows) == 1 and rows[0][0] and rows[0][0] not in targets:
+            targets.append(rows[0][0])
     return targets
 
 

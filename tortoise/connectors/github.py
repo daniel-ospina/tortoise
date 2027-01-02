@@ -45,7 +45,7 @@ def _iso_le(left: str, right: str) -> bool:
         return ldt <= rdt
     return left <= right
 
-from tortoise import github_map  # noqa: E402 — the shared #1725 mapper
+from tortoise import github_identity, github_map  # noqa: E402 — the shared #1725 mapper
 from tortoise.connectors.event_feed import (  # noqa: E402
     ConnectorEvent,
     ConnectorEventBatch,
@@ -199,7 +199,7 @@ class GitHubConnector:
                 "--repo", self.repo,
                 "--state", self.state,
                 "--limit", str(self.limit),
-                "--json", "number,title,state,createdAt,closedAt,url,"
+                "--json", "id,number,title,state,createdAt,closedAt,url,"
                           "labels,assignees,author,milestone,body",
             ],
             capture_output=True, text=True, timeout=30,
@@ -215,7 +215,7 @@ class GitHubConnector:
                 "--repo", self.repo,
                 "--state", self.state,
                 "--limit", str(self.limit),
-                "--json", "number,title,state,createdAt,closedAt,url,"
+                "--json", "id,number,title,state,createdAt,closedAt,url,"
                           "labels,assignees,body",
             ],
             capture_output=True, text=True, timeout=30,
@@ -317,14 +317,14 @@ class GitHubConnector:
             raw_issues = []  # ponytail: gh CLI may fail, skip entity extraction
 
         count = 0
-        covered: set[int] = set()
+        covered_event_ids: set[str] = set()
         chains: list[dict] = []
         chain_records: list[dict] = []
         for issue in raw_issues:
             entities = self._issue_to_entities(issue)
             if not entities:
                 continue
-            covered.add(issue.get("number"))
+            covered_event_ids.add(entities["event"]["eventId"])
             chains.append(entities)
             if entities.get("object"):
                 chain_records.append(entities["object"])
@@ -334,9 +334,6 @@ class GitHubConnector:
 
         # Poll path — PRs always (entity path doesn't cover PRs); issue
         # events only when the entity path did not cover them (#1155 dedup).
-        covered_event_ids = {
-            f"github-issue-{self.repo}-{n}-created" for n in covered if n
-        }
         poll_events = [ev for ev in self.poll()
                        if ev.get("eventId") not in covered_event_ids]
 
@@ -348,6 +345,11 @@ class GitHubConnector:
         from tortoise.connectors import _gate_kinds
         approved = _gate_kinds(proj, chain_records)
         _gate_kinds(proj, poll_events, approved=approved)
+
+        bindings = github_identity.issue_bindings(
+            proj, (r["targetObjectId"] for r in chain_records + poll_events
+                   if r.get("sourceKind") == "github_issue" and r.get("targetObjectId")))
+        github_identity.bind_records(bindings, chain_records + poll_events)
 
         for entities in chains:
             # Apply Object (ObjectRegistered → FalkorDB)
@@ -430,6 +432,9 @@ class GitHubConnector:
         if proj is not None:
             from tortoise.connectors import _gate_kinds
             _gate_kinds(proj, [ev])
+            if ev.get("sourceKind") == "github_issue" and ev.get("targetObjectId"):
+                bindings = github_identity.issue_bindings(proj, [ev["targetObjectId"]])
+                github_identity.bind_records(bindings, [ev])
         if on_event:
             on_event(ev)
         if proj is not None:
@@ -564,32 +569,9 @@ class GitHubConnector:
         if event_type == "issues":
             issue = payload.get("issue", {})
             action = payload.get("action", "")
-            # #8019: the digest's input is the canonical item-state projection,
-            # and the entity/indexer producers supply the real label/assignee
-            # lists, so the webhook must carry them too — otherwise `_norm_issue`
-            # defaults the absent lists to `[]` and one unchanged item hashes
-            # two ways, advancing the version on a producer switch. GitHub
-            # includes both in the webhook `issue` object.
-            content = {
-                "labels": issue.get("labels"),
-                "assignees": issue.get("assignees"),
-                # #8010: the body's digest is part of the version, so the
-                # webhook must carry the body too or one unchanged item hashes
-                # two ways against the poll/REST producers (a false stale).
-                "body": issue.get("body", ""),
-            }
-            entry = {
-                "number": issue.get("number"),
-                "title": issue.get("title", ""),
-                # #8019: the payload's own `state` is authoritative (see
-                # `_webhook_item_state`); the action decides only WHICH
-                # transition was minted, never what state the item is in.
-                "state": _webhook_item_state(issue, action),
-                "createdAt": issue.get("created_at", ""),
-                "closedAt": issue.get("closed_at"),
-                "html_url": issue.get("html_url", ""),
-                **content,
-            }
+            # The shared REST mapper needs both provider IDs and the complete
+            # item state to check identity and derive the same Source version.
+            entry = dict(issue, state=_webhook_item_state(issue, action))
             if action in ("closed", "reopened"):
                 return github_map.issue_to_event(
                     entry, self.repo,
@@ -703,7 +685,8 @@ class GitHubConnector:
         raw_repo = (payload or {}).get("repository")
         if isinstance(raw_repo, dict):
             payload_repo = str(raw_repo.get("full_name") or "")
-        if repo and payload_repo and repo != payload_repo:
+        if (repo and payload_repo
+                and github_identity.repo_key(repo) != github_identity.repo_key(payload_repo)):
             return WebhookNudge(
                 provider="github",
                 delivery_key=_event_header(headers, "X-GitHub-Delivery")
@@ -997,7 +980,7 @@ class GitHubConnector:
                             occurred_at=ev.get("endedAt") or updated or None,
                             delivery_key=f"poll:{ev['eventId']}:{current_state}",
                             records=records,
-                            world_coordinate=f"issue:{repo}#{number}",
+                            world_coordinate=ev["subject"],
                             signature=f"{current_state}|{updated}",
                         ))
                 _touch(states, state_key, current_state)

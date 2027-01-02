@@ -73,7 +73,8 @@ from tortoise.connectors.event_feed import (
     ConnectorEvent,
     ConnectorEventBatch,
     EventAdmissionReport,
-    admit_connector_events,
+    _admit_bound_events,
+    _bind_connector_events,
     event_record_identities,
     event_source_urls,
 )
@@ -1413,17 +1414,35 @@ class ConnectorSyncWorker:
             "admissionScope": connector.get("admission_scope") or "org:default",
         }
 
+        events = _bind_connector_events(sdk._get_proj(), events, admission_scope)
+        github_issues = {event.world_coordinate.lower() for event in events
+                         if event.provider == "github" and event.world_coordinate.startswith("issue:")}
+
+        def _erased_issues() -> set[str]:
+            # Erasure may have removed the last graph anchor, leaving only
+            # a differently capitalized tombstone in this logical source.
+            if not github_issues:
+                return set()
+            rows = sc.erasure_tombstones_for_connector(
+                self.cp, org_id=org_id, connector_id=connector_id,
+                logical_source_key=logical_key)
+            return github_issues.intersection(
+                str(row.get("external_coordinate") or "").lower() for row in rows)
+
+        erased = _erased_issues()
+
         def _gate(event: ConnectorEvent) -> bool:
             coordinate = (event.world_coordinate or event.subject
                           or event.event_id or "").strip()
             if not coordinate:
                 return True
+            if event.provider == "github" and coordinate.lower() in erased:
+                return False
             return self._coordinate_admitted(
                 job=job, connector=connector,
                 coordinate=coordinate, logical_key=logical_key,
             )
 
-        events = tuple(events)
         # Durable admission ledger (the #2639 crash-recovery contract): every
         # newly created event record is recorded under its coordinate so a
         # crashed/retried attempt can clean tombstoned residue even after the
@@ -1453,7 +1472,7 @@ class ConnectorSyncWorker:
                     sdk, job=job, org_id=org_id,
                     connector_id=connector_id, coordinate=coordinate)
 
-        report = admit_connector_events(
+        report = _admit_bound_events(
             sdk, events, coordinate_gate=_gate,
             admission_scope=admission_scope,
             ledger_record=_ledger_record,
@@ -1461,6 +1480,7 @@ class ConnectorSyncWorker:
         # Post-write compensation for a tombstone landing mid-write: delete
         # ONLY nodes created for the blocked event(s), never peers or
         # pre-existing knowledge; fail closed when compensation is impossible.
+        erased = _erased_issues()
         reported_withheld = set(report.withheld_event_ids)
         post_ids = [
             (event.event_id or event.subject)
@@ -1527,8 +1547,10 @@ class ConnectorSyncWorker:
                     raise SyncRetryableError(
                         f"erasure_cleanup_ledger_failed: "
                         f"{type(exc).__name__}") from exc
+        # A replayed creation envelope can produce a new close/reopen ID.
+        blocked_created = set(report.created_event_ids) & (post_set | set(blocked_ids))
         created_event_ids = tuple(
-            key for key in report.created_event_ids if key not in post_set)
+            key for key in report.created_event_ids if key not in blocked_created)
         deleted_set = set(ids_to_delete)
         remaining_ids = tuple(
             rid for rid in report.created_record_ids
@@ -1542,10 +1564,7 @@ class ConnectorSyncWorker:
             (key, tuple(rid for rid in ids if rid not in deleted_set))
             for key, ids in report.touched_record_ids_by_event
         )
-        post_deduped = sum(
-            1 for key in post_ids
-            if key not in set(report.created_event_ids)
-        )
+        post_deduped = len(post_ids) - len(blocked_created)
         return EventAdmissionReport(
             submitted=max(0, report.submitted - len(post_ids)),
             created=len(created_event_ids),

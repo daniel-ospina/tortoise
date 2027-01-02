@@ -1135,9 +1135,10 @@ _ALLOWED_OPERATOR = {
         'target_arms.append( f"MATCH (t:{label}) WHERE toLower(t.name) = $val_low " f"AND {where} " "RETURN {id: t.id, eventId: t.eventId, url: t.url} AS tkeys, " "labels(t) AS tlbls, id(t) AS tgid" )': 1,
     },
     'tortoise/session_link.py': {
-        # D: the suffix probe already enforces EXACTLY-ONE (`if len(rows) == 1`),
-        # so zero/multiple matches is a no-op — it never picks a carrier.
-        'rows = proj.g.query( "MATCH (o:Object) WHERE o.objectKind=\'pm:issue\' " "AND o.name ENDS WITH $suffix RETURN o.id", params={"suffix": suffix}, ).result_set': 1,
+        # D: a qualified URL requires the full owner/repo name. Shorthand
+        # uses a suffix. Both link only when exactly one visible issue matches.
+        'rows = matches("o.name = $key", f"{repo}#{num}")': 1,
+        'rows = matches("o.name ENDS WITH $key", suffix)': 1,
     },
 }
 
