@@ -773,10 +773,11 @@ KNOWN_SOURCE_TYPES = frozenset({
 # without a registry release. Anything outside registered_source_types() ∪
 # SOURCE_TYPE_ESCAPE_HATCH is a validation error (typo protection).
 # #2726 open decision (c) — "escape-hatch entries to remove": reviewed, none.
-# All four values are absent from KNOWN_SOURCE_TYPES and SOURCE_KIND_DEFAULTS,
-# so every entry is still a genuine future-connector placeholder; keep all four.
+# #18082 shipped the Notion connector and registered `notion_page` (plus
+# `notion_database_entry`) in SOURCE_KIND_DEFAULTS, so it left this hatch; the
+# remaining three are still genuine future-connector placeholders.
 SOURCE_TYPE_ESCAPE_HATCH = frozenset({
-    "email", "webpage", "discord_message", "notion_page",
+    "email", "webpage", "discord_message",
 })
 
 # Source kinds a pack may declare in extraction.sourceTypes. Computed LIVE from
