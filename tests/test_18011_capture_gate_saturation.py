@@ -342,10 +342,25 @@ def test_carry_allowances_off_loop_coalesces_org_without_cross_key_bleed(
         assert res_b[allowance_gate.ALLOWANCE_KEYS["capture_extraction"]] == 500_000
         assert res_b[allowance_gate.CARRIED_MARKER_KEY] is True
 
-        # `not gated` still calls _carry_allowances directly without pooling.
+        # `not gated` still calls _carry_allowances directly without pooling:
+        # the caller's full org (not the stripped org-only probe) reaches the
+        # resolver and `_single_flight` is never entered.
         calls.clear()
-        res_ng = await ha._carry_allowances_off_loop({"org_id": "org-1"}, "not_a_gated_resource")
+        sf_calls = 0
+        orig_sf = ha._single_flight
+
+        async def _spy_sf(key, factory):
+            nonlocal sf_calls
+            sf_calls += 1
+            return await orig_sf(key, factory)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(ha, "_single_flight", _spy_sf)
+            res_ng = await ha._carry_allowances_off_loop(
+                {"org_id": "org-1", "tier": "pro"}, "not_a_gated_resource")
+        assert sf_calls == 0, "not gated must not enter _single_flight"
         assert len(calls) == 1
+        assert calls[0]["org"] == {"org_id": "org-1", "tier": "pro"}
         assert res_ng[allowance_gate.CARRIED_MARKER_KEY] is True
 
         # Error propagates and clears flight.
@@ -950,6 +965,19 @@ def test_new_single_flight_seams_key_isolation_and_branches(
         await asyncio.gather(t1, t2)
         assert calls == ["org-c3", "org-c3"]
 
+        # Same org + CAP_ENV, different SINCE_ENV does not share a flight.
+        calls.clear()
+        gate.clear()
+        release.clear()
+        t1 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c5"}))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        monkeypatch.setenv(cohort_cost.SINCE_ENV, "2027-02-01")
+        t2 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c5"}))
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.gather(t1, t2)
+        assert calls == ["org-c5", "org-c5"]
+
         # Same org + env, selfhost flag flip does not share a flight.
         calls.clear()
         gate.clear()
@@ -963,17 +991,33 @@ def test_new_single_flight_seams_key_isolation_and_branches(
         await asyncio.gather(t1, t2)
         assert calls == ["org-c4", "org-c4"]
 
-        # Falsy org_id runs directly with the original org dict (no coalescing).
+        # Falsy org_id bypasses coalescing and hands the ORIGINAL org dict
+        # through: two concurrent org-less calls must both execute (a shared
+        # flight would break the barrier) and each sees its own dict object.
         monkeypatch.setattr(metering, "_selfhost_transport_active", lambda: False)
-        seen_org: dict = {}
+        barrier = threading.Barrier(2, timeout=3.0)
+        seen_orgs: list[dict] = []
+        lock = threading.Lock()
 
         def _capture_org(org):
-            seen_org["value"] = org
+            barrier.wait()
+            with lock:
+                seen_orgs.append(org)
             return None
 
         monkeypatch.setattr(cohort_cost, "enforce_cohort_cost_cap", _capture_org)
-        await ha._capture_enforce_cohort_cost_cap({"org_id": ""})
-        assert seen_org["value"] == {"org_id": ""}
+        org_ng_a = {"org_id": "", "tier": "pro", "marker": "a"}
+        org_ng_b = {"org_id": "", "tier": "team", "marker": "b"}
+        await asyncio.wait_for(
+            asyncio.gather(
+                ha._capture_enforce_cohort_cost_cap(org_ng_a),
+                ha._capture_enforce_cohort_cost_cap(org_ng_b),
+            ),
+            timeout=5.0,
+        )
+        assert len(seen_orgs) == 2
+        assert any(o is org_ng_a for o in seen_orgs), "org-less call must pass the original dict"
+        assert any(o is org_ng_b for o in seen_orgs), "org-less call must pass the original dict"
 
     asyncio.run(_run_cohort_keys())
 
