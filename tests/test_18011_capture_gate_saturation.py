@@ -81,9 +81,6 @@ def test_capture_cpu_work_runs_on_dedicated_lane_without_blocking_probes(
     expected_est_windowed = ha._session_extraction_estimate(
         expected_windowed, clip_content=True, clip_role=True
     )
-    expected_est_ext = ha._session_extraction_estimate(
-        expected_extraction, clip_content=True, clip_role=True
-    )
 
     # Check direct helper parity + dedicated thread name prefix.
     async def _run() -> None:
@@ -121,53 +118,69 @@ def test_capture_cpu_work_runs_on_dedicated_lane_without_blocking_probes(
         assert observed_threads[0].startswith("tortoise-capture-cpu")
         assert observed_threads[0] != main_thread.name
 
-        # Both continuation and windowed extraction estimates match and run off MainThread.
-        est_threads: list[str] = []
-        orig_est = ha._session_extraction_estimate
+        from tortoise import credit_ledger
 
-        def _spy_est(data, **kw):
-            est_threads.append(threading.current_thread().name)
-            return orig_est(data, **kw)
+        class EstimateReached(Exception):
+            pass
 
-        monkeypatch.setattr(ha, "_session_extraction_estimate", _spy_est)
-        got_w = await ha._capture_cpu_off_loop(
-            ha._session_extraction_estimate, windowed, clip_content=True, clip_role=True
+        async def recording_allowed(_org):
+            return True, None, {}
+
+        async def probe(_org, _session_id):
+            sdk = types.SimpleNamespace(_get_event_log=lambda: None, _journal_write_failures=0)
+            return sdk, object(), (0, None, None, None, None)
+
+        async def limits(*_args, **_kwargs):
+            return {}, None
+
+        estimated = []
+        original_estimate = ha._session_extraction_estimate
+
+        def estimate(turns, **kwargs):
+            result = original_estimate(turns, **kwargs)
+            estimated.append((turns, result, threading.current_thread().name))
+            raise EstimateReached
+
+        monkeypatch.setattr(ha, "_session_recording_allowed_off_loop", recording_allowed)
+        monkeypatch.setattr(ha, "_llm_provider_available", lambda: True)
+        monkeypatch.setattr(ha, "_capture_extract_enabled", lambda *_: True)
+        monkeypatch.setattr(credit_ledger, "paid_cap_armed", lambda: False)
+        monkeypatch.setattr(ha, "_capture_session_probe_off_loop", probe)
+        monkeypatch.setattr(ha, "_capture_limits_and_pause", limits)
+        monkeypatch.setattr(ha, "_session_extraction_estimate", estimate)
+        org = {"org_id": "org-cpu", "graph_namespace": "org-cpu"}
+        delta = expected_extraction[-1:]
+        assert delta != expected_windowed
+        expected_delta_est = original_estimate(delta, clip_content=True, clip_role=True)
+        continuation = types.SimpleNamespace(
+            plan=lambda *_args, **_kwargs: delta, complete=False, continuation=True,
+            read_only=True,
         )
-        got_e = await ha._capture_cpu_off_loop(
-            ha._session_extraction_estimate, extraction, clip_content=True, clip_role=True
-        )
-        assert got_w == expected_est_windowed
-        assert got_e == expected_est_ext
-        assert all(t.startswith("tortoise-capture-cpu") for t in est_threads)
+
+        async def capture(conversation):
+            body = ha.SessionRequest(conversation=conversation, session_id="sess-cpu")
+            return await ha._capture_session_impl(body, None, org, slot=None)
+
+        for work, expected_turns, expected_estimate in (
+            (None, expected_windowed, expected_est_windowed),
+            (continuation, delta, expected_delta_est),
+        ):
+            monkeypatch.setattr(ha._checkpoint, "current", lambda work=work: work)
+            observed_threads.clear()
+            with pytest.raises(EstimateReached):
+                await capture(conv)
+            assert len(observed_threads) == 1
+            assert observed_threads[0].startswith("tortoise-capture-cpu")
+            turns, result, thread = estimated.pop()
+            assert turns == expected_turns
+            assert result == expected_estimate
+            assert thread.startswith("tortoise-capture-cpu")
+
+        with pytest.raises(HTTPException) as blank:
+            await capture([{"role": "user", "content": "   "}])
+        assert blank.value.status_code == 422
 
     asyncio.run(_run())
-
-    # Verify _capture_session_impl routes BOTH sites through await _capture_cpu_off_loop(...).
-    import ast
-    import inspect
-    import textwrap
-
-    impl_tree = ast.parse(textwrap.dedent(inspect.getsource(ha._capture_session_impl)))
-    awaited_cpu_targets: set[str] = set()
-    for node in ast.walk(impl_tree):
-        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call):
-            fn = node.value.func
-            if isinstance(fn, ast.Name) and fn.id == "_capture_cpu_off_loop" and node.value.args:
-                arg0 = node.value.args[0]
-                if isinstance(arg0, ast.Name):
-                    awaited_cpu_targets.add(arg0.id)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            assert node.func.id not in ("_prepare_capture_windows", "_session_extraction_estimate"), (
-                f"{node.func.id} must not be called inline inside _capture_session_impl"
-            )
-    assert awaited_cpu_targets == {"_prepare_capture_windows", "_session_extraction_estimate"}
-
-    # Blank transcript still produces 422 via _prepare_capture_windows.
-    blank_w, blank_e, blank_t, _ = ha._prepare_capture_windows(
-        [{"role": "user", "content": "   "}], clip_content=True, clip_role=True
-    )
-    assert blank_t.strip() == ""
-    assert isinstance(blank_w, list) and isinstance(blank_e, list)
 
     # _dispose_capture_executor shuts down _CAPTURE_CPU_EXECUTOR without poisoning other tests.
     shutdown_calls: list[dict] = []
@@ -1089,14 +1102,30 @@ def test_new_single_flight_seams_key_isolation_and_branches(
         await asyncio.gather(t1, t2)
         assert calls == ["org-r", "org-r"]
 
-        # Hosted mode uses its own key + `_graph_list_for` lane.
+        calls.clear()
+        gate.clear()
+        release.clear()
+        registry_read = asyncio.create_task(ha._offload_graph_metadata("org-r", op="narrow"))
+        assert await asyncio.to_thread(gate.wait, 5.0)
         monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
         hosted_calls: list[str] = []
-        monkeypatch.setattr(
-            ha, "_graph_list_for",
-            lambda org_id: hosted_calls.append(org_id) or [])
-        assert await ha._offload_graph_metadata("org-r", op="narrow") == []
-        assert hosted_calls == ["org-r"]
+
+        def hosted_list(org_id):
+            hosted_calls.append(org_id)
+            return [{"graph_id": f"hosted-{org_id}"}]
+
+        monkeypatch.setattr(ha, "_graph_list_for", hosted_list)
+        try:
+            hosted_result = await asyncio.wait_for(
+                ha._offload_graph_metadata("org-r", op="narrow"), timeout=2.0,
+            )
+        finally:
+            release.set()
+            registry_result = await registry_read
+
+        assert registry_result == [{"graph_id": "reg-org-r"}]
+        assert hosted_result == [{"graph_id": "hosted-org-r"}]
+        assert calls == hosted_calls == ["org-r"]
 
     asyncio.run(_run_metadata_keys())
 
@@ -1135,54 +1164,35 @@ def test_new_single_flight_seams_key_isolation_and_branches(
 
 
 def test_capture_paid_cap_offload_fault_falls_back_to_pause_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
 ) -> None:
-    """R4: a credit-check offload fault becomes `PAUSE_UNAVAILABLE` (store-only),
-    not a failed capture."""
-    ha = _ha()
+    from tests._http_fixtures import patched_tortoise_sdk
     from tortoise import credit_ledger
 
-    class _StopAfterCredit(Exception):
-        pass
+    ha = _ha()
 
-    recorded: dict = {}
-
-    async def _recording_ok(_org):
+    async def recording_allowed(_org):
         return True, None, {}
 
-    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop", _recording_ok)
-    monkeypatch.setattr(ha, "_llm_provider_available", lambda: True)
-    monkeypatch.setattr(ha, "_capture_extract_enabled", lambda _org, _onboard: True)
-    monkeypatch.setattr(credit_ledger, "paid_cap_armed", lambda: True)
-
-    async def _boom_paid(_org_id):
+    async def ledger_unavailable(_org_id):
         raise RuntimeError("credit ledger offload fault")
 
-    monkeypatch.setattr(ha, "_check_paid_capture_off_loop", _boom_paid)
+    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop", recording_allowed)
+    monkeypatch.setattr(ha, "_llm_provider_available", lambda: True)
+    monkeypatch.setattr(ha, "_capture_extract_enabled", lambda *_: True)
+    monkeypatch.setattr(credit_ledger, "paid_cap_armed", lambda: True)
+    monkeypatch.setattr(ha, "_check_paid_capture_off_loop", ledger_unavailable)
 
-    class _FakeSdk:
-        _journal_write_failures = 0
+    async def limits(_org, *, extracting, op, unavailable=None):
+        assert extracting is False
+        return {}, None
 
-        def _get_event_log(self):
-            return None
-
-        def _pg_record_scope(self):
-            return None
-
-    async def _probe(_org, _session_id):
-        return _FakeSdk(), object(), (0, None, None, None, None)
-
-    monkeypatch.setattr(ha, "_capture_session_probe_off_loop", _probe)
-
-    async def _stop_at_limits(_org, *, extracting, op, unavailable=None):
-        recorded["extracting"] = extracting
-        raise _StopAfterCredit()
-
-    monkeypatch.setattr(ha, "_capture_limits_and_pause", _stop_at_limits)
-
-    body = ha.SessionRequest(
-        conversation=_sample_conversation(), session_id="sess-credit-fault")
+    monkeypatch.setattr(ha, "_capture_limits_and_pause", limits)
+    body = ha.SessionRequest(conversation=_sample_conversation(), session_id="sess-credit-fault")
     org = {"org_id": "org-credit-fault", "tier": "pro", "scopes": []}
-    with pytest.raises(_StopAfterCredit):
-        asyncio.run(ha._capture_session_impl(body, None, org, slot=None))
-    assert recorded["extracting"] is False
+    with patched_tortoise_sdk(str(tmp_path / "credit.db")):
+        receipt = asyncio.run(ha._capture_session_impl(body, None, org, slot=None))
+
+    assert receipt["extraction_mode"] == "credit-paused"
+    assert receipt["extracted"] == 0
+    assert receipt["credit_pause_reason"] == credit_ledger.PAUSE_UNAVAILABLE
