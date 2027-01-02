@@ -137,10 +137,10 @@ def test_ambiguous_endpoint_is_refused_not_guessed():
     Mutation: delete the `len(ids) > 1` arm of `_endpoint_reason` and the name
     collision is guessed through (executed: the plan then raises `TypeError`
     unpacking two ids, so the row REDs). ⛔ It is NOT the `len(ids) != 1` guard
-    in `_entity_kind` — that guard could never fire, because `_endpoint_reason`
+    in the old `_entity_kind` helper — that guard could never fire, because `_endpoint_reason`
     refuses every failing input first, and naming it certified cover the row did
     not have (agent-infra#3442 rule 3; #11548 review F2). That dead guard is
-    gone: `_entity_kind` now states the precondition instead of re-checking it.
+    gone: `_entity_kinds` states the precondition instead of re-checking it.
     """
     index = {
         "lumen auth": [("obj-1", "organization"), ("subj-1", "organization")],
@@ -236,7 +236,7 @@ def test_a_multi_kind_endpoint_is_payload_order_independent():
 
     Layer-1 identity is ``(name, kind)`` but two Object-kind writes under one
     name collapse onto ONE graph node, so ``entity_index`` records that node
-    twice with two kinds in payload order. ``_entity_kind`` picked the first
+    twice with two kinds in payload order. The old ``_entity_kind`` picked the first
     recorded kind, so the same capture planned the declared ``hasPart`` when the
     declared kind was listed first and the story's ``dependsOn`` when it was
     not. Every recorded kind is now tried against the declaration, and only
@@ -1229,3 +1229,100 @@ def test_declared_directions_reads_the_row_that_licenses_the_write():
     assert declared_directions(label="splitsInto", registry=mixed) == [
         ("<-", "the pack relation 'splitsInto' (pack)")], \
         declared_directions(label="splitsInto", registry=mixed)
+
+
+def _multi_kind_plan(predicate, sources, destinations):
+    plans = []
+    for left in (sources, sources[::-1]):
+        for right in (destinations, destinations[::-1]):
+            edges, drops = plan_relation_edges(
+                [{"src": "epic-node", "dst": "theme-node", "predicate": predicate}],
+                {"epic-node": [("obj-e", kind) for kind in left],
+                 "theme-node": [("obj-t", kind) for kind in right]})
+            assert not drops
+            edge, = edges
+            plans.append(edge)
+    assert all(edge == plans[0] for edge in plans)
+    return plans[0]
+
+
+def test_multi_kind_declared_reversal_18034():
+    for left, right in (
+        (["core:organization", "dev:epic"], ["dev:theme"]),
+        (["dev:epic"], ["core:organization", "dev:theme"]),
+    ):
+        edge = _multi_kind_plan("hasPart", left, right)
+        assert (edge.predicate, edge.src_id, edge.dst_id) == ("hasPart", "obj-t", "obj-e")
+        assert edge.orientation["outcome"] == "reversed_orientation"
+
+
+def test_multi_kind_conflicting_orientations_abstain():
+    for predicate, left, right in (
+        ("hasPart", ["dev:epic"], ["dev:theme", "dev:epic"]),
+        ("managedBy", ["core:team", "dev:issue"], ["core:team", "dev:issue"]),
+        ("participatesIn", ["core:meeting", "core:team"], ["core:meeting", "core:team"]),
+    ):
+        edge = _multi_kind_plan(predicate, left, right)
+        assert (edge.predicate, edge.src_id, edge.dst_id, edge.orientation) == (
+            predicate, "obj-e", "obj-t", None)
+
+    edges, drops = plan_relation_edges(
+        [{"src": "A", "dst": "B", "predicate": "partOf"}],
+        {"A": [("a", "dev:issue"), ("a", "dev:theme")],
+         "B": [("b", "dev:epic")]},
+    )
+    assert not edges
+    drop, = drops
+    assert drop.predicate == "partOf"
+
+
+def test_multi_kind_produces_uses_declared_pair_before_voice_fallback():
+    edge = _multi_kind_plan(
+        "produces", ["dev:issue", "dev:epic"], ["dev:issue", "dev:code"])
+    assert (edge.predicate, edge.src_id, edge.dst_id, edge.orientation) == (
+        "hasPart", "obj-e", "obj-t", None)
+
+    # The extractor can already have applied the active voice to each fact.
+    edges, _ = plan_relation_edges(
+        [{"src": dst, "dst": src, "predicate": "produces",
+          "stated_src": src, "stated_dst": dst}
+         for src, dst in (("A", "B"), ("B", "A"))],
+        {"A": [("a", "core:capability"), ("a", "dev:issue")],
+         "B": [("b", "core:capability"), ("b", "dev:code")]},
+    )
+    assert {(edge.predicate, edge.src_id, edge.dst_id) for edge in edges} == {
+        ("produces", "a", "b"), ("produces", "b", "a"),
+    }
+
+
+def test_produces_spelling_respects_explicit_realises_meaning():
+    edges, _ = plan_relation_edges(
+        [{"src": "Software", "dst": "Code",
+          "predicate": "produces", "semantics": "realises"}],
+        {"Software": [("software", "dev:software")],
+         "Code": [("code", "dev:code")]},
+    )
+    assert [(edge.src_id, edge.dst_id) for edge in edges] == [("code", "software")]
+
+
+def test_multi_kind_fallbacks_reverse_only_on_matching_pairs(monkeypatch):
+    from tortoise import relation_guards
+
+    # Keep the sprint declaration, but exercise the ontology fallbacks without
+    # the direct ownership and participation declarations masking them.
+    pairs = relation_guards.declared_relation_pairs()
+    monkeypatch.setattr(relation_guards, "declared_relation_pairs",
+                        lambda: {"partOfSprint": pairs["partOfSprint"]})
+    for predicate, left, right, evidence in (
+        ("managedBy", ["core:other", "core:team", "core:role"],
+         ["core:organization", "dev:issue"], "ontology-3.6-managedBy"),
+        ("participatesIn", ["core:goal", "core:meeting"],
+         ["core:goal", "core:team"], "ontology-3.6-participatesIn"),
+        ("hasPart", ["core:organization", "pm:card"],
+         ["core:organization", "pm:sprint"], "declared-containment-reversed"),
+    ):
+        edge = _multi_kind_plan(predicate, left, right)
+        assert (edge.src_id, edge.dst_id) == ("obj-t", "obj-e"), edge
+        assert edge.orientation["evidence"] == evidence
+    edge = _multi_kind_plan("managedBy", ["core:team"], ["core:other", "core:role"])
+    assert (edge.src_id, edge.dst_id, edge.orientation) == ("obj-e", "obj-t", None)
