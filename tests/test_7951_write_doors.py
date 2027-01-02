@@ -264,9 +264,9 @@ _DOORS: dict[tuple[str, str], tuple[str, int]] = {
     # linear/slack (bare projection, no journal handle, one `proj.apply`).
     ("tortoise/connectors/notion.py", "NotionConnector.ingest"):
         ("exempt:no-journal-handle", 1),
-    # #18052: the Trello connector's manifest/pipeline fold — same class as
-    # notion/linear/slack (bare projection, no journal handle, two
-    # `proj.apply` sites: the Object and its Event).
+    # #18052: the Trello connector's projection fold — same class as
+    # notion/linear (bare projection, no journal handle, two `proj.apply`
+    # calls: the ObjectRegistered + EventRecorded pair).
     ("tortoise/connectors/trello.py", "TrelloConnector.ingest"):
         ("exempt:no-journal-handle", 2),
     ("tortoise/connectors/slack.py", "SlackConnector.ingest"):

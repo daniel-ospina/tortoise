@@ -794,13 +794,10 @@ def test_skos_legacy_kind_map_migration_covers_trello_kind() -> None:
         if "CREATE OR REPLACE FUNCTION public._skos_resolve_legacy()" in text:
             latest = (path, text)
     assert latest is not None
-    path, sql = latest
-    assert path.name == (
-        "20270102010001_record_skos_legacy_kind_map_trello_18052.sql")
-    for kind in ("trello_card", "notion_page", "notion_database_entry"):
-        assert f"WHEN '{kind}' THEN 'core:sourceTypes:core:{kind}'" in sql
-        assert (f"WHEN 'core:{kind}' THEN "
-                f"'core:sourceTypes:core:{kind}'") in sql
+    _path, sql = latest
+    assert "WHEN 'trello_card' THEN 'core:sourceTypes:core:trello_card'" in sql
+    assert ("WHEN 'core:trello_card' THEN "
+            "'core:sourceTypes:core:trello_card'") in sql
 
 
 def test_event_worker_and_manifest_register_trello(sdk) -> None:

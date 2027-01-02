@@ -33,9 +33,9 @@ cardinality, because a count is the part that goes stale:
   is the store (#9068) — `connectors/github.py`'s `ingest` and
   `_fold_webhook_event`, `connectors/linear.py`'s `ingest`,
   `connectors/notion.py`'s `ingest` (#18082), `connectors/trello.py`'s
-  `ingest` (#18052), and `connectors/slack.py`'s
-  `ingest` and `_fold_webhook_event`, each through the shared
-  `connectors._gate_kinds` helper.
+  `ingest` (#18052), and `connectors/slack.py`'s `ingest` and
+  `_fold_webhook_event`, each through the shared `connectors._gate_kinds`
+  helper.
 
 "And no others" is not prose either: `test_the_door_inventory_is_the_declared_doors_and_no_others`
 re-derives the inventory from the #5475 gate CALL SITES by AST, so a NEW
@@ -526,7 +526,7 @@ _DOORS: frozenset[str] = frozenset({
     "tortoise/connectors/linear.py:LinearConnector.ingest",
     # #18082: the Notion connector's manifest/pipeline fold (gate before apply).
     "tortoise/connectors/notion.py:NotionConnector.ingest",
-    # #18052: the Trello connector's manifest/pipeline fold (gate before apply).
+    # #18052: the Trello connector's projection fold (gate before apply).
     "tortoise/connectors/trello.py:TrelloConnector.ingest",
     "tortoise/connectors/slack.py:SlackConnector._fold_webhook_event",
     "tortoise/connectors/slack.py:SlackConnector.ingest",

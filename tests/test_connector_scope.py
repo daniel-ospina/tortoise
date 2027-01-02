@@ -478,12 +478,16 @@ def _check_list_from_migration(column: str) -> set[str]:
 
 
 def _source_type_slug_check() -> re.Pattern[str]:
-    """The provider-neutral `source_type ~ '^...'` CHECK from the migrations."""
+    """The provider-neutral `source_type ~ '^...'` CHECK from the migrations.
+
+    Sorted concatenation: the LAST declaration wins, so a later migration that
+    tightens the slug regex is what this guard checks against.
+    """
     sql = "".join(p.read_text()
                   for p in sorted(_MIGRATIONS.glob("*.sql")))
-    m = re.search(r"source_type\s*~\s*'(\^[^']+)'", sql)
-    assert m, "no provider-neutral source_type slug CHECK in migrations"
-    return re.compile(m.group(1))
+    matches = list(re.finditer(r"source_type\s*~\s*'(\^[^']+)'", sql))
+    assert matches, "no provider-neutral source_type slug CHECK in migrations"
+    return re.compile(matches[-1].group(1))
 
 
 def test_the_validators_mirror_the_migration_check_lists() -> None:
