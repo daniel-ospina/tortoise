@@ -5842,15 +5842,13 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
         MAX_ENTITY_ALIAS_CHARS,
         MAX_ENTITY_ALIAS_WORDS,
         MAX_ENTITY_ALIASES,
-        normalize_entity_aliases,
     )
-    from tortoise.entity_visibility import alias_key, alias_source_map
+    from tortoise.entity_visibility import alias_key, alias_source_map, subject_alias_candidates
 
     sources = alias_source_map(record.get("aliasSources"))
+    admitted, retired = subject_alias_candidates(record)
     candidates = []
-    for alias in normalize_entity_aliases(
-        record["aliases"], filter_generic=False, limit=MAX_ENTITY_ALIASES + 1,
-    ):
+    for alias in admitted:
         candidates.append([alias, sources.get(alias_key(alias))])
     alnum, whitespace = _unicode_alias_classes()
     ws = "[" + "".join(rf"\u{ord(ch):04x}" if ch != "-" else ch for ch in whitespace) + "]"
@@ -5980,7 +5978,7 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
             FROM separated
         ), winners AS (
             SELECT DISTINCT ON (key) * FROM keyed
-            WHERE side IN (0, 2) OR (side = 1
+            WHERE side IN (0, 2) OR (side = 1 AND key IS DISTINCT FROM %s
                 AND length(spelling) BETWEEN 1 AND {MAX_ENTITY_ALIAS_CHARS}
                 AND regexp_count(spelling COLLATE "C", letter_or_number || '+') <= {MAX_ENTITY_ALIAS_WORDS})
             ORDER BY key, side, ord
@@ -6003,7 +6001,7 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
         FROM admitted
     )"""
     return _SqlExpr(sql, (json.dumps(candidates, ensure_ascii=False, separators=(",", ":")),
-                          alnum, *_unicode_nfkc_map(), *_unicode_composition_data(), *_unicode_casefold_map()))
+                          alnum, *_unicode_nfkc_map(), *_unicode_composition_data(), *_unicode_casefold_map(), retired))
 
 
 def _upsert_statement(

@@ -54306,12 +54306,17 @@ class TortoiseSDK:
                             )
                     if incoming_aliases:
                         _prev_al = ent_aliases.get(write_tok)
-                        _merged_al = union_entity_aliases(
-                            _prev_al,
-                            incoming_aliases,
-                            canonical_name=name,
-                            filter_generic=False,
-                        )
+                        if ent_label == "Subject":
+                            from .entity_visibility import subject_alias_props
+
+                            _merged_al = subject_alias_props(
+                                {"name": ent_stored_name.get(write_tok), "aliases": _prev_al},
+                                {"name": name, "aliases": incoming_aliases},
+                            ).get("aliases")
+                        else:
+                            _merged_al = union_entity_aliases(
+                                _prev_al, incoming_aliases, canonical_name=name, filter_generic=False,
+                            )
                         if _merged_al:
                             if isinstance(_prev_al, (list, tuple)):
                                 for _old_a in _prev_al:

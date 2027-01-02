@@ -530,6 +530,37 @@ def test_legacy_alias_provenance(tmp_path, aliases, encoded, expected, backend):
         check(record_serve.read_node(conn, **scope, label="Subject", key=first["id"]))
 
 
+@pytest.mark.parametrize("restate", [False, True])
+def test_registration_by_previous_alias(tmp_path, restate):
+    from tortoise import record_projection, record_serve
+
+    first = dict(type="SubjectAdded", id="holder", name="Ann", ts="2026-12-01T00:00:00Z",
+                 aliases=["annie", "Other"], aliasSources=encode_alias_sources([
+                     dict(alias="annie", sources=["private"]), dict(alias="Other", sources=["public"]),
+                 ]))
+    last = dict(first, name="Annie", aliases=["ANN", "New"] + (["ANNIE"] if restate else []),
+                aliasSources=encode_alias_sources([
+                    dict(alias="New", sources=["public"]), dict(alias="ANNIE", sources=["public"]),
+                ]))
+    events = [first, last]
+
+    def check(props):
+        expected = (["annie"] if restate else []) + ["Other", "New"]
+        assert props["name"] == "Ann"
+        assert props["aliases"] == expected
+        assert props["_aliasText"] == " ".join(expected)
+        assert alias_source_map(props["aliasSources"]) == {
+            alias_key(a): ["private" if a == "annie" else "public"] for a in expected
+        }
+        assert filter_scoped_entity_payload(props, visible_ids={"public"})["aliases"] == ["Other", "New"]
+
+    _check_python_readers(tmp_path, events, check)
+    scope = _postgres_scope()
+    with closing(_record_replay_db()) as conn:
+        record_projection.replay(events, conn, **scope)
+        check(record_serve.read_node(conn, **scope, label="Subject", key="holder"))
+
+
 def _postgres_scope():
     tenant = _new_tenant()
     with closing(_record_db()) as admin:

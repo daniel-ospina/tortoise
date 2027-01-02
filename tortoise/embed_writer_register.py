@@ -1364,6 +1364,27 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             stores=NO_LIVE_VECTOR,  # pure size estimate; nothing is persisted
         ),
     ),
+    # The census sees the nested SQL assignment in both function bodies.
+    (
+        "tortoise.record_projection::_upsert_statement",
+        WriterClass(
+            EXEMPT,
+            "Builds a PostgreSQL Statement including the Subject embedding conflict "
+            "clause. The caller executes the SQL. This builder writes no graph property.",
+            "#17886",
+            stores=NO_LIVE_VECTOR,
+        ),
+    ),
+    (
+        "tortoise.record_projection::assignment",
+        WriterClass(
+            EXEMPT,
+            "Nested in _upsert_statement. Returns SQL selecting the stored or incoming "
+            "Subject embedding column by name, without generating or storing a vector.",
+            "#17886",
+            stores=NO_LIVE_VECTOR,
+        ),
+    ),
     (
         "tortoise.record_projection::skos_seed_statements",
         WriterClass(

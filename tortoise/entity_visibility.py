@@ -403,6 +403,20 @@ def encode_alias_sources(records: Sequence[Mapping[str, Any]]) -> str:
     ])
 
 
+def subject_alias_candidates(incoming: Mapping) -> tuple[list[str], str | None]:
+    """Return admitted spellings and the stored lookup spelling to retire, if any."""
+    from .alias_policy import MAX_ENTITY_ALIASES, normalize_entity_aliases
+
+    # Reserve one slot for the surviving name, known only under the PostgreSQL row lock.
+    candidates = normalize_entity_aliases(
+        incoming["aliases"], filter_generic=False, limit=MAX_ENTITY_ALIASES + 1,
+    )
+    # Bundle registration consumes the alias used as the incoming name. Explicitly
+    # restating it as an alias preserves its original spelling and source instead.
+    key = alias_key(incoming.get("name"))
+    return candidates, None if any(alias_key(a) == key for a in candidates) else key
+
+
 def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
     """Fold a registration's aliases and their source records as one unit."""
     from .alias_policy import derive_alias_text, union_entity_aliases
@@ -414,8 +428,10 @@ def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
         stored = [stored]
     elif not isinstance(stored, (list, tuple, set)):
         stored = []
+    candidates, retired = subject_alias_candidates(incoming)
     aliases = union_entity_aliases(
-        stored, incoming["aliases"], canonical_name=existing.get("name") or incoming.get("name"),
+        [a for a in stored if isinstance(a, str) and alias_key(a) != retired],
+        candidates, canonical_name=existing.get("name") or incoming.get("name"),
         filter_generic=False,
     )
     if not aliases:
