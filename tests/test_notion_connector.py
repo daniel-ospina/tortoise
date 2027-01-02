@@ -1717,6 +1717,13 @@ def test_malformed_property_value_is_ignored(kind: str) -> None:
     assert _property_value_markdown({"type": kind, kind: 17}) == ""
 
 
+@pytest.mark.parametrize("kind", ["formula", "rollup"])
+def test_malformed_array_property_value_is_ignored(kind: str) -> None:
+    assert _property_value_markdown(
+        {"type": kind, kind: {"type": "array", "array": 17}},
+    ) == ""
+
+
 def test_malformed_rich_text_segment_is_ignored() -> None:
     assert rich_text_to_markdown([{"text": 17}]) == ""
     assert _page_title({
@@ -1747,5 +1754,7 @@ def test_http_protocol_error_retries_and_surfaces_as_notion_error(monkeypatch, e
 
 
 def test_constructor_still_accepts_legacy_api_parameter() -> None:
-    conn = NotionConnector(api=object(), allow_env=False)
+    sentinel = object()
+    conn = NotionConnector(api=sentinel, allow_env=False)
     assert conn.api_base
+    assert not any(value is sentinel for value in vars(conn).values())
