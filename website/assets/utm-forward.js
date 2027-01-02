@@ -13,9 +13,10 @@
 // sessionStorage.
 //
 // The allowlist, the 256-char bound and the value vocabulary are the
-// client-side twin of `apps/dashboard/functions/_shared/auth/utm.ts` and
-// `tortoise/acquisition.py` (#17903) — keep the three in lockstep; an unknown
-// key or a value outside that vocabulary is dropped (fail-closed).
+// client-side twin of `website/apps/dashboard/functions/_shared/auth/utm.ts`,
+// `website/apps/dashboard/public/signup.html` and `tortoise/acquisition.py`
+// (#17903) — keep all four in lockstep; an unknown key or a value outside that
+// vocabulary is dropped (fail-closed).
 //
 // Precedence: an incoming acquisition UTM wins over any `utm_*` an outbound
 // link already carries (a hardcoded CTA default). Non-UTM parameters — e.g.

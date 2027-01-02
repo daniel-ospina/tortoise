@@ -23,6 +23,7 @@ import re
 import shutil
 import string
 import subprocess
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -236,13 +237,14 @@ def _run_node_utm_driver(driver: str, cases: list[list[str]]) -> dict[str, dict]
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-# The forwarder tag is matched by its ATTRIBUTES, not its exact spelling: a
-# reordered attribute, different quoting/whitespace, a cache-buster or the
-# same-origin absolute spelling all follow the same load, while an `async` load
-# really does change the behavior and is refused separately. The lookbehind
-# rejects `data-src=` — a tag a browser never fetches.
-UTM_FORWARD_TAG_RE = re.compile(
-    r"""<script\b[^>]*?(?<![\w-])src=["'](?:https?://premiselabs\.co)?/assets/utm-forward\.js(?:[?#][^"']*)?["'][^>]*>""",
+# The forwarder is matched as a live <script> ELEMENT, not a raw-text regex:
+# a reordered attribute, different quoting/whitespace, a cache-buster or the
+# same-origin absolute spelling all follow the same load, while `async`,
+# `nomodule`, a non-JavaScript `type`, a commented-out tag, a `<template>` /
+# `<noscript>` subtree, an inline `<script>` body and `data-src=` (a tag a
+# browser never loads) are all inert and must not satisfy the guard.
+_FORWARDER_SRC_RE = re.compile(
+    r"^(?:https://premiselabs\.co)?/assets/utm-forward\.js(?:[?#].*)?$",
     re.IGNORECASE,
 )
 
@@ -260,42 +262,68 @@ _JS_SCRIPT_TYPES = frozenset(
         "application/ecmascript",
     }
 )
-_SCRIPT_ATTR_RE = re.compile(
-    r"""(?<![\w-])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`=]+))"""
-)
 
 
-def _script_type(tag: str) -> str:
-    for match in _SCRIPT_ATTR_RE.finditer(tag):
-        if match.group(1).lower() == "type":
-            value = next(g for g in match.groups()[1:] if g is not None)
-            return value.strip().lower()
-    return ""
+class _LiveScriptCollector(HTMLParser):
+    """Collect <script> start tags a browser with scripting enabled can run.
 
-
-def _reader_markup(markup: str) -> str:
-    """Markup a browser actually parses: HTML comments removed, including an
-    unterminated opener (which swallows the rest of the document).
-
-    Without this the guard is satisfied by a tag nobody loads — commenting the
-    script tag out (the natural way to disable it while debugging) leaves the
-    assertion green while the forwarder is gone, the silence this guard exists
-    to catch.
+    HTMLParser already skips comments and treats <script>/<style> bodies as
+    CDATA (so `src=` text or tag-shaped text inside them is not an element);
+    this collector additionally drops tags inside <template> / <noscript>,
+    which never execute.
     """
-    markup = re.sub(r"<!--.*?-->", " ", markup, flags=re.S)
-    return re.sub(r"<!--.*", " ", markup, flags=re.S)
+
+    _INERT = frozenset({"template", "noscript"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tags: list[dict[str, str | None]] = []
+        self._inert_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        name = tag.lower()
+        if name in self._INERT:
+            self._inert_depth += 1
+        elif name == "script" and self._inert_depth == 0:
+            self.tags.append({key.lower(): value for key, value in attrs})
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "script":
+            self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._INERT and self._inert_depth > 0:
+            self._inert_depth -= 1
+
+
+def _forwarder_scripts(html: str) -> list[dict[str, str | None]]:
+    collector = _LiveScriptCollector()
+    collector.feed(html)
+    collector.close()
+    return [
+        attrs
+        for attrs in collector.tags
+        if _FORWARDER_SRC_RE.match((attrs.get("src") or "").strip())
+    ]
 
 
 def _assert_loads_forwarder(html: str, where: str) -> None:
-    tags = [m.group(0) for m in UTM_FORWARD_TAG_RE.finditer(_reader_markup(html))]
+    tags = _forwarder_scripts(html)
     assert tags, f"{where} never loads the UTM forwarder (/assets/utm-forward.js)"
-    for tag in tags:
-        assert _script_type(tag) in _JS_SCRIPT_TYPES, (
-            f"{where} loads the UTM forwarder as a non-executable script type ({tag})"
+    for attrs in tags:
+        script_type = (
+            (attrs.get("type") or "").strip().lower().split(";", 1)[0].strip()
         )
-        assert not re.search(r"(?<![\w-])async(?=[\s/>])", tag, re.IGNORECASE), (
+        assert script_type in _JS_SCRIPT_TYPES, (
+            f"{where} loads the UTM forwarder as a non-executable script type "
+            f"(type={attrs.get('type')!r})"
+        )
+        assert "nomodule" not in attrs, (
+            f"{where} loads the UTM forwarder with nomodule; modern browsers skip it"
+        )
+        assert "async" not in attrs, (
             f"{where} loads the UTM forwarder async; the decoration must be in "
-            f"place before a navigation can read the link ({tag})"
+            f"place before a navigation can read the link"
         )
 
 
@@ -393,11 +421,21 @@ class TestUtmForwardStatic:
             _assert_loads_forwarder(page.read_text(encoding="utf-8"), page.name)
 
     def test_inert_or_async_forwarder_tag_is_rejected(self):
-        good = '<script src="/assets/utm-forward.js" defer></script>'
-        _assert_loads_forwarder(good, "fixture")
+        for good in (
+            '<script src="/assets/utm-forward.js" defer></script>',
+            '<script defer src="https://premiselabs.co/assets/utm-forward.js?v=1"></script>',
+        ):
+            _assert_loads_forwarder(good, "fixture")
         for bad in (
             '<script type="application/json" src="/assets/utm-forward.js" defer></script>',
             '<script src="/assets/utm-forward.js" async defer></script>',
+            '<script nomodule src="/assets/utm-forward.js" defer></script>',
+            '<script data-src="/assets/utm-forward.js" defer></script>',
+            '<script data-note=\'src="/assets/utm-forward.js"\'></script>',
+            '<template><script src="/assets/utm-forward.js" defer></script></template>',
+            '<noscript><script src="/assets/utm-forward.js" defer></script></noscript>',
+            '<script>var t = \'<script src="/assets/utm-forward.js"></script>\';</script>',
+            '<!-- <script src="/assets/utm-forward.js" defer></script> -->',
         ):
             with pytest.raises(AssertionError):
                 _assert_loads_forwarder(bad, "fixture")

@@ -162,6 +162,8 @@ test("same-origin /auth is matched as the redirecting auth surface", () => {
   assert.equal(auth("https://app.premiselabs.co/welcome"), null);
   assert.equal(auth("http://app.premiselabs.co/auth"), null);
   assert.equal(auth("https://app.premiselabs.co:8443/auth"), null);
+  assert.equal(auth("http://premiselabs.co/auth"), null);
+  assert.equal(auth("https://premiselabs.co:8443/auth"), null);
 });
 
 test("links rendered after load are decorated at click time", () => {
