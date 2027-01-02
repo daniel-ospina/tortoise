@@ -768,9 +768,10 @@ def member_limit_payload(message: str, *, used: int | None = None,
     the entitlement gate that sits beside it is the one that needs its own code
     (``tier_required``), because its remedy is the opposite one.
 
-    No ``tier`` kwarg on purpose: every raise site is an accept-side seat cap
-    whose nudge must never appear (#18102), so a Free billing link can never
-    belong on this payload.
+    No ``tier`` kwarg on purpose (#18102): the accept-side seat caps are
+    another org's ceiling, where a nudge must never appear, and the invite-mint
+    caps are a paid Builder org whose remedy is the plan grid — no call site
+    has a confirmed Free plan to link from.
     """
     return quota_refusal_payload(limit_refusal(
         message, resource="users", used=used, limit=limit))
