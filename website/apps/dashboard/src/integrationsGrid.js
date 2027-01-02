@@ -212,6 +212,14 @@ export const INTEGRATION_TILES = Object.freeze([
     logo: '/marks/notion.svg',
     mark: 'N',
   },
+  {
+    key: 'trello',
+    name: 'Trello',
+    state: INTEGRATION_STATE.COMING_SOON,
+    category: INTEGRATION_CATEGORY.WORK_DOCS,
+    logo: '/marks/trello.svg',
+    mark: 'Tr',
+  },
 ])
 
 // Connector-level demand keys that the grid presents as TILES under a
