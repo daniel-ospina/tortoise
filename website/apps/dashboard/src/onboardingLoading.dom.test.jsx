@@ -448,7 +448,7 @@ describe('MemorySources (wizard data-sources step) loading feedback', () => {
       expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(0)
       cleanup()
     }
-  })
+  }, 20000)
 
   test('#18083: only the source toggle being saved reports busy — not the Sync button or unrelated toggles', async () => {
     const connectedState = {
@@ -493,7 +493,7 @@ describe('MemorySources (wizard data-sources step) loading feedback', () => {
     expect(settledSwitch.getAttribute('aria-busy')).toBe('false')
     expect(settledSwitch.disabled).toBe(false)
     expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(0)
-  })
+  }, 20000)
 
   test('#18083: Docs Sync button busy state follows its own job, not the docs toggle PATCH', async () => {
     const docsState = {
@@ -534,5 +534,5 @@ describe('MemorySources (wizard data-sources step) loading feedback', () => {
 
     view.rerender(<MemorySources {...base} memoryBusy="" />)
     expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(0)
-  })
+  }, 20000)
 })

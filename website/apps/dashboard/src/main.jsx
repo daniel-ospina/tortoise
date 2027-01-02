@@ -17109,7 +17109,7 @@ function MemorySources(props) {
                       })}
                     </div>
                   </fieldset>
-                  <span className="dim small" aria-live="polite" aria-busy={!!repoRoutingBusy}>
+                  <span className="dim small" aria-live="polite">
                     {repoRoutingBusy && <InlineSpinner />}
                     {repoRoutingBusy ? 'Saving target graph…' : ''}
                   </span>
