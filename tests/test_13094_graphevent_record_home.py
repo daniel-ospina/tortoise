@@ -2519,6 +2519,18 @@ def test_a_live_mirror_row_round_trips_field_for_field(monkeypatch, record_tenan
     assert row["ts"] == "2026-12-01T00:00:00+00:00", (
         f"the record door must hand back the feed's ISO-8601 string, not a "
         f"datetime — {row['ts']!r}")
+    # Restricted polls must apply exclusions before the page limit, even
+    # when the caller explicitly requests the global comparison.
+    kind = "CommitmentSupportMoved"
+    assert er.mirror_event(2, kind, "ev-live-2", {"id": "decision"},
+                           ts="2026-12-02T00:00:00+00:00").status == er.MIRRORED
+    assert er.mirror_event(3, "PointAdded", "ev-live-3", payload,
+                           ts="2026-12-03T00:00:00+00:00").status == er.MIRRORED
+    assert er.record_rows(reader, org_id=org, graph_id=graph, types=[kind],
+                          exclude_types=[kind]) == []
+    visible = er.record_rows(reader, org_id=org, graph_id=graph, after_seq=1,
+                             limit=1, exclude_types=[kind])
+    assert [event["seq"] for event in visible] == [3]
     # The reader really is the record's boundary role — otherwise
     # `scope_connection` would have refused, and this leg would be proving the
     # read door against a connection production never uses.
@@ -2622,3 +2634,55 @@ def test_a_live_payload_only_emit_reaches_the_record_where_the_journal_does_not(
         assert cur.fetchone()[0] == 0, (
             "the journal is empty for this tenant — which is exactly why "
             "journal_event could not be the feed's home")
+
+
+@pytest_live
+def test_record_only_support_append_checks_committed_parent_and_epoch(
+    monkeypatch, record_tenant, reader, tmp_path,
+):
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise import support_drift
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.sdk import TortoiseSDK
+
+    _, tenant = record_tenant
+    monkeypatch.setenv(er.MODE_ENV, er.MODE_RECORD_ONLY)
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", _app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))
+    ts = "2026-12-01T00:00:00+00:00"
+    kind = "CommitmentSupportMoved"
+    first = {"id": "decision", "previous_event_id": None}
+    assert er.write_event(1, kind, "first", first, ts=ts, tenant=tenant,
+                          _support_head="").status == er.MIRRORED
+    assert er.write_event(2, kind, "stale", first, ts=ts, tenant=tenant,
+                          _support_head="").status == er.PARENT_CHANGED
+    second = {**first, "previous_event_id": "first"}
+    assert er.write_event(
+        3, kind, "stale-epoch", second, ts=ts, tenant=tenant,
+        _support_head="first", _support_epoch_matches=lambda: False,
+    ).status == er.PARENT_CHANGED
+    sdk = TortoiseSDK(str(tmp_path / "record-only.db"))
+    try:
+        proj = sdk._get_proj()
+        epoch = sdk._ep_epoch()
+        old = event_store._begin_support_comparison(proj)
+        with ep_visibility_scope({"decision"}):
+            support_drift.record_movements(
+                sdk, SimpleNamespace(_last_belief_write_count=1, _last_run_ep_version=epoch),
+                {"affected_claims": ["decision"]},
+            )
+        with pytest.raises(event_store.SupportParentChanged):
+            event_store.append_event(
+                proj, 4, kind, second, "stale-pass", ts, mirror_tenant=tenant,
+                _support_head="first", _support_snapshot=(epoch, old),
+            )
+        current = event_store._support_generation(proj)
+        assert event_store.append_event(
+            proj, 5, kind, second, "second", ts, mirror_tenant=tenant,
+            _support_head="first", _support_snapshot=(epoch, current),
+        )
+    finally:
+        sdk.close()
+    rows = er.record_rows(reader, org_id=tenant[0], graph_id=tenant[1], _support_lock=True)
+    assert [(row["event_id"], row["payload"]["previous_event_id"]) for row in rows] == [
+        ("first", None), ("second", "first"),
+    ]

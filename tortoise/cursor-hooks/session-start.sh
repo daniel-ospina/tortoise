@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 14
+# tortoise-hook-version: 15
 # Tortoise memory injection (Cursor) + install probe for Cursor & Grok Build CLI — sessionStart hook (#2122, #16781).
 #
 # Grok Build CLI's SessionStart is an observe-only gate that discards stdout,

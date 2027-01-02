@@ -12655,6 +12655,7 @@ class TestSupabaseLaneV2AcceptErrorShape:
         import asyncio
 
         import tortoise.supabase_control as sc_mod
+        from tests.fake_control_plane import FakeControlPlane
         from tortoise.hosted_api import _accept_mismatch_v2
         from tortoise.supabase_control import InvitationError
 
@@ -12675,8 +12676,8 @@ class TestSupabaseLaneV2AcceptErrorShape:
         # is_supabase_enabled lazily from tortoise.supabase_control at call
         # time — patch the SOURCE module, not ha_mod.
         monkeypatch.setattr(sc_mod, "is_supabase_enabled", lambda: True)
-        monkeypatch.setattr(sc_mod, "get_control_plane",
-                            lambda: object())
+        fake_cp = FakeControlPlane()
+        monkeypatch.setattr(sc_mod, "get_control_plane", lambda: fake_cp)
         monkeypatch.setattr(sc_mod, "invitation_accept", _sb_accept_v2_stub)
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as ei:
@@ -12695,6 +12696,7 @@ class TestSupabaseLaneV2AcceptErrorShape:
         import asyncio
 
         import tortoise.supabase_control as sc_mod
+        from tests.fake_control_plane import FakeControlPlane
         from tortoise.hosted_api import _accept_mismatch_v2
         from tortoise.supabase_control import InvitationError
 
@@ -12712,8 +12714,8 @@ class TestSupabaseLaneV2AcceptErrorShape:
                 invite={"email": "bob@example.com", "token": "tok-race"})
 
         monkeypatch.setattr(sc_mod, "is_supabase_enabled", lambda: True)
-        monkeypatch.setattr(sc_mod, "get_control_plane",
-                            lambda: object())
+        fake_cp = FakeControlPlane()
+        monkeypatch.setattr(sc_mod, "get_control_plane", lambda: fake_cp)
         monkeypatch.setattr(sc_mod, "invitation_accept", _sb_accept_v2_stub)
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as ei:

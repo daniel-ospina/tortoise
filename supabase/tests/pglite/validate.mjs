@@ -776,6 +776,7 @@ const suites = [
   // is then mistaken for "the suite passes". Add the entry in the same commit as
   // the file.
   '20261030000001_oauth_consent_tickets.sql',  // #3524
+  '20261231240000_hosted_coordination.sql',  // #17954 shared coordination
   // #10025 — the default graph's stable-id row, and the ONE-live-default-row
   // invariant the singular `rows[0]` readers rely on: the partial unique index
   // is executed (a second live row is rejected, a tombstone beside an active one
@@ -866,6 +867,11 @@ const suites = [
   // against concurrently narrowed agent_grants (and burning on zero overlap).
   // NOTE: this list is EXPLICIT, not a glob.
   '20261229050000_redeem_oauth_code_grant_clamp.sql',  // #17700
+  // #17846 — append-only patch_connected_agent_grant update stamping
+  // delegation_depth = 0 when a non-delegated API key narrows to empty scopes,
+  // preventing (NULL, []) from flipping into legacy_full_access.
+  // NOTE: this list is EXPLICIT, not a glob.
+  '20270102005000_patch_connected_agent_empty_scopes_non_legacy.sql',  // #17846
   '20261229071703_oauth_signup_receipts.sql',  // #17703
   '20261229080000_org_credit_ledger.sql',  // #14245
   '20261231000000_signup_acquisition.sql',  // #17903

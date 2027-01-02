@@ -5547,24 +5547,28 @@ def test_patch_agent_removing_final_space_succeeds_and_fails_closed(env):
     )
     assert r_omitted.status_code == 403, r_omitted.text
 
-    # Removing the final Space with explicit `spaces: {}` succeeds (200) and
-    # removes all effective access from the agent immediately.
+    # Removing the final Space with explicit `spaces: {}` while retaining the
+    # API key's `read` capability succeeds (200) and fails closed on data access
+    # immediately (`graphs == {}` + `spaces == {}`), while preserving the key's
+    # read scope so the user can restore an authorized Space later. (Narrowing
+    # an API key's `capabilities` to `[]` permanently strips `api_keys.scopes`
+    # with `delegation_depth=0` — see #17846.)
     r_clear = api_tc.patch(
         f"/v1/me/agents/{aid}",
         json={
-            "capabilities": [],
+            "capabilities": ["read"],
             "graph_scope": {"mode": "selected", "graphs": {}, "spaces": {}},
         },
     )
     assert r_clear.status_code == 200, r_clear.text
     saved = r_clear.json()["agent"]
-    assert saved["capabilities"] == []
+    assert saved["capabilities"] == ["read"]
     assert saved["graph_scope"]["mode"] == "selected"
     assert saved["graph_scope"]["graphs"] == {}
 
     org = resolve_api_key(cp, token)
     assert org is not None
-    assert org["agent_capabilities"] == []
+    assert org["agent_capabilities"] == ["read"]
     assert org["agent_graph_scope"]["graphs"] == {}
     with pytest.raises(HTTPException) as exc:
         ha._require_action(org, "read", "t", graph_id=GA_CUSTOM)
@@ -5604,6 +5608,56 @@ def test_patch_agent_removing_final_space_succeeds_and_fails_closed(env):
     restored = r_restore.json()["agent"]
     assert restored["capabilities"] == ["read"]
     assert restored["graph_scope"]["spaces"][GA_CUSTOM]["alpha"]["actions"] == ["read"]
+
+    # OAuth agents can clear BOTH capabilities (`[]`) and the final Space (`{}`)
+    # and still see live `allowed_spaces` to restore them later.
+    _seed_oauth_token(
+        cp, token="tok-last-space-oauth", user_id=ADMIN_A,
+        client_id=CLIENT_ID, scope="mcp:read", org_id=ORG_A,
+    )
+    oauth_aid = _seed_grant(
+        cp,
+        kind="oauth",
+        org_id=ORG_A,
+        user_id=ADMIN_A,
+        client_id=CLIENT_ID,
+        capabilities=["read"],
+        graph_scope={
+            "mode": "selected",
+            "graphs": {GA_CUSTOM: ["read"]},
+            "spaces": {
+                GA_CUSTOM: {"alpha": {"actions": ["read"], "allow_raw_sources": False}},
+            },
+        },
+    )
+    r_oauth_clear = api_tc.patch(
+        f"/v1/me/agents/{oauth_aid}",
+        json={
+            "capabilities": [],
+            "graph_scope": {"mode": "selected", "graphs": {}, "spaces": {}},
+        },
+    )
+    assert r_oauth_clear.status_code == 200, r_oauth_clear.text
+    oauth_saved = r_oauth_clear.json()["agent"]
+    assert oauth_saved["capabilities"] == []
+    assert list(oauth_saved["allowed_spaces"][GA_CUSTOM]) == ["alpha"]
+    r_oauth_restore = api_tc.patch(
+        f"/v1/me/agents/{oauth_aid}",
+        json={
+            "capabilities": ["read"],
+            "graph_scope": {
+                "mode": "selected",
+                "graphs": {GA_CUSTOM: ["read"]},
+                "spaces": {
+                    GA_CUSTOM: {
+                        "alpha": {"actions": ["read"], "allow_raw_sources": False},
+                    },
+                },
+            },
+        },
+    )
+    assert r_oauth_restore.status_code == 200, r_oauth_restore.text
+    assert r_oauth_restore.json()["agent"]["capabilities"] == ["read"]
 
 
 def test_personal_api_key_ceiling_fields_match_server_enforcement(env):
@@ -5959,3 +6013,170 @@ def test_api_key_patch_returns_committed_narrowed_ceiling(env):
         },
     )
     assert r_restore.status_code == 403, r_restore.text
+
+
+def test_narrowing_non_delegated_api_key_to_empty_never_flips_legacy_full_access(env):
+    """#17846: narrowing a non-delegated personal API key (`delegation_depth=None`)
+    to `capabilities=[]` stamps `delegation_depth=0`, keeps `legacy_full_access=False`,
+    immediately returns an empty ceiling on PATCH + GET, and blocks follow-up widening."""
+    from tortoise.supabase_control import resolve_api_key
+
+    api_tc, _, cp, user_ref = env
+    ro_token = _api_key_fixture("17846ro")
+    _seed_key(
+        cp,
+        key_id="key-17846-ro-nondeleg",
+        plaintext=ro_token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read"],
+        delegation_depth=None,
+        graph_id=GA_CUSTOM,
+        name="Personal Read-Only Key",
+    )
+    aid_ro = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+        subject_id="key-17846-ro-nondeleg",
+    )
+
+    r_narrow = api_tc.patch(
+        f"/v1/me/agents/{aid_ro}",
+        json={"capabilities": [], "graph_scope": {"mode": "selected", "graphs": {}}},
+    )
+    assert r_narrow.status_code == 200, r_narrow.text
+    patched = r_narrow.json()["agent"]
+    after_get = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid_ro
+    )
+    assert patched["allowed_actions"] == [] == after_get["allowed_actions"]
+    assert patched["allowed_graph_ids"] == [] == after_get["allowed_graph_ids"]
+    assert patched["allowed_graph_actions"] == {} == after_get["allowed_graph_actions"]
+
+    krow = next(r for r in cp.tables["api_keys"] if r["id"] == "key-17846-ro-nondeleg")
+    assert krow["scopes"] == []
+    assert krow["delegation_depth"] == 0
+
+    resolved = resolve_api_key(cp, ro_token)
+    assert resolved["legacy_full_access"] is False
+    assert resolved["delegation_depth"] == 0
+    assert resolved["scopes"] == []
+
+    # Follow-up PATCH attempting to widen a formerly read-only key to R/W/D must 403.
+    r_widen = api_tc.patch(
+        f"/v1/me/agents/{aid_ro}",
+        json={
+            "capabilities": ["read", "write", "delete"],
+            "graph_scope": {"mode": "selected", "graphs": {GA_CUSTOM: ["read", "write", "delete"]}},
+        },
+    )
+    assert r_widen.status_code == 403, r_widen.text
+
+    # Legacy full-access key: status-only pause preserves legacy (None, []), while
+    # explicit narrowing to [] stamps delegation_depth=0 and blocks re-widening.
+    leg_token = _api_key_fixture("17846leg")
+    _seed_key(
+        cp,
+        key_id="key-17846-legacy",
+        plaintext=leg_token,
+        owner_user_id=ADMIN_A,
+        scopes=[],
+        delegation_depth=None,
+        name="Legacy Full Key",
+    )
+    aid_leg = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+        subject_id="key-17846-legacy",
+    )
+    r_pause = api_tc.patch(f"/v1/me/agents/{aid_leg}", json={"status": "paused"})
+    assert r_pause.status_code == 200, r_pause.text
+    leg_row = next(r for r in cp.tables["api_keys"] if r["id"] == "key-17846-legacy")
+    assert leg_row["scopes"] == []
+    assert leg_row["delegation_depth"] is None
+    assert r_pause.json()["agent"]["allowed_actions"] == ["read", "write", "delete"]
+
+    r_leg_zero = api_tc.patch(
+        f"/v1/me/agents/{aid_leg}",
+        json={"capabilities": [], "graph_scope": {"mode": "selected", "graphs": {}}},
+    )
+    assert r_leg_zero.status_code == 200, r_leg_zero.text
+    leg_patched = r_leg_zero.json()["agent"]
+    leg_get = next(
+        a for a in api_tc.get("/v1/me/agents").json()["agents"] if a["agent_id"] == aid_leg
+    )
+    assert leg_patched["allowed_actions"] == [] == leg_get["allowed_actions"]
+    assert leg_row["scopes"] == []
+    assert leg_row["delegation_depth"] == 0
+    assert resolve_api_key(cp, leg_token)["legacy_full_access"] is False
+
+    r_leg_rewiden = api_tc.patch(
+        f"/v1/me/agents/{aid_leg}",
+        json={"capabilities": ["read"]},
+    )
+    assert r_leg_rewiden.status_code == 403, r_leg_rewiden.text
+
+    # Non-delegated key with extra admin scope (`keys:manage`): admin retains
+    # `keys:manage` with `delegation_depth=None` (non-empty scopes -> non-legacy).
+    adm_token = _api_key_fixture("17846adm")
+    _seed_key(
+        cp,
+        key_id="key-17846-admin-extra",
+        plaintext=adm_token,
+        owner_user_id=ADMIN_A,
+        scopes=["graphs:read", "keys:manage"],
+        delegation_depth=None,
+        name="Admin Extra Key",
+    )
+    aid_adm = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=ADMIN_A,
+        subject_id="key-17846-admin-extra",
+    )
+    r_adm_zero = api_tc.patch(
+        f"/v1/me/agents/{aid_adm}",
+        json={"capabilities": [], "graph_scope": {"mode": "selected", "graphs": {}}},
+    )
+    assert r_adm_zero.status_code == 200, r_adm_zero.text
+    adm_row = next(r for r in cp.tables["api_keys"] if r["id"] == "key-17846-admin-extra")
+    assert adm_row["scopes"] == ["keys:manage"]
+    assert adm_row["delegation_depth"] is None
+    assert r_adm_zero.json()["agent"]["allowed_actions"] == []
+    assert resolve_api_key(cp, adm_token)["legacy_full_access"] is False
+    assert api_tc.patch(
+        f"/v1/me/agents/{aid_adm}", json={"capabilities": ["read"]},
+    ).status_code == 403
+
+    # Non-admin member loses extra admin scope -> scopes become [] and
+    # delegation_depth stamps 0 so it never flips into legacy_full_access.
+    mem_token = _api_key_fixture("17846mem")
+    _seed_key(
+        cp,
+        key_id="key-17846-member-extra",
+        plaintext=mem_token,
+        owner_user_id=MEMBER_A,
+        scopes=["graphs:read", "keys:manage"],
+        delegation_depth=None,
+        name="Member Extra Key",
+    )
+    aid_mem = ap.agent_id_for(
+        kind="api_key", org_id=ORG_A, user_id=MEMBER_A,
+        subject_id="key-17846-member-extra",
+    )
+    prev_user = dict(user_ref)
+    user_ref["user_id"] = MEMBER_A
+    user_ref["email"] = "member@example.com"
+    try:
+        r_mem_zero = api_tc.patch(
+            f"/v1/me/agents/{aid_mem}",
+            json={"capabilities": [], "graph_scope": {"mode": "selected", "graphs": {}}},
+        )
+        assert r_mem_zero.status_code == 200, r_mem_zero.text
+        mem_row = next(r for r in cp.tables["api_keys"] if r["id"] == "key-17846-member-extra")
+        assert mem_row["scopes"] == []
+        assert mem_row["delegation_depth"] == 0
+        assert r_mem_zero.json()["agent"]["allowed_actions"] == []
+        assert resolve_api_key(cp, mem_token)["legacy_full_access"] is False
+        assert api_tc.patch(
+            f"/v1/me/agents/{aid_mem}",
+            json={"capabilities": ["read"]},
+        ).status_code == 403
+    finally:
+        user_ref["user_id"] = prev_user["user_id"]
+        user_ref["email"] = prev_user["email"]
