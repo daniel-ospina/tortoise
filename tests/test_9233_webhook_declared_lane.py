@@ -1196,10 +1196,16 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
     first_broad = next(
         (i for i, h in enumerate(handlers) if _is_broad_handler(h)), None)
     scan = handlers if first_broad is None else handlers[:first_broad]
+    # A broad clause that itself UNCONDITIONALLY bare-raises propagates every
+    # refusal it catches, so it is a valid arm — the same shape
+    # `_refusal_arm_classes` credits for `except Exception: raise`.
+    broad_arm = (first_broad is not None
+                 and _has_bare_raise(handlers[first_broad].body)
+                 and not _invalid_handler_type(handlers[first_broad].type))
     missing: set[str] = set()
     for cls in _REQUIRED_REFUSALS:
         at_risk = first_broad is not None
-        covered = False
+        covered = broad_arm
         for handler in scan:
             if cls not in _handler_target_refusals(handler.type, aliases):
                 continue
@@ -1214,8 +1220,8 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
 
 def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
                           aliases: dict[str, str]) -> bool:
-    """Every required refusal class has a bare-raise arm ahead of any broad
-    clause (or ahead of the end of the handler list when there is no broad).
+    """Every required refusal class is covered by a bare-raise arm ahead of any
+    broad clause — or by that broad clause itself when it bare-raises.
 
     FIRST CATCHER WINS, per class: a refusal-catching clause that swallows
     SHADOWS a later bare-raise arm for the same class (the later one is dead
@@ -1224,15 +1230,22 @@ def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
     first_broad = next(
         (i for i, h in enumerate(handlers) if _is_broad_handler(h)),
         len(handlers))
+    broad_arm = (first_broad < len(handlers)
+                 and _has_bare_raise(handlers[first_broad].body)
+                 and not _invalid_handler_type(handlers[first_broad].type))
     covered: set[str] = set()
     for cls in _REQUIRED_REFUSALS:
+        decided = False
         for handler in handlers[:first_broad]:
             if cls not in _handler_target_refusals(handler.type, aliases):
                 continue
+            decided = True
             if (_has_bare_raise(handler.body)
                     and not _invalid_handler_type(handler.type)):
                 covered.add(cls)
             break
+        if not decided and broad_arm:
+            covered.add(cls)
     return _REQUIRED_REFUSALS.issubset(covered)
 
 
@@ -1331,6 +1344,15 @@ def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
     return bool(_handler_type_names(handler.type) & broad)
 
 
+def _try_finally_exits(node: ast.Try | ast.TryStar) -> bool:
+    """Does this try's own `finally:` exit (`return`/`break`/`continue`, or
+    `raise Other`)? CPython DISCARDS the in-flight exception then, so a refusal
+    propagating out of the body or a handler is swallowed one level up — the
+    same shape `_stmt_terms` rejects inside a handler body.
+    """
+    return bool(node.finalbody) and _EXIT_T in _block_terms(node.finalbody)
+
+
 def _swallowing_write_path_handlers(
         tree: ast.Module) -> tuple[list[str], frozenset[str]]:
     """Write-path try blocks that swallow a required refusal."""
@@ -1346,7 +1368,8 @@ def _swallowing_write_path_handlers(
                 continue
             if not (_call_names(node.body) & write_path):
                 continue        # not a write-path handler
-            if _unarmed_refusals(node.handlers, aliases):
+            if (_try_finally_exits(node)
+                    or _unarmed_refusals(node.handlers, aliases)):
                 offenders.append(f"{fn.name}:{node.lineno}")
     return offenders, write_path
 
@@ -1406,7 +1429,7 @@ def test_every_dispatch_write_is_refusal_armed():
     guarded: set[int] = set()
     for node in ast.walk(dispatch):
         if isinstance(node, ast.Try) and _try_is_refusal_armed(
-                node.handlers, aliases):
+                node.handlers, aliases) and not _try_finally_exits(node):
             guarded |= _try_body_ids(node)
 
     unguarded = [
@@ -1586,6 +1609,18 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
     assert not _try_is_refusal_armed(handlers, aliases)
 
+    # A broad clause that itself bare-raises propagates the refusal, so it is
+    # credited by BOTH predicates (no self-contradiction with
+    # `_refusal_arm_classes`'s acceptance of `except Exception: raise`).
+    handlers, aliases = _handlers("try:\n pass\nexcept Exception:\n raise\n")
+    assert _unarmed_refusals(handlers, aliases) == set()
+    assert _try_is_refusal_armed(handlers, aliases)
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n pass\nexcept Exception:\n raise\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
     # A tuple omitting DirectCacheWriteRefused before a broad clause leaves that
     # refusal class unarmed — the pin still reports it.
     handlers, aliases = _handlers(
@@ -1743,6 +1778,38 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    except (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n        raise\n")
     assert _swallowing_write_path_handlers(wrong_order)[0] == ["caller:5"]
+
+    # A broad clause that ITSELF unconditionally bare-raises propagates the
+    # refusal — it is an arm, not a swallow (the ancestor shape above agrees).
+    broad_bare_raise = ast.parse(
+        prefix + "    except Exception:\n        raise\n")
+    assert _swallowing_write_path_handlers(broad_bare_raise)[0] == []
+    # ... but a refusal catcher that swallows still shadows it.
+    shadowed_broad_arm = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        pass\n"
+        "    except Exception:\n        raise\n")
+    assert _swallowing_write_path_handlers(shadowed_broad_arm)[0] == [
+        "caller:5"]
+
+    # A `finally:` that EXITS discards the in-flight refusal one level up, so the
+    # try is a swallow even with a refusal arm in its handlers (and even with no
+    # handlers at all).
+    finally_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        return\n")
+    assert _swallowing_write_path_handlers(finally_exit)[0] == ["caller:5"]
+    finally_exit_no_handlers = ast.parse(
+        prefix + "    finally:\n        break\n")
+    assert _swallowing_write_path_handlers(finally_exit_no_handlers)[0] == [
+        "caller:5"]
+    # A bare `raise` in `finally:` re-raises the in-flight refusal — armed.
+    finally_bare_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        raise\n")
+    assert _swallowing_write_path_handlers(finally_bare_raise)[0] == []
 
     armed = ast.parse(
         prefix + "    except (CoordinationUnavailable, "
