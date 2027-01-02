@@ -57,6 +57,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol  # noqa: UP035
 
+from redis.client import Pipeline as _RedisPipeline
+
 from tortoise.backup_ledger import (
     BACKUP_OBJECT_SUFFIXES,
     LEDGER_SUFFIX,
@@ -3620,6 +3622,19 @@ def _restore_swap_timeout_s() -> float:
     return v
 
 
+class _RestorePipeline(_RedisPipeline):
+    """Release outstanding watches by closing the single-use connection."""
+
+    def reset(self) -> None:
+        # redis-py resets both inside execute() and on context exit. Sending
+        # UNWATCH there can reconnect after a timeout and mask the original
+        # publication failure. Disconnecting already clears every watch.
+        if self.watching and self.connection is not None:
+            self.connection.disconnect()
+            self.watching = False
+        super().reset()
+
+
 def _restore_swap_client(db):
     """Same endpoint, DB, credentials and socket class, with no retry of EXEC."""
     import redis as _redis
@@ -3846,7 +3861,9 @@ def _restore_into_temp_verify_swap(
     pre_name = f"{live_name}:_pre_restore_{suffix}"
     client = _restore_swap_client(db)
     try:
-        with client.pipeline() as pipe:
+        with _RestorePipeline(
+            client.connection_pool, client.response_callbacks, transaction=True, shard_hint=None,
+        ) as pipe:
             try:
                 pipe.watch(live_name, pre_name)
                 if pipe.exists(temp_name, pre_name):

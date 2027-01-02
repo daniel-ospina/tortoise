@@ -54358,8 +54358,7 @@ async def _quarantine_import(
     (mirrors the #669 P3 metadata contract). This helper itself never touches
     the live graph. #3154's boolean-index audit now runs in staging before
     publication, so a refusal there deletes staging and leaves live untouched;
-    only a swap failure after staging can leave the outcome unknown, and then
-    the staging and rollback keys are preserved for inspection.
+    after a lost publication reply, inspect which versions remain before retrying.
     """
     try:
         await _async_audit(

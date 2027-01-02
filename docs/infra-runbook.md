@@ -316,7 +316,7 @@ downtime so far.
    string (`POST …/users`).
 
    **Restore permissions for hosted and self-hosted deployments.** Verify
-   `+WATCH +UNWATCH +MULTI +EXEC +RENAMENX +EXISTS +PTTL` on the application
+   `+WATCH +MULTI +EXEC +RENAMENX +EXISTS +PTTL` on the application
    credential, including access to the staging and rollback names. A grant
    for `RENAME` alone does not grant `RENAMENX`. Before rollout, exercise a
    replacement of an existing disposable graph on the actual service tier.

@@ -3250,29 +3250,46 @@ class TestDrDrillScheduled:
         assert _has_open(fake.calls, ha_mod._DRILL_FAILED_KIND)
         assert not _has_resolve(fake.calls, ha_mod._DRILL_FAILED_KIND)
 
-    def test_lost_publication_reply_opens_incident(self, client, dr_env, mem_storage, monkeypatch):
+    @pytest.mark.parametrize("fault", [redis.exceptions.ConnectionError, redis.exceptions.TimeoutError])
+    def test_lost_publication_reply_opens_incident(
+            self, client, dr_env, mem_storage, monkeypatch, fault):
         fake = _FakeAlerts()
         monkeypatch.setattr(ha_mod, "_incident_alert_store", lambda *a, **k: fake)
         _seed_team("team_x", nodes=1)
         _default_drill_key(client, mem_storage)
-        execute = redis.client.Pipeline.execute
+        multi = redis.client.Pipeline.multi
+        failed_reads = []
 
-        def lose_reply(pipe, *args, **kwargs):
-            watching = pipe.watching
-            result = execute(pipe, *args, **kwargs)
-            if watching:
-                raise redis.exceptions.ConnectionError("internal-fault")
-            return result
+        def lose_reply(pipe):
+            multi(pipe)
+            if not pipe.watching:
+                return
+            read = pipe.connection.read_response
 
-        monkeypatch.setattr(redis.client.Pipeline, "execute", lose_reply)
+            def fail_on_exec(*args, **kwargs):
+                # Consume the real EXEC reply, then keep the connection
+                # unavailable through redis-py's reset and context exit.
+                if not failed_reads:
+                    reply = read(*args, **kwargs)
+                    if not isinstance(reply, list):
+                        return reply
+                failed_reads.append(True)
+                raise fault("internal-fault")
+
+            monkeypatch.setattr(pipe.connection, "read_response", fail_on_exec)
+
+        monkeypatch.setattr(redis.client.Pipeline, "multi", lose_reply)
         response = client.post("/v1/internal/backups/drill-scheduled", headers=INTERNAL_HEADERS)
         assert response.status_code == 503, response.text
         assert _has_open(fake.calls, ha_mod._DRILL_FAILED_KIND)
+        assert failed_reads == [True]  # no reconnect for cleanup
+        assert ("timed out" in response.text) is (fault is redis.exceptions.TimeoutError)
         assert "outcome unknown" in response.text
         assert "internal-fault" not in response.text + str(fake.calls)
         record = json.loads(mem_storage.download("ops/drills/last.json"))
         assert record["status"] == "failed"
         assert "outcome unknown" in record["detail"]["error"]
+        assert "internal-fault" not in record["detail"]["error"]
 
     def test_failure_incident_detail_is_scrubbed_before_the_public_body(
             self, client, dr_env, mem_storage, monkeypatch):
