@@ -117,29 +117,40 @@ class InheritanceReader:
             urls,
         )
 
-    def spans(self, urls):
+    def spans(self, urls, cached_ids):
         rows = self.rows(
             """
-            SELECT ARRAY[s.url], p.quote, p.span_start, p.span_end
-            FROM public.relation r JOIN public.point p
-              ON p.org_id=r.org_id AND p.graph_id=r.graph_id AND p.node_key=r.src_key
+            WITH scope(org_id, graph_id) AS (VALUES (%s, %s)),
+            candidates AS (
+                SELECT unnest(%s::text[]) AS node_key
+                UNION
+                SELECT p.node_key
+                FROM scope JOIN public.source s USING (org_id, graph_id)
+                JOIN public.relation r ON r.org_id=s.org_id AND r.graph_id=s.graph_id
+                  AND r.tgt_label='Source' AND r.tgt_key=s.node_key
+                  AND r.rel_type='extractedFrom' AND r.src_label='Point'
+                JOIN public.point p ON p.org_id=r.org_id AND p.graph_id=r.graph_id
+                  AND p.node_key=r.src_key
+                WHERE s.url=ANY(%s) AND p.quote IS NOT NULL
+                  AND p.span_start IS NOT NULL AND p.span_end IS NOT NULL
+            )
+            SELECT p.node_key, array_agg(DISTINCT s.url), p.quote, p.span_start, p.span_end
+            FROM scope JOIN public.point p USING (org_id, graph_id)
+            JOIN candidates USING (node_key)
+            JOIN public.relation r ON r.org_id=p.org_id AND r.graph_id=p.graph_id
+              AND r.src_label='Point' AND r.src_key=p.node_key
+              AND r.rel_type='extractedFrom' AND r.tgt_label='Source'
             JOIN public.source s ON s.org_id=r.org_id AND s.graph_id=r.graph_id
               AND s.node_key=r.tgt_key
-            WHERE r.org_id=%s AND r.graph_id=%s AND r.rel_type='extractedFrom'
-              AND r.src_label='Point' AND r.tgt_label='Source' AND s.url=ANY(%s)
-              AND p.span_start IS NOT NULL AND p.span_end IS NOT NULL AND p.quote IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM public.relation other
-                WHERE other.org_id=r.org_id AND other.graph_id=r.graph_id
-                  AND other.src_label='Point' AND other.src_key=r.src_key
-                  AND other.rel_type='extractedFrom' AND other.tgt_label='Source'
-                  AND other.tgt_key<>r.tgt_key)
+            GROUP BY p.org_id, p.graph_id, p.node_key, p.quote, p.span_start, p.span_end
         """,
+            cached_ids,
             urls,
         )
 
         return [
-            (sources, quote, _span_offset(start), _span_offset(end))
-            for sources, quote, start, end in rows
+            (point_id, sources, quote, _span_offset(start), _span_offset(end))
+            for point_id, sources, quote, start, end in rows
         ]
 
 

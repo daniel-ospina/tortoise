@@ -98337,19 +98337,31 @@ class TortoiseSDK:
             "AND p.span_end IS NOT NULL AND p.quote IS NOT NULL "
             "WITH DISTINCT p "
             "MATCH (p)-[:extractedFrom]->(s2:Source) "
-            "WITH p, collect(DISTINCT s2.url) AS srcs "
-            "WHERE size(srcs) = 1 "
-            "RETURN srcs, p.quote, p.span_start, p.span_end",
+            "RETURN p.id, collect(DISTINCT s2.url), p.quote, p.span_start, p.span_end",
             params={"urls": list(urls)},
         ).result_set
         if reader:
-            span_rows.extend(reader.spans(list(urls)))
-        for srcs, pquote, pspan_s, pspan_e in span_rows:
-            if not srcs or len(srcs) != 1:
+            cached_ids = {row[0] for row in span_rows}
+            record_rows = reader.spans(list(urls), sorted(cached_ids))
+            record_only_ids = {row[0] for row in record_rows} - cached_ids
+            if record_only_ids:
+                span_rows.extend(g.ro_query(
+                    "MATCH (p:Point) WHERE p.id IN $ids WITH p "
+                    "MATCH (p)-[:extractedFrom]->(s:Source) "
+                    "RETURN p.id, collect(DISTINCT s.url), p.quote, p.span_start, p.span_end",
+                    params={"ids": sorted(record_only_ids)},
+                ).result_set)
+            span_rows.extend(record_rows)
+        citations_by_point: dict[str, set[str]] = {}
+        for point_id, sources, *_ in span_rows:
+            citations_by_point.setdefault(point_id, set()).update(s for s in sources if s)
+        for point_id, _, quote, start, end in span_rows:
+            sources = citations_by_point[point_id]
+            if len(sources) != 1:
                 continue
-            h = verbatim_span_hash(pquote, pspan_s, pspan_e)
-            if h:
-                span_hash_by_source.setdefault(srcs[0], set()).add(h)
+            source = next(iter(sources))
+            if source in urls and (span_hash := verbatim_span_hash(quote, start, end)):
+                span_hash_by_source.setdefault(source, set()).add(span_hash)
         # Structural copy identity edge: `wasDerivedFrom` only. Source→Source
         # `references` is delivery lineage (a session referencing two
         # independent documents must NOT merge them) and email In-Reply-To /

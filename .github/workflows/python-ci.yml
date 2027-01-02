@@ -5316,6 +5316,7 @@ jobs:
             tests/test_17664_cold_exact_relevance.py::test_point_space_sql_projection \
             tests/test_17571_outcome_receipts_migration.py \
             tests/test_17571_talking_point_outcomes.py \
+            tests/test_17777_record_inheritance.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit.xml" -o junit_family=xunit1 \

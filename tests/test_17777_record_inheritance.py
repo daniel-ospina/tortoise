@@ -31,6 +31,7 @@ def test_record_only_ranking(tmp_path, monkeypatch):
     )
     from tests.test_13829_cache_cap_at_fold import _arm_over_cap_16404
     from tortoise.allowance_gate import clear_cache_fold_denial
+    from tortoise import source_credibility
     from tortoise.record_writer import RecordWriter
 
     conn = _record_db()
@@ -43,11 +44,21 @@ def test_record_only_ranking(tmp_path, monkeypatch):
     dsn = _app_role_dsn(os.environ["TEST_RECORD_DB_URI"])
     monkeypatch.setenv("TORTOISE_EP_RECENCY_DECAY", "1")
     journal = tmp_path / "events.jsonl"
+    carrier_classifications = []
+    session_support = source_credibility.session_support_pc
+
+    def observe_session_support(*, carries_attached_source):
+        carrier_classifications.append(carries_attached_source)
+        return session_support(carries_attached_source=carries_attached_source)
+
+    monkeypatch.setattr(source_credibility, "session_support_pc", observe_session_support)
 
     def client(name, **kwargs):
         if os.environ.get("TORTOISE_DB_URI"):
             return TortoiseSDK(graph_name=f"test_inheritance_{name}_{uuid4().hex}", **kwargs)
-        return TortoiseSDK(str(tmp_path / f"{name}.db"), **kwargs)
+        store = tmp_path / name
+        store.mkdir()
+        return TortoiseSDK(str(store / "store.db"), **kwargs)
 
     sdk = client("warm", event_log_path=str(journal))
     cold = client("cold")
@@ -61,13 +72,16 @@ def test_record_only_ranking(tmp_path, monkeypatch):
             ranked = client._rank_options(decision)
             return {row["option_id"]: row["confidence"] for row in ranked["options"]}
 
-        for name in ("T1", "T2", "T3", "neutral", "eight", "assessed", "copy", "fixed", "carrier", "gold", "span"):
+        for name in (
+            "T1", "T2", "T3", "neutral", "eight", "assessed", "copy", "fixed",
+            "carrier", "gold", "span", "ambiguous",
+        ):
             option = sdk.create_entity("object", name, objectKind="WorkItem", status="draft")[
                 "node"
             ]["id"]
             options[name] = option
             sdk.link_entities("consideredIn", option, decision)
-            source_count = {"eight": 8, "copy": 2, "span": 2}.get(name, 1)
+            source_count = {"eight": 8, "copy": 2, "span": 2, "ambiguous": 2}.get(name, 1)
             urls[name] = [
                 f"https://example.org/{name}/{i}"
                 for i in range(source_count)
@@ -95,6 +109,16 @@ def test_record_only_ranking(tmp_path, monkeypatch):
                 "statement", f"Citation from source {i}", status="live",
                 extractedFrom=url, quote="shared text", span_start=0, span_end=11,
             )
+        ambiguous_quotes = [
+            sdk._create_point(
+                "statement", f"Ambiguous fixture quotation {i}", status="live",
+                extractedFrom=url, quote="different text", span_start=0, span_end=14,
+            )["id"]
+            for i, url in enumerate(urls["ambiguous"])
+        ]
+        extra_source = "https://example.org/extra-citation"
+        sdk.register_source(extra_source, "web", tier="T1")
+        sdk._get_proj()._link_source(ambiguous_quotes[0], extra_source)
         sdk.link_entities("selectedIn", options["T1"], decision)
         monkeypatch.setattr(sdk, "_compute_reputation", lambda _: {"mean": 0.9})
         sdk._assess_source(urls["assessed"][0], "reviewer", 0.1, "weak support")
@@ -115,6 +139,7 @@ def test_record_only_ranking(tmp_path, monkeypatch):
         assert by_name["assessed"] < by_name["T1"]
         assert by_name["gold"] == pytest.approx(by_name["T2"], abs=1e-6)
         assert by_name["span"] == pytest.approx(by_name["T1"], abs=1e-6)
+        assert by_name["ambiguous"] > by_name["span"]
         assert by_name["fixed"] < by_name["neutral"]
         records = [json.loads(line) for line in journal.read_text().splitlines()]
         write = RecordWriter(dsn=dsn).write(records, org_id=tenant[0], graph_id=tenant[1])
@@ -123,18 +148,23 @@ def test_record_only_ranking(tmp_path, monkeypatch):
         conn = _record_db()
         try:
             with conn.cursor() as cur:
-                for name in ("eight", "copy", "carrier", "span"):
-                    for url in urls[name][1:]:
-                        cur.execute(
-                            """
-                            INSERT INTO public.relation
-                            (org_id,graph_id,rel_type,src_label,src_key,tgt_label,tgt_key)
-                            SELECT org_id,graph_id,'extractedFrom','Point',%s,'Source',node_key
-                            FROM public.source WHERE org_id=%s AND graph_id=%s AND url=%s
+                extra_citations = [
+                    (claims[name], url)
+                    for name in ("eight", "copy", "carrier", "span", "ambiguous")
+                    for url in urls[name][1:]
+                ]
+                extra_citations.append((ambiguous_quotes[0], extra_source))
+                for point_id, url in extra_citations:
+                    cur.execute(
+                        """
+                        INSERT INTO public.relation
+                        (org_id,graph_id,rel_type,src_label,src_key,tgt_label,tgt_key)
+                        SELECT org_id,graph_id,'extractedFrom','Point',%s,'Source',node_key
+                        FROM public.source WHERE org_id=%s AND graph_id=%s AND url=%s
                         """,
-                            (claims[name], *tenant, url),
-                        )
-                        assert cur.rowcount == 1
+                        (point_id, *tenant, url),
+                    )
+                    assert cur.rowcount == 1
                 for edge, (src, dst) in (
                     ("wasDerivedFrom", urls["copy"]),
                     ("references", reversed(urls["carrier"])),
@@ -156,7 +186,10 @@ def test_record_only_ranking(tmp_path, monkeypatch):
         cold._record_tenant = tenant
         _arm_over_cap_16404()
         try:
+            assert cold._get_proj().g.ro_query("MATCH (n:Point) RETURN count(n)").result_set == [[0]]
+            carrier_classifications.clear()
             assert scores(cold) == pytest.approx(expected, abs=1e-6)
+            assert carrier_classifications and all(carrier_classifications)
         finally:
             clear_cache_fold_denial()
         assert claims["fixed"] not in cold._apply_source_inheritance(
@@ -167,7 +200,10 @@ def test_record_only_ranking(tmp_path, monkeypatch):
         sdk._record_tenant = tenant
         sdk._get_proj().g.query(
             "MATCH (s:Source) WHERE s.url IN $urls DETACH DELETE s",
-            params={"urls": urls["eight"][1:] + urls["T2"] + urls["gold"] + urls["fixed"] + urls["span"][1:]},
+            params={"urls": [
+                *urls["eight"][1:], *urls["T2"], *urls["gold"], *urls["fixed"],
+                *urls["span"][1:], extra_source,
+            ]},
         )
         before = journal.read_bytes()
         assert scores(sdk) == pytest.approx(expected, abs=1e-6)
