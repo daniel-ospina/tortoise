@@ -114,9 +114,9 @@ _REJECTED_VALUE_CHARS = tuple(
     if ch not in _ALLOWED_VALUE_CHARS
 )
 
-# Candidate non-allowlisted analytics keys: a twin that adds any of these to
-# its allowlist must redden the parity guard, not only the forwarder's own
-# unit suite.
+# Candidate non-allowlisted keys (analytics params plus the `ref` placement
+# marker): a twin that adds any of these to its allowlist must redden the
+# parity guard, not only the forwarder's own unit suite.
 EXTRA_ANALYTICS_KEYS = (
     "gclid", "fbclid", "msclkid", "gbraid", "wbraid", "utm_id", "utm_ref",
     "ref", "mc_cid", "mc_eid", "twclid", "yclid", "s_kwcid", "igshid",
@@ -145,28 +145,28 @@ NAMED_PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
     ("invalid tail past the bound", {"utm_source": "a" * 256 + "<script>"}),
     ("unknown key", {"utm_bad": "drop", "utm_source": "newsletter"}),
     (
-        "unknown analytics keys are dropped",
+        "unknown candidate keys are dropped",
         {key: "probe" for key in EXTRA_ANALYTICS_KEYS} | {"utm_source": "newsletter"},
     ),
 )
 
 PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
-    NAMED_PARITY_CASES
+    *NAMED_PARITY_CASES,
     # One LEADING whitespace character per case: every character the three
     # browser twins trim, plus the four Python-only separators and NEL, so a
     # trim set that drifts in either direction diverges on its own case.
-    + tuple(
+    *(
         (f"leading trim char {ch!r}", {"utm_source": f"{ch}abc"})
         for ch in sorted(set(JS_TRIM_CHARS) | set(_PYTHON_ONLY_STRIP) | {"\ufeff"})
-    )
+    ),
     # ONE out-of-vocabulary character per case, in the INTERIOR of the value:
     # `bad<script>` is still dropped by a twin that starts accepting `<` alone
     # (the co-occurring `>` trips it), so a multi-character bucket cannot
     # isolate a widened character.
-    + tuple(
+    *(
         (f"reject interior {ch!r}", {"utm_term": f"a{ch}b"})
         for ch in _REJECTED_VALUE_CHARS
-    )
+    ),
 )
 
 
