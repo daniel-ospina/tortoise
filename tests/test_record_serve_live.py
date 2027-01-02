@@ -48,6 +48,7 @@ import os
 import tomllib
 from contextlib import closing
 from pathlib import Path
+from time import monotonic
 
 import pytest
 
@@ -1815,3 +1816,36 @@ def test_talking_points_index_under_tenant_rls(tenant):
         assert listing(limit=None, offset=4, include_legacy_kind=True) == ([], 3)
         assert listing(limit=None) == (["3", "1"], 2)
         assert listing(limit=None, visible_ids={"2"}, include_legacy_kind=True) == (["2"], 1)
+
+
+def test_talking_points_index_migration_retries_after_writer(tenant):
+    from psycopg2.errors import LockNotAvailable
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "supabase/migrations/20270102043000_record_talking_points_index.sql"
+    ).read_text()
+    with closing(_record_admin()) as conn, conn.cursor() as cur:
+        with conn:
+            cur.execute("SET lock_timeout = '8s'")
+            cur.execute("DROP INDEX IF EXISTS public.idx_point_talking_points")
+        try:
+            with closing(_record_admin()) as writer, writer, writer.cursor() as writer_cur:
+                writer_cur.execute("LOCK TABLE public.point IN ROW EXCLUSIVE MODE")
+                started = monotonic()
+                with pytest.raises(LockNotAvailable) as failure, conn:
+                    cur.execute(migration)
+                assert failure.value.pgcode == "55P03"
+                # Leave scheduling headroom while distinguishing the migration
+                # timeout from the fallback if its SET LOCAL is removed.
+                assert monotonic() - started < 6
+        finally:
+            with conn:
+                cur.execute(migration)
+
+        with conn:
+            cur.execute(migration)
+            cur.execute(
+                "SELECT to_regclass('public.idx_point_talking_points') IS NOT NULL"
+            )
+            assert cur.fetchone() == (True,)
