@@ -9233,8 +9233,21 @@ def _capstone_d_leg_names() -> list[str]:
             and node.name.startswith("test_D")]
 
 
-def _fill_d_legs(xml: str, *, omit: tuple[str, ...] = ()) -> str:
-    """Add a GREEN `<testcase>` for every DoD leg the fixture does not already name.
+_OUTCOME_LEG_MODULE = "test_17571_talking_point_outcomes"
+_OUTCOME_CASE_NAMES = (
+    "test_pg_outcome_concurrency_lock_wait_and_single_slot_pool",
+    "test_pg_outcome_require_read_committed_all_five_sites",
+    "test_pg_outcome_conflict_immutability_and_append_only",
+    "test_pg_outcome_atomic_rollback_and_pre_commit_guards",
+    "test_pg_outcome_stray_event_collision_and_projection_control",
+    "test_pg_outcome_cqrs_projection_independence_and_reconciled_fold",
+    "test_pg_outcome_locked_quota_recheck_and_denial_handoff",
+    "test_pg_outcome_graph_restore_and_cross_tenant_isolation",
+)
+
+
+def _fill_d_legs(xml: str, *, omit: tuple[str, ...] = (), omit_outcome: tuple[str, ...] = ()) -> str:
+    """Add a GREEN `<testcase>` for every DoD and required outcome leg not already named.
 
     ⛔ THE FIXTURES MUST CARRY THE WHOLE SET. The gate requires every `test_D*`
     leg by name, so a fixture that names only D8 now reds for the eleven legs it
@@ -9243,20 +9256,28 @@ def _fill_d_legs(xml: str, *, omit: tuple[str, ...] = ()) -> str:
     subject": the rest stay green so the only possible problem is the rule under
     test.
     """
-    extra = [name for name in _capstone_d_leg_names()
-             if name not in omit and f'name="{name}"' not in xml]
-    if not extra:
-        return xml
-    cases = "\n".join(
+    extra_lines = [
         '  <testcase classname="tests.test_9567_record_capstone"\n'
-        f'            name="{name}"/>' for name in extra)
+        f'            name="{name}"/>'
+        for name in _capstone_d_leg_names()
+        if name not in omit and f'name="{name}"' not in xml
+    ]
+    extra_lines.extend(
+        f'  <testcase classname="tests.{_OUTCOME_LEG_MODULE}"\n'
+        f'            name="{name}"/>'
+        for name in _OUTCOME_CASE_NAMES
+        if name not in omit_outcome and f'name="{name}"' not in xml
+    )
+    if not extra_lines:
+        return xml
+    cases = "\n".join(extra_lines)
     filled = xml.replace("</testsuite></testsuites>",
                          cases + "\n</testsuite></testsuites>")
     match = re.search(r'tests="(\d+)"', filled)
     assert match is not None, (
         "the fixture lost its `tests=` attribute — re-anchor this helper instead "
         "of deleting it (the gate reads that attribute)")
-    total = int(match.group(1)) + len(extra)
+    total = int(match.group(1)) + len(extra_lines)
     return filled[:match.start()] + f'tests="{total}"' + filled[match.end():]
 
 
@@ -9643,3 +9664,43 @@ def test_the_arm_gate_is_a_file_the_job_calls_never_an_inline_heredoc():
     assert any(RECORD_LEG_GATE.name in run for run in called), (
         f"no step of the armed job calls {RECORD_LEG_GATE.name} — the tested "
         "decision is not the decision that runs")
+
+
+@pytest.mark.parametrize("mode", ["absent", "wrong_module", "skipped", "xfailed"])
+def test_the_arm_gate_enforces_required_outcome_legs_by_module(tmp_path, mode):
+    target = _OUTCOME_CASE_NAMES[0]
+    if mode == "absent":
+        xml = _fill_d_legs(
+            _JUNIT_GREEN.replace(
+                f'  <testcase classname="tests.{_OUTCOME_LEG_MODULE}"\n'
+                f'            name="{target}"/>\n',
+                "",
+            ),
+            omit_outcome=(target,),
+        )
+    elif mode == "wrong_module":
+        xml = _JUNIT_GREEN.replace(
+            f'classname="tests.{_OUTCOME_LEG_MODULE}"\n            name="{target}"',
+            f'classname="tests.test_9999_elsewhere"\n            name="{target}"',
+        )
+    elif mode == "skipped":
+        xml = _JUNIT_GREEN.replace(
+            f'  <testcase classname="tests.{_OUTCOME_LEG_MODULE}"\n'
+            f'            name="{target}"/>',
+            f'  <testcase classname="tests.{_OUTCOME_LEG_MODULE}"\n'
+            f'            name="{target}"><skipped type="pytest.skip" message="skip"/></testcase>',
+        )
+    else:
+        xml = _JUNIT_GREEN.replace(
+            f'  <testcase classname="tests.{_OUTCOME_LEG_MODULE}"\n'
+            f'            name="{target}"/>',
+            f'  <testcase classname="tests.{_OUTCOME_LEG_MODULE}"\n'
+            f'            name="{target}"><skipped type="pytest.xfail" message="xfail"/></testcase>',
+        )
+    assert xml != _JUNIT_GREEN
+    result = _run_leg_gate(tmp_path, xml)
+    assert result.returncode == 1, result.stdout
+    errors = _gate_errors(result)
+    assert any(target in line and _OUTCOME_LEG_MODULE in line for line in errors), errors
+    if mode == "wrong_module":
+        assert any("another module" in line for line in errors), errors

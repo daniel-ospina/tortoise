@@ -34,7 +34,12 @@ DECIDED (pure: no I/O, no clock, no model, no graph):
   (``created_record``) — ``found: false`` only when THAT candidate's own query
   ran and matched nothing, ``found: None`` when it did not;
 * **the run-level report** of how much is unresolved and why
-  (``plan_identity``).
+  (``plan_identity``);
+* **the S5-Job-2 create gate** (``against_graph_armed`` / ``owed_but_unrun``)
+  — whether a candidate's own against-the-stored-graph check was OWED by a
+  searchable lookup and did not run. A candidate whose check did not complete is
+  HELD, not committed; the decision is pure, and `extractor_v2` applies it to the
+  ADD arms of entities, events and points.
 
 NOT DECIDED HERE (deliberately, each with its named owner):
 
@@ -104,14 +109,17 @@ from typing import Any
 __all__ = [
     "FOUND_ABSENT",
     "FOUND_UNRESOLVED",
+    "HOLD_AGAINST_GRAPH",
     "LEGS",
     "LOOKUP_PARTIAL",
     "LOOKUP_RESOLVED",
     "LOOKUP_STATES",
     "LOOKUP_UNRESOLVED",
+    "against_graph_armed",
     "created_record",
     "lookup_note",
     "lookup_state",
+    "owed_but_unrun",
     "plan_identity",
 ]
 
@@ -135,6 +143,12 @@ LEGS: tuple[str, ...] = ("object", "subject", "event", "point")
 #: "never looked" are different facts, and only the first licenses "no match".
 FOUND_ABSENT = False
 FOUND_UNRESOLVED = None
+
+#: The held record's `kind` for a candidate whose against-the-stored-graph
+#: check (duplicate / lifecycle / contradiction) did not complete. This is a
+#: TRANSIENT run-level disposition — never persisted in `identity_hold`'s store,
+#: whose drain mints Points, so `identity_hold.KINDS` is deliberately untouched.
+HOLD_AGAINST_GRAPH = "against_graph"
 
 #: The candidate classes the run reports on, mapped to the query leg(s) that
 #: can establish their identity. ``entities`` spans the two entity layers
@@ -322,6 +336,67 @@ def created_record(searched_for: str, *, query_ran: bool) -> dict:
     return {"searched_for": searched_for,
             "found": FOUND_UNRESOLVED,
             "note": _UNRESOLVED_NOTE}
+
+
+def against_graph_armed(search: object) -> tuple[bool, str]:
+    """Is the S5-Job-2 create gate armed for this run?
+
+    Returns ``(armed, why)``. The gate is armed ONLY when the run addressed a
+    **searchable graph** (``search_graph`` reports ``searchable: True``) AND the
+    lookup did not resolve (``lookup_state`` is ``partial`` or ``unresolved``).
+
+    Why both conditions:
+
+    * **No addressable graph, nothing to owe.** ``{}``, a client-less run
+      (``sdk=None``) and FalkorDBLite have no against-graph check to have
+      failed; §4.4 already rejects wholesale suppression of that door because
+      ``execute_embed({})`` is the sole carrier for retractions, supersessions
+      and chain notes (I2). Leaving it unarmed keeps those runs byte-identical.
+    * **A resolved lookup has nothing to owe.** Every derived query ran and none
+      failed, so an absence finding rests on a completed check.
+    """
+    if not isinstance(search, Mapping) or not search:
+        return False, "no searchable graph"
+    if search.get("searchable") is not True:
+        return False, "no searchable graph (searchable is not true)"
+    state = lookup_state(search)
+    if state == LOOKUP_RESOLVED:
+        return False, ""
+    reason = _reason(search)
+    why = f"existing-item lookup {state}"
+    if reason:
+        why = f"{why}: {reason}"
+    return True, why
+
+
+def owed_but_unrun(search: object, key: object) -> bool:
+    """Was THIS candidate's derived query OWED and not answered?
+
+    ``True`` iff ``key`` is in ``query_results["derived"]`` and not in
+    ``query_results["ran"]``. A producer that gives no key list (a foreign
+    search dict, or the pre-#10998 shape carrying only ``ran``/``failed``) makes
+    this ``False`` — "owed" cannot be established without the derived key set,
+    and re-deriving it here would compute a DIFFERENT set whenever a candidate
+    was added after the lookup ran.
+    """
+    if not isinstance(key, str) or not key:
+        return False
+    if not isinstance(search, Mapping):
+        return False
+    results = search.get("query_results")
+    if not isinstance(results, Mapping):
+        return False
+    derived = results.get("derived")
+    if not isinstance(derived, (list, tuple, set, frozenset)):
+        return False
+    if key not in derived:
+        return False
+    ran = results.get("ran")
+    if not isinstance(ran, (list, tuple, set, frozenset)):
+        # The derived key list exists but the ran list does not: the producer
+        # cannot show this query ran, so the check is still owed.
+        return True
+    return key not in ran
 
 
 def plan_identity(search: object, *, candidates: Mapping[str, int],

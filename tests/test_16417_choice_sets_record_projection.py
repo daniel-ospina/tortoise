@@ -22,6 +22,7 @@ import json
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import choice_sets as cs
 from tortoise import event_record
 from tortoise import record_allocator as ra
@@ -55,7 +56,7 @@ class _RecordingCursor:
         self._conn.executed.append((sql, values))
         self._last_sql = sql
         self._last_params = values
-        if sql == rp.TENANT_GUC_SQL and params:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS and params:
             self._conn.guc = params[0]
 
     def fetchone(self):
@@ -82,7 +83,7 @@ class _RecordingCursor:
         return False
 
 
-class _RecordingConnection:
+class _RecordingConnection(Psycopg2ConnectionDouble):
     """A connection that records what the armed seam executed."""
 
     def __init__(self) -> None:

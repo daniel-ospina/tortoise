@@ -228,6 +228,18 @@ _ANALYTIC_PRE_REPLAY_GUARD: contextvars.ContextVar[
 _ANALYTIC_TX_CONN: contextvars.ContextVar[
     tuple[Any, str, str, list[Callable[[], None]]] | None
 ] = contextvars.ContextVar("tortoise_analytic_tx_conn", default=None)
+_INSERT_ONLY_EVENT_KEY: contextvars.ContextVar[
+    tuple[str, str, str] | None
+] = contextvars.ContextVar("tortoise_insert_only_event_key", default=None)
+
+
+@contextlib.contextmanager
+def _use_insert_only_event_key(org_id: str, graph_id: str, event_id: str):
+    token = _INSERT_ONLY_EVENT_KEY.set((org_id, graph_id, event_id))
+    try:
+        yield
+    finally:
+        _INSERT_ONLY_EVENT_KEY.reset(token)
 
 
 @contextlib.contextmanager
@@ -3596,6 +3608,9 @@ class RecordWriter:
                     replay_kwargs["adaptive_turn_batches"] = True
                 if live_write:
                     replay_kwargs["live_write"] = True
+                _insert_only_key = _INSERT_ONLY_EVENT_KEY.get()
+                if _insert_only_key is not None:
+                    replay_kwargs["insert_only_event_key"] = _insert_only_key
                 _pre_replay_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
                 if _pre_replay_guard is not None:
                     _pre_replay_guard(target, org_id, graph_id, records)
@@ -3640,7 +3655,14 @@ class RecordWriter:
             from ._record_errors import _AppendVetoedError
             from .connectors.analytic_base import StaleSourceRevisionError
 
-            if isinstance(exc, (StaleSourceRevisionError, _AppendVetoedError)):
+            if isinstance(
+                exc,
+                (
+                    StaleSourceRevisionError,
+                    _AppendVetoedError,
+                    record_projection.OutcomeSinkCollisionError,
+                ),
+            ):
                 if opened is not None:
                     with contextlib.suppress(Exception):
                         opened.rollback()
@@ -4246,14 +4268,39 @@ def _measure_record_cut_over(
         dsn = record_dsn()
         if dsn is None:
             return None
-        connection = _default_connect(dsn)
-        _bound_live_transaction(
-            connection,
-            statement_timeout_ms=RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS,
-            lock_timeout_ms=RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS,
-        )
-        row = ra.read_cursor(connection, org_id=resolved[0],
-                             graph_id=resolved[1])
+        _active_tx = _ANALYTIC_TX_CONN.get()
+        if (
+            _active_tx is not None
+            and _active_tx[1] == resolved[0]
+            and _active_tx[2] == resolved[1]
+        ):
+            _tx_conn = _active_tx[0]
+            _sp_cur = _tx_conn.cursor()
+            try:
+                _sp_cur.execute("SAVEPOINT tortoise_owns_pos")
+                try:
+                    row = ra.read_cursor(
+                        _tx_conn, org_id=resolved[0], graph_id=resolved[1]
+                    )
+                except Exception:
+                    with contextlib.suppress(Exception):
+                        _sp_cur.execute("ROLLBACK TO SAVEPOINT tortoise_owns_pos")
+                        _sp_cur.execute("RELEASE SAVEPOINT tortoise_owns_pos")
+                    raise
+                else:
+                    _sp_cur.execute("RELEASE SAVEPOINT tortoise_owns_pos")
+            finally:
+                with contextlib.suppress(Exception):
+                    _sp_cur.close()
+        else:
+            connection = _default_connect(dsn)
+            _bound_live_transaction(
+                connection,
+                statement_timeout_ms=RECORD_OWNS_POSITION_STATEMENT_TIMEOUT_MS,
+                lock_timeout_ms=RECORD_OWNS_POSITION_LOCK_TIMEOUT_MS,
+            )
+            row = ra.read_cursor(connection, org_id=resolved[0],
+                                 graph_id=resolved[1])
     except Exception as exc:  # noqa: BLE001, RUF100
         _warn_owns_position_unmeasured(exc)
         return None
@@ -4391,7 +4438,6 @@ def record_owns_position(*, tenant: tuple[str, str] | None = None,
         tenant=tenant, durable=durable,
         consult_breaker=consult_breaker, observe=True,
     ) is True
-
 
 def record_cut_over_state(*, tenant: tuple[str, str] | None = None) -> bool | None:
     """READER probe: is this graph cut over (the record owns its positions)?
@@ -5758,18 +5804,21 @@ def _bound_live_transaction(
                 "skipping transaction-local live timeout bounds on autocommit connection"
             )
         return
+    # #14524: both transaction-local bounds ride ONE statement/round trip.
+    # Two independent `set_config` calls in one SELECT are order-free (different
+    # GUCs) and still transaction-local; splitting them into two statements cost
+    # the live write a second blocking round trip on every record.
+    settings: list[str] = []
+    params: list[str] = []
     if lock_timeout_ms is not None and lock_timeout_ms > 0:
-        with connection.cursor() as cur:
-            cur.execute(
-                "SELECT set_config('lock_timeout', %s, true)",
-                (str(int(lock_timeout_ms)),),
-            )
+        settings.append("set_config('lock_timeout', %s, true)")
+        params.append(str(int(lock_timeout_ms)))
     if statement_timeout_ms is not None and statement_timeout_ms > 0:
+        settings.append("set_config('statement_timeout', %s, true)")
+        params.append(str(int(statement_timeout_ms)))
+    if settings:
         with connection.cursor() as cur:
-            cur.execute(
-                "SELECT set_config('statement_timeout', %s, true)",
-                (str(int(statement_timeout_ms)),),
-            )
+            cur.execute("SELECT " + ", ".join(settings), tuple(params))
 
 
 def _failure_cause(exc: BaseException | None, depth: int = 6) -> str | None:
@@ -6372,6 +6421,7 @@ def write_live_record(record: Mapping[str, Any], *,
     allocate = allocate or record_live_allocate() or journal_skipped
     org_id, graph_id = tenant
     connection: Any | None = None
+    _borrowed_analytic_tx = False
     write: Any | None = None
     committed = False
     embedding_claims_released = False
@@ -6761,8 +6811,23 @@ def write_live_record(record: Mapping[str, Any], *,
         from ._record_errors import _AppendVetoedError
         from .connectors.analytic_base import StaleSourceRevisionError
 
-        if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError, _AppendVetoedError)):
-            if connection is not None:
+        if isinstance(
+            exc,
+            (
+                StaleSourceRevisionError,
+                _RetryableAnalyticTxError,
+                _AppendVetoedError,
+                record_projection.OutcomeSinkCollisionError,
+            ),
+        ):
+            _active_tx_exc = _ANALYTIC_TX_CONN.get()
+            _is_borrowed_exc = _borrowed_analytic_tx or (
+                _active_tx_exc is not None
+                and _active_tx_exc[1] == org_id
+                and _active_tx_exc[2] == graph_id
+                and connection is _active_tx_exc[0]
+            )
+            if connection is not None and not _is_borrowed_exc:
                 with contextlib.suppress(Exception):
                     connection.rollback()
             raise

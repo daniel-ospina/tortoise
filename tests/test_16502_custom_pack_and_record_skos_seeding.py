@@ -35,6 +35,7 @@ import pytest
 import yaml
 from starlette.requests import Request
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import hosted_api, live_write, record_projection, supabase_control
 from tortoise import record_allocator as ra
 from tortoise import record_writer as rw
@@ -97,7 +98,7 @@ class _FakeCursor:
         self._last_params = params
         self._conn.statements.append((text, params))
         self._conn.trace.append(("SQL", text, params, self._conn.guc_set))
-        if text == record_projection.TENANT_GUC_SQL and params:
+        if text in record_projection.TENANT_GUC_PROLOGUE_SQLS and params:
             self._conn.guc_set = params[0]
         if ("FROM public.concept_scheme" in text
                 or "FROM public.record_cursor" in text):
@@ -131,7 +132,7 @@ class _FakeCursor:
         return False
 
 
-class _FakeConn:
+class _FakeConn(Psycopg2ConnectionDouble):
     """DB-API double supporting real ``scope_connection`` GUC verification."""
 
     def __init__(self, *, driver_identity: bool = False) -> None:
@@ -219,7 +220,8 @@ def test_custom_manifest_seeds_both_stores_shipped_links_and_locks(
         assert replayed, "Postgres seed events were never routed through live_write"
         events, pre_replay_sql = replayed[-1]
         sql_texts = [sql for sql, _params in pre_replay_sql]
-        assert any(sql == record_projection.TENANT_GUC_SQL for sql in sql_texts), (
+        assert any(sql in record_projection.TENANT_GUC_PROLOGUE_SQLS
+                   for sql in sql_texts), (
             "scope_connection tenant GUC was not set before replay"
         )
         assert any(sql == record_projection.TENANT_SCOPE_SQL for sql in sql_texts), (
@@ -230,7 +232,7 @@ def test_custom_manifest_seeds_both_stores_shipped_links_and_locks(
         )
         guc_idx = next(
             i for i, (s, _) in enumerate(pre_replay_sql)
-            if s == record_projection.TENANT_GUC_SQL
+            if s in record_projection.TENANT_GUC_PROLOGUE_SQLS
         )
         lock_idx = next(
             i for i, (s, _) in enumerate(pre_replay_sql)

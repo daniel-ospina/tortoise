@@ -61,6 +61,7 @@ from typing import Any
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tests.test_record_projection import _assert_binds
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
@@ -122,7 +123,7 @@ class FakeCursor:
         values = list(params) if params is not None else None
         self._conn.executed.append((sql, values))
         self._conn.last_sql = sql
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc_set = params[0] if params else None
         if not sql.startswith(rp._JOURNAL_INSERT_PREFIX):
             return
@@ -157,7 +158,7 @@ class FakeCursor:
         return False
 
 
-class FakeConnection:
+class FakeConnection(Psycopg2ConnectionDouble):
     """A recording DB-API connection that forbids nothing but remembers all.
 
     `commits`/`rollbacks` are counted rather than raised so a test can assert
@@ -255,7 +256,7 @@ def _plan(records: list[dict[str, Any]] | None = None, *,
     )]
 
 
-def _tenant_statement(org: str = ORG) -> tuple[str, list[Any]]:
+def _tenant_statement(org: str = ORG, graph: str | None = GRAPH) -> tuple[str, list[Any]]:
     """The seam's PROLOGUE — the first of its statements outside the plan.
 
     The others are ``TENANT_SCOPE_SQL`` (the read-back plus the role posture)
@@ -267,7 +268,7 @@ def _tenant_statement(org: str = ORG) -> tuple[str, list[Any]]:
     statements of its own, and the first is the tenant" is the assertion instead
     of "the seam's statements minus whatever it happens to add".
     """
-    return (rp.TENANT_GUC_SQL, [org])
+    return (rp.TENANT_GUC_SQL, [org, graph])
 
 
 def _executed(records: list[dict[str, Any]] | None = None, *,
@@ -965,9 +966,10 @@ def _assert_binds_tenant(statements: list[tuple[str, list[Any] | None]],
     )
     prologue = [list(params or ()) for sql, params in statements
                 if sql == rp.TENANT_GUC_SQL]
-    assert prologue == [[tenant[0]]], (
+    assert prologue == [[tenant[0], tenant[1]]], (
         "the tenant prologue must appear exactly once and bind THIS call's org "
-        f"id — got {prologue!r} for tenant {tenant[0]!r}"
+        f"id (then its graph id for the cursor probe) — got {prologue!r} for "
+        f"tenant {tenant!r}"
     )
 
 

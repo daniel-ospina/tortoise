@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
 from typing import Any, ClassVar, Protocol, runtime_checkable
@@ -463,12 +463,40 @@ def _graph_handle(sdk: object) -> Any:
     )
 
 
-def _node_is_foreign(props: Mapping[str, Any], scope_id: str | None) -> bool:
+def _normalize_allowed_scope_ids(
+    scope_id: str,
+    allowed_scope_ids: Collection[str] | None,
+) -> frozenset[str]:
+    if allowed_scope_ids is None:
+        return frozenset({scope_id})
+    if isinstance(allowed_scope_ids, (str, bytes, bytearray)) or not isinstance(
+        allowed_scope_ids, Collection
+    ):
+        raise TalkingPointScopeError(
+            "allowed_scope_ids must be a collection of non-empty strings"
+        )
+    normalized = {scope_id}
+    for item in allowed_scope_ids:
+        if not isinstance(item, str) or not item.strip():
+            raise TalkingPointScopeError(
+                "allowed_scope_ids entries must be non-empty strings"
+            )
+        normalized.add(item.strip())
+    return frozenset(normalized)
+
+
+def _node_is_foreign(
+    props: Mapping[str, Any],
+    scope_id: str | Collection[str] | None,
+) -> bool:
     if scope_id is None:
         return False
+    allowed = (
+        frozenset({scope_id}) if isinstance(scope_id, str) else frozenset(scope_id)
+    )
     for key in GRAPH_ID_PROPERTIES:
         value = props.get(key)
-        if isinstance(value, str) and value.strip() and value.strip() != scope_id:
+        if isinstance(value, str) and value.strip() and value.strip() not in allowed:
             return True
     return False
 
@@ -515,6 +543,7 @@ def read_talking_points(
     status: str | Sequence[str] | None = None,
     tags: str | Sequence[str] | None = None,
     graph_id: str | None = None,
+    allowed_scope_ids: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read the ``marketing:talkingPoint`` portfolio, ordered by ``(updated_at, id)``.
 
@@ -542,6 +571,7 @@ def read_talking_points(
     tag_filter = _normalize_filter_values(tags, field="tags")
 
     scope_id = _checked_graph_scope(sdk, graph_id)
+    effective_scope_ids = _normalize_allowed_scope_ids(scope_id, allowed_scope_ids)
 
     from .ep_visibility import (
         claims_with_hidden_incident_edges,
@@ -600,7 +630,7 @@ def read_talking_points(
         node_id = node_id if isinstance(node_id, str) and node_id.strip() else None
         if visible_ids is not None and not is_id_visible(node_id, visible_ids):
             continue
-        if _node_is_foreign(props, scope_id):
+        if _node_is_foreign(props, effective_scope_ids):
             continue
         try:
             item = talking_point_from_node(props).to_dict()
@@ -660,10 +690,16 @@ def poll_talking_points(
     status: str | Sequence[str] | None = None,
     tags: str | Sequence[str] | None = None,
     graph_id: str | None = None,
+    allowed_scope_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Return the ``tortoise.talking_points.v1`` portfolio/cursor envelope."""
     items = read_talking_points(
-        sdk, since=since, status=status, tags=tags, graph_id=graph_id,
+        sdk,
+        since=since,
+        status=status,
+        tags=tags,
+        graph_id=graph_id,
+        allowed_scope_ids=allowed_scope_ids,
     )
     cursor = items[-1]["updated_at"] if items else since
     return {

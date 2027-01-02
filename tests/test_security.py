@@ -382,3 +382,31 @@ class TestRedactForPublication:
     def test_never_returns_non_str(self):
         assert redact_for_publication(None) == ""  # type: ignore[arg-type]
         assert isinstance(redact_for_publication(12345), str)  # type: ignore[arg-type]
+
+
+# ── secret redaction prefilter: case folding must not be narrower than re ──
+
+class TestRedactionPrefilterCaseFolding:
+    """The anchor prefilter folds at least as widely as `re.IGNORECASE`.
+
+    Python's case-insensitive regex folds three non-ASCII characters onto ASCII
+    letters that ``str.lower()`` does not: ``İ`` (U+0130) and ``ı`` (U+0131)
+    onto ``i``, and ``ſ`` (U+017F) onto ``s``. A prefilter built on
+    ``str.lower()`` alone would skip the rule for a credential spelled with
+    one of them and return it in cleartext with zero counts (#18021 review).
+    """
+
+    @pytest.mark.parametrize(("text", "kind"), [
+        ("-----BEGIN PRıVATE KEY-----\nAAAA\n-----END PRıVATE KEY-----",
+         "private_key"),
+        ("paſſword: hunter2", "password"),
+        ("apıkey_" + "a" * 24, "typesafe_api_key"),
+        ("ſt_" + "a" * 64, "tortoise_signup_token"),
+        ("awſ_secret_acceſs_key = " + "A" * 40, "aws_secret_access_key"),
+    ])
+    def test_unicode_case_folded_credentials_still_redact(self, text, kind):
+        from tortoise.security import redact_secrets
+
+        out, counts = redact_secrets(text)
+        assert counts.get(kind) == 1
+        assert "[REDACTED:" in out

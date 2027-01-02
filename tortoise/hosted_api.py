@@ -621,6 +621,8 @@ def _dispose_capture_executor() -> None:
     with contextlib.suppress(Exception):
         _CAPTURE_GATE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
+        _CAPTURE_GATE_READ_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
         _CAPTURE_INTAKE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     # Queued accept wrappers dropped by `cancel_futures=True` never run, so
     # their `finally` never releases: the process is tearing down, clear it.
@@ -912,6 +914,73 @@ def _submit_off_loop(executor: ThreadPoolExecutor, fn, /, *args, **kwargs):
 async def _run_off_loop(executor: ThreadPoolExecutor, fn, /, *args, **kwargs):
     """Await `_submit_off_loop` (see it for the contextvars rationale)."""
     return await asyncio.wrap_future(_submit_off_loop(executor, fn, *args, **kwargs))
+
+
+# ── #17817 (Slice 3): in-process single-flight for read-only capture GATES ──
+#
+# The over-capacity door runs the entry gates on the request path, so a
+# saturated box sends many CONCURRENT requests through the same read-only
+# tenant gates. Before this each request repeated every control-plane/graph read
+# independently (N reads for one answer). `quota._count_points_single_flight`
+# coalesced the node count, but by BLOCKING follower callers inside graph-pool
+# workers (`threading.Event.wait()`), so a burst parked every graph worker
+# behind one count and starved the other gate legs and the session writes.
+#
+# This coalescer moves the wait onto the event loop: ONE detached flight task
+# per key per loop; every caller awaits `asyncio.shield` of it, so one waiter's
+# cancellation (the 10 s wait bound) never cancels the flight or the other
+# waiters; mutable results are deep-copied per waiter; an exception is delivered
+# to each waiter and clears the key (no negative cache, no TTL); the registry is
+# per running loop (guarded by a lock, because MCP requests run their own
+# `asyncio.run` loops on other threads) so no caller ever joins another loop's
+# task; and a done callback removes the entry only when it is still the SAME
+# task (an older callback can never evict a newer flight).
+_GATE_FLIGHTS_LOCK = threading.Lock()
+_GATE_FLIGHTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple, asyncio.Task]] = (
+    weakref.WeakKeyDictionary())
+
+
+def _reset_gate_flights_for_tests() -> None:
+    with _GATE_FLIGHTS_LOCK:
+        _GATE_FLIGHTS.clear()
+
+
+def _clone_gate_result(value):
+    if isinstance(value, (dict, list, set)):
+        return copy.deepcopy(value)
+    if isinstance(value, tuple):
+        return tuple(
+            copy.deepcopy(item) if isinstance(item, (dict, list, set)) else item
+            for item in value)
+    return value
+
+
+async def _single_flight(key: tuple, factory):
+    """Run ONE flight per (running loop, key); every caller awaits a copy."""
+    loop = asyncio.get_running_loop()
+    with _GATE_FLIGHTS_LOCK:
+        table = _GATE_FLIGHTS.get(loop)
+        if table is None:
+            table = {}
+            _GATE_FLIGHTS[loop] = table
+        task = table.get(key)
+        if task is None or task.done():
+            async def _flight():
+                return await factory()
+
+            task = loop.create_task(_flight())
+            table[key] = task
+
+            def _settle(done, _key=key, _table=table):
+                with _GATE_FLIGHTS_LOCK:
+                    if _table.get(_key) is done:
+                        _table.pop(_key, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(_settle)
+    result = await asyncio.shield(task)
+    return _clone_gate_result(result)
 
 
 #: Returned by :func:`_run_off_loop_fail_open` when the leg's RESULT IS UNAVAILABLE
@@ -18852,8 +18921,8 @@ def _data_sdk_with_projection(org: dict) -> TortoiseSDK:
     return sdk
 
 
-async def _data_sdk_offloaded(org: dict, *,
-                              attach_projection: bool = False) -> TortoiseSDK:
+async def _data_sdk_offloaded(org: dict, *, attach_projection: bool = False,
+                              wrap_worker=None) -> TortoiseSDK:
     """#3773: ``_data_sdk`` off the event loop (context-isolated).
 
     The write handlers built their per-request SDK inline, so in embedded mode
@@ -18882,11 +18951,11 @@ async def _data_sdk_offloaded(org: dict, *,
     # and it is one of the three mechanisms a six-second `pre_handler` can be.
     from tortoise.read_stages import note as _note_stage
     try:
-        if attach_projection:
-            sdk = await _graph_offload(
-                lambda: _data_sdk_with_projection(org), op="data_sdk.attach")
-        else:
-            sdk = await _graph_offload(lambda: _data_sdk(org), op="data_sdk")
+        _fn_open = functools.partial(
+            _data_sdk_with_projection if attach_projection else _data_sdk, org)
+        if wrap_worker is not None:
+            _fn_open = wrap_worker(_fn_open)
+        sdk = await _graph_offload(_fn_open, op="data_sdk.attach" if attach_projection else "data_sdk")
     finally:
         _note_stage("sdk_open")
     return sdk
@@ -20304,7 +20373,7 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
                                     op: str = "check_org_limit.points",
                                     slot_credit: int = 0, sdk=None,
                                     unavailable=None,
-                                    truth_carried: bool = False):
+                                    truth_carried: bool = False, wrap_worker=None):
     """``_check_org_limit`` for an ``async def`` door — each read on ITS lane.
 
     ``unavailable`` (#10967) reaches every CONTROL-PLANE submission this seam
@@ -20392,17 +20461,17 @@ async def _check_org_limit_off_loop(org: dict, resource: str, *,
     if resource == "sessions":
         await _check_extraction_off_loop(carried, op=op, unavailable=unavailable)
         carried.pop("max_extraction_tokens", None)
+    _chk = functools.partial(
+        _check_org_limit, carried, resource, slot_credit=slot_credit,
+        sdk=sdk, truth_carried=truth_carried,
+    )
+    if wrap_worker is not None:
+        _chk = wrap_worker(_chk)
     if resource in REGISTRY_SCOPED_RESOURCES and is_supabase_enabled():
         # A registry-scoped count is a PostgREST control-plane read in Supabase
         # mode (`quota._count_resource`) — not a graph-pool read (#4451).
-        return await _cp_offload(
-            lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
-                                     sdk=sdk, truth_carried=truth_carried),
-            op=op, unavailable=unavailable)
-    return await _graph_offload(
-        lambda: _check_org_limit(carried, resource, slot_credit=slot_credit,
-                                 sdk=sdk, truth_carried=truth_carried),
-        op=op)
+        return await _cp_offload(_chk, op=op, unavailable=unavailable)
+    return await _graph_offload(_chk, op=op)
 
 
 def _check_capture_limits(carried: dict, *, sdk=None,
@@ -20436,32 +20505,49 @@ def _check_capture_limits(carried: dict, *, sdk=None,
 
 async def _check_extraction_off_loop(carried: dict, *, op: str, unavailable=None,
                                      allow_pause: bool = False):
-    """Run the token gate on the ledger lane. Only capture can store instead."""
+    """Run the token gate on the ledger lane. Only capture can store instead.
+
+    #17817 (Slice 3): the whole check is a READ whose answer depends only on the
+    closed input set below, so concurrent callers share one in-flight check
+    (async single-flight; no TTL, no negative cache; failure propagates to every
+    waiter and the next call re-checks). """
     from tortoise.quota import check_extraction_allowance
     from tortoise.supabase_control import is_supabase_enabled
 
-    if not carried.get("org_id") or carried.get("max_extraction_tokens") is None:
+    org_id = carried.get("org_id")
+    max_tokens = carried.get("max_extraction_tokens")
+    if not org_id or max_tokens is None:
         return None
-
-    def check():
-        return _run_quota_gate(
-            carried["org_id"], "sessions",
-            lambda: check_extraction_allowance(carried, allow_pause=allow_pause))
-
     hosted = is_supabase_enabled()
-    try:
-        if not hosted:
-            return await _graph_offload(check, op=f"{op}.extraction")
-        return await _cp_offload(check, op=f"{op}.extraction", unavailable=unavailable)
-    except HTTPException as error:
-        if error.status_code != 503:
-            raise
-        from tortoise.metering import report_extraction_read_fault
+    monthly = carried.get("_extraction_is_monthly",
+                          carried.get("tier") not in ("free", "anon"))
+    key = ("extraction_allowance", str(org_id), max_tokens, bool(monthly),
+           bool(allow_pause), bool(hosted), op, id(unavailable))
 
-        await asyncio.to_thread(report_extraction_read_fault, carried["org_id"], error)
-        if not allow_pause:
-            raise
-        return ("control_plane_unavailable" if hosted else "graph_unavailable"), None
+    async def _check_once():
+        def check():
+            return _run_quota_gate(
+                org_id, "sessions",
+                lambda: check_extraction_allowance(carried, allow_pause=allow_pause))
+
+        try:
+            if not hosted:
+                return await _graph_offload(check, op=f"{op}.extraction")
+            return await _cp_offload(check, op=f"{op}.extraction",
+                                     unavailable=unavailable)
+        except HTTPException as error:
+            if error.status_code != 503:
+                raise
+            from tortoise.metering import report_extraction_read_fault
+
+            await asyncio.to_thread(
+                report_extraction_read_fault, org_id, error)
+            if not allow_pause:
+                raise
+            return (("control_plane_unavailable" if hosted else "graph_unavailable"),
+                    None)
+
+    return await _single_flight(key, _check_once)
 
 
 async def _capture_limits_and_pause(org: dict, *, extracting: bool, op: str,
@@ -20513,6 +20599,27 @@ async def _check_capture_limits_off_loop(org: dict, *,
     return await _graph_offload(
         lambda: _check_capture_limits(carried, sdk=sdk,
                                       truth_carried=truth_carried), op=op)
+
+
+async def _capture_points_count_off_loop(org_id: str, sdk):
+    """The capture gate's points count, coalesced across concurrent callers.
+
+    #17817 (Slice 3): the COUNT read is pure and keyed by the resolved SDK graph
+    (quota's own `_point_count_flight_key` — `_graph_name`/`_namespace`, so a
+    moved default and a custom graph never share a count). The gate's
+    `count + est > max_points` 402 stays PER REQUEST: only the shared number is
+    coalesced, never a verdict that depends on each request's own `est`.
+    """
+    from tortoise.quota import _point_count_flight_key, count_org_usage
+
+    key = ("points_count", *_point_count_flight_key(org_id, sdk))
+
+    async def _count_once():
+        return await _graph_offload(
+            lambda: count_org_usage(org_id, "points", sdk=sdk),
+            op="count_org_usage")
+
+    return await _single_flight(key, _count_once)
 
 
 def _ingest_rate_limited(admission, *, resource: str) -> HTTPException:
@@ -22924,7 +23031,7 @@ async def _capture_session_probe_off_loop(org: dict, session_id: str):
             params={"sid": session_id},
         ).result_set[0]
 
-    proj, session_row = await asyncio.to_thread(_probe)
+    proj, session_row = await _capture_gate_read_off_loop(_probe)
     return sdk, proj, session_row
 
 
@@ -34211,6 +34318,22 @@ _CAPTURE_INTAKE_EXECUTOR = ThreadPoolExecutor(
 #: is BUILT and SENT inside the caller's bound rather than racing it.
 _CAPTURE_INTAKE_ACCEPT_RESERVE_S = 0.5
 
+#: #17817 (Slice 3): the capture GATE's blocking-read lane. `_probe`,
+#: `work.plan`, the record truth read and the ingest-charge serialization used to
+#: ride `asyncio.to_thread` (the loop's SHARED default executor, where every
+#: refusal bookkeeping and other short call queues behind a saturated box).
+#: Process-lifetime so `asyncio.run()` teardown's `shutdown_default_executor()`
+#: can never join it, bounded to the capture path's headroom, and disposed with
+#: the other capture pools.
+_CAPTURE_GATE_READ_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, min(_int_env("TORTOISE_CAPTURE_GATE_READ_WORKERS", 4), 8)),
+    thread_name_prefix="tortoise-capture-gate-read")
+
+
+async def _capture_gate_read_off_loop(fn, /, *args, **kwargs):
+    """Run ONE capture-gate blocking read on the dedicated gate-read lane."""
+    return await _run_off_loop(_CAPTURE_GATE_READ_EXECUTOR, fn, *args, **kwargs)
+
 
 # #17817 (Task 2-4): NETWORK-PHASE ATTRIBUTION — what this plane can and cannot
 # claim about a stage's time.
@@ -35048,7 +35171,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     record_enabled = _capture_journal is not None and sdk._pg_record_scope() is not None
     if record_enabled:
         try:
-            rows = await asyncio.to_thread(
+            rows = await _capture_gate_read_off_loop(
                 sdk._truth_store_value_rows, session_id, labels=("Session",),
                 graph_rows_empty=not session_row[0])
             record = rows.get(":Session")
@@ -35239,7 +35362,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     if work:
         branch = (body.metadata or {}).get("branch_id")
         try:
-            extraction = await asyncio.to_thread(
+            extraction = await _capture_gate_read_off_loop(
                 work.plan, extraction, session_existed, prior_capture_extractor, branch,
                 legacy=(lambda turns: _checkpoint.legacy_window(proj, session_id, turns)) if (
                     prior_capture_ok is True and prior_capture_extractor == "v2") else None,
@@ -35297,7 +35420,6 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         est = _session_extraction_estimate(
             extraction if work and work.continuation else windowed,
             clip_content=not recovery, clip_role=not recovery)
-        from tortoise.quota import count_org_usage
         # #4625 leg 72: this read is a SYNC full-graph FalkorDB count, and the
         # SDK it needs was itself resolved with `_data_sdk(org)` — tenancy
         # resolution plus, for a graph-bound key, `_assert_graph_owned`'s
@@ -35328,9 +35450,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # `graph_unavailable` — never a silently uncovered quota gate and never
         # a hung request.
         try:
-            count = await _graph_offload(
-                lambda: count_org_usage(org["org_id"], "points", sdk=sdk),
-                op="count_org_usage")
+            count = await _capture_points_count_off_loop(org["org_id"], sdk)
         except QuotaCheckError as e:
             # #16026: a quota-COUNT failure is a server-side fault — the
             # exception's own text can name the store, the query or the plan
@@ -35600,7 +35720,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # time — that would spend the org's window twice for one turn and turn the
     # drain's own re-entry into the `ingest_rate_limited` it just accepted.
     if not ingest_charged:
-        charge_bytes = await asyncio.to_thread(capture_ingest_charge_bytes, body)
+        charge_bytes = await _capture_gate_read_off_loop(
+            capture_ingest_charge_bytes, body)
         admission = commit_ingest_admit(org.get("org_id"), charge_bytes)
         if not admission.allowed:
             raise _ingest_rate_limited(admission, resource="capture_ingest_bytes")
@@ -59869,11 +59990,20 @@ async def _session_recording_allowed_off_loop(org: dict) -> tuple[bool, str, dic
     ``_get_onboarding_state`` auto-materializes defaults, but that write is
     idempotent, so abandoning the worker on a bound miss is safe.
     """
-    return await _graph_offload(
-        lambda: _capture_gate_resolution(org),
-        op="session_recording_allowed",
-        timeout=_monitoring.CONTROL_PLANE_OFFLOAD_TIMEOUT_S,
-    )
+    # #17817 (Slice 3): concurrent callers for the SAME (org, graph) share one
+    # in-flight resolution (read-mostly lookup of the org onboarding state + the
+    # graph's recording override; the key is exactly the two fields those reads
+    # use).
+    async def _resolve_once():
+        return await _graph_offload(
+            lambda: _capture_gate_resolution(org),
+            op="session_recording_allowed",
+            timeout=_monitoring.CONTROL_PLANE_OFFLOAD_TIMEOUT_S,
+        )
+
+    return await _single_flight(
+        ("gate_resolution", org.get("org_id"), org.get("graph_id")),
+        _resolve_once)
 
 
 
@@ -77519,20 +77649,74 @@ app.include_router(_website_seed_router)
 # ── #17449: uncertainty-aware marketing:talkingPoint portfolio read ───────────
 # End-of-module route so the module's existing line-number census above this
 # point is unchanged (see the end-of-module note in this file).
+def _check_hosted_talking_point_graph_scope(
+    org: dict,
+    sdk: object,
+    query_graph_id: str | None = None,
+) -> tuple[str, frozenset[str]]:
+    """Verify *sdk* and optional *query_graph_id* for hosted talking-point routes.
+
+    Uses a function-local import so call-time monkeypatching of
+    ``tortoise.talking_points._checked_graph_scope`` continues to work.
+    Preserves ``canonical_graph_id`` (``proj.graph_name``) and admits the
+    credential's public ``graph_id`` only when both the opened graph name and
+    the bound record tenant match.
+    """
+    from tortoise.talking_points import TalkingPointScopeError, _checked_graph_scope
+
+    canonical_graph_id = _checked_graph_scope(sdk)
+    expected_ns = _data_graph_name(org)
+    public_graph_id = _policy_data_target_id(org)
+    candidate_public_id = (
+        public_graph_id.strip()
+        if isinstance(public_graph_id, str) and public_graph_id.strip()
+        else None
+    )
+    ns_matches = (
+        isinstance(expected_ns, str)
+        and bool(expected_ns)
+        and expected_ns == canonical_graph_id
+    )
+    expected_tenant = _resolve_record_tenant(org)
+    carried_tenant = getattr(sdk, "_record_tenant", None)
+    tenant_ok = (
+        carried_tenant == expected_tenant
+        and (expected_tenant is None or expected_tenant[1] == candidate_public_id)
+    )
+    verified_public_id = (
+        candidate_public_id
+        if (ns_matches and tenant_ok and candidate_public_id is not None)
+        else None
+    )
+    allowed_scopes = (
+        frozenset({canonical_graph_id, verified_public_id})
+        if verified_public_id is not None
+        else frozenset({canonical_graph_id})
+    )
+    if query_graph_id is not None:
+        if not isinstance(query_graph_id, str) or not query_graph_id.strip():
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+        if query_graph_id.strip() not in allowed_scopes:
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    return canonical_graph_id, allowed_scopes
+
+
 @app.get("/v1/talking-points")
 async def list_talking_points(
     since: str | None = None,
     status: str | None = None,
     tag: str | None = None,
     graph_id: str | None = None,
+    request: Request = None,
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
     """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
 
     Optional ``since`` is a strict ISO-8601 invalidation cursor; ``status`` and
     ``tag`` filter the portfolio. ``graph_id`` (when supplied) must match the
-    graph the SDK actually opened. Invalid cursors/filters return 400 and a
-    mismatched ``graph_id`` returns 403.
+    graph the SDK actually opened (or the credential's verified public graph
+    ID). Invalid cursors/filters or repeated ``graph_id`` params return 400 and
+    a mismatched ``graph_id`` returns a sanitized 403.
     """
     from tortoise import record_serve
     from tortoise.talking_points import (
@@ -77543,8 +77727,25 @@ async def list_talking_points(
     )
 
     _require_scope(org, "graphs:read", "list_talking_points")
-    if graph_id is not None and not graph_id.strip():
-        raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
+    query_graph_id: str | None = None
+    if request is not None:
+        graph_params = request.query_params.getlist("graph_id")
+        if len(graph_params) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Repeated graph_id query parameter is refused.",
+            )
+        if len(graph_params) == 1:
+            if not graph_params[0].strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="graph_id must be a non-empty string",
+                )
+            query_graph_id = graph_params[0].strip()
+    elif graph_id is not None:
+        if not graph_id.strip():
+            raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
+        query_graph_id = graph_id.strip()
     try:
         sdk = await _data_sdk_offloaded(org, attach_projection=True)
     except HTTPException:
@@ -77552,15 +77753,25 @@ async def list_talking_points(
     except _ProjectionOpenError as exc:
         raise _graph_unavailable(exc) from exc
     try:
+        canonical_graph_id, allowed_scopes = _check_hosted_talking_point_graph_scope(
+            org, sdk, query_graph_id,
+        )
         return await _read_offload(
             lambda: poll_talking_points(
-                sdk, since=since, status=status, tags=[tag] if tag else None,
-                graph_id=graph_id,
+                sdk,
+                since=since,
+                status=status,
+                tags=[tag] if tag else None,
+                graph_id=canonical_graph_id,
+                allowed_scope_ids=allowed_scopes,
             ),
             op="list_talking_points",
         )
-    except TalkingPointScopeError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except TalkingPointScopeError:
+        raise HTTPException(
+            status_code=403,
+            detail="Graph scope does not match the authorized graph.",
+        ) from None
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except record_serve.RecordUnavailable as exc:
@@ -77575,3 +77786,588 @@ async def list_talking_points(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
         sdk.close()
+
+
+# ── #17571 Stage 2: transactional dmeer.outcome_sink.v1 ingestion ─────────────
+# End-of-module route so the module's existing line-number census above this
+# point is unchanged (see the end-of-module note in this file).
+_OUTCOME_BODY_FIELDS = frozenset({
+    "schema_version",
+    "receipt_id",
+    "post_id",
+    "workspace_id",
+    "account",
+    "platform",
+    "artifact_kind",
+    "format",
+    "draft_tps",
+    "final_tps",
+    "added_tps",
+    "removed_tps",
+    "retained_tps",
+    "edit_classification",
+    "edit_distance",
+    "tier",
+    "published_at",
+    "metrics_snapshot",
+    "metrics_snapshot.window",
+    "metrics_snapshot.impressions",
+    "metrics_snapshot.likes",
+    "metrics_snapshot.replies",
+    "metrics_snapshot.reposts",
+    "metrics_snapshot.saves",
+    "metrics_snapshot.profile_visits",
+    "metrics_snapshot.follow_backs",
+})
+
+
+class _OutcomeRequestDetachedError(Exception):
+    """Raised when a queued worker starts after the HTTP caller already detached."""
+
+
+def _sanitize_outcome_field(field: str | None) -> str | None:
+    if not isinstance(field, str) or not field:
+        return None
+    if field == "graph_id":
+        return "graph_id"
+    if field in _OUTCOME_BODY_FIELDS:
+        return field
+    if field.startswith("payload."):
+        tail = field[len("payload."):]
+        return tail if tail in _OUTCOME_BODY_FIELDS else None
+    for prefix in ("draft_tps[", "final_tps[", "added_tps[", "removed_tps[", "retained_tps["):
+        if field.startswith(prefix) and field.endswith("]"):
+            idx = field[len(prefix):-1]
+            if idx.isdigit():
+                return field
+    return None
+
+
+def _outcome_http_error(
+    status_code: int, code: str, field: str | None, message: str,
+) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={
+            "code": code,
+            "field": _sanitize_outcome_field(field),
+            "error": message,
+        },
+    )
+
+
+@app.post("/v1/talking-points/outcomes")
+async def post_talking_point_outcome(
+    request: Request,
+    org: dict = Depends(get_current_org_gated),  # noqa: B008
+):
+    """Idempotently ingest one ``dmeer.outcome_sink.v1`` receipt (Option B-tx)."""
+    from fastapi.responses import JSONResponse
+
+    from tortoise import record_writer as _rw
+    from tortoise.allowance_gate import cache_fold_denial_scope
+    from tortoise.outcome_sink import (
+        D4RawCorpusRefusal,
+        OutcomeSinkValidationError,
+        derive_outcome_identity,
+        parse_outcome_sink_json,
+        validate_outcome_sink_payload,
+    )
+    from tortoise.outcome_sink_pg import (
+        OutcomeSinkTxError,
+        execute_option_b_tx,
+        finalize_outcome_winning_commit,
+        locked_quota_recheck_pg,
+        preliminary_lookup_pg,
+    )
+    from tortoise.quota import QuotaExceededError, quota_refusal_payload
+    from tortoise.talking_points import TalkingPointScopeError
+
+    _require_scope(org, "graphs:write", "post_talking_point_outcome")
+
+    graph_params = request.query_params.getlist("graph_id")
+    if len(graph_params) > 1:
+        raise _outcome_http_error(
+            400, "outcome_sink_invalid", "graph_id", "Repeated graph_id query parameter is refused.",
+        )
+    query_graph_id: str | None = None
+    if len(graph_params) == 1:
+        if not graph_params[0].strip():
+            raise _outcome_http_error(
+                400, "outcome_sink_invalid", "graph_id", "graph_id must be a non-empty string.",
+            )
+        query_graph_id = graph_params[0].strip()
+
+    raw_body = await request.body()
+    try:
+        parsed_body = parse_outcome_sink_json(raw_body)
+    except OutcomeSinkValidationError as exc:
+        raise _outcome_http_error(
+            400, "outcome_sink_invalid", exc.field, "Malformed or ambiguous JSON payload.",
+        ) from None
+
+    try:
+        normalized_payload = validate_outcome_sink_payload(parsed_body)
+    except D4RawCorpusRefusal as exc:
+        raise _outcome_http_error(
+            400,
+            "d4_raw_corpus_refused",
+            exc.field,
+            "D4 boundary refused raw content, free text, or contact data.",
+        ) from None
+    except OutcomeSinkValidationError as exc:
+        raise _outcome_http_error(
+            422,
+            "outcome_sink_invalid",
+            exc.field,
+            "Payload does not conform to dmeer.outcome_sink.v1.",
+        ) from None
+
+    # 4-phase _sdk_lock lifetime controller + once-only bookkeeping.
+    _missing = object()
+    _sdk_lock = threading.Lock()
+    _state: dict[str, Any] = {
+        "sdk": None,
+        "active_leases": 0,
+        "close_requested": False,
+        "sdk_closed": False,
+        "worker": "idle",
+        "caller_detached": False,
+    }
+    _book_lock = threading.Lock()
+    _book: dict[str, Any] = {
+        "meter_submitted": False,
+        "audit_submitted": False,
+        "meter_future": None,
+        "audit_future": None,
+        "meter_alerted": False,
+        "audit_warned": False,
+    }
+    _outcome_logger = logging.getLogger("tortoise.hosted_api.outcome_sink")
+    _org_id = org.get("org_id", "")
+
+    def _alert_meter_once(err: BaseException) -> None:
+        with _book_lock:
+            if _book["meter_alerted"]:
+                return
+            _book["meter_alerted"] = True
+        _alert_unmetered("outcome_write_op", _org_id, err)
+
+    def _warn_audit_once(event_id: str, err: BaseException) -> None:
+        with _book_lock:
+            if _book["audit_warned"]:
+                return
+            _book["audit_warned"] = True
+        _outcome_logger.warning(
+            "outcome sink audit write failed (event_id=%s, error=%s)",
+            event_id,
+            type(err).__name__,
+        )
+
+    def _on_outcome_meter_future_done(fut) -> None:
+        if fut.cancelled():
+            return
+        try:
+            exc = fut.exception()
+        except Exception as err:  # noqa: BLE001, RUF100
+            _alert_meter_once(err)
+            return
+        if exc is not None:
+            _alert_meter_once(exc)
+
+    def _log_outcome_audit_future_failure(fut, event_id: str) -> None:
+        if fut.cancelled():
+            return
+        try:
+            exc = fut.exception()
+        except Exception as err:  # noqa: BLE001, RUF100
+            _warn_audit_once(event_id, err)
+            return
+        if exc is not None:
+            _warn_audit_once(event_id, exc)
+
+    def _submit_first_commit_bookkeeping_once(
+        event_id: str,
+        canon_gid: str,
+        window: str,
+        schema_version: str,
+    ) -> None:
+        do_meter = False
+        do_audit = False
+        with _book_lock:
+            if not _book["meter_submitted"]:
+                _book["meter_submitted"] = True
+                do_meter = True
+            if not _book["audit_submitted"]:
+                _book["audit_submitted"] = True
+                do_audit = True
+
+        if do_meter:
+            try:
+                m_fut = _submit_off_loop(
+                    _METERING_EXECUTOR, _record_write_op, org, nodes_written=1,
+                )
+            except Exception as err:  # noqa: BLE001, RUF100
+                _alert_meter_once(err)
+            else:
+                with _book_lock:
+                    _book["meter_future"] = m_fut
+                m_fut.add_done_callback(_on_outcome_meter_future_done)
+
+        if do_audit:
+            try:
+                a_fut = _submit_off_loop(
+                    _AUDIT_EXECUTOR,
+                    _audit_logger.append,
+                    org_id=_org_id,
+                    actor_user_id=None,
+                    operation="talking_point_outcome_create",
+                    resource_type="event",
+                    resource_id=event_id,
+                    ip_address=None,
+                    user_agent=None,
+                    detail={
+                        "graph_id": canon_gid,
+                        "window": window,
+                        "schema_version": schema_version,
+                    },
+                )
+            except Exception as err:  # noqa: BLE001, RUF100
+                _warn_audit_once(event_id, err)
+            else:
+                with _book_lock:
+                    _book["audit_future"] = a_fut
+                a_fut.add_done_callback(
+                    lambda fut, _eid=event_id: _log_outcome_audit_future_failure(fut, _eid),
+                )
+
+    async def _await_bookkeeping_shielded(event_id: str) -> None:
+        with _book_lock:
+            m_fut = _book["meter_future"]
+            a_fut = _book["audit_future"]
+        if m_fut is not None:
+            wrapped_meter = asyncio.wrap_future(m_fut)
+            try:
+                await asyncio.shield(wrapped_meter)
+            except Exception as err:  # noqa: BLE001, RUF100
+                _alert_meter_once(err)
+        if a_fut is not None:
+            wrapped_audit = asyncio.wrap_future(a_fut)
+            try:
+                await asyncio.shield(wrapped_audit)
+            except Exception as err:  # noqa: BLE001, RUF100
+                _warn_audit_once(event_id, err)
+
+    def _safe_close_sdk(target_sdk: Any) -> None:
+        with contextlib.suppress(Exception):
+            target_sdk.close()
+
+    def _acquire_sdk_worker(fn):
+        def _wrapped():
+            with _sdk_lock:
+                if _state["close_requested"]:
+                    raise _OutcomeRequestDetachedError()
+            opened = fn()
+            with _sdk_lock:
+                if _state["close_requested"] or _state["sdk_closed"]:
+                    _state["sdk_closed"] = True
+                    should_close = True
+                else:
+                    _state["sdk"] = opened
+                    should_close = False
+            if should_close:
+                _safe_close_sdk(opened)
+                raise _OutcomeRequestDetachedError()
+            return opened
+        return _wrapped
+
+    def _with_sdk_lease(fn):
+        def _wrapped():
+            with _sdk_lock:
+                if _state["close_requested"] or _state["sdk_closed"]:
+                    raise _OutcomeRequestDetachedError()
+                _state["active_leases"] += 1
+            try:
+                return fn()
+            finally:
+                to_close = None
+                with _sdk_lock:
+                    _state["active_leases"] -= 1
+                    if (
+                        _state["close_requested"]
+                        and _state["active_leases"] == 0
+                        and not _state["sdk_closed"]
+                        and _state["sdk"] is not None
+                    ):
+                        _state["sdk_closed"] = True
+                        to_close = _state["sdk"]
+                if to_close is not None:
+                    _safe_close_sdk(to_close)
+        return _wrapped
+
+    def _request_sdk_close() -> None:
+        to_close = None
+        with _sdk_lock:
+            _state["close_requested"] = True
+            _state["caller_detached"] = True
+            if (
+                _state["sdk"] is not None
+                and _state["active_leases"] == 0
+                and not _state["sdk_closed"]
+            ):
+                _state["sdk_closed"] = True
+                to_close = _state["sdk"]
+        if to_close is not None:
+            _safe_close_sdk(to_close)
+
+    def _raise_tx_error(exc: OutcomeSinkTxError) -> None:
+        raise _outcome_http_error(
+            exc.status_code, exc.code, exc.field, exc.public_message,
+        ) from None
+
+    write_task: asyncio.Task[Any] | None = None
+    try:
+        try:
+            sdk = await _data_sdk_offloaded(
+                org, attach_projection=True, wrap_worker=_acquire_sdk_worker,
+            )
+        except HTTPException:
+            raise
+        except _ProjectionOpenError as exc:
+            raise _graph_unavailable(exc) from exc
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+
+        try:
+            canonical_graph_id, _ = _check_hosted_talking_point_graph_scope(
+                org, sdk, query_graph_id,
+            )
+        except TalkingPointScopeError:
+            raise _outcome_http_error(
+                403,
+                "outcome_sink_scope_refused",
+                "graph_id",
+                "Graph scope does not match the authorized graph.",
+            ) from None
+
+        expected_tenant = _resolve_record_tenant(org)
+        if not _rw.is_usable_tenant(expected_tenant):
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt storage binding is unavailable.",
+            )
+        carried_tenant = getattr(sdk, "_record_tenant", _missing)
+        pg_scope_fn = getattr(sdk, "_pg_record_scope", _missing)
+        if carried_tenant is _missing or carried_tenant is None or not callable(pg_scope_fn):
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt storage binding is unavailable.",
+            )
+        pg_scope = pg_scope_fn()
+        if pg_scope is None:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt storage binding is unavailable.",
+            )
+        if carried_tenant != expected_tenant or pg_scope != expected_tenant:
+            raise _outcome_http_error(
+                403,
+                "outcome_sink_scope_refused",
+                "graph_id",
+                "Credential tenant does not match the opened graph record binding.",
+            )
+        pg_org_id, pg_graph_id = expected_tenant
+        receipt_id = normalized_payload["receipt_id"]
+        window = normalized_payload["metrics_snapshot"]["window"]
+        canonical_key, expected_event_id = derive_outcome_identity(
+            canonical_graph_id, receipt_id, window,
+        )
+
+        # Phase 2: preliminary unlocked receipt lookup before quota.
+        try:
+            prelim = await _read_offload(
+                _with_sdk_lease(
+                    lambda: preliminary_lookup_pg(
+                        sdk,
+                        pg_org_id=pg_org_id,
+                        pg_graph_id=pg_graph_id,
+                        canonical_graph_id=canonical_graph_id,
+                        canonical_key=canonical_key,
+                        normalized_payload=normalized_payload,
+                    ),
+                ),
+                op="outcome_sink.lookup",
+            )
+        except OutcomeSinkTxError as exc:
+            _raise_tx_error(exc)
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+        if prelim is not None:
+            return JSONResponse(status_code=prelim.http_status, content=prelim.body)
+
+        # Phase 3: quota gate (never finalize 402 from an unlocked miss).
+        denial = None
+        quota_http_exc: HTTPException | None = None
+        quota_raw_exc: QuotaExceededError | None = None
+        try:
+            denial = await _check_org_limit_off_loop(
+                org, "points", op="check_org_limit.points", sdk=sdk,
+                truth_carried=True, wrap_worker=_with_sdk_lease,
+            )
+        except HTTPException as exc:
+            if exc.status_code != 402:
+                raise
+            quota_http_exc = exc
+        except QuotaExceededError as exc:
+            quota_raw_exc = exc
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+
+        if quota_http_exc is not None or quota_raw_exc is not None:
+            try:
+                recheck = await _read_offload(
+                    _with_sdk_lease(
+                        lambda: locked_quota_recheck_pg(
+                            sdk,
+                            pg_org_id=pg_org_id,
+                            pg_graph_id=pg_graph_id,
+                            canonical_graph_id=canonical_graph_id,
+                            canonical_key=canonical_key,
+                            expected_event_id=expected_event_id,
+                            normalized_payload=normalized_payload,
+                        ),
+                    ),
+                    op="outcome_sink.quota_recheck",
+                )
+            except OutcomeSinkTxError as exc:
+                _raise_tx_error(exc)
+            except _OutcomeRequestDetachedError:
+                raise _outcome_http_error(
+                    503,
+                    "outcome_sink_unavailable",
+                    None,
+                    "Outcome receipt request cancelled before completion.",
+                ) from None
+            if recheck is not None:
+                return JSONResponse(status_code=recheck.http_status, content=recheck.body)
+            if quota_http_exc is not None:
+                raise quota_http_exc
+            raise HTTPException(
+                status_code=402,
+                detail=quota_refusal_payload(quota_raw_exc),
+            ) from None
+
+        # Phase 4: Option B-tx atomic write with worker-side detach safety.
+        def _run_write_unit():
+            with _sdk_lock:
+                if _state["worker"] == "cancelled" or _state["close_requested"]:
+                    raise _OutcomeRequestDetachedError()
+                _state["worker"] = "running"
+            try:
+                with cache_fold_denial_scope(denial):
+                    res = execute_option_b_tx(
+                        sdk,
+                        pg_org_id=pg_org_id,
+                        pg_graph_id=pg_graph_id,
+                        canonical_graph_id=canonical_graph_id,
+                        canonical_key=canonical_key,
+                        expected_event_id=expected_event_id,
+                        normalized_payload=normalized_payload,
+                        denial=denial,
+                    )
+                if res.winning_commit:
+                    finalize_outcome_winning_commit(
+                        sdk,
+                        res,
+                        pg_org_id=pg_org_id,
+                        pg_graph_id=pg_graph_id,
+                    )
+                    _submit_first_commit_bookkeeping_once(
+                        res.event_id,
+                        res.canonical_graph_id,
+                        res.window,
+                        normalized_payload["schema_version"],
+                    )
+                return res
+            finally:
+                with _sdk_lock:
+                    if _state["worker"] == "running":
+                        _state["worker"] = "finished"
+
+        with _sdk_lock:
+            _state["worker"] = "scheduled"
+
+        write_task = asyncio.create_task(
+            _write_offload(
+                _with_sdk_lease(_run_write_unit),
+                op="write.post_talking_point_outcome",
+            ),
+        )
+        try:
+            result = await asyncio.shield(write_task)
+        except asyncio.CancelledError:
+            with _sdk_lock:
+                _state["caller_detached"] = True
+                if _state["worker"] == "scheduled":
+                    _state["worker"] = "cancelled"
+            raise
+        except OutcomeSinkTxError as exc:
+            _raise_tx_error(exc)
+        except _OutcomeRequestDetachedError:
+            raise _outcome_http_error(
+                503,
+                "outcome_sink_unavailable",
+                None,
+                "Outcome receipt request cancelled before completion.",
+            ) from None
+        except HTTPException:
+            with _sdk_lock:
+                _state["caller_detached"] = True
+                if _state["worker"] == "scheduled":
+                    _state["worker"] = "cancelled"
+            raise
+
+        if result.winning_commit:
+            finalize_outcome_winning_commit(
+                sdk,
+                result,
+                pg_org_id=pg_org_id,
+                pg_graph_id=pg_graph_id,
+            )
+            _submit_first_commit_bookkeeping_once(
+                result.event_id,
+                result.canonical_graph_id,
+                result.window,
+                normalized_payload["schema_version"],
+            )
+            await _await_bookkeeping_shielded(result.event_id)
+
+        return JSONResponse(status_code=result.http_status, content=result.body)
+    finally:
+        if write_task is not None and not write_task.done():
+            with _sdk_lock:
+                _state["caller_detached"] = True
+                if _state["worker"] == "scheduled":
+                    _state["worker"] = "cancelled"
+        _request_sdk_close()
