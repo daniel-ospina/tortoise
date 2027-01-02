@@ -15400,8 +15400,11 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             "MATCH (o:Point {id:$old})-[r]-() "
             "WITH r, startNode(r) AS s, endNode(r) AS t "
             "RETURN type(r), labels(s), "
-            "coalesce(s.id, s.eventId, s.name, s.url), "
-            "labels(t), coalesce(t.id, t.eventId, t.name, t.url), r.idx",
+            "CASE WHEN type(r) = 'dependsOn' THEN s.id "
+            "ELSE coalesce(s.id, s.eventId, s.name, s.url) END, "
+            "labels(t), "
+            "CASE WHEN type(r) = 'dependsOn' THEN t.id "
+            "ELSE coalesce(t.id, t.eventId, t.name, t.url) END, r.idx",
             params={"old": old_id},
         ).result_set:
             g_type, s_labels, s_key, t_labels, t_key, g_idx = row
