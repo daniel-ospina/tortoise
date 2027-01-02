@@ -998,7 +998,8 @@ def build_model(spec: str, *, reasoning: bool = False):
         raise SystemExit(f"unknown provider {provider!r}; choose from "
                          f"{sorted(_PROVIDERS) + ['ollama', 'mock']}")  # noqa: RUF005
     base_url, api_key_env = _PROVIDERS[provider]
-    return OpenAICompatModel(id=model, base_url=base_url, api_key_env=api_key_env)
+    return OpenAICompatModel(id=model, base_url=base_url, api_key_env=api_key_env,
+                             disable_reasoning=not reasoning)
 
 
 def _s7_document_entities(text, source_id, api, args, extractor=None):
