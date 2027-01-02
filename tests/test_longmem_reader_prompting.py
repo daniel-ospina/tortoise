@@ -463,7 +463,9 @@ _ABS_QUESTION = {
     "haystack_dates": ["2025-06-10"],
     "answer_session_ids": [],
     "haystack_sessions": [[
-        {"role": "user", "content": "I really like my new bicycle.",
+        # Share the subject with the query so sparse retrieval finds a decoy
+        # without supplying the requested color.
+        {"role": "user", "content": "Ava really likes her new bicycle.",
          "has_answer": False},
         {"role": "assistant", "content": "Tell me more about it."},
     ]],
