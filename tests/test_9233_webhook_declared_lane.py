@@ -1291,7 +1291,17 @@ def _stmt_terms(stmt) -> frozenset[str]:
                 | (_block_terms(stmt.orelse) if stmt.orelse
                    else frozenset({_FALL_T})))
     if isinstance(stmt, ast.With | ast.AsyncWith):
-        return _block_terms(stmt.body)
+        # A context manager can SUPPRESS the in-flight exception on exit
+        # (`with contextlib.suppress(Exception): raise` swallows the refusal),
+        # so a raise inside a `with` NEVER credits a handler as armed. The body
+        # terms are still unioned so an exit inside it stays visible in a
+        # `finally:` probe.
+        return _block_terms(stmt.body) | frozenset({_FALL_T})
+    if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
+        # A loop may execute zero times (so its bare raise does not cover the
+        # path) but an EXIT inside it is a real exit — surface it for the
+        # `finally:` probe.
+        return _block_terms(stmt.body) | frozenset({_FALL_T})
     if isinstance(stmt, ast.Match):
         # Without an unguarded wildcard case a value can fall through, and a
         # guarded `case _ if flag` can fail its guard.
@@ -1518,6 +1528,10 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         "DirectCacheWriteRefused, None):\n raise\n",
         # a superclass catcher that SWALLOWS a refusal is not an arm
         "try:\n pass\nexcept RuntimeError:\n pass\n",
+        # a suppressing context manager swallows the refusal inside the `with`
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        " with contextlib.suppress(Exception):\n  raise\n",
         # the raise is syntactically present but UNREACHABLE
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n break\n raise\n",
@@ -1804,6 +1818,12 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         prefix + "    finally:\n        break\n")
     assert _swallowing_write_path_handlers(finally_exit_no_handlers)[0] == [
         "caller:5"]
+    # An exit hidden in a LOOP inside `finally:` still discards the refusal.
+    finally_loop_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        for x in y:\n            return\n")
+    assert _swallowing_write_path_handlers(finally_loop_exit)[0] == ["caller:5"]
     # A bare `raise` in `finally:` re-raises the in-flight refusal — armed.
     finally_bare_raise = ast.parse(
         prefix + "    except (CoordinationUnavailable, "
