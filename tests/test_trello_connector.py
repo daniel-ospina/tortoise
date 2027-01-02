@@ -682,8 +682,8 @@ def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
     assert proj.g.query(
         "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
     ).result_set[0][0] == "Write onboarding doc"
-    assert "card1" in (cp.tables["connectors"][0]["sync_cursor"]
-                        .get("cards") or {})
+    assert "t_card1" in (cp.tables["connectors"][0]["sync_cursor"]
+                          .get("cards") or {})
 
     # The same for a board Trello REJECTS (400, e.g. a malformed configured
     # id): one bad board must not dead-letter the connector either.
@@ -725,8 +725,8 @@ def test_vanished_board_is_skipped_not_fatal(sdk) -> None:
         assert proj.g.query(
             "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
         ).result_set[0][0] is False
-        assert "card1" in (cp.tables["connectors"][0]["sync_cursor"]
-                            .get("cards") or {})
+        assert "t_card1" in (cp.tables["connectors"][0]["sync_cursor"]
+                              .get("cards") or {})
         assert proj.g.query(
             "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
         ).result_set[0][0] == "Write onboarding doc"
@@ -787,8 +787,8 @@ def test_probe_failure_or_malformed_reply_keeps_card_alive(sdk) -> None:
     assert proj.g.query(
         "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
     ).result_set[0][0] is False
-    assert "card1" in (cp.tables["connectors"][0]["sync_cursor"]
-                        .get("cards") or {})
+    assert "t_card1" in (cp.tables["connectors"][0]["sync_cursor"]
+                          .get("cards") or {})
 
     fake.probe_errors.clear()
     fake.probe_raw["card1"] = ["not", "a", "mapping"]
@@ -822,7 +822,7 @@ def test_probe_errors_map_to_sync_retryable_or_permanent(sdk) -> None:
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     assert worker.run_one(T0).status == "done"
     cursor = cp.tables["connectors"][0]["sync_cursor"]
-    assert "card1" in cursor["cards"]
+    assert "t_card1" in cursor["cards"]
 
     connector = {"config": {"board_ids": [BOARD_ID]}}
     fake.cards = [_card("card2")]
@@ -1173,6 +1173,45 @@ def test_card_title_with_pii_shape_does_not_refuse_the_cursor(sdk) -> None:
     again = worker.run_one(T0)
     assert again is not None and again.status == "done"
     assert again.events_created == 0
+
+
+def test_all_digit_trello_ids_do_not_trip_cursor_pii_gate(sdk) -> None:
+    """Trello ObjectIds are 24 hex chars whose timestamp prefix makes an
+    all-decimal id possible; raw ids match the worker's PHONE_SHAPE gate and
+    would dead-letter the connector. Stored cursor ids are prefixed and decoded
+    on read, so a board/list/card with all-digit ids syncs and re-syncs."""
+    digit_board = "695123456789012345678902"
+    digit_list = "695123456789012345678903"
+    digit_card = "695123456789012345678901"
+    card = _card(digit_card, list_id=digit_list)
+    card["idBoard"] = digit_board
+    # Real Trello short links are 8 base62 chars, not the 24-hex ObjectId; keep
+    # the URL coordinate realistic so this test exercises the CURSOR id gate.
+    card["shortLink"] = "ab12cd34"
+    card["shortUrl"] = "https://trello.com/c/ab12cd34"
+    card["url"] = "https://trello.com/c/ab12cd34/1-write-onboarding-doc"
+    fake = FakeTrello(
+        boards=[{"id": digit_board, "name": "Digits", "closed": False,
+                 "url": f"https://trello.com/b/{digit_board}"}],
+        lists={digit_list: {"id": digit_list, "name": "Doing", "closed": False}},
+        cards=[card],
+    )
+    cp = _connector_cp(config={"board_ids": [digit_board]})
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done", first
+    assert proj.g.query(
+        f"MATCH (o:Object {{id:'trello-card-{digit_card}'}}) "
+        "RETURN o.title").result_set[0][0] == "Write onboarding doc"
+    cursor = cp.tables["connectors"][0]["sync_cursor"]
+    assert f"t_{digit_card}" in cursor["cards"]
+    # A second poll decodes the prefixed ids and is an unchanged no-op.
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    second = worker.run_one(T0)
+    assert second is not None and second.status == "done", second
+    assert second.events_created == 0
 
 
 def test_per_connector_include_comments_false_is_honored(sdk) -> None:

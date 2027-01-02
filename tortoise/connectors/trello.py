@@ -1123,9 +1123,7 @@ class TrelloConnector:
             raise SyncPermanentError(exc.code) from None
 
         cur = dict(cursor or {})
-        raw_prev_cards = cur.get("cards")
-        prev_cards = dict(raw_prev_cards) \
-            if isinstance(raw_prev_cards, Mapping) else {}
+        prev_cards = _decode_cursor_cards(cur.get("cards"))
         now = _iso(self._clock())
 
         def _raise_sync_error(exc: TrelloAPIError) -> NoReturn:
@@ -1261,11 +1259,15 @@ class TrelloConnector:
             ))
             new_states[card_id] = self._cursor_entry(state)
 
-        cursor_cards = _bound_cursor_cards(new_states)
+        cursor_cards = _encode_cursor_cards(_bound_cursor_cards(new_states))
         next_cursor = {
             "schema": 1,
             "cards": cursor_cards,
-            "boards": boards_cursor,
+            "boards": {
+                _encode_cursor_id(board_id): [
+                    _encode_cursor_id(card_id) for card_id in card_ids]
+                for board_id, card_ids in boards_cursor.items()
+            },
             "updated_at": now,
         }
         return ConnectorEventBatch(
@@ -1360,6 +1362,65 @@ class TrelloConnector:
             proj.apply(obj)
             proj.apply(event)
         return len(pairs)
+
+
+# Trello ObjectIds are 24 hex chars whose first 8 encode a Unix timestamp, so an
+# all-decimal id is possible and matches the worker's cursor PHONE_SHAPE gate
+# (>=10 digits) — which would permanently dead-letter the connector. Prefixing
+# every stored id with a non-delimiter, non-digit marker keeps ids opaque and
+# never phone-shaped while the "t_" marker is stripped before using an id.
+_CURSOR_ID_PREFIX = "t_"
+
+
+def _encode_cursor_id(value: Any) -> str:
+    clean = _clean_text(value)
+    return f"{_CURSOR_ID_PREFIX}{clean}" if clean else ""
+
+
+def _decode_cursor_id(value: Any) -> str:
+    clean = _clean_text(value)
+    if clean.startswith(_CURSOR_ID_PREFIX):
+        return clean[len(_CURSOR_ID_PREFIX):]
+    return clean
+
+
+def _decode_cursor_cards(raw: Any) -> dict[str, dict[str, Any]]:
+    """Decode persisted cursor card entries back to raw Trello ids.
+
+    Old cursors written before the prefix existed have no marker and pass
+    through unchanged, so an in-flight connector is not stranded.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for raw_key, raw_entry in raw.items():
+        if not isinstance(raw_entry, Mapping):
+            continue
+        entry = dict(raw_entry)
+        for field in ("id", "shortLink", "boardId", "listId"):
+            if isinstance(entry.get(field), str):
+                entry[field] = _decode_cursor_id(entry.get(field))
+        card_id = _clean_text(entry.get("id")) or _decode_cursor_id(raw_key)
+        if not card_id:
+            continue
+        entry["id"] = card_id
+        out[card_id] = entry
+    return out
+
+
+def _encode_cursor_cards(
+    states: Mapping[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for raw_cid, raw_state in states.items():
+        card_id = _decode_cursor_id(raw_cid)
+        entry = dict(raw_state)
+        entry["id"] = _encode_cursor_id(entry.get("id") or card_id)
+        entry["shortLink"] = _encode_cursor_id(entry.get("shortLink"))
+        entry["boardId"] = _encode_cursor_id(entry.get("boardId"))
+        entry["listId"] = _encode_cursor_id(entry.get("listId"))
+        out[_encode_cursor_id(card_id)] = entry
+    return out
 
 
 def _bound_cursor_cards(
