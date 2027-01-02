@@ -154,7 +154,7 @@ If the user prefers a static key instead of OAuth, have them inject `TORTOISE_AP
 
 ### Windsurf (OAuth-First)
 
-Windsurf's Cascade/Devin Local agent reads `mcpServers` from `~/.config/devin/mcp_config.json` (or `$XDG_CONFIG_HOME/devin/mcp_config.json`; project `.devin/mcp_config.json`). Legacy Windsurf editor builds discover `~/.codeium/windsurf/mcp_config.json` (Next: `~/.codeium/windsurf-next/mcp_config.json`). Use **Open MCP config file** in Cascade's MCP menu to edit the file for the installed build, or merge:
+Windsurf's Cascade/Devin Local agent reads `mcpServers` from `~/.config/devin/mcp_config.json` (or `$XDG_CONFIG_HOME/devin/mcp_config.json`; project `.devin/mcp_config.json`, plus the gitignored local override `.devin/mcp_config.local.json`, which `devin mcp add` writes by default and which takes precedence over the shared project file). Legacy Windsurf editor builds discover `~/.codeium/windsurf/mcp_config.json` (Next: `~/.codeium/windsurf-next/mcp_config.json`). Use **Open MCP config file** in Cascade's MCP menu to edit the file for the installed build, or merge:
 
 ```json
 {

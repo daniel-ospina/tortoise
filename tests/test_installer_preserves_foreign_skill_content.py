@@ -769,6 +769,14 @@ def _skills_dir(j: dict, harness: str) -> Path:
         "pi": j["home"] / ".pi" / "agent" / "skills",
         "hermes": j["home"] / ".hermes" / "skills",
         "antigravity": j["project"] / ".agents" / "skills",
+        # #17969 — the seven added harnesses, each into its documented root.
+        "copilot": j["project"] / ".github" / "skills",
+        "gemini": j["project"] / ".gemini" / "skills",
+        "windsurf": j["project"] / ".devin" / "skills",
+        "opencode": j["project"] / ".opencode" / "skills",
+        "kiro": j["project"] / ".kiro" / "skills",
+        "cline": j["project"] / ".cline" / "skills",
+        "kilocode": j["project"] / ".kilo" / "skills",
     }[harness]
 
 
@@ -962,7 +970,9 @@ def _run_pty_paused(j: dict, harness: str, pause_at: str, reply: str = "y\n",
 
 # 1) Six-client fresh/update/repeat journey on the real public payloads.
 @pytest.mark.parametrize("harness", ["claude", "codex", "cursor", "pi",
-                                     "hermes", "antigravity"])
+                                     "hermes", "antigravity",
+                                     "copilot", "gemini", "windsurf",
+                                     "opencode", "kiro", "cline", "kilocode"])
 def test_public_payload_install_update_and_repeat_all_clients(tmp_path, harness):
     j = _install_journey(tmp_path)
     skills = _skills_dir(j, harness)

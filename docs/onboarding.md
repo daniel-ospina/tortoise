@@ -81,7 +81,7 @@ location:
 |---|---|---|
 | GitHub Copilot (CLI & VS Code) | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` override), workspace `.mcp.json` | `.github/skills/`, `~/.copilot/skills/` |
 | Gemini CLI | `~/.gemini/settings.json`, `.gemini/settings.json` | `.gemini/skills/`, `~/.gemini/skills/` |
-| Windsurf / Devin Local | `~/.config/devin/mcp_config.json`, `.devin/mcp_config.json` (legacy `~/.codeium/windsurf/mcp_config.json`) | `.devin/skills/` (legacy `.windsurf/skills/`) |
+| Windsurf / Devin Local | `~/.config/devin/mcp_config.json`, `.devin/mcp_config.json`, `.devin/mcp_config.local.json` (local override — `devin mcp add` writes here by default) (legacy `~/.codeium/windsurf/mcp_config.json`) | `.devin/skills/` (legacy `.windsurf/skills/`) |
 | OpenCode | `opencode.jsonc` / `.opencode/opencode.jsonc`, `~/.config/opencode/opencode.jsonc` | `.opencode/skills/`, `~/.config/opencode/skills/` |
 | Aider | `.aider.conf.yml` (`read: CONVENTIONS.md`) — no MCP client | none |
 | Kiro | `~/.kiro/settings/mcp.json`, `.kiro/settings/mcp.json` | `.kiro/skills/`, `~/.kiro/skills/` |
@@ -90,8 +90,9 @@ location:
 
 `tortoise onboard --harness <copilot|gemini|windsurf|opencode|kiro|cline|kilocode>`
 writes the credential-free stdio bridge in each harness's native config shape
-(diff shown, idempotent, reversible `--uninstall`); `--harness aider` writes
-only the `CONVENTIONS.md` block. The skills installer
+(diff shown, idempotent). `--uninstall` removes only the marked instruction
+block, so delete the `tortoise` entry from the harness's config file by hand to
+undo the bridge write. `--harness aider` writes only the `CONVENTIONS.md` block. The skills installer
 (`install-tortoise-skills.sh --harness …`) accepts every harness with a
 documented skills directory listed above.
 

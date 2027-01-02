@@ -354,11 +354,17 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
                entry_adapter="gemini", oauth_auto=True),
     ),
     # Windsurf / Devin Local (docs.windsurf.com -> docs.devin.ai/desktop/
-    # devin-local/customizations + windsurf/plugins/cascade/mcp): project
-    # `.devin/mcp_config.json`, user `~/.config/devin/mcp_config.json`, and the
-    # legacy editor discovery files under `~/.codeium/windsurf*/`.
+    # devin-local/customizations + docs.devin.ai/cli/extensibility/mcp/
+    # configuration): project `.devin/mcp_config.local.json` (the documented
+    # local override, gitignored, and the scope `devin mcp add` writes by
+    # default) over `.devin/mcp_config.json`, user `~/.config/devin/mcp_config.json`,
+    # and the legacy editor discovery files under `~/.codeium/windsurf*/`.
+    # ⛔ `.local.json` was omitted and the verifier graded the shadowed shared
+    # file while the harness loaded the override — a `devin mcp add` install
+    # reported `entry-absent`.
     "windsurf": (
-        Loader("windsurf", (".devin/mcp_config.json",),
+        Loader("windsurf", (".devin/mcp_config.local.json",
+                            ".devin/mcp_config.json"),
                ("~/.config/devin/mcp_config.json",
                 "~/.codeium/windsurf/mcp_config.json",
                 "~/.codeium/windsurf-next/mcp_config.json"), None,

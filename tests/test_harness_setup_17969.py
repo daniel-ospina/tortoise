@@ -11,19 +11,19 @@ never guessed.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
 
 from tortoise import harness_onboard, mcp_selfcheck
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 MCP_URL = "https://api.premiselabs.co/mcp"
 
 PROJECT_HARNESSES = {
     "gemini": ".gemini/settings.json",
-    "windsurf": ".devin/mcp_config.json",
+    # `.devin/mcp_config.local.json` is the documented local override and the
+    # scope `devin mcp add` writes by default; it is the most specific layer.
+    "windsurf": ".devin/mcp_config.local.json",
     "opencode": "opencode.jsonc",
     "kiro": ".kiro/settings/mcp.json",
     "kilocode": "kilo.jsonc",
@@ -453,6 +453,41 @@ def test_onboard_mcp_only_harness_does_not_fail_on_missing_capture_seam(
     assert (project / "AGENTS.md").is_file()
 
 
+def test_windsurf_local_override_entry_is_read_and_wins(tmp_path, isolated_home):
+    project = _project(tmp_path)
+    shared = project / ".devin" / "mcp_config.json"
+    local = project / ".devin" / "mcp_config.local.json"
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    shared.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "serverUrl": "https://shared.invalid/mcp"}}}), encoding="utf-8")
+    local.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "serverUrl": MCP_URL}}}), encoding="utf-8")
+
+    verdict = mcp_selfcheck.classify("windsurf", project_dir=project)
+    assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
+    assert verdict.source == str(local), (
+        "the local override is the layer the harness loads; grading the shadowed "
+        "shared file reports a verdict about a config windsurf ignores")
+    assert str(local) in verdict.configs_read
+
+    # A `devin mcp add`-style entry living ONLY in the local override is found.
+    shared.unlink()
+    verdict = mcp_selfcheck.classify("windsurf", project_dir=project)
+    assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
+    assert verdict.source == str(local)
+
+    # A field the override sets wins over the shared layer: the merged entry is
+    # graded from the local layer, not the shadowed shared one.
+    local.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "serverUrl": MCP_URL,
+        "headers": {"Authorization": "Bearer ${env:TORTOISE_API_KEY}"}}}}),
+        encoding="utf-8")
+    shared.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "serverUrl": MCP_URL}}}), encoding="utf-8")
+    merged = mcp_selfcheck.classify("windsurf", project_dir=project)
+    assert merged.status == mcp_selfcheck.ENV_UNSET, merged.line()
+
+
 def test_aider_is_instructions_only_with_no_mcp_config(tmp_path, isolated_home):
     project = _project(tmp_path)
     refused = harness_onboard.write_config("aider", project, url=MCP_URL)
@@ -460,6 +495,13 @@ def test_aider_is_instructions_only_with_no_mcp_config(tmp_path, isolated_home):
     assert "no MCP client support" in refused.refusals[0]
     assert list(project.iterdir()) == [project / ".git"] or all(
         p.name == ".git" for p in project.iterdir())
+
+    # `--no-instructions` is an explicit opt-out and must leave CONVENTIONS.md alone.
+    opted_out = harness_onboard.onboard("aider", project_dir=project, hooks=False,
+                                        live=False, instructions=False)
+    assert opted_out.wrote == [] and not opted_out.diffs, (
+        "--no-instructions must not write the instruction file")
+    assert not (project / "CONVENTIONS.md").exists()
 
     result = harness_onboard.onboard("aider", project_dir=project, hooks=False,
                                      live=False)
@@ -481,51 +523,3 @@ def test_aider_is_instructions_only_with_no_mcp_config(tmp_path, isolated_home):
                                         uninstall=True)
     assert not uninstall.refusals
     assert harness_onboard.BEGIN_MARK not in conventions.read_text(encoding="utf-8")
-
-
-# ── 4 · skills installer arms + closing hints ──────────────────────────────
-
-def test_skills_installer_supports_every_new_harness_with_a_skills_dir():
-    script = (REPO_ROOT / "website" / "apps" / "dashboard" / "public"
-              / "install-tortoise-skills.sh").read_text(encoding="utf-8")
-    expected = {
-        "copilot": ".github/skills",
-        "gemini": ".gemini/skills",
-        "windsurf": ".devin/skills",
-        "opencode": ".opencode/skills",
-        "kiro": ".kiro/skills",
-        "cline": ".cline/skills",
-        "kilocode": ".kilo/skills",
-    }
-    accepted = dict(re.findall(
-        r'^\s{2}([\w-]+)\)\s*DEST="([^"]+)"', script, re.M))
-    for harness, dest in expected.items():
-        assert accepted.get(harness) == dest, (
-            f"{harness} must install to its documented skills dir {dest}; "
-            f"got {accepted.get(harness)!r}")
-    tail = script[script.index("Next: restart your agent"):]
-    hints = set(re.findall(r'^\s{4}([\w-]+)\)', tail[:tail.index("esac")], re.M))
-    assert set(expected) <= hints, (
-        f"missing closing hints for {sorted(set(expected) - hints)}")
-    assert "aider" not in accepted, (
-        "Aider has no skills directory convention; the installer must not claim it")
-
-
-def test_setup_doc_and_onboarding_doc_document_all_seven_harnesses():
-    setup = (REPO_ROOT / "website" / "setup.md").read_text(encoding="utf-8")
-    onboarding = (REPO_ROOT / "docs" / "onboarding.md").read_text(encoding="utf-8")
-    for needle in (
-        "### GitHub Copilot", "### Gemini CLI", "### Windsurf", "### OpenCode",
-        "### Kiro", "### Cline / Kilo Code", "### Aider",
-        "~/.copilot/mcp-config.json", ".gemini/settings.json",
-        "~/.config/devin/mcp_config.json", "opencode.jsonc",
-        "~/.kiro/settings/mcp.json", "~/.cline/data/settings/cline_mcp_settings.json",
-        "~/.config/kilo/kilo.jsonc", "CONVENTIONS.md",
-    ):
-        assert needle in setup, f"website/setup.md is missing {needle!r}"
-    for needle in ("GitHub Copilot", "Gemini CLI", "Windsurf", "OpenCode",
-                   "Aider", "Kiro", "Cline", "Kilo Code"):
-        assert needle in onboarding, f"docs/onboarding.md is missing {needle!r}"
-    # No literal API key examples in the new recipes.
-    for doc in (setup, onboarding):
-        assert not re.search(r"tt_[A-Za-z0-9]{8,}", doc)

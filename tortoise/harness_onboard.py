@@ -2242,9 +2242,17 @@ def onboard(harness: str = "pi", *, project_dir: Path | None = None,
         return out
 
     if canonical_harness(harness) in INSTRUCTIONS_ONLY_HARNESSES:
+        target = INSTRUCTION_FILES.get(canonical_harness(harness), "CONVENTIONS.md")
+        # ⛔ `--no-instructions` is an EXPLICIT opt-out: this branch returns early,
+        # so the `if instructions:` gate further down is never reached and an
+        # unconditional write here ignored the flag and edited the user's file.
+        if not instructions:
+            out.actions.append(
+                f"{harness}: no MCP client support; --no-instructions — "
+                f"{target} left untouched")
+            return out
         ins = write_instructions(harness, project_dir, dry_run=dry_run)
         _absorb(out, ins)
-        target = INSTRUCTION_FILES.get(canonical_harness(harness), "CONVENTIONS.md")
         verb = "would install" if dry_run else "installed"
         out.actions.append(
             f"{harness}: no MCP client support — {verb} the instruction block "
