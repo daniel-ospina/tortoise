@@ -522,8 +522,8 @@ DOCUMENT_EXTRACTION_POLICY = (
     "For a company and its own product emit `product -[:ownedBy]-> organization` "
     "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
     "`organization -[:produces]-> product`; a product's target segment is "
-    "`product -[:targets]-> customerSegment` and a feature addressing a segment "
-    "is `feature -[:addresses]-> customerSegment`, NEVER "
+    "`product -> targets -> customerSegment` and a feature addressing a segment "
+    "is `feature -> addresses -> customerSegment`, NEVER "
     "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
     "are refused at write time — preserve the fact as a statement point instead)."
 )
@@ -549,8 +549,8 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
         " For a company and its own product emit `product -[:ownedBy]-> organization` "
         "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
         "`organization -[:produces]-> product`; a product's target segment is "
-        "`product -[:targets]-> customerSegment` and a feature addressing a segment "
-        "is `feature -[:addresses]-> customerSegment`, NEVER "
+        "`product -> targets -> customerSegment` and a feature addressing a segment "
+        "is `feature -> addresses -> customerSegment`, NEVER "
         "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
         "are refused at write time — preserve the fact as a statement point instead)."
     )

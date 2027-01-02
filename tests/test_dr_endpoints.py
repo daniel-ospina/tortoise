@@ -750,6 +750,44 @@ class TestDrStatus:
             f"a completed classification must still report false: {body}"
         )
 
+    def test_status_reads_classification_from_the_polling_replica(
+            self, client, dr_env, mem_storage, monkeypatch):
+        from tortoise.backup_watcher import HEARTBEAT_KEY
+
+        monkeypatch.setattr(ha_mod._coordination, "shared_armed", lambda: True)
+        monkeypatch.setattr(ha_mod, "_WATCHER", None)
+        mem_storage.upload(HEARTBEAT_KEY, json.dumps({
+            "status": {"teamA": "departed"},
+            "unknown": False,
+            "no_teams": False,
+            "eligible_degraded": True,
+            "departed_carried": True,
+        }).encode(), content_type="application/json")
+
+        response = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["per_team"] == {"teamA": "departed"}
+        assert body["unknown"] is False
+        assert body["watcher"]["eligible_degraded"] is True
+        assert body["watcher"]["departed_carried"] is True
+
+        from types import SimpleNamespace
+
+        former_leader = SimpleNamespace(_last_status={"per_team": {"old": "ok"}})
+        monkeypatch.setattr(
+            ha_mod, "_WATCHER", SimpleNamespace(_watcher=former_leader, _thread=None),
+        )
+        response = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
+        assert response.status_code == 200
+        assert response.json()["per_team"] == {"teamA": "departed"}
+
+        mem_storage.upload(HEARTBEAT_KEY, b"{}", content_type="application/json")
+        response = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
+        assert response.status_code == 200
+        assert response.json()["unknown"] is True
+        assert response.json()["per_team"] == {}
+
     def test_status_last_sweep_is_none_before_any_sweep(self, client, dr_env,
                                                         mem_storage):
         """Boundary: with no ops/state.json the projection is omitted entirely —
@@ -1424,8 +1462,7 @@ class TestSupabaseLaneSeam:
     def _seed_data_plane() -> None:
         """The graph store stays FalkorDB in both lanes — the Supabase lane
         only changes where TEAMS/GRAPHS rows are read from."""
-        import tortoise.hosted_api as ha
-        db = ha._make_sdk(namespace=None)._get_proj().db
+        db = _held_proj_db()
         _reset_graph(db, TestSupabaseLaneSeam.TEAM["graph_name"])
         g = db.select_graph(TestSupabaseLaneSeam.TEAM["graph_name"])
         g.query("CREATE (p:Point {id:'p1', content:'c', pointKind:'claim'})")
@@ -1520,7 +1557,6 @@ class TestSupabaseLaneSeam:
         resolves to the synthesized default row — state must be keyed under the
         canonical default, mirror the legacy org file, and resolve the bare-org
         incident subject (never the alias id)."""
-        import tortoise.hosted_api as ha
         from tortoise.backup_sweep import _graph_state_key
 
         cp = self._fortify_supabase_lane(monkeypatch)
@@ -1533,7 +1569,7 @@ class TestSupabaseLaneSeam:
             {"id": promoted_gid, "org_id": "team_s1", "name": "live-v4",
              "kind": "custom", "namespace": promoted_ns, "status": "active"},
         ])
-        db = ha._make_sdk(namespace=None)._get_proj().db
+        db = _held_proj_db()
         _reset_graph(db, promoted_ns)
         g = db.select_graph(promoted_ns)
         g.query("CREATE (p:Point {id:'p1', content:'c', pointKind:'claim'})")

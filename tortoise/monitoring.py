@@ -4933,7 +4933,9 @@ async def run_on_daemon_worker(fn, *, name: str, timeout: float | None = None):
     #87185), which is why the outer bound must remain above the probe's own
     inner bound (see the probe-bound ordering tests).
     """
-    future = daemon_worker(name).submit(fn)
+    from tortoise.hosted_coordination import submit
+
+    future = submit(daemon_worker(name), fn)
     return await _await_future(future, timeout=timeout)
 
 
@@ -6406,7 +6408,9 @@ async def run_control_plane_call(fn, *, op: str,
     Started work keeps the original submission deadline.
     """
     bound = CONTROL_PLANE_OFFLOAD_TIMEOUT_S if timeout is None else timeout
-    future = control_plane_worker(pool).submit(fn)
+    from tortoise.hosted_coordination import submit
+
+    future = submit(control_plane_worker(pool), fn)
     started = time.monotonic()
     queue_expired = False
 
@@ -10760,6 +10764,9 @@ class _TelemetryCommandDenied(Exception):
 
 
 def _execute_telemetry_command(client: Any, cmd: str, *args: Any) -> Any:
+    from tortoise.hosted_coordination import check_lease
+
+    check_lease()
     if _telemetry_cmd_is_denied(cmd):
         raise _TelemetryCommandDenied
     try:
@@ -10831,6 +10838,8 @@ def trim_telemetry_streams(
     trimmed and given a TTL once (an existing TTL is left alone so it is not
     extended forever). Never raises for a single-key failure; returns counts.
     """
+    from tortoise.hosted_coordination import CoordinationUnavailable
+
     cap = (max(MIN_TELEMETRY_STREAM_MAXLEN,
                min(int(maxlen), MAX_TELEMETRY_STREAM_MAXLEN))
            if maxlen is not None else telemetry_stream_maxlen())
@@ -10880,6 +10889,8 @@ def trim_telemetry_streams(
                 summary["orphans_expired"] += 1
         except _TelemetryCommandDenied:
             summary["noperm_skipped"] += 1
+        except CoordinationUnavailable:
+            raise
         except Exception:
             summary["errors"] += 1
             logger.warning("telemetry stream policy failed for %s", key,

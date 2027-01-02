@@ -351,20 +351,25 @@ UVICORN_WORKERS_ENV = "UVICORN_WORKERS"
 #: CSRF register read as "P1-C done". A holder that has no row cannot be
 #: disclosed, so each gets one and each lands on its own.
 UNLANDED_GUARDS: tuple[str, ...] = (
-    "daemons (P1-2): the _lifespan BackupWatcher files GitHub issues and sends "
-    "Telegram, and the hourly event-retention loop runs too — both arm once PER "
-    "WORKER, so their non-idempotent side effects fire N times. Awaiting the "
-    "owner's A/B decision recorded on #1677.",
-    "_GITHUB_STATES (P1-C): the GitHub OAuth CSRF register is an in-memory dict, "
-    "so an onboarding callback lands on a worker that never saw the state and "
-    "answers 404 — onboarding CSRF-fails intermittently at N>=2.",
+    "daemons (P1-2): daemon steps and the BackupWatcher poll take a shared "
+    "control-plane lease when one is armed (#17954); without one (registry/"
+    "selfhost) the _lifespan BackupWatcher files GitHub issues and sends "
+    "Telegram, and the hourly event-retention loop runs too — both arm once "
+    "PER WORKER, so their non-idempotent side effects fire N times. Awaiting "
+    "the owner's A/B decision recorded on #1677.",
+    "_GITHUB_STATES (P1-C): the GitHub OAuth CSRF register is shared across "
+    "instances when a control plane is armed (#17954); without one (registry/"
+    "selfhost) it is an in-memory dict, so an onboarding callback lands on a "
+    "worker that never saw the state and answers 404 — onboarding CSRF-fails "
+    "intermittently at N>=2.",
     "_INDEX_JOBS/_INDEX_JOB_OWNERS (P1-C): index-job polling and its in-flight "
     "dedup are per-process, so a poll that lands on another worker misses the "
     "job this one started (a cross-worker 404) and the `is_new` dedup admits "
     "the same job once per worker.",
-    "_LAST_DRILL_AT (P1-C): the drill-receipt timestamp is per-process, so each "
-    "worker holds its own view of when the last drill ran and the staleness "
-    "decision forks.",
+    "_LAST_DRILL_AT (P1-C): the drill-receipt cooldown is a shared control-"
+    "plane lease when one is armed (#17954); without one it is per-process, so "
+    "each worker holds its own view of when the last drill ran and the "
+    "staleness decision forks.",
     "rate-limit buckets (P1-C): every anti-abuse budget is per-process — "
     "_SENSITIVE_, _SIGNUP_, _SESSION_, _CLAIM_, _RECOVER_ and _RECOVER_TOKEN_, "
     "_INVITE_ACCEPT_ and _INVITE_OTP_ TOKEN/IP/GLOBAL, _INVITE_RESEND_, "
@@ -383,6 +388,55 @@ UNLANDED_GUARDS: tuple[str, ...] = (
     "fly.toml marks that check deploy-blocking by design.",
     "pools: each worker opens its own FalkorDB Cloud connection pool and its own "
     "JWKS cache — N x the managed client budget and N independent IdP refreshes.",
+)
+
+
+#: Every remaining blocker to running the hosted API on >=2 FLY MACHINES (not
+#: just N uvicorn workers on one machine) — #17954. This is the multi-machine
+#: sibling of :data:`UNLANDED_GUARDS`: a lane that lands one deletes its row.
+#:
+#: WHY A SECOND LEDGER. A multi-worker guard can be satisfied by shared state
+#: inside the same host (a file flock, a shared DB) while a multi-machine
+#: deployment also cannot share a single-attach Fly volume or a process-local
+#: dict, and `fly.toml`'s `[[mounts]] /data` makes any state under `/data`
+#: per-machine by construction. The two deployments overlap but are not the
+#: same population, and collapsing them into one tuple is how a `/data` fork
+#: reads as "covered" by a workers guard that never looked at the volume.
+MULTI_MACHINE_GUARDS: tuple[str, ...] = (
+    "single-attach /data: fly.toml [[mounts]] source=tortoise_api_data mounts "
+    "one Fly volume at /data; a Fly volume attaches to ONE Machine, so >=2 "
+    "machines get per-machine volumes and any state under /data stops being a "
+    "single source of truth.",
+    "/data/ingest (TORTOISE_INGEST_BASE_DIR): document-index staging and the "
+    "hash-dedup corpus are per-machine; an index job landing on another "
+    "machine does not see files staged here.",
+    "/data/events (TORTOISE_EVENT_LOG_BASE_DIR): the per-graph JSONL rebuild "
+    "journal is local disk. Cut-over active graphs skip the append (#14002), "
+    "but the fail-open fallback for a non-active graph or an open record "
+    "circuit still writes a machine-local file.",
+    "/data/idempotency (TORTOISE_WRITE_IDEMPOTENCY_DIR): the write-idempotency "
+    "ledger is an flock JSONL file; a keyed retry landing on another machine "
+    "misses the ledger and can mint a duplicate.",
+    "/data/usage (TORTOISE_USAGE_SIGNAL_PATH): the serve usage stream and its "
+    "per-tenant rollups are per-machine, so the eviction ranking forks.",
+    "/data/loop-blocks.jsonl: loop-block diagnostics persist beside the event "
+    "journal on the local volume (diagnostic only).",
+    "index jobs (_INDEX_JOBS/_INDEX_JOB_OWNERS): process-local; a poll on "
+    "another machine 404s and the in-flight dedup admits the same job once per "
+    "machine.",
+    "dream queues (_DREAM_QUEUES/_DREAM_TASKS): process-local; background "
+    "dream work is duplicated or stranded per machine.",
+    "rate-limit buckets: the per-IP/per-key sliding-window stores "
+    "(_SENSITIVE_, _SIGNUP_, _SESSION_, _CLAIM_, _RECOVER_, _INVITE_*, "
+    "_OAUTH_DCR_, _DREAM_FULL_) are process-local, so every budget multiplies "
+    "by the machine count.",
+    "threading locks still process-local: _ORG_MINT_LOCKS, _COMMIT_LOCKS, "
+    "_NEW_ORG_PROVISION_LOCKS, _SWEEP_ORG_LOCKS (the provisioning/org-create/"
+    "invite asyncio locks are shared when a control plane is armed, #17954).",
+    "capture intake sweep and per-process counters: the sweep's tenant "
+    "registry is fed by traffic this process served, so a machine only "
+    "resumes tenants it has seen since boot (ghost/health counters are "
+    "per-process too).",
 )
 
 

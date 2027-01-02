@@ -887,12 +887,12 @@ class TestCreateTeam:
             def __init__(self, base):
                 self._base = base
 
-            def rpc(self, fn, body):
+            def rpc(self, fn, body=None, *, representation=False):
                 if fn == "provision_team":
                     raise RuntimeError(
                         "Supabase control-plane RPC failed (provision_team): "
                         "HTTP 409 (duplicate key value violates unique constraint)")
-                return self._base.rpc(fn, body)
+                return self._base.rpc(fn, body, representation=representation)
 
             def query(self, table, **kw):
                 return self._base.query(table, **kw)

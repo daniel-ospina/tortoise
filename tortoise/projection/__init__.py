@@ -24693,7 +24693,8 @@ class FalkorProjection(
     )
 
     def _resolve_entity(self, id_val: str, *, by_id: bool = True,
-                        by_eventId: bool = False, by_url: bool = False) -> list[dict]:
+                        by_eventId: bool = False, by_url: bool = False,
+                        only_label: str | None = None) -> list[dict]:
         """Index-backed entity resolution mirroring the legacy
         `MATCH (n) WHERE n.id=$id OR n.eventId=$id OR n.url=$id` semantics.
 
@@ -24721,11 +24722,14 @@ class FalkorProjection(
         - _get_entity:              id | eventId | url
         - _update/_delete_entity:   id | eventId | url (Source only by url)
         - create_edge source:       id | eventId | url ; target: id | eventId
-        - create_about_edge source: id ; target: id | eventId
+        - create_about_edge source: id ; target: id | eventId | url
         - create_owned_by / about stub links: id only
         """
         branches = []
         for label, prop in self._RESOLVE_BRANCHES:
+            # Restrict before ID deduplication can hide a same-key node of another label.
+            if only_label is not None and label != only_label:
+                continue
             if prop == "id" and not by_id:
                 continue
             # Event branch: enabled by by_id (Event.id == eventId invariant)

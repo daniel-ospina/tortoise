@@ -6,13 +6,15 @@ in each claim — so a later session starts from what your team already
 established instead of from a blank page.
 
 This plugin is the one-step install for Tortoise's MCP server, skills, and
-(in Claude Code) session hooks:
+session hooks (Claude Code: full capture/memory-injection seam; Codex:
+compaction-survival hooks):
 
 | Component | Where it lives here | What it gives you |
 |---|---|---|
 | **MCP server** | `.mcp.json` | The hosted Tortoise tools (points, operators, relevance modifiers, NAND edges, decisions, EP confidence) at `https://api.premiselabs.co/mcp`, over OAuth — no key to paste |
 | **Skills** | `skills/` | `how-to-use-tortoise`, `tortoise-decide` — the two core Tortoise skills |
-| **Hooks** *(Claude Code)* | `hooks/hooks.json` + `scripts/` | The Claude Code capture and memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), local spool at every prompt, filing at session end |
+| **Hooks** *(Claude Code)* | `hooks/hooks.json` + `scripts/` | The Claude Code capture and memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), compaction-survival refresh (`PreCompact`/`PostCompact` + `SessionStart` source=compact), local spool at every prompt, filing at session end |
+| **Hooks** *(Codex)* | `.codex-plugin/hooks.json` + `.codex-plugin/scripts/` | Codex compaction-survival hooks (`PreCompact` + `PostCompact`): reset the continuity epoch so the next per-turn injection refreshes critical goals/decisions (pair with `tortoise install codex` for Codex's per-turn injection hook; the refresh lands at the next user prompt, so a mid-turn auto-compaction resumes the rest of that turn before refreshing) |
 
 ## Install in Claude Code
 
@@ -48,8 +50,18 @@ The manual install (`claude mcp add`, the skills installer, and
 
 In Codex CLI or Codex Desktop, add the `premise-labs` marketplace from
 `daniel-ospina/tortoise` and install the `tortoise` plugin. The plugin bundles
-the keyless OAuth MCP server (`.mcp.json`) and the two core skills
-(`skills/`). The first time you use a Tortoise tool, sign in with your Tortoise
+the keyless OAuth MCP server (`.mcp.json`), the two core skills (`skills/`),
+and the Codex compaction-survival hooks (`.codex-plugin/hooks.json`). The
+compaction hooks reset the continuity ledger on `PreCompact`/`PostCompact`; the
+next-prompt goals/decisions refresh is delivered by Codex's per-turn injection
+hook, which `tortoise install codex` installs (the plugin alone does not ship
+that per-turn hook). This refresh lands on the next `UserPromptSubmit` (Codex's
+mid-turn auto-compaction resumes the current turn before that next prompt).
+OpenAI documents plugin-bundled lifecycle hooks as
+supported for plugins installed manually in Codex desktop only; Codex skips new
+or changed hooks until the user reviews and trusts them in `/hooks`, and
+plugins containing lifecycle hooks aren't eligible for the public plugin
+directory. The first time you use a Tortoise tool, sign in with your Tortoise
 account and choose an Organization.
 
 ## Install in Grok Build
@@ -67,6 +79,27 @@ server (`.mcp.json`) and the two core skills (`skills/`), and deliberately
 sets `"hooks": {}` so the Claude Code hooks in `hooks/hooks.json`
 (`--harness claude`) do not run inside Grok Build. The first time you use a
 Tortoise tool, sign in with your Tortoise account and choose an Organization.
+
+## Install in GitHub Copilot
+
+Add the marketplace once and install the plugin from Copilot CLI:
+
+```bash
+copilot plugin marketplace add daniel-ospina/tortoise
+copilot plugin install tortoise@premise-labs
+```
+
+Copilot CLI reads the root `plugin.json` (and `.claude-plugin/plugin.json` /
+`.claude-plugin/marketplace.json`) as legacy Copilot manifests; this directory
+also ships the dedicated `.copilot-plugin/plugin.json` manifest. Every manifest
+points at the same keyless OAuth MCP server (`.mcp.json`) and the two core
+skills (`skills/`), with `"hooks": {}` so the Claude Code capture hooks do not
+run in Copilot. Complete the browser sign-in the first time a Tortoise tool is
+used.
+
+The setup recipes for GitHub Copilot CLI/VS Code, Gemini CLI, Windsurf,
+OpenCode, Aider, Kiro, and Cline / Kilo Code live in
+[`website/setup.md`](../../website/setup.md).
 
 ## Capture is OFF until you opt in
 

@@ -1652,10 +1652,13 @@
     // Analytics (#528) + X conversion (#736 Path A): client-side tracking —
     // only when the consent banner granted it (consent.js defines
     // window.consentState; window.posthog is a no-op stub until consent).
-    // Server-side account telemetry (tenant_provisioned etc.) is not gated
-    // by the banner. Wrapped in try/catch (#527): a stub/analytics throw
-    // must never abort the signup success path. /auth/signup rejects duplicate
-    // accounts and returns a user id on success without exposing identities.
+    // Server-side account telemetry (user_signed_up, tenant_provisioned etc.)
+    // is not gated by the banner, so the signup event is emitted by
+    // POST /v1/signup/email (#18055) and this page only identifies the
+    // consenting browser for the web funnel. Wrapped in try/catch (#527): a
+    // stub/analytics throw must never abort the signup success path.
+    // /auth/signup rejects duplicate accounts and returns a user id on success
+    // without exposing identities.
     function hasSignupId(user) {
       return typeof user?.id === "string" && user.id.trim().length > 0;
     }
@@ -1664,12 +1667,6 @@
       try {
         if (hasSignupId(user) && window.posthog && window.consentState?.() === "granted") {
           window.posthog.identify(user.id);
-          var signupProps = { provider: "email" };
-          var utm = readUtmParams();
-          for (var k in utm) {
-            if (Object.prototype.hasOwnProperty.call(utm, k)) signupProps[k] = utm[k];
-          }
-          window.posthog.capture("user_signed_up", signupProps);
         }
       } catch (analyticsErr) {
         console.warn("analytics skipped:", analyticsErr);

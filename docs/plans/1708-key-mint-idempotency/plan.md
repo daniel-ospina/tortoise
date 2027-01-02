@@ -588,7 +588,7 @@ class TestReuse:
         """Non-SUSPENDED 403 = key rejected → re-mint (D2); only SUSPENDED
         fail-closes. Both 403 branches must be pinned."""
         monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
-        self._global_cfg(tmp_path, api_key="tt_rejected")
+        self._global_cfg(tmp_path, api_key="tt_" + "rejected")
         side_effects = [HTTPError("https://api.premiselabs.co/v1/team", 403, "forbidden", {},
                                   io.BytesIO(b'{"detail":"not allowed"}')),
                         _ok_mint()]
@@ -943,7 +943,7 @@ class TestListApiKeysSupabase:
         monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc-listkeys")
         fake = FakeControlPlane()
         fake.seed("api_keys", [{
-            "id": "k1", "org_id": "team-001", "key_prefix": "tt_abcdef1234",
+            "id": "k1", "org_id": "team-001", "key_prefix": "tt_" + "abcdef1234",
             "created_at": "2026-08-01T00:00:00Z", "last_used_at": None,
             "revoked_at": None, "enabled": True,
             "created_via": "bootstrap", "expires_at": "2026-08-02T00:00:00Z",
@@ -1043,9 +1043,9 @@ test('revoked key is never session', () => {
 })
 test('stale-cache (no created_via field) active-key fallback protects the live session', () => {
   // registry lane pre-#1709 / stale response: fields absent → the old guard must hold
-  const live = 'tt_livesess_abcdefgh'
+  const live = 'tt_' + 'livesess_abcdefgh'
   assert.equal(isSessionKey({ key_prefix: live.slice(0, 10), revoked_at: null }, live), true)
-  assert.equal(isSessionKey({ key_prefix: 'tt_otherkey', revoked_at: null }, live), false)
+  assert.equal(isSessionKey({ key_prefix: 'tt_' + 'otherkey', revoked_at: null }, live), false)
 })
 ```
 

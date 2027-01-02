@@ -576,10 +576,12 @@ def test_watcher_writes_heartbeat():
     ch = _Channels()
     storage = MemoryStorage()
     w = _watcher(storage, ch)
-    w.poll()
+    status = w.poll()
     hb = json.loads(storage.download(HEARTBEAT_KEY))
     assert hb["r2_ok"] is True
-    assert "team_a" in hb["status"]
+    assert hb["status"] == status["per_team"]
+    for key in ("unknown", "no_teams", "eligible_degraded", "departed_carried"):
+        assert hb[key] == status[key]
 
 
 def test_watcher_degraded_mode_keeps_cached_surface():
@@ -3917,3 +3919,68 @@ def test_watcher_a_foreign_census_never_seeds_the_two_reading_reference():
     assert w.poll()["per_team"]["team_a"] == "stale", (
         "a foreign census must not become the reference: it would make this FIRST "
         "absence read as a second one and depart a live org off a single reading")
+
+
+def test_poll_losing_lease_during_census_cannot_file_or_publish(monkeypatch):
+    import threading
+
+    from tortoise import hosted_coordination as hc
+
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    channels = _Channels()
+    watcher = _watcher(storage, channels)
+    lost = threading.Event()
+
+    def renew(*args, **kwargs):
+        lost.set()
+        return False
+
+    def census():
+        assert lost.wait(3)
+        assert hc._current.get().lost.wait(3)
+        return ["team_a"]
+
+    monkeypatch.setattr(hc, "try_daemon_lease_sync", lambda *a, **kw: True)
+    monkeypatch.setattr(hc, "renew_daemon_lease_sync", renew)
+    monkeypatch.setattr(watcher, "_orgs", census)
+    gate = hc.WatcherLease("watcher", 1)
+    assert gate.before()
+    try:
+        with pytest.raises(hc.CoordinationUnavailable):
+            watcher.poll()
+    finally:
+        gate.after(False)
+    assert lost.is_set()
+    assert not channels.issues and not channels.telegram
+    assert HEARTBEAT_KEY not in storage.list("ops/")
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+def test_watcher_aborts_when_lease_lost_during_incident_lookup(adopt):
+    import time
+
+    from tortoise import hosted_coordination as hc
+
+    lease = hc.Lease("backup_watcher", "test", time.monotonic() + 60)
+    channels = _Channels()
+
+    def search(kind, org_id):
+        lease.lost.set()
+        return [123] if adopt else []
+
+    channels.search_open = search
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    watcher = _watcher(storage, channels)
+    token = hc._current.set(lease)
+    try:
+        with pytest.raises(hc.CoordinationUnavailable):
+            watcher.poll()
+    finally:
+        hc._current.reset(token)
+    assert lease.lost.is_set()
+    assert not channels.issues
+    assert not channels.telegram
