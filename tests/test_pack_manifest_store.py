@@ -38,6 +38,7 @@ import tortoise.hosted_api as ha_mod
 from tests._http_fixtures import patched_tortoise_sdk
 from tests._verdict import verdict_client
 from tortoise.hosted_api import app, get_current_org, get_current_user
+from tortoise.pack_state import DEFAULT_STARTER_PACKS
 
 TEST_ORG_ID = f"team-{uuid.uuid4().hex[:8]}"
 TEST_TEAM = {
@@ -227,7 +228,7 @@ ontology:
 """
 
     def test_reference_to_a_starter_pack_resolves(self):
-        """All five starter packs are installed for every tenant, so a
+        """Every default starter pack is installed for every tenant, so a
         reference into one must install."""
         from tortoise.pack_manifest_store import validate_manifest
         yaml_text = "depends_on:\n- dev\n" + VALID_MANIFEST + """  relations:
@@ -908,13 +909,24 @@ class TestReservedCatalogNamespace2728:
     """#2728 — the hosted manifest validator refuses a shipped catalog
     namespace too (same shared guard as `tortoise pack new`)."""
 
-    @pytest.mark.parametrize("ns", ["venture", "finance", "gtm", "portfolio"])
+    @pytest.mark.parametrize("ns", ["venture", "gtm", "portfolio"])
     def test_shipped_catalog_namespace_rejected(self, ns):
         from tortoise.pack_manifest_store import validate_manifest
         r = validate_manifest(
             f"namespace: {ns}\nname: X\nversion: 0.1.0\ntier: free\n")
         assert not r.ok, f"{ns} was accepted as a tenant namespace"
         assert "reserved catalog pack" in r.errors[0], r.errors
+
+    @pytest.mark.parametrize("ns", sorted(DEFAULT_STARTER_PACKS))
+    def test_starter_namespace_rejected_before_catalog_branch(self, ns):
+        """#18054: a namespace in DEFAULT_STARTER_PACKS (including `finance`,
+        which shipped in the catalog before it joined the starter set) is
+        refused as a reserved starter, ahead of the catalog branch."""
+        from tortoise.pack_manifest_store import validate_manifest
+        r = validate_manifest(
+            f"namespace: {ns}\nname: X\nversion: 0.1.0\ntier: free\n")
+        assert not r.ok, f"{ns} was accepted as a tenant namespace"
+        assert "reserved starter pack" in r.errors[0], r.errors
 
     def test_non_catalog_namespace_still_accepted(self):
         from tortoise.pack_manifest_store import validate_manifest

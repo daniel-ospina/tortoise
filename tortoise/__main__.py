@@ -18422,11 +18422,10 @@ def _cmd_validate(args) -> int:
 
 # ── tortoise pack new / pack validate (#1931, epic #1891 slice 2) ────────
 
-# Starter namespaces a pack author must not claim (mirrors the hosted
-# upload's 422 reserved-namespace rejection — one guard, both surfaces).
-RESERVED_STARTER_NAMESPACES = frozenset(
-    ("dev", "pm", "marketing", "product-strategy", "agent-ops")
-)
+# Starter namespaces a pack author must not claim live in
+# `pack_state.DEFAULT_STARTER_PACKS` — the same owner the hosted upload's 422
+# guard reads (one guard, both surfaces; read lazily in `_cmd_pack_new` so a
+# new starter cannot drift out of the CLI's mirror, #18054).
 
 
 def _cmd_pack_new(args) -> int:
@@ -18446,6 +18445,7 @@ def _cmd_pack_new(args) -> int:
         canonical_kind_words,
         shipped_catalog_namespaces,
     )
+    from tortoise.pack_state import DEFAULT_STARTER_PACKS
 
     ns = (args.namespace or "").strip()
     errors: list[str] = []
@@ -18459,7 +18459,7 @@ def _cmd_pack_new(args) -> int:
         errors.append(f"namespace '{ns}' must not contain whitespace")
     if ns and ns[0].isupper():
         errors.append(f"namespace '{ns}' should be camelCase (lowercase first letter)")
-    if ns and ns in RESERVED_STARTER_NAMESPACES:
+    if ns and ns in DEFAULT_STARTER_PACKS:
         errors.append(f"namespace '{ns}' is a reserved starter pack — pick a different name")
     # #2728: a namespace the shipped catalog already declares cannot be
     # shadowed either — a tenant pack reusing it (e.g. `venture`) would split
