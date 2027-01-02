@@ -329,7 +329,35 @@ def test_loopback_oauth_auto_entry_is_still_probed(tmp_path, isolated_home,
     called.clear()
     verdict = mcp_selfcheck.check("opencode", project_dir=project, live=True)
     assert called, "a loopback oauth:false entry must still be probed"
-    assert "OAuth" not in verdict.detail
+    assert called[0]["send_credential"] is False, (
+        "an oauth:false headerless entry declares no credential, so the probe "
+        "must not borrow an ambient key")
+    assert verdict.status == mcp_selfcheck.UNREACHABLE
+
+
+def test_oauth_enabled_false_dict_is_not_a_credential_carrier(
+        tmp_path, isolated_home, monkeypatch):
+    project = _project(tmp_path)
+    entry = {"mcp": {"servers": {"tortoise": {
+        "type": "remote", "url": MCP_URL,
+        "oauth": {"enabled": False}}}}}
+    (project / "opencode.jsonc").write_text(json.dumps(entry), encoding="utf-8")
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_ambient_not_in_entry")
+    called = []
+    monkeypatch.setattr(mcp_selfcheck, "probe",
+                        lambda **kw: called.append(kw) or mcp_selfcheck.Verdict(
+                            status=mcp_selfcheck.OK, detail="probe ran"))
+    classified = mcp_selfcheck.classify("opencode", project_dir=project)
+    assert classified.status == mcp_selfcheck.NO_CREDENTIAL, classified.line()
+    live = mcp_selfcheck.check("opencode", project_dir=project, live=True)
+    assert live.status == mcp_selfcheck.NO_CREDENTIAL, live.line()
+    assert called == [], "a credential-less oauth-disabled entry must not be probed"
+    # A real Authorization header still carries a credential even with OAuth off.
+    entry["mcp"]["servers"]["tortoise"]["headers"] = {
+        "Authorization": "Bearer tt_header_key"}
+    (project / "opencode.jsonc").write_text(json.dumps(entry), encoding="utf-8")
+    assert mcp_selfcheck.classify(
+        "opencode", project_dir=project).status == mcp_selfcheck.RESOLVES_UNPROBED
 
 
 @pytest.mark.parametrize("harness, rel, expression", [

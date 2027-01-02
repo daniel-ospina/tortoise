@@ -4676,7 +4676,7 @@ def _declares_credential(entry: dict) -> bool:
     """
     if _header_carries_credential(entry):
         return True
-    return bool(entry.get("oauth"))
+    return bool(entry.get("oauth")) and not _oauth_disabled(entry)
 
 
 def _oauth_auto_harness(harness: str) -> bool:
@@ -4699,7 +4699,9 @@ def _declares_credential_for(harness: str, entry: dict) -> bool:
     """
     if _declares_credential(entry):
         return True
-    return (_oauth_auto_harness(harness) and not _oauth_disabled(entry))
+    if _oauth_disabled(entry):
+        return False
+    return _oauth_auto_harness(harness)
 
 
 def effective_tier(harness: str, *,
