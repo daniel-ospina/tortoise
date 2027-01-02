@@ -30255,6 +30255,9 @@ async def email_signup(request: Request):
         # confirmation funnel is opted in, so checkout metadata still resolves.
         await _record_signup_acquisition_off_loop(
             "record_email_signup", gb.get("id"), req.utm)
+        # #18055: the server-side creation path owns user_signed_up so a browser
+        # without analytics consent (or a navigating page) cannot drop it.
+        await _emit_signup_telemetry(gb.get("id"), "email", req.utm)
         return {
             "user_id": gb.get("id"),
             "email": req.email,
@@ -61953,8 +61956,36 @@ async def _record_signup_acquisition_off_loop(
         await _cp_offload(
             lambda: fn(get_control_plane(), user_id, utm),
             op="record_signup_acquisition", best_effort=True)
-    except Exception:
-        _logger.warning("signup acquisition write unavailable")
+    except Exception as exc:
+        _logger.warning(
+            "signup acquisition write unavailable: reason=write_error error_class=%s",
+            type(exc).__name__)
+
+
+async def _emit_signup_telemetry(
+    user_id: object, provider: str, utm: object
+) -> None:
+    """Emit ``user_signed_up`` server-side; never raises (#18055).
+
+    The authoritative account-creation paths own this lifecycle event so a
+    browser consent state, navigation, or dropped callback request cannot
+    silently lose it. Failures are logged with non-PII fields only (provider,
+    reason class); never the email, UTM values or bearer token.
+    """
+    uid = user_id if isinstance(user_id, str) else ""
+    if not uid.strip():
+        _logger.warning(
+            "signup telemetry skipped: event=user_signed_up provider=%s reason=missing_user_id",
+            provider)
+        return
+    try:
+        await _telemetry_hook_off_loop(
+            functools.partial(user_signed_up, uid, provider, utm),
+            op="user_signed_up")
+    except Exception as exc:
+        _logger.warning(
+            "signup telemetry failed: event=user_signed_up provider=%s reason=dispatch_error error_class=%s",
+            provider, type(exc).__name__)
 
 
 @app.post("/v1/onboarding/oauth-signup", status_code=204, include_in_schema=False)
@@ -61967,13 +61998,26 @@ async def track_oauth_signup(
     a missed callback, and DELETE RETURNING has one winner across Fly workers.
     #17903: the callback's bounded UTM body is attached to the signup record
     and the PostHog event on the winning claim.
+    #18055: non-claim outcomes are logged with non-PII reasons, and a storage
+    failure answers 503 so the callback/landing caller can retry the unclaimed
+    receipt instead of silently dropping the event.
     """
     from tortoise.supabase_control import get_control_plane, is_supabase_enabled
 
     sid = user.get("session_id")
-    if not sid or not is_supabase_enabled():
+    if not sid:
+        _logger.warning(
+            "oauth signup telemetry skipped: event=user_signed_up reason=missing_session_id")
         return
-    uid = user["user_id"]
+    if not is_supabase_enabled():
+        _logger.debug(
+            "oauth signup telemetry skipped: event=user_signed_up reason=supabase_disabled")
+        return
+    uid = str(user.get("user_id") or "")
+    if not uid.strip():
+        _logger.warning(
+            "oauth signup telemetry skipped: event=user_signed_up reason=missing_user_id")
+        return
     utm: dict[str, str] = {}
     try:
         raw = await _read_capped_body(
@@ -61985,7 +62029,10 @@ async def track_oauth_signup(
                 nested = payload.get("utm")
                 utm = acquisition.normalize_utm(
                     nested if isinstance(nested, dict) else payload)
-    except Exception:
+    except Exception as exc:
+        _logger.warning(
+            "oauth signup telemetry payload invalid: reason=unparseable_body error_class=%s",
+            type(exc).__name__)
         utm = {}
     try:
         rows = await _cp_offload(
@@ -61993,20 +62040,38 @@ async def track_oauth_signup(
                 "oauth_signup_receipts", method="DELETE", select=["provider"],
                 filters=[("user_id", "eq", uid), ("session_id", "eq", sid)]),
             op="claim_oauth_signup")
-        if rows:
-            provider = rows[0]["provider"]
-            try:
-                await _cp_offload(
-                    lambda: acquisition.record_oauth_signup(
-                        get_control_plane(), uid, provider, utm),
-                    op="record_signup_acquisition", best_effort=True)
-            except Exception:
-                _logger.warning("OAuth signup acquisition unavailable")
-            await _telemetry_hook_off_loop(
-                functools.partial(user_signed_up, uid, provider, utm),
-                op="user_signed_up")
-    except Exception:
-        _logger.warning("OAuth signup telemetry unavailable")
+    except HTTPException as exc:
+        _logger.warning(
+            "oauth signup telemetry failed: event=user_signed_up reason=claim_unavailable status=%s",
+            exc.status_code)
+        raise
+    except Exception as exc:
+        _logger.warning(
+            "oauth signup telemetry failed: event=user_signed_up reason=claim_unavailable error_class=%s",
+            type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Signup telemetry storage unavailable — retry later",
+            headers={"Retry-After": "1"}) from None
+    if not rows:
+        _logger.info(
+            "oauth signup telemetry skipped: event=user_signed_up reason=no_receipt")
+        return
+    provider = rows[0].get("provider") if isinstance(rows[0], dict) else None
+    if provider not in ("google", "github"):
+        _logger.warning(
+            "oauth signup telemetry failed: event=user_signed_up reason=invalid_provider")
+        return
+    try:
+        await _cp_offload(
+            lambda: acquisition.record_oauth_signup(
+                get_control_plane(), uid, provider, utm),
+            op="record_signup_acquisition", best_effort=True)
+    except Exception as exc:
+        _logger.warning(
+            "oauth signup acquisition unavailable: error_class=%s",
+            type(exc).__name__)
+    await _emit_signup_telemetry(uid, provider, utm)
 
 
 @app.post("/v1/onboarding/x-conversion", include_in_schema=False)
