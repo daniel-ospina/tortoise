@@ -108,11 +108,15 @@ test('rendered oauth landing consumes marker once and pushes x_signup', async ()
     json: { fired: true, conversion_id: 'u1', email: 'person@example.com' },
   })
   try {
-    assert.equal(page.requests.length, 1)
-    assert.equal(page.requests[0].path, '/api/v1/onboarding/x-conversion')
-    assert.equal(page.requests[0].init.method, 'POST')
-    assert.equal(page.requests[0].init.credentials, 'same-origin')
-    assert.equal(page.requests[0].init.headers['Content-Type'], 'application/json')
+    assert.deepEqual(page.requests.map(r => r.path), [
+      '/api/v1/onboarding/x-conversion',
+      '/api/v1/onboarding/oauth-signup',
+    ])
+    for (const request of page.requests) {
+      assert.equal(request.init.method, 'POST')
+      assert.equal(request.init.credentials, 'same-origin')
+      assert.equal(request.init.headers['Content-Type'], 'application/json')
+    }
     const pushed = JSON.parse(JSON.stringify(
       page.dataLayer.filter(e => e.event === 'x_signup')))
     assert.deepEqual(pushed, [{
@@ -129,7 +133,10 @@ test('rendered oauth landing pushes nothing for a returning login', async () => 
     url: 'https://app.example/welcome?oauth=1', json: { fired: false },
   })
   try {
-    assert.equal(page.requests.length, 1)
+    assert.deepEqual(page.requests.map(r => r.path), [
+      '/api/v1/onboarding/x-conversion',
+      '/api/v1/onboarding/oauth-signup',
+    ])
     assert.equal(page.dataLayer.filter(e => e.event === 'x_signup').length, 0)
   } finally {
     page.window.close()
@@ -168,6 +175,45 @@ test('consented oauth landing waits for the X pixel before navigating', async ()
     dom.window.twq = { exe() {} }
     await new Promise(resolve => setTimeout(resolve, 250))
     assert.equal(navigations.length, 1)
+  } finally {
+    dom.window.close()
+  }
+})
+
+test('rendered oauth landing logs a non-PII claim-backstop failure', async () => {
+  const res = await callWelcome('https://app.example/welcome?oauth=1')
+  const warnings = []
+  const requests = []
+  const virtualConsole = new VirtualConsole()
+  virtualConsole.on('jsdomError', () => {})
+  virtualConsole.on('warn', (...args) => warnings.push(args.join(' ')))
+  const dom = new JSDOM(await res.text(), {
+    url: 'https://app.example/welcome?oauth=1',
+    runScripts: 'dangerously',
+    virtualConsole,
+    beforeParse(window) {
+      window.consentState = () => 'denied'
+      window.fetch = async (path) => {
+        requests.push(path)
+        if (path === '/api/v1/onboarding/oauth-signup') {
+          return { ok: false, status: 503, json: async () => ({}) }
+        }
+        return { ok: true, status: 200, json: async () => ({ fired: false }) }
+      }
+    },
+  })
+  try {
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.deepEqual(requests, [
+      '/api/v1/onboarding/x-conversion',
+      '/api/v1/onboarding/oauth-signup',
+    ])
+    assert.equal(warnings.length, 1)
+    const warning = JSON.parse(warnings[0])
+    assert.equal(warning.event, 'oauth_signup_telemetry')
+    assert.equal(warning.outcome, 'landing_claim_failed')
+    assert.equal(warning.status, 503)
+    assert.deepEqual(Object.keys(warning).sort(), ['event', 'outcome', 'reason', 'status'])
   } finally {
     dom.window.close()
   }
