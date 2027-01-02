@@ -404,6 +404,7 @@ def point_spaces_pg():
             cur.execute("DELETE FROM public.organizations WHERE id = %s", (org,))
 
 
+@pytest.mark.record_postgres
 @pytest.mark.parametrize("path", ["rpc", "direct", "bounded"])
 def test_point_space_sql_projection(point_spaces_pg, monkeypatch, path):
     from contextlib import closing

@@ -29,6 +29,8 @@ from tortoise import record_backup as rb
 from tortoise import record_projection as rp
 from tortoise.hosted_backup import MemoryStorage
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_NAME = "20261231010000_record_outcome_sink_receipts.sql"
 MIGRATION_PATH = REPO_ROOT / "supabase" / "migrations" / MIGRATION_NAME

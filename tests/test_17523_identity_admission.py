@@ -29,6 +29,8 @@ from tortoise.graph_storage import GraphStorageReading
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import _write_session_and_turns
 
+pytestmark = pytest.mark.record_postgres
+
 
 @contextmanager
 def _probe(tenant):

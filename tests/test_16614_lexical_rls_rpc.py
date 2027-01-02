@@ -30,6 +30,8 @@ import pytest
 from tortoise import record_lexical as rl
 from tortoise import record_projection as rp
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MIGRATION_NAME = "20261217010000_record_lexical_rls_search_rpc.sql"
 MIGRATION_PATH = REPO_ROOT / "supabase" / "migrations" / MIGRATION_NAME

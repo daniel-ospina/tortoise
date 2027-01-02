@@ -78,6 +78,8 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 import pytest
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
@@ -8826,8 +8828,13 @@ def test_ci_arms_the_record_against_a_real_postgres():
         f"{name} does not install the `postgres` extra, so `_record_db()`'s "
         "`importorskip('psycopg2')` skips the legs for the OTHER half of the "
         f"reason and the job passes by skipping (#9551)")
-    assert Path(__file__).name in runs, (
-        f"{name} arms a database but runs none of this file's legs")
+    from tools.select_record_postgres_tests import select_record_postgres_files
+
+    assert "tools/select_record_postgres_tests.py" in runs and "-m record_postgres" in runs, (
+        f"{name} no longer runs the AST record_postgres selector")
+    selected = select_record_postgres_files(REPO_ROOT)
+    assert f"tests/{Path(__file__).name}" in selected, (
+        f"{name} arms a database but select_record_postgres_files excludes {Path(__file__).name}")
     # ⛔ AND THE CAPSTONE FILE, asserted from HERE rather than only from inside it
     # (#11429 review, fail-open): a pin living in the capstone cannot fire when the
     # capstone is deselected, so dropping one line from the job's pytest list would

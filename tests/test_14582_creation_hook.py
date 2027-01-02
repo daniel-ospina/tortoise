@@ -53,6 +53,8 @@ import pytest
 
 from tortoise import record_writer as rw
 
+pytestmark = pytest.mark.record_postgres
+
 _HAS_RECORD_DB = os.environ.get("TEST_RECORD_DB_URI")
 _ROOT = Path(__file__).resolve().parent.parent
 

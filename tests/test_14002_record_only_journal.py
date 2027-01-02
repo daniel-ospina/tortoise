@@ -64,6 +64,8 @@ import pytest
 from tortoise import live_write
 from tortoise import record_writer as rw
 
+pytestmark = pytest.mark.record_postgres
+
 _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 _HAS_RECORD_DB = os.environ.get("TEST_RECORD_DB_URI")
 

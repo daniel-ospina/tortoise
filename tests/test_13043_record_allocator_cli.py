@@ -36,6 +36,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.record_postgres
+
 _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 _spec = importlib.util.spec_from_file_location(
     "record_allocator_cli", _TOOLS / "record_allocator_cli.py")

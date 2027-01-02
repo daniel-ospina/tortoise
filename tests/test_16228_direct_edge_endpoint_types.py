@@ -39,6 +39,8 @@ from tortoise import export as _export
 from tortoise import record_projection as rp
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 
 

@@ -29,6 +29,8 @@ import pytest
 from tortoise import cache_projection as cp
 from tortoise import record_projection as rp
 
+pytestmark = pytest.mark.record_postgres
+
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 
 A = "https://example.invalid/notice/one"

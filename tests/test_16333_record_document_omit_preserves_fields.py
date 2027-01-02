@@ -40,6 +40,8 @@ from tortoise.projection import FalkorProjection
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 _SLUGS = (
     "omit-both",
     "omit-summary",

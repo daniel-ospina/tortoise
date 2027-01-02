@@ -5273,50 +5273,21 @@ jobs:
           # (consideredIn/selectedIn/hasPart/realises/references/aboutObject) —
           # its Postgres leg SKIPS without this job's DSN, so it is armed here
           # rather than passing by absence in the fast matrix.
+          # Auto-discover all test files carrying pytest.mark.record_postgres via AST
+          # (zero imports of optional-extra test files) with tests/test_9567_record_capstone.py
+          # passed explicitly strictly last (agent-infra#5113). Routine PRs mark their Postgres
+          # tests directly with @pytest.mark.record_postgres (or module-level pytestmark)
+          # instead of editing this protected workflow file.
+          python3 tools/select_record_postgres_tests.py --exclude-capstone > "$SCRATCH/record-pg-files.txt"
+          mapfile -t record_pg_files < "$SCRATCH/record-pg-files.txt"
+          if [ "${#record_pg_files[@]}" -eq 0 ]; then
+            echo "::error::tools/select_record_postgres_tests.py selected zero files" >&2
+            exit 1
+          fi
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
-            tests/test_16154_empty_issue_lookup.py \
-            tests/test_15103_update_knowledge_record_parity.py \
-            tests/test_16222_session_membership.py \
-            tests/test_16303_corrects_table_restore.py \
-            tests/test_16304_record_repeat_preserves_content.py \
-            tests/test_16310_record_repeat_preserves_created_at.py \
-            tests/test_16311_record_source_list_types.py \
-            tests/test_16333_record_document_omit_preserves_fields.py \
-            tests/test_17218_record_document_version_22p02.py \
-            tests/test_14860_non_ulid_id_two_stores.py \
-            tests/test_9078_record_written_by_production_path.py \
-            tests/test_17523_identity_admission.py \
-            tests/test_17795_decision_connections.py \
-            tests/test_18042_decision_graph_record_fault_in.py::test_postgres_record_decision_graph_fault_in \
-            tests/test_16614_lexical_rls_rpc.py \
-            tests/test_14000_postgres_bm25.py \
-            tests/test_16656_lifecycle_events_rls_rpc.py \
-            tests/test_7879_record_chain.py \
-            tests/test_9318_journal_collision.py \
-            tests/test_9555_narrative_carrier.py \
-            tests/test_9664_capstone_connector_to_record.py \
-            tests/test_record_searchkeys_10620.py \
-            tests/test_9881_rename_reaches_the_record.py \
-            tests/test_11642_vector_move_live.py \
-            tests/test_12894_record_cursor_live.py \
-            tests/test_12894_record_cursor.py \
-            tests/test_13043_record_allocator_cli.py \
-            tests/test_14002_record_only_journal.py \
-            tests/test_14582_creation_hook.py \
-            tests/test_9558_record_write_cost.py \
-            tests/test_15094_skos_seed_savepoint.py \
-            tests/test_13094_graphevent_record_home.py \
-            tests/test_16228_direct_edge_endpoint_types.py \
-            tests/test_17507_cold_structural_edges.py \
-            tests/test_17511_cold_endpoint_doors.py \
-            tests/test_17645_scheduler_postgres.py \
-            tests/test_17666_connected_agent_pg_concurrency.py \
-            tests/test_17703_oauth_signup_pg.py \
-            tests/test_memory_injection_feedback_17224.py \
-            tests/test_17664_cold_exact_relevance.py::test_point_space_sql_projection \
-            tests/test_17571_outcome_receipts_migration.py \
-            tests/test_17571_talking_point_outcomes.py \
+            "${record_pg_files[@]}" \
             tests/test_9567_record_capstone.py \
+            -m record_postgres \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit.xml" -o junit_family=xunit1 \
             2>&1 | tee "$SCRATCH/pytest.log"

@@ -48,6 +48,8 @@ import pytest
 
 from tortoise import record_projection, record_writer
 
+pytestmark = pytest.mark.record_postgres
+
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 
 

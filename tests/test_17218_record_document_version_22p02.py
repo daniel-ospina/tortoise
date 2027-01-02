@@ -36,6 +36,8 @@ from tortoise.projection import FalkorProjection
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 
 def _source_insert(record: dict) -> rp.Statement:
     statements = rp.mutations_for(record, org_id="o", graph_id="g")

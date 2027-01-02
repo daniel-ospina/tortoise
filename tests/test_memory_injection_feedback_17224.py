@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 from tortoise import memory_feedback as mf
 from tortoise import monitoring
 
+pytestmark = pytest.mark.record_postgres
+
 
 @pytest.fixture(autouse=True)
 def _drain_telemetry_worker():

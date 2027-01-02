@@ -69,6 +69,8 @@ import pytest
 from tortoise import hosted_api, record_read, record_text, record_writer
 from tortoise import record_projection as rp
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 

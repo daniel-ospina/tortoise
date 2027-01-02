@@ -52,10 +52,13 @@ from tortoise import record_writer as rw
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("TEST_RECORD_DB_URI"),
-    reason="TEST_RECORD_DB_URI not set — no Postgres carrying the record migrations",
-)
+pytestmark = [
+    pytest.mark.record_postgres,
+    pytest.mark.skipif(
+        not os.environ.get("TEST_RECORD_DB_URI"),
+        reason="TEST_RECORD_DB_URI not set — no Postgres carrying the record migrations",
+    ),
+]
 
 
 @pytest.fixture(scope="module")

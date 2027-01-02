@@ -9,6 +9,8 @@ import pytest
 from tortoise import extractor_v2, hosted_api, record_writer
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 FACT = "The museum opens on Tuesdays at noon."
 
 

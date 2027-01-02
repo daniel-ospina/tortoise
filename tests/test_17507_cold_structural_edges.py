@@ -22,6 +22,8 @@ import pytest
 from tortoise.allowance_gate import clear_cache_fold_denial
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 
 

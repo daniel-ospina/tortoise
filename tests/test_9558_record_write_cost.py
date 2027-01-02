@@ -63,6 +63,8 @@ from tests.test_record_writer_seam import (
 from tortoise import record_projection as rp
 from tortoise import record_writer as rw
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_MIGRATIONS = (Path(__file__).resolve().parent.parent
                    / "supabase" / "migrations")
 

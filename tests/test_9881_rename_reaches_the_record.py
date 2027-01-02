@@ -76,6 +76,8 @@ from tortoise.projection import classify_entity_mutation_op
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 
 @pytest.fixture(autouse=True)
 def _no_ambient_record_env(monkeypatch):

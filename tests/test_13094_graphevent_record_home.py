@@ -58,6 +58,8 @@ from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import event_record as er
 from tortoise import event_store
 
+pytestmark = pytest.mark.record_postgres
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MIGRATION = REPO_ROOT / "supabase" / "migrations" / "20261201000001_record_graph_event.sql"
 
@@ -622,11 +624,17 @@ def test_the_armed_CI_job_RUNS_this_file_so_its_live_legs_cannot_skip_green():
 
     wf = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "python-ci.yml")
                         .read_text(encoding="utf-8"))
+    from tools.select_record_postgres_tests import select_record_postgres_files
+
     steps = wf["jobs"]["test-record-postgres"]["steps"]
-    assert any("tests/test_13094_graphevent_record_home.py" in str(s.get("run", ""))
-               for s in steps), (
-        "no step of test-record-postgres RUNS this file — its four LIVE legs are "
-        "back to skipping everywhere with nothing to notice it")
+    assert any(
+        "tools/select_record_postgres_tests.py" in str(s.get("run", ""))
+        and "-m record_postgres" in str(s.get("run", ""))
+        for s in steps
+    ), "no step of test-record-postgres invokes tools/select_record_postgres_tests.py with -m record_postgres"
+    assert "tests/test_13094_graphevent_record_home.py" in select_record_postgres_files(REPO_ROOT), (
+        "select_record_postgres_files does not include tests/test_13094_graphevent_record_home.py "
+        "— its four LIVE legs are back to skipping everywhere with nothing to notice it")
     assert any(str(s.get("uses", "")).endswith("postgres-provision") for s in steps), (
         "this job provisions no record database, so the live legs cannot arm")
 

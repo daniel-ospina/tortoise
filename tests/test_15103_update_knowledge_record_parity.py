@@ -35,6 +35,8 @@ from tortoise.embeddings import EMBEDDING_DIM
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 _DIM = EMBEDDING_DIM if isinstance(EMBEDDING_DIM, int) else 384
 
 

@@ -15,6 +15,8 @@ from tortoise import record_serve as rs
 from tortoise.record_writer import use_record_tenant
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 
 

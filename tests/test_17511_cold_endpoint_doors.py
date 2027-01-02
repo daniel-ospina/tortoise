@@ -39,6 +39,8 @@ from tortoise.allowance_gate import (
 from tortoise.projection import _live_write_scope
 from tortoise.sdk import TortoiseSDK
 
+pytestmark = pytest.mark.record_postgres
+
 RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 
 
