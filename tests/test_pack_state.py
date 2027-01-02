@@ -147,6 +147,34 @@ class TestEnsureTenantPacks:
         assert [r[0] for r in rows] == ["dev", "marketing"]
         assert len(rows) == 2  # no uninstall, no dupe
 
+    @pytest.mark.parametrize("configured", [False, True])
+    def test_previous_default_graph_finance_vocabulary(self, tmp_path, monkeypatch, configured):
+        from tortoise.extractor_v2 import _values_suffixes, build_master_list
+        from tortoise.pack_state import set_graph_packs
+
+        monkeypatch.delenv("TORTOISE_STARTER_PACKS", raising=False)
+        previous = ["dev", "marketing", "product-strategy", "pm", "agent-ops"]
+        sdk = TortoiseSDK(db_path=str(tmp_path / "upgrade.db"), namespace="test_pack_upgrade")
+        ensure_tenant_packs(sdk, starter=previous)
+        if configured:
+            set_graph_packs(sdk, packs=[{"namespace": ns} for ns in previous], expected_revision=0)
+        before = _read_installs(sdk)
+
+        suffixes = _values_suffixes(build_master_list(sdk))
+        packs = get_tenant_packs(sdk, ensure_self_heal=False)
+        installed = sdk._get_proj().get_installed_pack_namespaces()
+        if configured:
+            assert "finance:fundingAgreement" not in suffixes
+            assert installed == set(previous)
+            assert {pack["namespace"] for pack in packs} == set(previous)
+        else:
+            fields = suffixes["finance:fundingAgreement"]
+            assert "committedAmount(money)" in fields
+            assert "creditAllocation(quantity)" in fields
+            assert {pack["namespace"] for pack in packs} == {*previous, "finance"}
+            assert installed == {*previous, "finance"}
+        assert _read_installs(sdk) == before
+
     def test_old_4pack_tenant_converges_to_agent_ops_after_upgrade(self, tmp_path, monkeypatch):
         """R8 (#1933, epic #1891): an EXISTING tenant with the old 4-pack
         starter set (dev/marketing/product-strategy/pm) converges to
