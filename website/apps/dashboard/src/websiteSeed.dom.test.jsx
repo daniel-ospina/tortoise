@@ -164,6 +164,7 @@ describe('WebsiteSeedStep', () => {
         product: { id: 'prod-1', name: 'Acme Tools', source_url: 'https://acme.com/' },
         value_proposition: {
           id: 'vp-1',
+          product_id: 'prod-1',
           text: 'Acme Tools helps operations teams fix Slow handoffs.',
           quote: 'Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.',
           source_url: 'https://acme.com/',
@@ -227,6 +228,36 @@ describe('WebsiteSeedStep', () => {
     expect(fetchMock.mock.calls[6][0]).toContain('/api/v1/sense-making/entities/seg-1/promote')
     expect(fetchMock.mock.calls[7][0]).toContain('/api/v1/sense-making/goals')
     expect(JSON.parse(fetchMock.mock.calls[7][1].body)).toEqual({ title: 'Launch the workspace' })
+  })
+
+  test('confirming a draft without a server product link does not link the canonical product', async () => {
+    const preview = {
+      ...PREVIEW,
+      proposals: {
+        product: { id: 'prod-1', name: 'Acme Tools', source_url: 'https://acme.com/' },
+        value_proposition: {
+          id: 'vp-1',
+          text: 'Acme Tools helps operations teams fix Slow handoffs.',
+          quote: 'Acme Tools helps operations teams fix Slow handoffs.',
+          source_url: 'https://acme.com/',
+        },
+      },
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp2', status: 'started', status_url: '/v1/onboarding/seed-website/job-vp2' }, 202))
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp2', status: 'completed', result: preview }, 200))
+      .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1' }, 200))
+      .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1', status: 'live' }, 200))
+    render(<WebsiteSeedStep orgId="org-1" fetchImpl={fetchMock} pollIntervalMs={0} />)
+    fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'https://acme.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
+
+    await waitFor(() => expect(screen.getByLabelText('Value proposition')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(screen.getByText('Added to your map.')).toBeTruthy())
+    const actions = fetchMock.mock.calls.map(([url]) => url)
+    expect(actions.some((url) => url.includes('/api/v1/relations/link'))).toBe(false)
+    expect(actions.some((url) => url.includes('/api/v1/sense-making/entities/vp-1/promote'))).toBe(true)
   })
 
   test('each supporting proposition can be confirmed or skipped after the primary', async () => {

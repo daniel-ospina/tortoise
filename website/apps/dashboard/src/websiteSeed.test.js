@@ -427,3 +427,23 @@ test('a retried draft link recovers the existing holder id and promotes it', asy
   assert.equal(calls.length, 2)
   assert.match(calls[1].url, /\/v1\/sense-making\/entities\/new-obj-7\/promote/)
 })
+
+test('confirmValueProposition prefers the proposal product association over a caller product', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, status: 200, json: async () => ({ id: 'vp1' }) }
+  }
+  await confirmValueProposition({
+    proposal: { id: 'vp1', text: 'Acme helps teams.', product_id: 'prod-own' },
+    text: 'Acme helps teams.',
+    productId: 'prod-canonical',
+    fromId: 'prod-canonical',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(calls.length, 3)
+  assert.match(calls[0].url, /\/api\/v1\/relations\/link/)
+  assert.equal(JSON.parse(calls[0].init.body).from_id, 'prod-own')
+  assert.equal(JSON.parse(calls[0].init.body).to_id, 'vp1')
+})

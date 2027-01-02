@@ -2241,7 +2241,7 @@ def test_seed_recovers_when_origin_stamp_and_requeue_both_fail(monkeypatch, tmp_
 <body>
 <h1>Unify operations truth across teams</h1>
 <p>Acme Tools helps operations teams ship reliably.</p>
-<h2>Eliminate stale handoffs automatically</h2>
+<h2>Eliminate stale<br>handoffs automatically</h2>
 <p>Keep every team aligned with live evidence.</p>
 </body></html>"""
     routes = {
@@ -2403,11 +2403,22 @@ def test_seed_does_not_adopt_unrelated_user_vp(monkeypatch, tmp_path):
         event_log_path=str(tmp_path / "user_vp.jsonl"),
     )
     try:
+        first = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        assert first["proposals"]["value_proposition"]["status"] == "draft"
+        # A status-less user-authored draft whose name is grounded in the site
+        # text. The source is already processed, so the retry recovery loop is
+        # the code path that could adopt it.
         user_vp = sdk.create_entity(
             "object",
             "operations teams",
             objectKind="product-strategy:valueProposition",
-            status="draft",
         )["node"]["id"]
         result = seed.seed_website_spine(
             sdk=sdk,
@@ -2426,7 +2437,75 @@ def test_seed_does_not_adopt_unrelated_user_vp(monkeypatch, tmp_path):
             "MATCH (n:Object {id: $id}) RETURN n.proposedBy, n.siteOrigin, n.status",
             params={"id": user_vp},
         ).result_set
-        assert row == [[None, None, "draft"]]
+        assert row == [[None, None, None]]
+    finally:
+        sdk.close()
+
+
+def test_retry_recovers_supporting_vp_when_heading_has_line_break(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale<br>handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "heading_break.db"),
+        event_log_path=str(tmp_path / "heading_break.jsonl"),
+    )
+    try:
+        update = sdk.update_knowledge
+
+        def fail_draft_and_requeue(eid, **props):
+            if props.get("websiteSeedRole") == "sub" or props.get("needs_extraction"):
+                raise RuntimeError("write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_draft_and_requeue)
+            with pytest.raises(
+                RuntimeError, match="Could not requeue website page extraction"
+            ):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        retried = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        hero = retried["proposals"]["value_proposition"]
+        subs = retried["proposals"].get("sub_propositions") or []
+        assert hero["status"] == "draft"
+        assert {hero["text"], *(s["text"] for s in subs)} == {
+            "Unify operations truth across teams",
+            "Eliminate stale handoffs automatically",
+        }
+        assert all(item["status"] == "draft" for item in (hero, *subs))
     finally:
         sdk.close()
 

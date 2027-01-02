@@ -298,10 +298,11 @@ export async function confirmValueProposition({
   const value = String(text ?? proposal?.text ?? '').trim()
   if (!value) throw new Error('Write a value proposition first.')
   const id = String(proposal?.id ?? '').trim()
-  const linkFromId = String(
-    productId || proposal?.product_id || fromId || '',
-  ).trim()
+  const proposalProductId = String(proposal?.product_id ?? '').trim()
   if (id) {
+    // An existing draft already carries its product association from the
+    // server; only an explicit product may add a link the backend declined.
+    const linkFromId = String(proposalProductId || productId || '').trim()
     if (linkFromId) {
       await writeApi(
         fetchImpl,
@@ -330,6 +331,7 @@ export async function confirmValueProposition({
     )
     return { id, text: value, status: 'live' }
   }
+  const linkFromId = String(proposalProductId || productId || fromId || '').trim()
   if (linkFromId) {
     return createLinkedDraftObject({
       value,

@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from . import document_ingest as _document_ingest
+from .admission import build_raw_source_index, verify_entity_in_source
 from .product_identity import (
     analyze_products,
     deployment_variant_base,
@@ -3014,8 +3015,20 @@ def ingest_crawled_pages(
     # Retry recovery for entities a failed staging pass left un-staged: the
     # source is already marked processed, so the extraction rows are empty and
     # the only durable trace is the entity still named by this site's text.
+    # Ground with the extractor's own admission normaliser over the same raw
+    # renderings, so a heading split by `<br>` or a smart quote does not read
+    # as an unrelated name.
+    raw_source_index = build_raw_source_index([
+        {"text": str(value)}
+        for entry in page_entries
+        for value in (
+            entry.get("text"),
+            entry.get("structured_text"),
+            entry.get("meta_description"),
+        )
+        if str(value or "").strip()
+    ])
     seen_vp_ids = {eid for eid, *_ in extracted_vps}
-    lowered_site_text = site_text.casefold()
     for eid, (labels, props) in (
         ((snapshot or {}).get("entities") or {}).items()
         if skipped_page_seen else ()
@@ -3034,12 +3047,10 @@ def ingest_crawled_pages(
             str(props.get("sourceUrl") or "")
         )
         name = _entity_name(props, str(eid))
-        extractor_orphan = (
-            _is_unstaged_extractor_entity(props)
-            and bool(name)
-            and name.casefold() in lowered_site_text
-        )
-        if prop_origin != origin and not extractor_orphan:
+        same_origin = bool(prop_origin) and prop_origin == origin
+        grounded = bool(name) and verify_entity_in_source(name, raw_source_index)[0]
+        extractor_orphan = _is_unstaged_extractor_entity(props) and grounded
+        if not same_origin and not extractor_orphan:
             continue
         if token == "product":
             if name and not any(str(pid) == str(eid) for pid, _ in products_found):
@@ -3047,7 +3058,7 @@ def ingest_crawled_pages(
             continue
         if str(eid) in seen_vp_ids:
             continue
-        if not name or name.casefold() not in lowered_site_text:
+        if not name or (not same_origin and not grounded):
             continue
         extracted_vps.append((str(eid), props, primary_url, True))
         vp_page_products[str(eid)] = []

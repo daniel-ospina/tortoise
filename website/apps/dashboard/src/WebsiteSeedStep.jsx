@@ -303,7 +303,7 @@ export function WebsiteSeedStep({
             <ValuePropositionReview
               key={proposal.id || proposal.text}
               vpProposal={proposal}
-              productId={proposal.product_id || productProposal?.id || ''}
+              productId={proposal.product_id || ''}
               fromId={linkFromId}
               orgId={orgId}
               graphId={graphId}
