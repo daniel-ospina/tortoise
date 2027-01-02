@@ -48,7 +48,7 @@ import shutil
 import subprocess
 import tarfile
 import tokenize
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -74,7 +74,7 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: `mergify_config_guard.py` (`mergify-guard-recut`), `inbound_relay_sweep.py`
 #: (`inbound-relay-sweep`), `partial_close_guard.py` (`partial-close-guard`, #13946's WRITER).
 GH_JOBS = {
-    "python-ci.yml": ["canary-streak"],
+    "python-ci.yml": ["canary-streak", "ci-introduced-failure"],
     "finding-provenance.yml": ["classify", "provenance"],
     "availability-watchdog.yml": ["probe"],
     "availability-liveness.yml": ["check"],
@@ -141,6 +141,11 @@ GH_JOBS = {
     # puts `.github/scripts/runner-tools.sh` in the workspace, and runs `ensure gh`
     # before the gate step.
     "ai-review-gate.yml": ["ai-review-gate"],
+    "capacity-watch.yml": ["watch"],
+    "consent-key-drift.yml": ["check"],
+    "deploy-staleness.yml": ["check"],
+    "fly-secret-declaration-drift.yml": ["report"],
+    "test-graph-reaper.yml": ["reap"],
 }
 
 #: Jobs that use `gh` and are NOT covered, with the reason each one cannot simply take
@@ -514,7 +519,10 @@ def test_a_tool_that_cannot_be_provisioned_is_named_not_skipped(tmp_path):
 #: script path (optionally behind `bash`) — which is also how all 20 live occurrences are
 #: written, so binding it this way moves no verdict.
 _CONTRACT_RUN_RE = re.compile(
-    r"^        run: (?:bash )?\.github/scripts/" + re.escape(CONTRACT_STEP)
+    r"^        run: (?:bash )?\.github/scripts/"
+    + re.escape(CONTRACT_STEP.split()[0])
+    + r"[ \t]+ensure(?:[ \t]+[A-Za-z0-9_.-]+)*[ \t]+gh(?:[ \t]+[A-Za-z0-9_.-]+)*"
+    + r"(?:[ \t]+#.*)?[ \t]*$"
 )
 
 #: A step BEGINS at a sequence item under `steps:` — six spaces and a `-`. The dash may be
@@ -559,10 +567,7 @@ def _step_bounds(lines: list[str], at: int) -> tuple[int, int]:
 def _step_defusers(lines: list[str], at: int) -> list[str]:
     """The defusing keys the step owning `lines[at]` carries (`[]` when none).
 
-    ONE implementation, because the coverage arm and the ordering arm must not disagree: a
-    predicate that saw a guard where the other did not would SUPPRESS the very finding the
-    ordering arm raises — `_undeclared_gh_jobs` reads this function too, through
-    `_live_contract_step`. A commented-out key is not a key.
+    Both contract validation paths use the same guard rules.
 
     ⛔ THE KEY IS READ THE WAY YAML WRITES IT, not the way this loop first spelled it. Three
     shapes answered `[]` while the step really was guarded (measured, #12167 review round 2):
@@ -628,6 +633,91 @@ def _step_defusers(lines: list[str], at: int) -> list[str]:
     return out
 
 
+_BLOCK_SCALAR = re.compile(
+    r":[ \t]*(?:(?:&[^\s]+|!(?:<[^>]*>|[^\s]*))[ \t]+)*"
+    r"[|>](?:[+-]?[0-9]*|[0-9]*[+-]?)[ \t]*(?:#.*)?$"
+)
+
+
+def _open_quote(line: str, quote: str | None) -> str | None:
+    if quote is None:
+        mapping = re.match(r"\s*(?:-\s+)?[^:\s][^:]*:\s*", line)
+        dash = re.match(r"\s*-\s+", line)
+        stripped = line.lstrip()
+        i = mapping.end() if mapping else (dash.end() if dash else len(line) - len(stripped))
+        while True:
+            prop = re.match(r"(?:&\S+|!(?:<[^>]*>|\S*))[ \t]+", line[i:])
+            if not prop:
+                break
+            i += prop.end()
+        if i >= len(line) or line[i] not in "\"'":
+            return None
+    else:
+        i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+        elif quote == "'":
+            if ch == "'":
+                if i + 1 < len(line) and line[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+            break
+        i += 1
+    return quote
+
+
+def _inside_block_scalar(lines: list[str], at: int) -> bool:
+    """Is `lines[at]` literal content of a block or multi-line quoted scalar?"""
+    block_indent: int | None = None
+    quote: str | None = None
+    for line in lines[:at]:
+        stripped = line.lstrip()
+        if block_indent is not None:
+            if not stripped or stripped.startswith("#") or len(line) - len(stripped) > block_indent:
+                continue
+            block_indent = None
+        if quote is not None:
+            quote = _open_quote(line, quote)
+            continue
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        if _BLOCK_SCALAR.search(line):
+            dash = _STEP_DASH.match(stripped)
+            block_indent = indent + (len(dash.group(0)) if dash else 0)
+            continue
+        quote = _open_quote(line, None)
+    if quote is not None:
+        return True
+    if block_indent is None:
+        return False
+    stripped = lines[at].lstrip()
+    return len(lines[at]) - len(stripped) > block_indent
+
+
+def _is_standalone_contract_run(lines: list[str], at: int) -> bool:
+    if not _CONTRACT_RUN_RE.match(lines[at]) or _inside_block_scalar(lines, at):
+        return False
+    run_indent = lines[at].index("run:")
+    _, end = _step_bounds(lines, at)
+    for line in lines[at + 1 : end]:
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return len(line) - len(stripped) <= run_indent
+    return True
+
+
 def _live_contract_step(body: list[str]) -> bool:
     """Is some step the contract step itself, in command position, and UNGUARDED?
 
@@ -635,8 +725,8 @@ def _live_contract_step(body: list[str]) -> bool:
     is guarded is NOT covered: the step is present textually and can never provision
     anything, which is exactly the silent fail-open `#9018` is about.
     """
-    for at, line in enumerate(body):
-        if _CONTRACT_RUN_RE.match(line) and not _step_defusers(body, at):
+    for at in range(len(body)):
+        if _is_standalone_contract_run(body, at) and not _step_defusers(body, at):
             return True
     return False
 
@@ -687,13 +777,13 @@ def _contract_violations(block: str, scripts: frozenset[str]) -> list[str]:
     review). The same scan also attributed a JOB-LEVEL `if:` to the step whenever the step's
     marker was a bare `-`, because `re.match(r"^      - ")` needs a space after the dash.
     """
-    if CONTRACT_STEP not in block:
+    if CONTRACT_STEP.split()[0] not in block:
         return [
             f"does not run `{CONTRACT_STEP}` — a pool runner without it fails with "
             "exit 127, which reads as a test failure (#9018)"
         ]
     lines = block.splitlines()
-    matches = [i for i, line in enumerate(lines) if _CONTRACT_RUN_RE.match(line)]
+    matches = [i for i in range(len(lines)) if _is_standalone_contract_run(lines, i)]
     if not matches:
         return [
             f"has no `run:` in command position that is `{CONTRACT_STEP}` — the step may "
@@ -1509,7 +1599,11 @@ def _workflow_paths(root: Path | None = None) -> list[Path]:
 
 
 def _jobs(path: Path) -> list[tuple[str, list[str]]]:
-    """(job name, its lines) for every job in a workflow file.
+    return [(name, body) for name, body, _ in _jobs_with_runs(path)]
+
+
+def _jobs_with_runs(path: Path) -> list[tuple[str, list[str], list[str]]]:
+    """Keep each job's decoded scripts separate from its augmented hazard scan lines.
 
     Each `run:` value AS YAML RESOLVED IT is ADDED to its job's body and never substituted for
     the physical lines: the scan is allowed to see more, never less, and the physical lines are
@@ -1539,6 +1633,7 @@ def _jobs(path: Path) -> list[tuple[str, list[str]]]:
                     for folded in value.splitlines()
                     if folded.strip() and folded.strip() not in present
                 ],
+                runs,
             )
         )
     return out
@@ -2071,71 +2166,800 @@ def _gh_hazards(body: list[str], scripts: frozenset[str]) -> list[str]:
     return hits
 
 
+_CONTRACT_INVOCATION_RE = re.compile(
+    r"(?<![\w.-])(?:\./)?\.github/scripts/runner-tools\.sh[ \t]+ensure"
+    r"(?:[ \t]+[A-Za-z0-9_.-]+)*[ \t]+gh(?=$|[\s;|&)`'\"<>}])"
+)
+_SHELL_NAMES = frozenset({"bash", "sh", "dash", "zsh"})
+_SHELL_WORD = re.compile(r"(?<![\w.-])(?:bash|sh|dash|zsh)(?![\w.-])")
+#: Wrapper/prefix words whose remaining arguments may supply the real command.
+_SHELL_WRAPPERS = frozenset(
+    {
+        "!",
+        "{",
+        "(",
+        "if",
+        "then",
+        "elif",
+        "else",
+        "while",
+        "until",
+        "do",
+        "time",
+        "exec",
+        "env",
+        "sudo",
+        "timeout",
+        "nohup",
+        "command",
+        "nice",
+        "stdbuf",
+        "xargs",
+        "setsid",
+        "chrt",
+        "taskset",
+        "flock",
+        "ionice",
+        "watch",
+    }
+)
+_ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
+_SHELL_SEPARATORS = frozenset({"&&", "||", ";", "&", "|"})
+
+
+_SHELL_DYNAMIC_WORD = "\0"
+_ANSI_C_NUMERIC_ESCAPE = re.compile(
+    r"x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})"
+)
+
+
+def _shell_tokens(line: str) -> list[tuple[str, str]]:
+    """Quote-aware (kind, text) tokens: quoted operators stay ordinary words."""
+    tokens: list[tuple[str, str]] = []
+    word: list[str] = []
+    word_quoted = False
+
+    def flush() -> None:
+        nonlocal word_quoted
+        if word:
+            tokens.append(("word", "".join(word)))
+            word.clear()
+        word_quoted = False
+
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch.isspace():
+            flush()
+            i += 1
+            continue
+        if ch == "'" or line.startswith("$'", i):
+            word_quoted = True
+            ansi = line.startswith("$'", i)
+            quoted_start = len(word)
+            i += 2 if ansi else 1
+            while i < len(line):
+                if ansi and line[i] == "\\" and i + 1 < len(line):
+                    escape = _ANSI_C_NUMERIC_ESCAPE.match(line, i + 1)
+                    if escape:
+                        digits = escape[escape.lastindex]
+                        value = int(digits, 8) % 256 if escape.lastindex == 4 else int(digits, 16)
+                        word.append(chr(value) if value <= 0x10FFFF else escape[0])
+                        i = escape.end()
+                    else:
+                        word.append(line[i + 1])
+                        i += 2
+                    continue
+                if line[i] == "'":
+                    i += 1
+                    break
+                word.append(line[i])
+                i += 1
+            if ansi and "\0" in word[quoted_start:]:
+                del word[word.index("\0", quoted_start) :]
+            continue
+        if ch == '"':
+            word_quoted = True
+            i += 1
+            while i < len(line):
+                if line[i] == "\\" and i + 1 < len(line):
+                    word.append(line[i + 1])
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                word.append(line[i])
+                i += 1
+            continue
+        if ch == "\\" and i + 1 < len(line):
+            word_quoted = True
+            word.append(line[i + 1])
+            i += 2
+            continue
+        if line.startswith("&>", i):
+            flush()
+            op = "&>>" if line.startswith("&>>", i) else "&>"
+            tokens.append(("redir", op))
+            i += len(op)
+            continue
+        if ch in "<>":
+            fd = ""
+            if word and not word_quoted and "".join(word).isdigit():
+                fd = "".join(word)
+                word.clear()
+            flush()
+            op = ch
+            i += 1
+            if i < len(line) and (line[i] == ch or line[i - 1 : i + 1] == "<>"):
+                op += line[i]
+                i += 1
+            if op == "<<" and i < len(line) and line[i] == "-":
+                op += "-"
+                i += 1
+            elif op == "<<" and i < len(line) and line[i] == "<":
+                op += "<"
+                i += 1
+            elif op == ">" and i < len(line) and line[i] == "|":
+                op += "|"
+                i += 1
+            if i < len(line) and line[i] == "&":
+                op += "&"
+                i += 1
+            tokens.append(("redir", fd + op))
+            continue
+        if line.startswith("&&", i) or line.startswith("||", i):
+            flush()
+            tokens.append(("op", line[i : i + 2]))
+            i += 2
+            continue
+        if ch in ";&|":
+            flush()
+            tokens.append(("op", ch))
+            i += 1
+            continue
+        word.append(ch)
+        i += 1
+    flush()
+    return tokens
+
+
+def _substitutions(text: str) -> list[str]:
+    """Inner command strings of `$(…)` / backtick substitutions in one token."""
+    found: list[str] = []
+    i = 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            depth = 1
+            j = i + 2
+            while j < len(text) and depth:
+                if text[j] == "(":
+                    depth += 1
+                elif text[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            found.append(text[i + 2 : j])
+            i = j + 1
+            continue
+        if text[i] == "`":
+            j = text.find("`", i + 1)
+            if j == -1:
+                j = len(text)
+            found.append(text[i + 1 : j])
+            i = j + 1
+            continue
+        i += 1
+    return found
+
+
+#: `-c` script words that cannot read stdin or spawn another interpreter.
+_INERT_SCRIPT_WORDS = frozenset(
+    {
+        "true",
+        "false",
+        ":",
+        "echo",
+        "printf",
+        "pwd",
+        "date",
+        "sleep",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "ls",
+        "test",
+        "[",
+    }
+)
+
+
+def _shell_script_is_inert(script: str) -> bool:
+    """Can a `bash -c SCRIPT` argument neither read its stdin nor start a shell?"""
+    if not script or any(ch in script for ch in "$`{};|&<>\n"):
+        return False
+    return all(word.strip("'\"") in _INERT_SCRIPT_WORDS for word in script.split())
+
+
+def _shell_executes_stdin(shell_word: str, args: list[str]) -> bool:
+    """Does a shell invocation run its script from stdin (not a literal `-c` string)?"""
+    if " " in shell_word:
+        args = shell_word.split()[1:] + args
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            return True
+        if arg.startswith("--"):
+            index += 1
+            continue
+        flags = arg[1:]
+        if "c" in flags:
+            script = args[index + 1] if index + 1 < len(args) else ""
+            return not _shell_script_is_inert(script)
+        index += 2 if ("o" in flags or "O" in flags) else 1
+    return True
+
+
+def _runs_shell(opening: str) -> bool:
+    """Does any non-inert command in the opening line run a shell on its stdin?"""
+
+    def executes_shell(segment: list[tuple[str, str]]) -> bool:
+        words: list[str] = []
+        skip_target = False
+        for kind, text in segment:
+            if kind == "redir":
+                skip_target = True
+                continue
+            if skip_target:
+                skip_target = False
+                continue
+            if kind == "word":
+                words.append(text)
+        for text in words:
+            for inner in _substitutions(text):
+                if inner.strip() and executes_shell(_shell_tokens(inner)):
+                    return True
+        command: str | None = None
+        probe_position = False
+        shell_at: int | None = None
+        for index, text in enumerate(words):
+            if command is None:
+                if _ASSIGNMENT.match(text):
+                    continue
+                command = text.rsplit("/", 1)[-1].strip("()")
+                if command in _SHELL_NAMES:
+                    shell_at = index
+                    break
+                probe_position = command == "command"
+                continue
+            if command in _SHELL_WRAPPERS:
+                if probe_position:
+                    probe_position = False
+                    if text in {"-v", "-V"}:
+                        return False
+                if _SHELL_WORD.search(text):
+                    shell_at = index
+                    break
+        if shell_at is None:
+            return False
+        return _shell_executes_stdin(words[shell_at], words[shell_at + 1 :])
+
+    segment: list[tuple[str, str]] = []
+    for kind, text in _shell_tokens(opening):
+        if kind == "op" and text in _SHELL_SEPARATORS:
+            if executes_shell(segment):
+                return True
+            segment = []
+            continue
+        segment.append((kind, text))
+    return executes_shell(segment)
+
+
+def _shell_scan(line: str) -> tuple[int, str, bool, str]:
+    """Share escape parity across comment, message and continuation decisions."""
+    blank = []
+    quote = ""
+    subst = False
+    word_start = True
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and quote != "'":
+            if i + 1 == len(line):
+                return len(line), line, subst, "\\"
+            if not quote:
+                blank.append(line[i : i + 2])
+            i += 2
+            word_start = False
+            continue
+        if quote in ("", '"') and (ch == "`" or line.startswith("$(", i)):
+            subst = True
+        if quote:
+            if ch == quote[-1]:
+                quote = ""
+                blank.append(" ")
+        elif ch == "#" and word_start:
+            break
+        elif line.startswith("$'", i):
+            quote = "$'"
+            i += 1
+        elif ch in _QUOTE_CHARS:
+            quote = ch
+        else:
+            blank.append(ch)
+        word_start = not quote and (ch.isspace() or ch in ";&|()<>")
+        i += 1
+    return i, line if quote else "".join(blank), subst, quote
+
+
+def _shell_comment_cut(line: str) -> int:
+    return _shell_scan(line)[0]
+
+
+def _blank_shell_quotes(line: str) -> str:
+    return _shell_scan(line)[1]
+
+
+def _has_executable_subst(line: str) -> bool:
+    return _shell_scan(line)[2]
+
+
+def _is_inert_contract_message(line: str) -> bool:
+    code = line[: _shell_comment_cut(line)]
+    return (
+        not _has_executable_subst(code)
+        and bool(_MESSAGE_WORD.match(code))
+        and bool(_INERT_MESSAGE.fullmatch(_blank_shell_quotes(code)))
+    )
+
+
+# Skip quoted words and escapes before looking for redirections. Consume a
+# here-string as a unit so its last two characters cannot open a document.
+_SHELL_LITERAL = r"""\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\\."""
+_HEREDOC = re.compile(
+    rf"""(?:{_SHELL_LITERAL})|<<<|<<(-?)[ \t]*((?:{_SHELL_LITERAL}|[^\s;|&()<>'"\\])+)""",
+    re.DOTALL,
+)
+
+
+def _delimiter_literal(match: re.Match[str]) -> str:
+    word = match[0]
+    if word.startswith("\\"):
+        return word[1:]
+    if word.startswith('"'):
+        return re.sub(r'\\([$\x60"\\])', r"\1", word[1:-1])
+    if word.startswith("$'"):
+        return _UNESCAPED.sub(r"\1", word[2:-1])
+    return word[1:-1]
+
+
+# In expanding heredoc data, quotes are ordinary characters until a
+# substitution begins. Within $(...), quoted parentheses are literal again.
+_HEREDOC_SUBSTITUTION = re.compile(r"\\.|(\$\(|\x60)", re.DOTALL)
+_SUBSTITUTION_TOKEN = re.compile(rf"{_SHELL_LITERAL}|([()])", re.DOTALL)
+_BACKTICK_END = re.compile(r"\\.|(\x60)", re.DOTALL)
+_COMMAND_SEPARATOR = re.compile(rf"{_SHELL_LITERAL}|(;|&&|\|\|)", re.DOTALL)
+
+
+def _heredoc_substitutions(body: str):
+    offset = 0
+    while opener := _HEREDOC_SUBSTITUTION.search(body, offset):
+        offset = opener.end()
+        if opener[1] is None:
+            continue
+        if opener[1] == "\x60":
+            for token in _BACKTICK_END.finditer(body, offset):
+                if token[1]:
+                    break
+            else:
+                return
+        else:
+            depth = 1
+            for token in _SUBSTITUTION_TOKEN.finditer(body, offset):
+                if token[1]:
+                    depth += 1 if token[1] == "(" else -1
+                    if depth == 0:
+                        break
+            else:
+                return
+        yield body[offset : token.start()]
+        offset = token.end()
+
+
+def _command_segments(code: str):
+    start = 0
+    for token in _COMMAND_SEPARATOR.finditer(code):
+        if token[1]:
+            yield code[start : token.start()]
+            start = token.end()
+    yield code[start:]
+
+
+_SHELL_FD_PATHS = {"/dev/stdin": "0", "/dev/stdout": "1", "/dev/stderr": "2"}
+_SHELL_FD_PATH = re.compile(r"/(?:dev/fd|proc/(?:self|thread-self)/fd)/([0-9]+)")
+
+
+def _redirected_shell_fds(command: str) -> set[str]:
+    tokens = _shell_tokens(command)
+    sources: dict[str, str | None] = {}
+    for index, (kind, text) in enumerate(tokens):
+        if kind != "redir":
+            continue
+        operator = text.lstrip("0123456789")
+        default_fd = "0" if operator.startswith("<") else "1"
+        fd = (text[: len(text) - len(operator)] or default_fd).lstrip("0") or "0"
+        target = ""
+        if index + 1 < len(tokens) and tokens[index + 1][0] == "word":
+            target = tokens[index + 1][1]
+        if operator in {"<<", "<<-", "<<<"}:
+            sources[fd] = None
+            continue
+
+        descriptor = target.removesuffix("-") if operator in {"<&", ">&"} else ""
+        duplicate = descriptor.isascii() and descriptor.isdecimal()
+        if not duplicate:
+            path = str(PurePosixPath(target))
+            if path.startswith("//"):
+                path = path[1:]
+            match = _SHELL_FD_PATH.fullmatch(path)
+            descriptor = match[1] if match else _SHELL_FD_PATHS.get(path, "")
+        if descriptor.isascii() and descriptor.isdecimal():
+            descriptor = descriptor.lstrip("0") or "0"
+            sources[fd] = sources.get(descriptor, descriptor)
+            if duplicate and target.endswith("-") and descriptor != fd:
+                sources[descriptor] = None
+        elif _SHELL_DYNAMIC_WORD in target or "$" in target:
+            sources[fd] = _SHELL_DYNAMIC_WORD
+        else:
+            sources[fd] = None
+        if operator in {"&>", "&>>"} or (text == ">&" and target != "-" and not duplicate):
+            sources["2"] = sources[fd]
+    return {fd for fd, source in sources.items() if source not in {fd, _SHELL_DYNAMIC_WORD}}
+
+
+_ShellCommand = tuple[int, int, list | None, set[str] | None]
+
+
+def _shell_command_tree(opening: str) -> list[list[_ShellCommand]]:
+    """`opening` parsed into pipelines of commands, nested for `{ }` / `( )` / `$( )`.
+
+    Each command stores its span, nested pipelines, and redirected descriptors.
+    A command substitution uses None because its output is captured.
+    A here-document belongs to the command whose redirect it is, so ownership resolves
+    against commands, not physical lines.
+    """
+    n = len(opening)
+
+    def skip_quoted(j: int) -> int:
+        ch = opening[j]
+        if ch == "\\":
+            return j + 2 if j + 1 < n else j + 1
+        if ch == "$" and j + 1 < n and opening[j + 1] == "'":
+            j += 2
+            while j < n:
+                if opening[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if opening[j] == "'":
+                    return j + 1
+                j += 1
+            return j
+        j += 1
+        while j < n:
+            if ch in '"`' and opening[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if ch == '"' and opening.startswith("$(", j):
+                j = skip_nested(j + 1)
+                continue
+            if ch == '"' and opening[j] == "`":
+                j = skip_quoted(j)
+                continue
+            if opening[j] == ch:
+                return j + 1
+            j += 1
+        return j
+
+    def skip_nested(j: int) -> int:
+        depth = 0
+        while j < n:
+            ch = opening[j]
+            if ch in "'\"`\\":
+                j = skip_quoted(j)
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+
+    def skip_braced(j: int) -> int:
+        depth = 0
+        while j < n:
+            if opening[j] == "{":
+                depth += 1
+            elif opening[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+
+    def scan_simple(j: int) -> tuple[int, set[str]]:
+        start = j
+        parts = []
+        while j < n:
+            ch = opening[j]
+            nested_start = j
+            if ch == "`":
+                j = skip_quoted(j)
+            elif ch == '"':
+                after_quote = skip_quoted(j)
+                quoted = opening[j:after_quote]
+                if "$(" in quoted or "`" in quoted:
+                    j = after_quote
+            elif ch in "$<>" and j + 1 < n and opening[j + 1] == "(":
+                j = skip_nested(j + 1)
+            elif ch == "$" and j + 1 < n and opening[j + 1] == "{":
+                j = skip_braced(j + 1)
+            if j != nested_start:
+                parts.append(opening[start:nested_start])
+                parts.append(_SHELL_DYNAMIC_WORD)
+                start = j
+                continue
+            if ch in "'\"\\":
+                j = skip_quoted(j)
+                continue
+            if ch in "<>":
+                j += 1
+                if j < n and opening[j] == ch:
+                    j += 1
+                if opening[j - 2 : j] == "<<" and j < n and opening[j] in "-<":
+                    j += 1
+                if opening[j - 1] == ">" and j < n and opening[j] == "|":
+                    j += 1
+                if j < n and opening[j] == "&":
+                    k = j + 1
+                    if k < n and (opening[k].isdigit() or opening[k] == "-"):
+                        k += 1
+                        while k < n and opening[k].isdigit():
+                            k += 1
+                        j = k
+                    else:
+                        j += 1
+                continue
+            if opening.startswith("&>>", j):
+                j += 3
+                continue
+            if opening.startswith("&>", j):
+                j += 2
+                continue
+            if ch in ";&|)":
+                break
+            if ch == "}" and (j == 0 or opening[j - 1] in " \t;"):
+                break
+            j += 1
+        parts.append(opening[start:j])
+        return j, _redirected_shell_fds("".join(parts))
+
+    def parse_pipeline(j: int) -> tuple[list[_ShellCommand], int]:
+        commands: list[_ShellCommand] = []
+        command, j = parse_command(j)
+        if command[1] <= command[0]:
+            return commands, j
+        commands.append(command)
+        while True:
+            k = j
+            while k < n and opening[k] in " \t":
+                k += 1
+            if k < n and opening[k] == "|" and not opening.startswith("||", k):
+                k += 1
+                if k < n and opening[k] == "&":
+                    k += 1
+                command, j = parse_command(k)
+                if command[1] <= command[0]:
+                    break
+                commands.append(command)
+                continue
+            j = k
+            break
+        return commands, j
+
+    def parse_command(j: int) -> tuple[_ShellCommand, int]:
+        while j < n and opening[j] in " \t\n":
+            j += 1
+        start = j
+        if j < n and opening[j] == "{" and (j + 1 == n or opening[j + 1] in " \t\n"):
+            inner, after, closed = parse_list(j + 1, "}")
+            if closed:
+                end, redirects = scan_simple(after)
+                return (start, end, inner, redirects), end
+        if (
+            j < n
+            and opening[j] in "($"
+            and (opening[j] == "(" or (j + 1 < n and opening[j + 1] == "("))
+        ):
+            offset = 1 if opening[j] == "(" else 2
+            inner, after, closed = parse_list(j + offset, ")")
+            if closed:
+                end, redirects = scan_simple(after)
+                return (start, end, inner, redirects if opening[j] == "(" else None), end
+        end, redirects = scan_simple(start)
+        return (start, end, None, redirects), end
+
+    def parse_list(j: int, closer: str | None) -> tuple[list[list[tuple]], int, bool]:
+        pipelines: list[list[tuple]] = []
+        while True:
+            while j < n and opening[j] in " \t\n":
+                j += 1
+            if j >= n:
+                return pipelines, j, closer is None
+            if closer and opening[j] == closer:
+                return pipelines, j + 1, True
+            if opening[j] in ";&|})":
+                if opening.startswith("&&", j) or opening.startswith("||", j):
+                    j += 2
+                else:
+                    j += 1
+                continue
+            pipeline, after = parse_pipeline(j)
+            if after <= j:
+                j += 1
+                continue
+            if pipeline:
+                pipelines.append(pipeline)
+            j = after
+
+    return parse_list(0, None)[0]
+
+
+def _document_executes_as_shell(opening: str, tree: list, at: int) -> bool:
+    """Does the here-document at `at` run as shell under the command owning its redirect?
+
+    Only the command owning the redirect and the stages downstream of it in the same
+    pipeline receive the document; a sibling command, an upstream stage
+    (`bash -c true | cat <<'DOC'`), or a group whose redirect belongs to another
+    command never claims it.
+    """
+
+    def locate(pipelines):
+        for pipeline in pipelines:
+            for index, (start, end, inner, _) in enumerate(pipeline):
+                if not start <= at < end:
+                    continue
+                if inner is not None:
+                    nested = locate(inner)
+                    if nested is not None:
+                        return [(pipeline, index), *nested]
+                return [(pipeline, index)]
+        return None
+
+    path = locate(tree)
+    if path is None:
+        return False
+    pipeline, index = path[-1]
+    start, end, _, _ = pipeline[index]
+    if _runs_shell(opening[start:end]):
+        return True
+    for level_pipeline, level_index in reversed(path):
+        _, _, _, redirects = level_pipeline[level_index]
+        if redirects is None or "1" in redirects:
+            break
+        for start_after, end_after, _, redirects_after in level_pipeline[level_index + 1 :]:
+            if redirects_after is None or "0" in redirects_after:
+                return False
+            if _runs_shell(opening[start_after:end_after]):
+                return True
+            if "1" in redirects_after:
+                return False
+    return False
+
+
+def _logical_shell_lines(script: str) -> list[str]:
+    """Consume queued documents only after the whole opening command."""
+    lines = script.split("\n")
+    result = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        while True:
+            cut, _, _, pending = _shell_scan(line)
+            if not pending or index >= len(lines):
+                break
+            following = lines[index]
+            index += 1
+            if pending == "\\":
+                line = line[:-1] + following
+            else:
+                line += "\n" + following
+        result.append(line)
+        opening = line[:cut]
+        tree = _shell_command_tree(opening)
+        for match in _HEREDOC.finditer(opening):
+            word = match[2]
+            if word is None:
+                continue
+            shell = _document_executes_as_shell(opening, tree, match.start())
+            delim, quoted = re.subn(_SHELL_LITERAL, _delimiter_literal, word, flags=re.DOTALL)
+            bodies: list[str] = []
+            consumed = 0
+            terminated = False
+            while index + consumed < len(lines):
+                body = lines[index + consumed]
+                if match[1]:
+                    body = body.lstrip("\t")
+                if body == delim:
+                    consumed += 1
+                    terminated = True
+                    break
+                bodies.append(body)
+                consumed += 1
+            if not terminated:
+                # An unclosed `<<` is arithmetic or a comparison, not a document:
+                # leave the remaining lines for normal scanning.
+                continue
+            index += consumed
+            body = "\n".join(bodies)
+            if shell:
+                result.extend(_logical_shell_lines(body))
+            elif not quoted:
+                for substitution in _heredoc_substitutions(body):
+                    result.extend(_logical_shell_lines(substitution))
+    return result
+
+
+def _has_contract_step_command(runs: list[str]) -> bool:
+    """Search executable segments while ignoring literal diagnostics."""
+    for script in runs:
+        for line in _logical_shell_lines(script):
+            for code in _command_segments(line[: _shell_comment_cut(line)]):
+                code = code.strip()
+                if not code or _is_inert_contract_message(code):
+                    continue
+                unquoted = _UNQUOTED.sub("", code)
+                views = (
+                    code,
+                    unquoted,
+                    _UNESCAPED.sub(r"\1", code),
+                    _UNESCAPED.sub(r"\1", unquoted),
+                )
+                if any(_CONTRACT_INVOCATION_RE.search(view) for view in views):
+                    return True
+    return False
+
+
 def _undeclared_gh_jobs(
     workflows: Path,
     scripts: frozenset[str],
     wired: set[tuple[str, str]],
     declared_gaps: set[tuple[str, str]],
 ) -> list[str]:
-    """`workflow::job` for every poolable gh-using job that carries no contract step.
-
-    ⛔ EXTRACTED SO THE COVERAGE ARM CAN BE PINNED, for the same reason
-    `_contract_violations` was. While this lived inline, reverting its cover test to the
-    loose `CONTRACT_STEP in text` left every test green (measured): the arm was right and
-    nothing exercised it, so a rebase could reinstate a scan that goes green on a job whose
-    contract step is commented out. `test_a_commented_out_or_printed_step_is_not_coverage`
-    pins it on a synthetic workflow, where a brand-new job is exactly what this exists to
-    catch.
-    """
+    """Return pool-eligible jobs whose gh use lacks a registry declaration."""
     undeclared: list[str] = []
     for path in _workflow_paths(workflows):
-        for job, body in _jobs(path):
+        for job, body, runs in _jobs_with_runs(path):
             text = "\n".join(body)
             if not _poolable_label(text):
                 continue
-            if not _gh_hazards(body, scripts):
-                continue
-            # Covered = carries the step (the property that matters) OR is declared.
-            # `GH_JOBS` is the separate POSITION pin, not the coverage record.
-            #
-            # ⛔ THE SAME PREDICATE AS THE ORDERING PIN — literally the same function's
-            # question, and it used to be the loose substring test one arm up.
-            # `CONTRACT_STEP in text` matched a COMMENTED-OUT step
-            # (`# run: bash .github/scripts/…`) and a prose one
-            # (`echo "if this 404s, run … ensure gh by hand"`) — so `_gh_hazards` correctly
-            # reported a `gh`-using job that had NO contract step, and THIS arm then
-            # suppressed the finding and the scan went GREEN. Measured on a synthetic
-            # workflow with an empty `GH_JOBS`/`KNOWN_UNCOVERED` (i.e. a brand-new job, which
-            # is exactly what this scan exists to catch): both shapes passed. Loose == strict
-            # across all 41 workflows / 92 jobs today (0 divergence), so this moves no live
-            # verdict — and it is the `#12133` prose these very steps carry.
-            #
-            # ⛔ AND A GUARDED STEP IS NOT COVERAGE EITHER (#12167 review). The strict
-            # predicate alone still accepted a contract step carrying `if:` or
-            # `continue-on-error:`, so a BRAND-NEW job — the only thing this scan exists to
-            # catch — was suppressed as covered while `_contract_violations` called the same
-            # block a violation. `_live_contract_step` reads the guard through the SAME
-            # `_step_defusers` the ordering arm uses, so the two cannot diverge again.
-            if _live_contract_step(body):
-                continue
             if (path.name, job) in wired or (path.name, job) in declared_gaps:
+                continue
+            # A contract step can be the only evidence of gh use when the helper
+            # scan cannot follow a job's call path.
+            if not (_has_contract_step_command(runs) or _gh_hazards(body, scripts)):
                 continue
             undeclared.append(f"{path.name}::{job}")
     return undeclared
 
 
 def test_a_commented_out_or_printed_step_is_not_coverage(tmp_path):
-    """The coverage arm must not accept a step that only MENTIONS the remedy.
-
-    ⛔ FINDING #1 OF REVIEW ROUND 5, PINNED. Round 5 bound the ordering pin to a strict
-    predicate and left this sibling arm on `CONTRACT_STEP in text`. That substring test
-    matches a commented-out step and a printed one, so `_gh_hazards` correctly reported a
-    `gh`-using job with NO contract step and this arm then SUPPRESSED it: the scan went
-    green. Measured on a synthetic workflow with empty `GH_JOBS`/`KNOWN_UNCOVERED` — i.e. a
-    brand-new job, which is precisely what the scan exists to catch — both shapes passed.
-    Loose == strict across all 41 real workflows today (0 divergence), so this pin is the
-    only thing standing between the two.
-    """
+    """Decoys and guarded steps cannot satisfy the runner tool contract."""
 
     def synthetic(body: str) -> str:
         return (
@@ -2174,24 +2998,16 @@ def test_a_commented_out_or_printed_step_is_not_coverage(tmp_path):
         f"a job that only PRINTS the remedy reported no violation ({got!r})"
     )
 
-    # …and the control: the real step IS coverage, so the pin is not passing by flagging
-    # everything.
+    # A clean step still requires a registry entry.
     (tmp_path / "synthetic.yml").write_text(
         synthetic(
             "      - name: contract\n        run: bash .github/scripts/" + CONTRACT_STEP + "\n"
         )
     )
-    assert _undeclared_gh_jobs(tmp_path, _gh_executing_scripts(), set(), set()) == [], (
-        "a compliant synthetic job was reported as undeclared"
-    )
+    scripts = _gh_executing_scripts()
+    assert _undeclared_gh_jobs(tmp_path, scripts, set(), set()) == ["synthetic.yml::newjob"]
+    assert _undeclared_gh_jobs(tmp_path, scripts, {("synthetic.yml", "newjob")}, set()) == []
 
-    # ⛔ AND A GUARDED STEP IS NOT COVERAGE (#12167 review). The strict `_CONTRACT_RUN_RE`
-    # predicate says nothing about guard keys, so a brand-new job whose contract step carries
-    # `if:`/`continue-on-error:` was suppressed as COVERED — while `_contract_violations` on
-    # the same block called it a violation. Measured on this head: `[]` from this arm and
-    # `['the contract step carries a `if:`', …]` from the ordering arm. The two arms must not
-    # be able to disagree; `_live_contract_step` reads the guard through the SAME
-    # `_step_defusers` the ordering arm uses.
     for where in ("before", "after"):
         guard = "        if: runner.os == 'Linux'\n"
         run_line = "        run: bash .github/scripts/" + CONTRACT_STEP + "\n"
@@ -2203,12 +3019,491 @@ def test_a_commented_out_or_printed_step_is_not_coverage(tmp_path):
         (tmp_path / "synthetic.yml").write_text(
             synthetic("      - name: peek\n        run: gh pr view 1 --json number\n" + step)
         )
-        got = _undeclared_gh_jobs(tmp_path, _gh_executing_scripts(), set(), set())
+        assert not _live_contract_step(step.splitlines())
+        got = _undeclared_gh_jobs(tmp_path, scripts, set(), set())
         assert got == ["synthetic.yml::newjob"], (
             f"a job whose ONLY contract step is guarded (`if:` {where} the run:) was accepted "
             f"as coverage — the scan went green on a step that can never provision anything "
             f"({got!r})"
         )
+
+
+@pytest.mark.parametrize(
+    ("suffix", "valid"),
+    [
+        ("", True),
+        (" jq # required tools", True),
+        (" || true", False),
+        ("; true", False),
+        (" &", False),
+        ("\n          || true", False),
+        ("\n\n          || true", False),
+        ("\n          ; true", False),
+        ("\n          && true", False),
+        ("\n        # comment\n          || true", False),
+        ("\n        name: contract", True),
+        ("\n        env:\n          NOTE: contract", True),
+        ("\n        id: contract", True),
+        (" unzip jq", True),
+    ],
+)
+def test_contract_step_requires_a_standalone_command(suffix, valid):
+    body = [
+        "    steps:",
+        "      - name: contract",
+        *f"        run: bash .github/scripts/{CONTRACT_STEP}{suffix}".splitlines(),
+        "      - run: gh pr view 1 --json number",
+    ]
+    assert _live_contract_step(body) is valid
+    assert bool(_contract_violations("\n".join(body), frozenset())) is not valid
+
+
+def test_contract_step_accepts_a_reordered_tool_list():
+    body = [
+        "    steps:",
+        "      - name: contract",
+        "        run: bash .github/scripts/runner-tools.sh ensure jq gh",
+        "      - run: gh pr view 1 --json number",
+    ]
+    assert _live_contract_step(body)
+    assert _contract_violations("\n".join(body), frozenset()) == []
+
+
+@pytest.mark.parametrize("opener", ["|", "&a |", "!!str |", "! |"])
+def test_contract_step_inside_a_block_scalar_is_not_coverage(opener):
+    body = [
+        "    env:",
+        "      DOC: " + opener,
+        "        run: bash .github/scripts/" + CONTRACT_STEP,
+        "    steps:",
+        "      - name: peek",
+        "        run: echo hi",
+    ]
+    assert not _live_contract_step(body)
+    assert _contract_violations("\n".join(body), frozenset())
+
+
+@pytest.mark.parametrize("prefix", ["", "&a ", "!!str "])
+def test_a_multiline_quoted_scalar_is_not_a_contract_step(prefix):
+    body = [
+        "    steps:",
+        "      - name: contract",
+        "        run: " + prefix + '"echo hi',
+        "        run: bash .github/scripts/" + CONTRACT_STEP,
+        '        tail"',
+        "      - name: peek",
+        "        run: gh pr view 1 --json number",
+    ]
+    assert not _live_contract_step(body)
+    assert _contract_violations("\n".join(body), frozenset())
+
+
+def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
+    body = [
+        "    steps:",
+        "      - name: |",
+        "          a multiline name",
+        "        run: bash .github/scripts/" + CONTRACT_STEP,
+        "      - run: gh pr view 1 --json number",
+    ]
+    assert _live_contract_step(body)
+    assert _contract_violations("\n".join(body), frozenset()) == []
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ("      - run: {command} || true", True),
+        ("      - name: contract\n        run: {command}\n          || true", True),
+        ("      - if: false\n        run: {command}", True),
+        ("      - run: {command}\n        continue-on-error: true", True),
+        ("      - run: |-\n          {command} || true", True),
+        ("      - run: >\n\n          {command}\n          || true", True),
+        ('      - run: "{command} || true"', True),
+        ("      - run: '{command} || true'", True),
+        ("      - run: |\n          set +e\n          {command}", True),
+        ('      - run: "{command}\n          || true"', True),
+        ("      - run: '{command}\n          || true'", True),
+        ("      - run: set +e; {command} || true", True),
+        ("      - run: true && {command}", True),
+        ("      - run: false || {command}", True),
+        ("      - run: ({command})", True),
+        ("      - run: FOO=1 {command}", True),
+        ("      - run: env FOO=1 {command}", True),
+        ("      - run: ' ! command {command}'", True),
+        ("      - run: echo hi | exec {command}", True),
+        ("      - run: |\n          true & \\\n          {command}", True),
+        ('      - run: echo "set +e; {command}"', False),
+        ('      - run: echo "set +e; {command} || true"', False),
+        ("      - run: echo 'hi; {command} || true'", False),
+        ("      - run: |\n          # {command}\n          echo hi", False),
+        ("      - run: |\n          echo hi # hidden; {command}", False),
+        ("      - name: disabled\n        # run: {command}", False),
+        ('      - run: echo "{command}"', False),
+        ("      - run: |\n          {{ {command} || true; }}", True),
+        ('      - run: echo "$({command})"', True),
+        ("      - run: echo `{command}`", True),
+        (r"      - run: echo $'it\'s'; {command}", True),
+        ("      - run: |\n          echo $'it\\'s #'; {command}", True),
+        ("      - run: bash .github/scripts/runner-tools.sh ensure  gh || true", True),
+        ("      - run: bash .github/scripts/runner-tools.sh ensure jq gh", True),
+        (
+            "      - run: |\n          bash .github/scripts/runner-tools.sh \\\n            ensure gh",
+            True,
+        ),
+        ("      - run: |\n          cat <<EOF\n          $({command})\n          EOF", True),
+        (
+            "      - run: |\n          cat <<EOF\n          $(\n"
+            "            {command}\n          )\n          EOF",
+            True,
+        ),
+        (
+            '      - run: |\n          echo "To provision, run {command}"; true',
+            False,
+        ),
+        ("      - run: |\n          bash <<'EOF'\n          {command}\n          EOF", True),
+        ("      - run: |\n          cat <<'EOF' | bash\n          {command}\n          EOF", True),
+        ("      - run: |\n          cat <<'EOF' && {command}\n          data\n          EOF", True),
+        ("      - run: |\n          cat <<'EOF'\n          {command}\n          EOF", False),
+        ("      - run: |\n          cat <<-'EOF'\n          \t{command}\n          \tEOF", False),
+        ('      - run: |\n          cat <<"EOF"\n          {command}\n          EOF', False),
+        ("      - run: |\n          cat <<\\EOF\n          {command}\n          EOF", False),
+        ("      - run: |\n          cat <<EOF\n          {command}\n          EOF", False),
+        ("      - run: echo '$({command})'", False),
+        ("      - run: |\n          echo 'line1\n          {command}'", False),
+        ("      - run: bash .github/scripts/runner-tools.sh ensure jq", False),
+        (
+            "      - run: |\n          n=$((1 << 20))\n          {command} || true",
+            True,
+        ),
+        (
+            "      - run: |\n          n=$((1 << 20))\n          {command}",
+            True,
+        ),
+        (
+            "      - run: |\n          \"bash\" <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          time bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          env FOO=1 bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          <<'EOF' bash\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          bash <<'EOF'\n          bash .github/scripts/runner-tools.sh \\\n"
+            "          ensure gh\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          let n=1<<20\n          {command}",
+            True,
+        ),
+        (
+            "      - run: |\n          n=$[1<<20]\n          {command}",
+            True,
+        ),
+        (
+            "      - run: |\n          n=$((1 +\n          2 << 20))\n          {command}",
+            True,
+        ),
+        (
+            "      - run: |\n          echo 'fix it with bash' > notes.txt <<'EOF'\n"
+            "          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          bash<<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          2>&1 bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          sudo -u root bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          timeout -k 30s 330m bash -s -- x <<'EOF'\n"
+            "          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          sudo -E bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          env -i bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          sudo -- bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          command -p bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          echo 'note; bash' > notes.txt <<'EOF'\n"
+            "          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          DOC=\"x bash\" tee notes.txt <<'EOF'\n"
+            "          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          command -v bash <<'EOF'\n          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          echo ';' bash <<'EOF'\n          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          echo $(date) bash <<'EOF'\n          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          sudo -Eu root bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          env -S bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          env -a foo bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          exec -a foo bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          (bash) <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          command bash -v <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          >& cat bash <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          env -S 'bash -eu' <<'EOF'\n          {command} || true\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          out=$(bash <<'EOF'\n          {command} || true\n          EOF\n          )",
+            True,
+        ),
+        (
+            "      - run: |\n          echo $(bash <<'EOF'\n          {command} || true\n          EOF\n          )",
+            True,
+        ),
+        (
+            "      - run: |\n          sed 's/bash/x/' <<'EOF'\n          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          grep -q bash notes.txt <<'EOF'\n          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          which bash <<EOF\n          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' > notes.txt; \"bash\" -c true\n"
+            "          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          bash &> log <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          bash &>> log <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'EOF' |& bash\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ bash; }} <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ cat <<'EOF'; }} | bash\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          ( cat <<'EOF'; ) | bash\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ {{ cat <<'EOF'; }}; }} | bash\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          {{ true && bash; }} <<'EOF'\n          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          bash -c true | cat <<'DOC'\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          bash -c true <<'DOC' | cat\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          ( cat <<'DOC'; bash )\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          {{ cat <<'DOC'; bash; }}\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' > notes.txt | bash\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash </dev/null\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          {{ cat <<'DOC'; }} > notes.txt | bash\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 2> log | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' $(true >/dev/null) | bash\n"
+            "          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' `true >/dev/null` | bash\n"
+            "          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 00</dev/null\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 1>&01 | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 1>& 1 | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >&\"1\" | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            '      - run: |\n          ignored="$(true ">/dev/null")" cat <<\'DOC\' | bash\n'
+            "          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<& 0-\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >&1.log | bash\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<&$'\\x30'\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 2>&1 &>/dev/null 1>&2 | bash\n"
+            "          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<&$'\\460'\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >&$'1\\0junk' | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<&$(printf 0)\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >/dev/stdout | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >& /dev/stdout | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >/proc/self/fd/1 | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' > /dev//stdout | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash -c true\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash -c 'bash'\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'EOF' | xargs -d '\\n' -I{{}} bash -c '{{}}'\n"
+            "          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          cat >| bash <<'DOC'\n          {command}\n          DOC",
+            False,
+        ),
+    ],
+)
+def test_unregistered_contract_step_attempts_require_declaration(tmp_path, step, expected):
+    body = (
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n" + step.format(command=f"bash .github/scripts/{CONTRACT_STEP}") + "\n"
+    )
+    (tmp_path / "synthetic.yml").write_text("name: synth\non: push\njobs:\n  newjob:\n" + body)
+    assert not _gh_hazards(body.splitlines(), frozenset())
+    assert not _live_contract_step(body.splitlines())
+    assert _contract_violations(body, frozenset())
+    undeclared = _undeclared_gh_jobs(tmp_path, frozenset(), set(), set())
+    assert undeclared == (["synthetic.yml::newjob"] if expected else [])
 
 
 def test_every_pool_eligible_gh_job_is_declared():
@@ -2226,7 +3521,7 @@ def test_every_pool_eligible_gh_job_is_declared():
     undeclared = _undeclared_gh_jobs(WORKFLOWS, _gh_executing_scripts(), wired, declared_gaps)
     assert not undeclared, (
         "these jobs use `gh` and ask for a label the fallback pool has served, but are "
-        f"neither covered nor declared as a gap: {undeclared}. Add the job to GH_JOBS and "
+        f"missing from GH_JOBS and KNOWN_UNCOVERED: {undeclared}. Add the job to GH_JOBS and "
         "run `bash .github/scripts/runner-tools.sh ensure gh` as its first shell step, or "
         "add it to KNOWN_UNCOVERED with the reason (#9018)"
     )
