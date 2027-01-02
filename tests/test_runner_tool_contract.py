@@ -2272,6 +2272,9 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
             elif op == "<<" and i < len(line) and line[i] == "<":
                 op += "<"
                 i += 1
+            elif op == ">" and i < len(line) and line[i] == "|":
+                op += "|"
+                i += 1
             fd_dup = False
             if i < len(line) and line[i] == "&":
                 j = i + 1
@@ -2332,6 +2335,55 @@ def _substitutions(text: str) -> list[str]:
     return found
 
 
+#: `-c` script words that cannot read stdin or spawn another interpreter.
+_INERT_SCRIPT_WORDS = frozenset(
+    {
+        "true",
+        "false",
+        ":",
+        "echo",
+        "printf",
+        "pwd",
+        "date",
+        "sleep",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "ls",
+        "test",
+        "[",
+    }
+)
+
+
+def _shell_script_is_inert(script: str) -> bool:
+    """Can a `bash -c SCRIPT` argument neither read its stdin nor start a shell?"""
+    if not script or any(ch in script for ch in "$`{};|&<>\n"):
+        return False
+    return all(word.strip("'\"") in _INERT_SCRIPT_WORDS for word in script.split())
+
+
+def _shell_executes_stdin(shell_word: str, args: list[str]) -> bool:
+    """Does a shell invocation run its script from stdin (not a literal `-c` string)?"""
+    if " " in shell_word:
+        args = shell_word.split()[1:] + args
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--" or not arg.startswith("-") or arg == "-":
+            return True
+        if arg.startswith("--"):
+            index += 1
+            continue
+        flags = arg[1:]
+        if "c" in flags:
+            script = args[index + 1] if index + 1 < len(args) else ""
+            return not _shell_script_is_inert(script)
+        index += 2 if ("o" in flags or "O" in flags) else 1
+    return True
+
+
 def _runs_shell(opening: str) -> bool:
     """Does any non-inert command in the opening line run a shell on its stdin?"""
 
@@ -2377,16 +2429,7 @@ def _runs_shell(opening: str) -> bool:
                     break
         if shell_at is None:
             return False
-        # `bash -c STRING` takes its script from the argument; the document is stdin.
-        args = words[shell_at + 1 :]
-        if " " in words[shell_at]:
-            args = words[shell_at].split()[1:] + args
-        for arg in args:
-            if arg == "--":
-                break
-            if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
-                return False
-        return True
+        return _shell_executes_stdin(words[shell_at], words[shell_at + 1 :])
 
     segment: list[tuple[str, str]] = []
     for kind, text in _shell_tokens(opening):
@@ -2519,145 +2562,219 @@ def _command_segments(code: str):
     yield code[start:]
 
 
-def _shell_pipelines(opening: str) -> list[list[tuple[int, int]]]:
-    """Command segments of `opening`, grouped by pipeline, as character spans.
+def _shell_command_tree(opening: str) -> list[list[tuple[int, int, list | None, bool]]]:
+    """`opening` parsed into pipelines of commands, nested for `{ }` / `( )` / `$( )`.
 
-    A heredoc belongs to the command that owns its redirect, not to the whole line:
-    `cat <<'DOC'; "bash" -c true` feeds `cat` a literal document that the later shell
-    never reads. Grouping on `|` keeps a pipeline like `cat <<'EOF' | bash` scannable
-    as shell input while a sibling command's shell never claims the earlier document.
+    Each command is `(start, end, inner, propagates)`: `inner` is the nested pipeline
+    list of a group (otherwise None), and `propagates` is True when the group's stdout
+    feeds its own pipeline (`{ }`, `( )`) rather than being captured as a word (`$( )`).
+    A here-document belongs to the command whose redirect it is, so ownership resolves
+    against commands, not physical lines.
     """
-    separators: list[tuple[int, int, str]] = []
-    i = 0
     n = len(opening)
-    paren_depth = 0
-    brace_depth = 0
-    while i < n:
-        ch = opening[i]
-        if ch == "'":
-            i += 1
-            while i < n and opening[i] != "'":
-                i += 1
-            i += 1
-            continue
-        if ch == "$" and i + 1 < n and opening[i + 1] == "'":
-            i += 2
-            while i < n:
-                if opening[i] == "\\" and i + 1 < n:
-                    i += 2
+
+    def skip_quoted(j: int) -> int:
+        ch = opening[j]
+        if ch == "\\":
+            return j + 2 if j + 1 < n else j + 1
+        if ch == "$" and j + 1 < n and opening[j + 1] == "'":
+            j += 2
+            while j < n:
+                if opening[j] == "\\" and j + 1 < n:
+                    j += 2
                     continue
-                if opening[i] == "'":
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == '"':
-            i += 1
-            while i < n:
-                if opening[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if opening[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if ch == "(":
-            paren_depth += 1
-            i += 1
-            continue
-        if ch == ")":
-            if paren_depth:
-                paren_depth -= 1
-            i += 1
-            continue
-        if ch == "{":
-            if (i == 0 or opening[i - 1] in " \t;&|(") and i + 1 < n and opening[i + 1] in " \t\n":
-                brace_depth += 1
-            i += 1
-            continue
-        if ch == "}":
-            if (
-                brace_depth
-                and (i == 0 or opening[i - 1] in " \t;")
-                and (i + 1 == n or opening[i + 1] in " \t;|&)")
-            ):
-                brace_depth -= 1
-            i += 1
-            continue
-        if paren_depth or brace_depth:
-            i += 1
-            continue
-        if ch in "<>":
-            op = ch
-            i += 1
-            if i < n and opening[i] == ch:
-                op += opening[i]
-                i += 1
-            if op == "<<" and i < n and opening[i] in "-<":
-                i += 1
-            if op == ">" and i < n and opening[i] == "|":
-                i += 1
-            if i < n and opening[i] == "&":
-                j = i + 1
-                if j < n and (opening[j].isdigit() or opening[j] == "-"):
+                if opening[j] == "'":
+                    return j + 1
+                j += 1
+            return j
+        j += 1
+        while j < n:
+            if ch == '"' and opening[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if opening[j] == ch:
+                return j + 1
+            j += 1
+        return j
+
+    def skip_nested(j: int) -> int:
+        depth = 0
+        while j < n:
+            ch = opening[j]
+            if ch in "'\"`\\":
+                j = skip_quoted(j)
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+
+    def skip_braced(j: int) -> int:
+        depth = 0
+        while j < n:
+            if opening[j] == "{":
+                depth += 1
+            elif opening[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+
+    def scan_simple(j: int) -> int:
+        while j < n:
+            ch = opening[j]
+            if ch in "'\"`\\":
+                j = skip_quoted(j)
+                continue
+            if ch == "$" and j + 1 < n and opening[j + 1] == "(":
+                j = skip_nested(j + 1)
+                continue
+            if ch == "$" and j + 1 < n and opening[j + 1] == "{":
+                j = skip_braced(j + 1)
+                continue
+            if ch in "<>":
+                j += 1
+                if j < n and opening[j] == ch:
                     j += 1
-                    while j < n and opening[j].isdigit():
+                if opening[j - 2 : j] == "<<" and j < n and opening[j] in "-<":
+                    j += 1
+                if opening[j - 1] == ">" and j < n and opening[j] == "|":
+                    j += 1
+                if j < n and opening[j] == "&":
+                    k = j + 1
+                    if k < n and (opening[k].isdigit() or opening[k] == "-"):
+                        k += 1
+                        while k < n and opening[k].isdigit():
+                            k += 1
+                        j = k
+                    else:
                         j += 1
-                    i = j
+                continue
+            if opening.startswith("&>>", j):
+                j += 3
+                continue
+            if opening.startswith("&>", j):
+                j += 2
+                continue
+            if ch in ";&|)":
+                break
+            if ch == "}" and (j == 0 or opening[j - 1] in " \t;"):
+                break
+            j += 1
+        return j
+
+    def parse_pipeline(j: int) -> tuple[list[tuple[int, int, list | None, bool]], int]:
+        commands: list[tuple[int, int, list | None, bool]] = []
+        command, j = parse_command(j)
+        if command[1] <= command[0]:
+            return commands, j
+        commands.append(command)
+        while True:
+            k = j
+            while k < n and opening[k] in " \t":
+                k += 1
+            if k < n and opening[k] == "|" and not opening.startswith("||", k):
+                k += 1
+                if k < n and opening[k] == "&":
+                    k += 1
+                command, j = parse_command(k)
+                if command[1] <= command[0]:
+                    break
+                commands.append(command)
+                continue
+            j = k
+            break
+        return commands, j
+
+    def parse_command(j: int) -> tuple[tuple[int, int, list | None, bool], int]:
+        while j < n and opening[j] in " \t\n":
+            j += 1
+        start = j
+        if j < n and opening[j] == "{" and (j + 1 == n or opening[j + 1] in " \t\n"):
+            inner, after, closed = parse_list(j + 1, "}")
+            if closed:
+                end = scan_simple(after)
+                return (start, end, inner, True), end
+        if (
+            j < n
+            and opening[j] in "($"
+            and (opening[j] == "(" or (j + 1 < n and opening[j + 1] == "("))
+        ):
+            offset = 1 if opening[j] == "(" else 2
+            inner, after, closed = parse_list(j + offset, ")")
+            if closed:
+                end = scan_simple(after)
+                return (start, end, inner, opening[j] == "("), end
+        end = scan_simple(start)
+        return (start, end, None, False), end
+
+    def parse_list(j: int, closer: str | None) -> tuple[list[list[tuple]], int, bool]:
+        pipelines: list[list[tuple]] = []
+        while True:
+            while j < n and opening[j] in " \t\n":
+                j += 1
+            if j >= n:
+                return pipelines, j, closer is None
+            if closer and opening[j] == closer:
+                return pipelines, j + 1, True
+            if opening[j] in ";&|})":
+                if opening.startswith("&&", j) or opening.startswith("||", j):
+                    j += 2
                 else:
-                    i += 1
-            continue
-        if opening.startswith("&>>", i):
-            i += 3
-            continue
-        if opening.startswith("&>", i):
-            i += 2
-            continue
-        if opening.startswith("&&", i) or opening.startswith("||", i):
-            separators.append((i, i + 2, opening[i : i + 2]))
-            i += 2
-            continue
-        if opening.startswith("|&", i):
-            separators.append((i, i + 2, "|"))
-            i += 2
-            continue
-        if ch in ";&|":
-            separators.append((i, i + 1, ch))
-            i += 1
-            continue
-        i += 1
-    pipelines: list[list[tuple[int, int]]] = []
-    pipeline: list[tuple[int, int]] = []
-    start = 0
-    for begin, end, sep in separators:
-        pipeline.append((start, begin))
-        start = end
-        if sep == "|":
-            continue
-        pipelines.append(pipeline)
-        pipeline = []
-    pipeline.append((start, n))
-    pipelines.append(pipeline)
-    return pipelines
+                    j += 1
+                continue
+            pipeline, after = parse_pipeline(j)
+            if after <= j:
+                j += 1
+                continue
+            if pipeline:
+                pipelines.append(pipeline)
+            j = after
+
+    return parse_list(0, None)[0]
 
 
-def _document_executes_as_shell(
-    opening: str, pipelines: list[list[tuple[int, int]]], at: int
-) -> bool:
-    """Does the pipeline owning the redirect at `at` run its document through a shell?
+def _document_executes_as_shell(opening: str, tree: list, at: int) -> bool:
+    """Does the here-document at `at` run as shell under the command owning its redirect?
 
-    Only the command owning the redirect and the stages downstream of it can receive
-    the document; a shell upstream (`bash -c true | cat <<'DOC'`) never reads it.
+    Only the command owning the redirect and the stages downstream of it in the same
+    pipeline receive the document; a sibling command, an upstream stage
+    (`bash -c true | cat <<'DOC'`), or a group whose redirect belongs to another
+    command never claims it.
     """
-    for pipeline in pipelines:
-        owners = [index for index, (start, end) in enumerate(pipeline) if start <= at < end]
-        if not owners:
-            continue
-        return any(_runs_shell(opening[start:end]) for start, end in pipeline[owners[0] :])
+
+    def locate(pipelines):
+        for pipeline in pipelines:
+            for index, (start, end, inner, _) in enumerate(pipeline):
+                if not start <= at < end:
+                    continue
+                if inner is not None:
+                    nested = locate(inner)
+                    if nested is not None:
+                        return [(pipeline, index), *nested]
+                return [(pipeline, index)]
+        return None
+
+    path = locate(tree)
+    if path is None:
+        return False
+    pipeline, index = path[-1]
+    start, end, _, _ = pipeline[index]
+    if _runs_shell(opening[start:end]):
+        return True
+    chain = [path[-1], *list(reversed(path[:-1]))]
+    for level, (level_pipeline, level_index) in enumerate(chain):
+        command = level_pipeline[level_index]
+        if level and not command[3]:
+            break
+        for start_after, end_after, _, _ in level_pipeline[level_index + 1 :]:
+            if _runs_shell(opening[start_after:end_after]):
+                return True
     return False
 
 
@@ -2681,12 +2798,12 @@ def _logical_shell_lines(script: str) -> list[str]:
                 line += "\n" + following
         result.append(line)
         opening = line[:cut]
-        pipelines = _shell_pipelines(opening)
+        tree = _shell_command_tree(opening)
         for match in _HEREDOC.finditer(opening):
             word = match[2]
             if word is None:
                 continue
-            shell = _document_executes_as_shell(opening, pipelines, match.start())
+            shell = _document_executes_as_shell(opening, tree, match.start())
             delim, quoted = re.subn(_SHELL_LITERAL, _delimiter_literal, word, flags=re.DOTALL)
             bodies: list[str] = []
             consumed = 0
@@ -3172,6 +3289,31 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         ),
         (
             "      - run: |\n          bash -c true <<'DOC' | cat\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          ( cat <<'DOC'; bash )\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          {{ cat <<'DOC'; bash; }}\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash -c true\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash -c 'bash'\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'EOF' | xargs -d '\\n' -I{{}} bash -c '{{}}'\n"
+            "          {command}\n          EOF",
+            True,
+        ),
+        (
+            "      - run: |\n          cat >| bash <<'DOC'\n          {command}\n          DOC",
             False,
         ),
     ],
