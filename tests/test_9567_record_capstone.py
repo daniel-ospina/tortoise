@@ -33,10 +33,14 @@ skip.
   `TORTOISE_RECORD_BACKUP_DSN` + the R2 key, which a lane cannot supply
   (tracked on #11193). It is recorded as `hosted leg NEVER-RUN`, never as a green
   this file did not run (#9567 comment 6690574287 §4).
-* **D9's POOLER leg** — `test_D9_…` measures the direct connection (both
-  directions, with its falsifier). The transaction-mode pooler (`:6543`) leg
-  needs a pooler DSN no lane can supply and stays `NOT MEASURED` awaiting that
-  operator credential.
+* **D9's HOSTED pooler leg** — `test_D9_pooler_…` measures a REAL
+  transaction-mode pooler (`pool_mode=transaction`, `default_pool_size=1`),
+  which it stands up itself with PgBouncer when `TEST_RECORD_POOLER_URI` is
+  unset, so the leg runs on CI rather than skipping. What is NOT here is the
+  same assertions against the **hosted** Supabase `:6543` endpoint: that needs
+  the deployment's pooler credential, which a lane cannot supply. It is
+  recorded as `hosted pooler NEVER-RUN`, never as a green this file did not
+  run.
 """
 
 from __future__ import annotations
@@ -44,12 +48,15 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
+import time
 import uuid
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +95,56 @@ RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 #: `dsn_var: TEST_RECORD_SCRATCH_URI`). It cannot be the record itself: the drill
 #: refuses a scratch target that resolves to the source (`refuse_same_database`).
 SCRATCH_DB_ENV = "TEST_RECORD_SCRATCH_URI"
+
+#: A TRANSACTION-MODE POOLER in front of the record (D9 G1, #11477). When set,
+#: the D9-pooler leg drives THESE credentials and asserts no pooler mode; when
+#: unset, the leg stands a REAL PgBouncer transaction-mode pooler up against the
+#: armed record itself — a D9 that passes on a direct connection is measuring the
+#: wrong thing, and a leg that skips is measuring nothing.
+POOLER_DB_ENV = "TEST_RECORD_POOLER_URI"
+
+#: PgBouncer image candidates, mirror first and upstream second — the same
+#: two-step resolution `CLIENT_IMAGES` uses (#7867): a warm daemon serves every
+#: candidate without a registry call, and only a cold one pulls.
+POOLER_IMAGES = (
+    "mirror.gcr.io/edoburu/pgbouncer:v1.26.2-p0",
+    "edoburu/pgbouncer:v1.26.2-p0",
+)
+
+#: Seconds the locally provisioned pooler may take to accept a connection.
+_POOLER_READY_TIMEOUT_S = 30
+
+#: How many times the locally provisioned pooler re-allocates its loopback port
+#: before failing the leg. A free-port probe is not a reservation: on a shared
+#: runner another job can claim the port between `_free_loopback_port()` and
+#: PgBouncer's own bind (#6673), so a confirmed collision retries with a fresh
+#: port instead of failing a tenancy assertion on a port racing another job.
+_POOLER_PORT_ATTEMPTS = 5
+
+#: What Docker/PgBouncer say when the listen address is already held — the
+#: confirmed collision that justifies another attempt (matched case-insensitively).
+#: Measured against PgBouncer 1.26.2: a held loopback port logs
+#: `WARNING cannot listen on 127.0.0.1:<port>: bind(): Address in use` followed by
+#: `FATAL failed to listen on any address in listen_addr list`.
+_POOLER_PORT_COLLISION_MARKERS = (
+    "address in use",
+    "address already in use",
+    "cannot listen on",
+    "failed to listen",
+    "could not bind",
+    "port is already allocated",
+)
+
+#: How many unscoped clients may be tried before concluding the pooler never
+#: multiplexed the scoped transaction onto a reused backend. A provisioned
+#: pooler (`default_pool_size=1`) matches on the first try; a supplied one with
+#: more backends needs a few, and never matching is a FAIL, not a pass.
+_POOLER_BACKEND_PROBE_ATTEMPTS = 20
+
+#: Length of the throwaway loopback credential the locally provisioned pooler is
+#: handed. It lives only in this test's tmpdir and in the disposable record
+#: server's role, is never a deployment credential, and never reaches argv.
+_POOLER_SECRET_LEN = 24
 
 #: The image whose client binaries carry the drill when the runner has none.
 #: Measured 2026-11-06: `pg_dump (PostgreSQL) 16.15` inside `postgres:16` — so
@@ -2258,6 +2315,39 @@ def _app_conn(dsn: str):
     return psycopg2.connect(_app_role_dsn(dsn))
 
 
+def _seed_foreign_tenant(conn, tag: str) -> tuple[str, str]:
+    """Seed org B with one point (and the identity row its composite FK needs).
+
+    Two tenants must hold rows for a cross-tenant read to mean anything: a
+    zero-row read against an EMPTY table is not a boundary. The identity row is
+    seeded in the same breath so a cross-tenant INSERT is refused by the POLICY
+    alone — a missing FK target would refuse it for the wrong reason.
+    """
+    org_b, graph_b = f"org-9567-other-{tag}", f"graph-9567-other-{tag}"
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO public.organizations (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+            (org_b, org_b),
+        )
+        cur.execute(
+            "INSERT INTO public.graphs (id, org_id, name) "
+            "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+            (graph_b, org_b, graph_b),
+        )
+        cur.execute(
+            "INSERT INTO public.node_identity (org_id, graph_id, "
+            "node_label, node_key) VALUES (%s, %s, 'Point', %s) "
+            "ON CONFLICT DO NOTHING",
+            (org_b, graph_b, f"p-{tag}"),
+        )
+        cur.execute(
+            "INSERT INTO public.point (org_id, graph_id, node_key, id, "
+            "content) VALUES (%s, %s, %s, %s, %s)",
+            (org_b, graph_b, f"p-{tag}", f"p-{tag}", "tenant B's claim"),
+        )
+    return org_b, graph_b
+
+
 def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(armed):
     """D9: both directions, as the owner's G8/D9 note requires.
 
@@ -2271,32 +2361,7 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
     """
     org_a = armed.tenant[0]
     tag = uuid.uuid4().hex[:8]
-    org_b, graph_b = f"org-9567-other-{tag}", f"graph-9567-other-{tag}"
-    with armed.conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO public.organizations (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-            (org_b, org_b),
-        )
-        cur.execute(
-            "INSERT INTO public.graphs (id, org_id, name) "
-            "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-            (graph_b, org_b, graph_b),
-        )
-        # The identity row the point's composite FK points at. Seeded so the
-        # cross-tenant INSERT below can be refused by the POLICY alone — a
-        # missing FK target would refuse it for the wrong reason and the two
-        # are indistinguishable in a caught error.
-        cur.execute(
-            "INSERT INTO public.node_identity (org_id, graph_id, "
-            "node_label, node_key) VALUES (%s, %s, 'Point', %s) "
-            "ON CONFLICT DO NOTHING",
-            (org_b, graph_b, f"p-{tag}"),
-        )
-        cur.execute(
-            "INSERT INTO public.point (org_id, graph_id, node_key, id, "
-            "content) VALUES (%s, %s, %s, %s, %s)",
-            (org_b, graph_b, f"p-{tag}", f"p-{tag}", "tenant B's claim"),
-        )
+    org_b, graph_b = _seed_foreign_tenant(armed.conn, tag)
 
     insert_binding = (
         "INSERT INTO public.source_edit_binding (org_id, graph_id, edit_key, digest, owner_id) "
@@ -2359,6 +2424,409 @@ def test_D9_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(arm
             "the cross-tenant write was refused for the wrong reason: "
             f"{exc.value!r} (pgcode={getattr(exc.value, 'pgcode', None)!r})"
         )
+        conn.rollback()
+    finally:
+        conn.close()
+
+
+def _pooler_image() -> str:
+    """Resolve the PgBouncer image: local presence first, then a pull per candidate.
+
+    The same two-pass resolution `_client_image` uses for the D8 drill (#7867):
+    a warm daemon serves every candidate without a registry call, and only a
+    cold one pulls — mirror first, upstream second. A failure here is a RED, not
+    a skip: the leg's subject is the pooler, so silently falling back to the
+    direct DSN would measure the wrong thing (D9's G1).
+    """
+    for candidate in POOLER_IMAGES:
+        if subprocess.run(
+            ["docker", "image", "inspect", candidate], capture_output=True
+        ).returncode == 0:
+            return candidate
+    for candidate in POOLER_IMAGES:
+        if subprocess.run(["docker", "pull", candidate], capture_output=True).returncode == 0:
+            return candidate
+    raise AssertionError(
+        f"no PgBouncer image could be resolved from {POOLER_IMAGES!r} — the "
+        "D9-pooler leg needs a REAL transaction-mode pooler in front of the "
+        "record (G1). A D9 measured on a direct connection, or a leg that "
+        "skipped, certifies nothing here")
+
+
+def _free_loopback_port() -> int:
+    """An ephemeral loopback port for the throwaway pooler (#6673: never fixed).
+
+    Only a hint: the socket closes as this returns, so the caller must retry on a
+    confirmed bind collision rather than treat the port as reserved.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _container_running(name: str) -> bool:
+    """Whether Docker still reports the named container as running."""
+    state = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Running}}", name],
+        capture_output=True, text=True)
+    return state.returncode == 0 and state.stdout.strip() == "true"
+
+
+def _container_logs(name: str) -> str:
+    """The container's combined stdout/stderr (empty when it is gone)."""
+    logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
+    return "\n".join(part for part in (logs.stdout, logs.stderr) if part).strip()
+
+
+def _ports_collided(text: str) -> bool:
+    """True when Docker/PgBouncer reported the listen address already held."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _POOLER_PORT_COLLISION_MARKERS)
+
+
+@dataclass
+class Pooler:
+    """One transaction-mode pooler in front of the armed record (D9 G1)."""
+
+    dsn: str = field(repr=False)  # the APPLICATION role, reached through the pooler
+    admin_dsn: str | None = field(repr=False)  # the pooler's admin console
+    provisioned: bool  # True when THIS fixture stood the pooler up
+    label: str
+
+
+@pytest.fixture()
+def pooler(armed):
+    """A REAL transaction-mode pooler, or the supplied `TEST_RECORD_POOLER_URI`.
+
+    G1's reason (#9567): session-scoped state is unsafe across transactions
+    in transaction pooling. The deployed
+    posture is `set_config('app.current_org_id', $1, true)` (transaction-local,
+    #9554 §3), which is mode-independent; this fixture is what MEASURES that on
+    a pooler instead of on a direct connection.
+
+    No pooler DSN is available to a lane, so the fixture provisions a real
+    PgBouncer (`pool_mode=transaction`, `default_pool_size=1`) against the armed
+    record. That is the mechanism G1 names, not a simulation: one backend
+    connection multiplexed across client transactions.
+    """
+    external = os.environ.get(POOLER_DB_ENV)
+    if external:
+        yield Pooler(dsn=external, admin_dsn=None, provisioned=False,
+                     label="supplied TEST_RECORD_POOLER_URI")
+        return
+
+    from urllib.parse import urlsplit
+
+    import psycopg2
+    from psycopg2 import sql as pgsql
+    from psycopg2.extensions import encrypt_password
+
+    from tests.test_9078_record_written_by_production_path import RECORD_APP_ROLE
+
+    parts = urlsplit(armed.dsn)
+    server_host = parts.hostname or "127.0.0.1"
+    server_port = parts.port or 5432
+    dbname = (parts.path or "/record").lstrip("/") or "record"
+
+    password = uuid.uuid4().hex[:_POOLER_SECRET_LEN]
+    admin_user = f"pgbadmin{uuid.uuid4().hex[:6]}"
+    admin_password = uuid.uuid4().hex[:_POOLER_SECRET_LEN]
+
+    # Role credentials are cluster-wide. Give each run its own login with
+    # inherited app privileges so concurrent runs never rotate a shared password.
+    login = f"record_pooler_{uuid.uuid4().hex}"
+    # SCRAM passthrough requires the exact same verifier (including the salt)
+    # in PostgreSQL and PgBouncer. The console login is local to PgBouncer.
+    login_verifier = encrypt_password(password, login, armed.conn, "scram-sha-256")
+    admin_verifier = encrypt_password(admin_password, admin_user, armed.conn, "scram-sha-256")
+    name: str | None = None
+    workdir: str | None = None
+    try:
+        with armed.conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("CREATE ROLE {} LOGIN INHERIT NOBYPASSRLS PASSWORD {} IN ROLE {}").format(
+                    pgsql.Identifier(login),
+                    pgsql.Literal(login_verifier),
+                    pgsql.Identifier(RECORD_APP_ROLE),
+                )
+            )
+        # Resolve the image BEFORE allocating a port: a cold pull can take
+        # minutes, and holding a port picked beforehand only widens the window
+        # in which another job on the runner can claim it.
+        image = _pooler_image()
+        # A 0700 dir under /tmp, not pytest's tmp_path: the container runs as
+        # the INVOKING uid (`--user`, below — pgbouncer refuses only root), so it
+        # reads the mounted auth file without the file being world-readable. The
+        # credential belongs to the per-run login removed at teardown.
+        workdir = tempfile.mkdtemp(prefix="pgb-11477-")
+        os.chmod(workdir, 0o700)
+        ini = Path(workdir) / "pgbouncer.ini"
+        userlist = Path(workdir) / "userlist.txt"
+        userlist.write_text(
+            f'"{login}" "{login_verifier}"\n'
+            f'"{admin_user}" "{admin_verifier}"\n',
+            encoding="utf-8",
+        )
+        os.chmod(userlist, 0o600)
+
+        listen_port: int | None = None
+        last_logs = ""
+        for _ in range(_POOLER_PORT_ATTEMPTS):
+            attempt_port = _free_loopback_port()
+            ini.write_text(
+                "[databases]\n"
+                f"{dbname} = host={server_host} port={server_port} dbname={dbname}\n\n"
+                "[pgbouncer]\n"
+                "listen_addr = 127.0.0.1\n"
+                f"listen_port = {attempt_port}\n"
+                # An arbitrary non-root uid cannot write the image's default
+                # /var/run/postgresql socket dir; /tmp is world-writable.
+                "unix_socket_dir = /tmp\n"
+                "auth_type = scram-sha-256\n"
+                "auth_file = /etc/pgbouncer/userlist.txt\n"
+                "pool_mode = transaction\n"
+                "default_pool_size = 1\n"
+                "max_client_conn = 20\n"
+                f"admin_users = {admin_user}\n"
+                "ignore_startup_parameters = extra_float_digits\n",
+                encoding="utf-8",
+            )
+            os.chmod(ini, 0o600)
+            attempt_name = f"pgb-11477-{uuid.uuid4().hex[:10]}"
+            start = subprocess.run(
+                [
+                    "docker", "run", "-d", "--name", attempt_name,
+                    "--network", "host",
+                    "--user", f"{os.getuid()}:{os.getgid()}",
+                    "-v", f"{ini}:/etc/pgbouncer/pgbouncer.ini:ro",
+                    "-v", f"{userlist}:/etc/pgbouncer/userlist.txt:ro",
+                    "--entrypoint", "/usr/bin/pgbouncer", image,
+                    "/etc/pgbouncer/pgbouncer.ini",
+                ],
+                capture_output=True, text=True,
+            )
+            if start.returncode != 0:
+                if _ports_collided(start.stderr):
+                    last_logs = start.stderr.strip()
+                    continue
+                raise AssertionError(
+                    "the throwaway PgBouncer would not start — the D9-pooler leg "
+                    f"needs a real transaction-mode pooler, not a skip: "
+                    f"{start.stderr.strip()!r}")
+            name = attempt_name
+
+            attempt_dsn = (f"postgresql://{login}:{password}@127.0.0.1:{attempt_port}"
+                           f"/{dbname}?sslmode=disable")
+            deadline = time.monotonic() + _POOLER_READY_TIMEOUT_S
+            last: Exception | None = None
+            ready = False
+            collided = False
+            while time.monotonic() < deadline:
+                try:
+                    # A bounded probe: a port held by another job's listener that
+                    # accepts TCP but never speaks SQL would otherwise block here
+                    # forever instead of reaching the container-state check.
+                    probe = psycopg2.connect(attempt_dsn, connect_timeout=2)
+                    probe.close()
+                    ready = True
+                    break
+                except Exception as exc:  # pooler still coming up
+                    last = exc
+                # A host-network container fails to bind INSIDE the container:
+                # docker run still returns 0 and PgBouncer exits. Checking the
+                # container state turns a port collision into an immediate retry
+                # instead of a 30 s timeout blamed on the pooler.
+                if not _container_running(name):
+                    last_logs = _container_logs(name)
+                    collided = _ports_collided(last_logs)
+                    break
+                time.sleep(0.25)
+            if ready:
+                listen_port = attempt_port
+                break
+            if name:
+                if not collided:
+                    last_logs = _container_logs(name)
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+                name = None
+            if collided:
+                continue
+            raise AssertionError(
+                "the throwaway PgBouncer never accepted an application-role "
+                f"connection in {_POOLER_READY_TIMEOUT_S}s ({last!r}); "
+                f"logs: {last_logs[-2000:]!r}")
+
+        assert listen_port is not None, (
+            f"the throwaway PgBouncer lost its loopback port to another process "
+            f"on all {_POOLER_PORT_ATTEMPTS} attempts — the D9-pooler leg needs "
+            f"a real transaction-mode pooler, not a skip; last logs: "
+            f"{last_logs[-1000:]!r}")
+        dsn = (f"postgresql://{login}:{password}@127.0.0.1:{listen_port}"
+               f"/{dbname}?sslmode=disable")
+        admin_dsn = (f"postgresql://{admin_user}:{admin_password}@127.0.0.1:{listen_port}"
+                     "/pgbouncer?sslmode=disable")
+
+        yield Pooler(dsn=dsn, admin_dsn=admin_dsn, provisioned=True,
+                     label=f"{image} pool_mode=transaction default_pool_size=1")
+    finally:
+        if name:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        if workdir:
+            shutil.rmtree(workdir, ignore_errors=True)
+        with armed.conn.cursor() as cur:
+            cur.execute(pgsql.SQL("DROP ROLE IF EXISTS {}").format(pgsql.Identifier(login)))
+
+
+def test_D9_pooler_a_cross_tenant_read_is_empty_and_a_cross_tenant_write_is_refused(
+        armed, pooler):
+    """D9 through a TRANSACTION-MODE POOLER — the leg G1 says is the only one.
+
+    The direct half (`test_D9_…` above) proves the policies; this leg proves the
+    SAME boundary when the connection is a transaction-mode pooler, where
+    PgBouncer's feature map lists `SET`/`RESET` as never compatible and a
+    session-scoped setting is either lost (a silent empty read) or carried onto
+    the next tenant's transaction. The posture is `set_config(..., true)` (#9554
+    §3), so both hazards must be absent, and both are asserted:
+
+    * through the pooler, scoped to A: a cross-tenant read returns 0 rows and
+      does not error; A sees its own rows; a cross-tenant write is refused with
+      `42501` by the policy's `WITH CHECK` alone;
+    * on the SAME multiplexed backend, after the scoped transaction commits, a
+      fresh client that installs NO scope carries no tenant GUC and reads 0 of
+      A's rows — the fail-closed direction, not the previous tenant's rows.
+
+    Falsifiers (each observed red, recorded in the artifact):
+
+    * `TENANT_GUC_SQL`'s `set_config(..., true)` → `false` (session-scoped): the
+      session `SET` survives the transaction on the pooled backend and the
+      unscoped client reads tenant A's rows — RED;
+    * the `*_app_tenant` policy's `USING (true)`: the cross-tenant read returns
+      tenant B's row — RED.
+    """
+    import psycopg2
+
+    org_a = armed.tenant[0]
+    tag = uuid.uuid4().hex[:8]
+    org_b, graph_b = _seed_foreign_tenant(armed.conn, tag)
+
+    config: dict[str, str] = {}
+    if pooler.provisioned:
+        admin = psycopg2.connect(pooler.admin_dsn)
+        admin.autocommit = True
+        try:
+            with admin.cursor() as cur:
+                cur.execute("SHOW CONFIG")
+                config = {row[0]: row[1] for row in cur.fetchall()}
+        finally:
+            admin.close()
+        assert config.get("pool_mode") == "transaction", (
+            "the pooler this leg measures is not in TRANSACTION mode — "
+            f"pool_mode={config.get('pool_mode')!r} ({pooler.label}); G1 names "
+            "the transaction-mode pooler, and session mode would let a session "
+            "SET survive and measure nothing")
+        assert config.get("default_pool_size") == "1", (
+            "the throwaway pooler must multiplex ONE backend connection so the "
+            "unscoped client below provably lands on the scoped transaction's "
+            "backend: default_pool_size="
+            f"{config.get('default_pool_size')!r}")
+
+    conn = psycopg2.connect(pooler.dsn)
+    scoped_pid: int | None = None
+    try:
+        cur = rp.scope_connection(conn, org_b)
+        cur.execute(
+            "SELECT id FROM public.point WHERE org_id=%s AND graph_id=%s AND id=%s",
+            (org_b, graph_b, f"p-{tag}"),
+        )
+        assert cur.fetchone() == (f"p-{tag}",), (
+            "through the pooler, tenant B cannot see its freshly seeded point")
+        conn.rollback()
+
+        cur = rp.scope_connection(conn, org_a)
+        cur.execute("SELECT pg_backend_pid()")
+        scoped_pid = int(cur.fetchone()[0])
+
+        cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s", (org_b,))
+        assert int(cur.fetchone()[0]) == 0, (
+            "through the pooler, tenant A read tenant B's point — the tenant "
+            "predicate did not survive the pooler")
+        cur.execute("SELECT count(*) FROM public.point WHERE org_id=%s", (org_a,))
+        assert int(cur.fetchone()[0]) >= 1, (
+            "through the pooler, tenant A cannot see its OWN rows — the scope "
+            "did not take effect, which would make the empty cross-tenant read "
+            "meaningless (G1's silent-empty failure)")
+
+        # ⛔ COMMIT, not rollback: a session-level `SET` is transactional (it is
+        # reverted by a ROLLBACK), so a rollback would hide the very leak this
+        # leg exists to catch. Production's `replay()` commits its scoped
+        # transaction; so does this one.
+        conn.commit()
+
+        # The scoped transaction is over and the backend has been returned to
+        # the pool. `conn` stays OPEN (idle) so a later client can be forced onto
+        # the SAME server connection.
+        #
+        # Backend reuse is a REQUIRED precondition in BOTH branches (supplied
+        # `TEST_RECORD_POOLER_URI` included): without it the no-leak assertions
+        # below could pass on a fresh backend while measuring nothing, and a
+        # misconfigured DIRECT dsn would pass the whole leg while measuring the
+        # connection G1 says certifies nothing. A provisioned pooler has
+        # `default_pool_size=1`, so the first probe matches; a supplied pooler
+        # may have several, so retry until one probe lands on the scoped
+        # backend, and FAIL if none ever does.
+        multiplexed_pid: int | None = None
+        for _ in range(_POOLER_BACKEND_PROBE_ATTEMPTS):
+            unscoped = psycopg2.connect(pooler.dsn)
+            try:
+                with unscoped.cursor() as fresh:
+                    fresh.execute(
+                        "SELECT pg_backend_pid(), current_setting('app.current_org_id', true)")
+                    fresh_pid, carried = fresh.fetchone()
+                    assert carried in (None, ""), (
+                        "the pooled backend carried a tenant GUC across transactions: "
+                        f"app.current_org_id={carried!r} on a client that installed no "
+                        "scope — a session SET, or a pooler that kept session state, "
+                        "would hand the next tenant the previous one's rows")
+                    fresh.execute(
+                        "SELECT count(*) FROM public.point WHERE org_id=%s", (org_a,))
+                    leaked = int(fresh.fetchone()[0])
+                    assert leaked == 0, (
+                        "an UNSCOPED client on the pooled backend read "
+                        f"{leaked} of tenant A's rows — the previous transaction's "
+                        "tenant scope survived on the multiplexed connection")
+                unscoped.rollback()
+            finally:
+                unscoped.close()
+            if int(fresh_pid) == scoped_pid:
+                multiplexed_pid = int(fresh_pid)
+                break
+
+        assert multiplexed_pid is not None, (
+            "no unscoped client landed on the scoped transaction's backend "
+            f"({scoped_pid}) in {_POOLER_BACKEND_PROBE_ATTEMPTS} tries — the "
+            "pooler never multiplexed a transaction onto a reused backend, so the "
+            "no-leak direction was measured on a fresh session only (is this DSN "
+            "a transaction-mode pooler?)")
+
+        # The write direction, on a fresh scoped transaction: own-tenant insert
+        # succeeds and reads back; the cross-tenant INSERT is refused by the
+        # policy's WITH CHECK alone (every FK target for B exists).
+        cur = rp.scope_connection(conn, org_a)
+        insert_binding = (
+            "INSERT INTO public.source_edit_binding "
+            "(org_id, graph_id, edit_key, digest, owner_id) "
+            "VALUES (%s, %s, %s, %s, %s)"
+        )
+        cur.execute(insert_binding, (*armed.tenant, tag, tag, "own"))
+        cur.execute(
+            "SELECT owner_id FROM public.source_edit_binding WHERE edit_key=%s", (tag,))
+        assert cur.fetchall() == [("own",)]
+        with pytest.raises(Exception) as refused:
+            cur.execute(insert_binding, (org_b, graph_b, tag + "-new", tag, "wrong"))
+        assert getattr(refused.value, "pgcode", None) == "42501", (
+            "the cross-tenant write through the pooler was refused for the wrong "
+            f"reason: {refused.value!r} "
+            f"(pgcode={getattr(refused.value, 'pgcode', None)!r})")
         conn.rollback()
     finally:
         conn.close()
