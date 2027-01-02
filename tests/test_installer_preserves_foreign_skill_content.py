@@ -2373,3 +2373,18 @@ def test_stale_takeover_failure_and_omitted_allowed_tools_refusal(tmp_path):
     assert _snap(skills5, ignore={claim5.name}) == snap5_before
     assert f"pid={mf5['pid']}\n" in (skills5 / ".tortoise-skills.pending").read_text(
         encoding="utf-8")
+
+
+def test_installer_refuses_aider(tmp_path):
+    installer = _patched_installer(tmp_path, tmp_path.as_uri())
+    project = tmp_path / "project"
+    project.mkdir()
+    result = subprocess.run(
+        ["bash", str(installer), "--harness", "aider"],
+        cwd=project, env={**os.environ, "HOME": str(tmp_path)},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 2
+    assert "Unknown harness" in result.stderr + result.stdout
+    assert not (project / ".aider").exists()
+    assert not (tmp_path / ".aider").exists()

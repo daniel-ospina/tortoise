@@ -141,9 +141,9 @@ def test_oauth_signup_failure_logging_is_structured_and_non_pii(
     sid = str(uuid4())
     hosted_api.app.dependency_overrides[get_current_user] = lambda: {
         "user_id": USER, "session_id": sid, "email": "private@example.com"}
-    with caplog.at_level("INFO"):
+    with caplog.at_level("DEBUG", logger=hosted_api._logger.name):
         assert client.post(OAUTH).status_code == 204  # no receipt
-    assert "reason=no_receipt" in caplog.text
+    assert [r.levelname for r in caplog.records if "reason=no_receipt" in r.getMessage()] == ["DEBUG"]
     assert "private@example.com" not in caplog.text
     assert sid not in caplog.text
 

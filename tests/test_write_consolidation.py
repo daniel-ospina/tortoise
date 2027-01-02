@@ -778,3 +778,91 @@ class TestMcpHandlers:
         # #15674: `uses` is an alias of `access(read)`; the stored edge and the
         # receipt name the canonical predicate, not a competing `:uses` edge.
         assert r["edge"]["relation"] == "access"
+
+
+@pytest.fixture
+def factory_patched_sdk(sdk, monkeypatch):
+    monkeypatch.setattr("tortoise.sdk.TortoiseSDK", lambda *a, **kw: sdk)
+    return sdk
+
+
+def test_effective_direction_with_sdk_factory(factory_patched_sdk):
+    assert factory_patched_sdk._effective_direction("IMPL", None, "related") == "-"
+
+
+def test_get_entity_echo_with_sdk_factory(factory_patched_sdk, monkeypatch):
+    sdk = factory_patched_sdk
+    value = [{"key": "written"}]
+    monkeypatch.setattr(sdk._get_proj(), "_resolve_entity", lambda *a, **kw: [
+        {"label": "Source", "properties": {"id": "source", "chunks": value}},
+    ])
+    assert sdk._get_entity("source", _echo_written={"chunks": [{"key": "written"}]})["chunks"] == value
+
+
+def test_source_noop_with_sdk_factory(factory_patched_sdk):
+    sdk = factory_patched_sdk
+    assert sdk._source_payload_is_noop({"topics": ["topic"]}, {"topics": ["topic"]})
+    assert sdk._same_journal_value({"topics": ["topic"]}, {"topics": ["topic"]})
+
+
+def test_poll_retention_with_sdk_factory(factory_patched_sdk, monkeypatch):
+    from unittest.mock import Mock
+
+    from tortoise import event_store, monitoring
+
+    sdk = factory_patched_sdk
+    purge_expired = Mock()
+    purge_overflow = Mock()
+    monkeypatch.setattr(type(sdk), "_EVENT_PURGE_LAST", float("-inf"))
+    monkeypatch.setattr(monitoring, "event_retention_interval", lambda: float("inf"))
+    monkeypatch.setattr(event_store, "purge_expired", purge_expired)
+    monkeypatch.setattr(event_store, "purge_overflow", purge_overflow)
+
+    class DerivedSDK(type(sdk)):
+        pass
+
+    DerivedSDK.__new__(DerivedSDK)._maybe_purge_events(None)
+    purge_expired.assert_called_once()
+    assert sdk.poll_events()["events"] == []
+    type(sdk)._maybe_purge_events(object(), None)
+    purge_expired.assert_called_once()
+    purge_overflow.assert_called_once()
+
+
+def test_sdk_methods_do_not_reference_module_class_attributes():
+    import ast
+    from pathlib import Path
+
+    class ExecutableAttributes(ast.NodeVisitor):
+        def __init__(self):
+            self.references = []
+
+        def visit_AnnAssign(self, node):
+            self.visit(node.target)
+            if node.value is not None:
+                self.visit(node.value)
+
+        def visit_FunctionDef(self, node):
+            for expression in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
+                if expression is not None:
+                    self.visit(expression)
+            for statement in node.body:
+                self.visit(statement)
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Attribute(self, node):
+            if isinstance(node.value, ast.Name) and node.value.id == "TortoiseSDK":
+                self.references.append((node.lineno, node.attr))
+            self.generic_visit(node)
+
+    source = Path(__file__).resolve().parents[1] / "tortoise" / "sdk.py"
+    sdk_class = next(
+        node for node in ast.parse(source.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ClassDef) and node.name == "TortoiseSDK"
+    )
+    visitor = ExecutableAttributes()
+    for method in sdk_class.body:
+        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visitor.visit(method)
+    assert visitor.references == []
