@@ -125,7 +125,7 @@ A key that exists **only** in the registry (absent from Supabase) must get
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" \
   https://api.premiselabs.co/v1/team \
-  -H "Authorization: Bearer tt_ffffffffffffffffffffffffffffffff"
+  -H "Authorization: Bearer tt_invalid"
 ```
 
 ✅ **Expect:** `401` on REST (and the same key → `401` on the MCP endpoint, §3.2 shape).

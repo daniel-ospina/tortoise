@@ -597,3 +597,31 @@ def test_aider_is_instructions_only_with_no_mcp_config(tmp_path, isolated_home):
                                         uninstall=True)
     assert not uninstall.refusals
     assert harness_onboard.BEGIN_MARK not in conventions.read_text(encoding="utf-8")
+
+
+def test_harness_alias_parity():
+    assert harness_onboard.HARNESS_ALIASES == mcp_selfcheck.HARNESS_ALIASES
+    for alias, canonical in mcp_selfcheck.HARNESS_ALIASES.items():
+        assert harness_onboard.canonical_harness(alias) == canonical
+        assert mcp_selfcheck.canonical_harness(alias) == canonical
+
+
+def test_alias_inactive_layers(tmp_path, monkeypatch):
+    paths = mcp_selfcheck.HARNESS_CONFIG_PATHS
+    monkeypatch.setitem(paths, "copilot", (*paths["copilot"], "unused.json"))
+    assert mcp_selfcheck.inactive_layers("github-copilot", tmp_path) == ("unused.json",)
+
+
+def test_alias_tier_origin(isolated_home):
+    user = isolated_home / ".copilot/mcp-config.json"
+    assert mcp_selfcheck.tier_origin("copilot-cli", str(user)) == f"inherited from {user}"
+
+
+def test_copilot_static_check_prefers_project_over_user(tmp_path, isolated_home):
+    project = _project(tmp_path)
+    user = isolated_home / ".copilot/mcp-config.json"
+    assert harness_onboard.write_config("copilot", project, url=MCP_URL).wrote == [str(user)]
+    workspace = project / ".mcp.json"
+    workspace.write_bytes(user.read_bytes())
+    verdict = mcp_selfcheck.classify("copilot", project_dir=project)
+    assert verdict.source == str(workspace)
