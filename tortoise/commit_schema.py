@@ -1552,7 +1552,7 @@ def commit_ingest_charge_bytes(payload) -> int:
     the event loop.
 
     ⛔ THE PAYLOAD TERM CAN NEVER BE ``0``. ``model_dump_json`` RAISES on a value
-    it cannot render as UTF-8 — a lone surrogate (``"\ud800"``, carried as a
+    it cannot render as UTF-8 — a lone surrogate (``"\\ud800"``, carried as a
     JSON escape by any body and accepted by the schema) does it, and the field
     carrying it need not be one the request is charged for: ``telemetry``'s
     free-form strings are excluded from ``canonical_payload`` and are never
