@@ -5475,7 +5475,9 @@ def _shape_arg_edge_record(
         return None
     if predicate in _SKOS_EXCLUDED_RELS or direction == "-":
         return None
-    if (predicate not in _ARGUMENT_PREDICATES
+    # Structural readers already filter by relation type; the label is display data.
+    if (edge_class != "structural"
+            and predicate not in _ARGUMENT_PREDICATES
             and predicate not in _STRUCTURAL_BUSINESS_PREDICATES):
         return None
     klass = edge_class or (

@@ -78,6 +78,20 @@ def _seed_decision(sdk: TortoiseSDK) -> dict[str, str]:
     sdk.link_entities("consideredIn", opt_a, dec)
     sdk.link_entities("consideredIn", opt_b, dec)
     sdk.link_entities("addresses", opt_a, goal, direction="->")
+    # Seed a stored structural edge. The SDK routes new dependsOn links
+    # through a coherence operator.
+    sdk._emit_event(
+        "DirectEdgeCreated", id=f"{opt_a}->{opt_b}:dependsOn",
+        src=opt_a, tgt=opt_b, edge_type="dependsOn",
+        source_label="Object", target_label="Object",
+        label="requiresApproval", direction="->",
+    )
+    with _live_write_scope("test_18042_structural_edge"):
+        sdk._get_proj().g.query(
+            "MATCH (a:Object {id:$src}), (b:Object {id:$tgt}) "
+            "CREATE (a)-[:dependsOn {label:'requiresApproval', direction:'->'}]->(b)",
+            params={"src": opt_a, "tgt": opt_b},
+        )
     claim = sdk.create_entity("point", "Evicted criteria stay authoritative", status="live")["node"]["id"]
     sdk._set_point_baseline(claim, 9.0, 1.0, source="set-by-author")
     op_sup = sdk.link_entities("supports", claim, opt_a, operator=True, direction="->")
@@ -122,6 +136,20 @@ def _topology(graph: dict) -> dict:
     }
 
 
+def _assert_custom_structural_link(graph, ids):
+    links = [
+        e for e in graph["edges"]
+        if e["from_id"] == ids["opt_a"] and e["to_id"] == ids["opt_b"]
+        and e["mechanism"] == "dependsOn"
+    ]
+    assert len(links) == 1
+    edge = links[0]
+    assert edge["predicate"] == "requiresApproval"
+    assert edge["edge_class"] == "structural"
+    assert edge["direction"] == "->"
+    assert edge["argument_weight"] == 0
+
+
 def test_evicted_decision_graph_faults_in_from_the_record(journal_sdk, monkeypatch):
     sdk = journal_sdk
     ids = _seed_decision(sdk)
@@ -130,6 +158,7 @@ def test_evicted_decision_graph_faults_in_from_the_record(journal_sdk, monkeypat
     healthy = decision_argument_graph(sdk, ids["decision"])
     assert set(_topology(healthy)["options"]) == {ids["opt_a"], ids["opt_b"]}
     assert healthy.get("residency") is None
+    _assert_custom_structural_link(healthy, ids)
 
     # The eviction that produced the hollow decision: options, criterion,
     # operators and goal all gone from the hot cache; the decision Event stays.
@@ -280,7 +309,7 @@ def test_record_relation_failure_after_option_hydration_is_not_a_hollow_success(
 
     class _RelationFailingCursor(_FakePgCursor):
         def execute(self, sql, params=()):
-            if "FROM public.relation" in " ".join(sql.split()):
+            if "AND (src_key = ANY(%s) OR tgt_key = ANY(%s))" in " ".join(sql.split()):
                 raise RuntimeError("relation read failed")
             return super().execute(sql, params)
 
@@ -1022,6 +1051,7 @@ def test_postgres_record_decision_graph_fault_in(tmp_path, monkeypatch):
             assert {o["option_id"] for o in healthy["options"]} == {
                 ids["opt_a"], ids["opt_b"],
             }
+            _assert_custom_structural_link(healthy, ids)
             _evict_from_falkor(sdk, [
                 ids["opt_a"], ids["opt_b"], ids["claim"], ids["goal"],
                 ids["op_sup"], ids["op_ref"],
@@ -1033,6 +1063,8 @@ def test_postgres_record_decision_graph_fault_in(tmp_path, monkeypatch):
             assert {o["option_id"] for o in faulted["options"]} == {
                 ids["opt_a"], ids["opt_b"],
             }
+            _assert_custom_structural_link(faulted, ids)
+            assert _topology(faulted) == _topology(healthy)
             assert any(n["id"] == ids["claim"] for n in faulted["nodes"])
             mechanisms = {
                 (e["operator_id"], e["mechanism"])
