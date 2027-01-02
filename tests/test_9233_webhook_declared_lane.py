@@ -1146,12 +1146,16 @@ def _handler_target_refusals(node: ast.expr | None,
                             aliases: dict[str, str]) -> set[str]:
     """Refusal classes a handler NAMES or inherits, even in an invalid shape.
 
-    A nested exception tuple is a `TypeError` at matching time, so the class it
-    names is still at risk: the refusal never propagates. An ancestor name
+    A nested exception tuple or any other non-class expression (Python 3.12
+    union expression, literal, call) is a `TypeError` at matching time, so the
+    refusal it would otherwise catch never propagates: EVERY required refusal is
+    at risk, not only the names it happens to spell. An ancestor name
     (`RuntimeError`) catches the refusal at runtime even though it never names
     it, so it puts the class in play too. Used to decide which classes a handler
     puts in play, never to credit one as a re-raise arm.
     """
+    if _invalid_handler_type(node):
+        return set(_REQUIRED_REFUSALS)
     targets: set[str] = set()
     for name in _handler_type_names(node):
         if name in aliases:
@@ -1536,6 +1540,9 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         "DirectCacheWriteRefused, None):\n raise\n",
         # a superclass catcher that SWALLOWS a refusal is not an arm
         "try:\n pass\nexcept RuntimeError:\n pass\n",
+        # a union-expression handler type is a TypeError at matching time
+        "try:\n pass\nexcept (CoordinationUnavailable | "
+        "DirectCacheWriteRefused):\n raise\n",
         # a suppressing context manager swallows the refusal inside the `with`
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n"
@@ -1628,6 +1635,14 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     # A superclass catcher that swallows a refusal is reported for BOTH classes.
     handlers, aliases = _handlers(
         "try:\n pass\nexcept RuntimeError:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # A union-expression handler type is a TypeError at matching time: it puts
+    # EVERY required refusal at risk even if it names one of them.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable | "
+        "DirectCacheWriteRefused):\n pass\n")
     assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
     assert not _try_is_refusal_armed(handlers, aliases)
 
@@ -1847,6 +1862,18 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    finally:\n        raise\n")
     assert _swallowing_write_path_handlers(finally_bare_raise)[0] == []
 
+    # A context manager suppressing the exception and a union-expression type
+    # (TypeError at matching time) swallow the refusal and are reported.
+    suppressed_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        with contextlib.suppress(Exception):\n            raise\n")
+    assert _swallowing_write_path_handlers(suppressed_raise)[0] == ["caller:5"]
+    union_swallow = ast.parse(
+        prefix + "    except (CoordinationUnavailable | "
+        "DirectCacheWriteRefused):\n        pass\n")
+    assert _swallowing_write_path_handlers(union_swallow)[0] == ["caller:5"]
+
     armed = ast.parse(
         prefix + "    except (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n        raise\n".rstrip() +
@@ -1981,8 +2008,13 @@ def test_the_contract_pin_reads_paragraphs_not_the_whole_docstring():
     # (a) the pre-fix SHAPE: claim stated, carve-out only in a NEIGHBOUR
     neighbour = (
         "Push pending events. NEVER raises.\n\n"
-        "See the module header for the §17.1 write-lane declaration.\n")
+        "See the module header for the §17.1 write-lane declaration: a\n"
+        "DirectCacheWriteRefused or CoordinationUnavailable refusal propagates.\n")
     assert _is_unconditional_contract_paragraph(_paragraphs(neighbour)[0])
+    assert _states_carve_out(neighbour), (
+        "the neighbouring paragraph names BOTH refusals, so a whole-document "
+        "search treats the doc as caveated — only then does this fixture "
+        "distinguish paragraph scope")
     assert _missing_carve_out(neighbour), (
         "a carve-out in a neighbouring paragraph must not satisfy the pin")
 
@@ -2020,8 +2052,12 @@ def test_the_contract_pin_reads_paragraphs_not_the_whole_docstring():
     #     paragraph does name the refusal
     elsewhere = (
         "Never raises for a subscriber or transport failure.\n\n"
-        "Best-effort containment: a §17.1 ``DirectCacheWriteRefused`` propagates\n"
-        "out of the store, per graph.\n")
+        "Best-effort containment: a §17.1 ``DirectCacheWriteRefused`` or\n"
+        "shared-lease ``CoordinationUnavailable`` propagates out of the store,\n"
+        "per graph.\n")
+    assert _states_carve_out(elsewhere), (
+        "the neighbouring paragraph names BOTH refusals so a whole-document "
+        "search would call this doc caveated")
     assert _missing_carve_out(elsewhere), (
         "an unconditional claim whose carve-out lives in a DIFFERENT paragraph "
         "must red — that is the hole `any()` left open")
