@@ -228,6 +228,12 @@ def test_title_matching_product_recovers_title_spelling_after_store_reuse():
     )
     assert article.kept == ["Ink Pro"]
     assert article.aliases == {"the Ink Pro": "Ink Pro"}
+    dropped = pid.analyze_products(
+        ["the Ink Pro"], text="Ink Pro.", title="Ink Pro", brand="Basecamp",
+    )
+    assert dropped.kept == []
+    assert dropped.aliases == {}
+    assert dropped.dropped == {"the Ink Pro": "ungrounded"}
 
 
 def test_deployment_variants_fold_to_the_base_product():

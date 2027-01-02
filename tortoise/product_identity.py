@@ -604,15 +604,6 @@ def analyze_products(
                   and (canonical_name == canonical_name.lower()
                        or name_key(canonical_name) != core_key)):
                 canonical_name = title_surface
-            # A leading article (or another stripping rewrite) can change the
-            # normalized key, not just casing. Keep the alias so the payload
-            # entity and its references are renamed with the canonical; the
-            # self-alias cleanup below drops case-only entries that
-            # `spelling_rewrite` already covers.
-            if (canonical_name != by_key[best_key]
-                    and name_key(canonical_name)
-                    != name_key(by_key[best_key])):
-                analysis.aliases[by_key[best_key]] = canonical_name
         all_generic = all(meta[m]["generic_only"] for m in members)
 
         grounded = any(_find_mentions(all_text, by_key[m]) for m in members)
@@ -735,6 +726,15 @@ def analyze_products(
                     analysis.dropped[by_key[m]] = "tagline"
                 continue
 
+        # A leading article (or another stripping rewrite) can change the
+        # normalized key, not just casing. Record the alias only on the keep
+        # path so a dropped cluster cannot leave a dangling alias/warning; the
+        # self-alias cleanup below drops case-only entries that
+        # `spelling_rewrite` already covers.
+        if (canonical_name != by_key[best_key]
+                and name_key(canonical_name)
+                != name_key(by_key[best_key])):
+            analysis.aliases[by_key[best_key]] = canonical_name
         # Member with a commercial variant suffix is a tier/alias of the kept
         # canonical (e.g. Basecamp Personal -> Basecamp), never a second product.
         for m in members:
