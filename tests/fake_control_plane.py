@@ -157,6 +157,11 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     # (the #4243 class: the fake accepting what PostgREST 400s).
     ("oauth_consent_tickets", "expires_at"),
     ("oauth_consent_tickets", "redeemed_at"),
+    # #17954 (migration 20261231240000): shared cross-machine coordination.
+    ("hosted_coordination_kv", "expires_at"),
+    ("hosted_coordination_kv", "created_at"),
+    ("hosted_coordination_locks", "acquired_at"),
+    ("hosted_coordination_locks", "expires_at"),
     # #2636 connectors (migration 20261001000003): the three timestamptz
     # columns the fake must type-check like the real seam.
     ("connectors", "created_at"),
@@ -4749,6 +4754,164 @@ class FakeControlPlane:
             if row is not None and row.get("revoked_at") is None:
                 row["revoked_at"] = datetime.now(timezone.utc).isoformat()  # noqa: UP017
             return None
+        if fn in ("hosted_kv_put", "hosted_kv_consume", "hosted_kv_get",
+                  "hosted_lock_acquire", "hosted_lock_release",
+                  "hosted_lock_renew"):
+            # #17954: shared coordination emulations. Atomicity is modelled
+            # under `_patch_lock` (the real table's PK / single UPSERT decides);
+            # the SQL is the authority for cross-connection atomicity.
+            import datetime as _coord_dt
+
+            p = body or {}
+            now = _utcnow()
+            if fn == "hosted_kv_put":
+                scope = p.get("p_scope")
+                key = p.get("p_key")
+                value = p.get("p_value")
+                ttl = p.get("p_ttl_s")
+                if not isinstance(scope, str) or not scope.strip():
+                    raise RuntimeError("hosted_kv_put: scope is required")
+                if not isinstance(key, str) or not key.strip():
+                    raise RuntimeError("hosted_kv_put: key is required")
+                if value is None:
+                    raise RuntimeError("hosted_kv_put: value is required")
+                if (not isinstance(ttl, (int, float))
+                        or isinstance(ttl, bool) or ttl <= 0):
+                    raise RuntimeError("hosted_kv_put: ttl must be positive")
+                with self._patch_lock:
+                    rows = self.tables.setdefault("hosted_coordination_kv", [])
+                    _expired = sorted(
+                        (r for r in rows if _ts(r["expires_at"]) <= now),
+                        key=lambda r: _ts(r["expires_at"]))
+                    for _r in _expired[:200]:
+                        rows.remove(_r)
+                    existing = next(
+                        (r for r in rows
+                         if r.get("scope") == scope
+                         and r.get("kv_key") == key), None)
+                    expires = (now + _coord_dt.timedelta(seconds=float(ttl))).isoformat()
+                    if existing is None:
+                        rows.append({
+                            "scope": scope, "kv_key": key,
+                            "value": copy.deepcopy(value),
+                            "expires_at": expires,
+                            "created_at": now.isoformat(),
+                        })
+                    else:
+                        existing.update({
+                            "value": copy.deepcopy(value),
+                            "expires_at": expires,
+                            "created_at": now.isoformat(),
+                        })
+                return None
+            if fn == "hosted_kv_consume":
+                scope = p.get("p_scope")
+                key = p.get("p_key")
+                if not isinstance(scope, str) or not isinstance(key, str):
+                    return None
+                with self._patch_lock:
+                    rows = self.tables.setdefault("hosted_coordination_kv", [])
+                    target = next(
+                        (r for r in rows
+                         if r.get("scope") == scope
+                         and r.get("kv_key") == key
+                         and _ts(r["expires_at"]) > now), None)
+                    if target is None:
+                        return None
+                    # SQL deletes only the target live row; expired rows are
+                    # left for the write RPCs' bounded prune.
+                    rows.remove(target)
+                    return copy.deepcopy(target.get("value"))
+            if fn == "hosted_kv_get":
+                scope = p.get("p_scope")
+                key = p.get("p_key")
+                if not isinstance(scope, str) or not isinstance(key, str):
+                    return None
+                with self._patch_lock:
+                    target = next(
+                        (r for r in self.tables.get(
+                            "hosted_coordination_kv", [])
+                         if r.get("scope") == scope
+                         and r.get("kv_key") == key
+                         and _ts(r["expires_at"]) > now), None)
+                    return (copy.deepcopy(target.get("value"))
+                            if target is not None else None)
+            if fn == "hosted_lock_acquire":
+                key = p.get("p_key")
+                owner = p.get("p_owner")
+                ttl = p.get("p_ttl_s")
+                if not isinstance(key, str) or not key.strip():
+                    return False
+                if not isinstance(owner, str) or not owner.strip():
+                    return False
+                if (not isinstance(ttl, (int, float))
+                        or isinstance(ttl, bool) or ttl <= 0):
+                    return False
+                with self._patch_lock:
+                    rows = self.tables.setdefault(
+                        "hosted_coordination_locks", [])
+                    _expired = sorted(
+                        (r for r in rows if _ts(r["expires_at"]) <= now),
+                        key=lambda r: _ts(r["expires_at"]))
+                    for _r in _expired[:200]:
+                        rows.remove(_r)
+                    existing = next(
+                        (r for r in rows if r.get("lock_key") == key), None)
+                    expires = (now + _coord_dt.timedelta(seconds=float(ttl))).isoformat()
+                    if existing is None:
+                        rows.append({
+                            "lock_key": key, "owner": owner,
+                            "acquired_at": now.isoformat(),
+                            "expires_at": expires,
+                        })
+                        return True
+                    if _ts(existing["expires_at"]) <= now or existing["owner"] == owner:
+                        existing.update({
+                            "owner": owner,
+                            "acquired_at": now.isoformat(),
+                            "expires_at": expires,
+                        })
+                        return True
+                    return False
+            if fn == "hosted_lock_renew":
+                key = p.get("p_key")
+                owner = p.get("p_owner")
+                ttl = p.get("p_ttl_s")
+                if not isinstance(key, str) or not key.strip():
+                    return False
+                if not isinstance(owner, str) or not owner.strip():
+                    return False
+                if (not isinstance(ttl, (int, float))
+                        or isinstance(ttl, bool) or ttl <= 0):
+                    return False
+                with self._patch_lock:
+                    rows = self.tables.setdefault(
+                        "hosted_coordination_locks", [])
+                    existing = next(
+                        (r for r in rows
+                         if r.get("lock_key") == key
+                         and r.get("owner") == owner
+                         and _ts(r["expires_at"]) > now), None)
+                    if existing is None:
+                        return False
+                    existing["expires_at"] = (
+                        now + _coord_dt.timedelta(seconds=float(ttl))).isoformat()
+                    return True
+            # hosted_lock_release
+            key = p.get("p_key")
+            owner = p.get("p_owner")
+            if not isinstance(key, str) or not isinstance(owner, str):
+                return False
+            with self._patch_lock:
+                rows = self.tables.setdefault(
+                    "hosted_coordination_locks", [])
+                before = len(rows)
+                self.tables["hosted_coordination_locks"] = [
+                    r for r in rows
+                    if not (r.get("lock_key") == key
+                            and r.get("owner") == owner)
+                ]
+                return len(self.tables["hosted_coordination_locks"]) < before
         if fn == "provision_team":
             # #1765: uq_member_identity_active parity — an UNCLAIMED owner row
             # with the same identity must reject the second (the register race

@@ -382,14 +382,18 @@ def test_hosted_loop_delegates_to_durable_scheduler_when_supabase_enabled(monkey
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     calls = []
 
-    async def fake_sweep_loop(window_seconds, *, run_pass, **_kw):
-        calls.append((window_seconds, run_pass))
+    async def fake_sweep_loop(window_seconds, *, run_pass, poll_seconds=None,
+                              **_kw):
+        calls.append((window_seconds, run_pass, poll_seconds))
 
     monkeypatch.setattr(cs, "sweep_loop", fake_sweep_loop)
     asyncio.run(hosted._memory_consolidation_sweep_loop(12345))
     assert len(calls) == 1
     assert calls[0][0] == 12345
     assert callable(calls[0][1])
+    assert calls[0][2] == cs.poll_interval_s(12345), (
+        "hosted scheduler must pass its real poll interval so the daemon "
+        "lease TTL is not the 24h window")
 
 
 def test_same_token_renewal_is_renew_only_never_acquisition():
