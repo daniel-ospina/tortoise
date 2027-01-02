@@ -2637,7 +2637,7 @@ def test_a_live_payload_only_emit_reaches_the_record_where_the_journal_does_not(
 
 
 @pytest_live
-def test_record_only_support_append_checks_committed_parent(monkeypatch, record_tenant, reader):
+def test_record_only_support_append_checks_committed_parent_and_epoch(monkeypatch, record_tenant, reader):
     from tests.test_9078_record_written_by_production_path import _app_role_dsn
 
     _, tenant = record_tenant
@@ -2651,9 +2651,15 @@ def test_record_only_support_append_checks_committed_parent(monkeypatch, record_
     assert er.write_event(2, kind, "stale", first, ts=ts, tenant=tenant,
                           _support_head="").status == er.PARENT_CHANGED
     second = {**first, "previous_event_id": "first"}
-    assert er.write_event(3, kind, "second", second, ts=ts, tenant=tenant,
-                          _support_head="first").status == er.MIRRORED
-    rows = er.record_rows(reader, org_id=tenant[0], graph_id=tenant[1])
+    assert er.write_event(
+        3, kind, "stale-epoch", second, ts=ts, tenant=tenant,
+        _support_head="first", _support_epoch_matches=lambda: False,
+    ).status == er.PARENT_CHANGED
+    assert er.write_event(
+        4, kind, "second", second, ts=ts, tenant=tenant,
+        _support_head="first", _support_epoch_matches=lambda: True,
+    ).status == er.MIRRORED
+    rows = er.record_rows(reader, org_id=tenant[0], graph_id=tenant[1], _support_lock=True)
     assert [(row["event_id"], row["payload"]["previous_event_id"]) for row in rows] == [
         ("first", None), ("second", "first"),
     ]
