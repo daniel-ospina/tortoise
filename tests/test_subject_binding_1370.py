@@ -2225,7 +2225,7 @@ def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
     from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
     from tortoise.entity_visibility import encode_alias_sources
     from tortoise.ep_visibility import ep_visibility_scope
-    from tortoise.subject_binding import bind_event_slots
+    from tortoise.subject_binding import _record_target, bind_event_slots
 
     sdk, journal = journal_sdk
     tenant = _new_tenant()
@@ -2233,14 +2233,14 @@ def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
     with closing(_record_db()) as db, db.cursor() as cur:
         _ensure_record_schema(db)
 
-        def seed(key, name, *aliases, label="Object", scope=tenant, **props):
+        def seed(key, name, *alias_values, label="Object", scope=tenant, **props):
             if scope == tenant and key != "hidden":
                 visible.add(key)
-            if aliases:
-                props["aliases"] = aliases
+            if alias_values:
+                props["aliases"] = alias_values
                 props["aliasSources"] = encode_alias_sources([
                     {"alias": a, "sources": ["private" if a == "secret" else "public-source"]}
-                    for a in aliases])
+                    for a in alias_values])
             props.setdefault("objectKind" if label == "Object" else "subjectKind",
                              "plan" if label == "Object" else "naturalPerson")
             cur.execute("INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
@@ -2264,6 +2264,13 @@ def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
                     "VALUES (%s,%s,1,'ObjectRegistered',%s)",
                     (*tenant, json.dumps({"id": "retired", "name": "Past", "status": "deprecated"})))
         seed("wrong", "Mismatch", "wrongkind", objectKind="tool")
+        for key, alias in (("scalar", "Solo"), ("rival", "Contested")):
+            seed(key, f"Holder {key}", aliases=alias, aliasSources=encode_alias_sources([
+                {"alias": alias, "sources": ["public-source"]}]))
+        seed("canonical", "Contested", canonical_name="contested")
+        for i in range(33):
+            seed(f"h{i}", f"Hop {i}", resolved_from=f"h{i + 1}")
+        seed("h33", "Survivor")
         seed("loop", "Cycle", resolved_from="back")
         seed("back", "Back", resolved_from="loop")
         seed("broken", "Dangling", resolved_from="missing")
@@ -2276,6 +2283,12 @@ def test_record_only_event_aliases_and_merge_chains(journal_sdk, monkeypatch):
     monkeypatch.setattr(sdk, "_pg_record_scope", lambda: tenant)
     monkeypatch.setattr(sdk, "_open_pg_record", lambda: closing(
         psycopg2.connect(_app_role_dsn(os.environ["TEST_RECORD_DB_URI"]))))
+    for visibility in (None, frozenset(visible)):
+        assert _record_target(sdk, "Object", "Solo", visibility) == ("scalar", "plan")
+        assert _record_target(sdk, "Object", "Contested", visibility) == (None, None)
+    assert _record_target(sdk, "Object", "Hop 0", None) == ("h33", "plan")
+    assert _record_target(sdk, "Object", "Cycle", None) == (None, None)
+
     names = ["ROADMAP", "secret", "shared", "collision", "invisible", "obsolete",
              "wrongkind", "Cycle", "Dangling"]
     slots = {"object": [{"name": n, "kind": "plan", "confidence": 0.9} for n in names],

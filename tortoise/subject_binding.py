@@ -432,6 +432,8 @@ def _pg_event_target(sdk, scope: tuple[str, str], label: str, name: str,
     key = alias_key(name)
 
     def matches_alias(aliases: object) -> bool:
+        if isinstance(aliases, str):
+            aliases = [aliases]
         return bool(key) and isinstance(aliases, list) and any(
             isinstance(alias, str) and alias_key(alias) == key for alias in aliases
         )
@@ -446,15 +448,14 @@ def _pg_event_target(sdk, scope: tuple[str, str], label: str, name: str,
         )
         pending = names | {
             node_key for node_key, aliases in cur
-            if matches_alias([aliases] if isinstance(aliases, str) else aliases)
+            if matches_alias(aliases)
         }
         seen = set()
         targets = {}
         # A shared suffix (including an alias on the survivor) counts once.
         # Process each carrier once, so cycles cannot become live endpoints.
-        for depth in range(32):
-            if not pending:
-                break
+        depth = 0
+        while pending:
             rows = read_nodes_batch(conn, org_id=org_id, graph_id=graph_id,
                                     label=label, keys=pending, cur=cur)
             pending = set()
@@ -477,7 +478,8 @@ def _pg_event_target(sdk, scope: tuple[str, str], label: str, name: str,
                 if len(targets) > 1:
                     return None, None
             pending.difference_update(seen)
-        if pending or not targets:
+            depth += 1
+        if not targets:
             return None, None
         return next(iter(targets.items()))
 
