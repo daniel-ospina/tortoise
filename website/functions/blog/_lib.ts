@@ -1342,11 +1342,18 @@ h1.art-title{font-family:var(--serif);font-size:40px;line-height:1.2;color:#fff;
 .end-note{margin-top:40px;padding:20px;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft);color:var(--text-dim);font-size:13px}
 .end-note strong{color:var(--accent)}
 .mobile-share{display:none}
+.handoff{display:none}
 @media(max-width:720px){
   .wrap{padding:36px 20px 60px}.head h1{font-size:32px}
   .art{padding:32px 20px 120px}h1.art-title{font-size:30px}
   .mobile-share{display:flex;position:fixed;bottom:0;left:0;right:0;background:rgba(6,11,20,.96);border-top:1px solid var(--border);padding:10px 16px;gap:10px;justify-content:center;z-index:40}
   .mobile-share a,.mobile-share button{width:38px;height:38px;border-radius:8px;border:1px solid var(--border);background:var(--bg-soft);color:var(--text-dim);display:flex;align-items:center;justify-content:center;cursor:pointer}
+  .handoff{display:block;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft);padding:14px 16px;margin:18px 0}
+  .handoff-title{color:var(--text);font-size:13px;line-height:1.5;margin:0 0 10px}
+  .handoff-actions{display:flex;flex-wrap:wrap;gap:8px}
+  .handoff-btn{font-family:inherit;font-size:12px;padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+  .handoff-btn:hover,.handoff-btn:focus-visible{color:var(--accent);border-color:var(--accent)}
+  .handoff [hidden]{display:none}
 }
 </style>
 </head>
@@ -1375,6 +1382,93 @@ export function formatDate(iso: string | null): string {
   } catch {
     return "";
   }
+}
+
+// ── Mobile-to-desktop handoff (#18057) ─────────────────────────────────────
+// Setup happens in a desktop coding terminal while most blog readers arrive
+// on a phone. This CTA moves the reader to the MCP setup guide in one tap,
+// with NO server-side email: owner ruling #2409 reserves outbound email for
+// replying to user mail and auth flows (receiving is the mechanism, sending is
+// the exception). Every action is client-side — native share, clipboard copy,
+// or a `mailto:` URI the reader's own mail client opens. Nothing is sent by us.
+//
+// The five marketing parameters are the ONLY ones carried across, bounded and
+// vocabulary-checked like the dashboard's acquisition UTM contract
+// (`website/apps/dashboard/functions/_shared/auth/utm.ts`): an unknown key,
+// control character, or out-of-vocabulary value is dropped fail-closed.
+const HANDOFF_BASE_URL = `${SITE_URL}/tortoise/docs`;
+const HANDOFF_FRAGMENT = "mcp";
+export const HANDOFF_DESTINATION = `${HANDOFF_BASE_URL}#${HANDOFF_FRAGMENT}`;
+export const HANDOFF_UTM_KEYS = [
+  "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term",
+] as const;
+const HANDOFF_UTM_VALUE_MAX = 256;
+const HANDOFF_UTM_VALUE_RE = /^[A-Za-z0-9._~+\-:=% ]+$/;
+// Mobile mail clients cap URI length (Outlook near 2k; RFC 6068 leaves the
+// limit to the client). Keep the prefilled mailto well under 2k: if sanitized
+// UTMs are pathologically long, drop optional ones from the tail until it fits,
+// keeping `ref=mobile_handoff` for desktop attribution.
+export const HANDOFF_MAILTO_MAX = 1800;
+
+function handoffUtmParams(search: string | URLSearchParams | null | undefined): URLSearchParams {
+  return search instanceof URLSearchParams ? search : new URLSearchParams(search ?? "");
+}
+
+export function sanitizeHandoffUtm(input: URLSearchParams): Record<string, string> {
+  const entries: string[][] = [];
+  for (const key of HANDOFF_UTM_KEYS) {
+    const raw = input.get(key);
+    if (typeof raw !== "string") continue;
+    let value = raw.trim();
+    if (!value) continue;
+    if (value.length > HANDOFF_UTM_VALUE_MAX) value = value.slice(0, HANDOFF_UTM_VALUE_MAX);
+    if (!HANDOFF_UTM_VALUE_RE.test(value)) continue;
+    entries.push([key, value]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function buildHandoffUrl(utms: Record<string, string>, keys: readonly string[]): string {
+  const selected: string[][] = [];
+  for (const key of keys) {
+    const value = utms[key];
+    if (value !== undefined) selected.push([key, value]);
+  }
+  selected.push(["ref", "mobile_handoff"]);
+  return `${HANDOFF_BASE_URL}?${new URLSearchParams(selected).toString()}#${HANDOFF_FRAGMENT}`;
+}
+
+export function handoffUrl(search: string | URLSearchParams | null | undefined): string {
+  const utms = sanitizeHandoffUtm(handoffUtmParams(search));
+  return buildHandoffUrl(utms, HANDOFF_UTM_KEYS);
+}
+
+export function handoffMailtoUrl(search: string | URLSearchParams | null | undefined): string {
+  const utms = sanitizeHandoffUtm(handoffUtmParams(search));
+  const subject = "2-min Tortoise MCP setup for your laptop";
+  const build = (selected: string[]): string => {
+    const body = `Tortoise MCP setup (2 minutes):\r\n${buildHandoffUrl(utms, selected)}`;
+    return `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  };
+  let keys: string[] = HANDOFF_UTM_KEYS.filter((key) => utms[key] !== undefined);
+  let url = build(keys);
+  while (url.length > HANDOFF_MAILTO_MAX && keys.length > 0) {
+    keys = keys.slice(0, -1);
+    url = build(keys);
+  }
+  return url;
+}
+
+export function handoffCtaHtml(search: string | URLSearchParams | null | undefined): string {
+  const mailto = escapeHtml(handoffMailtoUrl(search));
+  return `<aside class="handoff" data-handoff aria-label="Save the MCP setup for your laptop">
+<p class="handoff-title">On your phone? Save the 2-min MCP setup for your laptop.</p>
+<div class="handoff-actions">
+<button type="button" class="handoff-btn" data-handoff-action="native_share" hidden>Share</button>
+<button type="button" class="handoff-btn" data-handoff-action="copy">Copy link</button>
+<a class="handoff-btn" data-handoff-action="mailto" href="${mailto}">Email to myself</a>
+</div>
+</aside>`;
 }
 
 export function shareBarHtml(url: string, title: string): string {
