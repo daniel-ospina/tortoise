@@ -2092,54 +2092,139 @@ def _gh_hazards(body: list[str], scripts: frozenset[str]) -> list[str]:
     return hits
 
 
-_CONTRACT_COMMAND_RE = re.compile(
-    r"^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|command|exec|!)[ \t]+)*"
-    r"(?:(?:/usr/bin/|/bin/)?(?:ba)?sh[ \t]+)?\.github/scripts/"
-    + re.escape(CONTRACT_STEP)
-    + r"(?=$|[\s<>])"
+_CONTRACT_INVOCATION_RE = re.compile(
+    r"(?<![\w.-])(?:\./)?\.github/scripts/runner-tools\.sh[ \t]+ensure"
+    r"(?:[ \t]+[A-Za-z0-9_.-]+)*[ \t]+gh(?=$|[\s;|&)`'\"<>}])"
+)
+_SHELL_INTERPRETER = re.compile(
+    r"(?:^|[;|&(])\s*(?:env\s+)?(?:/(?:[\w.-]+/)*)?(?:bash|sh|dash|zsh)(?=$|[\s;|&<>])"
 )
 
 
-def _shell_command_segments(script: str) -> list[str]:
-    """Keep command boundaries while masking quoted and escaped argument text."""
-    segments = []
-    buffer: list[str] = []
+def _shell_scan(line: str) -> tuple[int, str, bool, str]:
+    """Share escape parity across comment, message and continuation decisions."""
+    blank = []
     quote = ""
+    subst = False
+    word_start = True
     i = 0
-    while i < len(script):
-        char = script[i]
-        i += 1
-        if char == "\\" and quote != "'" and i < len(script):
-            if script[i] != "\n":
-                buffer.append("_")
-            i += 1
-        elif quote:
-            if char == quote:
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and quote != "'":
+            if i + 1 == len(line):
+                return len(line), line, subst, "\\"
+            if not quote:
+                blank.append(line[i : i + 2])
+            i += 2
+            word_start = False
+            continue
+        if quote in ("", '"') and (ch == "`" or line.startswith("$(", i)):
+            subst = True
+        if quote:
+            if ch == quote[-1]:
                 quote = ""
-        elif char in "'\"":
-            quote = char
-            buffer.append("_")
-        elif char == "#" and (not buffer or buffer[-1].isspace()):
-            end = script.find("\n", i)
-            i = len(script) if end == -1 else end
-        elif char in "\n;&|()":
-            if buffer:
-                segments.append("".join(buffer).strip())
-                buffer.clear()
+                blank.append(" ")
+        elif ch == "#" and word_start:
+            break
+        elif line.startswith("$'", i):
+            quote = "$'"
+            i += 1
+        elif ch in _QUOTE_CHARS:
+            quote = ch
         else:
-            buffer.append(char)
-    if buffer:
-        segments.append("".join(buffer).strip())
-    return segments
+            blank.append(ch)
+        word_start = not quote and (ch.isspace() or ch in ";&|()<>")
+        i += 1
+    return i, line if quote else "".join(blank), subst, quote
+
+
+def _shell_comment_cut(line: str) -> int:
+    return _shell_scan(line)[0]
+
+
+def _blank_shell_quotes(line: str) -> str:
+    return _shell_scan(line)[1]
+
+
+def _has_executable_subst(line: str) -> bool:
+    return _shell_scan(line)[2]
+
+
+def _is_inert_contract_message(line: str) -> bool:
+    code = line[: _shell_comment_cut(line)]
+    return (
+        not _has_executable_subst(code)
+        and bool(_MESSAGE_WORD.match(code))
+        and bool(_INERT_MESSAGE.fullmatch(_blank_shell_quotes(code)))
+    )
+
+
+# Skip quoted words and escapes before looking for redirections. Consume a
+# here-string as a unit so its last two characters cannot open a document.
+_SHELL_LITERAL = r"""\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\\."""
+_HEREDOC = re.compile(
+    rf"""(?:{_SHELL_LITERAL})|<<<|<<(-?)[ \t]*((?:{_SHELL_LITERAL}|[^\s;|&()<>'"\\])+)""",
+    re.DOTALL,
+)
+
+
+def _delimiter_literal(match: re.Match[str]) -> str:
+    word = match[0]
+    if word.startswith("\\"):
+        return word[1:]
+    if word.startswith('"'):
+        return re.sub(r'\\([$\x60"\\])', r"\1", word[1:-1])
+    if word.startswith("$'"):
+        return _UNESCAPED.sub(r"\1", word[2:-1])
+    return word[1:-1]
+
+
+def _logical_shell_lines(script: str) -> list[str]:
+    """Consume queued documents only after the whole opening command."""
+    lines = iter(script.split("\n"))
+    result = []
+    for line in lines:
+        while True:
+            cut, blank, _, pending = _shell_scan(line)
+            if not pending:
+                break
+            following = next(lines, None)
+            if following is None:
+                break
+            if pending == "\\":
+                line = line[:-1] + following
+            else:
+                line += "\n" + following
+        result.append(line)
+        shell = _SHELL_INTERPRETER.search(blank)
+        for match in _HEREDOC.finditer(line[:cut]):
+            word = match[2]
+            if word is None:
+                continue
+            delim, quoted = re.subn(_SHELL_LITERAL, _delimiter_literal, word, flags=re.DOTALL)
+            for body in lines:
+                if match[1]:
+                    body = body.lstrip("\t")
+                if body == delim:
+                    break
+                # Quotes in expanding heredoc data do not protect substitutions.
+                if shell or (not quoted and re.search(r"(?<!\\)(?:\\\\)*(?:\$\(|`)", body)):
+                    result.append(body)
+    return result
 
 
 def _has_contract_step_command(runs: list[str]) -> bool:
-    """Scan complete YAML scalars, including attempts in defused steps."""
-    return any(
-        _CONTRACT_COMMAND_RE.match(segment)
-        for script in runs
-        for segment in _shell_command_segments(script)
-    )
+    """Search all spellings unless the entire line is provably inert."""
+    for script in runs:
+        for line in _logical_shell_lines(script):
+            code = line[: _shell_comment_cut(line)]
+            if not code.strip() or _is_inert_contract_message(code):
+                continue
+            unquoted = _UNQUOTED.sub("", code)
+            views = (code, unquoted, _UNESCAPED.sub(r"\1", code), _UNESCAPED.sub(r"\1", unquoted))
+            if any(_CONTRACT_INVOCATION_RE.search(view) for view in views):
+                return True
+    return False
 
 
 def _undeclared_gh_jobs(
@@ -2296,6 +2381,26 @@ def test_contract_step_requires_a_standalone_command(suffix, valid):
         ("      - run: |\n          echo hi # hidden; {command}", False),
         ("      - name: disabled\n        # run: {command}", False),
         ('      - run: echo "{command}"', False),
+        ("      - run: |\n          {{ {command} || true; }}", True),
+        ('      - run: echo "$({command})"', True),
+        ("      - run: echo `{command}`", True),
+        (r"      - run: echo $'it\'s'; {command}", True),
+        ("      - run: |\n          echo $'it\\'s #'; {command}", True),
+        ("      - run: bash .github/scripts/runner-tools.sh ensure  gh || true", True),
+        ("      - run: bash .github/scripts/runner-tools.sh ensure jq gh", True),
+        ("      - run: |\n          bash .github/scripts/runner-tools.sh \\\n            ensure gh", True),
+        ("      - run: |\n          cat <<EOF\n          $({command})\n          EOF", True),
+        ("      - run: |\n          bash <<'EOF'\n          {command}\n          EOF", True),
+        ("      - run: |\n          cat <<'EOF' | bash\n          {command}\n          EOF", True),
+        ("      - run: |\n          cat <<'EOF' && {command}\n          data\n          EOF", True),
+        ("      - run: |\n          cat <<'EOF'\n          {command}\n          EOF", False),
+        ("      - run: |\n          cat <<-'EOF'\n          \t{command}\n          \tEOF", False),
+        ('      - run: |\n          cat <<"EOF"\n          {command}\n          EOF', False),
+        ("      - run: |\n          cat <<\\EOF\n          {command}\n          EOF", False),
+        ("      - run: |\n          cat <<EOF\n          {command}\n          EOF", False),
+        ("      - run: echo '$({command})'", False),
+        ("      - run: |\n          echo 'line1\n          {command}'", False),
+        ("      - run: bash .github/scripts/runner-tools.sh ensure jq", False),
     ],
 )
 def test_unregistered_contract_step_attempts_require_declaration(tmp_path, step, expected):
