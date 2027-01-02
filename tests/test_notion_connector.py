@@ -1496,3 +1496,30 @@ def test_catalogue_connect_url_keeps_the_graph_query_parameter(monkeypatch) -> N
     url = out.get("auth_url") or ""
     assert url.endswith("&connect=slack")
     assert url.count("?") == 1 and "graph=graph_test" in url
+
+
+def test_incomplete_query_result_status_holds_cursor() -> None:
+    """Notion answers 200 with `request_status.incomplete_*` at its result cap.
+
+    Reading only `results` would checkpoint the newest edit seen in a PARTIAL
+    result set and skip everything behind it forever.
+    """
+    edited = "2027-01-02T12:00:00.000Z"
+    capped = _search_response([_page("p1", "Page One", edited)])
+    capped["request_status"] = {"type": "incomplete",
+                                "incomplete_reason": "query_result_limit_reached"}
+
+    class _Proj:
+        def __init__(self):
+            self.applied: list[dict] = []
+
+        def apply(self, ev):
+            self.applied.append(ev)
+
+    fake = _FakeNotion({
+        ("POST", "/search"): capped,
+        ("GET", "/pages/p1"): _page("p1", "Page One", edited),
+        ("GET", "/blocks/p1/children"): _block_children_response([_para("Hi")]),
+    }, days=0)
+    assert fake.ingest(_Proj()) == 1
+    assert fake.cursor is None

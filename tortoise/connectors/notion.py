@@ -701,6 +701,22 @@ class NotionConnector:
                 raise NotionAPIError(
                     f"notion api transport error: {type(exc).__name__}") from None
 
+    def _note_request_status(self, data: Mapping[str, Any]) -> None:
+        """Honour Notion's `request_status` completeness marker.
+
+        A query that hits Notion's result cap answers 200 with
+        ``{"type": "incomplete", "incomplete_reason": "query_result_limit_reached"}``
+        — reading only ``results`` would checkpoint a PARTIAL set as complete.
+        """
+        status = data.get("request_status")
+        if not isinstance(status, Mapping):
+            return
+        kind = status.get("type")
+        reason = status.get("incomplete_reason")
+        if (isinstance(kind, str) and kind and kind != "complete") or reason:
+            logger.warning("Notion result set incomplete (%s)", reason or kind)
+            self._scan_truncated = True
+
     def _iter_paginated(
         self,
         method: str,
@@ -726,6 +742,7 @@ class NotionConnector:
             if cursor:
                 body["start_cursor"] = cursor
             data = self._request(method, path, body)
+            self._note_request_status(data)
             results = data.get("results") or []
             if isinstance(results, list):
                 for item in results:
