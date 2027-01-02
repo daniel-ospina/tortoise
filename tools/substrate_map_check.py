@@ -801,7 +801,9 @@ def self_test() -> int:
         INDEX.relative_to(ROOT): DOC.name,
         Path("tortoise/hot.py"): "",
         Path("tortoise/leaf.py"): (
-            "if TYPE_CHECKING:\n    import tortoise.types\ndef lazy():\n    from . import later\n"
+            "if TYPE_CHECKING:\n    import tortoise.types\n"
+            "if typing.TYPE_CHECKING:\n    import tortoise.types\n"
+            "def lazy():\n    from . import later\n"
         ),
     }
     for symbol, rel in INTERFACE_SYMBOLS:
@@ -817,8 +819,9 @@ def self_test() -> int:
         diagnostic: str,
         *,
         path: Path = map_path,
-        content: str | None = doc,
+        content: str | bytes | None = doc,
         git_status: int = 0,
+        shallow_status: int = 0,
         shallow: str = "false",
         error: OSError | subprocess.TimeoutExpired | None = None,
     ) -> None:
@@ -826,14 +829,34 @@ def self_test() -> int:
         output = StringIO()
         replies = [
             subprocess.CompletedProcess(["git"], git_status, "", "unknown revision"),
-            subprocess.CompletedProcess(["git"], 0, shallow, ""),
+            subprocess.CompletedProcess(["git"], shallow_status, shallow, ""),
         ]
+        reply_iter = iter(replies)
+
+        def fake_run(cmd, *args, **kwargs):
+            timeout = kwargs.get("timeout")
+            env = kwargs.get("env") or {}
+            if not (
+                isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
+            ):
+                raise AssertionError(f"{cmd}: expected a positive numeric timeout")
+            if env.get("GIT_TERMINAL_PROMPT") != "0":
+                raise AssertionError(f"{cmd}: expected GIT_TERMINAL_PROMPT=0")
+            if "merge-base" in cmd and env.get("GIT_NO_LAZY_FETCH") != "1":
+                raise AssertionError(f"{cmd}: expected GIT_NO_LAZY_FETCH=1")
+            if error is not None:
+                raise error
+            return next(reply_iter)
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             for rel, value in {**files, path: content}.items():
                 if value is not None:
                     (root / rel).parent.mkdir(parents=True, exist_ok=True)
-                    (root / rel).write_text(value, encoding="utf-8")
+                    if isinstance(value, bytes):
+                        (root / rel).write_bytes(value)
+                    else:
+                        (root / rel).write_text(value, encoding="utf-8")
             with (
                 patch.multiple(
                     sys.modules[__name__],
@@ -841,7 +864,7 @@ def self_test() -> int:
                     DOC=root / DOC.relative_to(ROOT),
                     INDEX=root / INDEX.relative_to(ROOT),
                 ),
-                patch.object(subprocess, "run", side_effect=error or replies),
+                patch.object(subprocess, "run", side_effect=fake_run),
                 redirect_stdout(output),
                 redirect_stderr(output),
             ):
@@ -849,6 +872,9 @@ def self_test() -> int:
                     status = main([__file__, "--check"])
                 except SystemExit as exc:
                     status = exc.code
+                except (AssertionError, UnicodeDecodeError) as exc:
+                    status = None
+                    print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         if status == expected and diagnostic in output.getvalue():
             print(f"PASS {name} (exit {status})")
         else:
@@ -902,29 +928,41 @@ def self_test() -> int:
             content=files[Path(rel)].replace(symbol, symbol + "_old"),
         )
 
-    for block in (
-        "if TYPE_CHECKING:\n    pass\nelse:",
-        "try:\n    pass\nexcept Exception:",
-        "with lock:",
-        "for x in xs:",
-        "while ready:",
-        "match x:\n    case _:",
-        "class C:",
+    for name, block in (
+        ("type guard else", "if TYPE_CHECKING:\n    pass\nelse:"),
+        ("exception handler", "try:\n    pass\nexcept Exception:"),
+        ("with body", "with lock:"),
+        ("for body", "for x in xs:"),
+        ("while body", "while ready:"),
+        ("match case", "match x:\n    case _:"),
+        ("class body", "class C:"),
+        ("for else", "for x in xs:\n    pass\nelse:"),
+        ("while else", "while ready:\n    pass\nelse:"),
+        ("try else", "try:\n    pass\nexcept Exception:\n    pass\nelse:"),
+        ("try finally", "try:\n    pass\nfinally:"),
+        ("if body", "if flag:"),
     ):
         check(
-            block.splitlines()[0],
+            name,
             1,
             "imports at module level: .dep",
             path=Path("tortoise/leaf.py"),
-            content=block + "\n        from . import dep",
+            content=block
+            + ("\n        " if name == "match case" else "\n    ")
+            + "from . import dep",
         )
-    check(
-        "absolute import",
-        1,
-        "imports at module level: tortoise.dep",
-        path=Path("tortoise/leaf.py"),
-        content="import tortoise.dep",
-    )
+    for name, statement, module in (
+        ("absolute import", "import tortoise.dep", "tortoise.dep"),
+        ("absolute from import", "from tortoise.dep import x", "tortoise.dep"),
+        ("relative from import", "from .dep import x", ".dep"),
+    ):
+        check(
+            name,
+            1,
+            f"imports at module level: {module}",
+            path=Path("tortoise/leaf.py"),
+            content=statement,
+        )
     index = INDEX.relative_to(ROOT)
     check("missing index", 1, "docs/00_index.md does not exist", path=index, content=None)
     check("registration", 1, "is not registered in docs/00_index.md", path=index, content="")
@@ -942,11 +980,51 @@ def self_test() -> int:
         path=Path("tortoise/leaf.py"),
         content="(",
     )
+    check("invalid UTF-8 map", 2, "state error: cannot read", content=b"\xff\xfe")
+    check(
+        "invalid UTF-8 leaf",
+        2,
+        "state error: cannot read",
+        path=Path("tortoise/leaf.py"),
+        content=b"\xff\xfe",
+    )
+    check("failed depth probe", 2, "could not say whether", git_status=1, shallow_status=1)
+    check(
+        "missing object in shallow history",
+        2,
+        "checkout is SHALLOW",
+        git_status=128,
+        shallow="true",
+    )
+    check(
+        "missing object with failed depth probe",
+        2,
+        "could not say whether",
+        git_status=128,
+        shallow_status=1,
+    )
     check("shallow history", 2, "checkout is SHALLOW", git_status=1, shallow="true")
     check("unknown depth", 2, "could not say whether", git_status=1, shallow="?")
     check("missing object", 2, "cannot be verified here: unknown revision", git_status=128)
     check("timeout", 2, "could not be verified within", error=subprocess.TimeoutExpired("git", 10))
     check("missing git", 2, "state error: git unavailable", error=FileNotFoundError())
+    source = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
+    stderr = StringIO()
+    startup_status = None
+    with patch.object(sys, "version_info", (3, 11, 0, "final", 0)), redirect_stderr(stderr):
+        try:
+            exec(source, {"__name__": "_selftest_py311", "__file__": __file__})
+        except SystemExit as exc:
+            startup_status = exc.code
+    if startup_status == 2 and "requires Python >= 3.12" in stderr.getvalue():
+        print("PASS pre-3.12 startup refusal (exit 2)")
+    else:
+        failures += 1
+        print(
+            "FAIL pre-3.12 startup refusal: expected exit 2 and version diagnostic, "
+            f"got exit {startup_status}: {stderr.getvalue()}",
+            file=sys.stderr,
+        )
     return int(failures != 0)
 
 
