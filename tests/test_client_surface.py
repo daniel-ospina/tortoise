@@ -612,6 +612,53 @@ def test_closed_port_requires_transport_evidence():
     suppressed_tail.__context__ = TypeError('Invalid "auth" argument')
     assert not _is_connection_failure(suppressed_head, httpx)
 
+    # Any non-Exception node is a terminal barrier for positive evidence, even
+    # when wrapped inside Exception or ExceptionGroup layers.
+    class CustomControlFlow(BaseException):
+        pass
+
+    for fork in (httpx, fake_fork):
+        try:
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise asyncio.CancelledError("cancelled during cleanup")
+            except asyncio.CancelledError as cancel:
+                raise RuntimeError("wrapped cancellation cause") from cancel
+        except RuntimeError as wrapped_cause:
+            assert not _is_connection_failure(wrapped_cause, fork)
+
+        try:
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise asyncio.CancelledError("cancelled during cleanup")
+            except asyncio.CancelledError:
+                raise RuntimeError("wrapped cancellation context")  # noqa: B904
+        except RuntimeError as wrapped_ctx:
+            assert not _is_connection_failure(wrapped_ctx, fork)
+
+        inner_cancel = asyncio.CancelledError("cancelled")
+        inner_cancel.__context__ = fork.ConnectTimeout("")
+        inner_wrap = RuntimeError("task failed")
+        inner_wrap.__cause__ = inner_cancel
+        outer_grp = MCPError("Timed out while waiting for response.")
+        outer_grp.__context__ = ExceptionGroup("tg", [inner_wrap])
+        assert not _is_connection_failure(outer_grp, fork)
+
+        custom_cf = CustomControlFlow("custom control flow")
+        custom_cf.__context__ = fork.ConnectTimeout("")
+        wrapped_custom = RuntimeError("wrapped custom")
+        wrapped_custom.__cause__ = custom_cf
+        assert not _is_connection_failure(wrapped_custom, fork)
+
+        # Masked non-Exception BaseExceptionGroup behind transport fails closed.
+        connect_bg = fork.ConnectTimeout("")
+        connect_bg.__context__ = BaseExceptionGroup("bg", [asyncio.CancelledError()])
+        assert not _is_connection_failure(connect_bg, fork)
+
     cycle = RuntimeError()
     cycle.__cause__ = cycle
     assert _cause_chain(cycle) == [cycle]
