@@ -210,7 +210,7 @@ console.log("article route renders the handoff CTA with request UTMs");
   assert(!decodedBody.includes("evil"), "unknown request params are not carried");
   assert(!/<script/i.test(handoffBlock), "no inline script is emitted inside the handoff CTA");
   // The article's script allowlist is unchanged (consent.js, blog-config, blog.js, JSON-LD).
-  const scriptTags = [...article.matchAll(/<script([^>]*)>/g)].map((m) => m[1]);
+  const scriptTags = [...article.matchAll(/<script([^>]*)>/gi)].map((m) => m[1]);
   for (const attrs of scriptTags) {
     assert(
       attrs.includes('src="/consent.js"') ||
