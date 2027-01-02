@@ -435,7 +435,10 @@ class TestUtmForwardStatic:
             '<template><script src="/assets/utm-forward.js" defer></script></template>',
             '<noscript><script src="/assets/utm-forward.js" defer></script></noscript>',
             '<script>var t = \'<script src="/assets/utm-forward.js"></script>\';</script>',
+            # Commented-out tags are not executed — including an unterminated
+            # opener, which swallows the rest of the document.
             '<!-- <script src="/assets/utm-forward.js" defer></script> -->',
+            '<!-- <script src="/assets/utm-forward.js" defer></script>',
         ):
             with pytest.raises(AssertionError):
                 _assert_loads_forwarder(bad, "fixture")
@@ -595,6 +598,13 @@ class TestUtmForwardE2E:
         app_auth = [h for h in state["hrefs"] if h and "app.premiselabs.co/auth" in h]
         assert any(h == "https://app.premiselabs.co/auth" for h in app_auth), (
             f"nav login link changed on an organic landing: {app_auth!r}"
+        )
+        # A CTA that already carries hardcoded utm_* is left byte-identical on
+        # an organic landing (#13645 campaign tags, and the pre-content-migration
+        # blog CTA): the forwarder must not strip or rewrite authored params.
+        assert LEGACY_CTA in state["hrefs"], (
+            "an organic landing must leave a hardcoded-utm CTA untouched: "
+            f"{state['hrefs']!r}"
         )
         assert state["cookie"] == ""
         assert state["local"] == 0

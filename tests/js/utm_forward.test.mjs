@@ -106,6 +106,17 @@ test("a CTA carrying only ref= is never contaminated on an organic landing", () 
   }
 });
 
+test("an organic landing leaves a hardcoded-utm CTA untouched", () => {
+  // #13645 campaign tags and the pre-migration blog CTA: with no incoming
+  // allowlisted UTM the forwarder must neither add nor strip any utm_*.
+  const legacy =
+    "https://app.premiselabs.co/auth?utm_source=blog&utm_medium=article" +
+    "&utm_campaign=blog_cta_legacy&utm_content=ptr_blog_cta_bottom" +
+    "&ref=ptr_blog_cta_bottom";
+  const { anchors } = load("https://premiselabs.co/blog/x", [makeAnchor(legacy)]);
+  assert.equal(anchors[0].getAttribute("href"), legacy);
+});
+
 test("root-relative /auth links stay root-relative and get the incoming set", () => {
   const { anchors } = load(
     "https://premiselabs.co/tortoise?utm_source=x&utm_campaign=launch",
