@@ -315,9 +315,9 @@ class TestVentureManifest:
         assert "Durable" in g and "Ephemeral" in g
 
     def test_pack_declares_no_value_surface(self):
-        """The per-kind value-field surface is #2818 (behind #2782); this pack
-        declares none: inventing one here is how a second, divergent mechanism
-        starts.
+        """The per-kind value-field surface is #2818 (behind #2782); apart from
+        ``fundingAgreement``'s #18054 fields (pinned below) this pack declares
+        none, and a second, divergent mechanism must not start here.
 
         The FOLD surface is the opposite case now — #2729 landed it, and this
         pack declares it deliberately. It is pinned POSITIVELY by
