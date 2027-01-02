@@ -685,7 +685,20 @@ class WriteNotLandedError(RuntimeError):
         # only add a fact BESIDE the class's own prose, and appending the same
         # sentence twice would be worse than the OR it replaces (#14163).
         _detail_is_cause = False
-        if record_committed:
+        if edge is not None:
+            relation, from_id, to_id = edge
+            _headline = f"the {relation!r} edge {from_id!r} -> {to_id!r} did NOT confirm{_where}"
+            _cause = detail or (
+                f"edge creation for {relation!r} ({from_id!r} -> {to_id!r}) returned created=False"
+            )
+            _detail_is_cause = bool(detail)
+            _contract = (
+                "Earlier writes in this call (such as the decision node, earlier options, "
+                "or prior links) may already have committed; do NOT blindly re-issue the "
+                "whole operation (that can create duplicate entities). Inspect existing "
+                "graph/record state and repair only the missing link(s) before retrying."
+            )
+        elif record_committed:
             if operation == "delete_point":
                 # NOT PRODUCED BY `delete_point` SINCE #9207 — kept because the
                 # class is the doors' shared contract and a caller may still
@@ -873,19 +886,6 @@ class WriteNotLandedError(RuntimeError):
                 "the Point is back (an issue while the node is absent returns "
                 "`False` and records nothing). Do not treat this call as a "
                 "completed delete."
-            )
-        elif edge is not None:
-            relation, from_id, to_id = edge
-            _headline = f"the {relation!r} edge {from_id!r} -> {to_id!r} did NOT confirm{_where}"
-            _cause = detail or (
-                f"edge creation for {relation!r} ({from_id!r} -> {to_id!r}) returned created=False"
-            )
-            _detail_is_cause = bool(detail)
-            _contract = (
-                "Earlier writes in this call (such as the decision node, earlier options, "
-                "or prior links) may already have committed; do NOT blindly re-issue the "
-                "whole operation (that can create duplicate entities). Inspect existing "
-                "graph/record state and repair only the missing link(s) before retrying."
             )
         else:
             _headline = f"the Point {point_id!r} was not committed{_where}"

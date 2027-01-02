@@ -8100,6 +8100,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
             )
             _rej_ent_id = _r_rej_ent.snapshot_key.event_id(7)
             with mock.patch.object(rw, "record_dsn", return_value=None), mock.patch.object(sdk, "_pg_record_scope", return_value=None):
+                _rej_ent_author = sdk._create_subject("R9 Author", "person")["id"]
                 sdk._fenced_create_event(
                     "rej ent base", "measurement", _server_id=_rej_ent_id,
                     fencing_coordinate=_r_rej_ent.snapshot_key.coordinate(), fencing_revision=7,
@@ -8125,24 +8126,17 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     )
                 return orig_gq(cypher, *a, **kw)
 
-            _authored_calls: list[str] = []
-            _orig_cab = _proj_ref.create_authored_by
-
-            def _spy_cab(src_eid, *a, **kw):
-                _authored_calls.append(str(src_eid))
-                return _orig_cab(src_eid, *a, **kw)
-
             _j_before_rej_ent = (events_dir / "events.jsonl").read_text(encoding="utf-8").count("FencedWriteAborted")
             with (
                 mock.patch.object(rw, "record_dsn", return_value=None),
                 mock.patch.object(sdk, "_pg_record_scope", return_value=None),
                 mock.patch.object(raw_g, "query", side_effect=_inject_rej_ent_race),
-                mock.patch.object(_proj_ref, "create_authored_by", side_effect=_spy_cab),
+                mock.patch.object(sdk, "_write_entity_relationships", wraps=sdk._write_entity_relationships) as relationships,
                 pytest.raises(StaleSourceRevisionError, match="stale_graph_fenced_repair"),
             ):
                 sdk._fenced_create_event(
                     "rej ent stale", "measurement", _server_id=_rej_ent_id,
-                    aboutEntities=[ret_ind], authoredBy="subj_r9_author",
+                    aboutEntities=[ret_ind], authoredBy=_rej_ent_author,
                     fencing_coordinate=_r_rej_ent.snapshot_key.coordinate(), fencing_revision=9,
                     allow_same_id_repair=True,
                     snapshotCoordinate=_r_rej_ent.snapshot_key.coordinate(), sourceRevision=9, snapshotRunId="re|sr=9",
@@ -8151,7 +8145,7 @@ def test_r8_journal_rollback_competing_create_deferred_cache_and_hooks(sdk_facto
                     quantityMinor=15, quantityExponent=0, unit="people",
                 )
             assert _rej_ent_fired["done"] is True
-            assert _rej_ent_id not in _authored_calls
+            assert all(call.args[1] != _rej_ent_id for call in relationships.call_args_list)
             assert proj_g.ro_query(
                 "MATCH (e:Event {id: $eid})-[:authoredBy]->() RETURN count(*)",
                 params={"eid": _rej_ent_id},

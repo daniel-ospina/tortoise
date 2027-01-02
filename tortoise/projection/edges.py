@@ -5,6 +5,7 @@ import json
 import logging
 import weakref
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -1878,6 +1879,74 @@ def _descriptor_endpoint_key(end: Mapping[str, Any]) -> Any:
     if end.get("label") == "Source":
         return (end.get("properties") or {}).get("id") or end.get("value")
     return end.get("value")
+
+
+@dataclass
+class _EdgeEndpointFilter:
+    """One-shot typed endpoint constraint bound to a single create_edge call."""
+
+    projection: Any
+    source_id: str
+    target_id: str
+    predicate: str
+    source_label: str | None = None
+    target_label: str | None = None
+    consumed: bool = False
+    call_id: object | None = None
+
+    def consume(
+        self,
+        projection: Any,
+        source_id: str,
+        target_id: str,
+        predicate: str,
+        call_id: object,
+    ) -> tuple[str | None, str | None]:
+        if (
+            self.consumed
+            or self.projection is not projection
+            or self.source_id != source_id
+            or self.target_id != target_id
+            or self.predicate != predicate
+        ):
+            return None, None
+        self.consumed = True
+        self.call_id = call_id
+        return self.source_label, self.target_label
+
+
+_EDGE_ENDPOINT_FILTER: ContextVar[_EdgeEndpointFilter | None] = ContextVar(
+    "edge_endpoint_filter", default=None,
+)
+_ACTIVE_EDGE_CALL: ContextVar[object | None] = ContextVar(
+    "active_edge_call", default=None,
+)
+
+
+@contextmanager
+def _scoped_edge_endpoints(
+    projection: Any,
+    source_id: str,
+    target_id: str,
+    predicate: str,
+    source_label: str | None = None,
+    target_label: str | None = None,
+):
+    """Bind source/target labels to one create_edge invocation."""
+    canon_pred = "access" if predicate == "uses" else predicate
+    scope = _EdgeEndpointFilter(
+        projection=projection,
+        source_id=source_id,
+        target_id=target_id,
+        predicate=canon_pred,
+        source_label=source_label,
+        target_label=target_label,
+    )
+    token = _EDGE_ENDPOINT_FILTER.set(scope)
+    try:
+        yield scope
+    finally:
+        _EDGE_ENDPOINT_FILTER.reset(token)
 
 
 def _structural_edge_write_scope():
@@ -4039,99 +4108,123 @@ class _EdgeHandlers:
         # shape, and what `create_edge(target_id=…)` has always accepted — would
         # silently wire NOTHING. `url` exists on `:Source` only, so no other
         # label's target resolution is widened by this.
-        sources = self._resolve_entity(source_id, by_id=True, by_eventId=True, by_url=True)
-        targets = self._resolve_entity(
-            target_id, by_id=True, by_eventId=True, by_url=True)
-        if not sources or not targets:
-            return False
-        # D10 B1 (#5206): ``aboutDocument``'s target is a DOCUMENT-bearing
-        # :Source (ONTOLOGY v3.15 §4.4); a provenance/session/connector Source is
-        # an `aboutSource` target instead. The replay resolver enforces this
-        # (`resolve_structural_target`) but this live producer path did not, so a
-        # producer-created edge to a non-document Source was created live,
-        # transferred at supersede, then refused on `rebuild_all` — ending on
-        # NEITHER node. Refusing here makes live and replay agree on the
-        # TARGET KIND; it is not a durability guarantee — a document-bearing
-        # :Source that replay does not re-materialize is dropped regardless,
-        # which is the separate write-surface question tracked in #2296.
-        if predicate == 'aboutDocument':
-            for t in targets:
-                why = about_document_target_reason(
-                    t['label'], t.get('properties'))
-                if why is not None:
-                    raise ValueError(
-                        f"aboutDocument target {target_id!r} is not a "
-                        f"document-bearing :Source — it is {why}. "
-                        "`aboutDocument` targets a DOCUMENT (ontology §4.4); "
-                        "for a provenance/session/connector Source use "
-                        "`aboutSource`. A live edge on a non-document Source "
-                        "cannot survive `rebuild_all` (#5206), so accepting "
-                        "it loses it silently.")
-        # #390: mirror create_owned_by's circular-DAG guard for ownedBy — the
-        # generic create_edge path must not bypass it. The new edge is
-        # source -[:ownedBy]-> target; a cycle would close iff target already
-        # (transitively) owns source. Same varlen 1..10 traversal + all
-        # resolved (target, source) pairs as create_owned_by.
-        if predicate == 'ownedBy':
-            for t in targets:
-                for s in sources:
-                    cycle = self.g.query(
-                        f"MATCH (t:{t['label']} {{{t['key']}:$tid}}) "
-                        f"MATCH (s:{s['label']} {{{s['key']}:$sid}}) "
-                        f"MATCH path = (t)-[:ownedBy*1..10]->(s) RETURN count(path) > 0",
-                        params={"tid": t["value"], "sid": s["value"]},
-                    )
-                    if cycle.result_set and cycle.result_set[0][0]:
-                        raise ValueError(
-                            f"Circular ownership: {target_id} already owned by {source_id}")
-        # #11656: endpoint-kind binding gate on create_edge (uses resolved props).
-        from tortoise.kind_pair_binding import enforce_kind_pair, structural_endpoint_kind
-        from tortoise.navigation import is_operator_node
-
-        _ns_fn = getattr(self, "get_installed_pack_namespaces", None)
-        _bound_ns = _ns_fn() if callable(_ns_fn) else None
-        for s in sources:
-            for t in targets:
-                enforce_kind_pair(
-                    predicate=predicate,
-                    from_kind=structural_endpoint_kind(predicate, s),
-                    to_kind=structural_endpoint_kind(predicate, t),
-                    from_label=s.get("label"),
-                    to_label=t.get("label"),
-                    from_is_operator=is_operator_node(s.get("properties") or {}),
-                    to_is_operator=is_operator_node(t.get("properties") or {}),
-                    bound_ns=_bound_ns,
-                    surface="create_edge",
+        call_id = object()
+        call_token = _ACTIVE_EDGE_CALL.set(call_id)
+        try:
+            scope = _EDGE_ENDPOINT_FILTER.get()
+            want_source_label = want_target_label = None
+            if scope is not None:
+                want_source_label, want_target_label = scope.consume(
+                    self, source_id, target_id, predicate, call_id,
                 )
-        written: list[tuple[dict, dict, str | None]] = []
-        # §17.1 (#9195): the lane's ONE mutating statement, DECLARED. Both
-        # endpoints were just resolved by `MATCH` above, so this writes a bare
-        # relationship (plus the atomic checkpoint stamp when one is in flight)
-        # — read the block above
-        # `STRUCTURAL_EDGE_WRITE_LANE` for what the lane claims per relation and
-        # for the carrier gap it discloses rather than blesses.
-        with _structural_edge_write_scope():
+                if scope.consumed:
+                    # Clear before resolution or recorder callbacks can re-enter create_edge.
+                    _EDGE_ENDPOINT_FILTER.set(None)
+            sources = self._resolve_entity(
+                source_id, by_id=True, by_eventId=True, by_url=True,
+                only_label=want_source_label,
+            )
+            if want_source_label is not None:
+                sources = [s for s in sources if s.get("label") == want_source_label]
+            targets = self._resolve_entity(
+                target_id, by_id=True, by_eventId=True, by_url=True,
+                only_label=want_target_label,
+            )
+            if want_target_label is not None:
+                targets = [t for t in targets if t.get("label") == want_target_label]
+            if not sources or not targets:
+                return False
+
+            # D10 B1 (#5206): ``aboutDocument``'s target is a DOCUMENT-bearing
+            # :Source (ONTOLOGY v3.15 §4.4); a provenance/session/connector Source is
+            # an `aboutSource` target instead. The replay resolver enforces this
+            # (`resolve_structural_target`) but this live producer path did not, so a
+            # producer-created edge to a non-document Source was created live,
+            # transferred at supersede, then refused on `rebuild_all` — ending on
+            # NEITHER node. Refusing here makes live and replay agree on the
+            # TARGET KIND; it is not a durability guarantee — a document-bearing
+            # :Source that replay does not re-materialize is dropped regardless,
+            # which is the separate write-surface question tracked in #2296.
+            if predicate == 'aboutDocument':
+                for t in targets:
+                    why = about_document_target_reason(
+                        t['label'], t.get('properties'))
+                    if why is not None:
+                        raise ValueError(
+                            f"aboutDocument target {target_id!r} is not a "
+                            f"document-bearing :Source — it is {why}. "
+                            "`aboutDocument` targets a DOCUMENT (ontology §4.4); "
+                            "for a provenance/session/connector Source use "
+                            "`aboutSource`. A live edge on a non-document Source "
+                            "cannot survive `rebuild_all` (#5206), so accepting "
+                            "it loses it silently.")
+            # #390: mirror create_owned_by's circular-DAG guard for ownedBy — the
+            # generic create_edge path must not bypass it. The new edge is
+            # source -[:ownedBy]-> target; a cycle would close iff target already
+            # (transitively) owns source. Same varlen 1..10 traversal + all
+            # resolved (target, source) pairs as create_owned_by.
+            if predicate == 'ownedBy':
+                for t in targets:
+                    for s in sources:
+                        cycle = self.g.query(
+                            f"MATCH (t:{t['label']} {{{t['key']}:$tid}}) "
+                            f"MATCH (s:{s['label']} {{{s['key']}:$sid}}) "
+                            f"MATCH path = (t)-[:ownedBy*1..10]->(s) RETURN count(path) > 0",
+                            params={"tid": t["value"], "sid": s["value"]},
+                        )
+                        if cycle.result_set and cycle.result_set[0][0]:
+                            raise ValueError(
+                                f"Circular ownership: {target_id} already owned by {source_id}")
+            # #11656: endpoint-kind binding gate on create_edge (uses resolved props).
+            from tortoise.kind_pair_binding import enforce_kind_pair, structural_endpoint_kind
+            from tortoise.navigation import is_operator_node
+
+            _ns_fn = getattr(self, "get_installed_pack_namespaces", None)
+            _bound_ns = _ns_fn() if callable(_ns_fn) else None
             for s in sources:
                 for t in targets:
-                    params = {"sv": s["value"], "tv": t["value"]}
-                    prefix = suffix = ""
-                    checkpoint = _link_checkpoint.get()
-                    if checkpoint and checkpoint.matches(self, s["value"], t["value"]):
-                        prefix, suffix = checkpoint.on_create(
-                            predicate, params, s["label"], t["label"])
-                    r = self.g.query(
-                        f"{prefix}MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
-                        f"MATCH (t:{t['label']} {{{t['key']}:$tv}}) "
-                        f"MERGE (s)-[r:{predicate}]->(t) {suffix}"
-                        f"RETURN count(*) > 0, r.batch_id",
-                        params=params,
+                    enforce_kind_pair(
+                        predicate=predicate,
+                        from_kind=structural_endpoint_kind(predicate, s),
+                        to_kind=structural_endpoint_kind(predicate, t),
+                        from_label=s.get("label"),
+                        to_label=t.get("label"),
+                        from_is_operator=is_operator_node(s.get("properties") or {}),
+                        to_is_operator=is_operator_node(t.get("properties") or {}),
+                        bound_ns=_bound_ns,
+                        surface="create_edge",
                     )
-                    if r.result_set and r.result_set[0][0]:
-                        written.append((s, t, r.result_set[0][1]))
-        # Re-emitting a matched edge must preserve its creation identity.
-        for s, t, batch_id in written:
-            self._record_structural_edges(predicate, [s], [t], batch_id=batch_id)
-        return bool(written)
+            written: list[tuple[dict, dict, str | None]] = []
+            # §17.1 (#9195): the lane's ONE mutating statement, DECLARED. Both
+            # endpoints were just resolved by `MATCH` above, so this writes a bare
+            # relationship (plus the atomic checkpoint stamp when one is in flight)
+            # — read the block above
+            # `STRUCTURAL_EDGE_WRITE_LANE` for what the lane claims per relation and
+            # for the carrier gap it discloses rather than blesses.
+            with _structural_edge_write_scope():
+                for s in sources:
+                    for t in targets:
+                        params = {"sv": s["value"], "tv": t["value"]}
+                        prefix = suffix = ""
+                        checkpoint = _link_checkpoint.get()
+                        if checkpoint and checkpoint.matches(self, s["value"], t["value"]):
+                            prefix, suffix = checkpoint.on_create(
+                                predicate, params, s["label"], t["label"])
+                        r = self.g.query(
+                            f"{prefix}MATCH (s:{s['label']} {{{s['key']}:$sv}}) "
+                            f"MATCH (t:{t['label']} {{{t['key']}:$tv}}) "
+                            f"MERGE (s)-[r:{predicate}]->(t) {suffix}"
+                            f"RETURN count(*) > 0, r.batch_id",
+                            params=params,
+                        )
+                        if r.result_set and r.result_set[0][0]:
+                            written.append((s, t, r.result_set[0][1]))
+            # Re-emitting a matched edge must preserve its creation identity.
+            for s, t, batch_id in written:
+                self._record_structural_edges(predicate, [s], [t], batch_id=batch_id)
+            return bool(written)
+        finally:
+            _ACTIVE_EDGE_CALL.reset(call_token)
 
     def create_owned_by(self, entity_id: str, subject_id: str) -> bool:
         """Create ownedBy edge with circular ownership DAG check."""
