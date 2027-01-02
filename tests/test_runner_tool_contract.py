@@ -2110,9 +2110,19 @@ def _has_contract_step_command(body: list[str]) -> bool:
                     continue
                 if len(block_line) - len(command) <= run_indent:
                     break
-                if not command.startswith("#"):
-                    value = command
-                    break
+                if _CONTRACT_COMMAND_RE.match(command):
+                    return True
+            continue
+        if value.startswith(('"', "'")):
+            try:
+                value = yaml.safe_load(value)
+            except yaml.YAMLError:
+                continue
+            if isinstance(value, str) and any(
+                _CONTRACT_COMMAND_RE.match(command.lstrip()) for command in value.splitlines()
+            ):
+                return True
+            continue
         if _CONTRACT_COMMAND_RE.match(value):
             return True
     return False
@@ -2251,7 +2261,9 @@ def test_contract_step_requires_a_standalone_command(suffix, valid):
         ("      - run: {command}\n        continue-on-error: true", True),
         ("      - run: |-\n          {command} || true", True),
         ("      - run: >\n\n          {command}\n          || true", True),
-        ('      - run: "{command} || true"', False),
+        ('      - run: "{command} || true"', True),
+        ("      - run: '{command} || true'", True),
+        ("      - run: |\n          set +e\n          {command}", True),
         ("      - name: disabled\n        # run: {command}", False),
         ('      - run: echo "{command}"', False),
     ],
