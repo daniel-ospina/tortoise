@@ -351,9 +351,9 @@ where the folded part was.
 `389` → **394** is NOT this cut's: measured at `origin/main` `726dba8b65`'s own tree it already
 reads **394**, so the figure above had been left behind by `main`'s own landfalls (which is exactly what
 an unpinned face does) — and it has moved ONCE MORE since, `394` → **395**, with `main`'s `7b1d2983c5`
-(`#15666`) `_mitigate_operator` modulation stamp, which is this cut's seventh site, and `#15768` then
-took it once more to **404** (the per-file table above carries that reading) rather than either of the
-two figures named here. `tortoise/projection/__init__.py` `93` → **92** IS this branch's — the consolidation's net, FOUR fulltext-flag statement lines becoming THREE (`_fts_flag`, `_set_fts_flag`, and the new `_clear_fts_flag` retract) — and it is the
+(`#15666`) `_mitigate_operator` modulation stamp, which is this cut's seventh site; `#15744` (`dc7ce97df1`)
+then moved it `395` → **396**, and `#15768` (`74755375e2f2`) moved it `396` → **403** (the per-file table
+above carries that reading) rather than either of the two figures named here. `tortoise/projection/__init__.py` `93` → **92** IS this branch's — the consolidation's net, FOUR fulltext-flag statement lines becoming THREE (`_fts_flag`, `_set_fts_flag`, and the new `_clear_fts_flag` retract) — and it is the
 same consolidation §3 attributes — the fulltext-flag Cypher now lives once in `_fts_flag` /
 `_set_fts_flag` and the drop `CALL` once in `_drop_fulltext_index_verdict`.
 
