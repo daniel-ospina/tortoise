@@ -145,7 +145,14 @@ export function authBounceTarget(opts = {}) {
   // destination, never the raw fragment (which may contain a credential).
   if ((pathname === '/' || pathname === '/team' || pathname === '/team/')
       && (hash === '#/billing' || hash === '#/settings/billing')) {
-    params.set('next', '/team?view=billing')
+    // Carry the rest of the query too: `/team?session_id=…#/billing` is the
+    // Stripe return document with a Billing fragment, and dropping the
+    // `session_id` there would lose the fulfillment handoff. `view` is this
+    // module's own marker, so it is dropped rather than duplicated.
+    const carried = new URLSearchParams(forward)
+    carried.delete('view')
+    params.set('next', '/team?view=billing'
+      + (carried.toString() ? '&' + carried.toString() : ''))
   } else if (isAppReturnPath(pathname)) {
     params.set('next', pathname + (forward ? '?' + forward : ''))
   }

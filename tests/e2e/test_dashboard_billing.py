@@ -107,6 +107,12 @@ def test_upgrade_posts_checkout_with_tier_price_id(page: Page) -> None:
     body = json.loads(req.post_data or "{}")
     assert body.get("price_id") == PRO_PRICE_ID, body
     assert "org_id=team_loop" in req.url
+    # The mocked checkout returns to ?checkout=cancelled (same tab): the return
+    # restores the Billing tab, re-enables Upgrade, and strips the param.
+    expect(page.locator("section.billing")).to_be_visible(timeout=10_000)
+    expect(page).not_to_have_url(re.compile(r"checkout=cancelled"))
+    expect(page.locator(".plan-card", has_text="Builder").locator(
+        "button", has_text="Upgrade")).to_be_enabled()
 
 
 def test_active_subscriber_manage_subscription_posts_portal(page: Page) -> None:

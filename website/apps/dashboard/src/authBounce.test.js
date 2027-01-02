@@ -292,3 +292,21 @@ test('both Billing links survive sign-in without forwarding arbitrary fragments'
   assert.equal(billingReturnHash({ pathname: '/welcome', search: '?view=billing' }), '')
   assert.equal(billingReturnHash({ pathname: '/team', search: '?session_id=abc' }), '')
 })
+
+test('a Billing bounce keeps the Stripe return handoff on the same document', () => {
+  // `/team?session_id=…` is the checkout return; if it also carries a Billing
+  // fragment the destination must still name Billing AND keep the session id,
+  // or the fulfillment poll never runs and a slow webhook leaves the user Free.
+  const target = authBounceTarget({
+    pathname: '/team', search: '?session_id=abc', hash: '#/billing',
+  })
+  assert.equal(nextOf(target), '/team?view=billing&session_id=abc')
+  const destination = new URL(nextOf(target), 'https://app.premiselabs.co')
+  assert.equal(destination.searchParams.get('session_id'), 'abc')
+  assert.equal(billingReturnHash(destination), '#/settings/billing')
+  // The module's own `view` marker is not duplicated by a caller-supplied one.
+  assert.equal(
+    nextOf(authBounceTarget({ pathname: '/team', search: '?view=billing&session_id=abc', hash: '#/billing' })),
+    '/team?view=billing&session_id=abc',
+  )
+})

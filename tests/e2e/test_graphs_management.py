@@ -445,6 +445,22 @@ def test_back_from_checkout_reenables_upgrade(page: Page) -> None:
     expect(upgrade).to_be_enabled()
 
 
+def test_cancelled_checkout_returns_to_billing_with_upgrade_ready(page: Page) -> None:
+    """Cancelling at Stripe keeps the Free plan, lands on Billing and clears pending."""
+    team = {**_team_row("free", 1), "checkout_price_ids": {"solo": "price_solo"}}
+    _open_graphs_tab(page, team, graphs=[DEFAULT_ROW])
+    page.route("**/v1/billing/checkout*", lambda route: route.fulfill(
+        json={"checkout_url": DASHBOARD_URL + "?checkout=cancelled"}))
+    with page.expect_request(lambda r: _bff_path(r.url) == "/v1/billing/checkout"):
+        page.get_by_role("button", name="Upgrade to Solo · $19/mo").click()
+    expect(page).not_to_have_url(re.compile("checkout=cancelled"))
+    billing = page.locator("section.billing")
+    expect(billing).to_be_visible(timeout=10_000)
+    expect(billing).to_contain_text("Free plan")
+    expect(billing.locator(".plan-card", has_text="Solo").locator(
+        "button", has_text="Upgrade")).to_be_enabled()
+
+
 def test_create_graph_reveals_key_once_then_clears(page: Page) -> None:
     """Indicator 2 + surface 4: creating a graph returns the C2 nested
     envelope and the modal shows key_plaintext ONCE with the shown-once
