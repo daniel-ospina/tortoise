@@ -498,27 +498,37 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
                 allowance_gate.restore_published_cache_fold_denial(denial)
                 return denial
 
-            monkeypatch.setattr(ha, "_check_capture_limits", _fake_limits)
-            org_missing = {"org_id": "org-p", CARRIED_MARKER_KEY: True}
-            org_unlimited = {
-                "org_id": "org-p", "max_points": None, CARRIED_MARKER_KEY: True,
-            }
-            if missing_first:
-                t_miss = asyncio.create_task(ha._check_capture_limits_off_loop(org_missing))
-                t_unlim_a = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
-                t_unlim_b = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
-            else:
-                t_unlim_a = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
-                t_unlim_b = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
-                t_miss = asyncio.create_task(ha._check_capture_limits_off_loop(org_missing))
-            await asyncio.to_thread(started.wait, 5.0)
-            release.set()
-            with pytest.raises(HTTPException) as exc_miss:
-                await t_miss
-            assert exc_miss.value.status_code == 500
-            d_a, d_b = await asyncio.gather(t_unlim_a, t_unlim_b)
-            assert d_a == denial and d_b == denial
-            # Exactly 1 missing-max_points execution (bypassed) + 1 coalesced unlimited execution.
+            sf_keys: list[tuple] = []
+            orig_sf = ha._single_flight
+
+            async def _spy_sf(key, factory):
+                sf_keys.append(key)
+                return await orig_sf(key, factory)
+
+            with monkeypatch.context() as mp:
+                mp.setattr(ha, "_check_capture_limits", _fake_limits)
+                mp.setattr(ha, "_single_flight", _spy_sf)
+                org_missing = {"org_id": "org-p", CARRIED_MARKER_KEY: True}
+                org_unlimited = {
+                    "org_id": "org-p", "max_points": None, CARRIED_MARKER_KEY: True,
+                }
+                if missing_first:
+                    t_miss = asyncio.create_task(ha._check_capture_limits_off_loop(org_missing))
+                    t_unlim_a = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+                    t_unlim_b = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+                else:
+                    t_unlim_a = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+                    t_unlim_b = asyncio.create_task(ha._check_capture_limits_off_loop(org_unlimited))
+                    t_miss = asyncio.create_task(ha._check_capture_limits_off_loop(org_missing))
+                await asyncio.to_thread(started.wait, 5.0)
+                release.set()
+                with pytest.raises(HTTPException) as exc_miss:
+                    await t_miss
+                assert exc_miss.value.status_code == 500
+                d_a, d_b = await asyncio.gather(t_unlim_a, t_unlim_b)
+                assert d_a == denial and d_b == denial
+            # Exactly 1 missing-max_points execution (bypassed _single_flight) + 1 coalesced unlimited execution.
+            assert len(sf_keys) == 2, f"missing max_points must bypass _single_flight, got {len(sf_keys)} keys: {sf_keys}"
             assert len(limit_calls) == 2
             assert len(make_room_calls) == 1
             assert len(bg_evict_calls) == 1
@@ -677,5 +687,161 @@ def test_new_single_flight_seams_shield_waiters_and_clear_on_error(
         assert calls == 1
         await asyncio.sleep(0)
         assert not ha._GATE_FLIGHTS.get(asyncio.get_running_loop())
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("label", "org_a", "org_b", "kw_a", "kw_b"),
+    [
+        (
+            "max_points_value",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 200},
+            {},
+            {},
+        ),
+        (
+            "max_points_int_vs_bool",
+            {"org_id": "org-k", "max_points": 1},
+            {"org_id": "org-k", "max_points": True},
+            {},
+            {},
+        ),
+        (
+            "max_points_int_vs_float",
+            {"org_id": "org-k", "max_points": 1},
+            {"org_id": "org-k", "max_points": 1.0},
+            {},
+            {},
+        ),
+        (
+            "max_graph_storage_mb_value",
+            {"org_id": "org-k", "max_points": 100, "max_graph_storage_mb": 75},
+            {"org_id": "org-k", "max_points": 100, "max_graph_storage_mb": 100},
+            {},
+            {},
+        ),
+        (
+            "max_graph_storage_mb_absent_vs_none",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 100, "max_graph_storage_mb": None},
+            {},
+            {},
+        ),
+        (
+            "max_graph_storage_mb_int_vs_float",
+            {"org_id": "org-k", "max_points": 100, "max_graph_storage_mb": 75},
+            {"org_id": "org-k", "max_points": 100, "max_graph_storage_mb": 75.0},
+            {},
+            {},
+        ),
+        (
+            "max_postgres_storage_bytes_value",
+            {"org_id": "org-k", "max_points": 100, "max_postgres_storage_bytes": 1024},
+            {"org_id": "org-k", "max_points": 100, "max_postgres_storage_bytes": 2048},
+            {},
+            {},
+        ),
+        (
+            "max_postgres_storage_bytes_absent_vs_none",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 100, "max_postgres_storage_bytes": None},
+            {},
+            {},
+        ),
+        (
+            "tier_value",
+            {"org_id": "org-k", "max_points": 100, "tier": "pro"},
+            {"org_id": "org-k", "max_points": 100, "tier": "team"},
+            {},
+            {},
+        ),
+        (
+            "tier_absent_vs_none",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 100, "tier": None},
+            {},
+            {},
+        ),
+        (
+            "monthly_value",
+            {"org_id": "org-k", "max_points": 100, "_extraction_is_monthly": True},
+            {"org_id": "org-k", "max_points": 100, "_extraction_is_monthly": False},
+            {},
+            {},
+        ),
+        (
+            "monthly_absent_vs_none",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 100, "_extraction_is_monthly": None},
+            {},
+            {},
+        ),
+        (
+            "truth_carried",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 100},
+            {"truth_carried": False},
+            {"truth_carried": True},
+        ),
+        (
+            "sdk_graph_identity",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 100},
+            {"sdk": types.SimpleNamespace(_namespace="ns-a")},
+            {"sdk": types.SimpleNamespace(_namespace="ns-b")},
+        ),
+        (
+            "op",
+            {"org_id": "org-k", "max_points": 100},
+            {"org_id": "org-k", "max_points": 100},
+            {"op": "op-a"},
+            {"op": "op-b"},
+        ),
+    ],
+)
+def test_capture_limits_flight_key_isolates_every_effective_dimension(
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+    org_a: dict,
+    org_b: dict,
+    kw_a: dict,
+    kw_b: dict,
+) -> None:
+    ha = _ha()
+    from tortoise.allowance_gate import CARRIED_MARKER_KEY
+
+    async def _run() -> None:
+        ha._reset_gate_flights_for_tests()
+        barrier = threading.Barrier(2, timeout=3.0)
+        calls: list[tuple[dict, bool, object]] = []
+        lock = threading.Lock()
+
+        def _fake_limits(carried: dict, *, sdk=None, truth_carried: bool = False):
+            # Both calls must enter independently and concurrently; if they
+            # coalesce onto one flight, the barrier breaks with BrokenBarrierError.
+            barrier.wait()
+            with lock:
+                calls.append((dict(carried), truth_carried, getattr(sdk, "_namespace", None)))
+                return {
+                    "carried": {k: (type(v).__name__, v) for k, v in carried.items()},
+                    "truth_carried": truth_carried,
+                    "ns": getattr(sdk, "_namespace", None),
+                }
+
+        monkeypatch.setattr(ha, "_check_capture_limits", _fake_limits)
+        a = {**org_a, CARRIED_MARKER_KEY: True}
+        b = {**org_b, CARRIED_MARKER_KEY: True}
+        res_a, res_b = await asyncio.wait_for(
+            asyncio.gather(
+                ha._check_capture_limits_off_loop(a, **kw_a),
+                ha._check_capture_limits_off_loop(b, **kw_b),
+            ),
+            timeout=5.0,
+        )
+        assert len(calls) == 2, f"{label}: expected 2 independent calls, got {len(calls)}"
+        if label != "op":
+            assert res_a != res_b, f"{label}: distinct inputs received identical answer"
 
     asyncio.run(_run())
