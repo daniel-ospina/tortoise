@@ -71,7 +71,8 @@
 #
 # Usage:
 #   curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness claude
-#   (or codex | cursor | pi | hermes | antigravity)
+#   (or codex | cursor | pi | hermes | antigravity | copilot | gemini |
+#    windsurf | opencode | kiro | cline | kilocode)
 #
 # Idempotent: re-running updates the skills in place and refreshes the version
 # stamp. A destination that already holds a file we did not write is backed up
@@ -95,7 +96,7 @@ SKILLS=(how-to-use-tortoise tortoise-decide)
 
 usage() {
   cat <<'HELP'
-Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes|antigravity
+Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes|antigravity|copilot|gemini|windsurf|opencode|kiro|cline|kilocode
 
 Installs the official Tortoise skills into the harness's skills directory:
   claude -> .claude/skills    (project)
@@ -110,6 +111,16 @@ Installs the official Tortoise skills into the harness's skills directory:
   antigravity -> .agents/skills (project) — Antigravity's documented default
             skill root (docs antigravity.google/docs/skills: "Antigravity
             defaults to .agents/skills"), the same path Codex reads
+  copilot -> .github/skills (project) — GitHub Copilot CLI/VS Code documented
+            project skills root (docs.github.com "Add agent skills")
+  gemini  -> .gemini/skills (project) — Gemini CLI documented workspace root
+            (docs/cli/skills.md; .agents/skills is also read)
+  windsurf -> .devin/skills (project; .agents/skills and legacy
+            .windsurf/skills are also read)
+  opencode -> .opencode/skills (project)
+  kiro    -> .kiro/skills (project)
+  cline   -> .cline/skills (project; legacy .clinerules/skills also read)
+  kilocode -> .kilo/skills (project; .agents/skills also read)
 
 Run: curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness <harness>
 HELP
@@ -127,7 +138,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$HARNESS" ]; then
-  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes|antigravity" >&2
+  echo "Usage: install-tortoise-skills.sh --harness claude|codex|cursor|pi|hermes|antigravity|copilot|gemini|windsurf|opencode|kiro|cline|kilocode" >&2
   exit 2
 fi
 
@@ -166,7 +177,18 @@ case "$HARNESS" in
   # ~/.gemini/config/skills, which this installer deliberately does not write:
   # like the Codex arm above, it writes the project root only.
   antigravity) DEST=".agents/skills" ;;
-  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi|hermes|antigravity)" >&2; exit 2 ;;
+  # 2026-12 verified primary skills roots (website/setup.md):
+  # Copilot `.github/skills`, Gemini `.gemini/skills`, Windsurf/Devin Local
+  # `.devin/skills`, OpenCode `.opencode/skills`, Kiro `.kiro/skills`, Cline
+  # `.cline/skills`, Kilo Code `.kilo/skills`.
+  copilot) DEST=".github/skills" ;;
+  gemini) DEST=".gemini/skills" ;;
+  windsurf) DEST=".devin/skills" ;;
+  opencode) DEST=".opencode/skills" ;;
+  kiro) DEST=".kiro/skills" ;;
+  cline) DEST=".cline/skills" ;;
+  kilocode) DEST=".kilo/skills" ;;
+  *) echo "Unknown harness: $HARNESS (expected claude|codex|cursor|pi|hermes|antigravity|copilot|gemini|windsurf|opencode|kiro|cline|kilocode)" >&2; exit 2 ;;
 esac
 
 echo "Installing Tortoise skills (${SKILLS_VERSION}) into: $DEST"
@@ -321,6 +343,8 @@ LEGACY_DEST=""
 case "$HARNESS" in
   codex) LEGACY_DEST=".codex/skills" ;;
   antigravity) LEGACY_DEST=".agent/skills" ;;
+  windsurf) LEGACY_DEST=".windsurf/skills" ;;
+  cline) LEGACY_DEST=".clinerules/skills" ;;
 esac
 check_path_links "$DEST"
 [ -e "$DEST" ] && [ ! -d "$DEST" ] && own_fail "destination is not a directory: $DEST" "fix the path or remove the conflicting file"
@@ -2342,6 +2366,27 @@ if [ ${#missing[@]} -eq 0 ]; then
       ;;
     antigravity)
       echo "   antigravity — skills load from .agents/skills (the project root Antigravity scans) when the session starts"
+      ;;
+    copilot)
+      echo "   copilot — skills load from .github/skills (project) or ~/.copilot/skills (personal); run /skills reload or restart the CLI"
+      ;;
+    gemini)
+      echo "   gemini — skills load from .gemini/skills when the session starts (or /skills list)"
+      ;;
+    windsurf)
+      echo "   windsurf — skills load from .devin/skills when the session starts"
+      ;;
+    opencode)
+      echo "   opencode — skills load from .opencode/skills"
+      ;;
+    kiro)
+      echo "   kiro — skills load from .kiro/skills when the session starts"
+      ;;
+    cline)
+      echo "   cline — skills load from .cline/skills (Skills menu)"
+      ;;
+    kilocode)
+      echo "   kilocode — skills load from .kilo/skills when the session starts"
       ;;
     pi)
       echo "   pi — skills load from ~/.pi/agent/skills when the session starts."

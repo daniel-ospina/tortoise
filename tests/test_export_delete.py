@@ -1050,19 +1050,7 @@ class TestDashboardCreatedTeamRoundTrip:
         body = r.json()
         org_id = body["org_id"]
         assert body["graph_name"] == f"org_{org_id}"  # Indicator 1
-        # Index pin, deliberately (#8920): `sb_client` applies
-        # `quiesce_testclient_background_work` BEFORE entering the app, so the
-        # lifespan's boot sweep cannot record its #4241
-        # `metering_repair_period_bounds` RPC first.
-        #
-        # WHAT IS ACTUALLY GUARDED, exactly: `tests/test_http_fixture_seam.py`
-        # pins this FIXTURE by name (`CONSUMER_FIXTURES`) — by AST, it asserts
-        # that `sb_client` itself calls the seam, so losing this call reddens in
-        # CI rather than only flaking the pin below. (That check was rescued
-        # from the deleted `tests/test_8920_harness_pointer.py`, whose
-        # pointer-grading tests went with the documentation-measuring pins.)
-        fn, p = fake.rpc_calls[0]
-        assert fn == "provision_team"
+        [p] = [params for name, params in fake.rpc_calls if name == "provision_team"]
         assert p["p_graph_name"] == f"org_{org_id}"
         # data-plane write (the real write path: namespace=org_id)
         seed_sdk = _seed_graph(db_path, org_id=org_id, n_points=1, n_events=0)  # noqa: F841

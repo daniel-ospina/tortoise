@@ -172,7 +172,7 @@ def _submit_deferred_entity_embedding(
         if released[0]:
             return
         released[0] = True
-        release_deferred_generation(label, key_value)
+        release_deferred_generation(label, key_value, generation=generation)
 
     def _on_vectors(rows) -> None:
         try:
@@ -6776,7 +6776,8 @@ class _EntityHandlers:
                 with contextlib.suppress(Exception):
                     from tortoise.embed_write_queue import release_deferred_generation
 
-                    release_deferred_generation("Subject", sid)
+                    release_deferred_generation(
+                        "Subject", sid, generation=_embed_generation)
             if _embed_key_guard is not None:
                 _embed_key_guard.release()
         _subj_rows = getattr(_subj_res, "result_set", None) or ()
@@ -7054,7 +7055,8 @@ class _EntityHandlers:
                 with contextlib.suppress(Exception):
                     from tortoise.embed_write_queue import release_deferred_generation
 
-                    release_deferred_generation("Object", oid)
+                    release_deferred_generation(
+                        "Object", oid, generation=_embed_generation)
             if _embed_key_guard is not None:
                 _embed_key_guard.release()
         _obj_rows = getattr(_obj_res, "result_set", None) or ()

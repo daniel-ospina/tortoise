@@ -727,3 +727,37 @@ reports its calls, tokens, cache split, provider and charge in
 `dispatch_stage1` beside `dispatch_jev` / `dispatch_escalate` (`#15635`,
 `#15958`). Local ONNX/deterministic inference is free (`local: true`, zero
 calls) and is not reported as an unpriced API call.
+
+## Write-time cross-capture contradiction candidates (`#15628`)
+
+**Code:** `tortoise/connection_dispatch.py` (`_prior_assertion_rows`,
+`_cross_capture_scopes`, `nand_candidates` generator 4, `dispatch_connections`
+`priors=`), wired from `extractor_v2.extract_session_v2` with the retrieved
+`search["points"]` / `search["events"]` union; **tests:**
+`tests/test_15628_cross_capture_contradiction.py`.
+
+`dispatch_connections` reads the retrieved prior union as an optional, READ-ONLY
+candidate source for the NAND family. Cross-capture candidates are point-only
+(the `payload.conflicts` / `CORRECTS` lane accepts `pt_` ids; prior event rows are
+skipped so they cannot consume candidate slots or become dropped operators). A
+new-to-prior pair is generated only from a shared resolved entity (or, for an
+un-enriched prior row, the new assertion's resolved entity name appearing in the
+prior content), ranked by lexical overlap to select at most
+`MAX_PRIOR_CANDIDATES_PER_ASSERTION` priors per new assertion and
+`MAX_CROSS_CAPTURE_PAIRS` pairs overall. Ranking only selects candidates; the
+verdict still comes from `triage_pairs`' deterministic guards and NLI rung, never
+from lexical distance alone. Within-batch scopes are emitted first, and the
+existing `MAX_PAIRS_PER_FAMILY` triage/confirmation budget bounds the whole
+family.
+
+Prior rows never enter the creation batch and each candidate requires a resolved
+prior id. A cross-capture contradiction becomes a NAND operator wired to the
+resolved prior id (materialized by `execute_embed` as competing evidence, not a
+supersession; `#14924`), and prior ids are never materialized as new points by
+the mint-before-wire pre-pass. Explicit same-source replacements ride
+`supersede_pairs` with `superseded_prior_id`; cross-source replacements are
+refused by the provenance guard and kept as conflicts. The provenance check uses
+the same party-identity view as the write leg (session stamps are not parties,
+`session:doc:<hash>` matches the prior Source's `doc:<hash>` alias, and
+`source_identities` aliases compare as one party). The consolidation union is
+unchanged; retrospective discovery remains `#17490`.

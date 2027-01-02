@@ -33,6 +33,7 @@ from typing import ClassVar
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import record_projection as _rp
 from tortoise.cache_projection import RecordNode, RecordView
 from tortoise.reconciliation import reconcile_views
@@ -266,7 +267,7 @@ class _RecordingCursor:
         return (7,)
 
 
-class _RecordingConnection:
+class _RecordingConnection(Psycopg2ConnectionDouble):
     def __init__(self, guc: str = "cap7950-org") -> None:
         self.executed = []
         self.last_sql = None
@@ -365,7 +366,7 @@ def test_the_row_counts_are_read_under_the_tenant_scope():
     counts = _PROBE_MODULE.record_row_counts(
         conn, org_id=_PROBE_MODULE.ORG, graph_id=_PROBE_MODULE.GRAPH)
     first_sql = conn.executed[0][0]
-    assert first_sql == _rp.TENANT_GUC_SQL, (
+    assert first_sql == _rp.TENANT_GUC_SCOPE_SQL, (
         "the row counts ran before the tenant scope — under the app role every "
         f"count would read 0. First statement was: {first_sql!r}"
     )

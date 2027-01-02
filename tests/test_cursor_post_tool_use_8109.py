@@ -248,7 +248,7 @@ def test_cursor_layout_installs_post_tool_use_flat_and_preserves_on_record_off(t
     home = tmp_path / "home"
     home.mkdir()
 
-    assert hook_install.contract_version(hook_install.get_layout("cursor")) == 14
+    assert hook_install.contract_version(hook_install.get_layout("cursor")) == 15
     res = install_capture("cursor", home=home)
     assert res.ok, res.error
 

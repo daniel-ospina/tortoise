@@ -21,7 +21,7 @@ import threading
 from collections.abc import Mapping
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
 from tortoise.domain_loader import known_kinds
@@ -900,6 +900,7 @@ async def list_talking_points(
     status: str | None = None,
     tag: str | None = None,
     graph_id: str | None = None,
+    request: Request = None,
 ):
     """Read the marketing:talkingPoint strategy portfolio (`tortoise.talking_points.v1`).
 
@@ -915,6 +916,11 @@ async def list_talking_points(
         poll_talking_points,
     )
 
+    if request is not None and len(request.query_params.getlist("graph_id")) > 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Repeated graph_id query parameter is refused.",
+        )
     if graph_id is not None and not graph_id.strip():
         raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
     sdk = _sdk()
@@ -923,8 +929,11 @@ async def list_talking_points(
             sdk, since=since, status=status, tags=[tag] if tag else None,
             graph_id=graph_id,
         )
-    except TalkingPointScopeError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except TalkingPointScopeError:
+        raise HTTPException(
+            status_code=403,
+            detail="Graph scope does not match the authorized graph.",
+        ) from None
     except (InvalidISO8601Error, TalkingPointContractError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:

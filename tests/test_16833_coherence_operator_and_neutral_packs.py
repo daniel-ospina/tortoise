@@ -29,6 +29,7 @@ import logging
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import mcp_server as ms
 from tortoise.ep import TortoiseEP
 from tortoise.pack_registry import (
@@ -692,7 +693,7 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
         # 3. Postgres authoritative reuse (record-only live match) under tenant RLS
         #    and stale-cache defeat.
         from tortoise.record_projection import (
-            TENANT_GUC_SQL,
+            TENANT_GUC_PROLOGUE_SQLS,
             TENANT_SCOPE_SQL,
             TENANT_SCOPE_VERIFY_SQL,
         )
@@ -708,7 +709,7 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
                     self._last_row = None
 
                 def execute(self, sql, params=None):
-                    if sql == TENANT_GUC_SQL:
+                    if sql in TENANT_GUC_PROLOGUE_SQLS:
                         self._tenant = params[0] if params else None
                         self._verified = False
                         self._last_row = None
@@ -736,7 +737,7 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
                 def __exit__(self, *_a):
                     return False
 
-            class _Conn:
+            class _Conn(Psycopg2ConnectionDouble):
                 def cursor(self):
                     return _Cur()
 

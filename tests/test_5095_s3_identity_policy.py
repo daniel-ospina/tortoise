@@ -509,7 +509,10 @@ class TestSearchGraphCoverage:
         out = v2.search_graph(sdk, {"entities": [{"name": "ACME"}]}, "",
                               max_queries=15)
         assert out["degraded"] is True
-        assert out["query_results"] == {"ran": [], "failed": []}
+        assert out["searchable"] is True
+        expected_key = v2._query_key("object", "ACME")
+        assert out["query_results"] == {
+            "derived": [expected_key], "ran": [], "failed": []}
         assert fp.lookup_state(out) == fp.LOOKUP_UNRESOLVED
         # and the measured fact the whole design rests on: zero priors
         assert not out["entities"] and not out["points"] and not out["events"]
@@ -775,37 +778,47 @@ class TestExecuteEmbedRecord:
 
 
 class TestTheRemainingAbsence:
-    """The MINT half of §4.4's I1, pinned as an ABSENCE — kept behind a call.
+    """The model-emitted half of §4.4's I1, pinned behind a CALL.
 
-    `#5095` made the prompt and the record truthful; it deliberately did NOT
-    suppress a write (the correct seam is a create gate inside S5, and
-    `execute_embed({})` also drops retractions, supersessions and chain notes).
+    `#5095` made the prompt and the record truthful; `#10997` landed the MINTED
+    candidate's half (`_mint_endpoint` holds the edge with its endpoint on a
+    non-resolved lookup). `#10998` then landed the S5-Job-2 AGAINST-GRAPH arm:
+    a model-emitted candidate whose own derived against-graph query was OWED and
+    did not run is HELD, not committed — the `{}` no-graph door stays unarmed
+    (`tests/test_10998_against_graph_hold.py`, H3) and is deliberately NOT this
+    assertion's fixture.
 
-    ⚠️ **The MINTED candidate's half LANDED with `#10997`**, and this pin is
-    re-stated to cover only what is still absent: `_mint_endpoint` no longer
-    fabricates a `statement` Point from a model ref on an `unresolved`/`partial`
-    lookup — it HOLDS the edge with its endpoint (`held`, `test_10997_identity_hold.py`)
-    — while a Point and an entity the MODEL itself emitted are still created on
-    that same lookup. So the payload below is still non-empty for `{}`, and it is
-    non-empty **for the model-emitted candidates only**: the `_EMBED` fixture
-    carries no operator, so nothing in it is a minted endpoint.
-
-    ⛔ This test exists to make the REMAINING absence FALSIFIABLE rather than
-    narrated: the day the model-emitted half is gated too, the payload below is
-    empty for an unresolved lookup, this reds, and `config/v4-mechanisms.yml`'s
-    row must flip to `implemented`. A register whose absence claim no call can see
-    is the drift the register exists to prevent (#5095 review A3).
+    ⛔ This pin is re-pointed to the ARMED (searchable graph, unresolved lookup)
+    shape and inverted: the day the payload below commits again, this reds.
+    A register whose absence claim no call can see is the drift the register
+    exists to prevent (#5095 review A3).
     """
 
-    def test_an_unresolved_lookup_still_mints(self):
-        result = v2.execute_embed(_EMBED, {}, session_id="s1")
+    def test_an_armed_unresolved_lookup_holds_the_model_emitted_candidates(self):
+        keys = [
+            v2._query_key("object", v2._candidate_query_text(
+                "object", "ACME Corp")),
+            v2._query_key("point", v2._candidate_query_text(
+                "point", "the budget is 40k")),
+        ]
+        search = _search(
+            degraded=True, reason="S3 degraded: backend unreachable",
+            searchable=True,
+            query_coverage={"derived": {"object": 1, "point": 1},
+                            "ran": {"object": 0, "point": 0},
+                            "failed": {"object": 0, "point": 0}},
+            query_results={"derived": [k for k in keys if k],
+                           "ran": [], "failed": []})
+        result = v2.execute_embed(_EMBED, search, session_id="s1")
         payload = result["payload"]
         assert payload is not None
-        assert payload["points"], (
-            "no Point was committed for an UNRESOLVED lookup — if a create gate "
-            "landed, flip `failure_policy` to `implemented` in "
-            "config/v4-mechanisms.yml and re-point its note")
-        assert payload["entities"], "no entity was committed for an UNRESOLVED lookup"
+        assert payload["points"] == [], (
+            "a Point was committed for an armed unresolved lookup whose "
+            "against-graph query did not run — #10998's gate is not holding")
+        assert payload["entities"] == [], (
+            "an entity was committed for an armed unresolved lookup whose "
+            "against-graph query did not run — #10998's gate is not holding")
+        assert result["stats"]["held_against_graph"] == 2, result["held"]
 
 
 class TestS5sOwnAdmissionTest:

@@ -63,8 +63,8 @@ type                    candidate search / constraint / decision
    inconclusive and goes to the unified four-way question (:data:`TRIAGE_LABELS`),
    then to ``held`` (:func:`triage_pairs`, :func:`_triage_one`). ⛔ There is NO
    negation-cue arm in this path: :func:`_localised_refutation` is reached only
-   from the public :func:`stated_opposition` door, never from triage — a token set
-   cannot tell *"a different statement"* from *"a competing one"*, and the
+   from the public :func:`stated_opposition` door, never from triage — a token
+   comparison cannot tell *"a different statement"* from *"a competing one"*, and the
    measured cost of pretending otherwise was 27 of 30 legitimate real-captured
    contradictions lost (#14911 audit). The cosine number is computed
    and REPORTED beside every pair (:data:`BASELINE_COSINE_TAU`) so the eval's
@@ -392,6 +392,19 @@ EVIDENCE_CUES: frozenset[str] = frozenset({
 #: quadratic the load policy exists to prevent (``docs/ops/load-policy.md``).
 MAX_CHOICE_CANDIDATES = 5
 MAX_PAIRS_PER_FAMILY = 24
+
+#: ``#15628``: the bounded NEW-TO-PRIOR candidate set. A new assertion can share
+#: a resolved entity with hundreds of retrieved prior rows, and the question-scoped
+#: NLI triage must not be handed an unbounded cross-product. These two caps bound
+#: RECOVERY (which priors are offered to the triage), never the VERDICT: ranking by
+#: lexical overlap plus shared entities only chooses the candidate set (the Zep
+#: §2.2 / FEVER retrieval-vs-verification split), and ``_triage_one``'s guards and
+#: the model rung still decide every pair. Within-batch scopes are emitted first,
+#: and ``triage_pairs``' global ``MAX_PAIRS_PER_FAMILY`` cap still bounds the whole
+#: family, so cross-capture candidates can neither crowd out a within-batch pair nor
+#: exceed the existing triage/confirmation budget.
+MAX_PRIOR_CANDIDATES_PER_ASSERTION = 5
+MAX_CROSS_CAPTURE_PAIRS = 12
 
 #: ``#15701``: how many ALREADY-STORED containers one part may be offered when the
 #: document names no parent of its own. A cross-document parent is a graph read, so
@@ -2456,6 +2469,131 @@ _FOLLOWUP_FINANCIAL_ALLOWED: frozenset[str] = _FOLLOWUP_ALLOWED_TOKENS | _FOLLOW
 _PRE_STOP_WORDS: frozenset[str] = _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS | _FOLLOWUP_OBLIGATION_CUES | _DEPENDENCY_MODIFIERS
 
 
+_SPEAKER_CONTRACTION = re.compile(r"\b(i|we)'(m|re|ve)\b")
+_SPEAKER_CONTRACTION_WORDS = {"m": "am", "re": "are", "ve": "have"}
+_ZERO_COUNT = re.compile(
+    r"^(?:i|we) (?:(?:have|had)(?: (?:got|had))?|got) (?:0|zero) (?!downtime\b)[a-z]"
+)
+_SPEAKER_REMOVAL_VERBS: frozenset[str] = frozenset({
+    "removed", "dropped", "withdrew", "withdrawn", "retracted",
+})
+_SPEAKER_INCLUSION_VERBS: frozenset[str] = frozenset({
+    "include", "included", "including", "offer", "offered", "offering",
+    "provide", "provided", "providing", "support", "supported", "supporting",
+    "cover", "covered", "covering",
+})
+_SPEAKER_CORRECTION_VERBS: frozenset[str] = _SPEAKER_REMOVAL_VERBS | _SPEAKER_INCLUSION_VERBS
+_SPEAKER_AUXILIARIES: frozenset[str] = frozenset({
+    "am", "are", "is", "was", "were",
+    "have", "had", "do", "does", "did", "ever", "actually", "already",
+    "still", "been", "yet", "really", "both", "all", "very", "dead", "so",
+    "totally", "clearly", "quite", "completely", "absolutely", "definitely",
+})
+_DEMONSTRATIVE_SUBJECTS: frozenset[str] = frozenset({"that", "this", "those", "these"})
+_RETRACTION_PREDICATES: frozenset[str] = frozenset(
+    {"withdrawn", "retracted", "wrong", "incorrect", "false"}
+)
+
+# A concrete object named as the subject of a withdrawal is a separate subject;
+# every other noun is read as a reference to the prior claim itself (hold).
+_SEPARATE_SUBJECT_NOUNS: frozenset[str] = frozenset({
+    "invoice", "contract", "order", "ticket", "booking", "shipment",
+    "delivery", "payment", "refund", "purchase", "quote", "account",
+    "asset", "building", "server", "device", "vehicle", "job", "task",
+    "request", "document",
+})
+
+
+def _expand_speaker_contractions(text: str) -> str:
+    return _SPEAKER_CONTRACTION.sub(
+        lambda m: f"{m[1]} {_SPEAKER_CONTRACTION_WORDS[m[2]]}", text
+    )
+
+
+def _names_concrete_object(words: Sequence[str]) -> bool:
+    for word in words:
+        if not word.isalpha():
+            continue
+        key = word[:-1] if word.endswith("s") and len(word) > 3 else word
+        if word in _SEPARATE_SUBJECT_NOUNS or key in _SEPARATE_SUBJECT_NOUNS:
+            return True
+    return False
+
+
+def _wrongness_holds(toks: Sequence[str]) -> bool:
+    for idx, tok in enumerate(toks):
+        if tok not in {"wrong", "incorrect", "mistaken"}:
+            continue
+        tail = toks[idx + 1:]
+        # "wrong about the invoice" names a separate object; anything else holds.
+        return not (tail and tail[0] in (_FOLLOWUP_PREPS | {"about"})
+                    and _names_concrete_object(tail[1:]))
+    return False
+
+
+def _speaker_retraction_holds(tokens: Sequence[str]) -> bool:
+    """True when a first-person sentence retracts the prior claim itself."""
+    if not tokens or tokens[0] not in {"i", "we"}:
+        return False
+    toks = list(tokens[1:])
+    # Strip auxiliaries and negations in any order: perfect aspect, "never did",
+    # "did not actually", "no longer".
+    negated = False
+    while toks:
+        head = toks[0]
+        if head in _SPEAKER_AUXILIARIES:
+            toks = toks[1:]
+        elif head in {"not", "never"}:
+            negated = True
+            toks = toks[1:]
+        elif head == "no" and len(toks) > 1 and toks[1] == "longer":
+            negated = True
+            toks = toks[2:]
+        else:
+            break
+    if toks and toks[0] in {"wrong", "incorrect", "mistaken"}:
+        # "not wrong" agrees with the claim; it is not a retraction.
+        return not negated and _wrongness_holds(toks)
+    if not toks or toks[0] not in _SPEAKER_CORRECTION_VERBS:
+        return False
+    if toks[0] in _SPEAKER_INCLUSION_VERBS and not negated:
+        return False
+    if len(toks) < 2 or toks[1] not in {"that", "this", "it"}:
+        return False
+    # "removed that invoice" names a separate object; anything else holds.
+    return not _names_concrete_object(toks[2:3])
+
+
+def _retraction_subject(tokens: Sequence[str]) -> tuple[str, list[str]] | None:
+    if len(tokens) < 4 or tokens[0] not in _DEMONSTRATIVE_SUBJECTS:
+        return None
+    noun = tokens[1]
+    for i in range(2, len(tokens) - 1):
+        if tokens[i] not in {"is", "was", "are", "were"}:
+            continue
+        if tokens[i + 1] not in _RETRACTION_PREDICATES:
+            continue
+        middle = tokens[2:i]
+        if middle and middle[0] not in (_FOLLOWUP_PREPS | {"about"}):
+            return None
+        return noun, list(tokens[i + 2:])
+    return None
+
+
+def _separate_subject(noun: str, scope: Sequence[str]) -> bool:
+    """Distinguish 'that invoice was withdrawn' from 'that claim was wrong'."""
+    # A reference to the claim itself needs an explicit, separate subject.
+    if noun in {"claim", "claims", "statement", "statements", "assertion", "assertions"}:
+        if (len(scope) != 3 or scope[0] not in (_FOLLOWUP_PREPS | {"about"})
+                or scope[1] not in _OPT_QUAL_DETS):
+            return False
+        noun = scope[2]
+    elif scope:
+        return False
+    key = noun[:-1] if noun.endswith("s") and len(noun) > 3 else noun
+    return noun.isalpha() and (noun in _SEPARATE_SUBJECT_NOUNS or key in _SEPARATE_SUBJECT_NOUNS)
+
+
 def _is_followup_continuation(
     turn: str, other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (), *, for_disclosure: bool = True,
@@ -2596,14 +2734,28 @@ def _is_followup_continuation(
         return (pos_ok and _has_conditional_remainder(rem_raw, rem_low)[0]) or (bool(rem_s) and rem_s[0].isalpha() and bool(oblig_hits) and bool(stoks) and stoks[0] in _ELLIPTICAL_FOLLOWUP_STARTS) or _is_bare_anaphor_retraction(rem_raw, rem_low, stoks, oblig_hits, pos_ok)
 
     def _sent_abstains(s_idx: int, chunk: str, delim: str) -> bool:
-        clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
+        clow = _normalize_width_and_fold(chunk).translate(_APOSTROPHES).strip()
         if not clow:
             return False
         sent_has_digit, pos_ok = any(ch.isdigit() for ch in clow), s_idx == 0 or not has_digit
         m_col = _COLON_LIKE_RE.search(clow)
+        # A speaker can retract a statement without naming either endpoint.
+        # This only vetoes the fast path. Disclosure still needs its own evidence.
+        header = clow[:m_col.start()].strip() if m_col else ""
+        labeled = header in {"correction", "update", "note"}
+        body = clow[m_col.end():].strip() if m_col and labeled else clow
+        if body.startswith(("that ", "this ", "those ", "these ")):
+            subject = _retraction_subject(_raw_token_seq(body))
+            if subject is not None:
+                return not _separate_subject(*subject)
+        speaker_body = _strip_leading_adverb(body, body)[0]
+        if speaker_body.startswith(("i ", "we ")) or _SPEAKER_CONTRACTION.match(speaker_body):
+            speaker = _expand_speaker_contractions(speaker_body)
+            if (_speaker_retraction_holds(_raw_token_seq(speaker))
+                    or _ZERO_COUNT.match(_norm_ws_fold(speaker))):
+                return True
         if m_col is not None:
-            header = clow[:m_col.start()].strip()
-            if header in {"correction", "update", "note"}:
+            if labeled:
                 parsed = _parse_recognized_colon(chunk, clow, m_col, exact_cues=False)
                 return parsed is not None and _other_entities_are_qualifying_only(parsed[0])
             m_col_raw = _COLON_LIKE_RE.search(chunk)
@@ -2809,6 +2961,24 @@ def _turns_fit_budget(turns: Sequence[str]) -> bool:
         if total > _MAX_CHOICE_PASSAGE_CHARS:
             return False
     return total > 0
+
+
+_DOWNTIME_QUALIFIER = re.compile(
+    r" (has|with) (?:0|zero) downtime"
+    r"(?:,? (?:even )?as (?:(?:the|a|an) )?(?:\w+ )?(?:spikes|rises|grows|increases))?\.?$"
+)
+
+
+def _only_downtime_detail(turn: str, original: str, part: object) -> bool:
+    """A performance metric can qualify the same assertion without replacing it."""
+    text = _norm_ws_fold(turn).strip()
+    match = _DOWNTIME_QUALIFIER.search(text)
+    if not match:
+        return False
+    subject = text[:match.start()].strip().removesuffix(",").strip()
+    if match[1] == "has":
+        return subject == _norm_anchor_key(part)
+    return subject == _norm_ws_fold(original).strip().removesuffix(".")
 
 
 def _relevant_turns_for(
@@ -4923,6 +5093,11 @@ def _dispatch_part_of(
                 return False
 
             contested = any(_item_has_part_or_anaphor_contest(idx) for idx in evidence_items)
+            # Keep the complete passage for privacy, quote and budget checks.
+            if len(relevant_turns) > 1 and not extra_turns and len(offered_cands) == 1:
+                first = relevant_turns[0]
+                if all(_only_downtime_detail(t, first, _part_name) for t in relevant_turns[1:]):
+                    relevant_turns = [first]
             source_turn_contested = undisclosable_followup
             if source_turns is not None and len(relevant_turns) == 1 and not source_turn_contested:
                 pt_single = prepared_by_raw.get(relevant_turns[0])
@@ -6304,6 +6479,47 @@ def _clean_source_ref(item: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _party_source_identities(row: object) -> set[str]:
+    """The PARTY identities a row states — the SAME reader ``extractor_v2`` uses.
+
+    ``#15628``: a cross-capture replacement is graded against the prior row's
+    provenance by ``execute_embed``'s ``_same_origin_source``, which normalizes
+    source spellings as parties: session stamps (``session:<id>`` / ``session.md``)
+    establish neither sameness nor difference, a document-mode capture stamp
+    ``session:doc:<hash>`` names the document ``doc:<hash>``, opaque ``src_…`` ids
+    are not stateable by a capture, and ``source_identities`` aliases compare as
+    one party. ``_same_source`` and ``_provenance_line`` must use the same party
+    view or the dispatch gate can refuse a same-origin replacement the write gate
+    would allow (and vice versa).
+    """
+    raw: list[str] = []
+    if isinstance(row, str):
+        raw = [row]
+    elif isinstance(row, Mapping):
+        for key in _PROVENANCE_KEYS:
+            cleaned = _clean_source_ref({"source_ref": row.get(key)})
+            if cleaned:
+                raw.append(cleaned)
+        ids = row.get("source_identities")
+        if isinstance(ids, (list, tuple, set, frozenset)):
+            raw.extend(str(i) for i in ids if i)
+    out: set[str] = set()
+    for value in raw:
+        text = str(value).strip()
+        if not text:
+            continue
+        low = text.casefold()
+        if low.startswith("src_"):
+            continue
+        if low.startswith("session:doc:"):
+            out.add("doc:" + low.removeprefix("session:doc:"))
+            continue
+        if low == "session.md" or low.startswith("session:"):
+            continue
+        out.add(text)
+    return out
+
+
 def _kind_by_name(entities: Sequence[Mapping]) -> dict[str, str]:
     """Every entity's declared KIND, keyed by its folded name.
 
@@ -6397,6 +6613,258 @@ def _scopes_from_groups(groups: Mapping[Any, Sequence[dict]],
     return scopes
 
 
+def _prior_assertion_rows(
+    priors: Sequence[Mapping] | Mapping[str, Sequence[Mapping]] | None,
+    entities: Sequence[Mapping],
+) -> tuple[list[dict], dict]:
+    """Normalise retrieved PRIOR rows into assertion rows WITHOUT creating them.
+
+    ``#15628``: the write-time gap is that ``dispatch_connections`` only ever saw
+    the current creation batch (``complete_list``), so a contradiction against an
+    already-stored claim never became a candidate pair. The S3 union
+    (``search["points"]`` / ``search["events"]``) already holds those rows; this
+    turns them into the SAME assertion shape :func:`_assertion_rows` builds, carrying
+    a ``prior_id`` and a distinct ``prior_*`` section so a pair can never be mistyped
+    as two rows of this capture.
+
+    ⛔ A prior row WITHOUT a resolved id is skipped: an unresolved row cannot be
+    wired to a graph node, and carrying it would ask the triage to decide a conflict
+    that has nowhere to land. The skip is counted in ``report`` and named in the
+    dispatch warnings rather than silently dropped. Prior rows are read-only here —
+    nothing is appended to the creation batch.
+    """
+    rows: list[dict] = []
+    report = {
+        "prior_rows": 0,
+        "prior_rows_unresolved": 0,
+        "prior_rows_unattached": 0,
+        "prior_assertions": 0,
+    }
+    if priors is None:
+        return rows, report
+    if isinstance(priors, Mapping) and not (
+            "points" in priors or "events" in priors) and (
+            "content" in priors or "id" in priors):
+        # A single prior row passed directly rather than a section mapping.
+        source_rows = [("points", priors)]
+    elif isinstance(priors, Mapping):
+        source_rows: list[tuple[str, object]] = []
+        for section in ("points", "events"):
+            section_rows = priors.get(section) or ()
+            if isinstance(section_rows, Sequence) and not isinstance(
+                    section_rows, (str, bytes)):
+                source_rows.extend((section, row) for row in section_rows)
+            elif section_rows:
+                # A scalar/generator is not a sequence of prior rows; it is still a
+                # prior input we could not read, so count it as unresolved rather
+                # than claiming the prior set was empty.
+                report["prior_rows"] += 1
+                report["prior_rows_unresolved"] += 1
+    elif isinstance(priors, Sequence) and not isinstance(priors, (str, bytes)):
+        source_rows = [("points", row) for row in priors]
+    else:
+        source_rows = [("points", priors)]
+    kind_by_name = _kind_by_name(entities)
+    seen_ids: set[str] = set()
+    for i, (section, item) in enumerate(source_rows):
+        report["prior_rows"] += 1
+        if not isinstance(item, Mapping):
+            report["prior_rows_unresolved"] += 1
+            continue
+        prior_id = str(item.get("id") or "").strip()
+        if not prior_id:
+            report["prior_rows_unresolved"] += 1
+            continue
+        if section != "points" or prior_id.startswith("ev_"):
+            # The cross-capture conflict/supersession write lane is POINT-only
+            # (`payload.conflicts` accepts `pt_` ids), so an event prior can never
+            # be materialized as a conflict endpoint. Skip it instead of spending
+            # the bounded candidate slots on a pair the writer must drop.
+            continue
+        if prior_id in seen_ids:
+            continue
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        names: set[str] = set()
+        for key in ("about_entities", "about_subject_entities"):
+            for raw in _iter_names(item.get(key)):
+                folded = _fold(raw)
+                if folded:
+                    names.add(folded)
+        if not names:
+            # A prior row from an un-enriched search result carries no attachment
+            # names. It is still a live candidate when the NEW assertion's resolved
+            # entity name appears in its content (the same entity-gate proxy
+            # `extractor_v2._entity_gate` uses), so keep it and let
+            # `_cross_capture_scopes` pair it on that entity mention.
+            report["prior_rows_unattached"] += 1
+        tokens = _content_set(content)
+        if not tokens:
+            continue
+        seen_ids.add(prior_id)
+        _src = _clean_source_ref(item)
+        if not _src:
+            _ids = item.get("source_identities")
+            if isinstance(_ids, (list, tuple, set, frozenset)):
+                _src = next(
+                    (str(s).strip() for s in _ids
+                     if str(s or "").strip()), None)
+        row = {
+            "index": i,
+            "section": f"prior_{section}",
+            "content": content,
+            "tokens": tokens,
+            "names": frozenset(names),
+            "source_ref": _src,
+            "token_seq": tuple(_content_tokens(content)),
+            "prior_id": prior_id,
+            "prior": True,
+        }
+        _src_ids = item.get("source_identities")
+        if isinstance(_src_ids, (list, tuple, set, frozenset)):
+            _src_ids = [str(x) for x in _src_ids if str(x or "").strip()]
+            if _src_ids:
+                row["source_identities"] = _src_ids
+        if kind_by_name:
+            kinds = frozenset(
+                kind_by_name[n] for n in row["names"] if n in kind_by_name)
+            if kinds:
+                row["kinds"] = kinds
+        rows.append(row)
+    report["prior_assertions"] = len(rows)
+    return rows, report
+
+
+def _cross_capture_scopes(
+    new_rows: Sequence[dict],
+    prior_rows: Sequence[dict],
+    *,
+    seen: set[frozenset[str]],
+    report: dict,
+) -> list[dict]:
+    """Bounded NEW-TO-PRIOR pair scopes for the NLI triage (``#15628``).
+
+    Candidate generation is anchored on a SHARED RESOLVED ENTITY (never on a lexical
+    distance threshold — ``#14924``/``#15452``): a pair is offered only when the new
+    assertion and the prior assertion both name at least one of the same resolved
+    entities. Lexical overlap is used ONLY to rank which priors are offered when a
+    common entity has many compatible facts; it never decides a conflict. Each new
+    assertion is paired with at most
+    :data:`MAX_PRIOR_CANDIDATES_PER_ASSERTION` priors, the rounds are interleaved
+    across new assertions, and the total is capped at
+    :data:`MAX_CROSS_CAPTURE_PAIRS` — all inside the existing triage/confirmation
+    budget.
+
+    Pair order is ``[prior, new]``: the prior is A (the older statement) and the new
+    assertion is B, matching the seam's ``replacement`` direction (B replaces A).
+    Prior rows are never added to the creation batch.
+    """
+    if not new_rows or not prior_rows:
+        report["cross_capture_matches"] = 0
+        report["cross_capture_candidates"] = 0
+        report["cross_capture_pairs"] = 0
+        return []
+    # Only point claims have a cross-capture conflict write path today; an event
+    # cannot be an endpoint of ``payload.conflicts`` (pt_ ids only), so offering it
+    # would spend triage budget on a pair the writer must drop.
+    eligible_new = [r for r in new_rows if r.get("section") == "points"]
+    by_name: dict[str, list[dict]] = {}
+    unattached: list[dict] = []
+    for prior in prior_rows:
+        if not prior["names"]:
+            unattached.append(prior)
+            continue
+        for name in sorted(prior["names"]):
+            by_name.setdefault(name, []).append(prior)
+    matches: list[tuple[dict, list[tuple[dict, frozenset[str]]]]] = []
+    for new_row in eligible_new:
+        candidates: dict[str, dict] = {}
+        shared_by_prior: dict[str, frozenset[str]] = {}
+        for name in sorted(new_row["names"]):
+            for prior in by_name.get(name, ()):
+                candidates.setdefault(prior["prior_id"], prior)
+                shared_by_prior[prior["prior_id"]] = (
+                    shared_by_prior.get(prior["prior_id"], frozenset()) | {name})
+        for prior in unattached:
+            # Un-enriched prior: anchor on the new assertion's resolved entity name
+            # appearing in the prior's content tokens — never on mere similarity.
+            prior_folded = _fold(prior["content"])
+            mentioned = frozenset(
+                name for name in new_row["names"]
+                if _content_set(name) and (
+                    _content_set(name) <= prior["tokens"]
+                    or _fold(name) in prior_folded))
+            if mentioned:
+                candidates.setdefault(prior["prior_id"], prior)
+                shared_by_prior[prior["prior_id"]] = mentioned
+        scored: list[tuple[tuple[float, float, str], dict, frozenset[str]]] = []
+        for prior in candidates.values():
+            shared = shared_by_prior.get(prior["prior_id"]) or frozenset()
+            if not shared:
+                continue
+            overlap = cosine(new_row["tokens"], prior["tokens"])
+            scored.append((
+                (-float(len(shared)), -float(overlap), prior["prior_id"]),
+                prior, frozenset(shared)))
+        scored.sort(key=lambda item: item[0])
+        top = [(prior, shared) for _key, prior, shared in scored[
+            :MAX_PRIOR_CANDIDATES_PER_ASSERTION]]
+        if top:
+            matches.append((new_row, top))
+    report["cross_capture_matches"] = sum(
+        len(priors) for _new, priors in matches)
+    scopes: list[dict] = []
+    used = 0
+    for rank in range(MAX_PRIOR_CANDIDATES_PER_ASSERTION):
+        if used >= MAX_CROSS_CAPTURE_PAIRS:
+            break
+        progressed = False
+        for new_row, priors in matches:
+            if used >= MAX_CROSS_CAPTURE_PAIRS:
+                break
+            if rank >= len(priors):
+                continue
+            progressed = True
+            prior, shared = priors[rank]
+            if str(prior["content"]) == str(new_row["content"]):
+                # Duplicate ingestion is not a pair (#14978 review F4): a repeated
+                # statement is not a contradiction, and it must not spend budget.
+                continue
+            pair_key = frozenset((str(new_row["content"]), str(prior["content"])))
+            if pair_key in seen:
+                continue
+            seen.add(pair_key)
+            common = new_row["tokens"] & prior["tokens"]
+            subject_vocab = frozenset().union(*(
+                _content_set(n) for n in shared)) | common
+            prior_side = dict(prior)
+            if shared - prior_side["names"]:
+                # An un-enriched prior anchored via an entity mention in its content:
+                # attach the matched resolved entity name for the triage record.
+                prior_side["names"] = frozenset(prior_side["names"] | shared)
+            prior_side["answer"] = frozenset(
+                prior["tokens"] - subject_vocab - ANSWER_FILLER)
+            new_side = dict(new_row)
+            new_side["answer"] = frozenset(
+                new_row["tokens"] - subject_vocab - ANSWER_FILLER)
+            scopes.append({
+                "subject": sorted(shared),
+                "generator": "cross_capture_prior",
+                "cross_capture": True,
+                "prior_id": prior_side["prior_id"],
+                # [prior, new]: A is the older statement, B the new assertion, so the
+                # seam's replacement direction (B replaces A) reads the right way.
+                "assertions": [prior_side, new_side],
+            })
+            used += 1
+        if not progressed:
+            break
+    report["cross_capture_pairs"] = len(scopes)
+    report["cross_capture_candidates"] = len(scopes)
+    return scopes
+
+
 def _constraint_units(content: str, declared_units: set[str],
                       quantities: Callable[[str], Sequence[Any]] | None = None) -> set[str]:
     """The declared units this row's quantities carry, for the candidate generator.
@@ -6421,7 +6889,9 @@ def _constraint_units(content: str, declared_units: set[str],
 
 def nand_candidates(embed_list: Mapping,
                     entities: Sequence[Mapping],
-                    *, constraints: Sequence[Any] | None = None) -> list[dict]:
+                    *, constraints: Sequence[Any] | None = None,
+                    priors: Sequence[Mapping] | Mapping[str, Sequence[Mapping]] | None = None,
+                    report: dict | None = None) -> list[dict]:
     """Every pair of assertions that could be INCOMPATIBLE — recall-first (#14924).
 
     ⛔ **No vocabulary gate.** The owner ruling is explicit: *"any candidate filter
@@ -6439,6 +6909,11 @@ def nand_candidates(embed_list: Mapping,
     3. ``shared_entity`` — any two assertions referencing at least ONE common entity,
        with no requirement that the entity SETS match. This is the generator that
        reaches dissimilar wording, and the one the shipped exact-set rule cannot.
+    4. ``cross_capture_prior`` — a bounded NEW-TO-PRIOR set (``#15628``) drawn from
+       the retrieved prior union (``priors``), anchored on a shared resolved entity.
+       Prior rows stay out of the creation batch; each carries its resolved
+       ``prior_id``. It is emitted AFTER generators 1-3 so within-batch pairs always
+       reach triage first and the existing global pair budget is never exceeded.
 
     Pairs are deduped on the unordered CONTENT pair, so a pair found by two
     generators is asked once. Order matters: :func:`triage_pairs` bounds its work
@@ -6447,7 +6922,14 @@ def nand_candidates(embed_list: Mapping,
     never silent.
     """
     rows = _rows_with_kinds(embed_list, entities)
-    if len(rows) < 2:
+    prior_rows, _prior_report = _prior_assertion_rows(priors, entities)
+    if report is not None:
+        report.update(_prior_report)
+    if not rows or (len(rows) < 2 and not prior_rows):
+        if report is not None:
+            report.setdefault("cross_capture_matches", 0)
+            report.setdefault("cross_capture_candidates", 0)
+            report.setdefault("cross_capture_pairs", 0)
         return []
     scopes: list[dict] = []
 
@@ -6560,6 +7042,16 @@ def nand_candidates(embed_list: Mapping,
             scope = dict(scope)
             scope["assertions"] = sorted(fresh, key=lambda a: (a["section"], a["index"]))
             kept.append(scope)
+    # ── generator 4: bounded NEW-TO-PRIOR cross-capture candidates (#15628) ──
+    # Appended AFTER every within-batch scope so the global triage budget is spent
+    # on this capture's own pairs first; the existing MAX_PAIRS_PER_FAMILY cap in
+    # ``triage_pairs`` still bounds the whole family (no new call budget).
+    kept.extend(_cross_capture_scopes(
+        rows, prior_rows, seen=seen, report=_prior_report))
+    if report is not None:
+        for _key in ("cross_capture_matches", "cross_capture_candidates",
+                     "cross_capture_pairs"):
+            report[_key] = _prior_report.get(_key, 0)
     # ⛔ The pack's own answer to "one value or many", resolved once per scope from the
     # entities' KINDS. Asked of a model per pair, the same question is a guess; declared
     # per relation, it is a business rule — and a wrong "many" silences a real
@@ -7053,6 +7545,18 @@ def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
     """
     if scope.get("same_author") is False:
         return False
+    if scope.get("cross_capture"):
+        # #15628: a cross-capture pair's prior side is an already-stored row whose
+        # provenance the write leg grades with party identities (session stamps are
+        # not parties, `session:doc:<hash>` matches `doc:<hash>`, and
+        # `source_identities` aliases compare as one party). Use the SAME view here
+        # so the dispatch gate cannot refuse a same-origin replacement the writer
+        # would allow; within-batch grading is unchanged.
+        party_a = _party_source_identities(a)
+        party_b = _party_source_identities(b)
+        if party_a or party_b:
+            return bool(party_a and party_b and (party_a & party_b))
+        return not scope.get("multi_source")
     #: ⛔ THE CONSUMER'S OWN THREE-KEY READER, not `row.get("source_ref")` (#16005
     #: review). `_names_more_than_one_source` above was fixed to read `doc_id` /
     #: `source_id` / `source_ref`; leaving the two SIDES on the narrow read meant a batch
@@ -7079,7 +7583,8 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
       present but not scoping over a disputed proposition (``rather than``,
       ``not only``);
     * a cue that DECLARES a partner (:data:`CUE_PARTNERS`) takes that partner
-      with it (``no longer``), so the pair's answers reduce to the same set.
+      with it (``no longer``), so the pair's answers reduce to the same remainder
+      sequence.
 
     Order matters for both, so this reads the token SEQUENCE — a set cannot see
     adjacency. The member set is :data:`NEGATION_CUES` (the narrower one the
@@ -7100,20 +7605,30 @@ def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
     return frozenset(found)
 
 
-def _localised_refutation(answer_a: frozenset[str],
-                          answer_b: frozenset[str],
+def _localised_refutation(answer_a: Sequence[str],
+                          answer_b: Sequence[str],
                           cue_a: frozenset[str],
                           cue_b: frozenset[str]) -> tuple[bool, frozenset[str]]:
     """Whether two answers are ONE answer with a refutation, and the cue(s) that say so.
 
-    ⛔ This is the ONLY thing a token set can decide about contradiction, and the
-    rule is narrow on purpose: remove each side's NEGATION cues
+    ⛔ This is the ONLY thing a token sequence can decide about contradiction, and
+    the rule is narrow on purpose: remove each side's NEGATION cues
     (:data:`NEGATION_CUES` — the declared refutation set minus the manner/preference
     adverbs) and the REMAINDERS must be EQUAL, with the cue on
     exactly ONE side (a cue on both sides is one statement spelled two ways —
     *"not cheap"* / *"fails to be cheap"* — a restatement, not a rebuttal).
     *"The battery is replaceable"* vs *"The battery is not replaceable"* leaves
-    ``{}`` on both sides ⇒ ``contradiction``.
+    ``('battery', 'replaceable')`` on both sides ⇒ ``contradiction``.
+
+    ⛔ **THE REMAINDERS ARE ORDERED, NOT TOKEN BAGS** (#17918). Comparing unordered
+    token sets made the argument roles invisible: *"Alice does supervise Bob"* and
+    *"Bob does not supervise Alice"* reduce to the same set ``{alice, supervise,
+    bob}`` and fired a NAND even though the two statements say opposite directions
+    and can BOTH hold. The lexical-overlap heuristic is exactly what HANS (McCoy et
+    al., ACL 2019, `P19-1334`) shows breaks once word order carries the argument
+    structure, so the comparison keeps the token ORDER and only the declared cues
+    are removed from each side. A differently-ordered remainder is refused,
+    leaving the pair to the semantic rung rather than announcing a false NAND.
 
     ⛔ Why the earlier rule — *"the answers differ AND a cue is present"* — could
     not stand, measured rather than argued: ``answer`` is a token BAG, so *differ*
@@ -7140,7 +7655,12 @@ def _localised_refutation(answer_a: frozenset[str],
     if bool(cue_a) == bool(cue_b):
         return False, frozenset()
     cues = cue_a | cue_b
-    if (answer_a - cues) != (answer_b - cues):
+    remainder_a = tuple(t for t in answer_a if t not in cues)
+    remainder_b = tuple(t for t in answer_b if t not in cues)
+    # ⛔ ORDER IS MEANING (#17918): a swapped subject/object leaves the same tokens
+    # in a different order and must not localise. Empty remainders assert nothing;
+    # `stated_opposition` also refuses them before this call.
+    if not remainder_a or remainder_a != remainder_b:
         return False, frozenset()
     return True, cues
 
@@ -7154,9 +7674,12 @@ def stated_opposition(text_a: object, text_b: object, *,
     one statement with a refutation on exactly one side: each side's negation cues
     are removed and the REMAINDERS MUST BE EQUAL (:func:`_localised_refutation`,
     :data:`NEGATION_CUES`) — *"the battery is replaceable"* / *"the battery is not
-    replaceable"* reduces to the SAME remainder on both sides (``{'battery',
-    'replaceable'}``) ⇒ ``True``. ⛔ The test is remainder EQUALITY, never emptiness;
-    an empty remainder is refused outright below.
+    replaceable"* reduces to the SAME remainder on both sides (``('battery',
+    'replaceable')``) ⇒ ``True``. ⛔ The remainders are compared IN ORDER (#17918),
+    so a subject/object swap under negation (*"Alice does supervise Bob"* /
+    *"Bob does not supervise Alice"*) is refused rather than announced as a NAND.
+    ⛔ The test is remainder EQUALITY, never emptiness; an empty remainder is refused
+    outright below.
 
     ⛔ What this is NOT, measured twice by review (``#15452``): **not** the seam's
     `answer` comparison. :func:`question_scope` compares `tokens − subject_vocab −
@@ -7164,9 +7687,10 @@ def stated_opposition(text_a: object, text_b: object, *,
     takes raw STATEMENTS and has no subject vocabulary, so it is STRICTER. Measured
     divergence: *"Renewal is replaceable"* / *"The Acme renewal is not replaceable"*
     is ``contradiction`` inside a scope and ``False`` here. That is a known recall
-    gap (with contractions, one of two named in
-    `docs/evidence/15452-write-door-nand/README.md`) — it is not "the same rule"
-    and must not be described as such.
+    gap (the first of the two OPEN gaps named in
+    `docs/evidence/15452-write-door-nand/README.md`; the third gap there,
+    contractions, is closed) — it is not "the same rule" and must not be
+    described as such.
 
     ⛔ WHY THIS EXISTS AS A SEAM RATHER THAN A BOOLEAN IN ONE CALLER (``#15452``).
     The write door carried its OWN, second contradiction rule — a substring test
@@ -7219,14 +7743,14 @@ def stated_opposition(text_a: object, text_b: object, *,
     seq_a, cue_a = decide(text_a)
     seq_b, cue_b = decide(text_b)
     # ⛔ A REMAINDER OF NOTHING ASSERTS NOTHING. With both sides reducing to cues
-    # alone (empty text, or `"not"`), `_localised_refutation` sees `∅ == ∅` and
-    # fires — announcing a NAND between two statements that say nothing. The seam's
-    # own callers cannot reach it (a scope needs two content-bearing assertions);
-    # this function is public and takes caller/graph text, so it refuses here.
+    # alone (empty text, or `"not"`), no NAND may be announced between two
+    # statements that say nothing. `_localised_refutation` refuses an empty
+    # remainder itself (#17918); this is the public door's own pre-filter, kept
+    # because the seam's callers cannot reach the shape (a scope needs two
+    # content-bearing assertions) while this function takes caller/graph text.
     if not ((frozenset(seq_a) | frozenset(seq_b)) - cue_a - cue_b):
         return False, frozenset()
-    fired, cues = _localised_refutation(
-        frozenset(seq_a), frozenset(seq_b), cue_a, cue_b)
+    fired, cues = _localised_refutation(seq_a, seq_b, cue_a, cue_b)
     return fired, cues
 
 
@@ -7580,6 +8104,28 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
     """
     if scope.get("same_author") is False:
         return _CROSS_SOURCE_PROVENANCE
+    if scope.get("cross_capture"):
+        # #15628: same party view as the cross-capture gate above.
+        party_a = _party_source_identities(a)
+        party_b = _party_source_identities(b)
+        if party_a and party_b:
+            if party_a & party_b:
+                return "SAME standing source/conversation."
+            return _CROSS_SOURCE_PROVENANCE
+        if party_a or party_b:
+            return _ONE_SIDED_PROVENANCE
+        if scope.get("multi_source"):
+            # Mirror `_same_source`: in a multi-source batch two party-unstated sides
+            # are refused, so the hint must not say "same source" from a raw session
+            # stamp equality ahead of the batch fact.
+            return ("Neither side states a source, and this batch names more than one — "
+                    "an unstated side is not the same source, so a replacement is not "
+                    "available between them.")
+        raw_a, raw_b = _clean_source_ref(a), _clean_source_ref(b)
+        if raw_a and raw_b and str(raw_a) == str(raw_b):
+            return "SAME standing source/conversation."
+        return ("No source identity distinguishes the two sides (treat them as one "
+                "conversation).")
     #: ⛔ THE SAME THREE-KEY READER THE GATE USES (:func:`_clean_source_ref`), so the hint
     #: and the gate cannot disagree about whether a side states a source (#16005 review).
     src_a, src_b = _clean_source_ref(a), _clean_source_ref(b)
@@ -7732,6 +8278,12 @@ def _triage_one(
         "cardinality": scope.get("cardinality"),
         "evidence": "",
     }
+    if scope.get("cross_capture"):
+        # #15628: a NEW-TO-PRIOR pair, whose older side is an already-stored claim.
+        # The resolved prior id rides the record so the operator/supersession writers
+        # can wire it without guessing from content.
+        record["cross_capture"] = True
+        record["prior_id"] = str(scope.get("prior_id") or "")
     if record.get("cardinality") is None:
         # The pack-declared arity of the RELATED EDGE, recorded as a measured signal a
         # reader and the eval can grade. ⛔ It never decides: an edge's arity is not a
@@ -7994,7 +8546,28 @@ def _triage_one(
             #: gate and then described as "neither side states a source" when one side
             #: plainly does (#16005 review, measured).
             _a_src, _b_src = _clean_source_ref(a), _clean_source_ref(b)
-            if not _a_src and not _b_src:
+            if scope.get("cross_capture") and scope.get("same_author") is not False:
+                # #15628: the cross-capture gate reads party identities, so the receipt
+                # must name the SAME fact the gate refused on (not raw session stamps).
+                party_a = _party_source_identities(a)
+                party_b = _party_source_identities(b)
+                if not party_a and not party_b:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but NEITHER side "
+                        "states a source in a batch that names more than one — provenance "
+                        "is undetermined, so the replacement is refused and recorded as a "
+                        "contradiction rather than guessed")
+                elif not party_a or not party_b:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but ONE side states "
+                        "no source, so sameness cannot be shown and the replacement is "
+                        "refused — recorded as a contradiction instead")
+                else:
+                    evidence = (
+                        f"triage answered {answer} at the {rung} rung, but the two "
+                        "sides are DIFFERENT sources and different sources never "
+                        "replace each other — recorded as a contradiction instead")
+            elif not _a_src and not _b_src:
                 # ⛔ THE RECEIPT MUST NOT CLAIM A FACT THIS PAIR DOES NOT CARRY. Both
                 # sides are unstated, so "different sources" is not known — and neither
                 # is "one side states no source" (there is no stated side at all). What
@@ -8383,6 +8956,7 @@ def dispatch_connections(
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
     source_turns: Sequence[str] | None = None,
     stage1: Any | None = None,
+    priors: Sequence[Mapping] | Mapping[str, Sequence[Mapping]] | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -8410,6 +8984,18 @@ def dispatch_connections(
     ``part_of`` and ``declared`` searches only when the batch itself cannot answer,
     they are never bound by a band arm, and their names resolve READ-ONLY at the
     write leg — nothing here mints them (see :func:`normalise_store_entities`).
+
+    ``priors`` (``#15628``) are the retrieved PRIOR rows (``search["points"]`` /
+    ``search["events"]``, or a flat sequence of ``{id, content, about_entities, …}``).
+    They are read ONLY to build a bounded new-to-prior NAND candidate set inside the
+    existing triage/confirmation budget: prior rows are never added to the creation
+    batch, each candidate must carry a resolved id, and within-batch scopes are
+    emitted before the cross-capture ones so this capture's own pairs cannot be
+    crowded out. Verdicts still come from :func:`triage_pairs`' guards and model
+    rung — lexical overlap only ranks candidates, never decides a conflict
+    (``#14924``/``#15452``). A cross-capture contradiction wires through the existing
+    NAND operator channel with the resolved prior id; a same-source explicit
+    replacement rides ``supersede_pairs`` with ``superseded_prior_id``.
 
     ⛔ Neither list can contain a predicate the packs do not declare: the relation
     rows come from :func:`admissible_predicates` (declared-only) and the operator
@@ -8444,6 +9030,7 @@ def dispatch_connections(
         #: only counted — the receipt a cross-document link is audited from.
         "store_parents_used": [],
         "store_partners_used": [],
+        "cross_capture": {},
     }
     #: ⛔ BEFORE ANY READER, AND GUARDED LIKE EVERY OTHER READ HERE. A one-shot
     #: `points`/`events`/`relations` is exhausted by whichever stage touches it first, so
@@ -8586,8 +9173,17 @@ def dispatch_connections(
                     "connection dispatch: the packs' declared business constraints could "
                     "not be read — the arithmetic leg ran with the implicit share rule "
                     "only, and any pack-declared sum/exclusivity rule was NOT checked")
+    _cross_report: dict = {}
     try:
-        scopes = nand_candidates(embed_list, entities, constraints=constraints)
+        scopes = nand_candidates(
+            embed_list, entities, constraints=constraints,
+            priors=priors, report=_cross_report)
+        _unresolved_prior = int(_cross_report.get("prior_rows_unresolved") or 0)
+        if _unresolved_prior:
+            warnings.append(
+                "connection dispatch: "
+                f"{_unresolved_prior} prior row(s) carried no resolved id — "
+                "skipped as cross-capture candidates (#15628)")
         nand_verdicts, nand_stats = triage_pairs(
             scopes, decider=decider, escalate=bounded_escalate,
             constraints=constraints,
@@ -8609,6 +9205,15 @@ def dispatch_connections(
             f"{exc}) — that family contributed no connection to this capture")
         nand_verdicts, nand_stats = [], {}
     stats["nand"] = nand_stats
+    stats["cross_capture"] = {
+        **_cross_report,
+        "verdicts": sum(
+            1 for _v in nand_verdicts if isinstance(_v, Mapping)
+            and _v.get("cross_capture")),
+        "written": sum(
+            1 for _v in nand_verdicts if isinstance(_v, Mapping)
+            and _v.get("cross_capture") and writes_nand(_v)),
+    }
     stats["cost_usd"] += float(nand_stats.get("cost_usd") or 0.0)
 
     relations: list[dict] = []
@@ -8664,10 +9269,13 @@ def dispatch_connections(
             # (CORRECTS), so the older claim keeps its own belief and stops being the
             # CURRENT value. Content, not ids — the ids do not exist until the capture
             # writes the points, and the caller resolves them there.
-            supersede_pairs.append({
+            _sup_pair = {
                 "superseded_content": str(verdict.get("a") or ""),
                 "supersedes_by_content": str(verdict.get("b") or ""),
-                "reason": str(verdict.get("evidence") or "")})
+                "reason": str(verdict.get("evidence") or "")}
+            if verdict.get("cross_capture") and verdict.get("prior_id"):
+                _sup_pair["superseded_prior_id"] = str(verdict["prior_id"])
+            supersede_pairs.append(_sup_pair)
             stats["bands"][FAMILY_NAND]["supersede"] = (
                 stats["bands"][FAMILY_NAND].get("supersede", 0) + 1)
             continue
@@ -8685,9 +9293,17 @@ def dispatch_connections(
         # The triage's evidence (rung, cosine, the competing answers) rides the
         # ``nand`` record, which is where a reader looks for it; putting it on
         # the operator row would be a field no writer consumes.
-        _row = {"src": str(verdict.get("a")),
-                "dst": str(verdict.get("b")),
-                "op_type": "NAND"}
+        if verdict.get("cross_capture") and verdict.get("prior_id"):
+            # #15628: the prior side is A (older) and the new assertion is B in the
+            # scope, so orient the NAND new -> prior and wire the PRIOR BY ITS
+            # RESOLVED ID (never by content, which could be ambiguous or drift).
+            _row = {"src": str(verdict.get("b")),
+                    "dst": str(verdict["prior_id"]),
+                    "op_type": "NAND"}
+        else:
+            _row = {"src": str(verdict.get("a")),
+                    "dst": str(verdict.get("b")),
+                    "op_type": "NAND"}
         # ⛔ A constraint-derived NAND NAMES ITS CONSTRAINT, and the operator's label is
         # the only graph-visible slot for it (the audit's class (d) is defined as
         # recording WHICH constraint). ⚠️ One LOSS, stated with its cause: the write

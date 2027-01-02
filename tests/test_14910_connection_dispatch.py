@@ -412,12 +412,13 @@ NAND_BATCH = {
 }
 
 #: A MINIMAL PAIR — one answer, one side negated. This is the only contradiction
-#: shape a token set can decide, and it is what the deterministic arm is scoped
-#: to (``_localised_refutation``).
+#: shape a token sequence can decide, and it is what the deterministic arm is
+#: scoped to (``_localised_refutation``, which compares the cue-removed remainders
+#: in order since ``#17918``).
 #:
 #: ⛔ ``NAND_BATCH`` above is NOT one: its two answers are two DIFFERENT
 #: statements — after a one-sided negation cue is removed the remainders are still
-#: different, so no token set can decide it (``answer_overlap`` is not the test:
+#: different, so no token comparison can decide it (``answer_overlap`` is not the test:
 #: the minimal pair below is equally disjoint and IS decided). The arm that used
 #: to fire on it fired on *"the answers differ"*, which is true of any two
 #: different sentences. Measured over ``#14911``'s corpus: 5 firings, 3 of them in
@@ -468,7 +469,7 @@ class TestNand:
         # exactly what `_localised_refutation` refuses to guess past.
         pair = scopes[0]["assertions"]
         fired, _cues = _localised_refutation(
-            pair[0]["answer"], pair[1]["answer"],
+            pair[0]["token_seq"], pair[1]["token_seq"],
             _refutation_cues_in(pair[0]["token_seq"]),
             _refutation_cues_in(pair[1]["token_seq"]))
         assert fired is False
@@ -6487,6 +6488,137 @@ class TestLeanRebuildInvariants17248:
         dispatch_connections(batch, escalate=esc, source_turns=turns)
         assert seen
         assert all("190k" not in p and "Alice" not in p for p in seen)
+
+    @pytest.mark.parametrize(("followup", "keep"), [
+        ("Correction: I was wrong.", False),
+        ("Correction: I was very wrong.", False),
+        ("I was dead wrong.", False),
+        ("Correction: I was wrong earlier.", False),
+        ("Correction: we were both wrong.", False),
+        ("We removed that yesterday.", False),
+        ("We removed that last week.", False),
+        ("We do not include that now.", False),
+        ("We have 0 bugs in 1.5 million supported installations.", False),
+        ("That invoice was withdrawn.", True),
+        ("That claim was wrong on this invoice.", True),
+        ("Basic includes SSO with 0 downtime.", True),
+        ("SSO has 0 downtime even as traffic spikes.", True),
+        ("We were completely mistaken.", False),
+        ("We don't offer it anymore.", False),
+        ("That feature was withdrawn.", False),
+        ("That one was withdrawn.", False),
+        ("That inclusion was withdrawn.", False),
+        ("That capability was withdrawn from the package.", False),
+        ("That claim was wrong.", False),
+        ("That claim was wrong for this feature.", False),
+        ("That invoice was withdrawn, but it is not included.", False),
+        ("That contract was retracted.", True),
+        ("Correction: that invoice was withdrawn.", True),
+        ("I was wrong about the invoice.", True),
+        ("We removed that invoice yesterday.", True),
+        ("We have 0.5 million subscribers.", True),
+        ("SSO has zero downtime.", True),
+        ("Basic excludes SSO with 0 downtime.", False),
+        ("SSO has 0 downtime only if upgraded.", False),
+        ("SSO has 0 downtime. We removed that.", False),
+        ("Basic actually includes SSO with 0 downtime.", False),
+        ("That point was wrong.", False),
+        ("That answer was retracted.", False),
+        ("That summary was wrong.", False),
+        ("That claim was wrong about this invoice.", True),
+        ("We no longer include that.", False),
+        ("We never included that.", False),
+        ("We have removed that.", False),
+        ("I'm mistaken.", False),
+        ("We're mistaken.", False),
+        ("We've got 0 bugs.", False),
+        ("SSO has 0 downtime, even as traffic spikes.", True),
+        ("Basic includes SSO, with 0 downtime.", True),
+        ("SSO has 0 downtime, even as the traffic spikes.", True),
+        ("We do no longer include that.", False),
+        ("We no longer include that in the Pro tier.", False),
+        ("We removed that from the package.", False),
+        ("We never included that in the Pro tier.", False),
+        ("I was wrong about that.", False),
+        ("That summary about Globex was wrong.", False),
+        ("We no longer offer that anywhere.", False),
+        ("We retracted that claim.", False),
+        ("We removed that, and we were wrong.", False),
+        ("We do not include that at all.", False),
+        ("We removed that by mistake.", False),
+        ("We no longer include that into the bundle.", False),
+        ("That report was accurate but the claim was wrong.", False),
+        ("Those claims were wrong.", False),
+        ("Those invoices were withdrawn.", True),
+        ("We have not included that.", False),
+        ("We haven't included that.", False),
+        ("We've been wrong about that.", False),
+        ("I've been mistaken.", False),
+        ("We have been mistaken.", False),
+        ("We never did include that.", False),
+        ("We did not actually include that.", False),
+        ("We have included that.", True),
+        ("We included that.", True),
+        ("Actually, I was wrong.", False),
+        ("We are not wrong.", True),
+        ("I am not wrong about that.", True),
+        ("We were never wrong.", True),
+        ("We are not mistaken.", True),
+        ("We have withdrawn that.", False),
+        ("We have not yet included that.", False),
+        ("We never really included that.", False),
+        ("We are not including that.", False),
+        ("We have had 0 bugs.", False),
+        ("We are both wrong.", False),
+        ("We both include that.", True),
+    ])
+    def test_containment_followup_scope(self, followup: str, keep: bool) -> None:
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+        }
+        out = dispatch_connections(
+            batch, source_turns=[intro, followup], decider=lambda _items: ({}, {"calls": 1})
+        )
+        edge = {"src": "Basic", "dst": "SSO", "predicate": "hasPart"}
+        assert out["relations"] == ([edge] if keep else [])
+
+        # A correction can block an offline write without authorizing disclosure.
+        if not keep and "SSO" not in followup:
+            private = followup + " Payroll details are confidential."
+            seen: list[str] = []
+            out = dispatch_connections(
+                batch, source_turns=[intro, private],
+                escalate=lambda _i, text, _o: (seen.append(text), "Basic")[1],
+                decider=lambda items: (seen.append(str(items)), ({}, {"calls": 1}))[1],
+            )
+            assert not out["relations"] and not seen
+
+    def test_zero_count_holds_with_a_third_entity(self) -> None:
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Globex", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+        }
+        for followup in (
+            "We have 0 bugs for Globex.",
+            "We have 0 bugs in Globex.",
+            "That summary about Globex was wrong.",
+        ):
+            seen: list[str] = []
+            out = dispatch_connections(
+                batch, source_turns=[intro, followup],
+                decider=lambda items, seen=seen: (seen.append(str(items)), ({}, {"calls": 1}))[1],
+            )
+            assert out["relations"] == [] and seen
 
     @pytest.mark.parametrize("followup", ["Retracted.", "No."])
     def test_f2_standalone_retraction_blocks_offline_write(self, followup: str) -> None:

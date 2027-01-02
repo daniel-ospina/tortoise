@@ -433,7 +433,7 @@ def test_create_point_idempotency_release_fail_open_onboarding_and_quota_error(
     monkeypatch.setattr(hosted_api, "_write_offload", asyncio.run(_run_or_refuse("write.create_point")))
     monkeypatch.setattr(
         monitoring, "control_plane_worker",
-        lambda pool="auth": _FullWorker() if pool == "write" else monitoring.daemon_worker("tortoise-read", workers=2, max_backlog=16),
+        lambda pool="auth": _FullWorker() if pool == "write-cleanup" else monitoring.daemon_worker("tortoise-read", workers=2, max_backlog=16),
     )
 
     async def _case_1():
@@ -471,7 +471,8 @@ def test_create_point_idempotency_release_fail_open_onboarding_and_quota_error(
 
     # 3. Post-commit onboarding bookkeeping failure stays fail-open (returns committed point).
     monkeypatch.setattr(hosted_api, "_check_org_limit_off_loop", lambda *a, **kw: asyncio.sleep(0, result=None))
-    monkeypatch.setattr(hosted_api, "_write_offload", asyncio.run(_run_or_refuse("write.create_point.onboarding")))
+    monkeypatch.setattr(hosted_api, "run_control_plane_call",
+                        asyncio.run(_run_or_refuse("write.create_point.onboarding")))
 
     async def _case_3():
         out = await _route_create_point(body=body, request=fake_req, org=org)
@@ -1198,7 +1199,7 @@ def test_rest_write_routes_isolated_from_saturated_default_and_capture_executors
         rest_env, monkeypatch):
     """#16804: POST /v1/points, /v1/objects and /v1/subjects complete while
     BOTH the loop's default executor and _CAPTURE_EXECUTOR are saturated,
-    and the point route's onboarding step rides the dedicated write lane."""
+    and the onboarding step does not compete with interactive writes."""
     import httpx
 
     ha, _db_path, _team = rest_env
@@ -1237,8 +1238,8 @@ def test_rest_write_routes_isolated_from_saturated_default_and_capture_executors
                         ac.post(path, json=body), timeout=20.0)
                     assert resp.status_code == 200, (
                         f"{path}: {resp.status_code} {resp.text[:300]}")
-            assert seen["thread"] and "tortoise-write" in seen["thread"], (
-                "onboarding step did not run on the write lane: "
+            assert seen["thread"] and not seen["thread"].startswith(monitoring.CONTROL_PLANE_WRITE_WORKER_NAME), (
+                "onboarding was skipped or ran on the interactive lane: "
                 f"{seen['thread']!r}")
         finally:
             release.set()

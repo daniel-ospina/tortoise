@@ -14,6 +14,10 @@ ontology:
     schemeRole: kind
     prefLabel: Product
     definition: A marketable offering the company sells
+    scopeNote: A whole offering the company sells. A pricing tier or plan, add-on bundle,
+      deployment variant, release version, marketing tagline, or a legal defined-term alias
+      ("the Service") is not a separate product; record commercial terms as statement points
+      about the product instead.
     broader:
     - core:Object
     behavior:
@@ -245,10 +249,17 @@ ontology:
     altLabels:
     - value prop
     definition: Why a customer segment should choose this product over alternatives
+    scopeNote: The stated benefit or outcome explaining why a segment chooses the product,
+      not a feature name or a slogan fragment. Emit it as an Object with a supporting
+      statement point carrying the verbatim quote, linked from the product via realises.
     broader:
     - core:Object
     behavior:
       altitude: spine
+      examples:
+      - Self-driving project management for small teams
+      - Faster incident response with zero data loss
+      - Get paid faster without chasing invoices
   - slug: product-strategy:competitiveAnalysis
     scheme: core:documentGenres
     schemeRole: kind

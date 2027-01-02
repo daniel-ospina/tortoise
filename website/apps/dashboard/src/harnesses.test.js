@@ -408,9 +408,16 @@ test('DE2E-5: the RENDERED self-install prompts carry the MCP URL and the skill 
   const arms = new Set([...installer.matchAll(/^\s{2}([a-z|]+)\)\s+DEST=/gm)]
     .flatMap((m) => m[1].split('|')))
   assert.ok(arms.size >= 4, `the installer's harness arms were not parsed: ${[...arms]}`)
-  assert.deepEqual([...arms].sort(), [...HARNESS_SELF_INSTALL].sort(),
-    'every leaf whose prompt says "install the Tortoise skills" must be an arm of the '
-    + 'installer that does it — otherwise the copied step exits 2 and installs nothing')
+  // #17969: the installer also serves documented harnesses outside the
+  // dashboard wizard (GitHub Copilot, Gemini CLI, Windsurf, OpenCode, Kiro,
+  // Cline, Kilo Code), so the invariant is a SUPERSET: every wizard leaf that
+  // renders the installer command must be an accepted arm; extra arms are
+  // intentional. Equality here would forbid documented non-wizard support.
+  for (const h of HARNESS_SELF_INSTALL) {
+    assert.ok(arms.has(h),
+      `${h}: the wizard prompt names install-tortoise-skills.sh, but the installer `
+      + 'has no arm for it — the copied step exits 2 and installs nothing')
+  }
 })
 
 test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause is 7 harnesses, not 4', () => {

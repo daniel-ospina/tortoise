@@ -157,6 +157,11 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     # (the #4243 class: the fake accepting what PostgREST 400s).
     ("oauth_consent_tickets", "expires_at"),
     ("oauth_consent_tickets", "redeemed_at"),
+    # #17954 (migration 20261231240000): shared cross-machine coordination.
+    ("hosted_coordination_kv", "expires_at"),
+    ("hosted_coordination_kv", "created_at"),
+    ("hosted_coordination_locks", "acquired_at"),
+    ("hosted_coordination_locks", "expires_at"),
     # #2636 connectors (migration 20261001000003): the three timestamptz
     # columns the fake must type-check like the real seam.
     ("connectors", "created_at"),
@@ -287,6 +292,8 @@ TIMESTAMPTZ_COLUMNS: set[tuple[str, str]] = {
     # #17642/#17643 (migrations 20261229000000, 20261229020000): the durable
     # consolidation schedule + sweep cursor timestamptz columns.
     ("memory_consolidation_schedule", "due_at"),
+    # #17957 (migration 20261231180000): independent daily observation deadline.
+    ("memory_consolidation_schedule", "observation_due_at"),
     ("memory_consolidation_schedule", "lease_expires_at"),
     ("memory_consolidation_schedule", "last_outcome_at"),
     ("memory_consolidation_schedule", "last_attempt_at"),
@@ -1121,6 +1128,8 @@ class FakeControlPlane:
                     eff.discard("write")
                 final_caps = [a for a in ap.ACTIONS if a in eff]
 
+            cur_deleg = krow.get("delegation_depth")
+            new_deleg = cur_deleg
             raw_extras = [
                 s for s in cur_scopes
                 if isinstance(s, str) and s and s not in ap.DATA_ACTION_API_SCOPES
@@ -1134,12 +1143,20 @@ class FakeControlPlane:
                 new_key_scopes = []
             else:
                 new_key_scopes = ap.api_scopes_for_actions(final_caps) + kept_extras
-            if new_key_scopes != cur_scopes:
+                # #17846: Narrowing a non-delegated key (`delegation_depth is None`)
+                # to empty scopes (`[]`) must stamp `delegation_depth = 0` so
+                # `(None, [])` never reclassifies the key as `legacy_full_access`.
+                if new_deleg is None and not new_key_scopes:
+                    new_deleg = 0
+            if new_key_scopes != cur_scopes or new_deleg != cur_deleg:
                 patched_keys = self.query(
                     "api_keys", method="PATCH", select=["id"],
                     filters=[("id", "eq", key_id), ("org_id", "eq", org_id),
                              ("revoked_at", "is", None)],
-                    json_body={"scopes": new_key_scopes},
+                    json_body={
+                        "scopes": new_key_scopes,
+                        "delegation_depth": new_deleg,
+                    },
                 )
                 if not patched_keys:
                     raise RuntimeError(
@@ -1576,6 +1593,7 @@ class FakeControlPlane:
                     "graph_id": graph_id,
                     "graph_namespace": graph_namespace,
                     "due_at": now_iso,
+                    "observation_due_at": now_iso,
                     "window_seconds": window,
                     "claim_token": None,
                     "claimed_by": None,
@@ -1616,6 +1634,8 @@ class FakeControlPlane:
                 1000000,
                 max(0, math.floor((now_dt - due_dt).total_seconds() / window)),
             )
+            if row.get("observation_due_at") is None:
+                row["observation_due_at"] = row.get("due_at")
             row["claim_token"] = claim_token
             row["claimed_by"] = worker_id
             row["lease_expires_at"] = (
@@ -1722,10 +1742,16 @@ class FakeControlPlane:
             retry_seconds = retry if retry is not None else window
             next_due = now_dt + timedelta(seconds=retry_seconds)
             completed = outcome in ("completed_empty", "completed_observed")
+            previous_due = row.get("due_at")
             row["claim_token"] = None
             row["claimed_by"] = None
             row["lease_expires_at"] = None
             row["due_at"] = next_due.isoformat()
+            if completed:
+                row["observation_due_at"] = (
+                    now_dt + timedelta(seconds=window)).isoformat()
+            elif row.get("observation_due_at") is None:
+                row["observation_due_at"] = previous_due
             row["window_seconds"] = window
             row["last_outcome"] = outcome
             row["last_outcome_at"] = now_iso
@@ -1808,30 +1834,68 @@ class FakeControlPlane:
                 return {"flagged": False, "reason": "lease_held"}
             window_start = now_dt - timedelta(seconds=window)
             last_outcome_at = row.get("last_outcome_at")
-            if last_outcome_at is not None and _ts(last_outcome_at) > window_start:
+            # #17957: only a successful observation in the trailing window is
+            # coverage; failed/unavailable/capped attempts never suppress it.
+            if (row.get("last_outcome") in ("completed_empty", "completed_observed")
+                    and last_outcome_at is not None
+                    and _ts(last_outcome_at) > window_start):
                 return {"flagged": False, "reason": "observed_in_window",
                         "last_outcome": row.get("last_outcome")}
             due_raw = row.get("due_at")
-            if due_raw is not None and _ts(due_raw) > window_start:
-                due_dt = _ts(due_raw)
+            obs_due_raw = row.get("observation_due_at")
+            if obs_due_raw is not None:
+                deadline_dt = _ts(obs_due_raw)
+            elif row.get("last_completed_at") is not None:
+                deadline_dt = (_ts(row["last_completed_at"])
+                               + timedelta(seconds=window))
+            else:
+                anchor = next(
+                    (r for r in self.tables.get(
+                        "memory_consolidation_eligibility", [])
+                     if r.get("org_id") == org_id
+                     and r.get("graph_id") == graph_id
+                     and r.get("graph_namespace") == graph_namespace
+                     and r.get("first_seen_at") is not None),
+                    None)
+                if anchor is not None:
+                    deadline_dt = _ts(anchor["first_seen_at"])
+                elif due_raw is not None:
+                    deadline_dt = _ts(due_raw)
+                else:
+                    deadline_dt = None
+            overdue_after = (
+                (deadline_dt + timedelta(seconds=window)).isoformat()
+                if deadline_dt is not None else None)
+            observation_due_at = (
+                deadline_dt.isoformat() if deadline_dt is not None else None)
+            if deadline_dt is not None and deadline_dt > window_start:
                 return {"flagged": False, "reason": "not_yet_overdue",
                         "due_at": due_raw,
-                        "overdue_after": (
-                            due_dt + timedelta(seconds=window)).isoformat()}
+                        "observation_due_at": observation_due_at,
+                        "overdue_after": overdue_after}
+            due_dt = _ts(due_raw) if due_raw is not None else None
+            next_retry_at = (
+                due_raw if due_dt is not None and due_dt > now_dt
+                else now_iso)
             flagged_at = row.get("overdue_flagged_at")
             if flagged_at is not None and _ts(flagged_at) > window_start:
                 return {"flagged": False, "reason": "already_flagged",
                         "overdue": True,
                         "overdue_count": int(row.get("overdue_count") or 0),
                         "owner": row.get("overdue_owner"),
-                        "next_retry_at": row.get("due_at")}
+                        "observation_due_at": observation_due_at,
+                        "overdue_after": overdue_after,
+                        "next_retry_at": next_retry_at}
             row["overdue_flagged_at"] = now_iso
             row["overdue_owner"] = owner
             row["overdue_count"] = int(row.get("overdue_count") or 0) + 1
             row["updated_at"] = now_iso
             return {"flagged": True, "overdue": True,
                     "overdue_count": row["overdue_count"],
-                    "owner": owner, "next_retry_at": row.get("due_at")}
+                    "owner": owner,
+                    "observation_due_at": observation_due_at,
+                    "overdue_after": overdue_after,
+                    "next_retry_at": next_retry_at}
 
     def _rpc_memory_consolidation_cursor_advance(self, p: dict) -> dict:
         # #17643/#17645 — mirrors public.advance_memory_consolidation_sweep_cursor
@@ -4690,6 +4754,164 @@ class FakeControlPlane:
             if row is not None and row.get("revoked_at") is None:
                 row["revoked_at"] = datetime.now(timezone.utc).isoformat()  # noqa: UP017
             return None
+        if fn in ("hosted_kv_put", "hosted_kv_consume", "hosted_kv_get",
+                  "hosted_lock_acquire", "hosted_lock_release",
+                  "hosted_lock_renew"):
+            # #17954: shared coordination emulations. Atomicity is modelled
+            # under `_patch_lock` (the real table's PK / single UPSERT decides);
+            # the SQL is the authority for cross-connection atomicity.
+            import datetime as _coord_dt
+
+            p = body or {}
+            now = _utcnow()
+            if fn == "hosted_kv_put":
+                scope = p.get("p_scope")
+                key = p.get("p_key")
+                value = p.get("p_value")
+                ttl = p.get("p_ttl_s")
+                if not isinstance(scope, str) or not scope.strip():
+                    raise RuntimeError("hosted_kv_put: scope is required")
+                if not isinstance(key, str) or not key.strip():
+                    raise RuntimeError("hosted_kv_put: key is required")
+                if value is None:
+                    raise RuntimeError("hosted_kv_put: value is required")
+                if (not isinstance(ttl, (int, float))
+                        or isinstance(ttl, bool) or ttl <= 0):
+                    raise RuntimeError("hosted_kv_put: ttl must be positive")
+                with self._patch_lock:
+                    rows = self.tables.setdefault("hosted_coordination_kv", [])
+                    _expired = sorted(
+                        (r for r in rows if _ts(r["expires_at"]) <= now),
+                        key=lambda r: _ts(r["expires_at"]))
+                    for _r in _expired[:200]:
+                        rows.remove(_r)
+                    existing = next(
+                        (r for r in rows
+                         if r.get("scope") == scope
+                         and r.get("kv_key") == key), None)
+                    expires = (now + _coord_dt.timedelta(seconds=float(ttl))).isoformat()
+                    if existing is None:
+                        rows.append({
+                            "scope": scope, "kv_key": key,
+                            "value": copy.deepcopy(value),
+                            "expires_at": expires,
+                            "created_at": now.isoformat(),
+                        })
+                    else:
+                        existing.update({
+                            "value": copy.deepcopy(value),
+                            "expires_at": expires,
+                            "created_at": now.isoformat(),
+                        })
+                return None
+            if fn == "hosted_kv_consume":
+                scope = p.get("p_scope")
+                key = p.get("p_key")
+                if not isinstance(scope, str) or not isinstance(key, str):
+                    return None
+                with self._patch_lock:
+                    rows = self.tables.setdefault("hosted_coordination_kv", [])
+                    target = next(
+                        (r for r in rows
+                         if r.get("scope") == scope
+                         and r.get("kv_key") == key
+                         and _ts(r["expires_at"]) > now), None)
+                    if target is None:
+                        return None
+                    # SQL deletes only the target live row; expired rows are
+                    # left for the write RPCs' bounded prune.
+                    rows.remove(target)
+                    return copy.deepcopy(target.get("value"))
+            if fn == "hosted_kv_get":
+                scope = p.get("p_scope")
+                key = p.get("p_key")
+                if not isinstance(scope, str) or not isinstance(key, str):
+                    return None
+                with self._patch_lock:
+                    target = next(
+                        (r for r in self.tables.get(
+                            "hosted_coordination_kv", [])
+                         if r.get("scope") == scope
+                         and r.get("kv_key") == key
+                         and _ts(r["expires_at"]) > now), None)
+                    return (copy.deepcopy(target.get("value"))
+                            if target is not None else None)
+            if fn == "hosted_lock_acquire":
+                key = p.get("p_key")
+                owner = p.get("p_owner")
+                ttl = p.get("p_ttl_s")
+                if not isinstance(key, str) or not key.strip():
+                    return False
+                if not isinstance(owner, str) or not owner.strip():
+                    return False
+                if (not isinstance(ttl, (int, float))
+                        or isinstance(ttl, bool) or ttl <= 0):
+                    return False
+                with self._patch_lock:
+                    rows = self.tables.setdefault(
+                        "hosted_coordination_locks", [])
+                    _expired = sorted(
+                        (r for r in rows if _ts(r["expires_at"]) <= now),
+                        key=lambda r: _ts(r["expires_at"]))
+                    for _r in _expired[:200]:
+                        rows.remove(_r)
+                    existing = next(
+                        (r for r in rows if r.get("lock_key") == key), None)
+                    expires = (now + _coord_dt.timedelta(seconds=float(ttl))).isoformat()
+                    if existing is None:
+                        rows.append({
+                            "lock_key": key, "owner": owner,
+                            "acquired_at": now.isoformat(),
+                            "expires_at": expires,
+                        })
+                        return True
+                    if _ts(existing["expires_at"]) <= now or existing["owner"] == owner:
+                        existing.update({
+                            "owner": owner,
+                            "acquired_at": now.isoformat(),
+                            "expires_at": expires,
+                        })
+                        return True
+                    return False
+            if fn == "hosted_lock_renew":
+                key = p.get("p_key")
+                owner = p.get("p_owner")
+                ttl = p.get("p_ttl_s")
+                if not isinstance(key, str) or not key.strip():
+                    return False
+                if not isinstance(owner, str) or not owner.strip():
+                    return False
+                if (not isinstance(ttl, (int, float))
+                        or isinstance(ttl, bool) or ttl <= 0):
+                    return False
+                with self._patch_lock:
+                    rows = self.tables.setdefault(
+                        "hosted_coordination_locks", [])
+                    existing = next(
+                        (r for r in rows
+                         if r.get("lock_key") == key
+                         and r.get("owner") == owner
+                         and _ts(r["expires_at"]) > now), None)
+                    if existing is None:
+                        return False
+                    existing["expires_at"] = (
+                        now + _coord_dt.timedelta(seconds=float(ttl))).isoformat()
+                    return True
+            # hosted_lock_release
+            key = p.get("p_key")
+            owner = p.get("p_owner")
+            if not isinstance(key, str) or not isinstance(owner, str):
+                return False
+            with self._patch_lock:
+                rows = self.tables.setdefault(
+                    "hosted_coordination_locks", [])
+                before = len(rows)
+                self.tables["hosted_coordination_locks"] = [
+                    r for r in rows
+                    if not (r.get("lock_key") == key
+                            and r.get("owner") == owner)
+                ]
+                return len(self.tables["hosted_coordination_locks"]) < before
         if fn == "provision_team":
             # #1765: uq_member_identity_active parity — an UNCLAIMED owner row
             # with the same identity must reject the second (the register race

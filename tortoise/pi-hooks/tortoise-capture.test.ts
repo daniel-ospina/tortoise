@@ -109,6 +109,7 @@ import {
   CAPTURE_RECORDING_DISABLED_CODE,
   CAPTURE_STATE_CONFLICT_CODE,
   drainClaimPathFor,
+  drainClaimHolderLine,
   DRAIN_CLAIM_VERSION,
   claimIsStale,
   quarantineEntry,
@@ -128,6 +129,10 @@ import {
   spoolEntryBytes,
   spoolSaturated,
   takedownClaim,
+  TAKEDOWN_UNRESOLVED,
+  TAKEDOWN_RESTORED,
+  TAKEDOWN_UNMOVED,
+  reclaimSucceeded,
   disposeQuarantine,
   truncationMarker,
   warnIfCredentialStoreIsReadable,
@@ -8342,6 +8347,623 @@ test("#14350: a displaced claim is RESTORED, never disposed of", async () => {
   assert.equal(existsSync(ours.quarantine), false);
 });
 
+test("#14508: a takedown whose read-back fails RESTORES a regular claim", async (t) => {
+  if (process.getuid && process.getuid() === 0) return t.skip("root reads mode-000");
+  // `takedownClaim` renames the claim aside and reads it back. A regular file
+  // whose read fails (EMFILE/EIO/EACCES after a mode drift) may be a LIVE holder's
+  // claim, and the rename vacated the path — unlinking the quarantine destroyed
+  // the only copy and handed the path to the next contender (#14508).
+  // MUTATION THAT REDS THIS: unlink the quarantine whenever the read-back throws.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const bytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "live-holder", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: 1000, expires_at: 1600,
+  })}\n`;
+  writeFileSync(path, bytes);
+  chmodSync(path, 0o000);
+  let readable = true;
+  try { readFileSync(path, "utf8"); } catch { readable = false; }
+  if (readable) {
+    chmodSync(path, 0o600);
+    return;
+  }
+  const moved = takedownClaim(path, "contender");
+  assert.equal(moved, TAKEDOWN_RESTORED, "an unreadable regular read-back must fail closed (restored)");
+  assert.equal(existsSync(path), true, "the only copy of the claim must be RESTORED");
+  chmodSync(path, 0o600);
+  assert.equal(readFileSync(path, "utf8"), bytes, "the restored bytes are the holder's own");
+  assert.equal(readDrainClaim(spool)?.token, "live-holder");
+  assert.deepEqual(
+    readdirSync(spool).filter((n) => n.includes(".tmp-take-")), [],
+    "no quarantine residue left behind",
+  );
+});
+
+test("#14518: a reclaim whose refresh WRITE fails resumes ONLY on an UNEXPIRED lease", async () => {
+  // A failed WRITE is not "not ours", and it is not a peer TAKEOVER either
+  // (#14518 + review follow-up): the restore puts the OLD record back — ours, but
+  // with its OLD `expires_at`. If that lease has EXPIRED, a contender at the same
+  // clock can take it over while this pass drains beside it, so the pass may proceed
+  // only when the restored lease is still unexpired, and a write failure must stay
+  // distinguishable from a takeover.
+  // MUTATION THAT REDS THIS: return `still === token` on the failed-write arm (the
+  // pre-fix shape) — the expired-lease arm reports success and the competing
+  // acquisition below wins a claim the first pass believes it still holds.
+  const spool = tmpSpool();
+  const mine = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(mine);
+  assert.equal(mine.renew(1100), false, "renew refuses the lapsed lease");
+  // A DIRECTORY at the exact scratch path reclaim will write makes the refresh
+  // write fail deterministically (the token is known).
+  const tmpPath = join(spool, `drain.claim.tmp-${process.pid}-${mine.token}`);
+  mkdirSync(tmpPath);
+  try {
+    assert.equal(
+      mine.reclaim(1100), "write_failed",
+      "a failed write on an EXPIRED lease is not a takeover and does not re-arm",
+    );
+    assert.equal(reclaimSucceeded("write_failed"), false, "the pass must NOT resume");
+    const onDisk = readDrainClaim(spool);
+    assert.equal(onDisk?.token, mine.token, "the restored record is still ours");
+    assert.ok((onDisk?.expires_at ?? 0) <= 1100, "…and it is the EXPIRED record");
+    // A contender at the SAME clock time can take the expired record over.
+    const peer = acquireDrainClaim(spool, { leg: "python", nowMs: 1100, ttlMs: 60 });
+    assert.ok(peer, "the restored expired lease is stale to a contender");
+    assert.equal(readDrainClaim(spool)?.token, peer.token);
+    peer.release();
+  } finally {
+    rmSync(tmpPath, { recursive: true, force: true });
+  }
+  // The safe arm: a failed write while the restored lease is still UNEXPIRED
+  // keeps the lease and lets the pass continue.
+  const spool2 = tmpSpool();
+  const live = acquireDrainClaim(spool2, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(live);
+  const tmpPath2 = join(spool2, `drain.claim.tmp-${process.pid}-${live.token}`);
+  mkdirSync(tmpPath2);
+  try {
+    assert.equal(live.reclaim(1030), "held", "an unexpired restored lease may continue");
+    assert.equal(reclaimSucceeded("held"), true);
+    assert.equal(readDrainClaim(spool2)?.token, live.token, "the claim record is still ours");
+  } finally {
+    rmSync(tmpPath2, { recursive: true, force: true });
+    live.release();
+  }
+});
+
+test("#14508: a METADATA error during a takedown never reads as NON-regular", () => {
+  // A read-back failure followed by a METADATA error is not proof the object is
+  // non-regular (#14508 follow-up): `objectIsRegular` is tri-state, and UNKNOWN
+  // (`undefined`) is honoured like a possible regular claim (restored, never
+  // unlinked).
+  // MUTATION THAT REDS THIS: treat an lstat throw as `false` (the boolean version) —
+  // the quarantine is unlinked and the only copy of the claim is gone.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const bytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "live-holder", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: 1000, expires_at: 1600,
+  })}\n`;
+  writeFileSync(path, bytes);
+  const moved = takedownClaim(path, "contender", {
+    readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+    // Inject the METADATA failure BELOW the production classifier so this row
+    // exercises `objectIsRegular`'s OSError -> UNKNOWN mapping (review finding:
+    // an `objectType` override replaced the classifier and let the regression
+    // through).
+    lstat: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+  });
+  assert.equal(moved, TAKEDOWN_RESTORED);
+  assert.equal(existsSync(path), true, "an UNKNOWN object type is honoured (restored)");
+  assert.equal(readFileSync(path, "utf8"), bytes);
+  assert.deepEqual(
+    readdirSync(spool).filter((n) => n.includes(".tmp-take-")), [],
+    "no quarantine residue left behind",
+  );
+});
+
+test("#14508: a takedown whose RESTORE fails blocks contenders while unresolved", async () => {
+  // The read-back fails AND the restore cannot happen: the only copy sits in the
+  // quarantine and the claim path is VACANT. That must not become a successor: the
+  // acquirer fails closed instead of retrying into the vacant name, and a fresh
+  // contender is blocked while the unresolved marker exists (#14508 follow-up).
+  // MUTATION THAT REDS THIS: return `undefined` from the unreadable branch (the
+  // pre-fix shape) — `acquireDrainClaim` retries, wins the vacant name, and a
+  // second contender acquires beside the unresolved claim.
+  const spool = tmpSpool();
+  const stale = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 10 });
+  assert.ok(stale);
+  const path = join(spool, "drain.claim");
+  const original = readFileSync(path, "utf8");
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const takedownWithRefusedRestore = (p: string, token: string) =>
+    takedownClaim(p, token, {
+      readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+      objectType: () => true,
+      link: refuse,
+      move: refuse,
+    });
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const taker = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 2000, ttlMs: 10, state,
+    acquireTakedown: takedownWithRefusedRestore,
+  });
+  assert.equal(taker, undefined, "the acquirer must fail closed, not win the vacant name");
+  assert.equal(state.unresolved, true, "the unresolved outcome is marked for the caller");
+  const quarantines = readdirSync(spool).filter((n) => n.includes(".tmp-take-"));
+  assert.equal(quarantines.length, 1, "the only copy is preserved in the quarantine");
+  assert.equal(readFileSync(join(spool, quarantines[0]), "utf8"), original);
+  assert.equal(existsSync(path), false, "the restore could not happen");
+  assert.ok(
+    readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
+    "the fail-closed marker was left for contenders",
+  );
+  // A FRESH contender is blocked while the unresolved claim sits in quarantine.
+  const state2: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const rival = acquireDrainClaim(spool, {
+    leg: "python", nowMs: 2001, ttlMs: 10, state: state2,
+  });
+  assert.equal(rival, undefined, "a contender must not acquire beside the unresolved claim");
+  assert.equal(state2.unresolved, true);
+  assert.equal(readDrainClaim(spool), undefined, "no claim was installed");
+  // ⛔ AND THE OPERATOR SENTENCE FOR THE SAME SPOOL STATE IS THE UNRESOLVED ONE
+  // (mirror of Python's report-time check, R6) — not the lost-race sentence.
+  writeSpoolEntry(spool, snapshot("sess-unresolved"));
+  const { fetchImpl } = mockFetch([{ ok: true }]);
+  const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+  assert.equal(summary.heldByClaim, true);
+  assert.equal(
+    summary.claimHolder,
+    "a claim could not be restored and is preserved in the quarantine " +
+      "(holder unknown) — nothing attempted",
+  );
+});
+
+test("#14508: a METADATA error during the CLEAR never reads as junk", () => {
+  // A metadata error after an unreadable landing is UNKNOWN (tri-state), so the
+  // object is honoured (held), never unlinked (#14508 follow-up).
+  // MUTATION THAT REDS THIS: treat the landing's lstat error as `false` (the
+  // boolean `landedRegular`) — the object is unlinked and the path is emptied.
+  const parent = mkdtempSync(join(tmpdir(), `tortoise-capture-clear-${process.pid}-`));
+  const spool = join(parent, "spool");
+  mkdirSync(spool, { recursive: true });
+  const outside = join(parent, "outside.txt");
+  writeFileSync(outside, "keep");
+  const path = drainClaimPathFor(spool);
+  symlinkSync(outside, path);
+  const outcome = clearUnusableClaimPath(
+    path,
+    undefined, undefined, undefined,
+    () => undefined,   // the landed bytes could not be had (unreadable regular)
+    undefined,         // default objectType -> the production objectIsRegular
+    () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },  // metadata error
+  );
+  assert.equal(outcome, "held");
+  assert.equal(fs.lstatSync(path).isSymbolicLink(), true,
+    "an UNKNOWN object type is honoured (restored), not unlinked");
+  assert.equal(readFileSync(outside, "utf8"), "keep", "the link target is untouched");
+});
+
+test("#14508: a CLEAR whose RESTORE fails marks the claim UNRESOLVED", () => {
+  // The clear path's FAILED restore must leave the same fail-closed marker as
+  // `takedownClaim` (#14508 follow-up): without it this pass answers held while the
+  // NEXT acquire finds a vacant path and wins it beside the preserved claim.
+  // MUTATION THAT REDS THIS: discard `restoreQuarantine`'s answer in the clear.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  symlinkSync(join(spool, "target-never-followed"), path);
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const renameRefuses = (from: string, to: string): void => {
+    if (from.includes(".tmp-clear-")) refuse();
+    renameSync(from, to);
+  };
+  const outcome = clearUnusableClaimPath(
+    path,
+    renameRefuses,   // the initial move works; the restore's move-back refuses
+    refuse,          // the restore's link refuses
+    undefined,
+    () => undefined, // landed bytes could not be had
+    () => true,      // a possible regular claim
+  );
+  assert.equal(outcome, "held");
+  assert.equal(existsSync(path), false, "the restore could not happen");
+  assert.ok(readdirSync(spool).some((n) => n.includes(".tmp-clear-")),
+    "the only copy is preserved in the quarantine");
+  assert.ok(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
+    "the fail-closed marker was written for later contenders");
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const rival = acquireDrainClaim(spool, { leg: "python", nowMs: 2000, ttlMs: 10, state });
+  assert.equal(rival, undefined, "a contender cannot acquire beside the unresolved claim");
+  assert.equal(state.unresolved, true);
+});
+
+test("#14508: an UNRESOLVED marker is BOUNDED and never wedges the drain", () => {
+  // The scratch sweeper runs only on the capture WRITE path, so an idle box would
+  // be blocked forever by a marker nothing collects. The acquire path re-verifies
+  // it: a marker whose quarantine is gone, or older than the sweeper bound, is
+  // dropped and the drain proceeds (#14508 follow-up).
+  // MUTATION THAT REDS THIS: block on any `*.tmp-unresolved-*` name forever.
+  const spool = tmpSpool();
+  const stale = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 10 });
+  assert.ok(stale);
+  const path = join(spool, "drain.claim");
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const failing = (p: string, token: string) => takedownClaim(p, token, {
+    readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+    objectType: () => true,
+    link: refuse,
+    move: refuse,
+  });
+  const state = { raced: false };
+  assert.equal(acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 2000, ttlMs: 10, state, acquireTakedown: failing,
+  }), undefined);
+  assert.ok(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")));
+  // 1) the quarantine vanishes -> the marker proves nothing is preserved.
+  for (const n of readdirSync(spool).filter((n) => n.includes(".tmp-take-"))) {
+    unlinkSync(join(spool, n));
+  }
+  const resumed = acquireDrainClaim(spool, { leg: "python", nowMs: 2001, ttlMs: 10 });
+  assert.ok(resumed, "a marker whose quarantine is gone must not block");
+  assert.equal(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")), false);
+  // 2) a marker older than the sweeper bound is dropped (with its quarantine).
+  const state2 = { raced: false };
+  assert.equal(acquireDrainClaim(spool, {
+    leg: "python", nowMs: 3000, ttlMs: 10, state: state2, acquireTakedown: failing,
+  }), undefined);
+  const marker = readdirSync(spool).find((n) => n.includes(".tmp-unresolved-"));
+  assert.ok(marker, "the second unresolved state was reached");
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(join(spool, marker), old, old);
+  const resumed2 = acquireDrainClaim(spool, { leg: "pi", nowMs: 3001, ttlMs: 10 });
+  assert.ok(resumed2, "an aged marker must not block the drain forever");
+  assert.equal(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")), false);
+  assert.equal(readdirSync(spool).some((n) => n.includes(".tmp-take-")), false);
+  resumed2.release();
+});
+
+test("#14508: reclaim attributes a failed restore truthfully", () => {
+  // A failed restore must not invert attribution (#14508 follow-up): an OCCUPIED
+  // path holding a peer's record is a TAKEOVER; a VACANT path with the unresolved
+  // claim preserved in quarantine is a WRITE FAILURE.
+  // MUTATION THAT REDS THIS: return "write_failed" unconditionally on
+  // TAKEDOWN_UNRESOLVED (pre-fix), or "takeover" unconditionally.
+  const peerBytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "peer-token", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: 2000, expires_at: 4000,
+  })}\n`;
+  const spool = tmpSpool();
+  const occupied = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 60,
+    reclaimTakedown: (p: string) => {
+      writeFileSync(p, peerBytes);
+      return TAKEDOWN_UNRESOLVED;
+    },
+  });
+  assert.ok(occupied);
+  assert.equal(occupied.reclaim(1100), "takeover",
+    "an occupied path holding a peer's record is a TAKEOVER");
+  assert.equal(readDrainClaim(spool)?.token, "peer-token");
+
+  const spool2 = tmpSpool();
+  const vacant = acquireDrainClaim(spool2, {
+    leg: "pi", nowMs: 1000, ttlMs: 60,
+    reclaimTakedown: (p: string) => {
+      unlinkSync(p);
+      return TAKEDOWN_UNRESOLVED;
+    },
+  });
+  assert.ok(vacant);
+  assert.equal(vacant.reclaim(1100), "write_failed",
+    "a vacant path with the claim preserved in quarantine is a WRITE FAILURE");
+
+  // A MOVE error leaves the record untouched at the path: classify it from disk
+  // (held while unexpired), never blame a peer takeover.
+  const spool3 = tmpSpool();
+  const unmoved = acquireDrainClaim(spool3, {
+    leg: "pi", nowMs: 1000, ttlMs: 60,
+    reclaimTakedown: () => TAKEDOWN_UNMOVED,
+  });
+  assert.ok(unmoved);
+  assert.equal(unmoved.reclaim(1030), "held",
+    "a rename error is not a peer takeover: the untouched record is still ours");
+  assert.equal(unmoved.reclaim(1100), "write_failed");
+});
+
+test("#14508: an UNRESOLVED marker written MID-ACQUIRE blocks the retry", () => {
+  // The marker is re-checked on EVERY acquire attempt (#14508 follow-up): a marker
+  // written between attempts must not let the next `linkSync` install into the
+  // now-vacant path beside the preserved quarantine.
+  // MUTATION THAT REDS THIS: check the marker only once before the loop — attempt 2
+  // installs a fresh claim into the vacant path.
+  const spool = tmpSpool();
+  const stale = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 10 });
+  assert.ok(stale);
+  const path = join(spool, "drain.claim");
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const contender = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 2000, ttlMs: 10, state,
+    acquireTakedown: (p: string, token: string) => {
+      const quarantine = `${p}.tmp-take-${process.pid}-${token}`;
+      renameSync(p, quarantine);
+      const marker = `${p}.tmp-unresolved-${process.pid}-${token}`;
+      writeFileSync(marker, `${quarantine}\n`, { flag: "wx", mode: 0o600 });
+      return undefined;  // "a peer moved it first" -> the loop retries
+    },
+  });
+  assert.equal(contender, undefined, "the retry must not install beside the unresolved claim");
+  assert.equal(state.unresolved, true);
+  assert.equal(existsSync(path), false);
+});
+
+test("#14508: reclaim classifies a RESTORED unreadable claim, not as a takeover", () => {
+  // A read-back failure whose RESTORE SUCCEEDED must not be reported as a peer
+  // takeover (#14508 follow-up): the restored record is still OURS, so the
+  // outcome is `held` while its lease is unexpired and `write_failed` once expired.
+  // MUTATION THAT REDS THIS: return `undefined` from the restored arm (the
+  // pre-fix shape) — reclaim then answers `takeover` for every restored claim.
+  const spool = tmpSpool();
+  const mine = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 60,
+    reclaimTakedown: () => TAKEDOWN_RESTORED,
+  });
+  assert.ok(mine);
+  assert.equal(mine.reclaim(1030), "held", "an unexpired restored lease is still ours");
+  assert.equal(mine.reclaim(1100), "write_failed", "an expired restored lease must stop");
+  assert.equal(readDrainClaim(spool)?.token, mine.token);
+  mine.release();
+});
+
+test("#14508: a DISPLACED claim whose restore fails marks the vacant path UNRESOLVED", () => {
+  // `disposeQuarantine`'s both-restores-failed arm with a VACANT path must write
+  // the same `*.tmp-unresolved-*` marker as `takedownClaim` (#14508 follow-up):
+  // otherwise the NEXT acquire installs itself beside the preserved displaced claim.
+  // MUTATION THAT REDS THIS: keep the copy but write no marker — the acquire below
+  // acquires the vacant name.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const quarantine = join(spool, "drain.claim.tmp-take-9-displaced");
+  const peerBytes = "displaced-holder-bytes\n";
+  writeFileSync(quarantine, peerBytes);
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  assert.equal(
+    disposeQuarantine(quarantine, peerBytes, path, "<not ours>", refuse, refuse),
+    false,
+  );
+  assert.equal(readFileSync(quarantine, "utf8"), peerBytes, "the only copy is preserved");
+  assert.equal(existsSync(path), false, "the restore could not happen");
+  assert.ok(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
+    "the fail-closed marker was written for later contenders");
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const contender = acquireDrainClaim(spool, { leg: "python", nowMs: 2000, ttlMs: 10, state });
+  assert.equal(contender, undefined,
+    "a contender must not acquire beside the displaced unresolved claim");
+  assert.equal(state.unresolved, true);
+});
+
+test("#14508: the clear's unresolved restore marks the SAME pass as unresolved", () => {
+  // When the clear hits its failed-restore arm it writes the marker and returns
+  // `held` with the path vacant. The acquiring pass must report the unresolved
+  // sentence (`race.unresolved`), not the lost-race one — the same message the
+  // Python leg produces for the same spool state (#14508 follow-up).
+  // MUTATION THAT REDS THIS: fall through to `markRaced()` on the held arm.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  symlinkSync(join(spool, "target-never-followed"), path);
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const renameRefuses = (from: string, to: string): void => {
+    if (from.includes(".tmp-clear-")) refuse();
+    renameSync(from, to);
+  };
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 10, state,
+    clearClaimPath: (p: string) => clearUnusableClaimPath(
+      p, renameRefuses, refuse, undefined, () => undefined, () => true,
+    ),
+  });
+  assert.equal(claim, undefined);
+  assert.equal(state.unresolved, true, "the pass must report the unresolved state");
+  assert.equal(state.raced, false, "not a lost takeover race");
+});
+
+test("#14508: a CORRUPT marker never deletes a path outside its quarantine", () => {
+  // A marker's payload is UNTRUSTED: age-cleanup must never unlink a path it
+  // merely READ from a corrupt marker (#14508 follow-up).
+  // MUTATION THAT REDS THIS: accept the marker payload as a bare path (the pre-fix
+  // shape) — the outside file is deleted on expiry.
+  const parent = mkdtempSync(join(tmpdir(), `tortoise-capture-corrupt-marker-${process.pid}-`));
+  const spool = join(parent, "spool");
+  mkdirSync(spool, { recursive: true });
+  const outside = join(parent, "outside-keep.txt");
+  writeFileSync(outside, "keep");
+  const old = new Date(Date.now() - 3_600_000);
+  const marker = join(spool, `drain.claim.tmp-unresolved-${process.pid}-abcd`);
+  writeFileSync(marker, `${outside}\n`);
+  utimesSync(marker, old, old);
+  const claim = acquireDrainClaim(spool, { leg: "pi", nowMs: 2000, ttlMs: 10 });
+  assert.ok(claim, "an aged corrupt marker is dropped, so the drain proceeds");
+  claim.release();
+  assert.equal(existsSync(marker), false, "the expired marker itself is dropped");
+  assert.equal(readFileSync(outside, "utf8"), "keep",
+    "a corrupt marker must never direct a delete outside the spool");
+  // …a path in ANOTHER directory carrying a protocol-looking name is refused too.
+  const other = join(parent, "elsewhere");
+  mkdirSync(other);
+  const foreign = join(other, "drain.claim.tmp-take-1-x");
+  writeFileSync(foreign, "x");
+  const marker2 = join(spool, `drain.claim.tmp-unresolved-${process.pid}-ef01`);
+  writeFileSync(marker2, `${foreign}\n`);
+  utimesSync(marker2, old, old);
+  const claim2 = acquireDrainClaim(spool, { leg: "pi", nowMs: 3000, ttlMs: 10 });
+  assert.ok(claim2);
+  claim2.release();
+  assert.equal(existsSync(foreign), true,
+    "a marker must not delete a path outside the spool root");
+  assert.equal(existsSync(marker2), false);
+});
+
+test("#14508: a marker published BETWEEN scan and link withdraws the claim", () => {
+  // The marker scan before `linkSync` and the `linkSync` are separate syscalls: if
+  // an unresolved publication lands in that window, the fresh claim must be
+  // withdrawn and the acquire must fail closed (#14508 follow-up).
+  // MUTATION THAT REDS THIS: drop the post-publication marker re-check — this pass
+  // returns a claim standing beside the preserved quarantine.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 60, state,
+    afterLink: () => {
+      const quarantine = join(spool, `drain.claim.tmp-take-${process.pid}-other`);
+      writeFileSync(quarantine, "preserved-claim-bytes\n");
+      const marker = join(spool, `drain.claim.tmp-unresolved-${process.pid}-x`);
+      writeFileSync(marker, `${quarantine}\n`);
+    },
+  });
+  assert.equal(claim, undefined, "the fresh claim must be withdrawn when a marker appears");
+  assert.equal(existsSync(path), false,
+    "the just-published claim must not stand beside the preserved quarantine");
+  assert.ok(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")),
+    "the marker stays");
+});
+
+test("#14508: the post-publication withdrawal leaves a PEER's replacement claim alone", () => {
+  // The withdrawal is a token CAS (not a bare unlinkSync): if a peer legitimately
+  // replaced the claim between our link and our re-check, the peer's record must
+  // survive (#14508 follow-up).
+  // MUTATION THAT REDS THIS: replace the CAS-withdraw with `unlinkSync(path)` —
+  // the peer's replacement claim is deleted.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const peerBytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "peer-token", leg: "python",
+    pid: process.pid, host: "box-a", boot_id: "boot-1",
+    started_at: 2000, expires_at: 4000,
+  })}\n`;
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const claim = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 1000, ttlMs: 60, state,
+    afterLink: () => {
+      writeFileSync(path, peerBytes);   // a peer replaced our claim
+      const q = join(spool, `drain.claim.tmp-take-${process.pid}-x`);
+      writeFileSync(q, "displaced-claim-bytes\n");
+      writeFileSync(join(spool, `drain.claim.tmp-unresolved-${process.pid}-x`), `${q}\n`);
+    },
+  });
+  assert.equal(claim, undefined, "fail closed");
+  assert.equal(readFileSync(path, "utf8"), peerBytes,
+    "a peer's replacement claim must survive the withdrawal");
+  assert.equal(state.unresolved, true, "the state is marked unresolved");
+});
+
+test("#14508: a NONREGULAR marker is dropped and never blocks", () => {
+  // A FIFO/symlink at a marker name must not be followed or hang: markers must be
+  // regular files, non-regular objects in the namespace are removed as objects.
+  // MUTATION THAT REDS THIS: stat+read the marker without the regular-file gate.
+  const spool = tmpSpool();
+  const outside = join(spool, "outside-keep.txt");
+  writeFileSync(outside, "keep");
+  const linkMarker = join(spool, `drain.claim.tmp-unresolved-${process.pid}-sym`);
+  symlinkSync(outside, linkMarker);
+  const claim = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
+  assert.ok(claim, "a symlink marker is dropped, so the drain proceeds");
+  claim.release();
+  assert.equal(existsSync(linkMarker), false);
+  assert.equal(readFileSync(outside, "utf8"), "keep",
+    "the symlink target must not be followed or touched");
+});
+
+test("#14508: the UNRESOLVED marker is PUBLISHED BEFORE the restore", () => {
+  // A marker written only AFTER a failed restore leaves a window in which a
+  // contender's `linkSync` lands unseen (#14508 follow-up). Drive a contender from
+  // inside the restore attempt: the marker must already exist and block it.
+  // MUTATION THAT REDS THIS: create the marker only after a failed restore.
+  const spool = tmpSpool();
+  const stale = acquireDrainClaim(spool, { leg: "python", nowMs: 1000, ttlMs: 10 });
+  assert.ok(stale);
+  const seen: { markerBeforeRestore?: boolean; contender?: unknown } = {};
+  const refuse = (): void => {
+    const err = new Error("ENOSPC") as NodeJS.ErrnoException;
+    err.code = "ENOSPC";
+    throw err;
+  };
+  const state: { raced: boolean; unresolved?: boolean } = { raced: false };
+  const taker = acquireDrainClaim(spool, {
+    leg: "pi", nowMs: 2000, ttlMs: 10, state,
+    acquireTakedown: (p: string, token: string) => takedownClaim(p, token, {
+      readRaw: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+      lstat: () => { throw Object.assign(new Error("EIO"), { code: "EIO" }); },
+      link: () => {
+        seen.markerBeforeRestore = readdirSync(spool).some((n) => n.includes(".tmp-unresolved-"));
+        seen.contender = acquireDrainClaim(spool, { leg: "python", nowMs: 2001, ttlMs: 10 });
+        refuse();
+      },
+      move: refuse,
+    }),
+  });
+  assert.equal(taker, undefined);
+  assert.equal(seen.markerBeforeRestore, true,
+    "the marker must exist BEFORE the restore is attempted");
+  assert.equal(seen.contender, undefined,
+    "a contender arriving in the restore window must be blocked by the marker");
+  assert.equal(state.unresolved, true);
+});
+
+test("#14508: the holder line names WHO, UNTIL WHEN and WHERE", async () => {
+  // MUTATION THAT REDS THIS: drop the lease deadline or the claim path from the
+  // Pi holder line (the pre-fix sentence).
+  const spool = tmpSpool();
+  // No `nowMs`: the pass reads the wall clock, so the claim must be live now.
+  const claim = acquireDrainClaim(spool, { leg: "pi" });
+  assert.ok(claim);
+  writeSpoolEntry(spool, snapshot("sess-holder-line"));
+  try {
+    const { fetchImpl } = mockFetch([{ ok: true }]);
+    const summary = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 1 });
+    assert.equal(summary.heldByClaim, true);
+    const line = String(summary.claimHolder);
+    assert.ok(line.includes(`pid ${process.pid}`), line);
+    assert.ok(line.includes("(pi leg)"), line);
+    assert.match(line, /, lease to \d{2}:\d{2}:\d{2}Z/);
+    assert.ok(line.includes(`(${join(spool, "drain.claim")})`), line);
+  } finally {
+    claim.release();
+  }
+  const noLeg = drainClaimHolderLine(
+    { token: "t", leg: "", expires_at: 1e30 }, spool,
+  );
+  assert.equal(
+    noLeg,
+    `another drainer holds this spool: an unnamed process — nothing attempted ` +
+      `(${join(spool, "drain.claim")})`,
+  );
+});
+
 test("#14350: reclaim re-arms OUR lapsed lease and refuses a peer's", async () => {
   // `renew` refuses an EXPIRED record (a holder that overran must not overwrite the
   // successor that took over), and the pass's one unbounded step — the whole-spool
@@ -8356,14 +8978,14 @@ test("#14350: reclaim re-arms OUR lapsed lease and refuses a peer's", async () =
   const mine = acquireDrainClaim(spool, { leg: "pi", nowMs: 1000, ttlMs: 60 });
   assert.ok(mine);
   assert.equal(mine.renew(1100), false, "renew refuses an expired lease");
-  assert.equal(mine.reclaim(1100), true, "…but our OWN lapsed lease is re-armable");
+  assert.equal(mine.reclaim(1100), "rearmed", "…but our OWN lapsed lease is re-armable");
   const armed = readDrainClaim(spool);
   assert.equal(armed?.token, mine.token);
   assert.equal(armed?.expires_at, 1100 + 60, "re-armed from NOW, in ms");
   // A peer's record is never re-armed.
   const peer = acquireDrainClaim(spool, { leg: "python", nowMs: 2000, ttlMs: 60 });
   assert.ok(peer, "the re-armed lease expired, so a peer may take over");
-  assert.equal(mine.reclaim(2001), false, "a peer's claim must never be re-armed");
+  assert.equal(mine.reclaim(2001), "takeover", "a peer's claim must never be re-armed");
   assert.equal(readDrainClaim(spool)?.token, peer.token);
   peer.release();
 });
@@ -12392,4 +13014,123 @@ test("#17470 Pi counts and evicts the manual source with its filing", async () =
   assert.ok(existsSync(source));
   pruneSpool(dir, null, { maxEntries: 1, maxTotalBytes: 1, maxEntryBytes: 1 << 20 });
   assert.equal(existsSync(source), false);
+});
+
+test("#14508: an unreadable marker directory blocks claim publication", () => {
+  for (const afterLink of [false, true]) {
+    const spool = tmpSpool();
+    const quarantine = join(spool, "drain.claim.tmp-take-existing");
+    const marker = join(spool, "drain.claim.tmp-unresolved-existing");
+    if (!afterLink) writeFileSync(marker, quarantine);
+    const list = fs.readdirSync;
+    const listing = mock.method(fs, "readdirSync", (path, ...args) => {
+      if (path === spool && existsSync(marker)) throw new Error("cannot enumerate spool");
+      return Reflect.apply(list, fs, [path, ...args]);
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.equal(acquireDrainClaim(spool, {
+        leg: "pi",
+        afterLink: afterLink ? () => writeFileSync(marker, quarantine) : undefined,
+      }), undefined);
+      assert.equal(existsSync(join(spool, "drain.claim")), false);
+      // (The fixture quarantine path is only marker payload text here — the
+      // injected readdir error fails both scans before a payload is read, and the
+      // only cleanup is withdrawal of the contender's own record. The refusal
+      // and withdrawal above are the discriminating assertions; a
+      // preserved-bytes assertion would pass on the pre-fix path too — review P2.)
+    } finally {
+      listing.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
+});
+
+test("#14508: an AGED moving marker owned by a LIVE process blocks contenders", () => {
+  // A mover suspended between its moving-marker publication and the rename keeps
+  // exclusion even when the marker's mtime is older than the sweeper bound —
+  // otherwise B acquires, A resumes and renames B's LIVE claim away, C enters
+  // during read-back, and the unguarded EEXIST restore arm deletes B's only copy.
+  // MUTATION THAT REDS THIS: age-expire a moving marker without checking its
+  // owner's liveness.
+  const spool = tmpSpool();
+  const path = join(spool, "drain.claim");
+  const staleBytes = `${JSON.stringify({
+    version: DRAIN_CLAIM_VERSION, token: "stale", leg: "python",
+    pid: process.pid, host: "box-a", started_at: 0, expires_at: 1000,
+  })}\n`;
+  writeFileSync(path, staleBytes);
+  const seen: unknown[] = [];
+  let first = true;
+  const result = takedownClaim(path, "taker", {
+    rename: (src, dst) => {
+      if (first && src === path) {
+        first = false;
+        const marker =
+          `${path}.tmp-unresolved-moving-${dst.slice(path.length + ".tmp-".length)}`;
+        assert.ok(existsSync(marker), "the moving marker precedes the rename");
+        const old = new Date(Date.now() - 3_600_000);
+        utimesSync(marker, old, old);
+        seen.push(acquireDrainClaim(spool, { leg: "pi", nowMs: 2000 }));
+      }
+      renameSync(src, dst);
+    },
+    readRaw: (p) => {
+      if (p.endsWith("-taker")) {
+        seen.push(acquireDrainClaim(spool, { leg: "pi", nowMs: 2001 }));
+      }
+      throw new Error("read-back failed");
+    },
+  });
+  assert.deepEqual(
+    seen, [undefined, undefined],
+    "a contender must not return a lease while a live mover's aged marker protects the move",
+  );
+  assert.equal(result, TAKEDOWN_RESTORED);
+  assert.equal(readFileSync(path, "utf8"), staleBytes);
+  assert.equal(readdirSync(spool).some((n) => n.includes(".tmp-unresolved-")), false);
+  assert.equal(readdirSync(spool).some((n) => n.includes(".tmp-take-")), false);
+});
+
+test("#14508: the scratch sweeper spares a LIVE mover's marker and quarantine", () => {
+  const spool = tmpSpool();
+  const liveQ = join(spool, `drain.claim.tmp-take-${process.pid}-live`);
+  const liveM = join(spool, `drain.claim.tmp-unresolved-moving-take-${process.pid}-live`);
+  writeFileSync(liveQ, "live claim bytes");
+  writeFileSync(liveM, `moving\n${liveQ}\n`);
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(liveQ, old, old);
+  utimesSync(liveM, old, old);
+  // A spool WRITE runs the scratch sweeper.
+  writeSpoolEntry(spool, snapshot("sweep-live-owner"));
+  assert.equal(existsSync(liveQ), true, "a LIVE mover's quarantine is not scratch");
+  assert.equal(existsSync(liveM), true, "a LIVE mover's marker is not scratch");
+  // A dead owner's aged temps are collected on the same sweep.
+  const deadPid = 999999999;
+  const deadQ = join(spool, `drain.claim.tmp-take-${deadPid}-dead`);
+  const deadM = join(spool, `drain.claim.tmp-unresolved-moving-take-${deadPid}-dead`);
+  writeFileSync(deadQ, "dead claim bytes");
+  writeFileSync(deadM, `moving\n${deadQ}\n`);
+  utimesSync(deadQ, old, old);
+  utimesSync(deadM, old, old);
+  writeSpoolEntry(spool, snapshot("sweep-dead-owner"));
+  assert.equal(existsSync(deadQ), false, "a dead owner's quarantine ages out");
+  assert.equal(existsSync(deadM), false, "a dead owner's marker ages out");
+});
+
+test("#14508: an unreadable displaced live claim blocks a contender during read-back", () => {
+  const spool = tmpSpool();
+  const live = acquireDrainClaim(spool, { leg: "python", nowMs: 1000 });
+  assert.ok(live);
+  const path = join(spool, "drain.claim");
+  const original = readFileSync(path, "utf8");
+  const contenders: unknown[] = [];
+  takedownClaim(path, "displaced", {
+    readRaw: () => {
+      contenders.push(acquireDrainClaim(spool, { leg: "pi", nowMs: 1001 }));
+      throw new Error("read-back failed");
+    },
+  });
+  assert.deepEqual(contenders, [undefined]);
+  assert.equal(readFileSync(path, "utf8"), original);
 });

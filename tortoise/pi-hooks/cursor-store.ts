@@ -80,6 +80,8 @@ export interface FileCursor {
 
 export interface CursorState {
   version: number;
+  /** Relative path components of the last file reached by a time-limited sweep. */
+  scanAfter?: string[];
   files: Record<string, FileCursor>;
 }
 
@@ -142,6 +144,9 @@ function parseState(text: string): CursorState | undefined {
   const files = obj.files;
   if (!files || typeof files !== "object" || Array.isArray(files)) return undefined;
   const state = emptyCursor();
+  if (Array.isArray(obj.scanAfter) && obj.scanAfter.every((part) => typeof part === "string")) {
+    state.scanAfter = obj.scanAfter;
+  }
   for (const [path, raw] of Object.entries(files as Record<string, unknown>)) {
     const rec = validCursor(raw);
     if (rec) state.files[path] = rec;
@@ -244,13 +249,13 @@ function pruneMissing(state: CursorState): CursorState {
   for (const [path, cursor] of Object.entries(state.files)) {
     if (existsSync(path)) files[path] = cursor;
   }
-  return { version: state.version, files };
+  return { version: state.version, scanAfter: state.scanAfter, files };
 }
 
 function serialise(state: CursorState): CursorState {
   const files: Record<string, FileCursor> = {};
   for (const path of Object.keys(state.files).sort()) files[path] = state.files[path];
-  return { version: CURSOR_VERSION, files };
+  return { version: CURSOR_VERSION, scanAfter: state.scanAfter, files };
 }
 
 /** One dead-letter row (piece 11). Written when a file's POST is a PERMANENT

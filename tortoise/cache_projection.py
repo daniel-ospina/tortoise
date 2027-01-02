@@ -5224,7 +5224,8 @@ def node_statement(node: RecordNode) -> Statement:
     return Statement(cypher=cypher, params=params, dropped_vectors=dropped)
 
 
-def relation_statement(rel: RecordRelation) -> Statement:
+def relation_statement(rel: RecordRelation, *,
+                       by_endpoints: bool = False) -> Statement:
     """Materialize ONE edge, resolving both endpoints by `(label, key)`.
 
     The predicate is interpolated into the query STRUCTURE
@@ -5274,11 +5275,24 @@ def relation_statement(rel: RecordRelation) -> Statement:
         # statement did not write. An edge has no width narrowing to describe, so the
         # marker is never re-added here.
         props.pop(VERBATIM_MARKER, None)
-    cypher = (
-        f"MATCH (src:{rel.src_label} {{{src_kp}:$src_key}}), "
-        f"(tgt:{rel.tgt_label} {{{tgt_kp}:$tgt_key}}) "
-        f"MERGE (src)-[r:{rel.rel_type} {{idx:$idx}}]->(tgt) SET r += $props"
-    )
+    if by_endpoints:
+        # #18001: idempotent endpoint merge for the supersede cache repair.
+        # Live structural edges (create_edge/create_about_edge) are minted as
+        # bare relationships with NO `idx` property, while public.relation
+        # stores idx=0 — so `MERGE ... {idx:$idx}` would mint a SECOND parallel
+        # edge beside an existing live one. Matching on the endpoints alone
+        # merges onto whichever relationship is there without duplicating it.
+        cypher = (
+            f"MATCH (src:{rel.src_label} {{{src_kp}:$src_key}}), "
+            f"(tgt:{rel.tgt_label} {{{tgt_kp}:$tgt_key}}) "
+            f"MERGE (src)-[r:{rel.rel_type}]->(tgt) SET r += $props"
+        )
+    else:
+        cypher = (
+            f"MATCH (src:{rel.src_label} {{{src_kp}:$src_key}}), "
+            f"(tgt:{rel.tgt_label} {{{tgt_kp}:$tgt_key}}) "
+            f"MERGE (src)-[r:{rel.rel_type} {{idx:$idx}}]->(tgt) SET r += $props"
+        )
     return Statement(cypher=cypher, params={
         "src_key": rel.src_key, "tgt_key": rel.tgt_key, "idx": rel.idx,
         "props": props,
@@ -5435,17 +5449,20 @@ def fill_missing_row_vectors(
     return tuple(out)
 
 
-def record_plan(nodes: Iterable[RecordNode],
-                relations: Iterable[RecordRelation] = ()) -> ProjectionPlan:
-    """The projection plan for a record view — a PURE function of the record.
+def hygiene_relations(
+    nodes: Iterable[RecordNode],
+    relations: Iterable[RecordRelation],
+) -> tuple[RecordRelation, ...]:
+    """Apply the record projection's ``tests``-edge hygiene rules.
 
-    Nodes first, then relations: an edge's endpoints are `MATCH`ed, so a
-    relation written before its node would find nothing.
+    Directly supplied views and older rows can bypass SQL validation: a
+    malformed ``tests`` target shape is omitted with a warning, duplicates are
+    collapsed, and valid rows force ``idx=0``. Shared by :func:`record_plan`
+    and the supersede cache-repair plan (#18001) so the two cannot diverge.
     """
     nodes_t = tuple(nodes)
     rels_t = tuple(relations)
     if any(r.rel_type == "tests" for r in rels_t):
-        # Directly supplied views and older rows can bypass SQL validation.
         from tortoise.kind_pair_binding import valid_test_target_shape
         from tortoise.navigation import is_operator_node
 
@@ -5470,11 +5487,22 @@ def record_plan(nodes: Iterable[RecordNode],
 
         rels_t = tuple(replace(r, idx=0) if r.rel_type == "tests" else r
                        for r in rels_t if keep(r))
+    return rels_t
+
+
+def record_plan(nodes: Iterable[RecordNode],
+                relations: Iterable[RecordRelation] = ()) -> ProjectionPlan:
+    """The projection plan for a record view — a PURE function of the record.
+
+    Nodes first, then relations: an edge's endpoints are `MATCH`ed, so a
+    relation written before its node would find nothing.
+    """
+    nodes_t = tuple(nodes)
+    rels_t = hygiene_relations(nodes_t, relations)
     statements = [node_statement(n) for n in nodes_t]
     statements.extend(relation_statement(r) for r in rels_t)
     return ProjectionPlan(statements=tuple(statements), nodes=nodes_t,
                           relations=rels_t)
-
 
 @dataclass(frozen=True)
 class ProjectionReport:

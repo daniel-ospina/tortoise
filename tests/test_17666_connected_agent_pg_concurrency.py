@@ -99,6 +99,7 @@ def _scratch_control_plane_db(base_uri: str, *, _setup_hook=None):
                     "20261228030000_agent_grants.sql",
                     "20261229040000_connected_agent_rpcs.sql",
                     "20261229050000_redeem_oauth_code_grant_clamp.sql",
+                    "20270102005000_patch_connected_agent_empty_scopes_non_legacy.sql",
                 ):
                     cur.execute((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
                 cur.execute(
@@ -815,3 +816,88 @@ def test_pg16_scratch_db_cleanup_on_setup_failure():
             assert cur.fetchone()[0] == 0, f"leaked scratch database {created[0]}"
     finally:
         check.close()
+
+
+def test_pg16_narrowing_non_delegated_api_key_to_empty_scopes_never_flips_legacy(
+    pg_control_plane_dsn,
+):
+    """#17846: on real PostgreSQL 16 (with chk_minted_key_no_escalation enforced),
+    narrowing a non-delegated API key (`delegation_depth IS NULL`) to `[]`
+    stamps `delegation_depth = 0`, never flips into `legacy_full_access`, and
+    preserves `delegation_depth IS NULL` when non-data extra scopes remain."""
+    import psycopg2
+
+    conn = psycopg2.connect(pg_control_plane_dsn)
+    conn.autocommit = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.api_keys
+                    (id, org_id, lookup_hash, scopes, delegation_depth)
+                VALUES
+                    ('key-pg16-ro', 'org-pg16', 'lh-ro', '["graphs:read"]'::jsonb, NULL),
+                    ('key-pg16-adm', 'org-pg16', 'lh-adm', '["graphs:read","keys:manage"]'::jsonb, NULL)
+                """
+            )
+            res_ro = _call_patch_rpc(
+                cur,
+                agent_id="agt_pg16_ro",
+                capabilities=[],
+                graph_scope={"mode": "selected", "graphs": {}},
+                update_capabilities=True,
+                update_graph_scope=True,
+                credential_kind="api_key",
+                client_id=None,
+                key_id="key-pg16-ro",
+            )
+            assert res_ro["capabilities"] == []
+            cur.execute(
+                "SELECT scopes, delegation_depth, "
+                "public._actions_from_api_scopes(scopes, delegation_depth) "
+                "FROM public.api_keys WHERE id = 'key-pg16-ro'"
+            )
+            scopes, deleg, acts = cur.fetchone()
+            assert scopes == []
+            assert deleg == 0
+            assert acts == []
+
+            # Follow-up widening attempt must be rejected with api_key_scope_exceeded.
+            cur.execute("SAVEPOINT sp_widen")
+            with pytest.raises(psycopg2.Error, match="api_key_scope_exceeded"):
+                _call_patch_rpc(
+                    cur,
+                    agent_id="agt_pg16_ro",
+                    capabilities=["read", "write", "delete"],
+                    update_capabilities=True,
+                    credential_kind="api_key",
+                    client_id=None,
+                    key_id="key-pg16-ro",
+                )
+            cur.execute("ROLLBACK TO SAVEPOINT sp_widen")
+
+            # Retained admin extra scope satisfies chk_minted_key_no_escalation
+            # by keeping delegation_depth IS NULL while scopes remain non-empty.
+            _call_patch_rpc(
+                cur,
+                agent_id="agt_pg16_adm",
+                capabilities=[],
+                graph_scope={"mode": "selected", "graphs": {}},
+                update_capabilities=True,
+                update_graph_scope=True,
+                credential_kind="api_key",
+                client_id=None,
+                key_id="key-pg16-adm",
+            )
+            cur.execute(
+                "SELECT scopes, delegation_depth, "
+                "public._actions_from_api_scopes(scopes, delegation_depth) "
+                "FROM public.api_keys WHERE id = 'key-pg16-adm'"
+            )
+            adm_scopes, adm_deleg, adm_acts = cur.fetchone()
+            assert adm_scopes == ["keys:manage"]
+            assert adm_deleg is None
+            assert adm_acts == []
+        conn.commit()
+    finally:
+        conn.close()

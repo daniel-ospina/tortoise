@@ -42,6 +42,7 @@ from tortoise.hosted_api import (  # noqa: I001
 from tortoise.sdk import SESSION_READ_FIELDS, TortoiseSDK
 
 from tests._verdict import require_answered, verdict_client
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 
 # The autouse ``_reset_health_probe`` fixture replaces
 # ``hosted_api._health_probe_interval`` with a near-infinite lambda for EVERY
@@ -4459,7 +4460,7 @@ class TestSessionList:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-class _ScopedRecordConn:
+class _ScopedRecordConn(Psycopg2ConnectionDouble):
     """A record connection that can CARRY THE TENANT SCOPE the shared read installs.
 
     ⛔ WHY THIS EXISTS (#10021 review P1). `get_session_detail` no longer calls
@@ -4504,11 +4505,15 @@ class _ScopedRecordCursor:
         self._rows: list = []
 
     def execute(self, sql, params=()):
-        from tortoise.record_projection import TENANT_GUC_SQL, TENANT_SCOPE_SQL
+        from tortoise.record_projection import (
+            TENANT_GUC_PROLOGUE_SQLS,
+            TENANT_SCOPE_SQL,
+        )
 
         flat = " ".join(sql.split())
         self._conn.statements.append(flat)
-        if flat == " ".join(TENANT_GUC_SQL.split()):
+        if flat in {" ".join(prologue.split())
+                    for prologue in TENANT_GUC_PROLOGUE_SQLS}:
             self._conn.tenant = params[0]
             self._rows = [("",)]
         elif flat == " ".join(TENANT_SCOPE_SQL.split()):
@@ -12650,6 +12655,7 @@ class TestSupabaseLaneV2AcceptErrorShape:
         import asyncio
 
         import tortoise.supabase_control as sc_mod
+        from tests.fake_control_plane import FakeControlPlane
         from tortoise.hosted_api import _accept_mismatch_v2
         from tortoise.supabase_control import InvitationError
 
@@ -12670,8 +12676,8 @@ class TestSupabaseLaneV2AcceptErrorShape:
         # is_supabase_enabled lazily from tortoise.supabase_control at call
         # time — patch the SOURCE module, not ha_mod.
         monkeypatch.setattr(sc_mod, "is_supabase_enabled", lambda: True)
-        monkeypatch.setattr(sc_mod, "get_control_plane",
-                            lambda: object())
+        fake_cp = FakeControlPlane()
+        monkeypatch.setattr(sc_mod, "get_control_plane", lambda: fake_cp)
         monkeypatch.setattr(sc_mod, "invitation_accept", _sb_accept_v2_stub)
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as ei:
@@ -12690,6 +12696,7 @@ class TestSupabaseLaneV2AcceptErrorShape:
         import asyncio
 
         import tortoise.supabase_control as sc_mod
+        from tests.fake_control_plane import FakeControlPlane
         from tortoise.hosted_api import _accept_mismatch_v2
         from tortoise.supabase_control import InvitationError
 
@@ -12707,8 +12714,8 @@ class TestSupabaseLaneV2AcceptErrorShape:
                 invite={"email": "bob@example.com", "token": "tok-race"})
 
         monkeypatch.setattr(sc_mod, "is_supabase_enabled", lambda: True)
-        monkeypatch.setattr(sc_mod, "get_control_plane",
-                            lambda: object())
+        fake_cp = FakeControlPlane()
+        monkeypatch.setattr(sc_mod, "get_control_plane", lambda: fake_cp)
         monkeypatch.setattr(sc_mod, "invitation_accept", _sb_accept_v2_stub)
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as ei:

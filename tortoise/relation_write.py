@@ -412,8 +412,8 @@ class RelationDrop:
     reason: str
 
 
-def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
-    """``(id, kind)`` for an endpoint name — the CALLER'S PRECONDITION holds.
+def _entity_kinds(entity_index: dict, name: str) -> tuple[str, tuple[str, ...]]:
+    """``(id, kinds)`` for an endpoint name — the CALLER'S PRECONDITION holds.
 
     ⛔ ``name`` is guaranteed to resolve to exactly ONE id, because every caller
     runs :func:`_endpoint_reason` first and that function is where both
@@ -428,11 +428,32 @@ def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
     have (agent-infra#3442 rule 3; #11548 review F2). The ambiguity decision is
     therefore HERE-absent by design, and a caller that skipped the check fails
     loudly (``StopIteration``) instead of writing an edge to a guessed node.
+
+    ``kinds`` is **every** recorded non-empty kind for that one node, sorted
+    (case-folded, then verbatim) so the answer does not depend on the order the
+    payload listed them (#11608) — one name written twice with two kinds lands
+    on ONE Object node, and picking the first recorded kind made the plan a
+    function of payload order. A node recorded with no kind yields ``()``.
     """
     holders = entity_index.get(name) or ()
     hid = next(hid for hid, _kind in holders if hid)
-    kind = next((k for i, k in holders if i == hid and k), None)
-    return hid, kind
+    kinds = tuple(sorted(
+        {k.strip() for i, k in holders
+         if i == hid and isinstance(k, str) and k.strip()},
+        key=lambda k: (k.casefold(), k)))
+    return hid, kinds
+
+
+def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
+    """``(id, kind)`` for an endpoint name — the FIRST of `_entity_kinds`'s order.
+
+    Deterministic and payload-order independent (#11608): the single-kind callers
+    (the orientation legs) read the sorted-first kind instead of the first one
+    appended. A caller that must consider every kind the node carries (the
+    declared-hierarchy match) reads :func:`_entity_kinds` directly.
+    """
+    hid, kinds = _entity_kinds(entity_index, name)
+    return hid, (kinds[0] if kinds else None)
 
 
 def _predicate_in_plan(edges: list[RelationEdge], *,
@@ -1299,12 +1320,14 @@ def _participates_in_orientation(
     }
 
 
-def _containment_kind_eq(left: object, right: object) -> bool:
+def _kind_spelling_eq(left: object, right: object) -> bool:
     """One kind spelling, tolerating ONLY a bare vs namespaced spelling.
 
     ``product`` matches ``product-strategy:product``; ``core:Product`` does NOT
     (two different namespaces are different kinds even when the local name
     collides — matching it re-predicated a real ``core:Product`` capture).
+    Case-insensitive: the write gate admits case variants of a declared kind and
+    the projection stores the spelling verbatim.
     """
     a = str(left or "").strip().casefold()
     b = str(right or "").strip().casefold()
@@ -1315,6 +1338,45 @@ def _containment_kind_eq(left: object, right: object) -> bool:
     if ":" in a and ":" in b:
         return False
     return a.rpartition(":")[2] == b.rpartition(":")[2]
+
+
+def _containment_kind_eq(left: object, right: object) -> bool:
+    """One kind spelling, tolerating ONLY a bare vs namespaced spelling.
+
+    ``product`` matches ``product-strategy:product``; ``core:Product`` does NOT
+    (two different namespaces are different kinds even when the local name
+    collides — matching it re-predicated a real ``core:Product`` capture).
+    Delegates to :func:`_kind_spelling_eq` — ONE rule, kept under this name for
+    the containment arm and its existing callers.
+    """
+    return _kind_spelling_eq(left, right)
+
+
+def _declared_kind_spellings(kinds: tuple[str, ...],
+                             declared) -> tuple[str, ...]:
+    """The DECLARED hierarchy kind spellings ``kinds`` can denote, sorted.
+
+    ``pack_hierarchy.plan_hierarchy_edges`` matches on the declared side's own
+    namespaced lowerCamel spelling (``dev:theme``), while a payload kind arrives
+    in any spelling the write gate admits — namespaced, bare (``theme``) or a
+    case variant (``dev:Theme``) — and a one-node/many-kinds endpoint carries
+    several (#11608). Each candidate kind is mapped onto the declared kinds it
+    is equivalent to under :func:`_kind_spelling_eq` (bare vs namespaced,
+    case-folded, never across namespaces), so the ORACLE still does the
+    matching and no second kind table is introduced: the declared spellings come
+    from ``declared`` itself.
+    """
+    declared_kinds: list[str] = []
+    for entry in declared or ():
+        for dk in (entry.from_kind, entry.to_kind):
+            if dk and dk not in declared_kinds:
+                declared_kinds.append(dk)
+    out: list[str] = []
+    for kind in kinds:
+        for dk in declared_kinds:
+            if _kind_spelling_eq(kind, dk) and dk not in out:
+                out.append(dk)
+    return tuple(sorted(out))
 
 
 #: Sentinel for `_containment_orientation(..., declarations=...)`: OMITTED means
@@ -1943,8 +2005,10 @@ def plan_relation_edges(
         # Where the twin wrote NOTHING (refused, or routed to a writer this leg
         # does not call) this statement is the only carrier of the fact, and it
         # falls through to be planned like any other `dependsOn`.
-        src_id, src_kind = _entity_kind(endpoints, src)
-        dst_id, dst_kind = _entity_kind(endpoints, dst)
+        src_id, src_kinds = _entity_kinds(endpoints, src)
+        dst_id, dst_kinds = _entity_kinds(endpoints, dst)
+        src_kind = src_kinds[0] if src_kinds else None
+        dst_kind = dst_kinds[0] if dst_kinds else None
 
         # #14936 (Owner Decision 1, 2026-12-16): `memberOf` (member -> group)
         # normalises onto `hasPart` (group -> member) by reversing its endpoints
@@ -1954,6 +2018,7 @@ def plan_relation_edges(
             _orig_src_kind, _orig_dst_kind = src_kind, dst_kind
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
+            src_kinds, dst_kinds = dst_kinds, src_kinds
             try:
                 from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
             except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
@@ -2019,6 +2084,7 @@ def plan_relation_edges(
         if orientation is not None:
             src_id, dst_id = dst_id, src_id
             src_kind, dst_kind = dst_kind, src_kind
+            src_kinds, dst_kinds = dst_kinds, src_kinds
         else:
             managed = (
                 None if _abstain_ownership
@@ -2031,12 +2097,14 @@ def plan_relation_edges(
                 orientation = managed
                 src_id, dst_id = dst_id, src_id
                 src_kind, dst_kind = dst_kind, src_kind
+                src_kinds, dst_kinds = dst_kinds, src_kinds
             else:
                 participates = _participates_in_orientation(predicate, src_kind, dst_kind)
                 if participates is not None:
                     orientation = participates
                     src_id, dst_id = dst_id, src_id
                     src_kind, dst_kind = dst_kind, src_kind
+                    src_kinds, dst_kinds = dst_kinds, src_kinds
                 elif (declared_pairs is not None and containment_rows
                       and (semantics is None or not semantics.strip()
                            or semantics.strip().casefold() == "haspart")):
@@ -2047,13 +2115,53 @@ def plan_relation_edges(
                         if orientation is not None:
                             src_id, dst_id = dst_id, src_id
                             src_kind, dst_kind = dst_kind, src_kind
+                            src_kinds, dst_kinds = dst_kinds, src_kinds
         if orientation is None and _member_of_orientation is not None:
             orientation = _member_of_orientation
 
         # ── 1. a DECLARED hierarchy over the stated pair wins ──────────────
-        planned = plan_hierarchy_edges(
-            [(src_kind, src_id, dst_kind, dst_id)], registry,
-            declared=declared_edges) if declared_edges else []
+        # ⛔ `#11608`: the ORACLE matches on the declared side's exact namespaced
+        # spelling, while the candidate kinds carry whatever spelling the payload
+        # landed with (namespaced, bare, any case — all admitted by the write
+        # gate) and a one-node/many-kinds endpoint carries more than one. Passing
+        # one kind straight through silently missed the declaration on a legal
+        # spelling AND made the plan a function of payload order. Every recorded
+        # kind is therefore mapped onto the declared spellings it can denote; the
+        # declared kind PAIRS those candidates denote are read from the
+        # declarations, and only when exactly ONE pair matched is that pair's
+        # candidate set handed to the oracle (which then decides which
+        # declaration(s) over that pair apply). Two declared pairs through
+        # spelling ambiguity are never guessed through — the plan falls through
+        # to the story's own verb.
+        planned = []
+        if declared_edges:
+            _src_spellings = _declared_kind_spellings(src_kinds, declared_edges)
+            _dst_spellings = _declared_kind_spellings(dst_kinds, declared_edges)
+            # Which declared kind PAIRS these candidates denote — read from the
+            # declarations, not from the oracle's output, because the oracle
+            # dedups two declarations of the same predicate before returning and
+            # a spelling ambiguity would then look like a single match. Pairs
+            # are compared under the same kind-equivalence rule as the candidates
+            # (`_kind_spelling_eq`): two declarations of ONE pair that differ only
+            # in case are one pair, not an ambiguity.
+            _matched_pairs: list[tuple[str, str]] = []
+            for _d in declared_edges:
+                if not (_d.from_kind in _src_spellings
+                        and _d.to_kind in _dst_spellings):
+                    continue
+                pair = (_d.from_kind, _d.to_kind)
+                if not any(_kind_spelling_eq(_d.from_kind, fk)
+                           and _kind_spelling_eq(_d.to_kind, tk)
+                           for fk, tk in _matched_pairs):
+                    _matched_pairs.append(pair)
+            if len(_matched_pairs) == 1:
+                _candidates = [
+                    (fk, src_id, tk, dst_id)
+                    for fk in _src_spellings for tk in _dst_spellings
+                    if _kind_spelling_eq(fk, _matched_pairs[0][0])
+                    and _kind_spelling_eq(tk, _matched_pairs[0][1])]
+                planned = plan_hierarchy_edges(
+                    _candidates, registry, declared=declared_edges)
         if planned:
             # ⛔ ONE statement, at most ONE accounted outcome. A pack may declare
             # a kind pair on BOTH legs, and `plan_hierarchy_edges` returns one
@@ -2300,6 +2408,7 @@ def apply_relation_edges(
     event_index: dict | None = None,
     declared=None,
     warn=None,
+    filter_undeclared_kinds: bool = False,
 ) -> dict:
     """Write the planned edges through the ONE linking verb.
 
@@ -2343,6 +2452,28 @@ def apply_relation_edges(
     written: list[dict] = []
     collapsed: list[dict] = []
 
+    # #17068: in DOCUMENT capture an undeclared kind pair is refused by the
+    # write door anyway; stop it just before the writer so extraction refusal
+    # counts measure nothing the pack model already forbids. The underlying
+    # statement Point still holds the assertion (making a product is not
+    # ownership, so never translate). Opt-in so non-document callers keep their
+    # existing plan/writer refusal semantics.
+    _kind_by_id: dict[str, str] = {}
+    _bound_ns = None
+    if filter_undeclared_kinds:
+        for _holders in (entity_index or {}).values():
+            for _holder in _holders or ():
+                if (isinstance(_holder, (list, tuple)) and len(_holder) >= 2
+                        and _holder[0] and _holder[1]):
+                    _kind_by_id[str(_holder[0])] = str(_holder[1])
+        try:
+            _proj = sdk._get_proj() if hasattr(sdk, "_get_proj") else None
+            _ns_fn = getattr(_proj, "get_installed_pack_namespaces", None)
+            if callable(_ns_fn):
+                _bound_ns = _ns_fn()
+        except Exception:  # noqa: BLE001, RUF100 — a guard read must not raise
+            _bound_ns = None
+
     def _refused(edge: RelationEdge, why: str) -> None:
         """Name a refused edge, and every meaning it was carrying.
 
@@ -2375,6 +2506,92 @@ def apply_relation_edges(
                     f"{edge.predicate!r} carries a qualifier no rule declares "
                     f"({', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}) — "
                     f"refusing rather than guessing which field it qualifies")
+            if _kind_by_id:
+                _kind_predicate = (
+                    edge.predicate
+                    if edge.write_path == RELATION_STRUCTURAL
+                    else (edge.label or edge.stated_predicate or edge.predicate)
+                )
+                # `tests` is a structural predicate whose verdict depends on
+                # the endpoint labels/operator flags the create_edge door
+                # carries; leave it to that door rather than checking a
+                # stripped predicate here (#18036 review).
+                if _kind_predicate == "tests":
+                    _kind_predicate = ""
+                try:
+                    from .kind_pair_binding import kind_pair_verdict as _kind_pair_verdict
+                    from .kind_pair_binding import (
+                        resolve_kind_pair_severity as _kind_pair_severity,
+                    )
+
+                    _from_kind = _kind_by_id.get(str(edge.src_id))
+                    _to_kind = _kind_by_id.get(str(edge.dst_id))
+                    _filter_dir = edge.direction
+                    if edge.write_path == RELATION_OPERATOR:
+                        try:
+                            from .sdk import TortoiseSDK
+
+                            eff_sem = edge.semantics or edge.meaning
+                            eff_dir = edge.direction or "->"
+                            _sem_dir = (
+                                TortoiseSDK._direction_from_semantics(eff_sem)
+                                if eff_sem else None
+                            )
+                            _use_sem_dir = (
+                                edge.direction_basis == "semantics"
+                                or (
+                                    edge.direction_basis is None
+                                    and _sem_dir is not None
+                                    and _sem_dir == eff_dir
+                                )
+                            )
+                            _filter_dir = (
+                                None
+                                if _use_sem_dir
+                                or (edge.direction_basis == "default" and eff_dir == "->")
+                                else eff_dir
+                            )
+                        except Exception:  # noqa: BLE001, RUF100
+                            _filter_dir = edge.direction
+                    elif edge.write_path == RELATION_STRUCTURAL:
+                        _filter_dir = None
+                    _verdict = (
+                        _kind_pair_verdict(
+                            predicate=_kind_predicate,
+                            from_kind=_from_kind,
+                            to_kind=_to_kind,
+                            direction=_filter_dir,
+                            bound_ns=_bound_ns,
+                            registry=registry,
+                            surface="relation_write",
+                        )
+                        if (_from_kind and _to_kind) else None
+                    )
+                    _severity_predicate = (
+                        (_verdict.predicate if _verdict is not None else "")
+                        or _kind_predicate
+                    )
+                    _severity = (
+                        _kind_pair_severity(
+                            _severity_predicate,
+                            bound_ns=_bound_ns,
+                            registry=registry,
+                        )
+                        if _severity_predicate else "block"
+                    )
+                except Exception:  # noqa: BLE001, RUF100 — a guard read must not raise
+                    _verdict = None
+                    _severity = "block"
+                if (_verdict is not None and _verdict.verdict == "mismatch"
+                        and _severity == "block"):
+                    _why = (
+                        f"undeclared kind pair {_from_kind} -> {_to_kind} "
+                        f"for {_kind_predicate!r}: {_verdict.message}"
+                    )
+                    drops.append(RelationDrop(
+                        edge.src_name, edge.dst_name, edge.stated_predicate, _why))
+                    _folded_meaning_drops(drops, edge, _why)
+                    continue
             if edge.write_path == RELATION_OPERATOR:
                 from .sdk import TortoiseSDK
 

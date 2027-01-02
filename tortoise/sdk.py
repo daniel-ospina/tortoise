@@ -41,6 +41,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from contextvars import ContextVar
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
@@ -268,6 +269,9 @@ from .projection import _graph_metadata_write_scope
 # must state what the store will HOLD — the transport model lives in the
 # projection package (one home), not in a second copy at this call site.
 from .projection import _stored_prop_value, _UNSTORED
+from .projection.edges import (
+    SUPERSEDE_STRUCTURAL_RELS as _EDGES_SUPERSEDE_STRUCTURAL_RELS,
+)
 from .projection.entities import (  # #3998: the declared :Source surface
     # #16965: publishable label set, one declaration for every Point/read leg
     PUBLISHABLE_PAYLOAD_LABELS,
@@ -1228,20 +1232,20 @@ _ID_RESOLVABLE_TYPES = "['string', 'integer', 'float', 'boolean']"
 # live.TERMINAL_EXCLUDED_STATUSES = TERMINAL_STATUS_VALUES | {deprecated}.
 STALE_TERMINAL_STATUSES = TERMINAL_EXCLUDED_STATUSES
 
-# The structural rels `supersede_point` transfers in its 2b leg (#122). Single
-# source of truth for the WRITER and for every mirror of it: the MCP dry-run
-# preview imports this name rather than re-listing the rels, so a rel added to
-# (or dropped from) the transfer cannot drift out of the preview. A superset of
-# `projection.edges.STRUCTURAL_REL_LABELS` (which carries only the
-# snapshot-derivable subset): `aboutAction` (Action dissolved in Ontology v3.0)
-# and `wasDerivedFrom` (A10 raw family) transfer but are never snapshot-recreated
-# — their repoint descriptor is keyed by the target's OWN `id` (or its `url`
-# for a `:Source`) under the label the transfer observed
-# (`projection.edges.ID_ADDRESSED_STRUCTURAL_RELS`, #9836), not by a natural key.
-SUPERSEDE_STRUCTURAL_RELS = (
-    'aboutSubject', 'aboutObject', 'aboutAction', 'aboutEvent',
-    'aboutPoint', 'aboutDocument', 'extractedFrom', 'wasDerivedFrom',
-)
+# The structural rels `supersede_point` transfers in its 2b leg (#122, #18001).
+# ONE source of truth: `projection.edges.SUPERSEDE_STRUCTURAL_RELS` — the
+# declared structural predicate vocabulary minus the three documented
+# non-transferable contracts (`related`, `tests`, `hasMember`). The MCP dry-run
+# preview and every replay leg read this same name/set, so a declared predicate
+# cannot silently fall out of the transfer (or out of replay) again.
+SUPERSEDE_STRUCTURAL_RELS = _EDGES_SUPERSEDE_STRUCTURAL_RELS
+
+#: Bounds for the record->cache repair `_hydrate_supersede_cache` runs before a
+#: supersede on a record-armed deployment. The neighbour cap matches the
+#: decision-neighbourhood bound; a truncated read refuses the supersede before
+#: any mutation rather than moving a partial edge set.
+_SUPERSEDE_HYDRATE_MAX_NEIGHBORS = 20_000
+_SUPERSEDE_HYDRATE_TIMEOUT_S = 5.0
 
 # Epic #902 W4 A0 — single-source valid-value sets for ingest() (consumed by
 # the SDK validation AND the MCP pre-validation so the two layers cannot
@@ -5286,6 +5290,74 @@ def _session_success_retries(sdk, session_record):
     yield pending_record
 
 
+_CAPTURE_ACK_PREP_MAX_WORKERS = 4
+# A primary-write failure returns before a parked embed finishes, so an
+# unbounded per-call thread could outlive the 4-worker capture-write pool.
+# Each live helper holds one permit until it actually exits.
+_CAPTURE_ACK_PREP_PERMITS = threading.BoundedSemaphore(_CAPTURE_ACK_PREP_MAX_WORKERS)
+
+
+def _start_capture_ack_prep(fn):
+    """Run one capture ACK turn-prep pass on a per-call daemon thread (#17817).
+
+    When a prep permit is free, the helper overlaps the required durable
+    writes; when all permits are in use, returns None so the caller writes the
+    Session first and runs the prep inline after the MERGE — durable writes
+    never wait on a saturated prep lane. The permit caps live helpers even
+    when a primary write fails and returns before a parked helper finishes.
+    The context is copied so the `background_capture` embed-lane classification
+    survives on the helper, and the live-write authorization the door's
+    decorator opened is stripped: the prep only scrubs/embeds (reads + external
+    HTTP), never a graph write.
+    """
+    prep = Future()
+    ctx = contextvars.copy_context()
+    try:
+        from .projection import _CACHE_WRITE_AUTHORIZED
+
+        ctx.run(_CACHE_WRITE_AUTHORIZED.set, None)
+    except Exception:  # pragma: no cover - projection always exports it
+        pass
+
+    def _run() -> None:
+        try:
+            if not prep.set_running_or_notify_cancel():
+                return
+            try:
+                result = ctx.run(fn)
+            except BaseException as exc:
+                prep.set_exception(exc)
+            else:
+                prep.set_result(result)
+        finally:
+            _CAPTURE_ACK_PREP_PERMITS.release()
+
+    if not _CAPTURE_ACK_PREP_PERMITS.acquire(blocking=False):
+        return None
+    try:
+        threading.Thread(
+            target=_run, name="capture-ack-prep", daemon=True).start()
+    except BaseException:
+        _CAPTURE_ACK_PREP_PERMITS.release()
+        raise
+    return prep
+
+
+def _discard_capture_ack_prep(prep):
+    if prep is None or prep.cancel():
+        return
+
+    def _log_failure(done):
+        if (error := done.exception()) is not None:
+            _logger.warning(
+                "capture ACK prep failed while a primary capture error was "
+                "already propagating: %r", error)
+
+    # A running embedder owns its timeout. Report any late error without
+    # holding the capture-write worker on the failed request.
+    prep.add_done_callback(_log_failure)
+
+
 @_declares_live_write_lane("_write_session_and_turns")
 def _write_session_and_turns(
     proj,
@@ -5699,16 +5771,41 @@ def _write_session_and_turns(
     repair_success = session_record.get("capture_ok") is True
     confirm_session = cache_fold_denial is not None or deferred_lane is not None or repair_success
     session_sink = [] if confirm_session else None
-    sdk._emit_event("SessionRecorded", record_sink=session_sink, **session_record)
-    if repair_success and (not session_sink or not _capture_record_landed(session_sink[0])):
-        for retry in _session_success_retries(sdk, session_record):
-            session_sink = []
-            sdk._emit_event("SessionRecorded", record_sink=session_sink, **retry)
-            if session_sink and _capture_record_landed(session_sink[0]):
-                # If every write fails, the graph and trailing counter still
-                # need the original completion, including its diagnostic.
-                session_record = retry
-                break
+    # #17817 (Slice 3): the turn-text prep (scrub -> optional enrich -> embed)
+    # does not depend on the Session record append or the :Session graph MERGE,
+    # and both of those are network/DB waits on this worker. Start the prep on
+    # a per-call thread so it overlaps them; if the prep lane is saturated the
+    # helper is skipped and the prep runs inline after the MERGE below.
+    _ack_prep = None
+    if enrich_fn is None and (texts_and_counts is None or embed_fn is not None):
+        def _prepare_turn_prep():
+            if texts_and_counts is None:
+                t_texts, t_counts = _capture_turn_texts_with_redactions(turns)
+            else:
+                t_texts, t_counts = texts_and_counts
+            if embed_fn is not None:
+                embs = embed_fn(t_texts)
+            elif turn_embs is not None:
+                embs = turn_embs
+            else:
+                embs = [None] * len(t_texts)
+            return t_texts, t_counts, None, embs
+
+        _ack_prep = _start_capture_ack_prep(_prepare_turn_prep)
+    try:
+        sdk._emit_event("SessionRecorded", record_sink=session_sink, **session_record)
+        if repair_success and (not session_sink or not _capture_record_landed(session_sink[0])):
+            for retry in _session_success_retries(sdk, session_record):
+                session_sink = []
+                sdk._emit_event("SessionRecorded", record_sink=session_sink, **retry)
+                if session_sink and _capture_record_landed(session_sink[0]):
+                    # If every write fails, the graph and trailing counter still
+                    # need the original completion, including its diagnostic.
+                    session_record = retry
+                    break
+    except BaseException:
+        _discard_capture_ack_prep(_ack_prep)
+        raise
     # #7405 (audit G8): the `:Session` MERGE rides the bounded write retry.
     # Before this a rebuild's per-query abort raised out of this writer BEFORE
     # the turn store below, so the capture lost the whole session — row and
@@ -5775,7 +5872,11 @@ def _write_session_and_turns(
     repair_session = session_sink is not None and (
         not session_sink or not _capture_record_landed(session_sink[0]))
     if cache_fold_denial is None or repair_session:
-        merge_session()
+        try:
+            merge_session()
+        except BaseException:
+            _discard_capture_ack_prep(_ack_prep)
+            raise
 
     # The stored text is the WRITER'S OWN definition (#4911's scrubber runs
     # there), and the vector is derived from it, so the two cannot describe
@@ -5783,44 +5884,49 @@ def _write_session_and_turns(
     # a caller that has already computed the pair. NO caller passes it today —
     # the sync SDK lane and the hosted lane both take the recompute branch below
     # — so that branch is the live path for every caller.
-    if texts_and_counts is None:
-        turn_texts, redaction_counts = _capture_turn_texts_with_redactions(turns)
+    if _ack_prep is not None:
+        turn_texts, redaction_counts, embedding_texts, turn_embs = (
+            _ack_prep.result())
     else:
-        turn_texts, redaction_counts = texts_and_counts
-    # #8488 scope 1: the text the vector describes. ``None`` (flag OFF, or an
-    # enrichment that returned nothing) means embed the raw stored text —
-    # byte-identical to pre-#8488. A list of the SAME length (flag ON) is the
-    # ``embeddingText``: embedded here, stored + journalled by
-    # ``_write_capture_turns``, and attested by ``stamp_journal_embedding``.
-    embedding_texts: list[str] | None = None
-    if enrich_fn is not None:
-        # Fail-soft at the SEAM too (review P2): this runs AFTER the caller's
-        # :Session MERGE, so an exception here would leave a committed Session
-        # with zero turns — the same after-the-write class `_write_capture_turns`
-        # guards its length check against. ``enrich_fn`` is caller-supplied and
-        # the module's stated posture is that enrichment is never fatal.
-        try:
-            _enriched = enrich_fn(turn_texts)
-        except Exception:  # noqa: BLE001, RUF100
-            _logger.warning(
-                "context enrichment failed — embedding the raw stored turn "
-                "text (#8488)", exc_info=True)
-            _enriched = None
-        if _enriched is not None and len(_enriched) == len(turn_texts):
-            embedding_texts = list(_enriched)
-        elif _enriched is not None:
-            # #8488 review round 2 (P2): ``None`` is the documented "the arm did
-            # not run" answer; only a non-None list of the wrong length is an
-            # anomaly.
-            _logger.warning(
-                "context enrichment returned %d rows for %d turns — embedding "
-                "the raw stored text instead (#8488)",
-                len(_enriched), len(turn_texts))
-    texts_to_embed = embedding_texts if embedding_texts is not None else turn_texts
-    if embed_fn is not None:
-        turn_embs = embed_fn(texts_to_embed)
-    elif turn_embs is None:
-        turn_embs = [None] * len(texts_to_embed)
+        if texts_and_counts is None:
+            turn_texts, redaction_counts = _capture_turn_texts_with_redactions(turns)
+        else:
+            turn_texts, redaction_counts = texts_and_counts
+        # #8488 scope 1: the text the vector describes. ``None`` (flag OFF, or an
+        # enrichment that returned nothing) means embed the raw stored text —
+        # byte-identical to pre-#8488. A list of the SAME length (flag ON) is the
+        # ``embeddingText``: embedded here, stored + journalled by
+        # ``_write_capture_turns``, and attested by ``stamp_journal_embedding``.
+        embedding_texts: list[str] | None = None
+        if enrich_fn is not None:
+            # Fail-soft at the SEAM too (review P2): this runs AFTER the caller's
+            # :Session MERGE, so an exception here would leave a committed Session
+            # with zero turns — the same after-the-write class `_write_capture_turns`
+            # guards its length check against. ``enrich_fn`` is caller-supplied and
+            # the module's stated posture is that enrichment is never fatal.
+            try:
+                _enriched = enrich_fn(turn_texts)
+            except Exception:  # noqa: BLE001, RUF100
+                _logger.warning(
+                    "context enrichment failed — embedding the raw stored turn "
+                    "text (#8488)", exc_info=True)
+                _enriched = None
+            if _enriched is not None and len(_enriched) == len(turn_texts):
+                embedding_texts = list(_enriched)
+            elif _enriched is not None:
+                # #8488 review round 2 (P2): ``None`` is the documented "the arm did
+                # not run" answer; only a non-None list of the wrong length is an
+                # anomaly.
+                _logger.warning(
+                    "context enrichment returned %d rows for %d turns — embedding "
+                    "the raw stored text instead (#8488)",
+                    len(_enriched), len(turn_texts))
+        texts_to_embed = (embedding_texts if embedding_texts is not None
+                          else turn_texts)
+        if embed_fn is not None:
+            turn_embs = embed_fn(texts_to_embed)
+        elif turn_embs is None:
+            turn_embs = [None] * len(texts_to_embed)
     prior_counts = []
     redacted_total = _write_capture_turns(
         proj, sdk, session_id, turns, now=now, turn_embs=turn_embs,
@@ -7129,8 +7235,10 @@ _SERVER_MANAGED_EMBEDDING_MARKERS = frozenset({
 #: the parameter and silently suppress the outcome (the capture would then treat
 #: every turn as unrecorded and fall back to the graph — the safe direction, but
 #: a silent one), so it is reserved like the rest. ``write_sink`` (#14111) is the same KIND of name — an append-only OUTCOME sink, NOT a write target (one physical line on purpose: this file's line count is itself pinned by the doc corpus's ``sdk.py:`` cites, so a paragraph here moves every one of them and buys nothing one line does not). `live_write.write` settles the destination BEFORE the parameter is read and its only use is `write_sink.append(write)`, so no caller value can redirect a write: the harm is REINTERPRETATION — a caller prop binds the parameter at the splat, so the chokepoint's verdict lands in the CALLER's value instead of the sink the caller named, silently for a list and as an ``AttributeError`` at the append for anything else (after the journal line committed, so the door's ``except`` turns it into a WARNING). Proven by ``test_a_caller_write_sink_prop_is_not_bound_as_the_internal_sink``.
-_RESERVED_EMIT_CALL_PROPS = ("type_", "new_content", "self", "aboutLinks",
-                            "record_sink", "write_sink", "_defer_graph_events")
+_RESERVED_EMIT_CALL_PROPS = (
+    "type_", "new_content", "self", "aboutLinks", "record_sink", "write_sink",
+    "_defer_graph_events", "_before_durable_write", "_pg_lock_point_ids",
+)
 
 
 def _drop_reserved_emit_props(props: dict) -> list[str]:
@@ -12527,22 +12635,88 @@ def _same_point_owner(existing: Mapping, incoming: Mapping) -> bool:
     )
 
 
-def _record_paraphrase_seed_ids(
+def _build_fold_cas_update(
+    point_id: str,
+    props_param: Mapping[str, Any],
+    cas: Mapping[str, Any],
+    *,
+    has_object: bool = False,
+    now: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Build the atomic conditional Cypher update for fold markers and compensation."""
+    from .live import _live_only, _terminal_excluded
+
+    match = "MATCH (n:Point {id:$id})"
+    params: dict[str, Any] = {"id": point_id, "props": dict(props_param)}
+    if "survivor_id" in cas:
+        match += ", (s:Point {id:$cas_sid})"
+        params["cas_sid"] = cas["survivor_id"]
+        guards = ["coalesce(s.dedup_reviewed, '') <> 'merge'"]
+        context_fields = ("validFrom", "validTo", "asOf", "scope", "subject", "predicate")
+        for alias, snapshot in (("n", cas["folded"]), ("s", cas["survivor"])):
+            guards.append(_live_only("s.status") if alias == "s" else _terminal_excluded("n.status"))
+            guards.append(f"coalesce({alias}.status, '') <> 'deleted'")
+            expected = {
+                "content": snapshot["content"], "pointKind": snapshot["raw_point_kind"],
+                "dedup_reviewed": snapshot["reviewed"], "dedup_target_id": snapshot["dedup_target_id"],
+                "reviewed": snapshot["reviewed_flag"],
+                **dict(zip(context_fields, snapshot["context"], strict=True)),
+            }
+            if "status" in snapshot:
+                expected["status"] = snapshot["status"]
+            for field, value in expected.items():
+                # Specialize NULL at construction, without a sentinel
+                # that could collapse false, absent and empty values.
+                if value is None:
+                    guards.append(f"{alias}.{field} IS NULL")
+                else:
+                    param = f"cas_{alias}_{field}"
+                    params[param] = value
+                    guards.append(f"{alias}.{field} = ${param}")
+    elif "exact" in cas:
+        guards = []
+        for field, value in cas["exact"].items():
+            if value is None:
+                guards.append(f"n.{field} IS NULL")
+            else:
+                param = f"cas_exact_{field}"
+                params[param] = value
+                guards.append(f"n.{field} = ${param}")
+    else:
+        guards = ["n.dedup_reviewed = 'merge'", "n.dedup_target_id = $cas_tgt"]
+        params["cas_tgt"] = cas["dedup_target_id"]
+    statement = match + " WHERE " + " AND ".join(guards) + " SET n += $props"
+    if has_object:
+        statement += ", n.version = coalesce(n.version, 0) + 1, n.updatedAt = $now"
+        params["now"] = now
+    return statement, params
+
+
+def _record_paraphrase_seeds(
     sdk: TortoiseSDK, content: str, limit: int, exclude_id: str | None = None,
-) -> list[str]:
+) -> tuple[list[str], dict[str, float]]:
     """Supplement the recency window for unscoped authored writes and replay."""
     validated = _INGEST_RECORD_SEEDS.get()
     if validated is not None and content in validated:
-        return sorted(validated[content])
-    try:
-        from tortoise.dedup_service import record_claim_seed_ids
+        return sorted(validated[content]), {}
+    from tortoise import dedup_service as _ds
 
-        return record_claim_seed_ids(
-            sdk, content=str(content), limit=limit,
-            exclude_ids=(exclude_id,) if exclude_id else (),
-        )
-    except Exception:  # noqa: BLE001, RUF100 — seeding is additive
-        return []
+    if _ds.record_claim_seed_ids is not _ds._ORIGINAL_RECORD_CLAIM_SEED_IDS:
+        try:
+            ids = _ds.record_claim_seed_ids(
+                sdk, content=str(content), limit=limit,
+                exclude_ids=(exclude_id,) if exclude_id else (),
+            )
+            return [str(i) for i in ids if i], {}
+        except Exception:  # noqa: BLE001, RUF100 — seeding is additive
+            return [], {}
+    seeds = _ds.record_claim_seeds(
+        sdk, content=str(content), limit=limit,
+        exclude_ids=(exclude_id,) if exclude_id else (),
+    )
+    if seeds.failed_legs:
+        _logger.warning("claim retrieval %s: %s", seeds.state, seeds.failed_legs)
+    return list(seeds.ids), dict(seeds.scores)
 
 
 def _claim_candidate_aliases(
@@ -16043,24 +16217,14 @@ def _cache_fold_disclosure_payload() -> dict:
     ``member unresolved`` / ``{}`` and no hint why.
     """
     try:
-        from .allowance_gate import cache_fold_skipped_denial
+        from .allowance_gate import (
+            build_cache_fold_disclosure,
+            cache_fold_skipped_denial,
+        )
     except Exception:  # noqa: BLE001, RUF100 — never fail a committed write
         return {}
     denial = cache_fold_skipped_denial()
-    if denial is None:
-        return {}
-    # NON-consuming (#17485): a composite door's nested writes and the outer
-    # door (and the MCP `_quota_gated` seam after it) all read the same marker.
-    # It is cleared at the next write boundary (door entry / gate publish).
-    return {
-        "residency": "record-only",
-        "cache_fold_denied": True,
-        "used_mb": (int(denial.used) if float(denial.used).is_integer()
-                    else denial.used),
-        "limit_mb": (int(denial.limit) if float(denial.limit).is_integer()
-                     else denial.limit),
-        "cache_fold": denial.as_dict(),
-    }
+    return build_cache_fold_disclosure(denial)
 
 
 def _has_pending_cache_fold_denial() -> bool:
@@ -21761,6 +21925,20 @@ class TortoiseSDK:
         # per process, so steady-state polls are read-only. Best-effort — a
         # purge failure never blocks the poll.
         self._maybe_purge_events(proj)
+        from .ep_visibility import (
+            is_id_visible,
+            is_operator_payload,
+            operator_visible_endpoints,
+            resolve_visible_ids,
+            strip_internal_ep_props,
+        )
+        from .shared_state.events import POLL_ONLY_EVENT_TYPES
+        from .support_drift import can_read_global_support
+
+        # A global score depends on historical inputs we cannot authorize
+        # from today's menu. Even a space-only restriction must hide the row.
+        exclude = () if can_read_global_support() else tuple(POLL_ONLY_EVENT_TYPES)
+
         # #9208: THIS graph's change-feed write was REFUSED or lost, so a short
         # page cannot be told from a quiet stream. Refusing to answer is the
         # whole point of the named degraded state: the alternative is returning
@@ -21774,7 +21952,7 @@ class TortoiseSDK:
         # that has no one to acknowledge it) and let `:GraphEvent` grow
         # unbounded on a graph nobody can poll. The purge cannot change the
         # answer: it is `try`-wrapped and never raises.
-        state = degraded(proj)
+        state = degraded(proj, scoped=bool(exclude))
         if state is not None:
             # ⚠️ THE REMEDY IS ADDRESSED TO THE OPERATOR, NOT TO THIS CALLER
             # (#9208 review): the recipient here is an HTTP client, and the
@@ -21844,22 +22022,19 @@ class TortoiseSDK:
                 # a cursor below it was purged/compacted → expired (410). Works
                 # even when the graph is empty after a full purge.
                 rows = proj.g.query(
-                    "MATCH (m:GraphEventMeta) RETURN m.first_seq"
+                    "MATCH (m:GraphEventMeta) RETURN CASE WHEN $scoped "
+                    "THEN coalesce(m.scoped_expired_through, m.first_seq) ELSE m.first_seq END",
+                    params={"scoped": bool(exclude)},
                 ).result_set
                 first_seq = rows[0][0] if rows and rows[0][0] is not None else None
                 if first_seq is not None and after_seq < int(first_seq):
                     raise ValueError("cursor expired — replay from tail")
-        from .ep_visibility import (
-            is_id_visible,
-            is_operator_payload,
-            operator_visible_endpoints,
-            resolve_visible_ids,
-            strip_internal_ep_props,
-        )
+        def _page(after_seq):
+            return read_after(proj, after_seq, types=types, limit=limit, exclude_types=exclude)
 
         _vis = resolve_visible_ids()
         if _vis is None:
-            evs = read_after(proj, after_seq, types=types, limit=limit)
+            evs = _page(after_seq)
             last = evs[-1]["seq"] if evs else after_seq
             result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
             if _change_feed_enabled():
@@ -22094,7 +22269,7 @@ class TortoiseSDK:
         scan_after = after_seq
         last = after_seq
         for _ in range(20):
-            batch = read_after(proj, scan_after, types=types, limit=limit)
+            batch = _page(scan_after)
             if not batch:
                 break
             batch_op_ids: list[str] = []
@@ -22358,6 +22533,31 @@ class TortoiseSDK:
         once per reader. Outside a scope (and for a mismatched tenant inside
         one) it borrows an ephemeral scoped connection and closes it on exit.
         """
+        from . import record_writer as _rw
+
+        _active_tx = _rw._ANALYTIC_TX_CONN.get()
+        if (
+            _active_tx is not None
+            and _active_tx[1] == org_id
+            and self._pg_record_scope() == (_active_tx[1], _active_tx[2])
+        ):
+            conn = _active_tx[0]
+            cur = conn.cursor()
+            try:
+                cur.execute("SAVEPOINT tortoise_scoped_read")
+                try:
+                    yield conn, cur
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        cur.execute("ROLLBACK TO SAVEPOINT tortoise_scoped_read")
+                        cur.execute("RELEASE SAVEPOINT tortoise_scoped_read")
+                    raise
+                else:
+                    cur.execute("RELEASE SAVEPOINT tortoise_scoped_read")
+            finally:
+                with contextlib.suppress(Exception):
+                    cur.close()
+            return
         stack = getattr(self, "_pg_scope_stack", None)
         holder = stack[-1] if stack else None
         if holder is not None and holder.get("conn") is not None:
@@ -22500,15 +22700,25 @@ class TortoiseSDK:
         consumed while its cache write deliberately rides through, so a caller is
         not told `record-only` about a node that was written.
         """
-        log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
-        if log is not None:
-            log.mark_cache_skipped()
+        def _persist_marker() -> None:
+            log = self._get_event_log() if getattr(self, "_event_log_path", None) else None
+            if log is not None:
+                log.mark_cache_skipped()
+            else:
+                self._cache_skipped_writes = True
+            if skipped:
+                self._mark_graph_partial_on_fold_denial(
+                    getattr(self, "_proj", None), record_carrier=record_carrier)
+
+        from . import record_writer as _rw
+
+        _active_tx = _rw._ANALYTIC_TX_CONN.get()
+        if _active_tx is not None and self._pg_record_scope() == (_active_tx[1], _active_tx[2]):
+            _active_tx[3].append(_persist_marker)
         else:
-            self._cache_skipped_writes = True
+            _persist_marker()
         if not skipped:
             return
-        self._mark_graph_partial_on_fold_denial(
-            getattr(self, "_proj", None), record_carrier=record_carrier)
         # #17485 — remember the verdict for THIS write so the door can disclose it.
         try:
             from .allowance_gate import note_cache_fold_skipped
@@ -22732,6 +22942,19 @@ class TortoiseSDK:
                             {**replayed[_key], **_props}
                             if _key in replayed else dict(_props)
                         )
+            elif etype in ("DedupeRecorded", "DedupeRejected"):
+                from .projection import _dedupe_review_props, _store_holds_prop_value
+
+                pid, updates = _dedupe_review_props(ev)
+                _key = ("Point", pid)
+                if pid and _key in replayed:
+                    cur = dict(replayed[_key])
+                    for field, value in updates.items():
+                        if value is None or not _store_holds_prop_value(value):
+                            cur.pop(field, None)
+                        else:
+                            cur[field] = value
+                    replayed[_key] = cur
             elif etype in ("PointRevised", "OperatorAnnotated"):
                 pid = ev.get("id")
                 _key = ("Point", pid)
@@ -23727,21 +23950,62 @@ class TortoiseSDK:
             "properties": props,
         }]
 
-    def _has_edge_in_record(self, src_id: str, tgt_id: str, edge_type: str, *,
-                            carrier_token: str | None = None,
-                            endpoint_labels: tuple[str, str] | None = None) -> bool:
+    def _journal_live_state(self) -> bool | None:
+        """Tri-state: True journal live, False frozen/absent, None unmeasured.
+
+        A deployment with no usable record scope (no DSN, malformed DSN, or no
+        tenant) has no cut-over question to ask: the record door refuses before
+        a socket, so the journal stays the live record (True).
+        """
+        if not getattr(self, "_event_log_path", None):
+            return False
+        scope = self._pg_record_scope()
+        if scope is None:
+            return True
+        from .record_writer import record_cut_over_state
+
+        cut_over = record_cut_over_state(tenant=scope)
+        if cut_over is None:
+            return None
+        return cut_over is False
+
+    def _journal_is_live_record(self) -> bool:
+        """Whether this deployment still appends to the JSONL journal for its tenant.
+
+        On a cut-over graph the record owns the ordinal and the journal is a frozen
+        prefix, so a journal read is a historical view, not the record's truth.
+        An unmeasured cut-over question fails closed (not live): the write path's
+        fail-open answer is for the append, never for a reader.
+        """
+        return self._journal_live_state() is True
+
+    def _has_edge_in_record(
+        self,
+        src_id: str,
+        tgt_id: str,
+        edge_type: str,
+        *,
+        force: bool = False,
+        carrier_token: str | None = None,
+        endpoint_labels: tuple[str, str] | None = None,
+    ) -> bool:
         """Return True if ``(src_id)-[:edge_type]->(tgt_id)`` exists in the truth store (#16385)."""
         _want_rel = "access" if edge_type == "uses" else edge_type
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
+            live_state: bool | None = False
+            if force:
+                live_state = self._journal_live_state()
+                if live_state is None:
+                    raise RuntimeError("record cut-over state unmeasured")
             with self._scoped_pg_record(org_id) as (_conn, cur):
                 sql = (
                     "SELECT 1 FROM public.relation "
                     "WHERE org_id = %s AND graph_id = %s "
                     "AND rel_type = %s AND src_key = %s AND tgt_key = %s"
                 )
-                params = (org_id, graph_id, _want_rel, src_id, tgt_id)
+                params: tuple[Any, ...] = (org_id, graph_id, _want_rel, src_id, tgt_id)
                 if endpoint_labels:
                     sql += " AND src_label = %s AND tgt_label = %s"
                     params += endpoint_labels
@@ -23749,13 +24013,18 @@ class TortoiseSDK:
                     sql += " AND props->'carrierTokens' @> jsonb_build_array(%s::text)"
                     params += (carrier_token,)
                 cur.execute(sql + " LIMIT 1", params)
-                return bool(cur.fetchone())
+                if cur.fetchone():
+                    return True
+            # Non-forced callers (e.g. #17920 approval confirmation) query PG only.
+            # Forced callers check the live journal when PG lags behind it.
+            if not force or live_state is not True:
+                return False
         if not getattr(self, "_event_log_path", None):
             return False
         if carrier_token:
-            if not self._has_skipped_cache_writes():
+            if not force and not self._has_skipped_cache_writes():
                 return False
-        elif not self._has_unprojected_jsonl_writes():
+        elif not force and not self._has_unprojected_jsonl_writes():
             return False
         snap = self._journal_truth_snapshot()
         id_targets = snap.get("id_targets") or {}
@@ -25074,11 +25343,11 @@ class TortoiseSDK:
         return _operator_slots_to_priced(rows), bare
 
     def _mechanism_population_jsonl(
-        self, ids: set[str],
+        self, ids: set[str], *, force: bool = False,
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """JSONL truth-store replay for ``_mechanism_population_in_record`` (#16385)."""
         if (not getattr(self, "_event_log_path", None)
-                or not self._has_unprojected_jsonl_writes()):
+                or (not force and not self._has_unprojected_jsonl_writes())):
             return {}, []
         import json as _json
 
@@ -25253,7 +25522,7 @@ class TortoiseSDK:
         return rec_pop, rec_bare
 
     def _mechanism_population_in_record(
-        self, ids: set[str],
+        self, ids: set[str], *, force: bool = False,
     ) -> tuple[dict[str, tuple[str | None, set[frozenset]]], list[tuple[str, str, str]]]:
         """Return truth-store operators and bare ``IMPL``/``NAND`` edges touching *ids* (#16385)."""
         sorted_ids = sorted(i for i in ids if isinstance(i, str) and i)
@@ -25261,8 +25530,25 @@ class TortoiseSDK:
             return {}, []
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
-            return self._mechanism_population_pg(pg_scope, sorted_ids)
-        return self._mechanism_population_jsonl(set(sorted_ids))
+            live_state: bool | None = False
+            if force:
+                live_state = self._journal_live_state()
+                if live_state is None:
+                    raise RuntimeError("record cut-over state unmeasured")
+            operators, direct = self._mechanism_population_pg(pg_scope, sorted_ids)
+            if force and live_state is True:
+                # A lagging projection must not hide a committed journal write.
+                j_ops, j_direct = self._mechanism_population_jsonl(
+                    set(sorted_ids), force=True)
+                for oid, (otype, pairs) in j_ops.items():
+                    if oid in operators:
+                        etype, epairs = operators[oid]
+                        operators[oid] = (etype or otype, epairs | set(pairs))
+                    else:
+                        operators[oid] = (otype, set(pairs))
+                direct = list(dict.fromkeys([*direct, *j_direct]))
+            return operators, direct
+        return self._mechanism_population_jsonl(set(sorted_ids), force=force)
 
     def _owned_by_path_pg(
         self, pg_scope: tuple[str, str], starts: list[str], goals: list[str], *, max_hops: int,
@@ -25505,6 +25791,43 @@ class TortoiseSDK:
             return True
         return self._has_edge_in_record(source_id, target_id, rel_type,
                                         endpoint_labels=(label_src, label_tgt))
+
+    def _direct_edge_creation_batch(
+        self, proj, label_src: str, label_tgt: str, rel_type: str,
+        source_id: str, target_id: str,
+    ) -> str | None:
+        """Read-only read of a direct edge's creation batch: journal, cache, then record."""
+        if self._journal_is_live_record():
+            # While the journal is still appended it outranks both a lagging
+            # cache and a lagging PostgreSQL projection. A frozen cut-over
+            # prefix is a historical view and must never be consulted here.
+            seen, batch = self._journal_direct_batch(source_id, target_id, rel_type)
+            if seen:
+                return batch
+        existing = proj.g.ro_query(
+            f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->(b:{label_tgt} {{id:$tgt}}) "
+            "RETURN r.batch_id LIMIT 1",
+            params={"src": source_id, "tgt": target_id},
+        ).result_set
+        if existing and existing[0][0]:
+            return str(existing[0][0])
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT batch_id FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND src_label = %s AND tgt_label = %s "
+                    "AND src_key = %s AND tgt_key = %s AND rel_type = %s "
+                    "AND batch_id IS NOT NULL LIMIT 1",
+                    (org_id, graph_id, label_src, label_tgt,
+                     source_id, target_id, rel_type),
+                )
+                row = cur.fetchone()
+            if row and row[0]:
+                return str(row[0])
+        return None
 
     def _probe_owned_by_cycle(self, proj, sources: list[dict], targets: list[dict]) -> bool:
         """Read-only cycle probe for ``ownedBy`` edges (#16385)."""
@@ -25849,10 +26172,11 @@ class TortoiseSDK:
         (`rebuild_all` pass-2b). Adding them therefore changes nothing for the
         journal route and is what makes the record route agree with it.
 
-        ⚠️ NO `direction`/`confidence`/`weight`/`label`/`batch_id`: these edges
-        carry no relationship properties (§9.6 — the verbs take no value
-        parameter). Emitting `direction` here would be an invention the fold
-        would then SET on the rebuilt edge.
+        ⚠️ NO `direction`/`confidence`/`weight`/`label`: these edges carry no
+        relationship properties (§9.6 — the verbs take no value parameter).
+        Emitting `direction` here would be an invention the fold would then SET
+        on the rebuilt edge. `batch_id` is carried only when the mint allocated
+        it, as the recovery identity for the worker's own edge.
 
         Emission is on EVERY successful write, not created-only, exactly as
         `create_direct_edge` does: the replay MERGE is idempotent, and a
@@ -25898,6 +26222,7 @@ class TortoiseSDK:
             edge_type=rel,
             source_label=descriptor.get("src_label"),
             target_label=descriptor.get("tgt_label"),
+            **({"batch_id": descriptor["batch_id"]} if "batch_id" in descriptor else {}),
         )
 
     def _delete_structural_edge(
@@ -26052,6 +26377,101 @@ class TortoiseSDK:
                 removed += int(res.result_set[0][0] or 0)
         return removed
 
+    def _check_fold_cas_record(
+        self,
+        point_id: str,
+        cas: Mapping[str, Any],
+        *,
+        pg_conn: Any = None,
+        pg_org_id: str | None = None,
+        pg_graph_id: str | None = None,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Verify the durable record still matches a fold CAS before mutating."""
+        from pathlib import Path
+
+        log_path = getattr(self, "_event_log_path", None)
+        has_log = isinstance(log_path, (str, Path)) and bool(str(log_path))
+        if self._pg_record_scope() is None and not has_log:
+            return True, None
+        from .memory_consolidation import _record_point_props, _review_diverged_for_sdk
+
+        if "survivor_id" in cas:
+            sid = str(cas["survivor_id"])
+            rec = _record_point_props(
+                self, [point_id, sid],
+                pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+            )
+            if point_id in rec:
+                rec_fid = rec[point_id]
+                rec_state = (
+                    rec_fid.get("dedup_reviewed"),
+                    rec_fid.get("dedup_target_id"),
+                    rec_fid.get("reviewed"),
+                )
+                folded = cas["folded"]
+                prior_state = (
+                    folded["reviewed"],
+                    folded["dedup_target_id"],
+                    folded["reviewed_flag"],
+                )
+                if _review_diverged_for_sdk(
+                    self,
+                    point_id,
+                    rec_state,
+                    prior_state,
+                    advisory_candidate=bool(folded.get("dedup_candidate")),
+                    pg_conn=pg_conn,
+                    pg_org_id=pg_org_id,
+                    pg_graph_id=pg_graph_id,
+                ):
+                    return False, {"id": point_id, "state": rec_state, "prior": prior_state}
+            if sid in rec:
+                rec_sid = rec[sid]
+                surv_state = (
+                    rec_sid.get("dedup_reviewed"),
+                    rec_sid.get("dedup_target_id"),
+                    rec_sid.get("reviewed"),
+                )
+                survivor = cas["survivor"]
+                surv_prior = (
+                    survivor["reviewed"],
+                    survivor["dedup_target_id"],
+                    survivor["reviewed_flag"],
+                )
+                if rec_sid.get("dedup_reviewed") in {"reject", "merge"} and surv_state != surv_prior:
+                    return False, {"id": sid, "state": surv_state, "prior": surv_prior}
+            return True, None
+        if "exact" in cas and "record_expected_merge_target" in cas:
+            rec = _record_point_props(
+                self, [point_id],
+                pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+            )
+            if point_id in rec:
+                rec_fid = rec[point_id]
+                rec_state = (
+                    rec_fid.get("dedup_reviewed"),
+                    rec_fid.get("dedup_target_id"),
+                    rec_fid.get("reviewed"),
+                )
+                if rec_state[:2] != ("merge", cas["record_expected_merge_target"]):
+                    return False, {"id": point_id, "state": rec_state}
+            return True, None
+        if cas.get("dedup_reviewed") == "merge" and "dedup_target_id" in cas:
+            rec = _record_point_props(
+                self, [point_id],
+                pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+            )
+            if point_id in rec:
+                rec_fid = rec[point_id]
+                rec_state = (
+                    rec_fid.get("dedup_reviewed"),
+                    rec_fid.get("dedup_target_id"),
+                    rec_fid.get("reviewed"),
+                )
+                if rec_state[:2] != ("merge", cas["dedup_target_id"]):
+                    return False, {"id": point_id, "state": rec_state}
+        return True, None
+
     def _emit_event(self, type_: str, payload: dict | None = None, *,
                     point: dict | None = None,
                     id: str | None = None,
@@ -26060,6 +26480,8 @@ class TortoiseSDK:
                     record_sink: list | None = None,
                     write_sink: list | None = None,
                     _defer_graph_events: list | None = None,
+                    _before_durable_write: Any = None,
+                    _pg_lock_point_ids: Sequence[str] | None = None,
                     **extra) -> bool | None:
         """Unified event emission: JSONL rebuild log (#548) + graph event store (#432).
 
@@ -26529,41 +26951,144 @@ class TortoiseSDK:
         _scoped_rs = _active_sinks[1] if _active_sinks is not None else None
         _effective_rs = record_sink if record_sink is not None else _scoped_rs
 
+        if _before_durable_write is not None and not _before_durable_write():
+            return None
         write: Any | None = None
         try:
             # #9190: the append's return value IS the record's journal position;
             # it is threaded to the record so layer 1 stops being empty on live
             # writes. `None` (an in-memory log) means there is nothing to number.
-            write = live_write.write(
-                # ⛔ THE TENANT IS LOAD-BEARING HERE SINCE #14002 (#13345 review
-                # P3-2 reviewed the opposite). The chokepoint asks
-                # `record_owns_position` — which graph is cut over — BEFORE it
-                # appends, and it can only ask for the tenant this write belongs
-                # to. #9192's rule is that this door's tenant is the one the
-                # request RESOLVED, so it is passed by value rather than left to
-                # the chokepoint's ambient resolution: a chokepoint that resolved
-                # scope/env while this SDK carried a different pair would skip the
-                # append on one graph and allocate on another.
-                # ⚠️ AND "SAME VALUE" IS A PROPERTY OF THIS SDK'S LIFETIME, NOT
-                # OF THE CODE (#14002 review cycle 4, P3):
-                # `_write_record_projection` reads `self._record_tenant` AGAIN,
-                # after the append, so the two reads agree only because a hosted
-                # data path builds a fresh SDK per request —
-                # `_bind_record_tenant`'s own docstring names the cached-SDK
-                # shape that would break it. A shared SDK that re-binds
-                # mid-write could skip the append on one graph and allocate on
-                # another; the fix then is to capture the pair once and hand the
-                # SAME value to both halves, not to lean on the attribute.
-                event, log=log, fold=False,
-                tenant=self._record_tenant,
-                record_sink=_effective_rs,
-                project=self._write_record_projection,
-                scope_label="sdk._emit_event")
+            if _before_durable_write is not None:
+                from contextlib import ExitStack
+
+                from ._record_errors import _AppendVetoedError
+                from .log import _use_append_pre_write_guard
+                from .record_writer import (
+                    _ANALYTIC_PRE_REPLAY_GUARD,
+                    _seed_savepoint_supported,
+                    _use_analytic_pre_replay_guard,
+                )
+
+                _target_event_id = event.get("event_id")
+                _append_checked = [False]
+                _lock_ids = tuple(
+                    sorted(
+                        {
+                            str(pid)
+                            for pid in (
+                                _pg_lock_point_ids
+                                if _pg_lock_point_ids is not None
+                                else (
+                                    [id]
+                                    if type_ == "PointRevised" and isinstance(id, str) and id
+                                    else ()
+                                )
+                            )
+                            if isinstance(pid, str) and pid
+                        }
+                    )
+                )
+
+                def _append_guard(ev: Any) -> bool:
+                    if not isinstance(ev, Mapping) or ev.get("event_id") != _target_event_id:
+                        return True
+                    ok = bool(_before_durable_write())
+                    if ok:
+                        _append_checked[0] = True
+                    return ok
+
+                _prev_pg_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
+
+                def _pg_guard(
+                    target: Any, org_id: str, graph_id: str, records: Any,
+                ) -> None:
+                    if _prev_pg_guard is not None:
+                        _prev_pg_guard(target, org_id, graph_id, records)
+                    if not _append_checked[0] and any(
+                        isinstance(r, Mapping) and r.get("event_id") == _target_event_id
+                        for r in records
+                    ):
+                        _real_pg = _seed_savepoint_supported(target)
+                        if _real_pg and _lock_ids:
+                            from .record_projection import scope_connection
+
+                            _lock_cur = scope_connection(target, org_id)
+                            try:
+                                _lock_cur.execute(
+                                    "SELECT node_key FROM public.point "
+                                    "WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s) "
+                                    "ORDER BY node_key ASC FOR UPDATE",
+                                    (org_id, graph_id, list(_lock_ids)),
+                                )
+                                _lock_cur.fetchall()
+                            finally:
+                                with contextlib.suppress(Exception):
+                                    _lock_cur.close()
+                        if _real_pg and getattr(_before_durable_write, "_accepts_pg_conn", False):
+                            _guard_ok = bool(_before_durable_write(
+                                pg_conn=target, pg_org_id=org_id, pg_graph_id=graph_id,
+                            ))
+                        else:
+                            _guard_ok = bool(_before_durable_write())
+                        if not _guard_ok:
+                            raise _AppendVetoedError("durable replay vetoed by pre-write guard")
+
+                with ExitStack() as _guard_stack:
+                    _guard_stack.enter_context(_use_append_pre_write_guard(_append_guard))
+                    if self._pg_record_scope() is not None:
+                        _guard_stack.enter_context(_use_analytic_pre_replay_guard(_pg_guard))
+                    write = live_write.write(
+                        event, log=log, fold=False,
+                        tenant=self._record_tenant,
+                        record_sink=_effective_rs,
+                        project=self._write_record_projection,
+                        scope_label="sdk._emit_event")
+            else:
+                write = live_write.write(
+                    # ⛔ THE TENANT IS LOAD-BEARING HERE SINCE #14002 (#13345 review
+                    # P3-2 reviewed the opposite). The chokepoint asks
+                    # `record_owns_position` — which graph is cut over — BEFORE it
+                    # appends, and it can only ask for the tenant this write belongs
+                    # to. #9192's rule is that this door's tenant is the one the
+                    # request RESOLVED, so it is passed by value rather than left to
+                    # the chokepoint's ambient resolution: a chokepoint that resolved
+                    # scope/env while this SDK carried a different pair would skip the
+                    # append on one graph and allocate on another.
+                    # ⚠️ AND "SAME VALUE" IS A PROPERTY OF THIS SDK'S LIFETIME, NOT
+                    # OF THE CODE (#14002 review cycle 4, P3):
+                    # `_write_record_projection` reads `self._record_tenant` AGAIN,
+                    # after the append, so the two reads agree only because a hosted
+                    # data path builds a fresh SDK per request —
+                    # `_bind_record_tenant`'s own docstring names the cached-SDK
+                    # shape that would break it. A shared SDK that re-binds
+                    # mid-write could skip the append on one graph and allocate on
+                    # another; the fix then is to capture the pair once and hand the
+                    # SAME value to both halves, not to lean on the attribute.
+                    event, log=log, fold=False,
+                    tenant=self._record_tenant,
+                    record_sink=_effective_rs,
+                    project=self._write_record_projection,
+                    scope_label="sdk._emit_event")
         except Exception as exc:
+            from ._record_errors import (
+                OutcomeSinkRecordUnavailableError,
+                _AppendVetoedError,
+            )
             from .connectors.analytic_base import StaleSourceRevisionError
+            from .record_projection import OutcomeSinkCollisionError
             from .record_writer import _RetryableAnalyticTxError
 
-            if isinstance(exc, (StaleSourceRevisionError, _RetryableAnalyticTxError)):
+            if isinstance(exc, _AppendVetoedError):
+                return None
+            if isinstance(
+                exc,
+                (
+                    StaleSourceRevisionError,
+                    _RetryableAnalyticTxError,
+                    OutcomeSinkCollisionError,
+                    OutcomeSinkRecordUnavailableError,
+                ),
+            ):
                 raise
             # The graph mutation already succeeded — a log-write failure must
             # not crash the caller or pretend the write failed. Rebuild parity
@@ -32212,6 +32737,8 @@ class TortoiseSDK:
         narrative_sink: list[str] | None = None,
         clip_content: bool = True,
         clip_role: bool = True,
+        document_title: str | None = None,
+        product_context: dict | None = None,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -32583,6 +33110,39 @@ class TortoiseSDK:
                 "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
+        _document_products: list[str] = []
+        if is_document and isinstance(payload, dict):
+            from .product_identity import normalize_document_payload
+
+            _product_text = "\n".join(
+                str(m.get("content") or "")
+                for m in (conversation or ())
+                if isinstance(m, dict)
+            )
+            _scope = product_context if isinstance(product_context, dict) else {}
+            _before_relations = list(out.get("relations") or ())
+            payload, _normalized_relations, _product_analysis = (
+                normalize_document_payload(
+                    payload,
+                    text=_product_text,
+                    title=str(document_title or _scope.get("site_title") or ""),
+                    brand=str(_scope.get("site_title") or _scope.get("brand") or ""),
+                    source_url=str(document_source or ""),
+                    known_products=list(_scope.get("known_products") or ()),
+                    relations=_before_relations,
+                )
+            )
+            if _before_relations or _normalized_relations:
+                out["relations"] = _normalized_relations
+            if _product_analysis.warnings:
+                warnings.extend(_product_analysis.warnings)
+            from .product_identity import is_product_kind as _is_prod_kind
+
+            _document_products = [
+                str(ent.get("name"))
+                for ent in (payload.get("entities") or ())
+                if isinstance(ent, dict) and _is_prod_kind(ent.get("kind"))
+            ]
         # The commit payload truncates S1 at 4,000 characters. Check the full
         # text before releasing it to hosted capture, including the omitted tail.
         story = None
@@ -34103,7 +34663,8 @@ class TortoiseSDK:
                             (_sid, _info.get("kind") or None)]
                 relation_write = apply_relation_edges(
                     self, out.get("relations") or [], relation_endpoint_index,
-                    event_index=event_endpoint_index, warn=warnings.append)
+                    event_index=event_endpoint_index, warn=warnings.append,
+                    filter_undeclared_kinds=is_document)
                 for _rw_edge in (relation_write.get("edges") or []):
                     if (
                         isinstance(_rw_edge, dict)
@@ -34214,6 +34775,9 @@ class TortoiseSDK:
             "relation_grounding": out.get("relation_grounding") or {},
             # #16034: additive document-mode extraction surface.
             "entities_written": len(entity_index),
+            # #17068: product candidates that survived the product-identity
+            # pass even if the write door later held the entity.
+            "document_products": list(_document_products),
             # Ids this extraction MINTED (not adopted pre-existing holders),
             # so callers can scope cleanup to the ingest's own new nodes.
             "entity_ids": sorted(minted_entity_ids),
@@ -35725,24 +36289,11 @@ class TortoiseSDK:
             if not _in_menu:
                 _in_menu = self._has_edge_in_record(from_id, to_id, "consideredIn")
             if not _in_menu:
-                # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
-                # `created: False` (no raise) when it cannot resolve an
-                # endpoint, and its resolver is WIDER than the `s.id = $sid`
-                # probe above (`id|eventId|url` for the source) — so an
-                # unconditional echo could report `added_to_menu` beside
-                # `edge.created: False`, a supplied meaning that is a fiction
-                # (AX rule 1).
-                _supplied = self._create_edge("consideredIn", from_id, to_id)
-                if not _supplied.get("created") and _deferred_decision_close.get() == (id(self), to_id):
-                    from .live_write import raise_write_not_landed
-                    raise_write_not_landed(
-                        to_id, getattr(_proj_sel, "graph_name", None), [],
-                        operation="link_entities(consideredIn)")
-                if _supplied.get("created"):
-                    _selection_echo["added_to_menu"] = {
-                        "relation": "consideredIn",
-                        "basis": "a selected option was necessarily weighed",
-                    }
+                self._write_menu_edge(from_id, to_id, operation="link_entities(consideredIn)")
+                _selection_echo["added_to_menu"] = {
+                    "relation": "consideredIn",
+                    "basis": "a selected option was necessarily weighed",
+                }
             if _cache_denial is not None:
                 _selection_echo["close_readings"] = {
                     "written": 0,
@@ -36103,7 +36654,9 @@ class TortoiseSDK:
     @derived_embedding.one_encode_scope
     @_cache_fold_denial_scoped
     @_cache_fold_disclosing
-    def _update_point(self, id: str, *, is_episodic: bool | None = None, **props) -> dict:
+    def _update_point(
+        self, id: str, *, is_episodic: bool | None = None, _cas: Mapping[str, Any] | None = None, **props,
+    ) -> dict:
         """Update properties on an existing Point. Returns updated point dict.
 
         Implementation behind update(id, ...) — the consolidated Point/entity
@@ -36131,6 +36684,11 @@ class TortoiseSDK:
         _vis = resolve_visible_ids()
         if _vis is not None and not is_id_visible(id, _vis):
             return {}
+        if _cas is not None:
+            if set(props) != {"dedup_reviewed", "dedup_target_id", "reviewed"} or is_episodic is not None:
+                raise ValueError("fold guard requires exactly the three review properties")
+            if "survivor_id" in _cas and _vis is not None and not is_id_visible(_cas["survivor_id"], _vis):
+                return {}
         proj = self._get_proj()
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         if "enforcement" in props and props["enforcement"] is not None:
@@ -36930,6 +37488,7 @@ class TortoiseSDK:
         # only, and a journal-generic reader would copy it into a point dict.
         emit_props = drop_null_kind_aliases(emit_props)
         _promote_arm = 'status' in props
+        _apply_first = _promote_arm or _cas is not None
         _has_tags_update = "tags" in props
         _sync_raw_tags = (props["tags"] or []) if _has_tags_update else None
         _sync_state: dict = {
@@ -37042,7 +37601,7 @@ class TortoiseSDK:
                              _skos_inferred=["kind"] if _upd_kcid else None,
                              new_content=props.get("content"), **emit_props)
 
-        if not _promote_arm:
+        if not _apply_first:
             # #15782: journal SKOS Concept events BEFORE PointRevised so replay
             # sees ConceptCreated before PointRevised._revise_point -> _sync_tags;
             # graph fold runs below ONLY once _target_landed proves the Point exists (#10473).
@@ -37090,7 +37649,7 @@ class TortoiseSDK:
         # cache. That arm therefore consumes the verdict and proceeds: the cap
         # does not bind for it.
         if _cache_fold_denial is not None:
-            if _promote_arm:
+            if _apply_first:
                 # No disclosure: the cache write rides through on this arm.
                 self._mark_cache_skipped_write(skipped=False)
                 _logger.warning(
@@ -37280,7 +37839,128 @@ class TortoiseSDK:
         # and #7405's window exists precisely to preserve it. Dropping the
         # append here would trade a stranded EP root for a LOST revision.
         _target_landed = True
-        if has_object:
+        if _cas is not None:
+            from .projection import _replay_write_scope
+
+            def _converge_conflict(conflict_info: dict[str, Any], *, undo_local_merge: bool) -> None:
+                c_id = str(conflict_info["id"])
+                c_state = conflict_info["state"]
+                c_props = {
+                    "dedup_reviewed": c_state[0],
+                    "dedup_target_id": c_state[1],
+                    "reviewed": c_state[2],
+                }
+                with _replay_write_scope():
+                    if undo_local_merge and "survivor_id" in _cas:
+                        if c_id == id:
+                            c_stmt, c_params = _build_fold_cas_update(
+                                id, c_props,
+                                {"dedup_reviewed": "merge", "dedup_target_id": _cas["survivor_id"]},
+                            )
+                            proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+                        else:
+                            folded = _cas["folded"]
+                            r_stmt, r_params = _build_fold_cas_update(
+                                id,
+                                {"dedup_reviewed": folded["reviewed"],
+                                 "dedup_target_id": folded["dedup_target_id"],
+                                 "reviewed": folded["reviewed_flag"]},
+                                {"dedup_reviewed": "merge", "dedup_target_id": _cas["survivor_id"]},
+                            )
+                            proj.g.query(r_stmt + " RETURN count(n)", params=r_params)
+                            s_prior = conflict_info.get("prior")
+                            if s_prior is not None:
+                                s_stmt, s_params = _build_fold_cas_update(
+                                    c_id, c_props,
+                                    {"exact": {"dedup_reviewed": s_prior[0],
+                                               "dedup_target_id": s_prior[1],
+                                               "reviewed": s_prior[2]}},
+                                )
+                                proj.g.query(s_stmt + " RETURN count(n)", params=s_params)
+                    elif undo_local_merge and (
+                        _cas.get("dedup_reviewed") == "merge" or "exact" in _cas
+                    ):
+                        c_stmt, c_params = _build_fold_cas_update(
+                            id, c_props,
+                            {"exact": {"dedup_reviewed": _props_param.get("dedup_reviewed"),
+                                       "dedup_target_id": _props_param.get("dedup_target_id"),
+                                       "reviewed": _props_param.get("reviewed")}},
+                        )
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+                    elif not undo_local_merge and _cas.get("dedup_reviewed") == "merge":
+                        c_stmt, c_params = _build_fold_cas_update(
+                            id, c_props,
+                            {"dedup_reviewed": "merge", "dedup_target_id": _cas["dedup_target_id"]},
+                        )
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+                    elif "prior" in conflict_info:
+                        p = conflict_info["prior"]
+                        c_stmt, c_params = _build_fold_cas_update(
+                            c_id, c_props,
+                            {"exact": {"dedup_reviewed": p[0],
+                                       "dedup_target_id": p[1],
+                                       "reviewed": p[2]}},
+                        )
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+                    elif "exact" in _cas:
+                        c_stmt, c_params = _build_fold_cas_update(c_id, c_props, {"exact": _cas["exact"]})
+                        proj.g.query(c_stmt + " RETURN count(n)", params=c_params)
+
+            cas_ok, cas_conflict = self._check_fold_cas_record(id, _cas)
+            if not cas_ok and cas_conflict is not None:
+                _converge_conflict(cas_conflict, undo_local_merge=False)
+                return {}
+            # A fold may mark only the snapshots it assessed. Compensation
+            # instead tests ownership of the marker, even on a retired Point.
+            statement, params = _build_fold_cas_update(
+                id, _props_param, _cas, has_object=has_object, now=now,
+            )
+            result_cas = self._graph_write_with_retry(
+                lambda: proj.g.query(statement + " RETURN count(n)", params=params),
+                what="update_point SET (fold CAS)", witness=_landed_at_least_one,
+            )
+            if not _landed_at_least_one(result_cas):
+                return {}
+            _record_conflict: list[dict[str, Any]] = []
+
+            def _guard_durable_write(
+                pg_conn: Any = None,
+                pg_org_id: str | None = None,
+                pg_graph_id: str | None = None,
+            ) -> bool:
+                ok_now, conflict_now = self._check_fold_cas_record(
+                    id, _cas, pg_conn=pg_conn, pg_org_id=pg_org_id, pg_graph_id=pg_graph_id,
+                )
+                if not ok_now and conflict_now is not None:
+                    _record_conflict.append(conflict_now)
+                    return False
+                return True
+
+            _guard_durable_write._accepts_pg_conn = True  # type: ignore[attr-defined]
+
+            if _sync_state["skos_events"]:
+                _committed, _failed_cids = self._commit_skos_tag_events(
+                    proj, _sync_state["skos_events"],
+                )
+                _sync_state["skos_committed"] = _committed
+                _drop_failed_sync_cids(_failed_cids)
+            _cas_committed = self._emit_event(
+                "PointRevised", id=id, write_sink=(_ws := []),
+                _skos_inferred=["kind"] if _upd_kcid else None,
+                _before_durable_write=_guard_durable_write,
+                _pg_lock_point_ids=(
+                    (id, str(_cas["survivor_id"])) if "survivor_id" in _cas else (id,)
+                ),
+                new_content=props.get("content"), **emit_props,
+            )
+            if _record_conflict:
+                _converge_conflict(_record_conflict[0], undo_local_merge=True)
+                return {}
+            if _cas_committed is False:
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(id, getattr(proj, "graph_name", None),
+                                       _ws, operation="update_point")
+        elif has_object:
             if 'status' in props:
                 # Promote guard folded INTO the WHERE clause (plan-review P2:
                 # single round trip, no widened write window).
@@ -37517,7 +38197,7 @@ class TortoiseSDK:
             # `test_a_vanished_tagged_target_issues_no_tag_sync` and the
             # negative control `test_a_LANDED_update_still_runs_the_ep_side_
             # effects`.
-            if (not _promote_arm and _has_tags_update
+            if (not _apply_first and _has_tags_update
                     and _record_committed is True
                     and isinstance(_sync_state.get("tags"), (list, tuple))
                     and (self._pg_record_scope() is not None
@@ -37568,7 +38248,7 @@ class TortoiseSDK:
         if _has_tags_update:
             from .concept_cache import _ro_query
 
-            if not _promote_arm and _sync_state.get("skos_committed"):
+            if not _apply_first and _sync_state.get("skos_committed"):
                 self._apply_skos_tag_events_to_graph(proj, _sync_state["skos_committed"])
 
             _pre_rows = _ro_query(proj.g)(
@@ -37611,7 +38291,7 @@ class TortoiseSDK:
                     "added_cids": [cid for cid in _wanted_cids if cid not in _pre_cids],
                     "removed_cids": sorted(_pre_cids - _wanted_set),
                 }
-            elif (not _promote_arm and _record_committed is True
+            elif (not _apply_first and _record_committed is True
                     and isinstance(_sync_state.get("tags"), (list, tuple))
                     and (self._pg_record_scope() is not None
                          or self._has_unprojected_jsonl_writes())):
@@ -39240,6 +39920,143 @@ class TortoiseSDK:
             })
         return out
 
+    @staticmethod
+    def _raise_supersede_closure_error(
+        point_id: str, *, hydrated: bool, reason: str, resident: bool,
+        truncated: bool, successor: bool = False,
+    ) -> None:
+        if truncated:
+            raise ValueError(
+                f"supersede_point: {point_id!r} has more incident relations than "
+                f"the cache repair can materialise "
+                f"({_SUPERSEDE_HYDRATE_MAX_NEIGHBORS}); refusing rather than "
+                "transferring a partial edge set")
+        if successor:
+            if not hydrated or not resident:
+                raise ValueError(
+                    f"supersede_point: successor {point_id!r} is not resident in "
+                    f"the derived cache and could not be rehydrated from the "
+                    f"record ({reason}); refusing rather than "
+                    "destroying the transferred edges")
+            return
+        if not hydrated and (not resident or reason != "not_found"):
+            _why = (
+                "is not resident in the derived cache"
+                if not resident else
+                "is resident but its record edge closure could not be repaired"
+            )
+            raise ValueError(
+                f"supersede_point: {point_id!r} {_why} and could not be "
+                f"rehydrated from the record ({reason}); refusing "
+                "rather than losing its edges")
+
+    def _hydrate_supersede_cache(self, proj, old_id: str, new_id: str) -> None:
+        """Materialise a record-armed supersede's endpoints + moved edges (#18001).
+
+        On a record-armed deployment the hot cache is a partial projection: an
+        evicted point or an edge whose far endpoint is cold is absent from
+        FalkorDB while the record (`public.relation` / `public.point`) still
+        holds it. The 2a/2a-DIRECT/2b transfer legs enumerate the superseded
+        point's edges FROM THE GRAPH to emit their `DirectEdgeRepoint`
+        descriptors — so a cold endpoint makes that enumeration miss them, the
+        record never hears the move, and the edge survives only at the retired
+        point (live reads of the replacement show none). The graph MERGEs also
+        silently match nothing when the successor node is cold while the old
+        edge DELETE still runs, destroying the edge in the cache.
+
+        Repair the cache from the record BEFORE the guards/transfer read it:
+        the seed + full incident closure of the retired point (restores its
+        edges and their far endpoints), and the successor's seed when absent
+        (so the graph MERGE lands). This is a cache-only projection under the
+        replay lane; it invents no record and appends no journal line. Runs only
+        when the Postgres record scope is armed — embedded deployments have no
+        cold-node split. Fail CLOSED when the record is the only holder and the
+        repair cannot complete: silently proceeding is exactly the edge loss.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            return
+        org_id, graph_id = scope
+
+        def _resident(pid: str) -> bool:
+            rows = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN count(n)",
+                params={"id": pid},
+            ).result_set
+            return bool(rows and rows[0] and rows[0][0])
+
+        old_resident = _resident(old_id)
+        new_resident = _resident(new_id)
+        from . import cache_rehydrate
+
+        old_res = cache_rehydrate.hydrate_node_closure(
+            proj, org_id=org_id, graph_id=graph_id, label="Point",
+            key=old_id,
+            max_neighbors=_SUPERSEDE_HYDRATE_MAX_NEIGHBORS,
+            timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+            enforce_budget=False,
+            record_usage=False,
+            merge_relations_by_endpoints=True,
+        )
+        self._raise_supersede_closure_error(
+            old_id, hydrated=old_res.hydrated, reason=old_res.reason,
+            resident=old_resident, truncated=old_res.truncated)
+        if not new_resident:
+            new_res = cache_rehydrate.hydrate_node_closure(
+                proj, org_id=org_id, graph_id=graph_id, label="Point",
+                key=new_id, max_neighbors=0,
+                timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+                enforce_budget=False,
+                record_usage=False,
+                merge_relations_by_endpoints=True,
+            )
+            self._raise_supersede_closure_error(
+                new_id, hydrated=new_res.hydrated, reason=new_res.reason,
+                resident=_resident(new_id), truncated=False, successor=True)
+
+    def _preview_supersede_cache_repair(self, proj, old_id: str, new_id: str):
+        """Read-only twin of `_hydrate_supersede_cache` for dry-run (#18001).
+
+        Returns the retired point's closure and any separate successor seed.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            return None, None
+        org_id, graph_id = scope
+
+        def _resident(pid: str) -> bool:
+            rows = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN count(n)",
+                params={"id": pid},
+            ).result_set
+            return bool(rows and rows[0] and rows[0][0])
+
+        old_resident = _resident(old_id)
+        new_resident = _resident(new_id)
+        from . import cache_rehydrate
+
+        old_read = cache_rehydrate.read_node_closure(
+            org_id=org_id, graph_id=graph_id, label="Point", key=old_id,
+            max_neighbors=_SUPERSEDE_HYDRATE_MAX_NEIGHBORS,
+            timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+            enforce_budget=False, count_metrics=False,
+        )
+        self._raise_supersede_closure_error(
+            old_id, hydrated=old_read.ok, reason=old_read.reason,
+            resident=old_resident, truncated=old_read.truncated)
+        new_read = None
+        if not new_resident:
+            new_read = cache_rehydrate.read_node_closure(
+                org_id=org_id, graph_id=graph_id, label="Point", key=new_id,
+                max_neighbors=0,
+                timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+                enforce_budget=False, count_metrics=False,
+            )
+            self._raise_supersede_closure_error(
+                new_id, hydrated=new_read.ok, reason=new_read.reason,
+                resident=new_read.ok, truncated=False, successor=True)
+        return old_read, new_read
+
     @_declares_live_write_lane("supersede_point")
     @_graph_mutation_clock_serialized
     @_cache_fold_disclosing
@@ -39439,6 +40256,13 @@ class TortoiseSDK:
                 _supersede_classes.get(old_id)):
             raise ValueError(_claim_class.supersede_refusal(
                 old_id=old_id, new_id=new_id))
+        # #18001: on a record-armed deployment, repair the hot cache from the
+        # record BEFORE any preflight/transfer query reads the superseded
+        # point's edges. A cold/evicted endpoint otherwise makes the edge
+        # enumeration miss the edge (no DirectEdgeRepoint emitted, record row
+        # stranded at the retired point) and the successor MERGE match nothing
+        # while the old-edge DELETE still runs.
+        self._hydrate_supersede_cache(proj, old_id, new_id)
         _prob_point_meta: dict | None = None
         if not _bypass_probabilistic_gate:
             from .probabilistic_supersession import (
@@ -40542,30 +41366,28 @@ class TortoiseSDK:
             # merge node using null property value") and a `{idx:null}` MATCH
             # never matches, so the null class must merge on the bare pattern
             # (type + endpoints), exactly as the 2a-DIRECT leg below does.
+            # #18001: ONE atomic MATCH(edge)+MATCH(destination) -> MERGE ->
+            # DELETE. The old shape ran the MERGE first and deleted the old
+            # edge unconditionally, so a cold/absent successor made the MERGE
+            # match nothing while the DELETE still destroyed the edge. Here a
+            # missing successor yields no matched row (nothing deleted) and the
+            # old edge survives; a present one moves in the same statement.
+            _op_params = {"op_id": op_id, "old_id": old_id, "new_id": new_id,
+                          "rid": rid}
             if idx is None:
-                proj.g.query(
-                    f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$new_id}}) "
-                    f"MERGE (op)-[:{edge_type}]->(new)",
-                    params={"op_id": op_id, "new_id": new_id},
-                )
+                _op_merge = f"MERGE (op)-[nr:{edge_type}]->(new)"
             else:
-                proj.g.query(
-                    f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$new_id}}) "
-                    f"MERGE (op)-[:{edge_type} {{idx:$idx}}]->(new)",
-                    params={"op_id": op_id, "new_id": new_id, "idx": idx},
-                )
-            # Delete the old edge by IDENTITY, never by an `{idx:$idx}` pattern:
-            # at idx null such a pattern matches nothing (the edge would be
-            # stranded), and even at a known idx the identity is the precise
-            # key. The 2a-INPUT leg and the rebuild replay already delete by
-            # `ID(r)`; 2a now matches them.
-            proj.g.query(
+                _op_params["idx"] = idx
+                _op_merge = f"MERGE (op)-[nr:{edge_type} {{idx:$idx}}]->(new)"
+            _op_moved = proj.g.query(
                 f"MATCH (op:Point {{id:$op_id}})-[r:{edge_type}]->"
-                f"(old:Point {{id:$old_id}}) "
-                f"WHERE ID(r) = $rid DELETE r",
-                params={"op_id": op_id, "old_id": old_id, "rid": rid},
-            )
-            transferred += 1
+                f"(old:Point {{id:$old_id}}), (new:Point {{id:$new_id}}) "
+                f"WHERE ID(r) = $rid {_op_merge} "
+                "WITH r, nr DELETE r RETURN count(nr)",
+                params=_op_params,
+            ).result_set
+            if _op_moved and _op_moved[0] and _op_moved[0][0]:
+                transferred += 1
 
         # 2a-INPUT (#6180): the operator's reverse INPUT mirror follows its
         # support source onto the successor. MERGE, like 2a — a successor
@@ -40585,23 +41407,21 @@ class TortoiseSDK:
             # #6180 null-idx leg: the mirror may carry no idx (see 2a) — merge
             # on the bare pattern then, because `{idx:null}` is refused by
             # MERGE and never matched by MATCH.
+            # #18001: atomic move (see 2a above) — never delete the mirror
+            # when the successor node is absent.
+            _in_params = {"old_id": old_id, "op_id": op_id,
+                          "new_id": new_id, "rid": rid}
             if idx is None:
-                proj.g.query(
-                    "MATCH (new:Point {id:$new_id}), (op:Point {id:$op_id}) "
-                    "MERGE (new)-[:INPUT]->(op)",
-                    params={"new_id": new_id, "op_id": op_id},
-                )
+                _in_merge = "MERGE (new)-[ni:INPUT]->(op)"
             else:
-                proj.g.query(
-                    "MATCH (new:Point {id:$new_id}), (op:Point {id:$op_id}) "
-                    "MERGE (new)-[:INPUT {idx:$idx}]->(op)",
-                    params={"new_id": new_id, "op_id": op_id, "idx": idx},
-                )
+                _in_params["idx"] = idx
+                _in_merge = "MERGE (new)-[ni:INPUT {idx:$idx}]->(op)"
             proj.g.query(
                 "MATCH (old:Point {id:$old_id})-[ri:INPUT]->"
-                "(op:Point {id:$op_id}) "
-                "WHERE ID(ri) = $rid DELETE ri",
-                params={"old_id": old_id, "op_id": op_id, "rid": rid},
+                "(op:Point {id:$op_id}), (new:Point {id:$new_id}) "
+                f"WHERE ID(ri) = $rid {_in_merge} "
+                "WITH ri, ni DELETE ri RETURN count(ni)",
+                params=_in_params,
             )
 
         # 2a-DIRECT (epic #902 §8 / plan §5.3 review fix): transfer
@@ -40645,6 +41465,10 @@ class TortoiseSDK:
         # So ``_direct_incident_edges`` is SHARED as one collection
         # IMPLEMENTATION (the door and the mutation cannot disagree about what
         # an edge set IS), while each pass reads its own current state.
+        _succ_present = bool(proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN ID(n) LIMIT 1",
+            params={"id": new_id},
+        ).result_set)
         for direction in ("out", "in"):
             rows = _direct_incident_edges(direction)
             for row in rows:
@@ -40674,8 +41498,31 @@ class TortoiseSDK:
                     )
                     transferred += 1
                     continue
-                _attrs = {k: v for k, v in rdict.items()
-                          if k in DIRECT_EDGE_ATTR_KEYS}
+                # #8622: anchor BOTH endpoints on their resolved labels. An
+                # unresolvable label means the endpoint is not an epistemic
+                # node (a raw/legacy edge the write path itself refuses), so
+                # the transfer cannot be performed.
+                if new_label is None or tid_label is None:
+                    # #18001: an unresolvable endpoint cannot be re-anchored;
+                    # leave the old edge in place rather than delete it (the
+                    # old shape deleted it unconditionally, losing the edge).
+                    # Skip BEFORE emission: a DirectEdgeRepoint descriptor is
+                    # a move claim, so journalling one for an edge that stays
+                    # on old makes journal-rebuild diverge from live (review
+                    # finding on PR #18017).
+                    continue
+                if not _succ_present:
+                    # #18001: a missing successor cannot receive the edge; keep
+                    # the old edge AND skip the move descriptor (a descriptor
+                    # for a preserved edge diverges journal-rebuild from live).
+                    _logger.warning(
+                        "supersede_point: %s edge %s->%s not moved — the "
+                        "successor %s is not resident in the derived cache; "
+                        "the old edge is preserved (#18001)",
+                        rtype, old_id, tid, new_id)
+                    continue
+                _keep = {k: v for k, v in rdict.items()
+                         if k in DIRECT_EDGE_ATTR_KEYS}
                 # EMIT-BEFORE-TRANSFER: the REPOINT descriptor (plan §4.4 —
                 # A10's pass-2b repoint apply consumes it post-rebuild).
                 # Flat descriptor shape (REVIEW-FIX P2: match
@@ -40688,67 +41535,38 @@ class TortoiseSDK:
                         src=(tid if direction == "in" else new_id),
                         tgt=(new_id if direction == "in" else tid),
                         edge_type=rtype,
-                        **{k: v for k, v in _attrs.items()},
+                        **_keep,
                     )
                 # MERGE-collapse (count()==1 twin guard): the MERGE matches
                 # the bare pattern; if the target edge already exists it
-                # converges instead of duplicating. rtype is validated
-                # IMPL/NAND (from the query) — interpolated into the MERGE
-                # pattern (FalkorDB requires ONE relationship type per
-                # MERGE pattern).
-                # MERGE (bare) then SET separately — MERGE+SET in ONE
-                # statement matches the full pattern (attrs included) and
-                # creates a PARALLEL edge on attribute change; the two-
-                # statement form collapses to one edge and last-writer-wins
-                # on attrs (the plan's no-parallel-direct-edges contract).
-                # Two-step MERGE (FalkorDB quirk — same as create_direct_edge):
-                # MATCH the existing nodes, then MERGE the edge between them
-                # (never creates duplicate nodes; collapses to one edge).
-                # #8622: anchor BOTH endpoints on their resolved labels. An
-                # unresolvable label means the endpoint is not an epistemic
-                # node (a raw/legacy edge the write path itself refuses), so
-                # the transfer cannot be performed — the delete-leg below still
-                # runs, mirroring the pre-#7902 "no such endpoint" outcome
-                # WITHOUT the silent hope that a :Point match existed.
-                if new_label is not None and tid_label is not None:
-                    if direction == "out":
-                        mq = (f"MATCH (new:{new_label} {{id:$new_id}}), "
-                              f"(t:{tid_label} {{id:$tid}}) "
-                              f"MERGE (new)-[nr:{rtype}]->(t)")
-                    else:
-                        mq = (f"MATCH (t:{tid_label} {{id:$tid}}), "
-                              f"(new:{new_label} {{id:$new_id}}) "
-                              f"MERGE (t)-[nr:{rtype}]->(new)")
-                    proj.g.query(mq, params={"new_id": new_id, "tid": tid})
-                    _keep = {k: v for k, v in rdict.items()
-                             if k in DIRECT_EDGE_ATTR_KEYS}
-                    if direction == "out":
-                        _a_label, _b_label = new_label, tid_label
-                    else:
-                        _a_label, _b_label = tid_label, new_label
-                    proj.g.query(
-                        f"MATCH (a:{_a_label} {{id:$a}})-[r:{rtype}]->"
-                        f"(b:{_b_label} {{id:$b}}) SET r += $attrs",
-                        params={"a": (tid if direction == "in" else new_id),
-                                "b": (new_id if direction == "in" else tid),
-                                "attrs": _keep},
-                    )
-                # Delete the OLD edge by its internal id (precision),
-                # constrained to the old point's incident edges (REVIEW-FIX
-                # P2: never graph-wide — internal ids may be reused).
+                # converges instead of duplicating.
+                # #18001: ONE atomic statement — MATCH(old edge)+MATCH(new
+                # successor) -> MERGE the new edge -> carry attrs -> DELETE the
+                # old edge by identity. A missing successor matches no row, so
+                # nothing is created AND nothing is deleted (zero lost edges).
+                _m_params = {"old_id": old_id, "new_id": new_id, "tid": tid,
+                             "rid": rid}
+                _m_carry = ""
+                if _keep:
+                    _m_params["attrs"] = _keep
+                    _m_carry = "SET nr += $attrs "
                 if direction == "out":
-                    proj.g.query(
-                        f"MATCH (old:Point {{id:$old_id}})-[r:{rtype}]->() "
-                        f"WHERE ID(r) = $rid DELETE r",
-                        params={"rid": rid, "old_id": old_id},
-                    )
+                    mq = (f"MATCH (old:Point {{id:$old_id}})-[r:{rtype}]->"
+                          f"(t:{tid_label} {{id:$tid}}), "
+                          f"(new:{new_label} {{id:$new_id}}) "
+                          f"WHERE ID(r) = $rid "
+                          f"MERGE (new)-[nr:{rtype}]->(t) "
+                          f"WITH r, nr {_m_carry}DELETE r RETURN count(nr)")
                 else:
-                    proj.g.query(
-                        f"MATCH ()-[r:{rtype}]->(old:Point {{id:$old_id}}) "
-                        f"WHERE ID(r) = $rid DELETE r",
-                        params={"rid": rid, "old_id": old_id},
-                    )
-                transferred += 1
+                    mq = (f"MATCH (t:{tid_label} {{id:$tid}})-[r:{rtype}]->"
+                          f"(old:Point {{id:$old_id}}), "
+                          f"(new:{new_label} {{id:$new_id}}) "
+                          f"WHERE ID(r) = $rid "
+                          f"MERGE (t)-[nr:{rtype}]->(new) "
+                          f"WITH r, nr {_m_carry}DELETE r RETURN count(nr)")
+                _moved = proj.g.query(mq, params=_m_params).result_set
+                if _moved and _moved[0] and _moved[0][0]:
+                    transferred += 1
 
         # 2b. Transfer plain structural edges (#122) — about*, extractedFrom, wasDerivedFrom, etc.
         # These edges connect the Point to entities (Subject, Object, Source, etc.)
@@ -40767,13 +41585,15 @@ class TortoiseSDK:
         #     successor THAT SUPERSEDE NAMED (`succ[src]`, ONE HOP per descriptor —
         #     NOT the terminal `_final(src)`, which is only the skip guard) AND
         #     delete the resurrection at old.
-        #   * the ID-ADDRESSED family (`aboutAction`, `wasDerivedFrom`, #9836)
-        #     keys its target by the node's OWN `id` — or by its `url` when the
-        #     target is a `:Source` — and carries the label it observed live: the
-        #     only addressing that resolves for them (a Point has no `name`;
-        #     `wasDerivedFrom`'s target label is not a function of the rel).
-        #     Nothing ever resurrects these at old, so the descriptor's whole job
-        #     is the MOVE, which live already performs.
+        #   * the ID-ADDRESSED family (#9836) — every transferred structural
+        #     predicate not in the derivable set (originally `aboutAction`/
+        #     `wasDerivedFrom`; widened by #18001) — keys its target by the
+        #     node's OWN `id` (legacy Source url fallback only), and carries
+        #     the label it observed live: the only addressing that resolves for
+        #     them (a Point has no `name`; `wasDerivedFrom`'s target label is
+        #     not a function of the rel). Nothing ever resurrects these at old,
+        #     so the descriptor's whole job is the MOVE, which live already
+        #     performs.
         # The journal carries the target's LOGICAL identity only (`tgt=<key>` or,
         # for the delete-only guard, `tgt=new_id`) — never the FalkorDB internal
         # ID (internal ids die at rebuild).
@@ -40804,6 +41624,12 @@ class TortoiseSDK:
             params={"id": new_id},
         ).result_set
         succ_internals = {row[0] for row in succ_rows}
+        if not succ_internals:
+            _logger.warning(
+                "supersede_point: successor %s is not resident in the derived "
+                "cache; preserving every structural edge on %s (#18001)",
+                new_id, old_id)
+            structural_rels = ()
         # #7822: the delete-only descriptor keys its replay delete-leg on the
         # LOGICAL successor id and the replay deletes EVERY (old)-[rel]->(t)
         # edge, so ONE descriptor per rel covers every successor node the
@@ -40824,7 +41650,19 @@ class TortoiseSDK:
                 f"properties(r)",
                 params={"old_id": old_id},
             ).result_set
+            _seen_targets: dict = {}
             for row in struct_rows:
+                # #18001: duplicate parallel old edges (raw write / legacy)
+                # share a target's internal id. The first row's combined MATCH
+                # moves and deletes EVERY old parallel edge to that target, so
+                # later rows must not re-run the query (it would find no old
+                # edge and log a false "not moved"); they still book the
+                # old-side row count the writer has always reported.
+                if row[0] in _seen_targets:
+                    _seen_targets[row[0]] += 1
+                    transferred += 1
+                    continue
+                _seen_targets[row[0]] = 1
                 # Row shape: [internal id, logical id, labels, properties,
                 # edge properties] —
                 # #2489 extends the SELECT with properties(target) so the shared
@@ -40970,9 +41808,10 @@ class TortoiseSDK:
                                 **edge_props,
                             )
                 elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
-                    # #9836 — the ID-ADDRESSED family (`aboutAction`,
-                    # `wasDerivedFrom`): transferred by this leg, but NOT
-                    # snapshot-derivable, so before this they moved LIVE and
+                    # #9836/#18001 — the ID-ADDRESSED family (every transferred
+                    # structural predicate not in the derivable set):
+                    # transferred by this leg, but NOT snapshot-derivable, so
+                    # before this they moved LIVE and
                     # journaled NOTHING — the journal route then lost the edge
                     # (its `DirectEdgeCreated` is skipped by the superseded-
                     # endpoint gate, and pass-2 never resurrects them) while the
@@ -40980,29 +41819,22 @@ class TortoiseSDK:
                     # gate above was the whole of that loss.
                     # ⛔ The target is addressed the way the rest of the tree
                     # addresses it, and the scheme is a property of the OBSERVED
-                    # LABEL (`ID_ADDRESSED_TARGET_ADDRESSING`): a Point/Subject/
-                    # Object by its own `id`, an `Event` by its `eventId` (the
-                    # meeting guard can give two distinct Events one `id`, so `id`
-                    # names no Event identity; `eventId` is what the record files an
-                    # Event under), Point-first via the fold's own `EPISTEMIC_LABELS`
-                    # order — the SAME rule the 2a-DIRECT leg above applies to a far
-                    # endpoint, #8622 — and a `:Source` by
-                    # its `url` — a Source's identity IS its url, and BOTH replay
-                    # routes already resolve one that way (`resolve_structural_target(
-                    # by_url=True)`; `relation.tgt_key`). A name key is unavailable
-                    # by construction: a Point has no `name`, and `wasDerivedFrom`'s
-                    # target label is not a function of the rel (ONTOLOGY §3.2 says
-                    # Object->Object; the writers type-check nothing). The label
-                    # rides `target_label`, which is what that field means on the
-                    # structural route.
+                    # LABEL (`ID_ADDRESSED_TARGET_ADDRESSING`): every epistemic
+                    # label — Point/Subject/Object/Event/Source — by its own
+                    # `id` (Event since #15734, Source since #15702 slice 2),
+                    # resolved Point-first via the fold's own `EPISTEMIC_LABELS`
+                    # order — the SAME rule the 2a-DIRECT leg above applies to a
+                    # far endpoint, #8622. The label rides `target_label`, which
+                    # is what that field means on the structural route; the
+                    # record resolves the row by that label's identity key
+                    # (`_endpoint_resolution`). A name key is unavailable by
+                    # construction: a Point has no `name`, and `wasDerivedFrom`'s
+                    # target label is not a function of the rel (ONTOLOGY §3.2
+                    # says Object->Object; the writers type-check nothing).
                     # SKIP (never half-journal) a target with NO addressable label
-                    # and no url — filing a descriptor for it would make the record
-                    # RICHER than the graph. Same reason, same helper as the 2a
-                    # leg's label resolution. ⚠️ An earlier revision of this arm
-                    # skipped `:Source` on the claim that a source target "cannot be
-                    # addressed"; it can — by url, on both routes — and the skip
-                    # is what left the edge moved live and present on NEITHER
-                    # rebuild (measured, review P1).
+                    # — filing a descriptor for it would make the record RICHER
+                    # than the graph. Same reason, same helper as the 2a leg's
+                    # label resolution.
                     id_keyed = id_addressed_target(row[2], target_props)
                     if id_keyed is not None:
                         target_label, target_key = id_keyed
@@ -41044,23 +41876,35 @@ class TortoiseSDK:
                 # empty map is not writable by FalkorDB and the projection degrades
                 # it to null with a #7369 warning, so the empty case must stay a
                 # plain MERGE with no `attrs` key at all.
-                _params = {"new_id": new_id, "tid": target_graph_id}
+                _params = {"old_id": old_id, "new_id": new_id,
+                           "tid": target_graph_id}
                 _carry = ""
                 if edge_props:
                     _carry = "ON CREATE SET nr += $attrs"
                     _params["attrs"] = edge_props
-                proj.g.query(
-                    f"MATCH (new:Point {{id:$new_id}}), (t) WHERE id(t) = $tid "
-                    f"MERGE (new)-[nr:{rel}]->(t) {_carry}",
+                # #18001: ONE atomic statement — MATCH the old edge AND a
+                # resident successor -> MERGE the new edge (carrying attrs ON
+                # CREATE) -> DELETE the old edge in the same query. The old
+                # shape ran the MERGE and then an independent DELETE, so a
+                # cold/absent successor made the MERGE a silent no-op while the
+                # DELETE destroyed the edge. Here a missing successor matches no
+                # row, so the old edge SURVIVES (record markers stay honest).
+                _moved = proj.g.query(
+                    f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t), "
+                    f"(new:Point {{id:$new_id}}) "
+                    f"WHERE id(t) = $tid "
+                    f"MERGE (new)-[nr:{rel}]->(t) {_carry} "
+                    "WITH r, nr DELETE r RETURN count(nr)",
                     params=_params,
-                )
-                # Delete old edge (match by exact internal node id)
-                proj.g.query(
-                    f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t) WHERE id(t) = $tid "
-                    f"DELETE r",
-                    params={"old_id": old_id, "tid": target_graph_id},
-                )
-                transferred += 1
+                ).result_set
+                if _moved and _moved[0] and _moved[0][0]:
+                    transferred += 1
+                else:
+                    _logger.warning(
+                        "supersede_point: %s edge %s->%s not moved — the "
+                        "successor %s is not resident in the derived cache; "
+                        "the old edge is preserved (#18001)",
+                        rel, old_id, target_graph_id, new_id)
 
         if _reconciliation is not None:
             _reconciliation.apply(proj)
@@ -42199,7 +43043,8 @@ class TortoiseSDK:
             # (`entity_resolver._pair_reviewed`), so what comes back is the
             # pending queue — the same contract as the content branch, without a
             # second filter that would silently disagree with the first.
-            return entity_candidates(proj.g, limit=limit)
+            return entity_candidates(
+                proj.g, limit=limit, carried=getattr(self, "_record_tenant", None))
         from .ep_visibility import is_id_visible, resolve_visible_ids
 
         try:
@@ -42805,7 +43650,8 @@ class TortoiseSDK:
             pair_known = False
             _pair = None
             try:
-                _pair = entity_pair_for(proj.g, candidate_id)
+                _pair = entity_pair_for(
+                    proj.g, candidate_id, carried=getattr(self, "_record_tenant", None))
                 pair_known = True
                 target_id = (_pair or {}).get("survivor_id")
             except ValueError:
@@ -42888,9 +43734,9 @@ class TortoiseSDK:
                 write["dedup_rejected_targets"] = new_targets
             if target_id is not None:
                 write["dedup_target_id"] = target_id
-            self._update_entity_any(candidate_id, dedup_reviewed="reject",
-                               reviewed=True,
-                               **write)
+            self._update_entity(
+                candidate_id, _target_label="Object" if "Object" in _labels else "Subject",
+                dedup_reviewed="reject", reviewed=True, **write)
             return {"candidate_id": candidate_id, "action": "reject",
                     "candidate_type": "entity", "wired": False,
                     "deferred_to_promotion": False, "target_id": target_id}
@@ -43010,7 +43856,8 @@ class TortoiseSDK:
             # queue showed, so `EntityScanUnavailable` (a truncated window)
             # propagates and the caller is told to re-list, rather than folding
             # into a guessed node.
-            pair = entity_pair_for(proj.g, candidate_id)
+            pair = entity_pair_for(
+                proj.g, candidate_id, carried=getattr(self, "_record_tenant", None))
         if pair is None:
             # An id can be carried by BOTH a Point and an Object/Subject (the
             # explicit-id doors make that reachable). The entity probes above run
@@ -43995,6 +44842,19 @@ class TortoiseSDK:
         # node properties (#16385).
         event_point = dict(_intended)
         event_point["operator"] = {"op_type": op_type, "inputs": list(inputs)}
+        # Pin the allocated id before the record can commit independently
+        # of its graph projection. An intent alone is never proof of commit.
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        owner_match = ""
+        owner_params: dict[str, Any] = {}
+        if checkpoint and len(inputs) == 2 and checkpoint.matches(proj, *inputs):
+            checkpoint.save_intent(point=event_point)
+            checkpoint.verify_owner()
+            # A paused writer can lose ownership between any two statements.
+            owner_match = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) "
+            owner_params = {"key": checkpoint.key, "owner": checkpoint.owner}
         _record_committed = self._emit_event("OperatorAdded", {
             "id": pid, "op_type": op_type, "source_id": source_id,
             "target_ids": list(target_ids),
@@ -44025,21 +44885,22 @@ class TortoiseSDK:
             # whose arms BOTH prove the statement did not land.
             self._graph_write_with_retry(
                 lambda: proj.g.query(
-                    f"CREATE (o:Point {{id:$id, is_operator:true, op_type:$op, direction:$direction{props_clause}}})",
-                    params=params,
+                    owner_match + f"CREATE (o:Point {{id:$id, is_operator:true, op_type:$op, direction:$direction{props_clause}}})"
+                    + (" SET w.confirmed=true" if owner_match else ""),
+                    params={**params, **owner_params},
                 ),
                 what="create_operator CREATE(:Point)",
             )
             for i, inp_id in enumerate(inputs):
                 self._graph_write_with_retry(
                     lambda i=i, inp_id=inp_id: proj.g.query(
-                        f"MATCH (o:Point {{id:$oid}}), (s) "
+                        owner_match + f"MATCH (o:Point {{id:$oid}}), (s) "
                         f"WHERE {epistemic_disjunction('s')} "
                         "AND coalesce(s.id, s.eventId) = $sid "
                         "WITH o, s ORDER BY CASE WHEN s.id = $sid THEN 0 ELSE 1 END LIMIT 1 "
                         f"CREATE (o)-[:{edge_type} {{idx:$i}}]->(s) "
                         f"CREATE (s)-[:INPUT {{idx:$i}}]->(o)",
-                        params={"oid": pid, "sid": inp_id, "i": i},
+                        params={"oid": pid, "sid": inp_id, "i": i, **owner_params},
                     ),
                     what="create_operator operator edges",
                 )
@@ -44049,10 +44910,10 @@ class TortoiseSDK:
             if promote_source:
                 self._graph_write_with_retry(
                     lambda: proj.g.query(
-                        "MATCH (s:Point {id:$sid}) "
+                        owner_match + "MATCH (s:Point {id:$sid}) "
                         "WHERE s.status IS NULL "
                         "SET s.status = 'live'",
-                        params={"sid": source_id},
+                        params={"sid": source_id, **owner_params},
                     ),
                     what="create_operator source promote SET",
                 )
@@ -56192,6 +57053,27 @@ class TortoiseSDK:
                    reverse=True)
         return items[:limit]
 
+    def _journal_direct_batch(self, src: str, dst: str, rel: str) -> tuple[bool, str | None]:
+        """The journal's live direct-edge batch, and whether it mentions the pair."""
+        seen = False
+        batch = None
+        for line in self._iter_journal_lines():
+            if b"DirectEdge" not in line:
+                continue
+            try:
+                event = _json.loads(line)
+            except Exception:
+                continue
+            if (event.get("src"), event.get("tgt"), event.get("edge_type")) != (src, dst, rel):
+                continue
+            seen = True
+            etype = event.get("type")
+            if etype == "DirectEdgeDeleted":
+                batch = None
+            elif etype == "DirectEdgeCreated" and event.get("batch_id"):
+                batch = str(event["batch_id"])
+        return seen, batch
+
     @_declares_live_write_lane("create_direct_edge")
     @_cache_fold_disclosing
     def _create_direct_edge(self, op_type: str, source_id: str, target_id: str, *,
@@ -56452,6 +57334,19 @@ class TortoiseSDK:
         rel_type = op_type  # IMPL / NAND
         created = not self._probe_direct_edge_exists(
             proj, label_src, label_tgt, rel_type, source_id, target_id)
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        if checkpoint and not checkpoint.matches(proj, source_id, target_id):
+            checkpoint = None
+        if checkpoint and not created:
+            raise ValueError("existing direct edge")
+        if not created and batch_id is None:
+            # A repeat of an existing worker-minted edge must carry its creation
+            # batch: the journal match is keyed on it, so a batchless re-emit
+            # would erase the pending citation.
+            batch_id = self._direct_edge_creation_batch(
+                proj, label_src, label_tgt, rel_type, source_id, target_id)
         attrs = {"direction": direction}
         if confidence is not None:
             attrs["confidence"] = float(confidence)
@@ -56461,6 +57356,15 @@ class TortoiseSDK:
             attrs["label"] = label
         if batch_id is not None:
             attrs["batch_id"] = batch_id
+
+        if checkpoint:
+            from uuid import uuid4
+
+            # DirectEdgeCreated has no operator id. Its existing batch column
+            # binds this particular attempt across the record and projection.
+            batch_id = attrs["batch_id"] = str(uuid4())
+            checkpoint.save_intent(direct=attrs, edge_type=rel_type)
+            checkpoint.verify_owner()
 
         # #16385 — RECORD-FIRST: commit DirectEdgeCreated BEFORE touching FalkorDB.
         _record_committed = self._emit_event(
@@ -56495,17 +57399,26 @@ class TortoiseSDK:
                 getattr(_cache_denial, "detail", _cache_denial))
         else:
             try:
+                merge = f"MERGE (a)-[r:{rel_type}]->(b)"
+                edge_params: dict[str, Any] = {"src": source_id, "tgt": target_id}
+                if checkpoint:
+                    # Keep the domain verb and its creation receipt atomic.
+                    merge = "MATCH (w:ConsolidationWatermark {id:$key, owner:$owner}) " + merge
+                    merge += (" ON CREATE SET r.batch_id = $batch, w.confirmed=true "
+                              "WITH r WHERE r.batch_id = $batch SET r += $attrs")
+                    edge_params |= {"batch": batch_id, "attrs": attrs,
+                                    "key": checkpoint.key, "owner": checkpoint.owner}
                 proj.g.query(
                     f"MATCH (a:{label_src} {{id:$src}}), (b:{label_tgt} {{id:$tgt}}) "
-                    f"MERGE (a)-[r:{rel_type}]->(b)",
-                    params={"src": source_id, "tgt": target_id},
+                    f"{merge}", params=edge_params,
                 )
-                proj.g.query(
-                    f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->"
-                    f"(b:{label_tgt} {{id:$tgt}}) "
-                    f"SET r += $attrs",
-                    params={"src": source_id, "tgt": target_id, "attrs": attrs},
-                )
+                if not checkpoint:
+                    proj.g.query(
+                        f"MATCH (a:{label_src} {{id:$src}})-[r:{rel_type}]->"
+                        f"(b:{label_tgt} {{id:$tgt}}) "
+                        f"SET r += $attrs",
+                        params={"src": source_id, "tgt": target_id, "attrs": attrs},
+                    )
                 if created and promote_source:
                     proj.g.query(
                         "MATCH (s:Point {id:$id}) "
@@ -56540,7 +57453,7 @@ class TortoiseSDK:
         return result
 
     def _committed_operator_inputs_batch(
-        self, proj, operator_ids: list[str], edge_rel: str
+        self, proj, operator_ids: list[str], edge_rel: str, *, authoritative: bool = False,
     ) -> dict[str, list[str]]:
         """Batch-return committed intended input lists keyed by operator ID.
 
@@ -56584,6 +57497,9 @@ class TortoiseSDK:
                 ):
                     resolved[oid] = [str(r[1]) for r in rows_for_oid]
 
+        if authoritative:
+            # A GraphEvent can be present even when the durable append failed.
+            return resolved
         missing = [oid for oid in unique_ids if oid not in resolved]
         if not missing:
             return resolved
@@ -57718,6 +58634,24 @@ class TortoiseSDK:
             params={"id": op_id, "now": _now_iso()},
         )
 
+    def _write_menu_edge(self, option_id: str, decision_id: str, *, operation: str) -> None:
+        from .decide_wiring import PARTICIPATION_PREDICATE
+
+        edge = self._create_edge(PARTICIPATION_PREDICATE, option_id, decision_id)
+        if not edge.get("created"):
+            from .exceptions import WriteNotLandedError
+
+            raise WriteNotLandedError(
+                decision_id,
+                getattr(self._get_proj(), "graph_name", None),
+                detail=(
+                    f"edge creation for {PARTICIPATION_PREDICATE!r} "
+                    f"({option_id!r} -> {decision_id!r}) returned created=False"
+                ),
+                operation=operation,
+                edge=(PARTICIPATION_PREDICATE, option_id, decision_id),
+            )
+
     def _write_question(self, options: list[str], evidence: list[str],
                        choice: int | None = None,
                        option_entities: list[str] | None = None,
@@ -57994,7 +58928,7 @@ class TortoiseSDK:
                                   option_entities: list[str] | None = None,
                                   criteria_entities: list[str] | None = None,
                                   *, _cache_denial: Any = None) -> dict:
-        from .decide_wiring import DEFAULT_OPTION_KIND, PARTICIPATION_PREDICATE
+        from .decide_wiring import DEFAULT_OPTION_KIND
 
         proj = self._get_proj()
         if option_entities is not None:
@@ -58230,7 +59164,7 @@ class TortoiseSDK:
 
         # 3. The MENU — one participation edge per option.
         for oid in option_ids:
-            self._create_edge(PARTICIPATION_PREDICATE, oid, decision_id)
+            self._write_menu_edge(oid, decision_id, operation="write_question")
 
         # 4. SELECTION IS A TRIGGER AT CLOSE (design §3): promote draft chosen
         # option. An OPEN decision promotes nothing.
@@ -58566,6 +59500,14 @@ class TortoiseSDK:
 
         from .search_engine import annotate_ep_batch
         proj = self._get_proj()
+        pg_record = self._pg_record_scope() is not None
+        if pg_record:
+            from . import projection_worker
+
+            if projection_worker.armed():
+                # Earlier endpoint writes may still be queued. The typed reads
+                # below remain authoritative even if the wait reaches its bound.
+                projection_worker.wait_for_drain(timeout=5.0)
 
         # 1. Validate approver Subject exists (fail loudly, not silently).
         resolved_approver = resolve_entity_id_same_entity(
@@ -58596,11 +59538,7 @@ class TortoiseSDK:
                 [artifact_id], labels=("Object", "Source")).get(artifact_id)
             if _rec_art is not None:
                 artifact_label, _art_props = _rec_art
-                resolved_artifact = (
-                    _art_props.get("id")
-                    if artifact_label == "Object"
-                    else (_art_props.get("url") or _art_props.get("id"))
-                ) or artifact_id
+                resolved_artifact = _art_props.get("id") or artifact_id
         if resolved_artifact is None:
             raise ValueError(
                 f"Cannot file human approval: artifact {artifact_id!r} does not exist"
@@ -58637,47 +59575,106 @@ class TortoiseSDK:
 
         now = datetime.now(timezone.utc).isoformat()  # noqa: UP017
 
-        # 4. Event (eventKind humanApproval) — the occurrence AND the record.
-        event = self._create_event(
-            name=decision_content or f"human approval of {artifact_ref}",
-            eventKind="humanApproval",
-            startedAt=now,
-            eventStatus="indexed",
-        )
+        outer_writes, records = _active_write_outcome_sinks.get() or (None, None)
+        writes = outer_writes if outer_writes is not None else []
+        if pg_record and records is None:
+            records = []
+
+        # The approval Event must be projected before its dependent edges.
+        start = len(writes)
+        with _write_outcome_scope(writes, records):
+            event = self._create_event(
+                name=decision_content or f"human approval of {artifact_ref}",
+                eventKind="humanApproval",
+                startedAt=now,
+                eventStatus="indexed",
+            )
         event_id = event["eventId"]
+
+        def unconfirmed(rel: str, src: str, tgt: str, reason: str) -> None:
+            from .exceptions import WriteNotLandedError
+
+            raise WriteNotLandedError(
+                event_id, getattr(proj, "graph_name", None), detail=reason,
+                operation="record_decision", edge=(rel, src, tgt),
+            )
+
+        if pg_record and not any(
+            result and result.event.get("type") == "EventRecorded"
+            and result.event.get("id") == event_id
+            and result.record and result.record.applied
+            for result in writes[start:]
+        ):
+            unconfirmed("performs", approver_id, event_id,
+                        "The record did not confirm the edge write.")
+
         _approval_report = _ep._QUESTION_EVIDENCE_WRITER.get()
         if _approval_report is not None:
             _approval_report(event_id)
-        # Wire provenance: approver performs; uses artifact; aboutPoint each claim.
-        if _cache_denial is not None:
-            _prov_edges: list[tuple[str, str, str, str, str]] = [
-                ("performs", approver_id, "Subject", event_id, "Event"),
-                ("access", event_id, "Event", artifact_id, "Object"),
-            ]
-            for pid in point_ids:
-                _prov_edges.append(
-                    ("aboutPoint", event_id, "Event", pid, "Point"))
-            for _rel, _src, _slbl, _tgt, _tlbl in _prov_edges:
-                _rc = self._emit_event(
-                    "DirectEdgeCreated",
-                    id=f"{_src}->{_tgt}:{_rel}",
-                    src=_src, tgt=_tgt, edge_type=_rel,
-                    source_label=_slbl, target_label=_tlbl,
-                    write_sink=(_ws := []),
-                )
-                if _rc is False:
-                    from .live_write import raise_write_not_landed
-                    raise_write_not_landed(
-                        f"{_src}->{_tgt}:{_rel}",
-                        getattr(proj, "graph_name", None), _ws,
-                        operation="record_decision")
-                if _rc is not True:
-                    _raise_cache_fold_quota_exceeded(_cache_denial)
-        else:
-            proj.create_edge(approver_id, event_id, "performs")
-            proj.create_edge(event_id, artifact_id, "access")
-            for pid in point_ids:
-                proj.create_about_edge(event_id, pid, "aboutPoint")
+        record_nodes = None
+
+        def write_approval_edge(rel: str, src: str, src_label: str,
+                                tgt: str, tgt_label: str) -> None:
+            nonlocal record_nodes
+            edge = (rel, src, tgt)
+            labels = (src_label, tgt_label)
+            record_refusal = "The record did not confirm the edge write."
+            if _cache_denial is None:
+                start = len(writes)
+                with _write_outcome_scope(writes, records):
+                    if rel == "aboutPoint":
+                        created = proj.create_about_edge(src, tgt, rel, target_label="Point")
+                    else:
+                        created = proj.create_edge(src, tgt, rel)
+                if created:
+                    if pg_record or self._event_log_path:
+                        confirmed = any(
+                            result
+                            and result.event.get("type") == "DirectEdgeCreated"
+                            and tuple(result.event.get(key) for key in
+                                      ("edge_type", "src", "tgt", "source_label", "target_label"))
+                            == (*edge, *labels)
+                            and (bool(result.record and result.record.applied)
+                                 if pg_record else result.appended)
+                            for result in writes[start:]
+                        )
+                        if not confirmed or (pg_record and not self._has_edge_in_record(
+                            src, tgt, rel, endpoint_labels=labels,
+                        )):
+                            unconfirmed(*edge, record_refusal)
+                    return
+
+                if all(
+                    any(node["label"] == label
+                        for node in proj._resolve_entity(key, by_id=True))
+                    for key, label in ((src, src_label), (tgt, tgt_label))
+                ):
+                    unconfirmed(*edge, "The projection did not confirm the edge.")
+                if record_nodes is None:
+                    record_nodes = self._lookup_nodes_by_label_in_record(
+                        [approver_id, event_id, artifact_id, *point_ids],
+                        labels=("Subject", "Event", artifact_label, "Point"),
+                    )
+                if (src_label, src) not in record_nodes or (tgt_label, tgt) not in record_nodes:
+                    unconfirmed(*edge, "The record could not resolve both edge endpoints.")
+
+            sink = [] if pg_record else None
+            committed = self._emit_event(
+                "DirectEdgeCreated", id=f"{src}->{tgt}:{rel}",
+                src=src, tgt=tgt, edge_type=rel,
+                source_label=src_label, target_label=tgt_label, record_sink=sink,
+            )
+            if committed is True:
+                self._mark_cache_skipped_write()
+            if committed is not True or not _record_sink_confirmed(sink) or (
+                pg_record and not self._has_edge_in_record(src, tgt, rel, endpoint_labels=labels)
+            ):
+                unconfirmed(*edge, record_refusal)
+
+        write_approval_edge("performs", approver_id, "Subject", event_id, "Event")
+        write_approval_edge("access", event_id, "Event", artifact_id, artifact_label)
+        for pid in point_ids:
+            write_approval_edge("aboutPoint", event_id, "Event", pid, "Point")
 
         # 5. Unidirectional IMPL fan-out: approval → each approved claim.
         op = self._create_operator(
@@ -63590,14 +64587,22 @@ class TortoiseSDK:
             return self._dream_noop(resolved, max_hops)
         dreamer = self._get_dreamer()
         if resolved == "local":
-            return self._dream_local(dreamer, max_hops, stamp_dreamed_at,
-                                     budget, warm_start,
-                                     require_calibration=require_calibration)
-        if resolved == "stale-first":
-            return self._dream_stale_first(dreamer, max_hops, budget,
-                                           warm_start)
-        return self._dream_full(dreamer, max_hops, stamp_dreamed_at, budget,
-                                warm_start)
+            result = self._dream_local(dreamer, max_hops, stamp_dreamed_at,
+                                       budget, warm_start,
+                                       require_calibration=require_calibration)
+        elif resolved == "stale-first":
+            result = self._dream_stale_first(dreamer, max_hops, budget, warm_start)
+        else:
+            result = self._dream_full(dreamer, max_hops, stamp_dreamed_at, budget,
+                                      warm_start)
+        if getattr(dreamer, "_last_belief_write_count", 0):
+            from .support_drift import record_movements
+
+            record_movements(
+                self, dreamer, result,
+                publish=stamp_dreamed_at and result.get("converged_all", result.get("converged")),
+            )
+        return result
 
     def _resolve_dream_mode(self, mode: str | None, full: bool) -> str:
         """I1 precedence table (epic 903-C6 #1244).
@@ -64760,6 +65765,10 @@ class TortoiseSDK:
                     if row[0] not in seen_ids:
                         seen_ids.add(row[0])
                         written.append(row)
+            if written:
+                from .support_drift import invalidate_comparisons
+
+                invalidate_comparisons(proj)
             # #2884 D3: this full-precision mean is the last confidence
             # writer on the fast path (the EP flush already journaled its
             # 4-dp rounded mirror) — journal it too, or a rebuild loses the
@@ -66949,7 +67958,7 @@ class TortoiseSDK:
         # visible candidates from the bounded seed window before graph hydration.
         if content and _vis is None:
             seen_ids = {row["id"] for row in out}
-            seed_ids = _record_paraphrase_seed_ids(self, content, cap, exclude_id)
+            seed_ids, seed_scores = _record_paraphrase_seeds(self, content, cap, exclude_id)
             missing = [i for i in seed_ids if i and i not in seen_ids]
             if missing:
                 for pid, c, content_hash, status, aliases, pkind in self._claim_rows_by_ids(missing):
@@ -66969,6 +67978,9 @@ class TortoiseSDK:
                         row_dict["aliases"] = alias_list
                     out.append(row_dict)
                     seen_ids.add(str(pid))
+            for row in out:
+                if row["id"] in seed_scores:
+                    row["record_score"] = seed_scores[row["id"]]
         return out
 
     def _claim_rows_by_ids(self, ids: list[str]) -> list[tuple]:
@@ -67124,6 +68136,7 @@ class TortoiseSDK:
     def _fold_source_evidence(self, pid: str, present: list[str],
                               missing: list[str], *,
                               existing_snapshot: dict | None = None,
+                              restate_versions: dict[str, str | None] | None = None,
                               fold_in_graph: bool = True) -> dict:
         """The WRITE half of a dedup fold: add the incoming source refs to a
         Point that already exists, and journal it so the state is replayable.
@@ -67139,8 +68152,9 @@ class TortoiseSDK:
         EDGES — authoritative (ONTOLOGY §3.3; the node's ``extractedFrom`` prop
         is a query convenience, #3263) — and `missing` is the subset of
         incoming refs absent from it. The caller passes both so this stays a
-        pure write of a decision already made; an empty `missing` returns
-        before any write, so a future caller cannot emit a no-op journal record.
+        pure write of a decision already made. Empty `missing` returns before
+        any write unless reconciliation supplies the live edge versions to
+        repair a previous interruption between edge and property writes.
 
         A ref the node's ``extractedFrom`` PROPERTY names but no edge addresses
         — the shape ``update_point(extractedFrom=…)`` writes, since that writer
@@ -67217,7 +68231,7 @@ class TortoiseSDK:
             if existing_snapshot is not None
             else self._get_point(pid)
         )
-        if not missing:
+        if not missing and restate_versions is None:
             # The caller already filtered the refs the Point holds. A record
             # emitted here would be a no-op in the graph and a permanent entry
             # in the journal, i.e. a replay that re-applies nothing on every
@@ -67313,7 +68327,14 @@ class TortoiseSDK:
             _spelling[_key] = _ref
             accumulated.append(_ref)
             _wired.append(_ref)
-        versions = resolve_source_versions(proj.g, _wired) if fold_in_graph else {}
+        # A transfer reuses the original read, including an unversioned
+        # read. Only genuinely new references may use today's contentHash.
+        reads = restate_versions or {}
+        fresh = [ref for ref in _wired if not reads or _key_of(ref) not in reads]
+        versions = resolve_source_versions(proj.g, fresh) if fold_in_graph and fresh else {}
+        for url, version in reads.items():
+            if version is not None:
+                versions[_spelling[url]] = version
         # Keep the pairs the Point already carries for refs it still holds —
         # decided on the EDGE identity, which is the only authoritative
         # statement that the ref is still held (#3263) — and re-key each to the
@@ -67330,7 +68351,7 @@ class TortoiseSDK:
                         and isinstance(pair[0], str)
                         and isinstance(pair[1], str) and pair[1].strip()):
                     _key = _key_of(pair[0])
-                    if _key in _edge_urls:
+                    if _key in _edge_urls and (_key not in (restate_versions or {})):
                         pairs.append([_spelling[_key], pair[1]])
         # Raw-vs-raw, and correctly so: `_seen` and `new_pairs` are both keyed
         # by the journal-stable RAW ref (`_source_version_transit` over
@@ -81979,12 +83000,26 @@ class TortoiseSDK:
                         label, id_val, _ce_denied_sync,
                     )
                 self._mark_cache_skipped_write()
-                _logger.warning(
-                    "create_entity(%s): the DERIVED cache DECLINED %s (#16385) — %s. "
-                    "The record holds %s; FalkorDB fold skipped.",
-                    label, id_val,
-                    getattr(_ce_cache_denial, "detail", _ce_cache_denial),
-                    _ce_ev_name)
+                from . import record_writer as _rw
+
+                _warn_detail = getattr(_ce_cache_denial, "detail", _ce_cache_denial)
+
+                def _warn_skipped_fold(
+                    _label=label, _id_val=id_val, _detail=_warn_detail, _ev_name=_ce_ev_name,
+                ) -> None:
+                    _logger.warning(
+                        "create_entity(%s): the DERIVED cache DECLINED %s (#16385) — %s. "
+                        "The record holds %s; FalkorDB fold skipped.",
+                        _label, _id_val, _detail, _ev_name)
+
+                _active_tx_w = _rw._ANALYTIC_TX_CONN.get()
+                if (
+                    _active_tx_w is not None
+                    and self._pg_record_scope() == (_active_tx_w[1], _active_tx_w[2])
+                ):
+                    _active_tx_w[3].append(_warn_skipped_fold)
+                else:
+                    _warn_skipped_fold()
                 _skip_keys = {"type", "ts", "object_kind", "subject_kind",
                               "document_kind", "_skos_inferred",
                               "provenance_source_url", "provenance_source_kind"}
@@ -84022,9 +85057,8 @@ class TortoiseSDK:
                     # regression, not a payload route closed. The residual it was
                     # aimed at — a huge value re-keying the MERGE key, producing
                     # duplicate `:Source` nodes and an empty provenance chain after
-                    # a rebuild — is #4649's structural issue (the outer label loop
-                    # takes the FIRST matching label), is PRE-EXISTING to #3998, and
-                    # belongs with that fix rather than here.
+                    # a rebuild — predates #3998. The generic update tries each
+                    # label, stopping at its first matching identity key.
                     raise ValueError(
                         f"{_managed!r} is server-managed on a :Source and "
                         f"cannot be set through the generic entity surface "
@@ -90261,7 +91295,10 @@ class TortoiseSDK:
           - mitigate — candidate is an operator Point (mitigation anchor)
         Nudges are advisory only — surfaced in the write response, never
         enforced (the agent acts via create_operator + mitigate_operator, or
-        create_edge, if it wants; #4282 deleted ``operator_action``).
+        create_edge, if it wants; #4282 deleted ``operator_action``). The flat
+        view is projected by :meth:`_nudge_projection` (shared with
+        :meth:`_nudges_from`) so a crowded window keeps an anchor and a stated
+        contradiction while preserving the report's score-ranked order.
 
         ⚠️ **COST — MEASURED, and nothing about it is optimised (#13436 P7).** The
         scan returns the FULL ``content`` of all 400 rows and the only product is
@@ -90290,13 +91327,7 @@ class TortoiseSDK:
             return []
         scored = self._connection_candidates(
             {"written": text}, exclude_ids=exclude_ids, limit=limit)
-        return [
-            {"candidate": row["candidate"],
-             "suggested_relation": row["relation"],
-             "reason": row["reason"]}
-            for key in ("supports", "contradicts")
-            for row in scored["stored"][key]
-        ][:limit]
+        return self._nudge_projection(scored, limit=limit, anchor_first=False)
 
     #: ⛔ The marker list that USED to decide contradiction here is gone (`#15452`).
     #: It was a substring test over `_NEGATION_MARKERS` with an XOR across the pair,
@@ -90516,14 +91547,33 @@ class TortoiseSDK:
         return self._connection_report(texts, exclude_ids=exclude_ids,
                                        limit=limit)
 
-    @staticmethod
-    def _nudges_from(connections: dict, *, limit: int = 3) -> list[dict]:
+    @classmethod
+    def _nudges_from(cls, connections: dict, *, limit: int = 3) -> list[dict]:
         """The legacy ``nudges`` list, derived from ONE structured report.
 
         ``nudges`` is in ``INGEST_CONTRACT.md`` §2.2's response key set, so the
         key stays — but it is now a VIEW of ``connections.stored`` rather than a
         second, independently-worded scan. Two spellings of one advisory is how
         the ``#11796`` placeholder stayed unexamined.
+
+        ⛔ Classmethod, not staticmethod (#18004): naming the module global
+        ``TortoiseSDK`` here broke every write when a test monkeypatched
+        ``tortoise.sdk.TortoiseSDK`` to a factory lambda (e.g. the CLI harness
+        in ``test_16784_decide_goal_discovery.py``). ``cls`` binds the real
+        class of the instance regardless of the module attribute.
+        """
+        return cls._nudge_projection(connections, limit=limit)
+
+    @staticmethod
+    def _nudge_projection(connections: dict, *, limit: int = 3,
+                          anchor_first: bool = True) -> list[dict]:
+        """The flat ``nudges`` view of ONE structured connection report.
+
+        Shared by :meth:`_nudges_from` (anchor-first by candidate id) and
+        :meth:`_nudge_candidates` (the edge path, which keeps the report's
+        score-ranked order). Both cap through the same window so a crowded
+        support list cannot hide a stated contradiction behind mitigation
+        anchors (#17949, #17950).
         """
         stored = (connections or {}).get("stored") or {}
         out: list[dict] = []
@@ -90534,15 +91584,24 @@ class TortoiseSDK:
                     "suggested_relation": row["relation"],
                     "reason": row["reason"],
                 })
-        # ⛔ A MITIGATION ANCHOR SORTS FIRST (#15452 review, verified). Sorting on
-        # the candidate id alone re-decided the truncation by uuid, so the anchor
-        # ordering `_connection_report` now takes the trouble to preserve was thrown
-        # away one function later: measured, an anchor with the HIGHEST overlap still
-        # left `nudges` whenever `limit` rows sorted before its id. The anchor is the
-        # only row that names an operator the caller can mitigate through.
-        out.sort(key=lambda r: (0 if r["suggested_relation"] == "mitigate" else 1,
-                                r["candidate"]))
-        return out[:limit]
+        if anchor_first:
+            # ⛔ A MITIGATION ANCHOR SORTS FIRST (#15452 review, verified). Sorting on
+            # the candidate id alone re-decided the truncation by uuid, so the anchor
+            # ordering `_connection_report` now takes the trouble to preserve was thrown
+            # away one function later: measured, an anchor with the HIGHEST overlap still
+            # left `nudges` whenever `limit` rows sorted before its id. The anchor is the
+            # only row that names an operator the caller can mitigate through.
+            out.sort(key=lambda r: (0 if r["suggested_relation"] == "mitigate" else 1,
+                                    r["candidate"]))
+        window = out[:limit]
+        # Keep the first anchor, but don't let a crowded window hide every
+        # stated contradiction. Preserve the existing order when both fit.
+        if 2 <= limit < len(out) and out[0]["suggested_relation"] == "mitigate":
+            first_nand = next((row for row in out
+                               if row["suggested_relation"] == "NAND"), None)
+            if first_nand is not None and first_nand not in window:
+                window[-1] = first_nand
+        return window
 
     def _absorbed_point_write(self, t: str, name: str, props: dict, *,
                               is_episodic: bool | None = None,
@@ -95842,9 +96901,9 @@ class TortoiseSDK:
         # reserved ACTOR keys (`initiated_by` and siblings), which the sanitizer
         # would also have stripped. Drop them all, as `_create_entity` drops
         # point/payload on its own route.
-        for _emit_name in (*_RESERVED_ENVELOPE_PROPS, *_RESERVED_EMIT_CALL_PROPS,
-                           *_RESERVED_ACTOR_PROPS):
-            ev.pop(_emit_name, None)
+        _drop_reserved_emit_props(ev)
+        for _actor_key in _keys_matching_names(ev, _RESERVED_ACTOR_PROPS):
+            ev.pop(_actor_key, None)
         # #5140 P1: the documents METER KEY is not caller-writable IN THE
         # DEMOTION DIRECTION. Runs BEFORE the journal append below, so a
         # refused write leaves no record to replay.
@@ -98449,9 +99508,15 @@ class TortoiseSDK:
             _provenance_source_url=_provenance_source_url,
             _stamp_updated_at=_stamp_updated_at, **props)
 
-    def _update_merge_provenance(self, id_val: str, **props) -> dict:
-        """Internal writer for server-managed merge provenance properties."""
-        return self._update_entity_any(id_val, **props)
+    def _update_merge_entity(self, id_val: str, target_label: str, /, *,
+                             stamp_updated_at: bool = True, **props) -> dict:
+        """Apply a server-built merge patch only to the identity the resolver read."""
+        if target_label not in ("Object", "Subject"):
+            raise ValueError(f"No entity {id_val!r}")
+        return self._update_entity(
+            id_val, _target_label=target_label,
+            _stamp_updated_at=stamp_updated_at and not _updated_at_stamp_suppressed.get(),
+            **props)
 
     def _delete_entity__svc(self, id_val: str) -> bool:
         """Delete any entity by ID. Implementation behind delete(id) — the
@@ -98849,6 +99914,7 @@ class TortoiseSDK:
         asked_relation: str | None = None,
         carrier_token: str | None = None,
         projected_sink: list[bool] | None = None,
+        target_label: str | None = None,
     ) -> bool:
         """Write a structural edge, honoring ``CacheFoldDenial`` record-first (#16385).
 
@@ -98874,8 +99940,17 @@ class TortoiseSDK:
                     and self._has_owned_by_path_in_record([to_id], [from_id])):
                 raise ValueError(
                     f"Circular ownership: {to_id} already owned by {from_id}")
+            _about_predicates: frozenset[str] = frozenset()
+            if target_label is not None:
+                from .projection.edges import _VALID_ABOUT_EDGE_PREDICATES
+
+                _about_predicates = _VALID_ABOUT_EDGE_PREDICATES
             try:
-                _created = proj.create_edge(from_id, to_id, relation)
+                if relation in _about_predicates:
+                    _created = proj.create_about_edge(
+                        from_id, to_id, relation, target_label=target_label)
+                else:
+                    _created = proj.create_edge(from_id, to_id, relation)
             except ValueError as _exc:
                 if asked_relation and asked_relation != relation:
                     _prefix = f"Unknown predicate: {relation}"
@@ -98892,6 +99967,14 @@ class TortoiseSDK:
             # path whenever a truth store is configured.
             if _created or not _has_truth_store:
                 return _created
+        # A structural worker link needs the edge and ON CREATE proof in
+        # one statement. Leave this proposal retryable if only the record
+        # is available. Other callers retain record-only fallback.
+        from .projection.edges import _link_checkpoint
+
+        checkpoint = _link_checkpoint.get()
+        if checkpoint and checkpoint.matches(proj, from_id, to_id):
+            raise RuntimeError("structural projection unavailable")
         from .projection.edges import (
             _VALID_EDGE_PREDICATES,
             _record_addressable,
@@ -98929,6 +100012,11 @@ class TortoiseSDK:
                 to_id, by_id=True, by_eventId=True, by_url=True)
             if not targets:
                 targets = self._resolve_entity_in_record(to_id)
+        if target_label is not None:
+            targets = [t for t in targets if t.get("label") == target_label]
+            if not targets:
+                targets = [t for t in self._resolve_entity_in_record(to_id)
+                           if t.get("label") == target_label]
         if not sources or not targets:
             return False
         if relation == "aboutDocument":
@@ -99737,6 +100825,7 @@ class TortoiseSDK:
         piece_chars: int | None = None,
         token_budget: int | None = None,
         on_usage=None,
+        product_context: dict | None = None,
     ) -> dict:
         """Ingest one raw text or Markdown document through extractor_v2 (#15761, #16034).
 
@@ -100057,6 +101146,8 @@ class TortoiseSDK:
                 model_override=point_model,
                 token_budget=token_budget,
                 on_usage=on_usage,
+                document_title=scrubbed_title,
+                product_context=product_context,
             )
 
             warnings: list[str] = list(dict.fromkeys(
@@ -100154,6 +101245,7 @@ class TortoiseSDK:
                 "extract_mode": "document",
                 "entities_written": int(meta.get("entities_written") or 0),
                 "entity_ids": list(meta.get("entity_ids") or ()),
+                "product_candidates": list(meta.get("document_products") or ()),
                 "operator_ids": operator_ids,
                 # #16034 review P2-2: structured budget outcome so a caller
                 # (e.g. the hosted docs job) can tell a METERING fault

@@ -80,6 +80,7 @@ from typing import Any, Callable  # noqa: UP035
 # `KIND_OWNERS` and the four writer names are re-exported (callers and the
 # cross-language contract test import them from HERE), so the writer names carry
 # the re-export noqa rather than being deleted as unused.
+from tortoise.hosted_coordination import CoordinationUnavailable, check_lease
 from tortoise.incident_kinds import (
     KIND_OWNERS,
     WRITER_APP,  # noqa: F401 — re-exported
@@ -200,7 +201,9 @@ def _read_json(storage, key: str) -> dict[str, Any]:
 
 
 def _write_json(storage, key: str, data: dict[str, Any]) -> None:
-    storage.upload(key, json.dumps(data, indent=2).encode("utf-8"), content_type="application/json")
+    payload = json.dumps(data, indent=2).encode("utf-8")
+    check_lease()
+    storage.upload(key, payload, content_type="application/json")
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -885,10 +888,13 @@ class AlertStore:
             # legacy incident stays OPEN for the runbook's manual close.
             claim_key = f"ops/alerts/.migrating/{kind}/{number}.json"
             try:
+                check_lease()
                 won = self._storage.create_if_not_exists(
                     claim_key,
                     json.dumps({"subject": new_subject,
                                 "legacy": legacy_subject}).encode())
+            except CoordinationUnavailable:
+                raise
             except Exception as e:  # noqa: BLE001, RUF100 — treat as not-won
                 logger.warning("dedup: could not claim the migration of %s/%s "
                                "(%s) — the caller files under the new subject",
@@ -899,6 +905,7 @@ class AlertStore:
                 # scoped sentinel here would be a second claim.
                 return False
             try:
+                check_lease()
                 if not self._storage.create_if_not_exists(
                         new_key, json.dumps(state).encode()):
                     # Nothing of ours was created here (another writer owns the
@@ -908,7 +915,10 @@ class AlertStore:
                     self._discard_migration(claim_key, kind, new_subject)
                     return False
                 try:
+                    check_lease()
                     self._storage.delete(legacy_key)
+                except CoordinationUnavailable:
+                    raise
                 except Exception as e:  # noqa: BLE001, RUF100
                     raise RuntimeError(f"legacy release failed: {e}") from e
                 # THE SUCCESS PATH RELEASES THE CLAIM TOO (#14407 review). The claim
@@ -922,6 +932,8 @@ class AlertStore:
                 # is the correct, idempotent outcome.
                 self._discard_migration(claim_key, kind, new_subject)
                 return True
+            except CoordinationUnavailable:
+                raise
             except Exception as e:  # noqa: BLE001, RUF100
                 # ROLL BACK everything this call created. Leaving the scoped key in
                 # place (or the claim behind) would strand the incident under TWO
@@ -933,6 +945,8 @@ class AlertStore:
                     "was rolled back; the incident stays under its legacy spelling",
                     kind, legacy_subject, new_subject, e)
                 return False
+        except CoordinationUnavailable:
+            raise
         except Exception as e:  # noqa: BLE001, RUF100 — adoption is best-effort
             logger.warning(
                 "dedup: %s/%s could not be migrated to %s (%s) — the caller files "
@@ -947,7 +961,10 @@ class AlertStore:
         spelling until the next attempt.
         """
         try:
+            check_lease()
             self._storage.delete(key)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:  # noqa: BLE001, RUF100
             logger.warning(
                 "dedup: %s/%s could not be rolled back (%s) — a second claimant "
@@ -1066,6 +1083,7 @@ class AlertStore:
         # foreign).
         spellings = self._keys(kind, org_id)
         for position, candidate in enumerate(spellings, start=1):
+            check_lease()
             if self._storage.create_if_not_exists(
                     candidate, json.dumps(placeholder).encode()):
                 key = candidate
@@ -1102,7 +1120,10 @@ class AlertStore:
                 number = state.get("issue_number")
                 if number and self._issue_is_live(kind, org_id, number):
                     try:
+                        check_lease()
                         self._storage.delete(key)
+                    except CoordinationUnavailable:
+                        raise
                     except Exception as e:
                         logger.warning("dedup: could not drop our own sentinel %s: %s", key, e)
                     self._note_still_unhealthy(sibling, state)
@@ -1238,7 +1259,10 @@ class AlertStore:
             f"{OCCURRENCE_MARKER}"
         )
         try:
+            check_lease()
             self._comment(int(number), body)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning(
                 "dedup: recurrence record on issue #%s FAILED (%s) — the incident "
@@ -1284,6 +1308,8 @@ class AlertStore:
             current[_OCCURRENCE_DAY_FIELD] = day
             _write_json(self._storage, key, current)
             return True
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("recurrence record: could not bound %s for %s: %s", key, day, e)
             return False
@@ -1336,12 +1362,15 @@ class AlertStore:
                         " alone (the other writer re-filed)", sibling,
                     )
                     continue
+                check_lease()
                 self._storage.delete(sibling)
                 logger.warning(
                     "dedup: dropped stale sentinel %s for %s (recorded issue #%s "
                     "is not open) — re-filing",
                     sibling, kind, state.get("issue_number"),
                 )
+            except CoordinationUnavailable:
+                raise
             except Exception as e:
                 logger.warning("dedup: could not drop stale sentinel %s: %s", sibling, e)
 
@@ -1364,6 +1393,8 @@ class AlertStore:
             return True  # no state reader injected — never re-file unverified
         try:
             return bool(self._issue_open(parsed))
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning(
                 "dedup: issue-state read failed for %s #%s (%s) — trusting the "
@@ -1386,6 +1417,8 @@ class AlertStore:
             hits = self._search(kind, org_id)  # GH-search fallback dedup
             if hits:
                 issue_number = hits[0]
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             # #3029 fail-closed: a FAILED search is not an empty search. Filing
             # here would create a duplicate issue for an incident that may
@@ -1418,10 +1451,13 @@ class AlertStore:
             return False
         if issue_number is None:
             try:
+                check_lease()
                 issue_number = self._file(
                     self._title(kind, org_id, detail), self._body(kind, org_id, detail)
                 )
                 filed_here = issue_number is not None
+            except CoordinationUnavailable:
+                raise
             except Exception as e:
                 logger.warning("incident filing failed for %s: %s — will adopt on next poll", kind, e)
                 # #3412: this is ALSO a deferred filing, and it is the half a
@@ -1498,6 +1534,8 @@ class AlertStore:
         prefix = f"{DEDUP_PREFIX}{kind}/"
         try:
             keys = self._storage.list(prefix)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning(
                 "open_subjects(%s) list failed: %s — resolving nothing this run", kind, e
@@ -1720,7 +1758,10 @@ class AlertStore:
                 numbers.append(number)
         for number in numbers:
             try:
+                check_lease()
                 self._close(number, "Resolved — condition cleared.")
+            except CoordinationUnavailable:
+                raise
             except Exception as e:
                 # The close did NOT happen. Record the failure (so the retry backs
                 # off) and RE-RAISE — the whole fix (#5143): nothing is announced
@@ -1738,6 +1779,8 @@ class AlertStore:
                         )
                         try:
                             _write_json(self._storage, fkey, fstate)
+                        except CoordinationUnavailable:
+                            raise
                         except Exception:
                             logger.exception(
                                 "could not record a close failure for %s", fkey,
@@ -1788,7 +1831,10 @@ class AlertStore:
                         "sentinel in place (its issue stays open)", key,
                     )
                     continue
+                check_lease()
                 self._storage.delete(key)
+            except CoordinationUnavailable:
+                raise
             except Exception as e:
                 # The close succeeded but the object survived carrying a live
                 # issue_number. Left as-is, the next recurrence would be adopted
@@ -1800,6 +1846,8 @@ class AlertStore:
                 seen["resolve_failed_at"] = self._clock().isoformat()
                 try:
                     _write_json(self._storage, key, seen)
+                except CoordinationUnavailable:
+                    raise
                 except Exception:
                     logger.exception(
                         "could not delete NOR rewrite %s after a successful "
@@ -1839,7 +1887,10 @@ class AlertStore:
     def _push_with_pending(self, key: str, text: str) -> None:
         """Push Telegram; on failure park a pending-push for the daemon to retry."""
         try:
+            check_lease()
             self._push(text)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("telegram push failed (%s): %s — pending-push parked", key, e)
             digest = hashlib.sha256(key.encode()).hexdigest()[:16]
@@ -1868,6 +1919,7 @@ class AlertStore:
             state = _read_json(self._storage, k)
             text = state.get("text")
             if not text:
+                check_lease()
                 self._storage.delete(k)
                 continue
             # TTL gate: skip & delete pushes older than the TTL window.
@@ -1881,6 +1933,7 @@ class AlertStore:
                             "pending push TTL expired (%.1fh > %dh) — discarding: %s",
                             age_hours, PENDING_TTL_HOURS, k,
                         )
+                        check_lease()
                         self._storage.delete(k)
                         continue
                 except ValueError:
@@ -1895,12 +1948,17 @@ class AlertStore:
                         "pending push discarded — incident already resolved: "
                         "pending=%s incident=%s", k, incident_key,
                     )
+                    check_lease()
                     self._storage.delete(k)
                     continue
             try:
+                check_lease()
                 self._push(text)
+                check_lease()
                 self._storage.delete(k)
                 sent += 1
+            except CoordinationUnavailable:
+                raise
             except Exception as e:
                 logger.warning("pending push retry failed (%s): %s", k, e)
         return sent

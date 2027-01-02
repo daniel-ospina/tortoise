@@ -4531,6 +4531,7 @@ def test_the_event_store_declares_every_writer():
     # `_graph_metadata_write_scope`).
     assert set(surface) == {
         "ensure_event_schema", "next_seq", "reestablish_watermark",
+        "_begin_support_comparison",
         "append_event", "_delete_graph_events", "_refresh_first_seq",
     }, f"unexpected event_store handle surface: {sorted(surface)}"
 
@@ -5116,6 +5117,9 @@ _PROVEN_READS: set[tuple[str, str]] = {
     ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"),
+    # #17659 recovery read: one `ro_query` MATCH…RETURN (r.batch_id), no write
+    # verb and no record emit; falls back to the journal scan, which reads only.
+    ("tortoise/sdk.py", "TortoiseSDK._direct_edge_creation_batch"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"),
 }
 
@@ -5191,6 +5195,7 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     ("tortoise/sdk.py", "TortoiseSDK._probe_existing_mitigation"): ("ro_query", "ro_query"),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_endpoints"): ("ro_query",),
     ("tortoise/sdk.py", "TortoiseSDK._probe_direct_edge_exists"): ("ro_query",),
+    ("tortoise/sdk.py", "TortoiseSDK._direct_edge_creation_batch"): ("ro_query",),
     ("tortoise/sdk.py", "TortoiseSDK._probe_owned_by_cycle"): ("ro_query",),
 }
 

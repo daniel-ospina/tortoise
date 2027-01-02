@@ -18,7 +18,7 @@
   ],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
-  "hooks": {},
+  "hooks": "./.codex-plugin/hooks.json",
   "interface": {
     "displayName": "Tortoise",
     "shortDescription": "Persistent, epistemically-weighted memory with the Tortoise MCP server and skills.",

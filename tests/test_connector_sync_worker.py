@@ -2212,10 +2212,11 @@ def test_idempotency_key_backfill_trigger_and_expired_lease_health() -> None:
 
 _PGLITE_DRIVER = r"""
 import { PGlite } from '@electric-sql/pglite';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-const db = new PGlite();
+const db = new PGlite({ extensions: { pg_trgm } });
 await db.exec(readFileSync('bootstrap.sql', 'utf8'));
 function stripSqlComments(sql) {
   let out = '';

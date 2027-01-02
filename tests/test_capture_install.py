@@ -5409,7 +5409,7 @@ def test_cli_install_cursor_installs_capture_and_discloses_the_cloud_agent_limit
     # user-level `~/.cursor/hooks.json` is not loaded there at all, so a message
     # naming only `sessionEnd` leaves the user believing the cold-context digest
     # still reaches a cloud session.
-    assert "All three Cursor hooks are registered in" in r.stdout, r.stdout
+    assert "All four Cursor hooks (including preCompact compaction-survival) are registered in" in r.stdout, r.stdout
     assert "NOT injected" in r.stdout, r.stdout
     # the SENTENCE, not two words from elsewhere in the output: the old
     # conjunct-only assert stayed green with this clause deleted (review P2).
@@ -5516,6 +5516,7 @@ def test_cli_install_cursor_installs_capture_and_discloses_the_cloud_agent_limit
     assert ("A HOSTED CURSOR CLOUD AGENT VM gets none of these hooks"
             in cursor_lines[0]), cursor_lines[0]
     assert "postToolUse" in cursor_lines[0], cursor_lines[0]
+    assert "preCompact" in cursor_lines[0], cursor_lines[0]
     assert "Self-Hosted Machines" in cursor_lines[0], cursor_lines[0]
     assert "on Enterprise" in cursor_lines[0], cursor_lines[0]
     assert "hooks are ide-only" not in listing.stdout.lower(), listing.stdout
@@ -7160,9 +7161,9 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # short-circuits the user-turn spool for devin), and #8109 moved cursor 13→14
 # (the throttled `postToolUse` additional_context seam).
 _EXPECTED_INSTALL_CONTRACT = {
-    "claude": 17,
-    "codex": 8,
-    "cursor": 14,
+    "claude": 19,
+    "codex": 9,
+    "cursor": 15,
     # #15607: the Antigravity seam's FIRST generation —
     # both of its scripts carry the same number (the
     # pair is graded as one contract, like Cursor's).
@@ -7183,7 +7184,7 @@ _EXPECTED_INSTALL_CONTRACT = {
     # #17734 moves 4→5 for wrapped turn prompts.
     # #17757 moved 5→6 for local Stop spooling and idle-debounced drain.
     "antigravity": 6,
-    "pi": 51,
+    "pi": 52,
 }
 
 
@@ -7327,7 +7328,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
     artifact, move the generation, update this pair — all three in one commit").
     What is never rewritten is a SHIPPED entry in ``_GENERATION_DIGESTS``.
     """
-    assert hook_install.read_hook_version(_PI_SRC) == 51
+    assert hook_install.read_hook_version(_PI_SRC) == 52
     assert hook_install.count_canonical_markers(_PI_SRC) == 1, (
         "the Pi seam must carry exactly ONE column-0 marker (a second one is a "
         "site marker that would be mistaken for the contract)")
@@ -7509,8 +7510,8 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    51,
-    "b1292339370a47d0ea2d30e29b2a626ac152a8f61459fa0993fa092935d834fc",
+    52,
+    "0b0dcc6723f016775580e533ffb7dc2847e7e913c977cc80afb137b77fb382c5",
 )
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
@@ -7910,6 +7911,10 @@ _GENERATION_DIGESTS = {
     50: "b88a1fd54a0297fb3938c370a55ab1a317c009973d26b7e6cb928bb887e14773",
     # Generation 51 (#17757): Cross-harness idle floor.
     51: "b1292339370a47d0ea2d30e29b2a626ac152a8f61459fa0993fa092935d834fc",
+    # Generation 52 (#14508, #14518): drain claim integrity and holder line parity
+    # (plus the review follow-up: an unexpired restored lease vs a write failure,
+    # and only unlinking POSITIVELY identified non-regular objects).
+    52: "0b0dcc6723f016775580e533ffb7dc2847e7e913c977cc80afb137b77fb382c5",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
@@ -8196,14 +8201,16 @@ _READ_SEAM_GENERATION_DIGESTS = {
     50: "85f845ad0e205c2a6f16d7555637305dfac50490d7aeb74031fe3d2f8ce9ea23",
     # Generation 51 (#17757): Paired header only.
     51: "e73859beabd3824048636a57b285e934e6eea125d8e33881e59f9ed13d68be23",
+    # Generation 52 (#14508, #14518): Paired header only.
+    52: "d874c0f7d1c95edc88030d5a4ac63e816e532f60eba9664e1f18cd16fb2d12ac",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    51,
-    "e73859beabd3824048636a57b285e934e6eea125d8e33881e59f9ed13d68be23",
+    52,
+    "d874c0f7d1c95edc88030d5a4ac63e816e532f60eba9664e1f18cd16fb2d12ac",
 )
 
 
@@ -9187,34 +9194,34 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # 33 is `main`'s, not this branch's: the markers moved past it and the entry is
     # the digest `main` ships. Both halves are asserted because either one alone is
     # satisfiable by a re-cut that blocks installs.
-    assert hook_install.read_hook_version(_PI_SRC) == 51, (
-        "the capture artifact must be a NEW generation, because 34..50 already shipped"
+    assert hook_install.read_hook_version(_PI_SRC) == 52, (
+        "the capture artifact must be a NEW generation, because 34..51 already shipped"
     )
-    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 51, "the read seam moved with it"
+    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 52, "the read seam moved with it"
     # ⛔ THE COMPARISON MUST BE AGAINST THE LIVE GENERATION. Comparing two FROZEN
     # entries (34 vs 36, 35 vs 36) is a pin that cannot see this branch's bytes at
     # all: both operands are historical constants, so no re-cut under the live
     # number can ever red it. Retargeted to 38 when the bump landed (#15816).
-    assert [g for g, d in _GENERATION_DIGESTS.items() if d == _GENERATION_DIGESTS[51]] == [51], (
-        "a generation other than 51 carries this branch's digest, so a shipped "
+    assert [g for g, d in _GENERATION_DIGESTS.items() if d == _GENERATION_DIGESTS[52]] == [52], (
+        "a generation other than 52 carries this branch's digest, so a shipped "
         "generation has been re-cut: every install made from `main` then grades as a "
         "blocking `modified-artifact` (33 is the case this row was written for)"
     )
     assert [
         g
         for g, d in _READ_SEAM_GENERATION_DIGESTS.items()
-        if d == _READ_SEAM_GENERATION_DIGESTS[51]
-    ] == [51], (
-        "a READ-seam generation other than 51 carries this branch's digest — the "
+        if d == _READ_SEAM_GENERATION_DIGESTS[52]
+    ] == [52], (
+        "a READ-seam generation other than 52 carries this branch's digest — the "
         "same re-cut on the read half, which blocks installs exactly as the write "
         "half does"
     )
-    assert set(_GENERATION_DIGESTS) == set(range(3, 52)), (
+    assert set(_GENERATION_DIGESTS) == set(range(3, 53)), (
         "a shipped WRITE-seam generation is missing from `_GENERATION_DIGESTS` — its "
         "bytes are then unrecorded, so re-cutting that generation is undetectable and "
         f"every install made from `main` grades as modified-artifact: {sorted(_GENERATION_DIGESTS)}"
     )
-    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 52)), (
+    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 53)), (
         "a shipped READ-seam generation is missing from "
         "`_READ_SEAM_GENERATION_DIGESTS` — same consequence on the read half: "
         f"{sorted(_READ_SEAM_GENERATION_DIGESTS)}"

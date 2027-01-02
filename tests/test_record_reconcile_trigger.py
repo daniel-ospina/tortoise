@@ -69,6 +69,7 @@ from typing import ClassVar
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import cache_projection as cp
 from tortoise import record_projection as _rp
 from tortoise import record_reconcile as rr
@@ -1240,7 +1241,7 @@ class _ScopedCursor:
     def execute(self, sql, params=None):
         self._conn.executed.append(sql)
         self._conn.last = sql
-        if sql == _rp.TENANT_GUC_SQL:
+        if sql in _rp.TENANT_GUC_PROLOGUE_SQLS:
             self._conn.guc_set = params[0] if params else None
 
     def fetchone(self):
@@ -1252,7 +1253,7 @@ class _ScopedCursor:
         return []
 
 
-class _ScopedConn:
+class _ScopedConn(Psycopg2ConnectionDouble):
     def __init__(self) -> None:
         self.executed: list[str] = []
         self.last: str | None = None
@@ -1292,7 +1293,7 @@ def test_the_verbs_OWN_connection_is_tenant_scoped(monkeypatch, capsys):
                    "--org", "o", "--graph", "g", "--cache-graph", "org_o_g"])
     printed = capsys.readouterr()
 
-    assert conn.executed[0] == _rp.TENANT_GUC_SQL, (
+    assert conn.executed[0] == _rp.TENANT_GUC_SCOPE_SQL, (
         "the verb read the record WITHOUT setting app.current_org_id: under the "
         "app-role DSN every policy returns zero rows and a coherent pair is "
         "reported divergent\n" + printed.out + printed.err)
