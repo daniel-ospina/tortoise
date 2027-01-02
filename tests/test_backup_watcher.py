@@ -3948,9 +3948,39 @@ def test_poll_losing_lease_during_census_cannot_file_or_publish(monkeypatch):
     gate = hc.WatcherLease("watcher", 1)
     assert gate.before()
     try:
-        status = watcher.poll()
+        with pytest.raises(hc.CoordinationUnavailable):
+            watcher.poll()
     finally:
         gate.after(False)
-    assert lost.is_set() and status["unknown"]
+    assert lost.is_set()
     assert not channels.issues and not channels.telegram
     assert HEARTBEAT_KEY not in storage.list("ops/")
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+def test_watcher_aborts_when_lease_lost_during_incident_lookup(adopt):
+    import time
+
+    from tortoise import hosted_coordination as hc
+
+    lease = hc.Lease("backup_watcher", "test", time.monotonic() + 60)
+    channels = _Channels()
+
+    def search(kind, org_id):
+        lease.lost.set()
+        return [123] if adopt else []
+
+    channels.search_open = search
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    watcher = _watcher(storage, channels)
+    token = hc._current.set(lease)
+    try:
+        with pytest.raises(hc.CoordinationUnavailable):
+            watcher.poll()
+    finally:
+        hc._current.reset(token)
+    assert lease.lost.is_set()
+    assert not channels.issues
+    assert not channels.telegram

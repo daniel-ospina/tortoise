@@ -104,7 +104,7 @@ from urllib.parse import urlsplit
 from tortoise.env_truthy import FALSY, env_flag
 from tortoise.operation_correlation import CORRELATION_KEYS
 
-from .hosted_coordination import check_lease
+from .hosted_coordination import CoordinationUnavailable, check_lease
 from .ids import ulid
 from .security import (
     env_int,
@@ -356,7 +356,7 @@ def ensure_subscription_schema(proj) -> None:
     ):
         try:
             _run(proj, stmt)
-        except DirectCacheWriteRefused:
+        except (CoordinationUnavailable, DirectCacheWriteRefused):
             # not "already exists": the write was REFUSED, so the schema flag
             # must not be set and the caller must not be told it succeeded.
             raise
@@ -541,7 +541,7 @@ def _write_receipt(proj, *, sub_id: str, event: dict, attempt: int, status: str,
             "DETACH DELETE r",
             params={"sid": sub_id, "keep": MAX_RECEIPTS},
         )
-    except DirectCacheWriteRefused:
+    except (CoordinationUnavailable, DirectCacheWriteRefused):
         # Not "the prune is optional": a REFUSAL means the statement never
         # reached the store, so it propagates like every other refusal on this
         # path (see `_run`). The broad clause is for an engine that cannot prune.
@@ -789,6 +789,8 @@ class WebhookTransport:
             except connect_errors as e:
                 error = redact_error(e)
                 continue
+            except CoordinationUnavailable:
+                raise
             except Exception as e:
                 return None, redact_error(e)
         return None, error or "no vetted address accepted the connection"
@@ -875,6 +877,8 @@ def _page_why_entries(proj, events: list[dict]) -> dict[str, dict]:
 
     try:
         return read_why_entries(proj, ids)
+    except CoordinationUnavailable:
+        raise
     except Exception as e:  # noqa: BLE001, RUF100 — enrichment never breaks egress
         logger.warning("webhook_delivery: why read failed: %s", redact_error(e))
         return {}
@@ -1312,6 +1316,8 @@ def _mark_delivered(proj, sub: dict, event: dict, http_status: int | None,
                        now=now, duration_ms=duration_ms)
     except DirectCacheWriteRefused:
         raise
+    except CoordinationUnavailable:
+        raise
     except Exception as e:  # noqa: BLE001, RUF100
         logger.warning(
             "webhook_delivery: delivered receipt not recorded for %s: %s",
@@ -1416,6 +1422,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
         head = event_head_seq(
             proj.g, tenant=event_record.resolve_tenant_for_proj(proj))
         subs = _due_subscriptions(proj, now_dt, head=head)
+    except CoordinationUnavailable:
+        raise
     except Exception as e:
         logger.warning("webhook_delivery: subscription read failed: %s",
                        redact_error(e))
@@ -1449,6 +1457,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
             page = max(1, min(int(batch), MAX_PAGE))
             events = read_after(proj, int(sub.get("cursor") or 0), types=types,
                                 limit=page)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("webhook_delivery: event read failed for %s: %s",
                            sub.get("sub_id"), redact_error(e))
@@ -1468,6 +1478,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                 row_key=str(sub.get("sub_id") or secret_org_id or "unknown"),
                 column="secret",
             )
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.error("webhook_delivery: cannot decrypt secret for %s: %s",
                          sub.get("sub_id"), redact_error(e))
@@ -1482,6 +1494,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                              "subscription secret unreadable (encryption key "
                              "rotated or unset)", now_dt, 0)
             except DirectCacheWriteRefused:
+                raise
+            except CoordinationUnavailable:
                 raise
             except Exception as write_err:  # noqa: BLE001, RUF100
                 logger.warning(
@@ -1503,6 +1517,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
             check_lease()
             try:
                 http_status, error = transport.post(sub["url"], body, headers)
+            except CoordinationUnavailable:
+                raise
             except Exception as e:  # a transport that RAISES is a failed delivery
                 http_status, error = None, redact_error(e)
             http_status = _status_code(http_status)
@@ -1516,6 +1532,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                     # A §17.1 refusal is not a subscriber failure: it means this
                     # module's own write never landed, so it must be loud rather
                     # than counted (#9233 review P1).
+                    raise
+                except CoordinationUnavailable:
                     raise
                 except Exception as e:
                     # `_mark_delivered` advances the cursor FIRST and only lets a
@@ -1537,6 +1555,8 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                                 duration_ms):
                     summary["disabled"] += 1
             except DirectCacheWriteRefused:
+                raise
+            except CoordinationUnavailable:
                 raise
             except Exception as e:
                 logger.warning("webhook_delivery: failure write failed for %s: %s",

@@ -774,10 +774,15 @@ class TestDrStatus:
 
         from types import SimpleNamespace
 
-        failed_poll = SimpleNamespace(_last_status={"unknown": True})
+        former_leader = SimpleNamespace(_last_status={"per_team": {"old": "ok"}})
         monkeypatch.setattr(
-            ha_mod, "_WATCHER", SimpleNamespace(_watcher=failed_poll, _thread=None),
+            ha_mod, "_WATCHER", SimpleNamespace(_watcher=former_leader, _thread=None),
         )
+        response = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
+        assert response.status_code == 200
+        assert response.json()["per_team"] == {"teamA": "departed"}
+
+        mem_storage.upload(HEARTBEAT_KEY, b"{}", content_type="application/json")
         response = client.get("/v1/internal/backups/status", headers=INTERNAL_HEADERS)
         assert response.status_code == 200
         assert response.json()["unknown"] is True

@@ -56,6 +56,7 @@ _logger = logging.getLogger(__name__)
 _LOCK_POLL_INTERVAL_S = 0.05
 
 #: Lease TTLs in seconds. Callers pass their own; these are the defaults.
+_LOCK_DRAIN_TIMEOUT_S = 1.0
 DEFAULT_LOCK_TTL_S = 120.0
 DEFAULT_LOCK_WAIT_S = 30.0
 
@@ -264,6 +265,7 @@ class Lease:
         self.owner = owner
         self.deadline = deadline
         self.lost = threading.Event()
+        self.stop_renewal = threading.Event()
         self.pending: list[Any] = []
 
     def check(self) -> None:
@@ -271,26 +273,15 @@ class Lease:
             self.lost.set()
             raise CoordinationUnavailable("shared coordination lease lost")
 
-    async def drain(self) -> None:
-        # A cancelled await does not stop an executor thread. Keep renewing
-        # until physical settlement, including across repeated cancellation.
-        cancelled = False
-        while self.pending:
-            future = self.pending.pop()
-            if future.done():
-                continue
-            wait = asyncio.wrap_future(future)
-            while not wait.done():
-                try:
-                    await asyncio.shield(wait)
-                except asyncio.CancelledError:
-                    cancelled = True
-                except Exception:
-                    break
-            if not wait.cancelled():
-                wait.exception()
-        if cancelled:
-            raise asyncio.CancelledError
+    async def drain(self, drain_timeout_s: float) -> None:
+        pending = [asyncio.wrap_future(f) for f in self.pending if not f.done()]
+        if pending:
+            for future in pending:
+                future.add_done_callback(_consume_task_result)
+            await asyncio.wait(
+                pending,
+                timeout=min(drain_timeout_s, max(0.0, self.deadline - time.monotonic())),
+            )
 
 
 _current: ContextVar[Lease | None] = ContextVar("hosted_lease", default=None)
@@ -381,13 +372,19 @@ class SharedLock:
 
     async def _renew_loop(self) -> None:
         lease = self._lease
+
+        def renew() -> bool:
+            # An executor job may have been queued before exit started.
+            if lease.stop_renewal.is_set():
+                return False
+            return _renew_sync(self.key, lease.owner, self.ttl_s, self._client)
+
         while self._held:
             await asyncio.sleep(self.ttl_s / 3)
             start = time.monotonic()
             try:
                 async with asyncio.timeout(lease.deadline - start):
-                    renewed = await asyncio.to_thread(
-                        _renew_sync, self.key, lease.owner, self.ttl_s, self._client)
+                    renewed = await asyncio.to_thread(renew)
             except Exception:
                 _logger.warning("shared lease renewal failed", exc_info=True)
                 renewed = False
@@ -471,6 +468,7 @@ class SharedLock:
                 "shared coordination lock %r release called by a task that "
                 "does not own it; ignored", self.key)
             return
+        self._lease.stop_renewal.set()
         self._held = False
         self._owner_task = None
         task = self._renew_task
@@ -500,14 +498,44 @@ class SharedLock:
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         lease = self._lease
+        lease.stop_renewal.set()
+        if self._renew_task is not None:
+            self._renew_task.cancel()
+            self._renew_task = None
         _current.reset(self._token)
+        lost_on_entry = lease.lost.is_set()
         try:
-            await lease.drain()
-        finally:
-            try:
-                lease.check()
-            finally:
+            if not isinstance(exc, asyncio.CancelledError):
+                await lease.drain(_LOCK_DRAIN_TIMEOUT_S)
+            if any(not future.done() for future in lease.pending):
                 lease.lost.set()
+            if exc is None or lost_on_entry:
+                lease.check()
+        finally:
+            lease.lost.set()
+            pending = {future for future in lease.pending if not future.done()}
+            if pending:
+                loop = asyncio.get_running_loop()
+
+                def settled(_future) -> None:
+                    if pending and all(future.done() for future in pending):
+                        pending.clear()
+                        with contextlib.suppress(RuntimeError):
+                            release = loop.run_in_executor(
+                                None, _release_sync, lease.key, lease.owner, self._client)
+                            release.add_done_callback(_consume_task_result)
+
+                def schedule_settlement(future) -> None:
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(settled, future)
+
+                for future in tuple(pending):
+                    future.add_done_callback(schedule_settlement)
+                self._held = False
+                self._owner = None
+                self._owner_task = None
+                self._local.release()
+            else:
                 await self.release()
 
 

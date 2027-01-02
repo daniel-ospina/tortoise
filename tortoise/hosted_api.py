@@ -4464,6 +4464,8 @@ def _memory_consolidation_sweep_pass() -> dict:
                 _logger.warning("record reconciliation incomplete (%d failed leg(s))", len(failed))
             summary["proposals_written"] += int(res.get("proposals_written", 0))
             summary["clarify_queued"] += int(res.get("clarify_queued", 0))
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as exc:
             summary["errors"] += 1
             _logger.warning(
@@ -7518,6 +7520,8 @@ def _sweep_events() -> None:
                 purge_expired(proj, retention_days=days)
                 _coordination.check_lease()
                 purge_overflow(proj, max_events=cap)
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception as exc:
                 # #3007: WARNING, not debug. A per-team retention failure was
                 # invisible here (this is the hosted sweeper), so a silently
@@ -7528,6 +7532,8 @@ def _sweep_events() -> None:
                     "event retention sweep skipped for %s: %s",
                     org.get("org_id"), exc,
                 )
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("event retention sweep failed: %s", exc)
 
@@ -7587,6 +7593,8 @@ def _sweep_oauth_retention() -> None:
         if total:
             _logger.info("oauth retention swept %s eligible row(s): %s",
                          total, counts)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a GC sweep must never crash the loop
         _logger.warning("oauth retention sweep failed: %s", exc)
 
@@ -7629,6 +7637,8 @@ def _sweep_invite_ghosts() -> None:
             _logger.info("invite ghost sweep deleted %s terminal placeholder "
                          "row(s) of %s examined",
                          result["deleted"], result.get("found"))
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a GC sweep must never crash the runner
         _logger.warning("invite ghost sweep failed: %s", exc)
 
@@ -7678,6 +7688,8 @@ def _sweep_expired_invitations() -> None:
             _logger.info(
                 "expired invitation sweep flipped %s stale pending row(s) to "
                 "'expired'", swept)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a GC sweep must never crash the runner
         _logger.warning("expired invitation sweep failed: %s", exc)
 
@@ -7737,6 +7749,8 @@ def _reconcile_metering_periods() -> None:
                 "period anchor for %s org(s) — their increments are dropped "
                 "and the cohort cap is unenforceable until an authoritative "
                 "write supplies one: %s", len(unusable), unusable)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a reconciliation sweep must never crash the loop
         _logger.warning("metering period reconciliation failed: %s", exc)
 
@@ -7756,6 +7770,8 @@ def _measured_write_ops_basis(orgs: list[str]) -> dict[str, int] | None:
     for org_id in orgs:
         try:
             basis[org_id] = measure_write_ops(org_id)
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as exc:  # noqa: BLE001, RUF100 — unreadable basis is a state, not a crash
             _logger.warning(
                 "cost allocation basis unreadable for org %s (%s) — proportional "
@@ -7795,6 +7811,8 @@ async def _refresh_cost_allocation() -> None:
     try:
         await run_on_daemon_worker(_run, name="tortoise-cost-allocation")
     except asyncio.CancelledError:
+        raise
+    except _coordination.CoordinationUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001, RUF100 — must never kill the retention loop
         _logger.warning("cost allocation refresh failed: %s", exc)
@@ -10861,6 +10879,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 gid = default_graph_id_for(get_control_plane(), org_id)
                 if gid:
                     resolved = (org_id, gid)
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as e:
             # Re-raise an overload: the graph loop's due-read arm below notes it
             # ONCE and aborts the whole enumeration. Swallowing it here let the
@@ -10877,6 +10897,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
     try:
         try:
             existing = set(db.list_graphs() or [])
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as e:
             if _note_webhook_overload(e, _log, "graph list probe"):
                 return []
@@ -10905,6 +10927,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 continue
             try:
                 graphs = _sweep_graph_list(source, org_id)
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception as e:
                 if _note_webhook_overload(e, _log, f"graph list {org_id}"):
                     return []
@@ -10944,6 +10968,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                         tenant = None
                     due = _webhook_delivery.due_subscription_count(
                         db.select_graph(gname), tenant=tenant)
+                except _coordination.CoordinationUnavailable:
+                    raise
                 except Exception as e:
                     if _note_webhook_overload(e, _log, f"due read {gname}"):
                         return []
@@ -11018,6 +11044,8 @@ async def _webhook_retry_sweep_pass() -> dict:
             _webhook_retry_targets, name="tortoise-webhook-sweep-enum")
     except asyncio.CancelledError:
         raise
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as e:
         if _note_webhook_overload(e, _log, "enumeration"):
             return summary
@@ -11042,6 +11070,8 @@ async def _webhook_retry_sweep_pass() -> dict:
                                        target.get("graph_id"),
                                        target.get("record_tenant"))
         except asyncio.CancelledError:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception as e:
             # Per-graph isolation: one unreadable graph must not cost the pass
@@ -11302,6 +11332,8 @@ async def _dream_recovery_sweep_pass() -> dict:
         try:
             result = await _run_dream_on_pool(_drain, _open_sdk)
         except asyncio.CancelledError:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception:  # noqa: BLE001, RUF100
             _log.warning("dream recovery sweep: refresh failed")
@@ -56121,6 +56153,8 @@ def _purge_deleted_orgs_locked() -> None:
                         org_id, None, "team_delete_purged",
                         resource_type="team", resource_id=org_id,
                     )
+                except _coordination.CoordinationUnavailable:
+                    raise
                 except Exception:
                     _logger.warning("team purge failed for %s", org_id,
                                     exc_info=True)
@@ -56141,9 +56175,13 @@ def _purge_deleted_orgs_locked() -> None:
                     org_id, None, "team_delete_purged",
                     resource_type="team", resource_id=org_id,
                 )
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception:
                 _logger.warning("team purge failed for %s", org_id,
                                 exc_info=True)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("deleted-team purge sweep failed: %s", exc)
 
@@ -56266,7 +56304,7 @@ def _purge_deleted_accounts() -> None:
                     org_grace = (float(row.get("grace_hours"))
                                  if row.get("grace_hours") is not None
                                  else env_grace)
-                except Exception:
+                except (TypeError, ValueError):
                     org_grace = env_grace
                 cascade_now = now_dt.isoformat()
                 # Claim BEFORE the access-kill, exactly as the endpoint does.
@@ -56329,9 +56367,13 @@ def _purge_deleted_accounts() -> None:
                     "", user_id, "account_delete_purged",
                     resource_type="account", resource_id=user_id,
                 )
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception:
                 _logger.warning("account purge failed for %s", user_id,
                                 exc_info=True)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("deleted-account purge sweep failed: %s", exc)
 
@@ -72111,11 +72153,13 @@ async def backups_status(request: Request):
         storage_error = f"heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
     # Replicas that skip the poll still need the lease holder's classification
     # and its provenance from the same heartbeat.
-    if (not watcher_status and _coordination.shared_armed()
-            and isinstance(hb.get("status"), dict)
-            and all(isinstance(hb.get(key), bool) for key in (
-                "unknown", "no_teams", "eligible_degraded", "departed_carried"))):
-        watcher_status = {**hb, "per_team": hb["status"]}
+    if _coordination.shared_armed():
+        watcher_status = {}
+        if isinstance(hb.get("status"), dict) and all(
+            isinstance(hb.get(key), bool)
+            for key in ("unknown", "no_teams", "eligible_degraded", "departed_carried")
+        ):
+            watcher_status = {**hb, "per_team": hb["status"]}
     # #2372: surface the SWEEP's own run roll-up (ops/state.json — written
     # every run) so an operator sees per-graph totals/failures/streaks, not
     # just the watcher's archive-age tri-state.

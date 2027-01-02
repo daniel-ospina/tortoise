@@ -780,3 +780,66 @@ def test_daemon_worker_cannot_start_second_purge_after_loss(monkeypatch):
         resume.set()
     assert finished.wait(3)
     assert effects == ["first"]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_exit_bounds_worker_drain_and_defers_release(monkeypatch, cancel):
+    from concurrent.futures import Future
+
+    shared = FakeControlPlane()
+    _armed(monkeypatch, shared)
+    monkeypatch.setattr(hc, "_LOCK_DRAIN_TIMEOUT_S", 0.02)
+
+    async def run():
+        lock = hc.SharedLock("org_create:test", client=shared)
+        worker = Future()
+        entered = asyncio.Event()
+
+        async def request():
+            async with lock:
+                lock._lease.pending.append(worker)
+                entered.set()
+                if cancel:
+                    await asyncio.Future()
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(request())
+        await entered.wait()
+        renewal = lock._renew_task
+        if cancel:
+            task.cancel()
+        try:
+            done, _ = await asyncio.wait({task}, timeout=0.5)
+            assert done == {task}
+            assert renewal.cancelled()
+            if cancel:
+                assert task.cancelled()
+            else:
+                with pytest.raises(hc.CoordinationUnavailable):
+                    task.result()
+            assert shared.tables["hosted_coordination_locks"]
+        finally:
+            worker.set_result(None)
+            await asyncio.gather(task, return_exceptions=True)
+        async with hc.SharedLock("org_create:test", client=shared, wait_s=1):
+            pass
+
+    asyncio.run(run())
+
+
+def test_exit_releases_after_worker_settles_inside_grace(monkeypatch):
+    from concurrent.futures import Future
+
+    shared = FakeControlPlane()
+    _armed(monkeypatch, shared)
+
+    async def run():
+        lock = hc.SharedLock("org_create:test", client=shared)
+        worker = Future()
+        async with lock:
+            lock._lease.pending.append(worker)
+            asyncio.get_running_loop().call_soon(worker.set_result, None)
+        assert worker.done()
+        assert shared.tables["hosted_coordination_locks"] == []
+
+    asyncio.run(run())

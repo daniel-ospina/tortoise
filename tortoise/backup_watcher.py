@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable  # noqa: UP035
 
 from .alert_store import AlertStore, CloseCooldown, ResolveOutcome
-from .hosted_coordination import check_lease
+from .hosted_coordination import CoordinationUnavailable, check_lease
 from .incident_kinds import (
     KIND_BACKUP_SET_MISSING,
     KIND_DRIVER_DOWN,
@@ -113,6 +113,8 @@ def _r2_bucket_reachable(storage) -> bool:
     try:
         probe()
         return True
+    except CoordinationUnavailable:
+        raise
     except Exception as e:  # any failure means "no positive evidence"
         logger.warning("R2 reachability probe failed: %s", e)
         return False
@@ -142,6 +144,8 @@ def _default_graph_name(storage, org_id: str) -> str | None:
     try:
         state = json.loads(storage.download(
             f"ops/teams/{org_id}/graphs/default/state.json"))
+    except CoordinationUnavailable:
+        raise
     except Exception:
         return None
     name = state.get("graph_name") if isinstance(state, dict) else None
@@ -179,6 +183,8 @@ def _default_graph_newest(storage, org_id: str, newest: datetime | None) -> date
     from tortoise.backup_sweep import read_legacy_flat_index
     try:
         index = read_legacy_flat_index(storage, org_id)
+    except CoordinationUnavailable:
+        raise
     except Exception:
         index = {}  # index read failure → per-manifest fallback below
     for k in storage.list(f"backups/{org_id}/"):
@@ -203,6 +209,8 @@ def _default_graph_newest(storage, org_id: str, newest: datetime | None) -> date
                     m = json.loads(storage.download(k))
                     if isinstance(m, dict) and m.get("graph_name") != default_name:
                         continue  # C5-era custom on-demand artifact
+                except CoordinationUnavailable:
+                    raise
                 except Exception:
                     pass  # unreadable → count as default this cycle
             parsed = _parse_backup_ts(parts[2])
@@ -901,6 +909,8 @@ class BackupWatcher:
                     raise ValueError(
                         "eligibility set is empty or names no known org "
                         f"({len(resolved)} id(s), 0 matching the census)")
+        except CoordinationUnavailable:
+            raise
         except Exception as exc:  # never let the gate kill a poll
             logger.warning("eligibility enumeration failed (using last-known-good if any): %s", exc)
             resolved = None
@@ -947,10 +957,12 @@ class BackupWatcher:
         return newest
 
     def poll(self) -> dict[str, Any]:
-        """One check cycle. Returns the computed status. Never raises."""
+        """Run one check cycle, propagating coordination loss to the caller."""
         now = self._now()
         try:
             return self._poll_inner(now)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.exception("watcher poll failed: %s", e)
             # #14981 review P3 (round 11): a RAISED poll is "no classification",
@@ -1014,6 +1026,8 @@ class BackupWatcher:
             # Cache the last-known-good surface for degraded polls.
             self._known_newest = newest_by_org
             self._known_state_orgs = state_orgs
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("R2 read failed (r2_ok=false): %s", e)
             r2_orgs, state_orgs, newest_by_org, driver_ts, r2_ok = [], [], {}, None, False
@@ -1044,6 +1058,8 @@ class BackupWatcher:
         # degraded R2 poll.
         try:
             raw_orgs = self._orgs()
+        except CoordinationUnavailable:
+            raise
         except Exception as exc:  # never let a census failure kill the poll
             logger.warning("team enumeration failed (using last-known census): %s", exc)
             raw_orgs = None
@@ -1140,6 +1156,8 @@ class BackupWatcher:
             else:
                 graph_newest = dict(getattr(self, "_known_graph_newest", {}) or {})
                 graph_state = set(getattr(self, "_known_graph_state", set()) or set())
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("per-graph R2 read failed (using cache): %s", e)
             graph_r2_ok = False  # scan failure = unconfirmed surface (F1)
@@ -1149,6 +1167,8 @@ class BackupWatcher:
 
         try:
             simulate_age = self._simulate_age(now)
+        except CoordinationUnavailable:
+            raise
         except Exception as e:  # R2 read — fail soft during degraded polls
             logger.warning("simulate read failed: %s", e)
             simulate_age = None
@@ -1350,11 +1370,15 @@ class BackupWatcher:
                 ).encode(),
                 content_type="application/json",
             )
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("heartbeat write failed: %s", e)
         check_lease()
         try:
             self._alerts.retry_pending()
+        except CoordinationUnavailable:
+            raise
         except Exception as e:
             logger.warning("pending-push retry failed: %s", e)
 
@@ -1403,6 +1427,8 @@ class BackupWatcher:
             # A pending key is no longer in `cur`, so keeping it in the set makes
             # the next poll's diff re-include it.
             self._last_graph_keys = cur_graph_keys | pending
+        except CoordinationUnavailable:
+            raise
         except Exception:
             logger.exception(
                 "vanished-graph resolution failed — heartbeat unaffected "
@@ -1487,6 +1513,8 @@ class BackupWatcher:
                 "alert leg cooling down: %s(%s, %r) — %s", op, kind, subject, cool,
             )
             return False
+        except CoordinationUnavailable:
+            raise
         except Exception:
             logger.exception(
                 "alert leg failed: %s(%s, %r) — heartbeat unaffected, "
@@ -1531,6 +1559,8 @@ class BackupWatcher:
         try:
             return self._stale_evidence_inner(
                 org, newest, now, simulate_age, r2_confirmed, graph=graph)
+        except CoordinationUnavailable:
+            raise
         except Exception:  # a payload must never abort the alert drive
             logger.exception("could not build STALE evidence for %r", org)
             return {"subject": org, "stale_threshold_min": self._stale_min}
@@ -2225,6 +2255,8 @@ class BackupWatcher:
                 self._alert_leg("open_incident", KIND_R2_DOWN)
             if r2_ok is False and r2_reachable is True:
                 self._alert_leg("open_incident", KIND_R2_UNLISTABLE)
+        except CoordinationUnavailable:
+            raise
         except Exception:
             logger.exception(
                 "alert store legs failed — heartbeat unaffected (a broken "
@@ -2305,6 +2337,8 @@ class WatcherThread:
                 try:
                     self._watcher.poll()
                     polled = True
+                except CoordinationUnavailable:
+                    logger.warning("backup watcher poll lost its lease")
                 finally:
                     self._polling = False
                     if self._poll_after is not None:
