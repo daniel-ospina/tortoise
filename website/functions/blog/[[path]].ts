@@ -11,7 +11,7 @@
 
 import {
   type Env, fetchPublishedPosts, fetchPostBySlug, renderMarkdown,
-  headHtml, htmlPage, navHtml, formatDate, shareBarHtml, validCoverUrl,
+  headHtml, htmlPage, navHtml, formatDate, shareBarHtml, handoffCtaHtml, validCoverUrl,
   ok, notFound, upstreamError, SITE_URL, escapeHtml, SLUG_RE,
   articleJsonLd, authorBylineHtml,
 } from "./_lib.ts";
@@ -45,7 +45,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     if (!slug) {
       return renderIndex(env, url);
     }
-    return renderArticle(env, slug);
+    return renderArticle(env, slug, url.search);
   } catch {
     // Supabase unreachable / upstream failure → never serve stale HTML
     return upstreamError();
@@ -120,7 +120,7 @@ ${tags.map((t) => `<a class="tag ${tag === t ? "on" : ""}" href="/blog?tag=${enc
 }
 
 // ── /blog/:slug article ────────────────────────────────────────────────────
-async function renderArticle(env: Env, slug: string): Promise<Response> {
+async function renderArticle(env: Env, slug: string, search = ""): Promise<Response> {
   if (!SLUG_RE.test(slug)) return notFound();
 
   const post = await fetchPostBySlug(env, slug);
@@ -168,6 +168,7 @@ async function renderArticle(env: Env, slug: string): Promise<Response> {
     ${tags ? `<span class="dot">·</span>${tags}` : ""}
   </div>
   ${shareBarHtml(url, post.title)}
+  ${handoffCtaHtml(search)}
   ${cover}
   <div class="art-body">${bodyHtml}</div>
   <div class="end-note"><strong>More from the blog →</strong> Follow Tortoise updates via <a href="/blog/feed.xml">RSS</a>.</div>

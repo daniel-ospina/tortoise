@@ -62,6 +62,125 @@
     return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 720px)").matches;
   }
 
+  // ── Mobile-to-desktop handoff (#18057) ──────────────────────────────────
+  // Zero-outbound-email transfer of the MCP setup link (owner ruling #2409:
+  // receiving is the mechanism and sending is the exception). Mirrors the
+  // SSR helpers in `website/functions/blog/_lib.ts` — same allowlist, bound
+  // and regex as the dashboard acquisition UTM contract — so the copy/share
+  // URL and the SSR mailto href always carry the same sanitized parameters.
+  var HANDOFF_DESTINATION = "https://premiselabs.co/tortoise/docs#mcp";
+  var HANDOFF_UTM_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
+  var HANDOFF_UTM_MAX = 256;
+  var HANDOFF_UTM_RE = /^[A-Za-z0-9._~+\-:=% ]+$/;
+  var HANDOFF_MAILTO_MAX = 1800;
+
+  function sanitizeHandoffUtm(params) {
+    var out = {};
+    for (var i = 0; i < HANDOFF_UTM_KEYS.length; i++) {
+      var key = HANDOFF_UTM_KEYS[i];
+      var raw = params.get(key);
+      if (typeof raw !== "string") continue;
+      var value = raw.trim();
+      if (!value) continue;
+      if (value.length > HANDOFF_UTM_MAX) value = value.slice(0, HANDOFF_UTM_MAX);
+      if (!HANDOFF_UTM_RE.test(value)) continue;
+      out[key] = value;
+    }
+    return out;
+  }
+
+  function handoffBuildUrl(utms, keys) {
+    var dest = new URL(HANDOFF_DESTINATION);
+    for (var i = 0; i < keys.length; i++) {
+      if (utms[keys[i]] !== undefined) dest.searchParams.set(keys[i], utms[keys[i]]);
+    }
+    dest.searchParams.set("ref", "mobile_handoff");
+    return dest.toString();
+  }
+
+  function handoffUrl(search) {
+    var utms = sanitizeHandoffUtm(new URLSearchParams(search || ""));
+    var keys = HANDOFF_UTM_KEYS.filter(function (key) { return utms[key] !== undefined; });
+    return handoffBuildUrl(utms, keys);
+  }
+
+  function handoffMailtoUrl(search) {
+    var utms = sanitizeHandoffUtm(new URLSearchParams(search || ""));
+    var keys = HANDOFF_UTM_KEYS.filter(function (key) { return utms[key] !== undefined; });
+    var subject = "2-min Tortoise MCP setup for your laptop";
+    function build(selected) {
+      var body = "Tortoise MCP setup (2 minutes):\r\n" + handoffBuildUrl(utms, selected);
+      return "mailto:?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body);
+    }
+    var url = build(keys);
+    while (url.length > HANDOFF_MAILTO_MAX && keys.length > 0) {
+      keys = keys.slice(0, -1);
+      url = build(keys);
+    }
+    return url;
+  }
+
+  // Consent-gated on purpose (consent.js exposes `window.consentState`): the
+  // PostHog SDK is opted out by default, and this explicit check keeps the
+  // handoff event from firing before the visitor has accepted analytics.
+  function handoffConsented() {
+    return typeof window.consentState === "function" && window.consentState() === "granted";
+  }
+
+  function trackHandoff(method) {
+    if (!handoffConsented()) return;
+    if (typeof window.posthog === "undefined" || !window.posthog.capture) return;
+    try {
+      window.posthog.capture("mobile_handoff_click", { post_slug: post.slug, method: method });
+    } catch (e) {
+      /* analytics never breaks the page */
+    }
+  }
+
+  function wireHandoff() {
+    var root = document.querySelector("[data-handoff]");
+    if (!root) return;
+    var search = window.location ? window.location.search : "";
+    var shareUrl = handoffUrl(search);
+    var shareBtn = root.querySelector('[data-handoff-action="native_share"]');
+    var copyBtn = root.querySelector('[data-handoff-action="copy"]');
+    var mailBtn = root.querySelector('[data-handoff-action="mailto"]');
+
+    if (mailBtn) {
+      mailBtn.setAttribute("href", handoffMailtoUrl(search));
+      mailBtn.addEventListener("click", function () {
+        trackHandoff("mailto");
+      });
+    }
+
+    if (shareBtn) {
+      var canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+      if (canShare) shareBtn.hidden = false;
+      shareBtn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        if (!canShare) return;
+        navigator
+          .share({ title: "2-min Tortoise MCP setup for your laptop", url: shareUrl })
+          .then(function () { trackHandoff("native_share"); })
+          .catch(function () { /* user cancelled or unavailable */ });
+      });
+    }
+
+    if (copyBtn) {
+      copyBtn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        copyText(shareUrl)
+          .then(function () {
+            toast("Link copied");
+            trackHandoff("copy");
+          })
+          .catch(function () {
+            toast("Copy failed, select the URL manually");
+          });
+      });
+    }
+  }
+
   function wireShareBar() {
     var buttons = document.querySelectorAll("[data-share]");
     Array.prototype.forEach.call(buttons, function (el) {
@@ -142,6 +261,7 @@
       return;
     }
     wireShareBar();
+    wireHandoff();
     wireReadSignal();
   }
   init();
