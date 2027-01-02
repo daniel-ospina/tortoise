@@ -616,9 +616,10 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
                 await t
         assert len(calls) == 1
         # The cohort cap is an unbounded await: it must sit on the gate lane, never
-        # on the 1-worker capture-CPU lane that windowing needs (#18011 R4).
-        assert calls[0].startswith("tortoise-capture-gate"), calls
-        assert not calls[0].startswith("tortoise-capture-cpu")
+        # on the gate-read pool or the 1-worker capture-CPU lane that windowing needs
+        # (#18011 R4). The trailing underscore pins the exact executor: the gate-read
+        # pool's `tortoise-capture-gate-read_*` threads do not match.
+        assert calls[0].startswith("tortoise-capture-gate_"), calls
         assert not ha._GATE_FLIGHTS.get(asyncio.get_running_loop())
 
     asyncio.run(_run_cohort())
@@ -1152,14 +1153,19 @@ def test_new_single_flight_seams_key_isolation_and_branches(
                     ALLOWANCE_KEYS["capture_extraction"]: 500_000}
 
         monkeypatch.setattr(ha, "_carry_allowances", _fake_carry)
-        t1 = asyncio.create_task(
-            ha._carry_allowances_off_loop({"org_id": "org-reg"}, "sessions"))
-        t2 = asyncio.create_task(
-            ha._carry_allowances_off_loop({"org_id": "org-reg"}, "sessions"))
+        # Distinct caller-local fields: if the coalesced registry probe forwarded
+        # the leader's full dictionary instead of the org-only probe, `calls[0]`
+        # would carry them and the equality below would fail.
+        org_a = {"org_id": "org-reg", "graph_id": "g-reg-a", "actor_user_id": "user-reg-a"}
+        org_b = {"org_id": "org-reg", "graph_id": "g-reg-b", "actor_user_id": "user-reg-b"}
+        t1 = asyncio.create_task(ha._carry_allowances_off_loop(org_a, "sessions"))
+        t2 = asyncio.create_task(ha._carry_allowances_off_loop(org_b, "sessions"))
         assert await asyncio.to_thread(gate.wait, 5.0)
         release.set()
         a, b = await asyncio.gather(t1, t2)
         assert len(calls) == 1 and calls[0]["org"] == {"org_id": "org-reg"}
+        assert a["graph_id"] == "g-reg-a" and a["actor_user_id"] == "user-reg-a"
+        assert b["graph_id"] == "g-reg-b" and b["actor_user_id"] == "user-reg-b"
         assert a[ALLOWANCE_KEYS["graph_storage"]] == 75
         assert b[ALLOWANCE_KEYS["capture_extraction"]] == 500_000
         assert a[CARRIED_MARKER_KEY] is True and b[CARRIED_MARKER_KEY] is True
