@@ -7,6 +7,7 @@ continue on every successful action, including after setup has completed.
 from __future__ import annotations
 
 import os
+import threading
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault(
@@ -127,7 +128,19 @@ async def test_workspace_use_does_not_require_an_agent(monkeypatch, emitted, edg
 
     node = {"status": "active", "fork": None}
     sdk = SimpleNamespace(_get_proj=lambda: object(), close=lambda: None)
-    monkeypatch.setattr(hosted_api, "_org_sdk", lambda org_id: sdk)
+    request_thread = threading.get_ident()
+
+    def resolve(org_id):
+        assert threading.get_ident() != request_thread
+        return "moved"
+
+    def construct(org_id, moved):
+        assert threading.get_ident() == request_thread
+        assert (org_id, moved) == (ORG, "moved")
+        return sdk
+
+    monkeypatch.setattr(hosted_api, "_org_default_namespace", resolve)
+    monkeypatch.setattr(hosted_api, "_org_sdk_from_name", construct)
     monkeypatch.setattr(onboarding_state, "read_onboarding_node", lambda *args: node)
 
     def complete(org_id, *, sdk):

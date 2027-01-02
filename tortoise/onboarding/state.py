@@ -102,7 +102,7 @@ SET_ONCE = "set-once"         # compact: first write wins, changed → 409
 #: ⛔ **OVERRIDES:** the fork's server-side set-once rule
 #: (``PER_KEY_SEMANTICS['fork']``
 #: = SET_ONCE, first write wins, changed → 409) — a permanent answer is too
-#: costly for a question that changes one checklist item (``_LEGACY_GATE_SELF`` vs
+#: costly for a question that changes one checklist item (``_GATE_SELF`` vs
 #: ``_GATE_BUILD`` differ by the single ``decide-completed`` step). Owner
 #: decision 2026-11-30, recorded on #14907.
 CHANGEABLE_WHILE_OPEN = "changeable-while-open"
@@ -132,13 +132,13 @@ PER_KEY_SEMANTICS.update({
     "member_progress": MAP_MERGE,
 })
 
-# gate definitions (epic plan §2 WF-4, scope pin 12) — compact-first
+# Historical gates for recomputation and repair before verified use (#17705).
 # #3913 (owner ruling 2026-09-20): the build fork completes on the two acts
 # the server OBSERVES — a harness reached the server (harness-connected) and
 # a first point was filed (first-points-filed). `catalog-presented` is no
 # longer required (the id stays accepted on the checkpoint allowlist so
 # existing orgs' completed_steps remain valid — no data migration).
-_LEGACY_GATE_SELF: frozenset[str] = frozenset({
+_GATE_SELF: frozenset[str] = frozenset({
     "team-named", "harness-connected", "first-points-filed", "decide-completed",
 })
 _GATE_BUILD: frozenset[str] = frozenset({
@@ -148,7 +148,7 @@ _GATE_COMPACT: frozenset[str] = frozenset({
     "harness-connected", "first-points-filed",
 })
 _GATES: dict[str, frozenset[str]] = {
-    FORK_SELF: _LEGACY_GATE_SELF,
+    FORK_SELF: _GATE_SELF,
     FORK_BUILD: _GATE_BUILD,
 }
 
@@ -256,7 +256,7 @@ def completion_gate_satisfied(completed_steps: Iterable[str],
     elif fork_unsure_at:
         return False
     else:
-        required = _LEGACY_GATE_SELF  # J6 read-time default
+        required = _GATE_SELF  # J6 read-time default
     return required <= done
 
 
@@ -990,7 +990,7 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
     (``PER_KEY_SEMANTICS['fork']`` = SET_ONCE: first write wins, changed → 409).
     Owner
     decision 2026-11-30: a permanent answer is too costly for a question that
-    changes ONE checklist item — ``_LEGACY_GATE_SELF`` and ``_GATE_BUILD`` differ by
+    changes ONE checklist item — ``_GATE_SELF`` and ``_GATE_BUILD`` differ by
     the single ``decide-completed`` step — so the answer stays changeable while
     setup is unfinished **and it did not INHERIT its fork** (see the ``compact``
     paragraph at the end of this docstring: a compact org is never asked the
@@ -1004,7 +1004,7 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
     is final.
 
     ⛔ WHAT AN OPEN ORGANIZATION'S CHANGE CAN DO — stated exactly, because the
-    first cut of this docstring overstated it: ``_GATE_BUILD`` ⊆ ``_LEGACY_GATE_SELF``
+    first cut of this docstring overstated it: ``_GATE_BUILD`` ⊆ ``_GATE_SELF``
     (they differ by ``decide-completed``), so an ``active`` org CAN already hold
     every step the OTHER fork requires, and the checkpoint's post-write gate eval
     (``_maybe_apply_completion``, which runs for a fork write) then flips it to

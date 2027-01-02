@@ -60628,7 +60628,7 @@ def _maybe_apply_completion(org_id: str, *, sdk=None) -> bool:
         ``_maybe_file_harness_connected`` under ``if _credential_is_agent(org)
         and not org.get("graph_id")``, so ANY key carrying a ``graph_id`` skips
         it — and ``_maybe_file_harness_connected`` is itself a caller of this
-        function (``_maybe_apply_completion(org_id)`` inside it);
+        function through ``_record_first_use`` with the listed graph's SDK;
       * the remaining callers do NOT skip: ``_update_onboarding_state``,
         ``patch_onboarding_state``, ``onboarding_checkpoint``,
         ``_run_onboarding_seed`` and ``_run_starter_seed`` all call it
@@ -60708,9 +60708,7 @@ def _record_first_use(proj, org_id: str, source: str, *, legacy: bool,
 
 async def _observe_workspace_use(org_id: str, capability: str, *, surface: str = "dashboard") -> None:
     """Dashboard writes and integration callbacks have an authenticated workspace."""
-    def observe():
-        capability_used(org_id, capability, surface)
-        sdk = _org_sdk(org_id)
+    def observe(sdk):
         try:
             legacy = bool(_get_onboarding_state(org_id).get("onboarding_complete"))
             proj = sdk._get_proj()
@@ -60723,7 +60721,12 @@ async def _observe_workspace_use(org_id: str, capability: str, *, surface: str =
             sdk.close()
 
     try:
-        await _run_off_loop(_ONBOARDING_WRITE_EXECUTOR, observe)
+        capability_used(org_id, capability, surface)
+        # Resolve off loop, construct in the request context, and let the
+        # worker own the handle until the graph writes finish (#7500).
+        moved = await _run_off_loop(_ONBOARDING_WRITE_EXECUTOR, _org_default_namespace, org_id)
+        sdk = _org_sdk_from_name(org_id, moved)
+        await _run_off_loop(_ONBOARDING_WRITE_EXECUTOR, observe, sdk)
     except Exception:
         _logger.warning("Workspace usage observation failed after commit", exc_info=True)
 
@@ -60771,13 +60774,8 @@ def _maybe_file_harness_connected(org_id: str) -> None:
         # Skip, loudly — the caller's point write is never touched by this
         # function.
         #
-        # Scope of the no-mint claim: it covers THIS step write's own graph
-        # selection, which never constructs an org namespace. It does NOT
-        # cover the completion gate below — `_maybe_apply_completion` opens
-        # the org DEFAULT projection via `_org_proj(org_id)` (canonical
-        # `org_{org_id}`), whose constructor materializes that name by design.
-        # That is the pre-existing #3670 legacy-name gap, a separate
-        # behaviour, not a step-write mint, and out of scope here.
+        # Reuse this handle for completion so legacy workspaces keep all
+        # evidence on the same graph and never mint a second graph.
         _sdk = _open_org_graph_sdk(org_id)
         if _sdk is None:
             _logger.warning(

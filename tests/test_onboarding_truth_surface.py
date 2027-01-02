@@ -690,7 +690,8 @@ def _stub_create_point_path(monkeypatch, *, opener=None, listed=None):
         lambda org, res, *, sdk=None, slot_credit=0, truth_carried=False: None)
     monkeypatch.setattr(ha, "_get_onboarding_state", lambda oid: {})
     monkeypatch.setattr(ha, "_org_proj", lambda oid: object())
-    monkeypatch.setattr(ha, "_maybe_apply_completion", lambda oid: False)
+    monkeypatch.setattr(ha._os, "read_onboarding_node", lambda *a: {"status": "active"})
+    monkeypatch.setattr(ha, "_maybe_apply_completion", lambda oid, *, sdk: False)
     monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **k: None)
     monkeypatch.setattr(ha, "_record_write_op", lambda org: None)
 
@@ -789,16 +790,8 @@ def _stub_mintable_org_graph(monkeypatch, *, listed=(), org_id: str = "org-truth
         ``graph_name`` (and a ``.db.list_graphs()``, so a restored
         ``_graph_available`` pre-check works through it).
 
-    A mint is therefore VISIBLE in ``state``: that is what makes the
-    no-mint assertions non-vacuous — the unlisted case asserts the listing is
-    UNCHANGED, and the legacy case asserts the completion gate's canonical
-    ``org_{org_id}`` DOES appear. ``_maybe_apply_completion`` is left REAL
-    (not stubbed) so the completion gate's own ``_org_proj`` open — and thus
-    its canonical-name materialization — is observable too. Stubbing
-    ``_graph_available`` to ``True`` (removing the pre-check's
-    materialization), stubbing ``_maybe_apply_completion``, or handing the
-    helper a fabricated opener would remove one of these observables, which
-    is why the tests must not do any of them.
+    Keep the real completion check. Both it and the step writes must use
+    the same listed graph, including when only the legacy name exists.
 
     An embedded temp DB cannot be used here: under ``TORTOISE_TEST_MODE=1``
     the #1647 class-level URI redirect rewrites an explicit embedded path to
@@ -887,6 +880,10 @@ def _stub_mintable_org_graph(monkeypatch, *, listed=(), org_id: str = "org-truth
         return {"created": True}
 
     monkeypatch.setattr(ha._os, "write_completed_step", _writer)
+    monkeypatch.setattr(ha._os, "read_onboarding_node", lambda *a: {"status": "active"})
+    monkeypatch.setattr(ha._os, "completed_steps", lambda *a: steps)
+    monkeypatch.setattr(ha._os, "write_status",
+                        lambda proj, oid, status: written.append((proj.graph_name, status)))
 
     async def _noop(*a, **k):
         return None
@@ -910,12 +907,11 @@ def _post_point_request(credential):
         app.dependency_overrides.clear()
 
 
+_AGENT_SAVE_STEPS = ["harness-connected", "first-points-filed", "first-use-observed"]
+
+
 class TestAgentRestWriteFilesHarnessConnected:
-    """RED mutation: drop the ``_credential_is_agent`` gate on the
-    ``create_point`` auto-file → the session case files the step → the 'no
-    step for a session write' assertion fails.
-    GREEN: the agent-credentialed REST write (the legitimate form) files the
-    step."""
+    """A real save counts on either path. Only an agent proves a connection."""
 
     def _post_point(self, monkeypatch, credential, *, opener=None,
                     listed=None):
@@ -927,15 +923,15 @@ class TestAgentRestWriteFilesHarnessConnected:
     def test_agent_credentialed_rest_write_files_the_step(self, monkeypatch):
         r, steps, opens, _written = self._post_point(monkeypatch, _AGENT)
         assert r.status_code == 200, r.text
-        assert steps == ["harness-connected"]
+        assert steps == _AGENT_SAVE_STEPS
         assert _our_opens(opens) == []  # never `_make_sdk` — no unobserved graph minted
 
-    def test_session_credentialed_rest_write_files_nothing(self, monkeypatch):
+    def test_session_credentialed_rest_write_credits_memory_without_an_agent(self, monkeypatch):
         """The dashboard's own first-party write must NOT manufacture a
         connection the user never made (#3670 design constraint)."""
         r, steps, _opens, _written = self._post_point(monkeypatch, _SESSION)
         assert r.status_code == 200, r.text
-        assert steps == []
+        assert steps == ["first-points-filed", "first-use-observed"]
 
     def test_unobserved_org_graph_files_no_step_and_never_mints(
             self, monkeypatch):
@@ -974,41 +970,16 @@ class TestAgentRestWriteFilesHarnessConnected:
         assert "org_org-truth" not in state, state
         assert set(state) == before, (before, state)
 
-    def test_legacy_org_graph_gets_the_step_and_completion_opens_canonical(
-            self, monkeypatch):
-        """For a legacy ``team_{org_id}`` org the auto-file writes through the
-        LISTED legacy name — the SAME selection ``_get_onboarding_projection``
-        reads through — and files the step NOWHERE ELSE.
-
-        It does NOT claim ``org_{org_id}`` is never created: the completion
-        gate that follows (``_maybe_apply_completion`` → ``_org_proj`` →
-        ``_make_sdk(namespace=org_id)``) opens the org-DEFAULT projection BY
-        DESIGN, so its constructor materializes the canonical
-        ``org_{org_id}``. That is a pre-existing, separate behaviour (#3670's
-        legacy-name gap), not a step-write mint, so this test PINS it — the
-        gate is left REAL, not stubbed. Stubbing it would make the mint
-        invisible and let a step-write regression pass for the wrong reason.
-
-        RED mutations: (a) restore the ``_graph_available`` pre-check → it
-        mints ``org_org-truth`` BEFORE the opener, which ``_open_org_graph_sdk``
-        (org_ first) then prefers, so the step lands in the minted graph and
-        not ``team_org-truth``; (b) revert the opener to a bare
-        ``_make_sdk(namespace=org_id)`` → the same two failures."""
-        steps, written, state, opens = _stub_mintable_org_graph(
-            monkeypatch, listed=["team_org-truth"])
+    def test_legacy_graph_gets_both_steps_and_completion_without_minting(self, monkeypatch):
+        """Opening a second graph for completion would leave the real one active."""
+        legacy = "team_org-truth"
+        steps, written, state, opens = _stub_mintable_org_graph(monkeypatch, listed=[legacy])
         r = _post_point_request(_AGENT)
         assert r.status_code == 200, r.text
-        # the REAL opener selected the LISTED legacy name first; the REAL
-        # completion gate then opened the org DEFAULT projection.
-        # Scoped to this org's opens — background sweep traffic otherwise
-        # appends unrelated graph opens (see `_our_opens`).
-        assert _our_opens(opens) == [(None, "team_org-truth"), ("org-truth", None)], opens
-        assert steps == ["harness-connected"]
-        # (a) the step landed in the legacy graph — and nowhere else
-        assert written == [("team_org-truth", "harness-connected")], written
-        # (b) the completion gate's open materialized the canonical name
-        # (pinned, not stubbed away: see the helper docstring).
-        assert state == {"team_org-truth", "org_org-truth"}, state
+        assert _our_opens(opens) == [(None, legacy)]
+        assert steps == _AGENT_SAVE_STEPS
+        assert written == [(legacy, step) for step in [*_AGENT_SAVE_STEPS, "complete"]]
+        assert state == {legacy}
 
     def test_graph_bound_agent_write_files_no_org_level_step(
             self, monkeypatch):
@@ -1040,12 +1011,15 @@ class TestAgentRestWriteFilesHarnessConnected:
         assert "graph_id" not in org_wide
         r_wide, steps_wide, _o, _w = self._post_point(monkeypatch, org_wide)
         assert r_wide.status_code == 200, r_wide.text
-        assert steps_wide == ["harness-connected"]
-        # the graph-bound write files NO org-level step, but the point lands
+        assert steps_wide == _AGENT_SAVE_STEPS
+        # A scoped save remains measurable without a cross-graph write.
+        usage = []
+        monkeypatch.setattr(ha, "capability_used", lambda *args: usage.append(args))
         r, steps, _o2, _w2 = self._post_point(monkeypatch, scoped)
         assert r.status_code == 200, r.text
         assert r.json()["id"] == "p-truth"
         assert steps == []
+        assert usage == [(scoped["org_id"], "memory_capture", "api")]
 
 
 class TestHarnessConnectedOpenerSelection:
@@ -1076,8 +1050,8 @@ class TestHarnessConnectedOpenerSelection:
         assert _our_opens(opens) == [expected], (
             f"opener selection for listed={listed}: {opens}")
         # …and the step was written through THAT handle's projection
-        assert written == [(expected, "harness-connected")], written
-        assert steps == ["harness-connected"]
+        assert written == [(expected, step) for step in _AGENT_SAVE_STEPS], written
+        assert steps == _AGENT_SAVE_STEPS
 
 
 def test_install_probe_server_owned_keys_are_derived_from_the_registry():
