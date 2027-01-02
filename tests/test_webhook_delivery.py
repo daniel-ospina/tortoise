@@ -1364,3 +1364,23 @@ def test_a_batch_below_one_delivers_nothing_instead_of_clamping_to_one(sdk_facto
     assert summary["delivered"] == 1, summary
     assert summary["more_pending"] == 1, summary
     assert [json.loads(c[1])["event"]["seq"] for c in transport.calls] == [1]
+
+
+def test_passive_support_rows_never_dispatch_or_block_later_writes(sdk_factory):
+    from tortoise import event_store
+
+    proj = _seed(sdk_factory, n=0)._get_proj()
+    url = "https://hooks.example.com/cb"
+    kind = "CommitmentSupportMoved"
+    with pytest.raises(ValueError, match="unknown event type"):
+        wd.create_subscription(proj, url=url, types=[kind])
+    sub = wd.create_subscription(proj, url=url)
+    transport = FakeTransport()
+    for event_type in (kind, "PointAdded"):
+        event_store.append_event(proj, event_store.next_seq(proj), event_type,
+                                 {"id": "a"}, event_type)
+    result = wd.dispatch_pending(proj, transport=transport, batch=1)
+    assert not transport.calls and not result["delivered"] and not result["failed"]
+    assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == 1
+    wd.dispatch_pending(proj, transport=transport, batch=1)
+    assert [headers["X-Tortoise-Event"] for _, _, headers in transport.calls] == ["PointAdded"]

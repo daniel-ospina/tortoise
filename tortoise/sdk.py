@@ -21925,6 +21925,20 @@ class TortoiseSDK:
         # per process, so steady-state polls are read-only. Best-effort — a
         # purge failure never blocks the poll.
         self._maybe_purge_events(proj)
+        from .ep_visibility import (
+            is_id_visible,
+            is_operator_payload,
+            operator_visible_endpoints,
+            resolve_visible_ids,
+            strip_internal_ep_props,
+        )
+        from .shared_state.events import POLL_ONLY_EVENT_TYPES
+        from .support_drift import can_read_global_support
+
+        # A global score depends on historical inputs we cannot authorize
+        # from today's menu. Even a space-only restriction must hide the row.
+        exclude = () if can_read_global_support() else tuple(POLL_ONLY_EVENT_TYPES)
+
         # #9208: THIS graph's change-feed write was REFUSED or lost, so a short
         # page cannot be told from a quiet stream. Refusing to answer is the
         # whole point of the named degraded state: the alternative is returning
@@ -21938,7 +21952,7 @@ class TortoiseSDK:
         # that has no one to acknowledge it) and let `:GraphEvent` grow
         # unbounded on a graph nobody can poll. The purge cannot change the
         # answer: it is `try`-wrapped and never raises.
-        state = degraded(proj)
+        state = degraded(proj, scoped=bool(exclude))
         if state is not None:
             # ⚠️ THE REMEDY IS ADDRESSED TO THE OPERATOR, NOT TO THIS CALLER
             # (#9208 review): the recipient here is an HTTP client, and the
@@ -22008,22 +22022,19 @@ class TortoiseSDK:
                 # a cursor below it was purged/compacted → expired (410). Works
                 # even when the graph is empty after a full purge.
                 rows = proj.g.query(
-                    "MATCH (m:GraphEventMeta) RETURN m.first_seq"
+                    "MATCH (m:GraphEventMeta) RETURN CASE WHEN $scoped "
+                    "THEN coalesce(m.scoped_expired_through, m.first_seq) ELSE m.first_seq END",
+                    params={"scoped": bool(exclude)},
                 ).result_set
                 first_seq = rows[0][0] if rows and rows[0][0] is not None else None
                 if first_seq is not None and after_seq < int(first_seq):
                     raise ValueError("cursor expired — replay from tail")
-        from .ep_visibility import (
-            is_id_visible,
-            is_operator_payload,
-            operator_visible_endpoints,
-            resolve_visible_ids,
-            strip_internal_ep_props,
-        )
+        def _page(after_seq):
+            return read_after(proj, after_seq, types=types, limit=limit, exclude_types=exclude)
 
         _vis = resolve_visible_ids()
         if _vis is None:
-            evs = read_after(proj, after_seq, types=types, limit=limit)
+            evs = _page(after_seq)
             last = evs[-1]["seq"] if evs else after_seq
             result: dict = {"events": evs, "next_cursor": self._encode_cursor(last)}
             if _change_feed_enabled():
@@ -22258,7 +22269,7 @@ class TortoiseSDK:
         scan_after = after_seq
         last = after_seq
         for _ in range(20):
-            batch = read_after(proj, scan_after, types=types, limit=limit)
+            batch = _page(scan_after)
             if not batch:
                 break
             batch_op_ids: list[str] = []
@@ -64576,14 +64587,22 @@ class TortoiseSDK:
             return self._dream_noop(resolved, max_hops)
         dreamer = self._get_dreamer()
         if resolved == "local":
-            return self._dream_local(dreamer, max_hops, stamp_dreamed_at,
-                                     budget, warm_start,
-                                     require_calibration=require_calibration)
-        if resolved == "stale-first":
-            return self._dream_stale_first(dreamer, max_hops, budget,
-                                           warm_start)
-        return self._dream_full(dreamer, max_hops, stamp_dreamed_at, budget,
-                                warm_start)
+            result = self._dream_local(dreamer, max_hops, stamp_dreamed_at,
+                                       budget, warm_start,
+                                       require_calibration=require_calibration)
+        elif resolved == "stale-first":
+            result = self._dream_stale_first(dreamer, max_hops, budget, warm_start)
+        else:
+            result = self._dream_full(dreamer, max_hops, stamp_dreamed_at, budget,
+                                      warm_start)
+        if getattr(dreamer, "_last_belief_write_count", 0):
+            from .support_drift import record_movements
+
+            record_movements(
+                self, dreamer, result,
+                publish=stamp_dreamed_at and result.get("converged_all", result.get("converged")),
+            )
+        return result
 
     def _resolve_dream_mode(self, mode: str | None, full: bool) -> str:
         """I1 precedence table (epic 903-C6 #1244).
@@ -65746,6 +65765,10 @@ class TortoiseSDK:
                     if row[0] not in seen_ids:
                         seen_ids.add(row[0])
                         written.append(row)
+            if written:
+                from .support_drift import invalidate_comparisons
+
+                invalidate_comparisons(proj)
             # #2884 D3: this full-precision mean is the last confidence
             # writer on the fast path (the EP flush already journaled its
             # 4-dp rounded mirror) — journal it too, or a rebuild loses the

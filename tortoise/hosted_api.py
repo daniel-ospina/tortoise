@@ -26412,8 +26412,10 @@ def _graph_event_types() -> list[str]:
     field rules types OUT, so the second arm has to be in it.
     """
     from tortoise.sdk import _GRAPH_EVENT_TYPES, _change_feed_enabled
+    from tortoise.shared_state.events import POLL_ONLY_EVENT_TYPES
 
-    types = set(_GRAPH_EVENT_TYPES)
+    # Derived comparisons go directly to the store, outside mutation replay.
+    types = set(_GRAPH_EVENT_TYPES) | POLL_ONLY_EVENT_TYPES
     # Read the SAME switch the emitter reads, so the two cannot diverge.
     if _change_feed_enabled():
         types.add("PointRevised")
@@ -26427,8 +26429,8 @@ def _belief_changes_reach_the_graph_store() -> bool:
     the emitter's own gate rather than assumed: `sdk._emit_event` admits a type on
     TWO paths — membership in `_GRAPH_EVENT_TYPES`, or `PointRevised` when the
     change feed is on — and ``ConfidenceChanged`` is in NEITHER, so no
-    `:GraphEvent` row of that type can exist (measured at this head: every product
-    `append_event(` call site is `sdk.py::_emit_event`'s gated arm). So
+    `:GraphEvent` row of that type can exist (the derived decision comparisons
+    have their own type). So
     `event_store.latest_for_node(..., "ConfidenceChanged", …)` has nothing to
     find on a real graph, and `/belief` must say that instead of letting a null
     `lastBeliefWrite` be read as "this belief never moved".

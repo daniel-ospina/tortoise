@@ -384,9 +384,9 @@ def _validated_types(types) -> list[str]:
         return []
     if isinstance(types, str):
         types = [t.strip() for t in types.split(",") if t.strip()]
-    from .shared_state.events import event_types
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES, event_types
 
-    registered = event_types()
+    registered = event_types().keys() - POLL_ONLY_EVENT_TYPES
     unknown = [t for t in types if t not in registered]
     if unknown:
         raise ValueError(f"unknown event type: {unknown[0]}")
@@ -1435,6 +1435,7 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
     ensure_subscription_schema(proj)
     from .crypto import decrypt_token_for
     from .event_store import MAX_PAGE, read_after
+    from .shared_state.events import POLL_ONLY_EVENT_TYPES
 
     tenant_for_secret = event_record.resolve_tenant_for_proj(proj)
     secret_org_id = tenant_for_secret[0] if tenant_for_secret else None
@@ -1468,6 +1469,23 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
         if len(events) >= page:
             summary["more_pending"] += 1
         if not events:
+            continue
+        # Wildcard subscriptions also read passive rows. Cross an all-passive
+        # page without a POST or receipt. On mixed pages only successful
+        # delivery may advance past a deliverable row (preserve retry order).
+        end_seq = events[-1]["seq"]
+        events = [e for e in events if e["type"] not in POLL_ONLY_EVENT_TYPES]
+        if not events:
+            try:
+                _run(proj,
+                     "MATCH (s:ContextSubscription {sub_id:$id}) "
+                     "WHERE s.cursor IS NULL OR s.cursor < $cursor SET s.cursor=$cursor",
+                     params={"id": sub["sub_id"], "cursor": end_seq})
+            except DirectCacheWriteRefused:
+                raise
+            except Exception as e:
+                logger.warning("webhook_delivery: cursor update failed for %s: %s",
+                               sub.get("sub_id"), redact_error(e))
             continue
         # #8099: the precomputed why-blocks for this page, read ONCE before the
         # delivery loop (one bounded graph read per page; no assembly, no EP).
