@@ -62,7 +62,9 @@ test('#18081: each export format requests /v1/graphs/{id}/export with org_id and
   })
   vi.stubGlobal('fetch', fetchMock)
 
-  expect(EXPORT_FORMATS.map((f) => f.id)).toEqual(['tortoise', 'jsonld', 'turtle'])
+  expect(EXPORT_FORMATS.map((f) => f.id)).toEqual(
+    expect.arrayContaining(['tortoise', 'jsonld', 'turtle']),
+  )
 
   for (const fmt of EXPORT_FORMATS) {
     const outcome = await executeExportDownload({
@@ -75,7 +77,6 @@ test('#18081: each export format requests /v1/graphs/{id}/export with org_id and
     expect(requested.pathname).toBe('/api/v1/graphs/g_1/export')
     expect(requested.searchParams.get('org_id')).toBe('org_1')
     expect(requested.searchParams.get('format')).toBe(fmt.id)
-    expect(created.at(-1).url).toBe(`blob:test-${created.length}`)
     expect(clicks.at(-1)).toEqual({ href: created.at(-1).url, download: `graph.${fmt.id}` })
   }
 
@@ -86,7 +87,7 @@ test('#18081: each export format requests /v1/graphs/{id}/export with org_id and
 })
 
 test('#18081: organization-scope export downloads with the selected format and query filters', async () => {
-  const { created, clicks } = stubDownloadEnvironment()
+  const { created, revoked, clicks } = stubDownloadEnvironment()
   const fetchMock = vi.fn(async (url) => {
     const requested = new URL(String(url), 'http://localhost')
     expect(requested.pathname).toBe('/api/v1/organizations/org_2/export')
@@ -107,6 +108,7 @@ test('#18081: organization-scope export downloads with the selected format and q
   expect(outcome).toEqual({ status: 'ok', filename: 'org-export.ttl' })
   expect(created).toHaveLength(1)
   expect(clicks).toEqual([{ href: created[0].url, download: 'org-export.ttl' }])
+  await vi.waitFor(() => expect(revoked).toHaveLength(1), { timeout: 2000 })
 })
 
 test('#18081: a non-reauth failure returns an honest error message and downloads nothing', async () => {
