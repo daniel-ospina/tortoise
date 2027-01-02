@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import json
 import logging
 import math
@@ -106,7 +107,7 @@ def _parse_iso(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)  # noqa: UP017
 
 
-def _notion_after_iso(moment: datetime) -> str:
+def _notion_timestamp_iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: UP017
 
 
@@ -137,9 +138,11 @@ def rich_text_to_markdown(rich_text: Any) -> str:
     for segment in rich_text:
         if not isinstance(segment, dict):
             continue
+        raw_text = segment.get("text")
+        text_data = raw_text if isinstance(raw_text, Mapping) else {}
         text = segment.get("plain_text")
         if text is None:
-            text = (segment.get("text") or {}).get("content") or ""
+            text = text_data.get("content") or ""
         text = str(text)
         if not text:
             continue
@@ -155,7 +158,7 @@ def rich_text_to_markdown(rich_text: Any) -> str:
                 text = f"~~{text}~~"
         href = segment.get("href")
         if not href:
-            link = (segment.get("text") or {}).get("link")
+            link = text_data.get("link")
             if isinstance(link, dict):
                 href = link.get("url")
         if href:
@@ -171,9 +174,11 @@ def _plain_text(rich_text: Any) -> str:
     for segment in rich_text:
         if not isinstance(segment, dict):
             continue
+        raw_text = segment.get("text")
+        text_data = raw_text if isinstance(raw_text, Mapping) else {}
         text = segment.get("plain_text")
         if text is None:
-            text = (segment.get("text") or {}).get("content") or ""
+            text = text_data.get("content") or ""
         out.append(str(text))
     return "".join(out)
 
@@ -412,13 +417,15 @@ def _property_value_markdown(prop: Mapping[str, Any]) -> str:
     value = prop.get(ptype)
     if value is None:
         return ""
+    if ptype in ("multi_select", "people", "relation", "files") and not isinstance(value, list):
+        return ""
     if ptype in ("rich_text", "title"):
         return rich_text_to_markdown(value)
     if ptype in ("select", "status"):
-        return str((value or {}).get("name") or "")
+        return str(value.get("name") or "") if isinstance(value, Mapping) else ""
     if ptype == "multi_select":
         return ", ".join(
-            str((opt or {}).get("name") or "") for opt in (value or []))
+            str(opt.get("name") or "") for opt in value if isinstance(opt, Mapping))
     if ptype == "number":
         return str(value)
     if ptype == "checkbox":
@@ -431,18 +438,18 @@ def _property_value_markdown(prop: Mapping[str, Any]) -> str:
         return f"{start} → {end}" if start and end else start
     if ptype == "people":
         names = []
-        for person in (value or []):
+        for person in value:
             if isinstance(person, Mapping):
                 names.append(str(person.get("name") or person.get("id") or ""))
         return ", ".join(n for n in names if n)
     if ptype in ("url", "email", "phone_number"):
         return str(value)
     if ptype == "relation":
-        ids = [str((rel or {}).get("id") or "") for rel in (value or [])
+        ids = [str(rel.get("id") or "") for rel in value
                if isinstance(rel, Mapping)]
         return ", ".join(i for i in ids if i)
     if ptype == "files":
-        names = [str((f or {}).get("name") or "") for f in (value or [])
+        names = [str(f.get("name") or "") for f in value
                  if isinstance(f, Mapping)]
         return ", ".join(n for n in names if n)
     if ptype in ("formula", "rollup"):
@@ -453,7 +460,10 @@ def _property_value_markdown(prop: Mapping[str, Any]) -> str:
             return ""
         if value.get("type") == "array":
             parts = []
-            for item in (value.get("array") or []):
+            items = value.get("array")
+            if not isinstance(items, list):
+                return ""
+            for item in items:
                 if not isinstance(item, Mapping):
                     continue
                 itype = str(item.get("type") or "")
@@ -618,7 +628,6 @@ class NotionConnector:
         self.api_base = str(api_base or _NOTION_API_BASE).rstrip("/")
         self.notion_version = str(notion_version or _NOTION_VERSION)
         self.cursor = cfg.get("cursor") if isinstance(cfg.get("cursor"), (Mapping, str)) else None
-        self.api = api
         self._sleep = sleep_fn or time.sleep
         self._children_cache: dict[str, list[dict]] = {}
         # Set when any discovery leg could not be walked to completion (the
@@ -701,7 +710,7 @@ class NotionConnector:
                     attempt += 1
                     continue
                 raise NotionAPIError(f"notion api http {status}", status=status) from None
-            except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+            except (urllib.error.URLError, OSError, json.JSONDecodeError, http.client.HTTPException) as exc:
                 if attempt < self.max_retries:
                     wait = min(2.0 ** attempt, _TRANSPORT_BACKOFF_CAP_SECONDS)
                     logger.warning(
@@ -827,7 +836,7 @@ class NotionConnector:
         edited_dt = _parse_iso(item.get("last_edited_time"))
         if edited_dt is None:
             return True
-        return edited_dt > since_dt
+        return edited_dt >= since_dt
 
     # ── Discovery ───────────────────────────────────────────────────
 
@@ -870,7 +879,7 @@ class NotionConnector:
         if since_dt is not None:
             payload["filter"] = {
                 "timestamp": "last_edited_time",
-                "last_edited_time": {"after": _notion_after_iso(since_dt)},
+                "last_edited_time": {"on_or_after": _notion_timestamp_iso(since_dt)},
             }
         entries: list[dict] = []
         satisfied = False
@@ -937,7 +946,7 @@ class NotionConnector:
         return ids
 
     def _page_candidates(self, since_dt: datetime | None) -> list[tuple[dict, str]]:
-        """Pages + database items edited after ``since_dt``, deduped by page id."""
+        """Pages + database items edited at or after ``since_dt``, deduped by page id."""
         candidates: list[tuple[dict, str]] = []
         seen: set[str] = set()
 
@@ -1065,7 +1074,7 @@ class NotionConnector:
         return title, content, full_text
 
     def collect(self) -> tuple[list[CollectedPage], str | None]:
-        """Collect every page/item newer than the cursor, plus the newest edit."""
+        """Collect every page/item at or after the cursor, plus the newest edit."""
         if not self.api_key:
             return [], None
         self._children_cache = {}
@@ -1108,7 +1117,7 @@ class NotionConnector:
         if not isinstance(url, str) or not url:
             url = f"https://www.notion.so/{page_id.replace('-', '')}"
         parent_ref = _page_parent_ref(page)
-        source = f"notion:{parent_ref}" if parent_ref else "notion:"
+        source = f"notion:{parent_ref}" if parent_ref else f"notion:page:{page_id}"
         # #8010: the stored `object` is capped at 200 chars for display, but the
         # version digest must hash the FULL text — a body edit past char 200 (or
         # past the stored-content truncation bound) has to move the :Source

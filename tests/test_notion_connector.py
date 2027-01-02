@@ -11,6 +11,7 @@ monkeypatched ``urllib.request.urlopen``.
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
@@ -27,6 +28,9 @@ from tortoise.connectors.notion import (
     NotionConnector,
     NotionRateLimitError,
     NotionSyncAdapter,
+    _notion_timestamp_iso,
+    _page_title,
+    _property_value_markdown,
     blocks_to_markdown,
     rich_text_to_markdown,
 )
@@ -280,10 +284,10 @@ def test_search_pagination_follows_next_cursor() -> None:
     assert search_calls[1][2]["start_cursor"] == "cursor-2"
 
 
-def test_incremental_cursor_stops_at_last_edited_time() -> None:
+def test_incremental_cursor_includes_last_edited_time() -> None:
     cursor_iso = "2027-01-02T10:00:00.000Z"
     newer = "2027-01-02T12:00:00.000Z"
-    boundary = "2027-01-02T10:00:00.000Z"   # == cursor → not newer
+    boundary = cursor_iso
     older = "2027-01-02T09:00:00.000Z"
     fake = _FakeNotion({
         ("POST", "/search"): _search_response([
@@ -292,9 +296,10 @@ def test_incremental_cursor_stops_at_last_edited_time() -> None:
             _page("old-page", "Old", older),
         ]),
         ("GET", "/blocks/new-page/children"): _block_children_response([_para("Fresh")]),
+        ("GET", "/blocks/boundary-page/children"): _block_children_response([]),
     }, cursor={"lastEditedTime": cursor_iso})
     events = fake.poll()
-    assert [e["eventId"] for e in events] == ["notion-page-new-page"]
+    assert [e["eventId"] for e in events] == ["notion-page-new-page", "notion-page-boundary-page"]
     # poll() is a pure read: it must NOT advance the cursor (ingest owns the
     # advance, after gate + apply succeed).
     assert fake.cursor == {"lastEditedTime": cursor_iso}
@@ -314,8 +319,7 @@ def test_ingest_advances_cursor_after_apply_only() -> None:
     }, cursor={"lastEditedTime": cursor_iso})
     assert fake.ingest(_Proj()) == 1
     assert fake.cursor == {"lastEditedTime": newer}
-    # With the advanced cursor the same search response is now filtered out.
-    assert fake.poll() == []
+    assert [event["eventId"] for event in fake.poll()] == ["notion-page-new-page"]
 
 
 class _RefusingProj:
@@ -665,6 +669,30 @@ def test_database_entries_emit_database_entry_kind_with_legacy_fallback() -> Non
         b for (m, p, b) in fake.calls if p == "/data_sources/db-1/query")
     assert "filter" in first_query_body
     assert first_query_body["filter"]["timestamp"] == "last_edited_time"
+
+
+@pytest.mark.parametrize("endpoint", ["data_sources", "databases"])
+def test_database_query_uses_inclusive_edit_timestamp(endpoint: str) -> None:
+    since_dt = datetime(2027, 1, 1, tzinfo=UTC)
+    query_path = f"/{endpoint}/db-1/query"
+    routes = {("POST", query_path): _search_response([])}
+    if endpoint == "databases":
+        routes[("POST", "/data_sources/db-1/query")] = NotionAPIError(
+            "not found", status=404,
+        )
+    fake = _FakeNotion(routes, database_ids=["db-1"])
+
+    fake._query_database_entries("db-1", since_dt)
+
+    payload, = [
+        body for method, path, body in fake.calls
+        if method == "POST" and path == query_path
+    ]
+    assert payload["filter"] == {
+        "timestamp": "last_edited_time",
+        "last_edited_time": {"on_or_after": _notion_timestamp_iso(since_dt)},
+    }
+    assert "after" not in payload["filter"]["last_edited_time"]
 
 
 def test_database_id_resolves_to_its_data_sources() -> None:
@@ -1670,3 +1698,63 @@ def test_adapter_content_stable_for_signed_file_url_rotation() -> None:
     a = poll_with("aaa111")
     b = poll_with("bbb222")
     assert a.items[0].content == b.items[0].content
+
+
+def test_workspace_root_pages_have_distinct_source_keys() -> None:
+    conn = NotionConnector(allow_env=False)
+    for page_id in ("first", "second"):
+        event = conn._page_to_event(
+            {"id": page_id, "parent": {"type": "workspace", "workspace": True}},
+            title="Root page",
+            content="",
+            source_kind=NOTION_SOURCE_KIND_PAGE,
+        )
+        assert event["source"] == f"notion:page:{page_id}"
+
+
+@pytest.mark.parametrize("kind", ["select", "status", "multi_select", "people", "relation", "files"])
+def test_malformed_property_value_is_ignored(kind: str) -> None:
+    assert _property_value_markdown({"type": kind, kind: 17}) == ""
+
+
+@pytest.mark.parametrize("kind", ["formula", "rollup"])
+def test_malformed_array_property_value_is_ignored(kind: str) -> None:
+    assert _property_value_markdown(
+        {"type": kind, kind: {"type": "array", "array": 17}},
+    ) == ""
+
+
+def test_malformed_rich_text_segment_is_ignored() -> None:
+    assert rich_text_to_markdown([{"text": 17}]) == ""
+    assert _page_title({
+        "properties": {"title": {"type": "title", "title": [{"text": 17}]}},
+    }) == ""
+
+
+def test_multi_select_skips_malformed_entries() -> None:
+    assert _property_value_markdown({
+        "type": "multi_select",
+        "multi_select": [17, {"name": "Valid"}],
+    }) == "Valid"
+
+
+@pytest.mark.parametrize("error", [http.client.IncompleteRead(b"partial"), http.client.BadStatusLine("")])
+def test_http_protocol_error_retries_and_surfaces_as_notion_error(monkeypatch, error) -> None:
+    sleeps: list[float] = []
+
+    def fail_request(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_request)
+    conn = NotionConnector(config={"api_key": "test", "max_retries": 2}, allow_env=False,
+                           sleep_fn=sleeps.append)
+    with pytest.raises(NotionAPIError, match=type(error).__name__):
+        conn._request("GET", "/pages/x")
+    assert sleeps == [1.0, 2.0]
+
+
+def test_constructor_still_accepts_legacy_api_parameter() -> None:
+    sentinel = object()
+    conn = NotionConnector(api=sentinel, allow_env=False)
+    assert conn.api_base
+    assert not any(value is sentinel for value in vars(conn).values())
