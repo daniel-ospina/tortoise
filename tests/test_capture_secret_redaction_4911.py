@@ -242,8 +242,7 @@ def test_every_secret_rule_hint_is_necessary(monkeypatch):
     assert len(shapes) == len(hint_table)
     for shape, hints in zip(shapes, hint_table, strict=True):
         kind, _, _ = shape
-        if not hints:
-            continue
+        assert hints, kind
         with monkeypatch.context() as patch:
             # Isolate the rule so another rule of the same kind cannot mask a miss.
             patch.setattr(security, "_SECRET_SHAPES", (shape,))
