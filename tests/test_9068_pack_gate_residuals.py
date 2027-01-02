@@ -32,7 +32,8 @@ cardinality, because a count is the part that goes stale:
 * the connector folds that write into a JOURNAL-LESS projection, where the cache
   is the store (#9068) — `connectors/github.py`'s `ingest` and
   `_fold_webhook_event`, `connectors/linear.py`'s `ingest`,
-  `connectors/notion.py`'s `ingest` (#18082), and `connectors/slack.py`'s
+  `connectors/notion.py`'s `ingest` (#18082), `connectors/trello.py`'s
+  `ingest` (#18052), and `connectors/slack.py`'s
   `ingest` and `_fold_webhook_event`, each through the shared
   `connectors._gate_kinds` helper.
 
@@ -525,6 +526,8 @@ _DOORS: frozenset[str] = frozenset({
     "tortoise/connectors/linear.py:LinearConnector.ingest",
     # #18082: the Notion connector's manifest/pipeline fold (gate before apply).
     "tortoise/connectors/notion.py:NotionConnector.ingest",
+    # #18052: the Trello connector's manifest/pipeline fold (gate before apply).
+    "tortoise/connectors/trello.py:TrelloConnector.ingest",
     "tortoise/connectors/slack.py:SlackConnector._fold_webhook_event",
     "tortoise/connectors/slack.py:SlackConnector.ingest",
     "tortoise/hosted_api.py:commit_session",

@@ -67264,8 +67264,9 @@ async def connect_trello_connector(
     Agent-addressable enable path (#3540): one call validates the token against
     Trello, stores ``{api_key, token}`` encrypted on the connector row, and
     leaves EXACTLY ONE row for (org, 'trello') — a repeat connect rotates that
-    row's credential/config in place and clears the cursor so the new
-    credential/board selection starts a fresh sync.
+    row's credential/config in place. A same-scope rotation (same graph, board
+    selection, admission scope and logical source key) keeps the cursor as the
+    deletion baseline; a scope change clears it and starts a fresh sync.
 
     ``graph_id`` defaults to the caller org's graph (body ``graph_id`` >
     ``org.graph_id`` > ``org.default_graph_id``); 422 when none resolves,
