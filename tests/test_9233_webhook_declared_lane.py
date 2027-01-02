@@ -1088,20 +1088,83 @@ def _handler_type_names(node: ast.expr | None) -> set[str]:
     return set()
 
 
-def _refusal_aliases(tree: ast.Module) -> frozenset[str]:
-    """Local names that resolve to `DirectCacheWriteRefused` in this module.
+#: The refusal classes the write path must re-raise ahead of any broad clause.
+_REQUIRED_REFUSALS = frozenset({
+    "DirectCacheWriteRefused", "CoordinationUnavailable",
+})
 
-    Covers `from tortoise.projection import DirectCacheWriteRefused [as X]` in
-    both module-level and function-local imports; attribute references
-    (`projection.DirectCacheWriteRefused`) match through `_handler_type_names`.
+
+def _refusal_aliases(tree: ast.Module) -> dict[str, str]:
+    """Local names that resolve to a required refusal class in this module.
+
+    Covers `from ... import Class [as X]` in both module-level and function-local
+    imports; attribute references (`module.Class`) match through
+    `_handler_type_names` and the canonical class name.
     """
-    aliases = {"DirectCacheWriteRefused"}
+    aliases = {name: name for name in _REQUIRED_REFUSALS}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if alias.name == "DirectCacheWriteRefused":
-                    aliases.add(alias.asname or alias.name)
-    return frozenset(aliases)
+                if alias.name in _REQUIRED_REFUSALS:
+                    aliases[alias.asname or alias.name] = alias.name
+    return aliases
+
+
+def _handler_refusal_classes(node: ast.expr | None,
+                             aliases: dict[str, str]) -> set[str]:
+    """Canonical refusal classes a handler `type` expression catches."""
+    return {aliases[name] for name in _handler_type_names(node)
+            if name in aliases}
+
+
+def _refusal_arm_classes(handler: ast.ExceptHandler,
+                         aliases: dict[str, str]) -> set[str]:
+    """Required refusal classes this handler re-raises with a bare `raise`."""
+    if not _has_bare_raise(handler.body):
+        return set()
+    return _handler_refusal_classes(handler.type, aliases)
+
+
+def _unarmed_refusals(handlers: list[ast.ExceptHandler],
+                      aliases: dict[str, str]) -> set[str]:
+    """Required refusal classes this try swallows or fails to re-raise.
+
+    ORDER MATTERS: a broad `except Exception` placed BEFORE the refusal arm
+    swallows the refusal at runtime even though the arm exists in the same try.
+    Per class, the FIRST handler that can catch it decides: a bare-raise refusal
+    arm covers it; a broad clause or a catcher that does not bare-raise leaves
+    it unarmed. A class no handler can catch (and no broad clause catches) is not
+    at risk and is not reported.
+    """
+    first_broad = next(
+        (i for i, h in enumerate(handlers) if _is_broad_handler(h)), None)
+    scan = handlers if first_broad is None else handlers[:first_broad]
+    missing: set[str] = set()
+    for cls in _REQUIRED_REFUSALS:
+        at_risk = first_broad is not None
+        covered = False
+        for handler in scan:
+            if cls not in _handler_refusal_classes(handler.type, aliases):
+                continue
+            at_risk = True
+            covered = _has_bare_raise(handler.body)
+            break
+        if at_risk and not covered:
+            missing.add(cls)
+    return missing
+
+
+def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
+                          aliases: dict[str, str]) -> bool:
+    """Every required refusal class has a bare-raise arm ahead of any broad
+    clause (or ahead of the end of the handler list when there is no broad)."""
+    first_broad = next(
+        (i for i, h in enumerate(handlers) if _is_broad_handler(h)),
+        len(handlers))
+    covered: set[str] = set()
+    for handler in handlers[:first_broad]:
+        covered |= _refusal_arm_classes(handler, aliases)
+    return _REQUIRED_REFUSALS.issubset(covered)
 
 
 def _has_bare_raise(stmts) -> bool:
@@ -1138,26 +1201,11 @@ def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
     return bool(_handler_type_names(handler.type) & broad)
 
 
-def _is_refusal_arm(
-        handler: ast.ExceptHandler,
-        refusal_names: frozenset[str] = frozenset({"DirectCacheWriteRefused"}),
-) -> bool:
-    """`except DirectCacheWriteRefused: raise` — the arm contract 3 promises.
-
-    Accepts `Name`, `Attribute`, and `Tuple` exception types (including aliased
-    imports) on the CATCH side, and requires a BARE `raise` on the re-raise side:
-    a tuple that omits the refusal, or a handler that logs/swallows or raises a
-    different exception, is NOT an arm.
-    """
-    return (bool(_handler_type_names(handler.type) & refusal_names)
-            and _has_bare_raise(handler.body))
-
-
 def _swallowing_write_path_handlers(
         tree: ast.Module) -> tuple[list[str], frozenset[str]]:
-    """Write-path try blocks that swallow a refusal (derived from the tree)."""
+    """Write-path try blocks that swallow a required refusal."""
     write_path = _write_path_functions(tree)
-    refusal_names = _refusal_aliases(tree)
+    aliases = _refusal_aliases(tree)
     offenders: list[str] = []
     for fn in ast.walk(tree):
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -1167,9 +1215,7 @@ def _swallowing_write_path_handlers(
                 continue
             if not (_call_names(node.body) & write_path):
                 continue        # not a write-path handler
-            if not any(_is_broad_handler(h) for h in node.handlers):
-                continue        # nothing swallowed — the failure propagates
-            if not any(_is_refusal_arm(h, refusal_names) for h in node.handlers):
+            if _unarmed_refusals(node.handlers, aliases):
                 offenders.append(f"{fn.name}:{node.lineno}")
     return offenders, write_path
 
@@ -1194,16 +1240,18 @@ def test_every_ordinary_failure_handler_on_the_write_path_re_raises_refusals():
     DERIVED from the classifier, so a new writer is inspected the moment it
     exists rather than when someone remembers to add it here.
 
-    MUTATION: delete an `except DirectCacheWriteRefused: raise` arm (the prune's,
-    or `_mark_delivered`'s receipt) — this test names the site. So does changing
-    a broad clause to `except (Exception, OSError):` and dropping the arm.
+    MUTATION: delete a `DirectCacheWriteRefused`/`CoordinationUnavailable`
+    re-raise arm (the prune's, or `_mark_delivered`'s receipt), reorder a broad
+    clause ahead of the arm, or change a broad clause to `except (Exception,
+    OSError):` — this test names the site.
     """
     tree = _module_tree()
     offenders, write_path = _swallowing_write_path_handlers(tree)
 
     assert not offenders, (
-        "a handler on the write path swallows a §17.1 refusal — it must re-raise "
-        f"`DirectCacheWriteRefused` ahead of its broad clause: {offenders} "
+        "a handler on the write path swallows a refusal — it must re-raise "
+        "`DirectCacheWriteRefused` and `CoordinationUnavailable` ahead of its "
+        f"broad clause: {offenders} "
         f"(derive-checked write path: {sorted(write_path)})"
     )
 
@@ -1220,14 +1268,14 @@ def test_every_dispatch_write_is_refusal_armed():
     remaining subscription (#9233 review round 4).
     """
     tree = _module_tree()
-    refusal_names = _refusal_aliases(tree)
+    aliases = _refusal_aliases(tree)
     dispatch = next(
         n for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "dispatch_pending")
     guarded: set[int] = set()
     for node in ast.walk(dispatch):
-        if isinstance(node, ast.Try) and any(
-                _is_refusal_arm(h, refusal_names) for h in node.handlers):
+        if isinstance(node, ast.Try) and _try_is_refusal_armed(
+                node.handlers, aliases):
             guarded |= _try_body_ids(node)
 
     unguarded = [
@@ -1249,29 +1297,35 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
 
     Positive: `except (CoordinationUnavailable, DirectCacheWriteRefused): raise`
     (#17981's shape), attribute spellings, nested tuples, and aliased imports are
-    refusal arms. Negative: a tuple that omits the refusal, or a handler that
-    catches it without bare-`raise` (logs, passes, or `raise OtherError`) is
-    rejected — the two shapes that would otherwise turn this pin green while a
-    refusal is swallowed.
+    refusal arms for BOTH required classes. Negative: a tuple that omits a
+    required class, a handler that catches it without bare-`raise` (logs, passes,
+    or `raise OtherError`), or a broad clause placed before the arm does NOT arm
+    the try.
     """
-    def _handler(source: str) -> tuple[ast.ExceptHandler, frozenset[str]]:
+    def _handlers(source: str) -> tuple[list[ast.ExceptHandler], dict[str, str]]:
         tree = ast.parse(source)
-        handler = next(n for n in ast.walk(tree)
-                       if isinstance(n, ast.ExceptHandler))
-        return handler, _refusal_aliases(tree)
+        handlers = [n for n in ast.walk(tree)
+                    if isinstance(n, ast.ExceptHandler)]
+        return handlers, _refusal_aliases(tree)
 
-    for source in (
-        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n",
-        "try:\n pass\nexcept projection.DirectCacheWriteRefused:\n raise\n",
-        "try:\n pass\nexcept (CoordinationUnavailable, "
-        "DirectCacheWriteRefused):\n raise\n",
-        "try:\n pass\nexcept ((CoordinationUnavailable, "
-        "DirectCacheWriteRefused), ValueError):\n raise\n",
-        "from tortoise.projection import DirectCacheWriteRefused as Refused\n"
-        "try:\n pass\nexcept (CoordinationUnavailable, Refused):\n raise\n",
+    for source, expected in (
+        ("try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n",
+         {"DirectCacheWriteRefused"}),
+        ("try:\n pass\nexcept projection.DirectCacheWriteRefused:\n raise\n",
+         {"DirectCacheWriteRefused"}),
+        ("try:\n pass\nexcept (CoordinationUnavailable, "
+         "DirectCacheWriteRefused):\n raise\n",
+         set(_REQUIRED_REFUSALS)),
+        ("try:\n pass\nexcept ((CoordinationUnavailable, "
+         "DirectCacheWriteRefused), ValueError):\n raise\n",
+         set(_REQUIRED_REFUSALS)),
+        ("from tortoise.projection import DirectCacheWriteRefused as Refused\n"
+         "from tortoise.hosted_coordination import CoordinationUnavailable as CU\n"
+         "try:\n pass\nexcept (CU, Refused):\n raise\n",
+         set(_REQUIRED_REFUSALS)),
     ):
-        handler, names = _handler(source)
-        assert _is_refusal_arm(handler, names), source
+        handlers, aliases = _handlers(source)
+        assert _refusal_arm_classes(handlers[0], aliases) == expected, source
 
     for source in (
         # tuple that omits DirectCacheWriteRefused
@@ -1288,8 +1342,31 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         "try:\n pass\nexcept DirectCacheWriteRefused:\n"
         " def inner():\n  raise\n",
     ):
-        handler, names = _handler(source)
-        assert not _is_refusal_arm(handler, names), source
+        handlers, aliases = _handlers(source)
+        caught = _refusal_arm_classes(handlers[0], aliases)
+        assert not _REQUIRED_REFUSALS.issubset(caught), source
+
+    # A refusal-only handler that swallows instead of bare-raising is unarmed
+    # even without a broad clause.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == {"DirectCacheWriteRefused"}
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # A tuple omitting DirectCacheWriteRefused before a broad clause leaves that
+    # refusal class unarmed — the pin still reports it.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable, ValueError):\n raise\n"
+        "except Exception:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == {"DirectCacheWriteRefused"}
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # Broad-except ordering: a broad clause BEFORE the arm swallows the refusal.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept Exception:\n pass\n"
+        "except (CoordinationUnavailable, DirectCacheWriteRefused):\n raise\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
 
     # broad-except swallowing is still recognized as broad
     for source in (
@@ -1298,17 +1375,19 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         "try:\n pass\nexcept (Exception, OSError):\n pass\n",
         "try:\n pass\nexcept builtins.BaseException:\n pass\n",
     ):
-        handler, _ = _handler(source)
-        assert _is_broad_handler(handler), source
+        handlers, _ = _handlers(source)
+        assert _is_broad_handler(handlers[0]), source
 
-    handler, _ = _handler("try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n")
-    assert not _is_broad_handler(handler)
+    handlers, _ = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n")
+    assert not _is_broad_handler(handlers[0])
 
 
 def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
-    """Negative control on the derived write-path pin: a broad-except handler
-    with no arm, and a tuple handler that omits the refusal, are both reported;
-    the `#17981` tuple arm is accepted."""
+    """Negative control on the derived write-path pin: broad-except swallowing,
+    a tuple that omits either required refusal, a non-bare raise, and a broad
+    clause placed BEFORE the refusal arm are all reported; the `#17981` tuple
+    arm (and the two separate arms) are accepted."""
     prefix = (
         "def _run(proj, cypher): pass\n"
         "def writer(proj):\n"
@@ -1329,18 +1408,51 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    except Exception:\n        pass\n")
     assert _swallowing_write_path_handlers(incomplete_tuple)[0] == ["caller:5"]
 
-    # Catching the refusal without a bare `raise` does not arm the try either.
+    # Losing the CoordinationUnavailable arm re-opens the exact #18130 bug.
+    missing_coordination = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(missing_coordination)[0] == ["caller:5"]
+
+    # Catching the refusal without a bare `raise` does not arm the try either,
+    # with or without a following broad clause.
     non_bare_raise = ast.parse(
         prefix + "    except (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n        pass\n"
         "    except Exception:\n        pass\n")
     assert _swallowing_write_path_handlers(non_bare_raise)[0] == ["caller:5"]
+    refusal_only_swallow = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        pass\n")
+    assert _swallowing_write_path_handlers(refusal_only_swallow)[0] == ["caller:5"]
+
+    # A broad clause BEFORE the arm swallows the refusal at runtime.
+    wrong_order = ast.parse(
+        prefix + "    except Exception:\n        pass\n"
+        "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n")
+    assert _swallowing_write_path_handlers(wrong_order)[0] == ["caller:5"]
 
     armed = ast.parse(
         prefix + "    except (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n        raise\n".rstrip() +
         "\n    except Exception:\n        pass\n")
     assert _swallowing_write_path_handlers(armed)[0] == []
+
+    armed_separate = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        raise\n"
+        "    except CoordinationUnavailable:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(armed_separate)[0] == []
+
+    armed_no_broad = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n".rstrip() + "\n")
+    assert _swallowing_write_path_handlers(armed_no_broad)[0] == []
+
+    armed_separate_no_broad = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        raise\n"
+        "    except CoordinationUnavailable:\n        raise\n")
+    assert _swallowing_write_path_handlers(armed_separate_no_broad)[0] == []
 
 
 # ── the never-raises CONTRACT statements name their one exception ──────────

@@ -32,11 +32,12 @@ THE CONTRACTS THIS MODULE PINS
 3. **Best-effort, never a caller's failure.** ``dispatch_pending`` never
    raises: a subscriber's dead endpoint, a TLS failure, or a graph hiccup
    becomes a receipt and a backoff, never an exception on the capture path.
-   ⚠️ **The ONE exception is a §17.1 REFUSAL of this module's own write**
-   (``DirectCacheWriteRefused``): it means the statement never landed, so
-   counting it as a delivery is a cursor that never advances — and
-   ``max_attempts`` can never trip, because the success path never calls
-   ``_mark_failed``. A refusal propagates (#9233 review P1), and
+   ⚠️ **The ONE exception class is a §17.1 or shared-coordination REFUSAL** of
+   this module's own write (``DirectCacheWriteRefused`` from the write guard,
+   ``CoordinationUnavailable`` from the shared lease fence): it means the
+   statement never landed, so counting it as a delivery is a cursor that never
+   advances — and ``max_attempts`` can never trip, because the success path
+   never calls ``_mark_failed``. A refusal propagates (#9233 review P1), and
    ``ensure_subscription_schema`` does not cache its schema flag over one either.
    Delivery never runs inside a mutation: it runs at the END of a tenant's
    dream cycle (``hosted_api`` ``_dream_worker``), from the SCHEDULED RETRY
