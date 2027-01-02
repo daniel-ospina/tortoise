@@ -90,6 +90,12 @@ _DEFAULT_MAX_PAGES = 10
 #: proportional to the mirrored boards; deleted tombstones are the part that
 #: would otherwise grow forever, so they are capped.
 _MAX_CURSOR_DELETED = 5000
+# Deletion probing: one `GET /cards/{id}` per card absent from the watched
+# boards. Capped per poll and throttled per card — a card that moved to an
+# unpolled board stays absent for life, so an unthrottled probe would
+# spend a request on it every poll against the token's request budget.
+_MAX_CARD_PROBES = 50
+_CARD_PROBE_INTERVAL_S = 3600
 _DESCRIPTION_MAX = 4000
 _COMMENT_TEXT_MAX = 500
 _COMMENT_KEEP = 20
@@ -131,6 +137,16 @@ def _sha256(value: Any) -> str:
 
 def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _seconds_since(stamp: str, now_iso: str) -> float:
+    """Seconds between two ISO-8601 instants; +inf when either is unreadable."""
+    try:
+        then = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        current = datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
+    except ValueError:
+        return float("inf")
+    return (current - then).total_seconds()
 
 
 def build_authorize_url(
@@ -1210,6 +1226,7 @@ class TrelloConnector:
         # Deletions: a card the cursor knew on a board we polled that the API
         # no longer returns. Cards on unselected/unpolled boards are left
         # alone (removing a board from config is not a deletion).
+        probes_used = 0
         for card_id, previous in prev_cards.items():
             if card_id in new_states or not isinstance(previous, Mapping):
                 continue
@@ -1228,17 +1245,29 @@ class TrelloConnector:
             # Absence from the watched boards is not proof of deletion: the
             # card may have MOVED to a board this connector does not poll.
             # One probe tells the two apart, so a live card is never labelled
-            # `deleted` in the graph.
+            # `deleted` in the graph. Probes are throttled per card and capped
+            # per poll so many moved cards cannot exhaust the request budget.
+            probed_at = _clean_text(previous.get("probedAt"))
+            if (probed_at and _seconds_since(probed_at, now)
+                    < _CARD_PROBE_INTERVAL_S):
+                new_states[card_id] = dict(previous)
+                continue
+            if probes_used >= _MAX_CARD_PROBES:
+                new_states[card_id] = dict(previous)
+                continue
+            probes_used += 1
             try:
                 alive = self._probe_card(
                     card_id, api_key=api_key, token=token)
             except TrelloAPIError as exc:
                 _raise_sync_error(exc)
             if alive is not None:
-                # Still exists upstream, just not on a watched board: keep the
-                # mirrored state and re-probe next poll (so a LATER deletion is
-                # still detected).
-                new_states[card_id] = dict(previous)
+                # Still exists upstream (or the probe could not answer): keep
+                # the mirrored state and re-decide after the throttle window,
+                # so a LATER deletion is still detected.
+                kept = dict(previous)
+                kept["probedAt"] = now
+                new_states[card_id] = kept
                 continue
             state = card_record_state(
                 {"id": card_id}, board={}, deleted=True,

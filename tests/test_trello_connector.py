@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -370,13 +370,14 @@ def test_board_card_pagination_walks_pages_and_has_a_loop_guard() -> None:
 # ── sync worker integration (real embedded SDK) ─────────────────────────────
 
 
-def _run_trello_worker(cp, sdk, fake):
+def _run_trello_worker(cp, sdk, fake, *, clock=None):
+    clock = clock or (lambda: T0)
     adapter = TrelloConnector(
         config={"api_key": "unused", "token": "unused"},
-        transport=fake, clock=lambda: T0)
+        transport=fake, clock=clock)
     return ConnectorSyncWorker(
         cp, sdk_factory=lambda **_: sdk, worker_id="w-trello",
-        adapters={"trello": adapter}, clock=lambda: T0,
+        adapters={"trello": adapter}, clock=clock,
     )
 
 
@@ -739,7 +740,8 @@ def test_card_moved_to_an_unselected_board_is_not_deleted(sdk) -> None:
     keep its WorkItem, not be tombstoned as `trello.card.deleted`."""
     fake = FakeTrello(cards=[_card(), _card("card2")])
     cp = _connector_cp(config={"board_ids": [BOARD_ID]})
-    worker = _run_trello_worker(cp, sdk, fake)
+    now = {"t": T0}
+    worker = _run_trello_worker(cp, sdk, fake, clock=lambda: now["t"])
     proj = sdk._get_proj()
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     assert worker.run_one(T0).status == "done"
@@ -748,8 +750,10 @@ def test_card_moved_to_an_unselected_board_is_not_deleted(sdk) -> None:
     # still exists upstream.
     fake.cards = [_card("card2")]
     fake.upstream_cards["card1"] = dict(_card("card1"), idBoard="b-other")
-    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
-    moved_away = worker.run_one(T0)
+    now["t"] = T0 + timedelta(hours=1)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    moved_away = worker.run_one(now["t"])
     assert moved_away is not None and moved_away.status == "done", moved_away
     assert list(proj.g.query(
         "MATCH (o:Object {id:'trello-card-card1'}) "
@@ -758,11 +762,25 @@ def test_card_moved_to_an_unselected_board_is_not_deleted(sdk) -> None:
     assert proj.g.query(
         "MATCH (e:Event {eventId:'trello-card-card1'}) RETURN e.eventKind"
     ).result_set[0][0] == "trello.card.created"
-    # A card that is really gone (probe 404) is still tombstoned.
+
+    # The card is NOT re-probed on every poll: inside the throttle window the
+    # poll spends no probe on it, however often it runs.
+    probes_before = len([p for p, _ in fake.calls if p.startswith("/cards/")])
+    now["t"] = T0 + timedelta(hours=1, minutes=5)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    assert worker.run_one(now["t"]).status == "done"
+    assert len([p for p, _ in fake.calls
+                if p.startswith("/cards/")]) == probes_before
+
+    # A card that is really gone (probe 404) is still tombstoned once the
+    # throttle window has passed.
     fake.upstream_cards.clear()
     fake.cards = []
-    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
-    assert worker.run_one(T0).status == "done"
+    now["t"] = T0 + timedelta(hours=3)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    assert worker.run_one(now["t"]).status == "done"
     assert proj.g.query(
         "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
     ).result_set[0][0] is True
@@ -773,7 +791,8 @@ def test_probe_failure_or_malformed_reply_keeps_card_alive(sdk) -> None:
     response must keep the mirrored WorkItem alive and in the cursor."""
     fake = FakeTrello(cards=[_card(), _card("card2")])
     cp = _connector_cp(config={"board_ids": [BOARD_ID]})
-    worker = _run_trello_worker(cp, sdk, fake)
+    now = {"t": T0}
+    worker = _run_trello_worker(cp, sdk, fake, clock=lambda: now["t"])
     proj = sdk._get_proj()
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
     assert worker.run_one(T0).status == "done"
@@ -781,8 +800,10 @@ def test_probe_failure_or_malformed_reply_keeps_card_alive(sdk) -> None:
     fake.cards = [_card("card2")]
     fake.probe_errors["card1"] = TrelloAPIError(
         "trello_request_failed", status=400, permanent=True)
-    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
-    rejected = worker.run_one(T0)
+    now["t"] = T0 + timedelta(hours=1)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    rejected = worker.run_one(now["t"])
     assert rejected is not None and rejected.status == "done", rejected
     assert proj.g.query(
         "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
@@ -792,8 +813,10 @@ def test_probe_failure_or_malformed_reply_keeps_card_alive(sdk) -> None:
 
     fake.probe_errors.clear()
     fake.probe_raw["card1"] = ["not", "a", "mapping"]
-    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
-    malformed = worker.run_one(T0)
+    now["t"] = T0 + timedelta(hours=3)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    malformed = worker.run_one(now["t"])
     assert malformed is not None and malformed.status == "done", malformed
     assert proj.g.query(
         "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
@@ -801,8 +824,10 @@ def test_probe_failure_or_malformed_reply_keeps_card_alive(sdk) -> None:
 
     # A genuine 404 still tombstones the card.
     fake.probe_raw.clear()
-    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
-    assert worker.run_one(T0).status == "done"
+    now["t"] = T0 + timedelta(hours=5)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    assert worker.run_one(now["t"]).status == "done"
     assert proj.g.query(
         "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
     ).result_set[0][0] is True
