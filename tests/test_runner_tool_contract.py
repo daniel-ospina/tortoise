@@ -2502,6 +2502,103 @@ def _command_segments(code: str):
     yield code[start:]
 
 
+def _shell_pipelines(opening: str) -> list[list[tuple[int, int]]]:
+    """Command segments of `opening`, grouped by pipeline, as character spans.
+
+    A heredoc belongs to the command that owns its redirect, not to the whole line:
+    `cat <<'DOC'; "bash" -c true` feeds `cat` a literal document that the later shell
+    never reads. Grouping on `|` keeps a pipeline like `cat <<'EOF' | bash` scannable
+    as shell input while a sibling command's shell never claims the earlier document.
+    """
+    separators: list[tuple[int, int, str]] = []
+    i = 0
+    n = len(opening)
+    while i < n:
+        ch = opening[i]
+        if ch == "'":
+            i += 1
+            while i < n and opening[i] != "'":
+                i += 1
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and opening[i + 1] == "'":
+            i += 2
+            while i < n:
+                if opening[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if opening[i] == "'":
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if opening[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if opening[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch in "<>":
+            op = ch
+            i += 1
+            if i < n and opening[i] == ch:
+                op += opening[i]
+                i += 1
+            if op == "<<" and i < n and opening[i] in "-<":
+                i += 1
+            if i < n and opening[i] == "&":
+                j = i + 1
+                if j < n and (opening[j].isdigit() or opening[j] == "-"):
+                    j += 1
+                    while j < n and opening[j].isdigit():
+                        j += 1
+                    i = j
+                else:
+                    i += 1
+            continue
+        if opening.startswith("&&", i) or opening.startswith("||", i):
+            separators.append((i, i + 2, opening[i : i + 2]))
+            i += 2
+            continue
+        if ch in ";&|":
+            separators.append((i, i + 1, ch))
+            i += 1
+            continue
+        i += 1
+    pipelines: list[list[tuple[int, int]]] = []
+    pipeline: list[tuple[int, int]] = []
+    start = 0
+    for begin, end, sep in separators:
+        pipeline.append((start, begin))
+        start = end
+        if sep == "|":
+            continue
+        pipelines.append(pipeline)
+        pipeline = []
+    pipeline.append((start, n))
+    pipelines.append(pipeline)
+    return pipelines
+
+
+def _document_executes_as_shell(
+    opening: str, pipelines: list[list[tuple[int, int]]], at: int
+) -> bool:
+    """Does the pipeline owning the redirect at `at` run its input through a shell?"""
+    for pipeline in pipelines:
+        if not any(start <= at < end for start, end in pipeline):
+            continue
+        return any(_runs_shell(opening[start:end]) for start, end in pipeline)
+    return False
+
+
 def _logical_shell_lines(script: str) -> list[str]:
     """Consume queued documents only after the whole opening command."""
     lines = script.split("\n")
@@ -2522,11 +2619,12 @@ def _logical_shell_lines(script: str) -> list[str]:
                 line += "\n" + following
         result.append(line)
         opening = line[:cut]
-        shell = _runs_shell(opening)
+        pipelines = _shell_pipelines(opening)
         for match in _HEREDOC.finditer(opening):
             word = match[2]
             if word is None:
                 continue
+            shell = _document_executes_as_shell(opening, pipelines, match.start())
             delim, quoted = re.subn(_SHELL_LITERAL, _delimiter_literal, word, flags=re.DOTALL)
             bodies: list[str] = []
             consumed = 0
@@ -2967,6 +3065,11 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         ),
         (
             "      - run: |\n          which bash <<EOF\n          {command}\n          EOF",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' > notes.txt; \"bash\" -c true\n"
+            "          {command}\n          DOC",
             False,
         ),
     ],
