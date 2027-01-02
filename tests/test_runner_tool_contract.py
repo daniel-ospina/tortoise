@@ -565,10 +565,7 @@ def _step_bounds(lines: list[str], at: int) -> tuple[int, int]:
 def _step_defusers(lines: list[str], at: int) -> list[str]:
     """The defusing keys the step owning `lines[at]` carries (`[]` when none).
 
-    ONE implementation, because the coverage arm and the ordering arm must not disagree: a
-    predicate that saw a guard where the other did not would SUPPRESS the very finding the
-    ordering arm raises — `_undeclared_gh_jobs` reads this function too, through
-    `_live_contract_step`. A commented-out key is not a key.
+    Both contract validation paths use the same guard rules.
 
     ⛔ THE KEY IS READ THE WAY YAML WRITES IT, not the way this loop first spelled it. Three
     shapes answered `[]` while the step really was guarded (measured, #12167 review round 2):
@@ -634,6 +631,19 @@ def _step_defusers(lines: list[str], at: int) -> list[str]:
     return out
 
 
+def _is_standalone_contract_run(lines: list[str], at: int) -> bool:
+    if not _CONTRACT_RUN_RE.match(lines[at]):
+        return False
+    run_indent = lines[at].index("run:")
+    _, end = _step_bounds(lines, at)
+    for line in lines[at + 1:end]:
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return len(line) - len(stripped) <= run_indent
+    return True
+
+
 def _live_contract_step(body: list[str]) -> bool:
     """Is some step the contract step itself, in command position, and UNGUARDED?
 
@@ -641,8 +651,8 @@ def _live_contract_step(body: list[str]) -> bool:
     is guarded is NOT covered: the step is present textually and can never provision
     anything, which is exactly the silent fail-open `#9018` is about.
     """
-    for at, line in enumerate(body):
-        if _CONTRACT_RUN_RE.match(line) and not _step_defusers(body, at):
+    for at in range(len(body)):
+        if _is_standalone_contract_run(body, at) and not _step_defusers(body, at):
             return True
     return False
 
@@ -699,7 +709,7 @@ def _contract_violations(block: str, scripts: frozenset[str]) -> list[str]:
             "exit 127, which reads as a test failure (#9018)"
         ]
     lines = block.splitlines()
-    matches = [i for i, line in enumerate(lines) if _CONTRACT_RUN_RE.match(line)]
+    matches = [i for i in range(len(lines)) if _is_standalone_contract_run(lines, i)]
     if not matches:
         return [
             f"has no `run:` in command position that is `{CONTRACT_STEP}` — the step may "
@@ -2077,6 +2087,37 @@ def _gh_hazards(body: list[str], scripts: frozenset[str]) -> list[str]:
     return hits
 
 
+_RUN_VALUE_RE = re.compile(r"^(?:        |      - )run:[ \t]+(.*)$")
+_CONTRACT_COMMAND_RE = re.compile(
+    r"^(?:bash )?\.github/scripts/" + re.escape(CONTRACT_STEP) + r"(?=$|[\s;&|<>()])"
+)
+_BLOCK_RUN_RE = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*)?\s*$")
+
+
+def _has_contract_step_command(body: list[str]) -> bool:
+    """Recognize jobs attempting the contract, including defused steps."""
+    for at, line in enumerate(body):
+        match = _RUN_VALUE_RE.match(line)
+        if not match:
+            continue
+        value = match.group(1)
+        if _BLOCK_RUN_RE.fullmatch(value):
+            run_indent = line.index("run:")
+            _, end = _step_bounds(body, at)
+            for block_line in body[at + 1:end]:
+                command = block_line.lstrip()
+                if not command:
+                    continue
+                if len(block_line) - len(command) <= run_indent:
+                    break
+                if not command.startswith("#"):
+                    value = command
+                    break
+        if _CONTRACT_COMMAND_RE.match(value):
+            return True
+    return False
+
+
 def _undeclared_gh_jobs(
     workflows: Path,
     scripts: frozenset[str],
@@ -2094,7 +2135,7 @@ def _undeclared_gh_jobs(
                 continue
             # A contract step can be the only evidence of gh use when the helper
             # scan cannot follow a job's call path.
-            if not (_live_contract_step(body) or _gh_hazards(body, scripts)):
+            if not (_has_contract_step_command(body) or _gh_hazards(body, scripts)):
                 continue
             undeclared.append(f"{path.name}::{job}")
     return undeclared
@@ -2180,17 +2221,54 @@ def test_a_commented_out_or_printed_step_is_not_coverage(tmp_path):
         (" || true", False),
         ("; true", False),
         (" &", False),
+        ("\n          || true", False),
+        ("\n\n          || true", False),
+        ("\n          ; true", False),
+        ("\n          && true", False),
+        ("\n        # comment\n          || true", False),
+        ("\n        name: contract", True),
+        ("\n        env:\n          NOTE: contract", True),
+        ("\n        id: contract", True),
     ],
 )
 def test_contract_step_requires_a_standalone_command(suffix, valid):
     body = [
         "    steps:",
         "      - name: contract",
-        f"        run: bash .github/scripts/{CONTRACT_STEP}{suffix}",
+        *f"        run: bash .github/scripts/{CONTRACT_STEP}{suffix}".splitlines(),
         "      - run: gh pr view 1 --json number",
     ]
     assert _live_contract_step(body) is valid
     assert bool(_contract_violations("\n".join(body), frozenset())) is not valid
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ("      - run: {command} || true", True),
+        ("      - name: contract\n        run: {command}\n          || true", True),
+        ("      - if: false\n        run: {command}", True),
+        ("      - run: {command}\n        continue-on-error: true", True),
+        ("      - run: |-\n          {command} || true", True),
+        ("      - run: >\n\n          {command}\n          || true", True),
+        ('      - run: "{command} || true"', False),
+        ("      - name: disabled\n        # run: {command}", False),
+        ('      - run: echo "{command}"', False),
+    ],
+)
+def test_unregistered_contract_step_attempts_require_declaration(tmp_path, step, expected):
+    body = (
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        + step.format(command=f"bash .github/scripts/{CONTRACT_STEP}")
+        + "\n"
+    )
+    (tmp_path / "synthetic.yml").write_text("name: synth\non: push\njobs:\n  newjob:\n" + body)
+    assert not _gh_hazards(body.splitlines(), frozenset())
+    assert not _live_contract_step(body.splitlines())
+    assert _contract_violations(body, frozenset())
+    undeclared = _undeclared_gh_jobs(tmp_path, frozenset(), set(), set())
+    assert undeclared == (["synthetic.yml::newjob"] if expected else [])
 
 
 def test_every_pool_eligible_gh_job_is_declared():
