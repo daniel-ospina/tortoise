@@ -14011,7 +14011,12 @@ class FalkorProjection(
         # escape hatch for the `tortoise rebuild` CLI itself (it IS the
         # recovery tool — gating it on a healthy DB would be circular).
         if not skip_health_check:
-            self._auto_health_recover()
+            try:
+                self._auto_health_recover()
+            except BaseException:
+                # The caller cannot close a projection its constructor never returned.
+                self.close()
+                raise
         self._falkordb_version = self._get_falkordb_version()
         if self._falkordb_version is not None and self._falkordb_version[0] < 4:
             import logging

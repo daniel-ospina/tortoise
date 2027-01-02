@@ -20,7 +20,8 @@
 #     and `left` is produced by the very same probe as the workflow's `COUNT`,
 #     one step later — so neither alone can detect a sweep whose own
 #     measurement is broken. A `{reaped, exited, cleared, left, before,
-#     own_left}` report is therefore accepted when the count/probe agreement
+#     own_left, declined_left_pids}` report is therefore accepted when the
+#     count/probe agreement
 #     and the accounting identity hold, with `cleared` a diagnostic flag that
 #     does not decide the verdict at any measured `COUNT` (#4989):
 #       * the ATTRIBUTED count/probe agreement: `own_now <= own_left`.
@@ -169,7 +170,8 @@
 #                               decide the verdict; the same rule applies at any
 #                               `cleared`.
 #   {reaped, exited, cleared,
-#     left, before, own_left}  → the ATTRIBUTED bound `own_left` plus the
+#     left, before, own_left,
+#     declined_left_pids}     → the ATTRIBUTED bound `own_left` plus the
 #                               positive controls above (the attributed
 #                               count/probe agreement and the
 #                               `reaped + exited + left >= before` accounting
@@ -206,20 +208,11 @@
 #                               producer change must not silently retire the
 #                               leak check (same rule as a dropped `before`).
 #
-# WHAT THIS BOUND DOES NOT CATCH — do not read the table above as "a real leak
-#   reds". The bound IS the sweep's own post-sweep measurement of OUR servers
-#   (`own_left`), so it holds for any residue present at teardown, including a
-#   residue the sweep MEASURES and DECLINES to act on: `reap()` skips a live co-tenant/foreign server, an unconfirmed
-#   path-based server, and a client whose close the exit budget neutralised
-#   (tortoise/embedded_reaper.py, tortoise/embedded_lifecycle.py).
-#   That class lands in `left`/`own_left`, is reported with `cleared: true`, and
-#   PASSES at `own_now == own_left` — this gate is bounded by that measurement
-#   and does not independently red it. What the gate DOES red: a server under
-#   OUR roots that appears AFTER the sweep measured ours
-#   (`own_now > own_left`), an abort or failure that produced no usable report
-#   (`error`, `skipped`), a `probe_failed` with a non-zero ATTRIBUTED count
-#   (`own_now > 0`; there is no `own_left` to bind to), an identity violation
-#   (`reaped + exited + left < before`), and an unaccounted/unreadable report.
+# RESIDUE ACCOUNTING: the own-count bound detects growth after the sweep.
+#   A separate check detects servers the full sweep declined that are still
+#   alive under this run's roots after atexit, even when the count is flat.
+#   Incomplete decline measurements are diagnostic. The report and existing
+#   accounting checks still apply.
 #   `cleared: false` does NOT red at any count: it reports whether the sweep's
 #   time budget sufficed, which is a function of
 #   runner load and unrelated to the residue, so redding it fires on healthy
@@ -228,12 +221,6 @@
 #   holding, which is the #4740 false red returned (#4989). A `probe_failed`
 #   report at a measured COUNT of zero is a `::warning::`, not a red: there is
 #   no live residue to bound.
-#   FOLLOW-UP: catching the declined class needs a measurement the sweep does
-#   not yet produce — the count it examined and declined, with reasons — a
-#   separate change, issue #4884. No hand-picked constant is reintroduced for
-#   it: the old constant DID red this class, and that red was the false red
-#   #4740 exists to remove (13-15 orphans is the end-sweep's documented
-#   designed residue, per tests/conftest.py).
 #
 # #1371 KILL-AWARE: after a WATCHDOG kill (pytest rc 124/137/2) the counted
 #   servers are a GUARANTEED kill-path artifact — SIGKILL skips atexit and the
@@ -342,8 +329,8 @@ def _count(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _own_now(roots, argv_path):
-    """Count the servers that live under ONE OF THIS RUN S OWN roots.
+def _own_pids(roots, argv_path):
+    """Collect PIDs of servers under this run s own roots.
 
     #1005 (epic #1647 E2E-7): `--count` is a HOST-WIDE pgrep, so it also counts
     servers that other processes started — a concurrent job on the same
@@ -372,7 +359,7 @@ def _own_now(roots, argv_path):
     prefixes = [root.rstrip("/") + "/" for root in roots]
     if not prefixes:
         return None
-    own = 0
+    own = set()
     for line in lines:
         parts = line.split(None, 1)
         # `ps -o pid=,args=` pads the pid with spaces; a row with no argv is a
@@ -381,15 +368,12 @@ def _own_now(roots, argv_path):
             continue
         args = parts[1]
         if any(prefix in args for prefix in prefixes):
-            own += 1
+            own.add(int(parts[0]))
     return own
 
 
-def _own_now_str(roots, attributable, argv_path):
-    if not attributable:
-        return "null"
-    value = _own_now(roots, argv_path)
-    return "null" if value is None else str(value)
+def _count_str(pids):
+    return "null" if pids is None else str(len(pids))
 
 
 try:
@@ -419,6 +403,7 @@ _roots = doc.get("own_roots") if isinstance(doc, dict) else None
 roots = ([r for r in _roots if isinstance(r, str) and r.strip()]
          if isinstance(_roots, list) else [])
 attributable = bool(roots)
+own_pids = _own_pids(roots, argv_path) if attributable else None
 rootlist = ",".join(roots) if roots else "-"
 
 if not isinstance(sweep, dict):
@@ -437,7 +422,7 @@ elif not attributable:
     print("kind=unattributable")
 elif sweep.get("no_embedded_servers") is True:
     print("kind=no_embedded_servers own_now=%s roots=%s"
-          % (_own_now_str(roots, attributable, argv_path), rootlist))
+          % (_count_str(own_pids), rootlist))
 elif (
     isinstance(sweep.get("cleared"), bool)
     and "left" in sweep
@@ -451,7 +436,7 @@ elif (
     print(
         "kind=probe_failed cleared=%s own_now=%s roots=%s"
         % ("true" if sweep["cleared"] else "false",
-           _own_now_str(roots, attributable, argv_path),
+           _count_str(own_pids),
            rootlist)
     )
 elif (
@@ -479,7 +464,12 @@ elif (
     # fourth term (a server that exited on its own). A report that omitted it
     # would silently restore the false red the term exists to remove, so an
     # older/malformed report is `unreadable` -> RED.
-    if own_left == "absent" or not own_left_ok:
+    declined = sweep.get("declined_left_pids", "absent")
+    declined_ok = declined is None or (
+        isinstance(declined, list) and
+        all(_count(pid) and pid > 0 for pid in declined)
+    )
+    if own_left == "absent" or not own_left_ok or not declined_ok:
         print("kind=unreadable")
     elif max(left, reaped, exited,
              -1 if before is None else before,
@@ -488,7 +478,8 @@ elif (
     else:
         print(
             "kind=report cleared=%s left=%d reaped=%d exited=%d "
-            "before=%s others=%d foreign=%d own_left=%s own_now=%s roots=%s"
+            "before=%s others=%d foreign=%d own_left=%s own_now=%s "
+            "declined_now=%s roots=%s"
             % (
                 "true" if sweep["cleared"] else "false",
                 left,
@@ -498,7 +489,9 @@ elif (
                 others_n,
                 foreign_n,
                 "null" if own_left is None else str(own_left),
-                _own_now_str(roots, attributable, argv_path),
+                _count_str(own_pids),
+                _count_str(own_pids.intersection(declined)
+                           if own_pids is not None and declined is not None else None),
                 rootlist,
             )
         )
@@ -517,6 +510,7 @@ others=""
 foreign=""
 own_left=""
 own_now=""
+declined_now=""
 roots=""
 for _tok in $HYGIENE_OUT; do
   case "$_tok" in
@@ -529,6 +523,7 @@ for _tok in $HYGIENE_OUT; do
     others=*) others="${_tok#others=}" ;;
     foreign=*) foreign="${_tok#foreign=}" ;;
     own_left=*) own_left="${_tok#own_left=}" ;;
+    declined_now=*) declined_now="${_tok#declined_now=}" ;;
     own_now=*) own_now="${_tok#own_now=}" ;;
     roots=*) roots="${_tok#roots=}" ;;
   esac
@@ -740,6 +735,13 @@ case "$kind" in
     # instants the count can actually compare, so a growth between them is a
     # real leak and reds. This is the check `COUNT > left` was believed to be.
     own_growth_check "$own_now" "$own_left" "$roots"
+    if [ "${others:-0}" -eq 0 ] && [ "$own_now" != "null" ] && [ "$own_now" -gt 0 ]; then
+      if [ "$declined_now" = "null" ]; then
+        echo "::warning::redislite orphan gate: the full sweep could not measure declined servers and $own_now server(s) remain under this run's session roots (roots=$roots)"
+      elif [ "$declined_now" -gt 0 ]; then
+        red_or_kill_warning "redislite orphan gate: $declined_now server(s) declined by the full sweep still live under this run's session roots (roots=$roots)"
+      fi
+    fi
     # `COUNT > left` is NOT a verdict any more. The counter is a HOST-WIDE
     # pgrep run later from the runner shell; `left` is a snapshot from inside
     # one pytest process. On a shared self-hosted runner (and under `pytest

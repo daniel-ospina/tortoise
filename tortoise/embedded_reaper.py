@@ -3897,10 +3897,11 @@ def _run_sweep(dry_run: bool, batch_size: int | None, only_safe: bool = False,
 # roots; that pair is the same population at two moments, which `COUNT <= left`
 # never was (it produced 9-vs-8 and 22-vs-14 false reds on passing runs).
 _HYGIENE_REPORT_FIELDS = (
-    "reaped", "exited", "cleared", "left", "before", "own_left")
+    "reaped", "exited", "cleared", "left", "before", "own_left", "declined_left_pids")
 
 
-def _hygiene_report(reaped, cleared, left, before, exited, own_left) -> dict:
+def _hygiene_report(reaped, cleared, left, before, exited, own_left,
+                    declined_left_pids) -> dict:
     """Build the session-end hygiene report the CI orphan gate consumes (#4740).
 
     ``cleared`` is the sweep's OWN outcome (see :func:`sweep_until_cleared`),
@@ -3928,6 +3929,12 @@ def _hygiene_report(reaped, cleared, left, before, exited, own_left) -> dict:
     at the same post-sweep seam as ``left`` — see :func:`own_live_server_count`.
     `None` means the attribution could not be measured (no run roots, or the
     probe failed), never a plausible 0.
+    ``declined_left_pids`` (#4546/#4884) is the sorted list of pids the full
+    sweep DECLINED to act on that were still live at the post-sweep probe
+    (``declined & left_pids``); the CI gate intersects it with the pids
+    attributed to this run after atexit. ``[]`` is a measured empty set;
+    `None` means the decline census or the post-sweep probe was unmeasured,
+    never a plausible empty list.
     Keeping the construction out of ``_sweep`` also leaves no local report
     literal there for a dead branch or a subscript store to bypass (the
     round-5 pin's hole).
@@ -3939,6 +3946,7 @@ def _hygiene_report(reaped, cleared, left, before, exited, own_left) -> dict:
         "left": left,
         "before": before,
         "own_left": own_left,
+        "declined_left_pids": declined_left_pids,
     }
     return {f: values[f] for f in _HYGIENE_REPORT_FIELDS}
 
@@ -4358,7 +4366,13 @@ def build_end_sweep_report(run_one, deadline, probe, clock=time.monotonic,
             "declined them — counted as natural exits, so the orphan gate's "
             "accounting identity does not read a self-shutdown as a broken "
             "sweep (#11427)", declined_gone)
-    return _hygiene_report(reaped, cleared, left, before, exited, own_left)
+    # CI checks these identities again after pytest's atexit cleanup.
+    declined_left_pids = (
+        sorted(declined.intersection(left_pids))
+        if declined is not None and left_pids is not None else None
+    )
+    return _hygiene_report(reaped, cleared, left, before, exited, own_left,
+                           declined_left_pids)
 
 
 def _zero_client_state_read() -> dict:

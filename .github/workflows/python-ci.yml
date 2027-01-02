@@ -1948,7 +1948,8 @@ jobs:
         # Runs even when pytest failed — the orphan check is independent of
         # test outcomes. The bound is NOT a hand-picked constant: the conftest
         # session-end sweep reports what it did
-        # ({reaped, exited, cleared, left, before})
+        # ({reaped, exited, cleared, left, before, own_left,
+        # declined_left_pids})
         # and the gate binds to that report — reading the bound from `left` and
         # asserting the sweep's own accounting identity
         # `reaped + exited + left >= before`
@@ -1976,12 +1977,12 @@ jobs:
         # TIME BUDGET sufficed — a function of runner load — not its residue
         # (#4989). A `probe_failed` report with no attributed server is a
         # warning, not a red: there is no live residue to bound, and the
-        # measured attribution — not `cleared` — decides the verdict. It does NOT
-        # independently red a residue the sweep itself
-        # measures and declines to act on (a server with a live client, an
-        # unconfirmed path-based server): that lands in `left`/`own_left` and
-        # passes at own_now == own_left, bounded by the sweep's own measurement
-        # (#4884).
+        # measured attribution — not `cleared` — decides the verdict. A residue
+        # the FULL sweep declined that is still live under this run's own roots
+        # after atexit now REDs: the report carries `declined_left_pids` and the
+        # gate intersects it with the run's attributed pids (declined_now > 0),
+        # so a measured-and-declined survivor is no longer bounded by `own_left`
+        # alone (#4884/#4546); an unmeasured decline census is a `::warning::`.
         # #1371 kill-aware: after a WATCHDOG kill (rc 124/137/2) the
         # orphan count is a GUARANTEED kill-path artifact — SIGKILL skips atexit
         # and the conftest end-sweep — not a leak signal, so the gate downgrades
@@ -3855,9 +3856,9 @@ jobs:
         # report, a no_embedded_servers report with an attributed own_now above
         # zero, and a report that is unaccounted, unreadable or unattributable
         # (no usable `own_roots`); a host-wide `COUNT` above `left` is a
-        # `::warning::` diagnostic; a residue the sweep itself measures and
-        # declines to act on is
-        # bounded by that measurement, not independently red (#4884). A
+        # `::warning::` diagnostic; a residue the FULL sweep declined that is
+        # still live under this run's own roots after atexit reds via
+        # `declined_now` from the report's `declined_left_pids` (#4884/#4546). A
         # `cleared: false` report does not red at any measured COUNT: `cleared`
         # reports whether the sweep's TIME BUDGET sufficed — a function of
         # runner load — not its residue (#4989).
