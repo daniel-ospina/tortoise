@@ -209,12 +209,14 @@ def test_blog_article_ssr() -> None:
     assert "application/ld+json" in body  # BlogPosting schema
     assert "og:title" in body
     # E2E-14: only the known-baseline scripts are allowed (ld+json schemas,
-    # consent.js, blog-config, blog.js) — any injected/unknown script fails.
+    # consent.js, blog-config, blog.js, the cookie-less UTM forwarder of #18056)
+    # — any injected/unknown script fails.
     allowed = {
         "application/ld+json",
         "src=\"/consent.js\"",
         "id=\"blog-config\"",
         "src=\"/blog/blog.js\"",
+        "src=\"/assets/utm-forward.js\"",
     }
     for m in re.finditer(r"<script([^>]*)>", body):
         attrs = m.group(1)
