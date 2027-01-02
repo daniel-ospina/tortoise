@@ -2255,6 +2255,18 @@ def _vp_product_links(sdk: Any, candidate_ids: set[str]) -> dict[str, list[str]]
     return out
 
 
+def _is_unstaged_extractor_vp(props: dict[str, Any]) -> bool:
+    """True for a raw extractor-created VP that no seed has staged yet."""
+    return (
+        not str(props.get("proposedBy") or "")
+        and props.get("status") is None
+        and props.get("is_episodic") is False
+        and not str(props.get("siteOrigin") or "")
+        and not str(props.get("sourceUrl") or "")
+        and not str(props.get("websiteSeedRole") or "")
+    )
+
+
 def _fallback_vp_product(
     page_product_ids: Any,
     *,
@@ -2671,6 +2683,7 @@ def ingest_crawled_pages(
     page_entries: list[dict[str, Any]] = []
     new_point_ids: set[str] = set()
     new_entity_ids: set[str] = set()
+    skipped_page_seen = False
     before_snapshot = _seed_snapshot(sdk)
     preexisting_snapshot = _entity_kind_snapshot(sdk)
     preexisting_entity_ids = (
@@ -2721,6 +2734,8 @@ def ingest_crawled_pages(
                 "Saved a page from your website, but could not verify its source."
             )
         receipt_status = str(receipt.get("status") or "")
+        if receipt_status == "skipped_already_processed":
+            skipped_page_seen = True
         if receipt_status != "skipped_already_processed":
             written_pages += 1
             if stats_out is not None:
@@ -2934,7 +2949,11 @@ def ingest_crawled_pages(
                     str(props.get("sourceUrl") or "")
                 )
                 if (
-                    (is_new or prop_origin == origin)
+                    (
+                        is_new
+                        or prop_origin == origin
+                        or (skipped_page_seen and _is_unstaged_extractor_vp(dict(props or {})))
+                    )
                     and str(props.get("proposedBy") or "") != "website_seed"
                     and str(props.get("status") or "")
                     not in ("live", "archived", "retracted")
@@ -2994,7 +3013,10 @@ def ingest_crawled_pages(
     # the only durable trace is the entity still named by this site's text.
     seen_vp_ids = {eid for eid, *_ in extracted_vps}
     lowered_site_text = site_text.casefold()
-    for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
+    for eid, (labels, props) in (
+        ((snapshot or {}).get("entities") or {}).items()
+        if skipped_page_seen else ()
+    ):
         if str(eid) in seen_vp_ids or "Object" not in labels:
             continue
         props = dict(props or {})
@@ -3007,7 +3029,7 @@ def ingest_crawled_pages(
         prop_origin = str(props.get("siteOrigin") or "") or _site_origin(
             str(props.get("sourceUrl") or "")
         )
-        if prop_origin != origin:
+        if prop_origin != origin and not _is_unstaged_extractor_vp(props):
             continue
         name = _entity_name(props, str(eid))
         if not name or name.casefold() not in lowered_site_text:

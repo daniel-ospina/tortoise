@@ -2224,6 +2224,73 @@ def test_second_page_call_stages_new_extracted_vp_as_sub_proposal(monkeypatch, t
         sdk.close()
 
 
+def test_seed_recovers_when_origin_stamp_and_requeue_both_fail(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "stampfail.db"),
+        event_log_path=str(tmp_path / "stampfail.jsonl"),
+    )
+    try:
+        update = sdk.update_knowledge
+
+        def fail_stamp_and_requeue(eid, **props):
+            if props.get("siteOrigin") or props.get("needs_extraction"):
+                raise RuntimeError("write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_stamp_and_requeue)
+            with pytest.raises(
+                RuntimeError, match="Could not requeue website page extraction"
+            ):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        retried = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        hero = retried["proposals"]["value_proposition"]
+        subs = retried["proposals"].get("sub_propositions") or []
+        assert {hero["text"], *(s["text"] for s in subs)} == {
+            "Unify operations truth across teams",
+            "Eliminate stale handoffs automatically",
+        }
+        assert all(item["status"] == "draft" for item in (hero, *subs))
+    finally:
+        sdk.close()
+
+
 def test_multi_product_seed_keeps_extracted_vp_product_association(monkeypatch, tmp_path):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
