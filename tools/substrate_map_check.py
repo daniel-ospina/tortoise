@@ -821,6 +821,7 @@ def self_test() -> int:
         path: Path = map_path,
         content: str | bytes | None = doc,
         git_status: int = 0,
+        git_stderr: str | None = None,
         shallow_status: int = 0,
         shallow: str = "false",
         error: OSError | subprocess.TimeoutExpired | None = None,
@@ -845,7 +846,9 @@ def self_test() -> int:
                         ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
                         git_status,
                         "",
-                        "unknown revision\n" if git_status != 0 else "",
+                        ("unknown revision\n" if git_status == 128 else "")
+                        if git_stderr is None
+                        else git_stderr,
                     ),
                 )
             )
@@ -1083,9 +1086,18 @@ def self_test() -> int:
     )
     check("shallow history", 2, "checkout is SHALLOW", git_status=1, shallow="true")
     check("unknown depth", 2, "could not say whether", git_status=1, shallow="?")
+    check("empty depth", 2, "could not say whether", git_status=1, shallow="")
     check("missing object", 2, "cannot be verified here: unknown revision", git_status=128)
+    check(
+        "missing object without detail",
+        2,
+        "cannot be verified here: git gave no detail",
+        git_status=128,
+        git_stderr="",
+    )
     check("timeout", 2, "could not be verified within", error=subprocess.TimeoutExpired("git", 10))
     check("missing git", 2, "state error: git unavailable", error=FileNotFoundError())
+    check("git permission error", 2, "state error: git unavailable", error=PermissionError())
     check(
         "depth probe timeout",
         2,
@@ -1099,6 +1111,13 @@ def self_test() -> int:
         "could not say whether",
         git_status=1,
         shallow_error=FileNotFoundError(),
+    )
+    check(
+        "depth probe permission error",
+        2,
+        "could not say whether",
+        git_status=1,
+        shallow_error=PermissionError(),
     )
     source = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
     stderr = StringIO()
