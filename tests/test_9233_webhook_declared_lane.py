@@ -1099,24 +1099,52 @@ def _handler_type_names(node: ast.expr | None) -> set[str]:
     return set()
 
 
-def _invalid_handler_type(node: ast.expr | None) -> bool:
+class _AliasMap(dict):
+    """Alias map plus shape facts about assignment aliases.
+
+    `invalid`: names whose assigned VALUE has an except-type shape CPython
+    rejects at matching time (a nested tuple, a union expression, a literal, a
+    call). `tuple_aliases`: names whose value is a (flat) tuple, so using such
+    a name as an ELEMENT of another tuple nests the tuple at runtime
+    (`except (REFUSALS,)`) and is likewise invalid.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.invalid: set[str] = set()
+        self.tuple_aliases: set[str] = set()
+
+
+def _invalid_handler_type(node: ast.expr | None, aliases=None) -> bool:
     """Is this handler `type` a shape CPython rejects at exception matching?
 
     `except ((A, B), C):` parses, but its tuple member is a tuple — not an
     exception class — so matching any exception raises `TypeError` instead of
     running the handler; the same holds for a tuple member that is any other
-    non-name expression (`except (DirectCacheWriteRefused, None):`). Such a
-    clause can never propagate the refusal it names, so it must not arm a try
-    (and must still be reported as unarmed). Only `Name`, `Attribute`, and
-    `Tuple` of them can resolve to an exception class here, so anything else is
-    fail-closed.
+    non-name expression (`except (DirectCacheWriteRefused, None):`), or a
+    TUPLE ALIAS used as a tuple element (`except (REFUSALS,)`). Such a clause
+    can never propagate the refusal it names, so it must not arm a try (and
+    must still be reported as unarmed). Only `Name`, `Attribute`, and a flat
+    `Tuple` of them can resolve to an exception class here, so anything else
+    is fail-closed.
     """
     if node is None:
         return False
+    invalid = getattr(aliases, "invalid", set())
+    tuple_aliases = getattr(aliases, "tuple_aliases", set())
     if isinstance(node, ast.Tuple):
-        return any(isinstance(elt, ast.Tuple) or _invalid_handler_type(elt)
-                   for elt in node.elts)
-    return not isinstance(node, ast.Name | ast.Attribute)
+        for elt in node.elts:
+            if isinstance(elt, ast.Tuple) or _invalid_handler_type(elt, aliases):
+                return True
+            if (isinstance(elt, ast.Name) and elt.id in tuple_aliases) or \
+               (isinstance(elt, ast.Attribute) and elt.attr in tuple_aliases):
+                return True
+        return False
+    if isinstance(node, ast.Name):
+        return node.id in invalid
+    if isinstance(node, ast.Attribute):
+        return node.attr in invalid
+    return True
 
 
 #: The refusal classes the write path must re-raise ahead of any broad clause.
@@ -1164,6 +1192,34 @@ def _expr_canonical_names(node: ast.expr | None,
     return frozenset()
 
 
+def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
+    """(shape_valid, is_tuple) for an assignment VALUE used as an except type.
+
+    A flat tuple of class names is valid; a nested tuple (including a tuple
+    ALIAS used as an element) or any non-class expression is a `TypeError` at
+    matching time. `is_tuple` lets a chained alias carry the tuple shape.
+    """
+    invalid = aliases.invalid
+    tuple_aliases = aliases.tuple_aliases
+    if isinstance(value, ast.Name):
+        return (value.id not in invalid), (value.id in tuple_aliases)
+    if isinstance(value, ast.Attribute):
+        return (value.attr not in invalid), False
+    if isinstance(value, ast.Tuple):
+        ok = True
+        for elt in value.elts:
+            if isinstance(elt, ast.Tuple):
+                ok = False
+            elif isinstance(elt, ast.Name):
+                ok = ok and elt.id not in invalid and elt.id not in tuple_aliases
+            elif isinstance(elt, ast.Attribute):
+                ok = ok and elt.attr not in invalid and elt.attr not in tuple_aliases
+            else:
+                ok = False
+        return ok, True
+    return False, False
+
+
 def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
     """Local names that resolve to a refusal class, an ancestor, or a broad one.
 
@@ -1181,9 +1237,7 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
     known = set(_REQUIRED_REFUSALS) | set(_BROAD_NAMES)
     for ancestors in _REFUSAL_ANCESTORS.values():
         known |= set(ancestors)
-    aliases: dict[str, frozenset[str]] = {
-        name: frozenset({name}) for name in known
-    }
+    aliases = _AliasMap({name: frozenset({name}) for name in known})
 
     assignments: list[tuple[list[str], ast.expr]] = []
     for node in ast.walk(tree):
@@ -1200,18 +1254,26 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
               and node.value is not None):
             assignments.append(([node.target.id], node.value))
 
-    # Fixed point: an assignment may alias another alias (or a tuple of them)
-    # defined elsewhere in the tree.
+    # MONOTONE fixed point: each name's canonical set only GROWS (and the
+    # shape sets only ever ADD members), so a rename cycle terminates and an
+    # assignment to a seeded class name (`Exception = RuntimeError`) cannot
+    # shrink it out of the broad/refusal/ancestor classification.
     changed = True
     while changed:
         changed = False
         for targets, value in assignments:
             resolved = frozenset(_expr_canonical_names(value, aliases) & known)
-            if not resolved:
-                continue
+            shape_valid, is_tuple = _assignment_shape(value, aliases)
             for name in targets:
-                if aliases.get(name) != resolved:
-                    aliases[name] = resolved
+                merged = aliases.get(name, frozenset()) | resolved
+                if merged and aliases.get(name) != merged:
+                    aliases[name] = merged
+                    changed = True
+                if not shape_valid and name not in aliases.invalid:
+                    aliases.invalid.add(name)
+                    changed = True
+                if is_tuple and name not in aliases.tuple_aliases:
+                    aliases.tuple_aliases.add(name)
                     changed = True
     return aliases
 
@@ -1228,7 +1290,7 @@ def _handler_target_refusals(node: ast.expr | None,
     it, so it puts the class in play too. Used to decide which classes a handler
     puts in play, never to credit one as a re-raise arm.
     """
-    if _invalid_handler_type(node):
+    if _invalid_handler_type(node, aliases):
         return set(_REQUIRED_REFUSALS)
     targets: set[str] = set()
     for name in _handler_type_names(node):
@@ -1248,7 +1310,7 @@ def _handler_refusal_classes(node: ast.expr | None,
     A nested-tuple type catches nothing (it raises `TypeError`), so it returns
     no classes: the site stays reported rather than certified.
     """
-    if _invalid_handler_type(node):
+    if _invalid_handler_type(node, aliases):
         return set()
     return _handler_target_refusals(node, aliases)
 
@@ -1281,7 +1343,8 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
     # `_refusal_arm_classes` credits for `except Exception: raise`.
     broad_arm = (first_broad is not None
                  and _has_bare_raise(handlers[first_broad].body)
-                 and not _invalid_handler_type(handlers[first_broad].type))
+                 and not _invalid_handler_type(handlers[first_broad].type,
+                                               aliases))
     missing: set[str] = set()
     for cls in _REQUIRED_REFUSALS:
         at_risk = first_broad is not None
@@ -1291,7 +1354,7 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
                 continue
             at_risk = True
             covered = (_has_bare_raise(handler.body)
-                       and not _invalid_handler_type(handler.type))
+                       and not _invalid_handler_type(handler.type, aliases))
             break
         if at_risk and not covered:
             missing.add(cls)
@@ -1312,7 +1375,8 @@ def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
         len(handlers))
     broad_arm = (first_broad < len(handlers)
                  and _has_bare_raise(handlers[first_broad].body)
-                 and not _invalid_handler_type(handlers[first_broad].type))
+                 and not _invalid_handler_type(handlers[first_broad].type,
+                                               aliases))
     covered: set[str] = set()
     for cls in _REQUIRED_REFUSALS:
         decided = False
@@ -1321,7 +1385,7 @@ def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
                 continue
             decided = True
             if (_has_bare_raise(handler.body)
-                    and not _invalid_handler_type(handler.type)):
+                    and not _invalid_handler_type(handler.type, aliases)):
                 covered.add(cls)
             break
         if not decided and broad_arm:
@@ -1803,6 +1867,28 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     assert _is_broad_handler(handlers[0], aliases)
     assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
 
+    # A TUPLE alias used as a tuple element is a nested tuple at runtime: the
+    # handler is a TypeError at match time and must NOT be credited as an arm.
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = (REFUSALS,)\n"
+        "try:\n pass\nexcept OUTER:\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "try:\n pass\nexcept (REFUSALS,):\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+
+    # A rename cycle among SEEDED class names must TERMINATE (monotone fixed
+    # point) and must not shrink a seeded name out of broad detection.
+    handlers, aliases = _handlers(
+        "Exception = RuntimeError\nRuntimeError = BaseException\n"
+        "BaseException = Exception\n"
+        "try:\n pass\nexcept Exception:\n pass\n")
+    assert _is_broad_handler(handlers[0], aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
     # A broad clause that itself bare-raises propagates the refusal, so it is
     # credited by BOTH predicates (no self-contradiction with
     # `_refusal_arm_classes`'s acceptance of `except Exception: raise`).
@@ -2191,6 +2277,35 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    except Refused:\n"
         "        pass\n")
     assert _swallowing_write_path_handlers(attr_alias_swallow)[0] == [
+        "caller:6"]
+
+    # A TUPLE alias used as a tuple element (or chained inside a tuple) is a
+    # nested tuple at runtime — a TypeError at matching time — so it must be
+    # reported, never credited as an armed handler.
+    nested_tuple_alias = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = (REFUSALS,)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except OUTER:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(nested_tuple_alias)[0] == [
+        "caller:7"]
+    nested_tuple_alias_literal = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except (REFUSALS,):\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(nested_tuple_alias_literal)[0] == [
         "caller:6"]
 
 
