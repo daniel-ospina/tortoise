@@ -23,13 +23,12 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "website" / "assets" / "utm-forward.js"
-UTM_TS = REPO_ROOT / "website" / "apps" / "dashboard" / "functions" / "_shared" / "auth" / "utm.ts"
 SIGNUP_HTML = REPO_ROOT / "website" / "apps" / "dashboard" / "public" / "signup.html"
 
 # The four pages known to link to /auth today. They are the FLOOR of the
@@ -73,53 +72,199 @@ LEGACY_CTA = (
 ORGANIC_CTA = "https://app.premiselabs.co/auth?ref=ptr_blog_cta_top"
 
 
-def _utm_keys(text: str, anchor: str) -> list[str]:
-    start = text.index(anchor)
-    body = text[start: text.index("]", start)]
-    return re.findall(r'"(utm_[a-z]+)"', body)
-
-
 def _code(text: str) -> str:
     """Source with its comments dropped, so a guard reads executable code."""
     text = re.sub(r"/\*[\s\S]*?\*/", "", text)
     return re.sub(r"^\s*//.*$", "", text, flags=re.M)
 
 
-# The exact value-vocabulary regex each twin must carry, in executable code.
-# A character-class SUBSTRING check passed on the commented-out mention in
-# `utm-forward.js` and still passed when the class was widened (measured), so
-# the guard asserts the whole literal per file: the forwarder spells it as a
-# reject-set (no `$` anchor in a same-origin product-page script — the
-# price-fragment gate reads `$` as an assembled price), the server and signup
-# twins as an anchored accept-set.
-VALUE_VOCAB_REGEX = {
-    "utm-forward.js": "var UTM_VALUE_BAD_RE = /[^A-Za-z0-9._~+\\-:=% ]/;",
-    "utm.ts": "const UTM_VALUE_RE = /^[A-Za-z0-9._~+\\-:=% ]+$/;",
-    "signup.html": "var UTM_VALUE_RE = /^[A-Za-z0-9._~+\\-:=% ]+$/;",
-}
+# ── Shared parity matrix (one value set, every twin) ────────────────────────
+# The forwarder is one of four twins: `website/assets/utm-forward.js`,
+# `website/apps/dashboard/functions/_shared/auth/utm.ts`, the signup page's
+# inline sanitizer and `tortoise/acquisition.py`. The guard feeds ONE value
+# matrix through each twin and compares their OUTPUTS — a source-spelling
+# check (a literal `UTM_VALUE_MAX = 256`, a literal regex, an array written
+# with single quotes) reds on an IMPROVED implementation with identical
+# behavior, and cannot see a divergence that keeps the literal (e.g. validating
+# before the bound instead of after).
+UTM_KEYS = ("utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term")
+UTM_VALUE_MAX = 256
+UTM_VALUE_RE = re.compile(r"^[A-Za-z0-9._~+\-:=% ]+$")
+
+PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
+    (
+        "all five accepted",
+        {
+            "utm_source": "newsletter",
+            "utm_medium": "cpc",
+            "utm_campaign": "paid_harness_exp1",
+            "utm_content": "ptr_x_paid_1b_copy",
+            "utm_term": "memory tool",
+        },
+    ),
+    ("padded value is trimmed", {"utm_source": "  newsletter  "}),
+    ("vocabulary punctuation", {"utm_campaign": "a.b_c~d+e-f:g=h%20i j"}),
+    ("over the 256-char bound", {"utm_content": "a" * 300}),
+    ("empty value", {"utm_content": ""}),
+    ("whitespace-only value", {"utm_term": "   "}),
+    ("html delimiters", {"utm_source": "bad<script>alert(1)</script>"}),
+    ("quote delimiter", {"utm_medium": 'a"b'}),
+    ("control character", {"utm_campaign": "a\tb"}),
+    ("unknown key", {"utm_bad": "drop", "utm_source": "newsletter"}),
+)
+
+
+def _canonical_utm(raw: dict[str, str]) -> dict[str, str]:
+    """The allowlist/trim/bound/vocabulary rule every twin must agree on."""
+    out: dict[str, str] = {}
+    for key in UTM_KEYS:
+        value = raw.get(key)
+        if value is None:
+            continue
+        value = value.strip()
+        if not value:
+            continue
+        value = value[:UTM_VALUE_MAX]
+        if not UTM_VALUE_RE.fullmatch(value):
+            continue
+        out[key] = value
+    return out
+
+
+_FORWARDER_NODE_DRIVER = """
+import fs from "node:fs";
+import vm from "node:vm";
+const SOURCE = fs.readFileSync("website/assets/utm-forward.js", "utf8");
+const location = new URL("https://premiselabs.co/x");
+const window = { location: { href: location.href, search: location.search, origin: location.origin } };
+const document = { readyState: "complete", addEventListener() {}, querySelectorAll() { return []; } };
+const sandbox = { window, document, URL, URLSearchParams };
+sandbox.globalThis = sandbox;
+vm.runInNewContext(SOURCE, sandbox, { filename: "utm-forward.js" });
+const api = window.TortoiseUtmForward;
+const cases = JSON.parse(process.argv[1]);
+const out = {};
+for (const [name, search] of cases) out[name] = { ...api.sanitizeUtm(search) };
+console.log(JSON.stringify(out));
+"""
+
+_UTM_TS_NODE_DRIVER = """
+const { sanitizeUtm } = await import(
+  "./website/apps/dashboard/functions/_shared/auth/utm.ts"
+);
+const cases = JSON.parse(process.argv[1]);
+const out = {};
+for (const [name, search] of cases) out[name] = { ...sanitizeUtm(new URLSearchParams(search)) };
+console.log(JSON.stringify(out));
+"""
+
+
+def _run_node_utm_driver(driver: str, cases: list[list[str]]) -> dict[str, dict]:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required to execute the UTM sanitizer twins")
+    flags = (
+        ["--experimental-strip-types", "--input-type=module"]
+        if driver is _UTM_TS_NODE_DRIVER
+        else ["--input-type=module"]
+    )
+    proc = subprocess.run(
+        [node, *flags, "-e", driver, json.dumps(cases)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+# The forwarder tag is matched by its ATTRIBUTES, not its exact spelling: a
+# reordered attribute, different quoting/whitespace or a cache-buster follows
+# the same load, while an `async` load really does change the behavior and is
+# refused separately.
+UTM_FORWARD_TAG_RE = re.compile(
+    r"""<script\b[^>]*\bsrc=["']/assets/utm-forward\.js(?:[?#][^"']*)?["'][^>]*>""",
+    re.IGNORECASE,
+)
+
+
+def _assert_loads_forwarder(html: str, where: str) -> None:
+    tags = [m.group(0) for m in UTM_FORWARD_TAG_RE.finditer(html)]
+    assert tags, f"{where} never loads the UTM forwarder (/assets/utm-forward.js)"
+    for tag in tags:
+        assert not re.search(r"\basync\b", tag, re.IGNORECASE), (
+            f"{where} loads the UTM forwarder async; the decoration must be in "
+            f"place before a navigation can read the link ({tag})"
+        )
+
 
 class TestUtmForwardStatic:
-    def test_allowlist_and_bounds_match_the_server_and_signup_twins(self):
-        js = SCRIPT.read_text(encoding="utf-8")
-        ts = UTM_TS.read_text(encoding="utf-8")
-        signup = SIGNUP_HTML.read_text(encoding="utf-8")
-        expected = [
-            "utm_source",
-            "utm_medium",
-            "utm_campaign",
-            "utm_content",
-            "utm_term",
-        ]
-        assert _utm_keys(js, "var UTM_KEYS = [") == expected
-        assert _utm_keys(ts, "export const UTM_KEYS = [") == expected
-        assert _utm_keys(signup, "var UTM_KEYS = [") == expected
-        for name, text in (("utm-forward.js", js), ("utm.ts", ts), ("signup.html", signup)):
-            code = _code(text)
-            assert "UTM_VALUE_MAX = 256" in code, f"{name} lost the 256-char bound"
-            assert VALUE_VOCAB_REGEX[name] in code, (
-                f"{name} lost or drifted from the shared value vocabulary "
-                f"(expected `{VALUE_VOCAB_REGEX[name]}`)"
+    def test_sanitizers_agree_across_the_twins(self):
+        from tortoise.acquisition import normalize_utm
+
+        queries = [[name, "?" + urlencode(raw)] for name, raw in PARITY_CASES]
+        expected = {name: _canonical_utm(raw) for name, raw in PARITY_CASES}
+        got = {
+            "tortoise/acquisition.py": {
+                name: normalize_utm(dict(raw)) for name, raw in PARITY_CASES
+            },
+            "website/assets/utm-forward.js": _run_node_utm_driver(
+                _FORWARDER_NODE_DRIVER, queries
+            ),
+            "website/apps/dashboard/functions/_shared/auth/utm.ts": _run_node_utm_driver(
+                _UTM_TS_NODE_DRIVER, queries
+            ),
+        }
+        for name, result in sorted(got.items()):
+            assert result == expected, (
+                f"{name} diverged from the shared allowlist/bounds/vocabulary: "
+                f"{[(k, result.get(k), expected.get(k)) for k in expected if result.get(k) != expected.get(k)]}"
             )
+
+    def test_signup_page_sanitizer_matches_the_shared_matrix(self):
+        chrome, api = _browser_available()
+        if not chrome:
+            pytest.skip("requires Chromium to run the signup page's inline sanitizer")
+        html = SIGNUP_HTML.read_text(encoding="utf-8")
+        expected = {name: _canonical_utm(raw) for name, raw in PARITY_CASES}
+        with api.sync_playwright() as playwright:
+            browser = playwright.chromium.launch(executable_path=chrome)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+
+                def handler(route):
+                    if "signup.html" in route.request.url:
+                        route.fulfill(
+                            status=200,
+                            content_type="text/html; charset=utf-8",
+                            body=html,
+                        )
+                    else:
+                        route.fulfill(status=204, body="")
+
+                context.route("**/*", handler)
+                page.goto(
+                    "https://app.premiselabs.co/signup.html",
+                    wait_until="domcontentloaded",
+                )
+                got = {}
+                for name, raw in PARITY_CASES:
+                    search = "?" + urlencode(raw)
+                    got[name] = page.evaluate(
+                        """(s) => {
+                            history.replaceState(null, "", "/signup.html" + s);
+                            return window.readUtmParams();
+                        }""",
+                        search,
+                    )
+            finally:
+                browser.close()
+        assert got == expected, (
+            f"signup.html diverged from the shared allowlist/bounds/vocabulary: "
+            f"{[(k, got.get(k), expected.get(k)) for k in expected if got.get(k) != expected.get(k)]}"
+        )
 
     def test_forwarder_is_cookie_storage_and_network_free(self):
         code = _code(SCRIPT.read_text(encoding="utf-8"))
@@ -145,11 +290,7 @@ class TestUtmForwardStatic:
             f"pages: {sorted(p.name for p in pages)}"
         )
         for page in pages:
-            html = page.read_text(encoding="utf-8")
-            assert '<script src="/assets/utm-forward.js" defer></script>' in html, (
-                f"{page.name} links to the auth surface but never loads the "
-                "UTM forwarder"
-            )
+            _assert_loads_forwarder(page.read_text(encoding="utf-8"), page.name)
 
 
 class TestUtmForwardScript:
@@ -214,7 +355,7 @@ console.log(await response.text());
 
 def test_blog_ssr_loads_the_forwarder():
     html = _render_blog_article()
-    assert '<script src="/assets/utm-forward.js" defer></script>' in html
+    _assert_loads_forwarder(html, "the blog SSR article head")
     assert LEGACY_CTA.replace("&", "&amp;") in html or LEGACY_CTA in html
     assert ORGANIC_CTA.replace("&", "&amp;") in html or ORGANIC_CTA in html
 
