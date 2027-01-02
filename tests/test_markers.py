@@ -1049,6 +1049,7 @@ def test_no_redirect_stems_registry_exact():
         # carve-out. Registered in all three homes: ci-surfaces.yml:carve_out,
         # TEST_NO_REDIRECT_STEMS, and here.
         "test_reap_redislite_orphans",
+        "test_17487_entity_linkage",
         "test_reaper",
         "test_reaper_orphan",
         # #2814: authoritative-config durability across rebuild_all (embedded
@@ -2405,6 +2406,10 @@ def test_ci_runs_the_embedded_only_marker_selection():
 # there is covered.) Those are recorded here rather than guessed at — the
 # registry is a floor, not a proof.
 PLATFORM_GATED_TESTS: dict[str, str] = {
+    "test_17487_entity_linkage.py": (
+        "Linux CI runs the capped Splink worker and checks its protocol. Other hosts "
+        "cannot verify the Linux CPU affinity, RLIMIT_AS and KiB peak RSS contract."
+    ),
     "test_reap_redislite_orphans.py": (
         "#10502/#16275. Seven tests here carry a `sys.platform` skipif, in three "
         "dependency classes. Two are Linux-only because they read "

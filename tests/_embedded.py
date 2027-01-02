@@ -558,6 +558,7 @@ TEST_NO_REDIRECT_STEMS: tuple[str, ...] = (
     # as for #9639/#9018 above. Mirrors `carve_out:` and the `expected` set in
     # `test_no_redirect_stems_registry_exact` — the three-way mirror.
     "test_reap_redislite_orphans",
+    "test_17487_entity_linkage",
     "test_reaper",
     "test_reaper_orphan",
     # #2814: authoritative-config durability across rebuild_all — the wipe is

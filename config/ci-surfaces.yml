@@ -7692,6 +7692,7 @@ surfaces:
   # `❌ manifest drift: ['test_12047_entity_resolution.py']`).
   - test_12047_entity_resolution.py
   - test_17487_entity_semantic.py
+  - test_17487_entity_linkage.py
   # #12295: the comparison-side key set and the multi-key blocking union, and the
   # pair-completeness/duplicate-rate measurement `#11901`'s corpus is read for.
   # `core` for the same reason as the two rows above: the subjects are
@@ -15371,6 +15372,8 @@ carve_out:
 # in it. Mirrored in `tests/_embedded.TEST_NO_REDIRECT_STEMS` and DECLARED in
 # `test_no_redirect_stems_registry_exact` — the three-way mirror.
 - test_reap_redislite_orphans.py
+# The platform manifest checks that the Linux worker really ran.
+- test_17487_entity_linkage.py
 # #9189 (§17.2): the record↔cache observer's journal-backed arm is embedded-only
 # — `test_the_guarded_lanes_refuse_the_same_write_while_the_handle_takes_it`
 # binds a real journal to a fresh embedded projection (that arm does not exist

@@ -2426,6 +2426,9 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # tests/test_13629_entity_vector_retire.py::test_a_tools_only_diff_selects_this_pin.
              "tools/entity_vector_parity_census.py",
              "tools/strip_graph_entity_vectors.py",
+             # Both sides of the offline linkage subprocess are graded on core.
+             "tools/entity_linkage.py",
+             "tools/_entity_linkage_worker.py",
              # #13685: the BACKFILL that unblocks the retirement
              # (`tools/entity_vector_backfill.py`) owns
              # tests/test_13685_entity_vector_backfill.py (registered `core`, and a

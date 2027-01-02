@@ -3541,11 +3541,11 @@ jobs:
         run: bash .github/scripts/pip-wedge.sh clear tortoise-graph && python3 .github/scripts/fix-python-runpath.py
       - name: Install package + test extras
         run: pip install -c .github/ci-constraints.txt -e '.[test,embeddings]'
+      - name: Install the isolated entity linkage worker (#17487)
+        if: contains(matrix.files, 'test_17487_entity_linkage')
+        run: pip install -c .github/ci-constraints.txt -e '.[linkage]'
       - name: Reap ABANDONED redislite litter (#1005 / #3653)
-        # #1005: leaky runners accumulate redislite tempdirs from every failed
-        # embedded-redis run — discover() then skips its stale-socket walk
-        # (>5000 entries), so the reaper chaos tests fail with "orphan not
-        # cleaned". Reap strays before the suite.
+        # Reap strays before redislite skips discovery at 5,000 tempdirs.
         # #3653: it used to be `pkill -f "redis-server unixsocket"`, which
         # matches EVERY redislite on the box. This matrix runs up to four such
         # legs per workflow and its own orphan gate has measured ten other live
@@ -4803,13 +4803,13 @@ jobs:
     #     (`RUNNER_*` is set on BOTH classes while `ImageOS`/`ImageVersion` are
     #     hosted-only). #10289: a `=on` x64 box can carry this label.
     runs-on: ubuntu-24.04
-    # Measured on the lane where this was built: 63 passed / 0 skipped in 70–73s
-    # against a warm database, and ~100s when the container first applies the
-    # record migrations. The arm-gate tests this PR adds (they run the gate over
-    # fixture XMLs) take the collection to 70 — measured 2026-10-23 on a fresh
-    # container: 70 passed / 0 skipped in ~194s, migrations included.
+    # #17836: the 12m record watchdog interrupted two different tests in jobs
+    # 164156292326 and 164196594910 after 1,110 and 1,089 passes respectively.
+    # The latter collected 1,138 tests. Allow 50% more than the observed 12m
+    # lower bound for the full run, including the final restore capstone.
+    # Keep the 300s per-test limit and require every armed leg to run.
     #
-    # ⛔ 20, NOT 50 — and the reason changed AFTER the incident this block records.
+    # The earlier 20m job limit also exposed an unrelated cache-save problem.
     # MEASURED (run 41975408278, job 127110027242, head 9e32e81a3): the WORK was
     # green and never at risk, and the job still reddened.
     #
@@ -4827,21 +4827,20 @@ jobs:
     #
     # ⛔ THAT ARM IS NO LONGER AVAILABLE, because #11063 removed the save. This
     # job is RESTORE-ONLY (`actions/cache/restore@v4`, no post step — see the
-    # cache step below), so no save is charged against this cap and the
-    # 12 + ~1 + ~20 = ~33m SUM the raise was derived from cannot occur here.
-    # Holding the raised cap would pin a per-PR concurrency slot at 50m (#3239)
-    # against a SUM that no longer exists.
+    # cache step below), so no save is charged against this cap.
+    # The job now needs 50m again for a different reason. Count the bounded
+    # cache restore and both test phases, with no post-job cache save.
     #
     # Re-derived on the steps this job actually has (arm-2: SUM x 1.5, rounded
     # UP to the next 10m):
     #
-    #   12m in-step pytest watchdog + ~1m setup/provision = ~13m
-    #   ->  x1.5 = 19.5  ->  20
+    #   3m pip restore + 18m record + 5m cache-graph + ~2m setup = ~28m
+    #   ->  x1.5 = 42  ->  50
     #
-    # — what `main` carried before #10962 raised it, re-derived rather than
-    # inherited. The WORK is ~194s for the 70-test collection (above), so this
-    # bounds a runaway, not a measurement-thin step, and the POST step is gone.
-    timeout-minutes: 20
+    # Both steps need time to report their results before the runner exits.
+    # The first phase took about a minute to set up in job 164196594910.
+    # Reserve another minute for provisioning FalkorDB and teardown.
+    timeout-minutes: 50
     env:
       # The record's database is POSTGRES, not a tortoise graph: this job exports
       # no `TORTOISE_DB_URI`, so `tests/conftest.py`'s epic #1647 P4 gate needs
@@ -4862,8 +4861,8 @@ jobs:
         # `actions/cache` saves in a POST step, and (#10182) that step is
         # charged against the job's `timeout-minutes` like any other step. The
         # save has no timeout of its own, so it is UNBOUNDED, not merely large,
-        # and this job's 20m cap is documented above as bounding a runaway, not a
-        # measurement-thin step, for a ~349 s leg — it cannot absorb an unbounded one.
+        # and this job's budget covers the bounded restore, both pytest steps,
+        # setup and teardown.
         #
         # MEASURED (run 42090497973, job `test-record-postgres` 127519984967,
         # PR #10790): every WORK step was green — `192 passed, 1 xfailed in
@@ -5273,7 +5272,7 @@ jobs:
           # (consideredIn/selectedIn/hasPart/realises/references/aboutObject) —
           # its Postgres leg SKIPS without this job's DSN, so it is armed here
           # rather than passing by absence in the fast matrix.
-          timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
+          timeout -s INT -k 10 18m stdbuf -oL python -m pytest \
             tests/test_16154_empty_issue_lookup.py \
             tests/test_15103_update_knowledge_record_parity.py \
             tests/test_16222_session_membership.py \

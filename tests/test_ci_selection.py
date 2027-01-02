@@ -4203,6 +4203,11 @@ def test_cli_extraction_engine_change_selects_core_and_carve_out_leg():
     assert set(r["test_files"]) != _tier1(), r
 
 
+def test_linkage_tool_changes_schedule_the_platform_worker():
+    for path in ("tools/entity_linkage.py", "tools/_entity_linkage_worker.py"):
+        assert _sel([path])["carve_out_run"], path
+
+
 def test_docs_lint_baseline_tool_change_selects_core_not_tier1():
     # #7435 review P1: tools/docs_lint_baseline.py owns
     # tests/test_docs_lint_baseline.py (`core`), whose 58 cases pin the differ's
@@ -21485,9 +21490,8 @@ def test_the_carve_out_job_restores_the_pip_cache_without_saving_it():
 #
 # So the rule is stated over the class: a job may only carry an IMPLICIT SAVE of
 # the pip cache when its cap can absorb one. `_PIP_CACHE_SAVE_MIN_CAP_MINUTES` is
-# the measured floor: the jobs at or above it WRITE the shared key (`test-slow`
-# 60m, `test-d14-hosted-api` 70m), and every job below it (carve-out 30m,
-# record-postgres 20m, concurrency-falkor 15m) only ever READS it.
+# the measured floor for writers. A larger cap can also cover other work,
+# such as the two test phases in the restore-only PostgreSQL job.
 #
 # `test` (90m) is NOT a pip writer in the merged tree: it restores pip and saves
 # `~/.cache/uv` through an explicit, BOUNDED `actions/cache/save@` step. Its
@@ -21621,6 +21625,22 @@ def test_the_save_arm_rounds_the_sum_up_before_it_divides():
         "_save_arm_cap floors before it ceils: 27 x 1.5 = 40.5 rounded up is "
         "50, and a cap BELOW 1.5 x SUM is the under-sizing that reddened two "
         "required checks in the first place (#10182/#10212)")
+
+
+def test_record_postgres_budget_covers_restore_and_both_watchdogs():
+    """#17836: a cache restore consumes job time even when it can fail open."""
+    job = _load_python_ci()["jobs"]["test-record-postgres"]
+    steps = job["steps"]
+    watchdogs = [int(m) for step in steps
+                 for m in _PYTEST_WATCHDOG_RE.findall(step.get("run", ""))]
+    assert len(watchdogs) == 2, "Expected record and cache-graph watchdogs"
+    restore = [step for step in steps if step.get("with", {}).get("path") == "~/.cache/pip"]
+    assert len(restore) == 1 and restore[0].get("timeout-minutes", 0) > 0
+    limits = sum(step.get("timeout-minutes", 0) for step in steps)
+    required = _save_arm_cap(sum(watchdogs) + limits, setup=2, cold_save=0)
+    assert job["timeout-minutes"] >= required, (
+        f"PostgreSQL needs at least {required}m for watchdogs {watchdogs}, "
+        f"{limits}m of step limits and setup including the safety margin")
 
 
 def test_the_save_arm_caps_clear_the_post_step_that_reddened_them():
@@ -28118,17 +28138,19 @@ def test_every_cap_the_record_publishes_is_the_cap_its_workflow_ships():
 
     # Non-vacuity, executable: the reader must SEE the cell the finding patched, and the value
     # it reads must DISCRIMINATE against the workflow — so a green here cannot be a reader that
-    # matched nothing. `50` is the pre-#11063 value, i.e. the exact defect state.
+    # matched nothing. Use the superseded budget that omitted pip restore.
     doc_text = (REPO / "docs" / "ops" / "ci-wall-clock.md").read_text()
-    mutated = doc_text.replace("| 15.43 | 20 |", "| 15.43 | **50** |", 1)
-    assert mutated != doc_text, (
+    mutated, count = re.subn(
+        r"^(\| `test-record-postgres` \|[^\n]*\| )\d+ \|$",
+        r"\g<1>**40** |", doc_text, flags=re.MULTILINE)
+    assert count == 1 and mutated != doc_text, (
         "the `test-record-postgres` row this control mutates is no longer in the shape it "
         "mutates — re-anchor the control so it still proves the reader reads the cell")
-    assert _wall_clock_cap_rows(mutated)["test-record-postgres"] == 50, (
+    assert _wall_clock_cap_rows(mutated)["test-record-postgres"] == 40, (
         "the cap reader did not see the mutated cell, so a green run of this pin cannot be it "
         "reading the table")
-    assert python_ci["test-record-postgres"]["timeout-minutes"] != 50, (
-        "the workflow now ships 50 for `test-record-postgres`, so the mutation above no longer "
+    assert python_ci["test-record-postgres"]["timeout-minutes"] != 40, (
+        "the workflow now ships 40 for `test-record-postgres`, so the mutation above no longer "
         "discriminates — pick a value the workflow does not ship")
 
 def test_the_committed_map_still_declares_its_three_caps():
