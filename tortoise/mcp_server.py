@@ -5708,6 +5708,13 @@ ERR_IDEMPOTENCY_AMBIGUOUS = -32012
 # unpack can bind the SDK's explicit server-managed params); the SDK's
 # _sanitize_props reject is the fail-closed backstop.
 _SERVER_MANAGED_PROPS = frozenset({  # #3947: envelope capture directive (not a tenant prop)
+    # #18051: connector erasure/tenancy ownership props are server-managed on
+    # Sources and Points; the internal connector admission route writes them.
+    "externalCoordinate", "orgId", "graphId", "connectorId",
+    "logicalSourceKey", "admissionScope", "_scope_props",
+    "providerProperty_driveFolderIds",
+    "providerProperty_driveSourceVersion",
+    "providerProperty_driveFolderRetired",
     "is_episodic", "sourcePath", "source_path", "id", "_server_id", "outdated", "contains_session",
     "provenance_source_url", "provenance_source_kind",
     "_provenance_source_url", "_provenance_source_kind",

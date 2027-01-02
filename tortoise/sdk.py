@@ -10151,6 +10151,19 @@ _WARN_SUPPRESS: contextvars.ContextVar[frozenset[str] | None] = contextvars.Cont
 # already import sdk, and sdk must not import either (no import cycle).
 _current_actor_user_id: ContextVar[str | None] = ContextVar(
     "_current_actor_user_id", default=None)
+_INTERNAL_SOURCE_SCOPE_PROPS: contextvars.ContextVar[dict[str, str] | None] = (
+    contextvars.ContextVar("tortoise_internal_source_scope_props", default=None)
+)
+_INTERNAL_POINT_SCOPE_WRITE: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("tortoise_internal_point_scope_write", default=False)
+)
+_CONNECTOR_OWNERSHIP_GUARD_PROPS = frozenset({
+    "externalCoordinate", "orgId", "graphId", "connectorId",
+    "logicalSourceKey", "admissionScope",
+    "providerProperty_driveFolderIds",
+    "providerProperty_driveSourceVersion",
+    "providerProperty_driveFolderRetired",
+})
 _INGEST_RESERVED_POINT_ID: ContextVar[str | None] = ContextVar(
     "_ingest_reserved_point_id", default=None)
 _INGEST_RECORD_SEEDS: ContextVar[dict[str, set[str]] | None] = ContextVar(
@@ -28416,6 +28429,14 @@ class TortoiseSDK:
             )
         # #329: server-managed fields rejected on the props passthrough
         # (the explicit-id path via props.pop("id") below is preserved for operators)
+        if not _INTERNAL_POINT_SCOPE_WRITE.get():
+            _managed_point_create = sorted(
+                _rendered_names_present(
+                    props, _CONNECTOR_OWNERSHIP_GUARD_PROPS))
+            if _managed_point_create:
+                raise ValueError(
+                    f"{_managed_point_create!r} are server-managed connector "
+                    "ownership fields and cannot be set via create_point props.")
         props = _sanitize_props(props)
         # R2 (#1541) D3: search_keys is stored flat (see _flatten_search_keys_prop).
         _flatten_search_keys_prop(props)
@@ -85106,6 +85127,55 @@ class TortoiseSDK:
                     )
                 if _has_tags_prop:
                     props.pop("tags", None)
+            _point_scope_keys = tuple(_CONNECTOR_OWNERSHIP_GUARD_PROPS)
+            _managed_point_scope = sorted(
+                _rendered_names_present(props, _point_scope_keys))
+            if (_managed_point_scope
+                    and "Point" in _guard_labels
+                    and not _INTERNAL_POINT_SCOPE_WRITE.get()):
+                _point_reachable = self._label_reachable_by(
+                    self._get_proj().g, "Point", id_val)
+                if not _point_reachable and (
+                        self._has_unprojected_jsonl_writes()
+                        or _has_pending_cache_fold_denial()
+                        or self._pg_record_scope() is not None
+                        or _ue_cache_denial is not None):
+                    try:
+                        _point_reachable = any(
+                            lbl == "Point" for lbl, _jid, _p in
+                            self._lookup_entity_for_update_in_record(id_val))
+                    except Exception:
+                        _point_reachable = False
+                if _point_reachable:
+                    raise ValueError(
+                        f"{_managed_point_scope!r} are server-managed connector "
+                        "ownership fields on a :Point and cannot be set through "
+                        "the generic entity surface.")
+            if (_managed_point_scope
+                    and not _INTERNAL_POINT_SCOPE_WRITE.get()
+                    and any(lbl in _guard_labels
+                            for lbl in ("Object", "Subject", "Event"))):
+                _entity_reachable = any(
+                    self._label_reachable_by(self._get_proj().g, lbl, id_val)
+                    for lbl in ("Object", "Subject", "Event")
+                    if lbl in _guard_labels)
+                if not _entity_reachable and (
+                        self._has_unprojected_jsonl_writes()
+                        or _has_pending_cache_fold_denial()
+                        or self._pg_record_scope() is not None
+                        or _ue_cache_denial is not None):
+                    try:
+                        _entity_reachable = any(
+                            lbl in ("Object", "Subject", "Event")
+                            for lbl, _jid, _p in
+                            self._lookup_entity_for_update_in_record(id_val))
+                    except Exception:
+                        _entity_reachable = False
+                if _entity_reachable:
+                    raise ValueError(
+                        f"{_managed_point_scope!r} are server-managed connector "
+                        "ownership fields on an entity and cannot be set through "
+                        "the generic entity surface.")
         # #10000 / §9.1: the UPDATE door, AFTER the label-owned refusals above
         # (#10389 review cycle 1 P1). A narrative cannot be FILED by an update —
         # the write is `SET n += $props` on whatever label `id_val` resolves to,
@@ -89360,6 +89430,14 @@ class TortoiseSDK:
         # — the one home is `_validate_extracted_from`, shared with
         # `create_document` so the two doors cannot disagree. See its docstring
         # for the three measured failure modes it closes.
+        if not _INTERNAL_POINT_SCOPE_WRITE.get():
+            _managed_entity_ownership = sorted(
+                _rendered_names_present(
+                    props, _CONNECTOR_OWNERSHIP_GUARD_PROPS))
+            if _managed_entity_ownership:
+                raise ValueError(
+                    f"{_managed_entity_ownership!r} are server-managed connector "
+                    "ownership fields and cannot be set via create_entity props.")
         _validate_extracted_from(props, door="create_entity")
         # W5 Phase F (#2104, review r1): the explicit ``_server_id`` param must
         # never be reachable through the props passthrough — the MCP boundary
@@ -96612,6 +96690,94 @@ class TortoiseSDK:
         except Exception:
             return url
 
+    _INTERNAL_POINT_SCOPE_KEYS = frozenset({
+        "externalCoordinate", "orgId", "graphId", "connectorId",
+        "logicalSourceKey", "admissionScope",
+        "providerProperty_driveFolderIds",
+        "providerProperty_driveSourceVersion",
+        "providerProperty_driveFolderRetired",
+    })
+
+    def _stamp_point_scope_props(
+        self, point_id: str, props: Mapping[str, Any],
+    ) -> None:
+        """Internal sanctioned route for connector ownership props on a Point."""
+        clean = {
+            k: v for k, v in props.items()
+            if k in self._INTERNAL_POINT_SCOPE_KEYS
+            and ((isinstance(v, str) and v.strip()) or isinstance(v, bool))
+        }
+        if not clean:
+            return
+        token = _INTERNAL_POINT_SCOPE_WRITE.set(True)
+        try:
+            self.update_knowledge(point_id, **clean)
+        finally:
+            _INTERNAL_POINT_SCOPE_WRITE.reset(token)
+
+    @contextlib.contextmanager
+    def _connector_ownership_write_scope(self):
+        """Internal scope allowing sanctioned connector ownership writes."""
+        token = _INTERNAL_POINT_SCOPE_WRITE.set(True)
+        try:
+            yield
+        finally:
+            _INTERNAL_POINT_SCOPE_WRITE.reset(token)
+
+    def _stamp_entity_scope_props(
+        self, node_id: str, props: Mapping[str, Any],
+    ) -> None:
+        """Internal sanctioned route for connector ownership props on entities."""
+        allowed = {
+            "externalCoordinate", "orgId", "graphId", "connectorId",
+            "logicalSourceKey", "admissionScope",
+            "providerProperty_driveSourceVersion",
+        }
+        clean = {
+            k: v for k, v in props.items()
+            if k in allowed
+            and ((isinstance(v, str) and v.strip()) or isinstance(v, bool))
+        }
+        if not clean:
+            return
+        token = _INTERNAL_POINT_SCOPE_WRITE.set(True)
+        try:
+            self.update_knowledge(node_id, **clean)
+        finally:
+            _INTERNAL_POINT_SCOPE_WRITE.reset(token)
+
+    def _set_source_scope_props(
+        self, source_id: str, props: Mapping[str, Any],
+    ) -> None:
+        """Internal sanctioned route for connector ownership props on a Source.
+
+        Writes through `_create_source`'s fixed scope clause so the change is
+        journalled on SourceCreated and survives replay; public update/create
+        doors still refuse these server-managed fields.
+        """
+        allowed = ("externalCoordinate", "orgId", "graphId", "connectorId",
+                   "logicalSourceKey", "admissionScope")
+        clean = {
+            k: v for k, v in props.items()
+            if k in allowed and isinstance(v, str) and v.strip()
+        }
+        if not clean:
+            return
+        rows = self._get_proj().g.query(
+            "MATCH (s:Source {id: $id}) "
+            "RETURN s.url, s.sourceKind LIMIT 1",
+            params={"id": source_id},
+        ).result_set
+        if not rows or not rows[0] or not rows[0][0]:
+            raise ValueError(f"No Source {source_id!r}")
+        url = str(rows[0][0])
+        kind = str(rows[0][1] or "document")
+        token = _INTERNAL_SOURCE_SCOPE_PROPS.set(clean)
+        try:
+            self._create_source(url, kind)
+        finally:
+            _INTERNAL_SOURCE_SCOPE_PROPS.reset(token)
+
     def _create_source(self, url: str, sourceKind: str, *,
                       tier: str | None = None, sourceDate: str | None = None,
                       source_path: str | None = None,
@@ -96721,6 +96887,17 @@ class TortoiseSDK:
         # it (the sanitizer's docstring carve-out; §4.1). ``id`` overrides are
         # equally server-managed (node identity) — rejected here because
         # ``_create_entity``'s reject_id is bypassed for the sanctioned route.
+        _connector_scope_keys = (
+            "externalCoordinate", "orgId", "graphId", "connectorId",
+            "logicalSourceKey", "admissionScope")
+        _forged_callers = sorted(
+            _rendered_names_present(props, ("_scope_props", *_connector_scope_keys)))
+        if "_scope_props" in props and "_scope_props" not in _forged_callers:
+            _forged_callers.append("_scope_props")
+        if _forged_callers:
+            raise ValueError(
+                f"{_forged_callers!r} are server-managed connector ownership "
+                "fields and cannot be set via create_source props.")
         for _k in ("sourcePath", "source_path", "id", "is_episodic",
                    "rawState", "rawStateAt", "raw_state"):
             if _k in props:
@@ -97117,6 +97294,19 @@ class TortoiseSDK:
         # window). Stripping the key on that one arm would buy journal tidiness
         # the `updatedAt` precedent does not have, at the cost of two emission
         # variants that can drift.
+        _scope_props = _INTERNAL_SOURCE_SCOPE_PROPS.get()
+        if _scope_props:
+            _allowed_scope = (
+                "externalCoordinate", "orgId", "graphId", "connectorId",
+                "logicalSourceKey", "admissionScope")
+            for _sk, _sv in _scope_props.items():
+                if _sk not in _allowed_scope:
+                    raise ValueError(
+                        f"unknown connector scope property {_sk!r}")
+                if not isinstance(_sv, str) or not _sv.strip():
+                    raise ValueError(
+                        f"connector scope property {_sk!r} must be a non-empty string")
+                ev[_sk] = _sv.strip()
         _version_instant = _mint_source_window_instant()
         ev["updatedAt"] = _version_instant
         ev["validFrom"] = _version_instant
@@ -98008,7 +98198,10 @@ class TortoiseSDK:
         # (that is `rawState`'s job, and `rawState` stays); it only made every
         # state-carrying re-check look like a change and grew the journal.
         _fixed_compared = {"format", "source_path", "contentHash",
-                           "rawState"}
+                           "rawState",
+                           "externalCoordinate", "orgId", "graphId",
+                           "connectorId", "logicalSourceKey",
+                           "admissionScope"}
         # The writer's OWN passthrough predicate (`_persist_extra_props`): a
         # payload key outside this skip-set, with a persistable non-None value,
         # is what actually lands on the node.

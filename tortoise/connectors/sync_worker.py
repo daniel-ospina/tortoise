@@ -246,6 +246,15 @@ class SyncBatch:
     items: tuple[ConnectorSyncItem, ...] = ()
     next_cursor: Mapping[str, Any] | None = None
     metrics: Mapping[str, Any] = field(default_factory=dict)
+    #: Optional refreshed provider credential (JSON text) the adapter minted
+    #: during this poll (e.g. an expired OAuth access token). Persisted
+    #: encrypted onto the connector row by the worker, fenced on the job's
+    #: config generation, before any graph admission. Never logged.
+    refreshed_credential: str | None = None
+    #: True when a complete fresh listing needs a post-admission scope sweep
+    #: (provider adapters whose config/cursor change can drop previously-synced
+    #: items without per-item deletion events, e.g. Google Drive).
+    scope_sweep: bool = False
 
 
 class ConnectorSyncAdapter(Protocol):
@@ -492,6 +501,8 @@ class ConnectorSyncWorker:
         worker_id: str | None = None,
         adapters: Mapping[str, ConnectorSyncAdapter] | None = None,
         admit_items: AdmitItemsFn | None = None,
+        admit_items_by_source: Mapping[str, AdmitItemsFn] | None = None,
+        admit_sweep_by_source: Mapping[str, Callable[[Any, Any], Any]] | None = None,
         admit_events: AdmitEventsFn | None = None,
         metrics_sink: Callable[[dict[str, Any]], None] | None = None,
         clock: Callable[[], datetime] | None = None,
@@ -542,6 +553,9 @@ class ConnectorSyncWorker:
         )
         self._adapters: dict[str, ConnectorSyncAdapter] = dict(adapters or {})
         self._admit = admit_items or self._default_admit_items
+        self._admit_by_source: dict[str, AdmitItemsFn] = dict(
+            admit_items_by_source or {})
+        self._admit_sweep_by_source = dict(admit_sweep_by_source or {})
         self._admit_events = admit_events or self._default_admit_events
         self._metrics_sink = metrics_sink
         self._clock = clock or _utc_now
@@ -966,6 +980,10 @@ class ConnectorSyncWorker:
                     f"lease_verify_failed: {type(exc).__name__}") from exc
             if not ownership.get("renewed"):
                 raise SyncRetryableError("lease_lost")
+            if not event_mode and batch is not None:
+                refreshed = getattr(batch, "refreshed_credential", None)
+                if refreshed:
+                    self._persist_refreshed_credential(job, connector, refreshed)
             report: AdmissionReport | None = None
             event_report: EventAdmissionReport | None = None
             if event_mode:
@@ -980,9 +998,16 @@ class ConnectorSyncWorker:
                     "events_withheld": event_report.withheld,
                 }
             else:
-                report = self._admit(job, connector, items)
+                source_type = str(connector.get("source_type") or "")
+                admit_fn = self._admit_by_source.get(
+                    source_type, self._admit)
+                report = admit_fn(job, connector, items)
                 if not isinstance(report, AdmissionReport):
                     raise SyncPermanentError("admission_door_invalid_report")
+                scope_swept = 0
+                sweep_fn = self._admit_sweep_by_source.get(source_type)
+                if getattr(batch, "scope_sweep", False) and sweep_fn is not None:
+                    scope_swept = int(sweep_fn(job, connector) or 0)
                 result = {
                     "items_seen": len(items),
                     "items_admitted": report.submitted,
@@ -990,6 +1015,8 @@ class ConnectorSyncWorker:
                     "items_deduped": report.deduped,
                     "items_withheld": report.withheld,
                 }
+                if scope_swept:
+                    result["scope_swept"] = scope_swept
             if batch_metrics:
                 result["adapter_metrics"] = dict(batch_metrics)
             completed = None
@@ -1203,6 +1230,40 @@ class ConnectorSyncWorker:
         # Retryable (not permanent): another worker may own this source type,
         # and a single missing adapter must not park the connector forever.
         raise SyncRetryableError("no_sync_adapter")
+
+    def _persist_refreshed_credential(
+        self, job: SyncJob, connector: Mapping[str, Any], credential: str,
+    ) -> None:
+        """Store a rotated/refreshed provider credential on the connector row.
+
+        Fenced on the job's ``config_generation`` so a stale worker cannot
+        overwrite a newer configuration's credential. The plaintext never
+        reaches logs or error text; only a bounded exception class name does.
+        """
+        from tortoise.crypto import encrypt_token
+
+        encrypted = encrypt_token(
+            credential,
+            org_id=str(connector.get("org_id") or job.org_id),
+            table="connectors",
+            column="credential_enc",
+        )
+        try:
+            updated = sc.connector_update(
+                self.cp,
+                str(connector.get("org_id") or job.org_id),
+                str(connector.get("id") or job.connector_id),
+                credential_enc=encrypted,
+                expected_config_generation=int(job.config_generation),
+            )
+        except Exception as exc:
+            raise SyncRetryableError(
+                f"credential_persist_failed: {type(exc).__name__}") from exc
+        if not updated:
+            raise StaleSyncGenerationError(
+                f"stale_config_generation: credential persist job={job.config_generation}")
+        if isinstance(connector, dict):
+            connector["credential_enc"] = encrypted
 
     def _decrypt_credential(self, connector: Mapping[str, Any]) -> str | None:
         encrypted = connector.get("credential_enc")
@@ -1645,8 +1706,11 @@ class ConnectorSyncWorker:
         # promotion_policy="gated" is the draft-by-default admission contract:
         # every point with no explicit status is born draft (AD-4).
         try:
-            report = sdk.write_knowledge_batch(
-                bundle, granularity="granular", promotion_policy="gated")
+            with getattr(
+                    sdk, "_connector_ownership_write_scope",
+                    contextlib.nullcontext)():
+                report = sdk.write_knowledge_batch(
+                    bundle, granularity="granular", promotion_policy="gated")
         except Exception as exc:
             from tortoise.exceptions import BundleValidationError, Phase2Error
 

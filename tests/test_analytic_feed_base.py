@@ -95,6 +95,18 @@ from tortoise.source_credibility import SOURCE_KIND_DEFAULTS
 
 pytestmark = pytest.mark.usefixtures("force_sparse_tfidf")
 
+
+@pytest.fixture(autouse=True)
+def _allow_connector_ownership_writes():
+    """These provider-neutral tests act as the internal analytic connector."""
+    from tortoise import sdk as _sdk_mod
+
+    token = _sdk_mod._INTERNAL_POINT_SCOPE_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _sdk_mod._INTERNAL_POINT_SCOPE_WRITE.reset(token)
+
 ORG_A = "org-analytic-a"
 GRAPH_A = "graph-analytic-a"
 REPO_ROOT = Path(__file__).resolve().parent.parent

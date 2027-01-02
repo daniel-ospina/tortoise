@@ -3002,6 +3002,12 @@ class _EntityHandlers:
         # new ontology entity or belief mechanism (§6.1).
         "originEventId", "originSourceUrl", "messageId", "inReplyTo",
         "emailReferences", "speaker",
+        # #18051: erasure/tenancy scope properties. The connector event-feed
+        # path already writes these on materialized Sources; declared here so
+        # the document/Drive Source path can carry them too (erase_customer_pii
+        # sweeps :Source by externalCoordinate).
+        "externalCoordinate", "orgId", "graphId", "connectorId",
+        "logicalSourceKey", "admissionScope",
         # the session-capture writer (`sdk._materialize_session_source`)
         "sessionId", "capturedAt", "summary", "topics", "eventId",
         # the reliability cache (`sdk.get_source_reliability`) — an in-tree
@@ -3152,6 +3158,11 @@ class _EntityHandlers:
         # snake_case spelling verbatim, which would put the state in TWO places
         # and make the read-side default ambiguous.
         "raw_state",
+        # #18051: connector erasure/tenancy ownership props. Server-managed:
+        # written by the internal `_create_source(_scope_props=...)` route
+        # through the fixed MERGE clause (never the open-set passthrough).
+        "externalCoordinate", "orgId", "graphId", "connectorId",
+        "logicalSourceKey", "admissionScope",
         # epic #900 T3 (§4.1): the ev keys `source_path` (→ s.sourcePath via
         # the MERGE clause, never persisted verbatim snake_case) and
         # `_searchText` (set by the write path, coalesce-on-create /
@@ -10072,6 +10083,28 @@ class _EntityHandlers:
             source_edit_identity,
         )
 
+        _scope_keys = ("externalCoordinate", "orgId", "graphId",
+                       "connectorId", "logicalSourceKey", "admissionScope")
+        _scope_vals = {
+            k: ev.get(k) for k in _scope_keys
+            if isinstance(ev.get(k), str) and ev.get(k)
+        }
+        _scope_params = {
+            f"sc_{i}": v for i, (k, v) in enumerate(_scope_vals.items())
+        }
+        _scope_param_by_key = {
+            k: f"sc_{i}" for i, k in enumerate(_scope_vals)
+        }
+        _scope_create_clause = "".join(
+            f", s.{k} = coalesce(${_scope_param_by_key[k]}, s.{k})"
+            for k in _scope_vals
+        )
+        _scope_match_clause = "".join(
+            f", s.{k} = CASE WHEN ${_scope_param_by_key[k]} IS NULL THEN s.{k} "
+            f"ELSE ${_scope_param_by_key[k]} END"
+            for k in _scope_vals
+        )
+
         # A URL-only registration adopts the current address before
         # deriving an ID. Only an explicit ID can outrank that owner.
         sid = ev.get("id")
@@ -10243,7 +10276,8 @@ class _EntityHandlers:
             # gains a noise property it never needed.
             "              s.rawState = $rawState, "
             "              s.rawStateAt = $rawStateAt, "
-            "              s._searchText = $st" + run_clause + " "
+            "              s._searchText = $st" + run_clause
+            + _scope_create_clause + " "
             # JOINT-E2E (epic #900 #1032): when the caller carries NO
             # contentHash ($hash IS NULL — the bundle ingest source-item
             # path; the INDEX path owns contentHash), the ON MATCH preserves
@@ -10440,7 +10474,8 @@ class _EntityHandlers:
             # this ON MATCH clause (#8870).
             "           s.contentHash = CASE WHEN $hash IS NULL THEN s.contentHash "
             "                             WHEN s.contentHash IS NULL OR s.contentHash <> $hash "
-            "                             THEN $hash ELSE s.contentHash END "
+            "                             THEN $hash ELSE s.contentHash END"
+            + _scope_match_clause + " "
             # A registration can adopt a connector fallback. Publish its
             # ownership with the Source write, before a concurrent permalink
             # can retire the channel during classification synchronization.
@@ -10494,6 +10529,7 @@ class _EntityHandlers:
                 # PRESERVES — see both clauses above.
                 "rawState": ev.get("rawState"),
                 "rawStateAt": ev.get("rawStateAt"),
+                **_scope_params,
                 **({"rid": merge_run_id} if merge_run_id is not None else {}),
             },
         )
@@ -11699,6 +11735,13 @@ _SOURCE_SERVER_MANAGED_PROPS: frozenset = frozenset({
     # `previousValidTo` collided with the explicit keyword on the journal emit.
     "validFrom", "validTo", "valid_to", "previousValidTo",
     "previousContentHash",
+    # #18051: connector erasure/tenancy ownership props are minted by the
+    # connector admission path via the internal scope route, never caller-set.
+    "externalCoordinate", "orgId", "graphId", "connectorId",
+    "logicalSourceKey", "admissionScope",
+    "providerProperty_driveFolderIds",
+    "providerProperty_driveSourceVersion",
+    "providerProperty_driveFolderRetired",
     # `__runId` is DECLARED (it is written to the node by `_upsert_source`'s
     # `run_clause`) but must stay CALLER-UNSETTABLE. `_update_entity` uses the
     # declaration as its WRITE allowlist, so declaring it without listing it here

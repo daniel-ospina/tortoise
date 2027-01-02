@@ -171,6 +171,14 @@ routes:
   - method: POST
     path: /v1/connectors/{source_type}/auth
     class: tenant
+  # #18051: the Google Drive OAuth callback. The authorize half rides the
+  # templated /v1/connectors/{source_type}/auth route above; the callback
+  # carries its provider-specific path because Google redirects to it, but it
+  # is a tenant-scoped route on the #2636 connector surface, so #3875 requires
+  # it declared here.
+  - method: GET
+    path: /v1/connectors/google_drive/callback
+    class: tenant
   # #18052: the Trello connector's token-only board picker and its
   # validate-then-store connect path. Both are tenant-scoped routes on the
   # #2636 connector surface, so #3875 requires them declared here.

@@ -188,6 +188,9 @@ SOURCE_KIND_DEFAULTS: dict[str, str | None] = {
     # #16989: a public website page fetched by the onboarding seed. Neutral like
     # `document` — the page's own Source is the provenance carrier, not a tier.
     "website": None,
+    # #18051: a Google Drive document ingested by the Drive connector. Neutral
+    # like `document` — the file's own Source is the provenance carrier.
+    "google_drive_document": None,
 }
 
 # Assessment-factor constants (pinned in scoping resolution C / plan Task 5)

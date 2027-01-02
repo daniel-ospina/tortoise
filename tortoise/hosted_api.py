@@ -66210,6 +66210,250 @@ async def _renew_oauth_org_and_connector(
     return await _cp_offload(_run, op="oauth_org_and_connector_renew")
 
 
+# ── Google Drive connector OAuth (#18051) ───────────────────────────────────
+
+_GOOGLE_DRIVE_SOURCE_TYPE = "google_drive"
+
+
+def _google_drive_oauth_client() -> tuple[str, str]:
+    cid = (os.environ.get("GOOGLE_DRIVE_CLIENT_ID") or "").strip()
+    csec = (os.environ.get("GOOGLE_DRIVE_CLIENT_SECRET") or "").strip()
+    return cid, csec
+
+
+def _google_drive_callback_url() -> str:
+    return (os.environ.get("GOOGLE_DRIVE_CALLBACK_URL")
+            or "https://api.premiselabs.co/v1/connectors/google_drive/callback")
+
+
+def _google_drive_oauth_request(org_id: str) -> tuple[str, dict, dict]:
+    """(state, state_payload, response) for a Drive OAuth start."""
+    from tortoise.connectors.google_drive import build_google_drive_authorize_url
+
+    cid, csec = _google_drive_oauth_client()
+    if not cid or not csec:
+        raise HTTPException(
+            status_code=503, detail="Google Drive OAuth not configured")
+    import secrets
+    import time as _time
+
+    state = secrets.token_urlsafe(24)
+    payload = {
+        "org_id": org_id,
+        "org": None,
+        "created_at": _time.time(),
+        "connector_source_type": _GOOGLE_DRIVE_SOURCE_TYPE,
+    }
+    redirect_uri = _google_drive_callback_url()
+    auth_url = build_google_drive_authorize_url(
+        state=state, client_id=cid, redirect_uri=redirect_uri)
+    return state, payload, {"auth_url": auth_url, "state": state}
+
+
+def start_google_drive_oauth(org_id: str) -> dict:
+    """Synchronous OAuth start for the agent-first (off-loop/thread) path."""
+    state, payload, response = _google_drive_oauth_request(org_id)
+    _store_github_oauth_state_sync(state, payload)
+    return response
+
+
+async def start_google_drive_oauth_async(org_id: str) -> dict:
+    """Async OAuth start for the REST route — never blocks the event loop.
+
+    In hosted shared-coordination mode the CSRF state store is a control-plane
+    KV write; the async ``_store_github_oauth_state`` path keeps it off the
+    event loop.
+    """
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if not is_supabase_enabled():
+        raise HTTPException(
+            status_code=501, detail="Self-host connectors not yet implemented")
+    state, payload, response = _google_drive_oauth_request(org_id)
+    await _store_github_oauth_state(state, payload)
+    return response
+
+
+async def _exchange_google_drive_code(code: str, redirect_uri: str) -> dict:
+    """Exchange an authorization code for Google Drive tokens."""
+    from tortoise.connectors.google_drive import GOOGLE_TOKEN_URL
+
+    cid, csec = _google_drive_oauth_client()
+    if not cid or not csec:
+        raise HTTPException(
+            status_code=503, detail="Google Drive OAuth not configured")
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.post(GOOGLE_TOKEN_URL, data={
+                "client_id": cid,
+                "client_secret": csec,
+                "code": code,
+                "grant_type": "authorization_code",
+                "redirect_uri": redirect_uri,
+            }, headers={"Accept": "application/json"})
+            data = r.json()
+    except Exception as exc:
+        ref = _error_ref()
+        _logger.error("Google Drive token exchange failed: ref=%s error_type=%s",
+                      ref, type(exc).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail=(f"Google Drive token exchange failed ({ref}). Quote the "
+                    "reference if you report this.")) from None
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise HTTPException(
+            status_code=502, detail="Google Drive token exchange failed")
+    return data
+
+
+async def _store_google_drive_credential(
+    org_id: str, token_data: dict,
+) -> dict:
+    """Encrypt the Drive tokens onto the org's connector row (rotate in place).
+
+    Does NOT touch the org's GitHub token columns: Google Drive gets its own
+    connector row, unlike the GitHub shared onboarding path.
+    """
+    import time as _time
+
+    from tortoise import supabase_control as _sc
+    from tortoise.crypto import decrypt_token_for, encrypt_token
+    from tortoise.supabase_control import get_control_plane, is_supabase_enabled
+
+    if not is_supabase_enabled():
+        raise HTTPException(
+            status_code=501, detail="Self-host connectors not yet implemented")
+    credential: dict = {
+        "access_token": str(token_data["access_token"]),
+        "token_type": str(token_data.get("token_type") or "Bearer"),
+    }
+    if isinstance(token_data.get("refresh_token"), str) and token_data["refresh_token"].strip():
+        credential["refresh_token"] = token_data["refresh_token"].strip()
+    if token_data.get("scope") is not None:
+        credential["scope"] = str(token_data.get("scope") or "")
+    try:
+        expires_in = int(token_data.get("expires_in"))
+    except (TypeError, ValueError):
+        expires_in = 0
+    if expires_in > 0:
+        credential["expires_at"] = _time.time() + expires_in
+    cp = get_control_plane()
+
+    def _encrypt_with_carry_forward(old_encrypted: str | None) -> str:
+        payload = dict(credential)
+        if "refresh_token" not in payload and old_encrypted:
+            try:
+                old_raw = decrypt_token_for(
+                    str(old_encrypted), org_id=org_id,
+                    table="connectors", column="credential_enc")
+                old = _json.loads(old_raw)
+                if isinstance(old, dict) and isinstance(old.get("refresh_token"), str):
+                    payload["refresh_token"] = old["refresh_token"]
+            except Exception:
+                pass
+        return encrypt_token(
+            _json.dumps(payload), org_id=org_id,
+            table="connectors", column="credential_enc")
+
+    def _rotate(existing: dict) -> dict:
+        old_gen = existing.get("config_generation")
+        try:
+            new_gen = int(old_gen or 1) + 1
+        except (TypeError, ValueError):
+            new_gen = 2
+        secret_row = _sc.connector_by_id_with_secret(
+            cp, org_id, existing["id"]) or {}
+        encrypted = _encrypt_with_carry_forward(secret_row.get("credential_enc"))
+        kwargs = {
+            "credential_enc": encrypted,
+            "config_generation": new_gen,
+            # A re-auth may be a different Google grant/account: force a fresh
+            # full listing + scope sweep rather than resuming an old page token.
+            "sync_cursor": None,
+            "last_error": None,
+            "sync_status": "idle",
+        }
+        if old_gen is not None:
+            kwargs["expected_config_generation"] = old_gen
+        if not _sc.connector_update(cp, org_id, existing["id"], **kwargs):
+            raise HTTPException(
+                status_code=409,
+                detail="Google Drive connector changed concurrently; retry")
+        return existing
+
+    def _run() -> dict:
+        existing = _sc.connector_by_org_source(
+            cp, org_id, _GOOGLE_DRIVE_SOURCE_TYPE)
+        if existing is not None:
+            return _rotate(existing)
+        org_row = _sc.org_by_id(cp, org_id) or {}
+        try:
+            graph_id = _sc.default_graph_id_for(cp, org_id)
+        except Exception:
+            graph_id = None
+        graph_id = (graph_id or org_row.get("graph_id")
+                    or org_row.get("default_graph_id"))
+        encrypted = _encrypt_with_carry_forward(None)
+        try:
+            row = _sc.connector_create(
+                cp, org_id=org_id, source_type=_GOOGLE_DRIVE_SOURCE_TYPE,
+                config={}, credential_enc=encrypted,
+                graph_id=graph_id, admission_scope="org:default")
+        except RuntimeError as exc:
+            if "HTTP 409" not in str(exc):
+                raise
+            existing = _sc.connector_by_org_source(
+                cp, org_id, _GOOGLE_DRIVE_SOURCE_TYPE)
+            if existing is None:
+                raise
+            return _rotate(existing)
+        if not row:
+            raise HTTPException(
+                status_code=500, detail="Failed to create Google Drive connector")
+        return row
+
+    return await _cp_offload(_run, op="google_drive_connector_upsert_credential")
+
+
+@app.get("/v1/connectors/google_drive/callback")
+async def google_drive_callback(code: str | None = None, state: str | None = None,
+                               error: str | None = None):
+    """Google Drive OAuth callback — exchange code, store encrypted tokens."""
+    from tortoise.email_notify import email_link_base
+
+    def _redirect(status: str, reason: str | None = None) -> RedirectResponse:
+        from urllib.parse import urlencode as _urlencode
+
+        params = {"hosted_connector": _GOOGLE_DRIVE_SOURCE_TYPE,
+                  "status": status}
+        if reason:
+            params["reason"] = reason
+        return RedirectResponse(
+            f"{email_link_base()}/?{_urlencode(params)}", status_code=302)
+
+    if error:
+        return _redirect("error", "oauth_denied")
+    st = await _consume_github_oauth_state(state)
+    if not st:
+        raise HTTPException(status_code=404, detail="Not found")
+    if time.time() - float(st.get("created_at") or 0) > _GITHUB_STATE_TTL_S:
+        raise HTTPException(status_code=404, detail="Not found")
+    if st.get("connector_source_type") != _GOOGLE_DRIVE_SOURCE_TYPE:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not code:
+        raise HTTPException(status_code=404, detail="Not found")
+    cid, csec = _google_drive_oauth_client()
+    if not cid or not csec:
+        raise HTTPException(
+            status_code=503, detail="Google Drive OAuth not configured")
+    token_data = await _exchange_google_drive_code(
+        code, _google_drive_callback_url())
+    await _store_google_drive_credential(str(st["org_id"]), token_data)
+    return _redirect("connected")
+
+
 @app.get("/v1/onboarding/github/callback")
 async def github_callback(code: str | None = None, state: str | None = None,
                           error: str | None = None):
@@ -66244,6 +66488,9 @@ async def github_callback(code: str | None = None, state: str | None = None,
     if not st:
         raise HTTPException(status_code=404, detail="Not found")
     if time.time() - st["created_at"] > _GITHUB_STATE_TTL_S:
+        raise HTTPException(status_code=404, detail="Not found")
+    if st.get("connector_source_type") not in (None, "github"):
+        # A state minted for another provider's flow cannot complete here.
         raise HTTPException(status_code=404, detail="Not found")
     if not code:
         raise HTTPException(status_code=404, detail="Not found")
@@ -67582,6 +67829,8 @@ async def connector_auth(
         }
         auth_url = f"{_GITHUB_AUTHORIZE_URL}?{urlencode(params)}"
         return {"auth_url": auth_url, "state": state}
+    if source_type == _GOOGLE_DRIVE_SOURCE_TYPE:
+        return await start_google_drive_oauth_async(org_id)
     if source_type == "trello":
         # #18052: Trello's token authorize URL. scope=read because v1 is a
         # read-only mirror; expiration=never so a background sync does not
