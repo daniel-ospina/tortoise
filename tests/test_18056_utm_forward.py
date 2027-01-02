@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import string
 import subprocess
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -91,14 +92,26 @@ UTM_KEYS = ("utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term
 UTM_VALUE_MAX = 256
 UTM_VALUE_RE = re.compile(r"^[A-Za-z0-9._~+\-:=% ]+$")
 
-# Every character outside the shared vocabulary gets its OWN case: a combined
-# `bad<script>` value is still rejected when a twin starts accepting `<` (the
-# co-occurring `>` trips it), so one bucket cannot isolate a single widened
-# character. A one-character broadening (e.g. `'` or `)`) must redden.
-INVALID_VOCAB_CHARS = (
-    "<", ">", "(", ")", "/", '"', "'", "&", "?", ";", ",", "@", "#",
-    "\\", "[", "]", "{", "}", "!", "*", "^", "|", "`", "$",
-    "\x00", "\t", "\n", "\r", "\x7f", "\u00e9",
+# ECMAScript's WhiteSpace + LineTerminator set — what `String.prototype.trim()`
+# strips in the three browser twins (measured in node). Python's `str.strip()`
+# strips a DIFFERENT set (it adds \x1c-\x1f and \x85, and misses \ufeff), so the
+# server twin uses this same explicit set and the matrix below pins the edges.
+JS_TRIM_CHARS = (
+    "\t\n\x0b\x0c\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+_PYTHON_ONLY_STRIP = ("\x1c", "\x1d", "\x1e", "\x1f", "\x85")
+
+# Every character the vocabulary REJECTS, one case each (value `a<ch>b`): the
+# matrix derives them instead of hand-listing a few, so widening a twin's class
+# to accept ANY single new character diverges loudly.
+_ALLOWED_VALUE_CHARS = frozenset(string.ascii_letters + string.digits + "._~+-:=% ")
+_REJECTED_VALUE_CHARS = tuple(
+    ch
+    for ch in sorted(
+        set(string.printable) | {chr(c) for c in range(0x20)} | {"\x7f", "\x85", "\ufeff"}
+    )
+    if ch not in _ALLOWED_VALUE_CHARS
 )
 
 # Candidate non-allowlisted analytics keys: a twin that adds any of these to
@@ -110,7 +123,7 @@ EXTRA_ANALYTICS_KEYS = (
     "_hsenc", "li_fat_id",
 )
 
-PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
+NAMED_PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
     (
         "all five accepted",
         {
@@ -135,9 +148,25 @@ PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
         "unknown analytics keys are dropped",
         {key: "probe" for key in EXTRA_ANALYTICS_KEYS} | {"utm_source": "newsletter"},
     ),
-) + tuple(
-    (f"rejected character {ch!r}", {"utm_medium": f"a{ch}b"})
-    for ch in INVALID_VOCAB_CHARS
+)
+
+PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
+    NAMED_PARITY_CASES
+    # One LEADING whitespace character per case: every character the three
+    # browser twins trim, plus the four Python-only separators and NEL, so a
+    # trim set that drifts in either direction diverges on its own case.
+    + tuple(
+        (f"leading trim char {ch!r}", {"utm_source": f"{ch}abc"})
+        for ch in sorted(set(JS_TRIM_CHARS) | set(_PYTHON_ONLY_STRIP) | {"\ufeff"})
+    )
+    # ONE out-of-vocabulary character per case, in the INTERIOR of the value:
+    # `bad<script>` is still dropped by a twin that starts accepting `<` alone
+    # (the co-occurring `>` trips it), so a multi-character bucket cannot
+    # isolate a widened character.
+    + tuple(
+        (f"reject interior {ch!r}", {"utm_term": f"a{ch}b"})
+        for ch in _REJECTED_VALUE_CHARS
+    )
 )
 
 
@@ -148,7 +177,7 @@ def _canonical_utm(raw: dict[str, str]) -> dict[str, str]:
         value = raw.get(key)
         if value is None:
             continue
-        value = value.strip()
+        value = value.strip(JS_TRIM_CHARS)
         if not value:
             continue
         value = value[:UTM_VALUE_MAX]
@@ -207,12 +236,12 @@ def _run_node_utm_driver(driver: str, cases: list[list[str]]) -> dict[str, dict]
 
 
 # The forwarder tag is matched by its ATTRIBUTES, not its exact spelling: a
-# reordered attribute, different quoting/whitespace or a cache-buster follows
-# the same load, while an `async` load really does change the behavior and is
-# refused separately. The lookbehind rejects `data-src=` — a tag a browser
-# never fetches.
+# reordered attribute, different quoting/whitespace, a cache-buster or the
+# same-origin absolute spelling all follow the same load, while an `async` load
+# really does change the behavior and is refused separately. The lookbehind
+# rejects `data-src=` — a tag a browser never fetches.
 UTM_FORWARD_TAG_RE = re.compile(
-    r"""<script\b[^>]*?(?<![\w-])src=["']/assets/utm-forward\.js(?:[?#][^"']*)?["'][^>]*>""",
+    r"""<script\b[^>]*?(?<![\w-])src=["'](?:https?://premiselabs\.co)?/assets/utm-forward\.js(?:[?#][^"']*)?["'][^>]*>""",
     re.IGNORECASE,
 )
 
