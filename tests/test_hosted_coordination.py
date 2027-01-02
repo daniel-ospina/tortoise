@@ -843,3 +843,97 @@ def test_exit_releases_after_worker_settles_inside_grace(monkeypatch):
         assert shared.tables["hosted_coordination_locks"] == []
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("boundary", ["http", "graph"])
+def test_webhook_blocks_side_effects_after_lease_loss(monkeypatch, boundary):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import httpx
+
+    from tortoise import webhook_delivery as webhook
+
+    lease = hc.Lease("webhook", "owner", float("inf"))
+    post = Mock(return_value=SimpleNamespace(status_code=200))
+    query = Mock()
+
+    def resolve(*args, **kwargs):
+        lease.lost.set()
+        return [("https://192.0.2.1/", "example.org", "example.org")]
+
+    monkeypatch.setattr(webhook, "_pinned_targets", resolve)
+    monkeypatch.setattr(httpx.Client, "post", post)
+    token = hc._current.set(lease)
+    try:
+        with pytest.raises(hc.CoordinationUnavailable, match="lease lost"):
+            if boundary == "http":
+                webhook.WebhookTransport().post("https://example.org/", b"", {})
+            else:
+                lease.lost.set()
+                webhook._run(SimpleNamespace(g=SimpleNamespace(query=query)),
+                             "CREATE (:WebhookDelivery)")
+    finally:
+        hc._current.reset(token)
+    post.assert_not_called()
+    query.assert_not_called()
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_telemetry_sweep_propagates_lease_loss(monkeypatch, hosted):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from tortoise import hosted_api, monitoring
+
+    lease = hc.Lease("telemetry", "owner", float("inf"))
+    monkeypatch.setattr(monitoring, "_TELEMETRY_CMD_NOPERM", set())
+
+    def scan(cmd, *args):
+        assert cmd == "SCAN"
+        lease.lost.set()
+        return 0, ["telemetry{test}"]
+
+    client = SimpleNamespace(execute_command=Mock(side_effect=scan))
+    close = Mock()
+    sdk = SimpleNamespace(
+        _get_proj=lambda: SimpleNamespace(db=SimpleNamespace(connection=client)),
+        close=close,
+    )
+    monkeypatch.setattr(hosted_api, "_make_sdk", lambda **kwargs: sdk)
+    token = hc._current.set(lease)
+    try:
+        with pytest.raises(hc.CoordinationUnavailable, match="lease lost"):
+            if hosted:
+                hosted_api._sweep_telemetry_streams()
+            else:
+                monitoring.trim_telemetry_streams(client)
+    finally:
+        hc._current.reset(token)
+    client.execute_command.assert_called_once()
+    if hosted:
+        close.assert_called_once()
+
+
+def test_coordination_migration_times_out_behind_active_writer():
+    import os
+    from pathlib import Path
+
+    dsn = os.environ.get("TEST_RECORD_DB_URI")
+    if not dsn:
+        pytest.skip("requires a disposable PostgreSQL coordination schema")
+    psycopg2 = pytest.importorskip("psycopg2")
+    migration = (
+        Path(__file__).resolve().parents[1] / "supabase" / "migrations"
+        / "20261231240000_hosted_coordination.sql"
+    ).read_text()
+    with psycopg2.connect(dsn) as writer, writer.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('public.hosted_coordination_locks')")
+        if cursor.fetchone()[0] is None:
+            pytest.skip("coordination migration has not been applied to the test database")
+        cursor.execute("DELETE FROM public.organizations WHERE false")
+        with psycopg2.connect(dsn) as ddl, ddl.cursor() as migration_cursor:
+            migration_cursor.execute("SET statement_timeout = '5s'")
+            with pytest.raises(psycopg2.errors.LockNotAvailable, match="lock timeout"):
+                migration_cursor.execute(migration)
+            ddl.rollback()

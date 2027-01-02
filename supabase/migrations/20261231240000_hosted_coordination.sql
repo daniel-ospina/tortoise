@@ -360,6 +360,8 @@ DO $$
 DECLARE
     target text;
 BEGIN
+    -- Bound trigger DDL even when this DO statement runs in autocommit.
+    SET LOCAL lock_timeout = '2s';
     FOREACH target IN ARRAY ARRAY['organizations', 'org_memberships', 'invitations', 'graphs', 'api_keys']
     LOOP
         EXECUTE format(

@@ -237,6 +237,7 @@ def _run(proj, cypher: str, params: dict | None = None):
 
     if _statement_writes(cypher):
         with _cache_write_authorized(WEBHOOK_WRITE_LANE):
+            check_lease()
             result = proj.g.query(cypher, params=params)
         # #12943: this gateway writes the cache without folding a record, so it
         # is one of the lanes the write-target registry would otherwise miss.
@@ -783,6 +784,7 @@ class WebhookTransport:
             try:
                 with httpx.Client(timeout=attempt_timeout,
                                   **client_kwargs) as client:
+                    check_lease()
                     resp = client.post(pinned_url, content=body,
                                        headers=out_headers, extensions=extensions)
                 return resp.status_code, None

@@ -7552,6 +7552,8 @@ def _sweep_telemetry_streams() -> None:
                 _logger.info("telemetry stream sweep: %s", summary)
         finally:
             sdk.close()
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("telemetry stream sweep failed: %s", exc)
 

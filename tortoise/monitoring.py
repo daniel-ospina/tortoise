@@ -10838,6 +10838,8 @@ def trim_telemetry_streams(
     trimmed and given a TTL once (an existing TTL is left alone so it is not
     extended forever). Never raises for a single-key failure; returns counts.
     """
+    from tortoise.hosted_coordination import CoordinationUnavailable
+
     cap = (max(MIN_TELEMETRY_STREAM_MAXLEN,
                min(int(maxlen), MAX_TELEMETRY_STREAM_MAXLEN))
            if maxlen is not None else telemetry_stream_maxlen())
@@ -10887,6 +10889,8 @@ def trim_telemetry_streams(
                 summary["orphans_expired"] += 1
         except _TelemetryCommandDenied:
             summary["noperm_skipped"] += 1
+        except CoordinationUnavailable:
+            raise
         except Exception:
             summary["errors"] += 1
             logger.warning("telemetry stream policy failed for %s", key,
