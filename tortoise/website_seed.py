@@ -2255,8 +2255,8 @@ def _vp_product_links(sdk: Any, candidate_ids: set[str]) -> dict[str, list[str]]
     return out
 
 
-def _is_unstaged_extractor_vp(props: dict[str, Any]) -> bool:
-    """True for a raw extractor-created VP that no seed has staged yet."""
+def _is_unstaged_extractor_entity(props: dict[str, Any]) -> bool:
+    """True for a raw extractor-created entity that no seed has staged yet."""
     return (
         not str(props.get("proposedBy") or "")
         and props.get("status") is None
@@ -2952,7 +2952,10 @@ def ingest_crawled_pages(
                     (
                         is_new
                         or prop_origin == origin
-                        or (skipped_page_seen and _is_unstaged_extractor_vp(dict(props or {})))
+                        or (
+                            skipped_page_seen
+                            and _is_unstaged_extractor_entity(dict(props or {}))
+                        )
                     )
                     and str(props.get("proposedBy") or "") != "website_seed"
                     and str(props.get("status") or "")
@@ -3008,7 +3011,7 @@ def ingest_crawled_pages(
     site_text = "\n".join(
         str(entry.get("text") or "") for entry in page_entries
     )
-    # Retry recovery for an entity a failed staging pass left un-staged: the
+    # Retry recovery for entities a failed staging pass left un-staged: the
     # source is already marked processed, so the extraction rows are empty and
     # the only durable trace is the entity still named by this site's text.
     seen_vp_ids = {eid for eid, *_ in extracted_vps}
@@ -3017,10 +3020,11 @@ def ingest_crawled_pages(
         ((snapshot or {}).get("entities") or {}).items()
         if skipped_page_seen else ()
     ):
-        if str(eid) in seen_vp_ids or "Object" not in labels:
+        if "Object" not in labels:
             continue
         props = dict(props or {})
-        if _normalize_kind_token(props.get("objectKind")) != "valueproposition":
+        token = _normalize_kind_token(props.get("objectKind"))
+        if token not in ("valueproposition", "product"):
             continue
         if str(props.get("proposedBy") or "") == "website_seed":
             continue
@@ -3029,9 +3033,20 @@ def ingest_crawled_pages(
         prop_origin = str(props.get("siteOrigin") or "") or _site_origin(
             str(props.get("sourceUrl") or "")
         )
-        if prop_origin != origin and not _is_unstaged_extractor_vp(props):
-            continue
         name = _entity_name(props, str(eid))
+        extractor_orphan = (
+            _is_unstaged_extractor_entity(props)
+            and bool(name)
+            and name.casefold() in lowered_site_text
+        )
+        if prop_origin != origin and not extractor_orphan:
+            continue
+        if token == "product":
+            if name and not any(str(pid) == str(eid) for pid, _ in products_found):
+                products_found.append((str(eid), name))
+            continue
+        if str(eid) in seen_vp_ids:
+            continue
         if not name or name.casefold() not in lowered_site_text:
             continue
         extracted_vps.append((str(eid), props, primary_url, True))
@@ -3226,7 +3241,10 @@ def ingest_crawled_pages(
             if not requeue_failed:
                 _delete_new_points_about(sdk, pending_vp_ids, new_point_ids)
                 for eid in pending_vp_ids:
-                    sdk.delete_knowledge(eid)
+                    # Recovered pre-existing VPs stay for the next retry: a
+                    # skipped source has no created_entity_ids to requeue.
+                    if str(eid) in new_entity_ids:
+                        sdk.delete_knowledge(eid)
         if requeue_failed:
             raise RuntimeError("Could not requeue website page extraction") from None
         raise

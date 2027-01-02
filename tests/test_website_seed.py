@@ -2272,6 +2272,22 @@ def test_seed_recovers_when_origin_stamp_and_requeue_both_fail(monkeypatch, tmp_
                     transport=_transport(routes),
                     org_name="Acme",
                 )
+        def fail_draft(eid, **props):
+            if props.get("websiteSeedRole"):
+                raise RuntimeError("draft failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_draft)
+            with pytest.raises(RuntimeError, match="draft failed"):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
         retried = seed.seed_website_spine(
             sdk=sdk,
             url="https://example.com/",
@@ -2287,6 +2303,16 @@ def test_seed_recovers_when_origin_stamp_and_requeue_both_fail(monkeypatch, tmp_
             "Eliminate stale handoffs automatically",
         }
         assert all(item["status"] == "draft" for item in (hero, *subs))
+        product_id = retried["proposals"]["product"]["id"]
+        assert product_id
+        assert {item.get("product_id") for item in (hero, *subs)} == {product_id}
+        linked = sdk._get_proj().g.ro_query(
+            "MATCH (:Object {id: $product})-[:realises]->"
+            "(v:Object {objectKind: 'product-strategy:valueProposition'}) "
+            "RETURN v.id",
+            params={"product": product_id},
+        ).result_set
+        assert {row[0] for row in linked} == {hero["id"], *(s["id"] for s in subs)}
     finally:
         sdk.close()
 
