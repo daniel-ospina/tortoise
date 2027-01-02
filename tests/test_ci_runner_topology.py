@@ -1352,10 +1352,11 @@ def test_engage_arms_at_most_the_cap_lowest_id_first(monkeypatch):
     assert set(pending.over_cap) == {"r5", "r9"}, "the runners the cap withheld must be REPORTED"
 
 
-@pytest.mark.parametrize("value", [None, "all"])
+@pytest.mark.parametrize("value", [None, "", "all"])
 def test_unbounded_engage(monkeypatch, value):
     if value is not None:
         monkeypatch.setenv(topo.ARM_CAP_ENV, value)
+    assert topo.fallback_arm_cap() == "all"
     pending = topo.plan(_x64_pool(POOL_5), engage=True)
     assert pending.armed == ["r1", "r2", "r3", "r5", "r9"]
     assert pending.arm_cap == "all"
@@ -1420,7 +1421,7 @@ def test_every_gate_citation_is_a_symbol_that_exists():
     )
 
 
-@pytest.mark.parametrize("value", ["abc", "-1", "", "all ", "²"])
+@pytest.mark.parametrize("value", ["abc", "-1", " ", "all ", "²"])
 def test_an_illegal_cap_is_a_refusal_not_an_unbounded_arm(monkeypatch, value):
     """`ci_runner_gate.sh` refuses the pass on a non-numeric cap; so does this (`ARM_CAP_UNREADABLE`).
 

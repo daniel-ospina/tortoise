@@ -574,9 +574,9 @@ def violations(runners: Sequence[Runner]) -> list[Violation]:
 
 
 def fallback_arm_cap() -> Literal["all"] | int | None:
-    """Use the gate default only when unset. Reject explicit empty input like arm_ids."""
+    """Mirror the gate default for unset or empty input; return None for invalid tokens."""
     raw = os.environ.get(ARM_CAP_ENV)
-    if raw is None:
+    if raw is None or raw == "":
         return ARM_CAP_DEFAULT
     if raw == "all":
         return "all"
