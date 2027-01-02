@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable  # noqa: UP035
 
 from .alert_store import AlertStore, CloseCooldown, ResolveOutcome
+from .hosted_coordination import check_lease
 from .incident_kinds import (
     KIND_BACKUP_SET_MISSING,
     KIND_DRIVER_DOWN,
@@ -1297,6 +1298,7 @@ class BackupWatcher:
         status = dict(status)
         status["per_graph"] = per_graph
         status["eligible_degraded"] = self._eligible_degraded
+        check_lease()
         self._last_status = status
 
         # ── Drive the alert store (no graph writes anywhere here). ──
@@ -1331,6 +1333,7 @@ class BackupWatcher:
             self._last_confirmed_per_team = set(status["per_team"])
 
         # ── Heartbeat + pending-push retries (R2 writes — safe to skip when down). ──
+        check_lease()
         try:
             self._storage.upload(
                 HEARTBEAT_KEY,
@@ -1349,6 +1352,7 @@ class BackupWatcher:
             )
         except Exception as e:
             logger.warning("heartbeat write failed: %s", e)
+        check_lease()
         try:
             self._alerts.retry_pending()
         except Exception as e:
@@ -1441,6 +1445,7 @@ class BackupWatcher:
             # (final-cycle review P2). Fail loudly instead — the bot/daemon
             # watchdogs surface a crash, a green-but-deaf alerter does not.
             raise ValueError(f"unknown alert leg op: {op!r}")
+        check_lease()
         try:
             if op == "resolve_incident":
                 # #3146: a resolve that did NOT clear the incident must report

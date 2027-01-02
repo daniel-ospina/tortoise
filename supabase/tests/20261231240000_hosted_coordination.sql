@@ -294,3 +294,33 @@ END $$;
 
 DELETE FROM public.hosted_coordination_kv WHERE scope LIKE '17954-%';
 DELETE FROM public.hosted_coordination_locks WHERE lock_key LIKE '17954-%';
+
+-- Run the real statement triggers without needing tenant fixtures.
+DO $$
+DECLARE
+    target text;
+BEGIN
+    PERFORM tests.assert(public.hosted_lock_acquire('17954-write', 'A', 60), 'first holder');
+    PERFORM set_config('request.headers',
+        jsonb_build_object('x-hosted-lease', '["17954-write","A"]')::text, true);
+    DELETE FROM public.invitations WHERE false;
+    UPDATE public.hosted_coordination_locks SET expires_at = now() - interval '1 second'
+     WHERE lock_key = '17954-write';
+    BEGIN
+        DELETE FROM public.invitations WHERE false;
+        RAISE EXCEPTION 'expired owner admitted';
+    EXCEPTION WHEN SQLSTATE 'PT503' THEN NULL;
+    END;
+    PERFORM tests.assert(public.hosted_lock_acquire('17954-write', 'B', 60), 'takeover');
+    FOREACH target IN ARRAY ARRAY['organizations', 'org_memberships', 'invitations', 'graphs', 'api_keys']
+    LOOP
+        BEGIN
+            EXECUTE format('DELETE FROM public.%I WHERE false', target);
+            RAISE EXCEPTION 'stale owner admitted on %', target;
+        EXCEPTION WHEN SQLSTATE 'PT503' THEN NULL;
+        END;
+    END LOOP;
+    PERFORM set_config('request.headers', '{}', true);
+    DELETE FROM public.invitations WHERE false;
+    PERFORM tests.assert(public.hosted_lock_release('17954-write', 'B'), 'successor intact');
+END $$;

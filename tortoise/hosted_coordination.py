@@ -22,8 +22,9 @@ a single `INSERT ... ON CONFLICT DO UPDATE ... WHERE` (the table's primary key
 decides the winner), releasing is a delete fenced on the owner token, and a dead
 holder's row expires after `ttl_s`. A held lock renews itself while the critical
 section runs (and a single daemon pass renews while the step runs), so a long
-step cannot silently lose mutual exclusion mid-flight. No read-then-write
-anywhere.
+step can be interrupted on renewal loss. Protected PostgREST mutations
+carry the owner token into a statement trigger that locks the lease row
+until the write commits. External effects can only be stopped between calls.
 
 FAILURE POSTURE
 ---------------
@@ -39,10 +40,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import secrets
 import socket
+import threading
+import time
+from contextvars import ContextVar
 from typing import Any
 
 _logger = logging.getLogger(__name__)
@@ -251,6 +256,90 @@ def _acquire_with_retry(lock_key: str, owner: str, ttl_s: int,
         return _acquire_sync(lock_key, owner, ttl_s, client)
 
 
+class Lease:
+    """One acquisition. Workers retain this generation even after a later acquire."""
+
+    def __init__(self, key: str, owner: str, deadline: float) -> None:
+        self.key = key
+        self.owner = owner
+        self.deadline = deadline
+        self.lost = threading.Event()
+        self.pending: list[Any] = []
+
+    def check(self) -> None:
+        if self.lost.is_set() or time.monotonic() >= self.deadline:
+            self.lost.set()
+            raise CoordinationUnavailable("shared coordination lease lost")
+
+    async def drain(self) -> None:
+        # A cancelled await does not stop an executor thread. Keep renewing
+        # until physical settlement, including across repeated cancellation.
+        cancelled = False
+        while self.pending:
+            future = self.pending.pop()
+            if future.done():
+                continue
+            wait = asyncio.wrap_future(future)
+            while not wait.done():
+                try:
+                    await asyncio.shield(wait)
+                except asyncio.CancelledError:
+                    cancelled = True
+                except Exception:
+                    break
+            if not wait.cancelled():
+                wait.exception()
+        if cancelled:
+            raise asyncio.CancelledError
+
+
+_current: ContextVar[Lease | None] = ContextVar("hosted_lease", default=None)
+
+
+def check_lease() -> None:
+    lease = _current.get()
+    if lease is not None:
+        lease.check()
+
+
+def write_headers() -> dict[str, str]:
+    """Pass the fence to PostgREST for verification inside the write transaction."""
+    lease = _current.get()
+    if lease is None:
+        return {}
+    lease.check()
+    return {"x-hosted-lease": json.dumps([lease.key, lease.owner])}
+
+
+def reject_stale_write() -> None:
+    lease = _current.get()
+    if lease is not None:
+        lease.lost.set()
+    raise CoordinationUnavailable("shared coordination lease lost")
+
+
+def submit(worker, fn):
+    """Propagate only the lease to dedicated pools, preserving caller confinement."""
+    lease = _current.get()
+    if lease is None:
+        return worker.submit(fn)
+    lease.check()
+
+    def run():
+        token = _current.set(lease)
+        try:
+            lease.check()
+            return fn()
+        finally:
+            _current.reset(token)
+
+    future = worker.submit(run)
+    # Do not retain completed results for the lifetime of a long sweep.
+    lease.pending = [f for f in lease.pending if not f.done()]
+    lease.pending.append(future)
+    return future
+
+
 class SharedLock:
     """Async context manager for a cross-machine lease-backed lock.
 
@@ -291,27 +380,23 @@ class SharedLock:
         return self._held
 
     async def _renew_loop(self) -> None:
-        interval = max(1.0, self.ttl_s / 3.0)
+        lease = self._lease
         while self._held:
-            await asyncio.sleep(interval)
-            if not self._held:
-                return
+            await asyncio.sleep(self.ttl_s / 3)
+            start = time.monotonic()
             try:
-                renewed = await asyncio.to_thread(
-                    _renew_sync, self.key, self._owner or "", self.ttl_s,
-                    self._client)
-            except asyncio.CancelledError:
-                raise
-            except CoordinationUnavailable:
-                _logger.warning(
-                    "shared coordination lock %r renew failed; retrying",
-                    self.key)
-                continue
-            if not renewed:
-                _logger.error(
-                    "shared coordination lock %r lease was LOST before release",
-                    self.key)
+                async with asyncio.timeout(lease.deadline - start):
+                    renewed = await asyncio.to_thread(
+                        _renew_sync, self.key, lease.owner, self.ttl_s, self._client)
+            except Exception:
+                _logger.warning("shared lease renewal failed", exc_info=True)
+                renewed = False
+            if not renewed or lease.lost.is_set() or time.monotonic() >= lease.deadline:
+                lease.lost.set()
+                if self._owner_task is not None:
+                    self._owner_task.cancel()
                 return
+            lease.deadline = start + self.ttl_s
 
     async def acquire(self, timeout: float | None = None) -> bool:
         wait_s = self.wait_s if timeout is None else max(0.0, float(timeout))
@@ -336,6 +421,7 @@ class SharedLock:
         deadline = loop.time() + wait_s
         try:
             while True:
+                start = time.monotonic()
                 fut = loop.run_in_executor(
                     None, _acquire_with_retry, self.key, owner,
                     self.ttl_s, self._client)
@@ -357,6 +443,8 @@ class SharedLock:
                     fut.add_done_callback(_cleanup_done)
                     raise
                 if acquired:
+                    self._lease = Lease(self.key, owner, start + self.ttl_s)
+                    self._lease.check()
                     self._owner = owner
                     self._owner_task = asyncio.current_task()
                     self._held = True
@@ -388,7 +476,7 @@ class SharedLock:
         task = self._renew_task
         self._renew_task = None
         if task is not None:
-            # Cancel only (see `_guarded_step`): awaiting a never-started
+            # Cancel only: awaiting a never-started
             # cancelled child while releasing can livelock the event loop.
             task.cancel()
         owner = self._owner or ""
@@ -407,10 +495,20 @@ class SharedLock:
 
     async def __aenter__(self) -> SharedLock:
         await self.acquire()
+        self._token = _current.set(self._lease)
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
-        await self.release()
+        lease = self._lease
+        _current.reset(self._token)
+        try:
+            await lease.drain()
+        finally:
+            try:
+                lease.check()
+            finally:
+                lease.lost.set()
+                await self.release()
 
 
 async def try_lease(lease_key: str, *, ttl_s: float,
@@ -484,3 +582,79 @@ def release_daemon_lease_sync(lease_key: str, *,
                               client: Any = None) -> bool:
     """Release this process's daemon lease (clean shutdown path)."""
     return _release_sync(lease_key, _daemon_owner(lease_key), client)
+
+
+async def run_leased_step(key: str, ttl: float, started: float, step) -> None:
+    """Cancel just this pass on loss. The periodic runner must survive."""
+    lease = Lease(key, _daemon_owner(key), started + ttl)
+
+    async def run():
+        token = _current.set(lease)
+        try:
+            lease.check()
+            await step()
+        finally:
+            _current.reset(token)
+
+    work = asyncio.create_task(run())
+    try:
+        while True:
+            done, _ = await asyncio.wait({work}, timeout=ttl / 3)
+            if done:
+                await work
+                return
+            started = time.monotonic()
+            async with asyncio.timeout(lease.deadline - started):
+                if not await renew_daemon_lease(key, ttl_s=ttl):
+                    raise CoordinationUnavailable("daemon lease lost")
+            lease.check()
+            lease.deadline = started + ttl
+    finally:
+        lease.lost.set()
+        if not work.done():
+            work.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await work
+
+
+class WatcherLease:
+    """Thread-local poll scope. Stop admission of effects on heartbeat loss."""
+
+    def __init__(self, key: str, ttl: float) -> None:
+        self.key = key
+        self.ttl = ttl
+        self._token = None
+
+    def before(self) -> bool:
+        start = time.monotonic()
+        try:
+            if not try_daemon_lease_sync(self.key, ttl_s=self.ttl):
+                return False
+        except CoordinationUnavailable:
+            _logger.warning("watcher lease unavailable, polling without coordination")
+            return True
+        lease = Lease(self.key, _daemon_owner(self.key), start + self.ttl)
+        stop = self._stop = threading.Event()
+        self._token = _current.set(lease)
+
+        def renew():
+            while not stop.wait(self.ttl / 3):
+                started = time.monotonic()
+                try:
+                    if not renew_daemon_lease_sync(self.key, ttl_s=self.ttl):
+                        break
+                    lease.check()
+                    lease.deadline = started + self.ttl
+                except Exception:
+                    _logger.warning("backup watcher renewal failed", exc_info=True)
+                    break
+            lease.lost.set()
+
+        threading.Thread(target=renew, name="backup-watcher-lease", daemon=True).start()
+        return True
+
+    def after(self, polled: bool) -> None:
+        if self._token is not None:
+            self._stop.set()
+            _current.reset(self._token)
+            self._token = None

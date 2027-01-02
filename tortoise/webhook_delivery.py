@@ -104,6 +104,7 @@ from urllib.parse import urlsplit
 from tortoise.env_truthy import FALSY, env_flag
 from tortoise.operation_correlation import CORRELATION_KEYS
 
+from .hosted_coordination import check_lease
 from .ids import ulid
 from .security import (
     env_int,
@@ -1428,6 +1429,7 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
     tenant_for_secret = event_record.resolve_tenant_for_proj(proj)
     secret_org_id = tenant_for_secret[0] if tenant_for_secret else None
     for sub in subs:
+        check_lease()
         summary["subscriptions"] += 1
         try:
             types = list(sub.get("types") or []) or None
@@ -1498,6 +1500,7 @@ def dispatch_pending(proj, *, transport=None, now: datetime | None = None,
                 "X-Tortoise-Seq": str(int(event.get("seq") or 0)),
                 "X-Tortoise-Signature": signature_header(secret, ts, body),
             }
+            check_lease()
             try:
                 http_status, error = transport.post(sub["url"], body, headers)
             except Exception as e:  # a transport that RAISES is a failed delivery

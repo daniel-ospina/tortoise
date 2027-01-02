@@ -604,3 +604,179 @@ def test_shared_lock_same_instance_times_out_instead_of_deadlocking():
         await lock.release()
 
     asyncio.run(run())
+
+
+def test_lost_lease_interrupts_holder_before_next_write():
+    shared = FakeControlPlane()
+    writes = []
+
+    async def run():
+        lock = hc.SharedLock("invite_org:test", ttl_s=1, client=shared)
+        async with lock:
+            shared.tables["hosted_coordination_locks"][0]["expires_at"] = _past()
+            assert await hc.try_lease(lock.key, ttl_s=60, client=shared)
+            await asyncio.wait_for(asyncio.shield(lock._renew_task), 3)
+            writes.append("stale")
+
+    with pytest.raises(hc.CoordinationUnavailable):
+        asyncio.run(run())
+    assert not writes
+
+
+def test_lost_daemon_lease_stops_running_step(monkeypatch):
+    import tortoise.hosted_api as ha
+
+    shared = FakeControlPlane()
+    _armed(monkeypatch, shared)
+    lost = asyncio.Event()
+    writes = []
+
+    async def renew(*args, **kwargs):
+        lost.set()
+        return False
+
+    async def step():
+        await asyncio.wait_for(lost.wait(), 3)
+        writes.append("stale")
+
+    monkeypatch.setattr(hc, "renew_daemon_lease", renew)
+    asyncio.run(ha._guarded_step("loss", step, lease_ttl_s=1))
+    assert lost.is_set()
+    assert writes == []
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_invite_lease_outlives_abandoned_worker(monkeypatch, cancel):
+    import threading
+
+    import tortoise.hosted_api as ha
+    from tortoise import monitoring, supabase_control
+
+    shared = FakeControlPlane()
+    _armed(monkeypatch, shared)
+    finish = threading.Event()
+    started = asyncio.Event()
+    abandoned = asyncio.Event()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+
+        def accept(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            assert finish.wait(5)
+            return {"org_id": "org"}
+
+        def record(*args, **kwargs):
+            loop.call_soon_threadsafe(abandoned.set)
+
+        async def allow(*args):
+            pass
+
+        monkeypatch.setattr(ha, "_check_invite_accept_rate_limit", allow)
+        monkeypatch.setattr(ha, "_onboarding_v2", lambda r: False)
+        monkeypatch.setattr(supabase_control, "invitation_accept", accept)
+        monkeypatch.setattr(monitoring, "CONTROL_PLANE_OFFLOAD_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(monitoring, "record_control_plane_offload", record)
+        task = asyncio.create_task(ha.accept_invite(
+            {"token": "test"}, None, {"user_id": "alice"}))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            if cancel:
+                task.cancel()
+            await asyncio.wait_for(abandoned.wait(), 3)
+            contender = ha._org_create_lock("alice")
+            with pytest.raises(hc.CoordinationUnavailable):
+                await contender.acquire(timeout=0.1)
+        finally:
+            finish.set()
+            with pytest.raises(asyncio.CancelledError if cancel else ha.HTTPException):
+                await task
+        async with ha._org_create_lock("alice"):
+            assert finish.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("rpc", [False, True])
+def test_worker_sends_acquired_fence_and_aborts_on_database_refusal(rpc):
+    import json
+
+    import httpx
+
+    from tortoise import monitoring, supabase_control
+
+    shared = FakeControlPlane()
+    client = supabase_control.SupabaseControlPlane("https://example.invalid", "test")
+    observed = []
+
+    def refuse(request):
+        observed.append(json.loads(request.headers["x-hosted-lease"]))
+        return httpx.Response(503, json={"code": "PT503"})
+
+    def write():
+        if rpc:
+            client.rpc("provision_team")
+        else:
+            client.query("invitations", method="PATCH")
+
+    async def run():
+        with pytest.raises(hc.CoordinationUnavailable):
+            async with hc.SharedLock("org_create:test", client=shared):
+                row = shared.tables["hosted_coordination_locks"][0]
+                expected = [row["lock_key"], row["owner"]]
+                with pytest.raises(hc.CoordinationUnavailable):
+                    await monitoring.run_control_plane_call(write, op="test")
+                # Even a caller that handles the first failure cannot send
+                # another mutation under the rejected token.
+                with pytest.raises(hc.CoordinationUnavailable):
+                    await monitoring.run_control_plane_call(write, op="test")
+        assert observed == [expected]
+
+    client._http.close()
+    with httpx.Client(transport=httpx.MockTransport(refuse)) as client._http:
+        asyncio.run(run())
+
+
+def test_daemon_worker_cannot_start_second_purge_after_loss(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    import tortoise.event_store as events
+    import tortoise.hosted_api as ha
+
+    _armed(monkeypatch, FakeControlPlane())
+    entered = threading.Event()
+    resume = threading.Event()
+    finished = threading.Event()
+    effects = []
+
+    def purge(*args, **kwargs):
+        effects.append("first")
+        entered.set()
+        assert resume.wait(5)
+
+    async def renew(*args, **kwargs):
+        assert entered.is_set()
+        return False
+
+    def sweep():
+        try:
+            ha._sweep_events()
+        finally:
+            finished.set()
+
+    async def step():
+        await ha.run_on_daemon_worker(sweep, name="test-lease-loss")
+
+    monkeypatch.setattr(ha, "_iter_registered_orgs", lambda: [{"org_id": "test"}])
+    sdk = SimpleNamespace(_get_proj=lambda: None)
+    monkeypatch.setattr(ha, "_org_sdk", lambda *a, **kw: sdk)
+    monkeypatch.setattr(events, "purge_expired", purge)
+    monkeypatch.setattr(events, "purge_overflow", lambda *a, **kw: effects.append("second"))
+    monkeypatch.setattr(hc, "renew_daemon_lease", renew)
+    try:
+        asyncio.run(ha._guarded_step("purge", step, lease_ttl_s=1))
+    finally:
+        resume.set()
+    assert finished.wait(3)
+    assert effects == ["first"]

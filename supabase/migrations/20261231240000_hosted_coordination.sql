@@ -324,3 +324,49 @@ REVOKE ALL ON FUNCTION public.hosted_lock_release(text, text)
     FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.hosted_lock_release(text, text)
     TO service_role;
+
+-- PostgREST sets request.headers per transaction, including inside provisioning
+-- and membership RPCs. A row lock keeps takeover/release behind an admitted
+-- write until commit. Statement triggers also cover conditional updates.
+CREATE OR REPLACE FUNCTION public.hosted_check_write_lease()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    fence jsonb;
+    deadline timestamptz;
+BEGIN
+    fence := (nullif(current_setting('request.headers', true), '')::jsonb
+              ->> 'x-hosted-lease')::jsonb;
+    IF fence IS NULL THEN
+        RETURN NULL;
+    END IF;
+    SELECT expires_at INTO deadline
+      FROM public.hosted_coordination_locks
+     WHERE lock_key = fence ->> 0 AND owner = fence ->> 1
+       FOR SHARE;
+    IF NOT FOUND OR deadline <= clock_timestamp() THEN
+        RAISE EXCEPTION 'hosted coordination lease lost' USING ERRCODE = 'PT503';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.hosted_check_write_lease() FROM public, anon, authenticated;
+
+DO $$
+DECLARE
+    target text;
+BEGIN
+    FOREACH target IN ARRAY ARRAY['organizations', 'org_memberships', 'invitations', 'graphs', 'api_keys']
+    LOOP
+        EXECUTE format(
+            'CREATE OR REPLACE TRIGGER hosted_write_lease
+             BEFORE INSERT OR UPDATE OR DELETE ON public.%I
+             FOR EACH STATEMENT EXECUTE FUNCTION public.hosted_check_write_lease()',
+            target);
+    END LOOP;
+END;
+$$;

@@ -3919,3 +3919,38 @@ def test_watcher_a_foreign_census_never_seeds_the_two_reading_reference():
     assert w.poll()["per_team"]["team_a"] == "stale", (
         "a foreign census must not become the reference: it would make this FIRST "
         "absence read as a second one and depart a live org off a single reading")
+
+
+def test_poll_losing_lease_during_census_cannot_file_or_publish(monkeypatch):
+    import threading
+
+    from tortoise import hosted_coordination as hc
+
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 200)
+    _seed_state(storage, "team_a")
+    channels = _Channels()
+    watcher = _watcher(storage, channels)
+    lost = threading.Event()
+
+    def renew(*args, **kwargs):
+        lost.set()
+        return False
+
+    def census():
+        assert lost.wait(3)
+        assert hc._current.get().lost.wait(3)
+        return ["team_a"]
+
+    monkeypatch.setattr(hc, "try_daemon_lease_sync", lambda *a, **kw: True)
+    monkeypatch.setattr(hc, "renew_daemon_lease_sync", renew)
+    monkeypatch.setattr(watcher, "_orgs", census)
+    gate = hc.WatcherLease("watcher", 1)
+    assert gate.before()
+    try:
+        status = watcher.poll()
+    finally:
+        gate.after(False)
+    assert lost.is_set() and status["unknown"]
+    assert not channels.issues and not channels.telegram
+    assert HEARTBEAT_KEY not in storage.list("ops/")

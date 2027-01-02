@@ -4456,6 +4456,7 @@ def _memory_consolidation_sweep_pass() -> dict:
                 raise ValueError("unresolved default graph for consolidation")
             sdk = _org_sdk_from_name(org_id, moved)
             _bind_default_graph_record_tenant(sdk, org_id, default_graph_id=tenant)
+            _coordination.check_lease()
             res = run_consolidation_cycle(sdk)
             failed = (res.get("reconciliation") or {}).get("failed_legs")
             if failed:
@@ -7513,7 +7514,9 @@ def _sweep_events() -> None:
             try:
                 sdk = _org_sdk(org["org_id"], namespace=org.get("graph_name"))
                 proj = sdk._get_proj()
+                _coordination.check_lease()
                 purge_expired(proj, retention_days=days)
+                _coordination.check_lease()
                 purge_overflow(proj, max_events=cap)
             except Exception as exc:
                 # #3007: WARNING, not debug. A per-team retention failure was
@@ -7831,62 +7834,27 @@ async def _guarded_step(label: str, step, *,
         if lease_key in _DAEMON_STEP_IN_FLIGHT:
             return
         _DAEMON_STEP_IN_FLIGHT.add(lease_key)
-    renew_task: asyncio.Task | None = None
     try:
         if _coordination.shared_armed():
-            ttl = (300.0 if lease_ttl_s is None
-                   else max(1.0, float(lease_ttl_s)))
+            ttl = 300.0 if lease_ttl_s is None else max(1.0, float(lease_ttl_s))
+            started = time.monotonic()
             try:
-                owned = await _coordination.try_daemon_lease(
-                    lease_key, ttl_s=ttl)
+                owned = await _coordination.try_daemon_lease(lease_key, ttl_s=ttl)
             except _coordination.CoordinationUnavailable:
-                # Availability beats duplicate suppression during a control-plane
-                # outage: a dead DR watchdog or erasure sweep is worse than a
-                # duplicate pass on every machine. Logged loudly, every pass.
-                _logger.warning(
-                    "%s: shared daemon lease unavailable — running without "
-                    "cross-machine coordination", label, exc_info=True)
-                owned = True
-                ttl = None
-            if not owned:
+                # Preserve initial outage policy. Once acquired, loss always
+                # aborts this pass, including workers still running off-loop.
+                _logger.warning("%s: shared daemon lease unavailable — running without "
+                                "cross-machine coordination", label, exc_info=True)
+            else:
+                if owned:
+                    await _coordination.run_leased_step(lease_key, ttl, started, step)
                 return
-            if ttl is not None:
-                async def _renew_daemon_lease() -> None:
-                    interval_s = max(1.0, ttl / 3.0)
-                    while True:
-                        await asyncio.sleep(interval_s)
-                        try:
-                            renewed = await _coordination.renew_daemon_lease(
-                                lease_key, ttl_s=ttl)
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception:
-                            continue
-                        if not renewed:
-                            _logger.error(
-                                "lost shared daemon lease for %s mid-step",
-                                label)
-                            return
-
-                renew_task = asyncio.create_task(_renew_daemon_lease())
-                # Consume a late exception so a cancelled heartbeat never
-                # logs "Task exception was never retrieved".
-                def _consume(_t) -> None:
-                    with contextlib.suppress(Exception, asyncio.CancelledError):
-                        _t.exception()
-
-                renew_task.add_done_callback(_consume)
-        try:
-            await step()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # never fatal to the runner
-            _logger.warning("%s failed: %s", label, exc)
+        await step()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _logger.warning("%s failed: %s", label, exc)
     finally:
-        if renew_task is not None:
-            # Cancel ONLY; awaiting a never-started cancelled child while the
-            # outer task is itself cancelling can livelock the event loop.
-            renew_task.cancel()
         with _DAEMON_STEP_IN_FLIGHT_GUARD:
             _DAEMON_STEP_IN_FLIGHT.discard(lease_key)
 
@@ -9424,52 +9392,11 @@ async def _lifespan(app):
                         # stable per process so this machine's next poll renews
                         # the lease; a renewal heartbeat keeps it alive while a
                         # slow poll runs; the clean shutdown path releases it.
-                        _watcher_lease_key = "daemon_step:backup watcher poll"
-                        _watcher_poll_ttl = max(
-                            60.0, float(cfg.watcher_poll_seconds) + 60.0)
-                        _watcher_lease_stops: list[threading.Event] = []
-
-                        def _backup_watcher_poll_gate(
-                                _ttl: float = _watcher_poll_ttl) -> bool:
-                            try:
-                                owned = _coordination.try_daemon_lease_sync(
-                                    _watcher_lease_key, ttl_s=_ttl)
-                            except _coordination.CoordinationUnavailable:
-                                # A dead DR watchdog is worse than duplicate
-                                # incident filing during a control-plane
-                                # outage: run this poll and log loudly.
-                                _logger.warning(
-                                    "backup watcher poll: shared daemon lease "
-                                    "unavailable — polling without "
-                                    "cross-machine coordination",
-                                    exc_info=True)
-                                return True
-                            if not owned:
-                                return False
-                            stop = threading.Event()
-                            _watcher_lease_stops.append(stop)
-
-                            def _renew_loop(_stop=stop, _t=_ttl) -> None:
-                                while not _stop.wait(max(1.0, _t / 3.0)):
-                                    try:
-                                        if not _coordination.renew_daemon_lease_sync(
-                                                _watcher_lease_key, ttl_s=_t):
-                                            return
-                                    except Exception:
-                                        continue
-
-                            threading.Thread(
-                                target=_renew_loop,
-                                name="backup-watcher-lease",
-                                daemon=True).start()
-                            return True
-
-                        def _backup_watcher_poll_after(_ok: bool) -> None:
-                            while _watcher_lease_stops:
-                                _watcher_lease_stops.pop().set()
-
-                        _poll_gate = _backup_watcher_poll_gate
-                        _poll_after = _backup_watcher_poll_after
+                        lease = _coordination.WatcherLease(
+                            "daemon_step:backup watcher poll",
+                            max(60.0, float(cfg.watcher_poll_seconds) + 60.0))
+                        _poll_gate = lease.before
+                        _poll_after = lease.after
                     _WATCHER = WatcherThread(
                         watcher, interval_seconds=cfg.watcher_poll_seconds)
                     _set_poll_gate = getattr(_WATCHER, "set_poll_gate", None)
@@ -11367,6 +11294,7 @@ async def _dream_recovery_sweep_pass() -> dict:
                 if not sdk._recovery_roots:
                     return {"mode": "stale-first", "converged": True,
                             "affected_claims": [], "skipped": True}
+                _coordination.check_lease()
                 result = sdk._dream(mode="stale-first")
                 _precompute_why_blocks(sdk, result)
                 return result
@@ -24608,7 +24536,8 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     if _credential_is_agent(org) and not org.get("graph_id"):
         try:
             await run_control_plane_call(
-                _monitoring.confine_context(lambda: _maybe_file_harness_connected(org["org_id"])),
+                _monitoring.confine_context(
+                    functools.partial(_maybe_file_harness_connected, org["org_id"])),
                 op="write.create_point.onboarding", pool="write-cleanup",
                 timeout=write_offload_timeout_s())
         except Exception as exc:  # fail-open post-commit bookkeeping (#3670)
@@ -56181,9 +56110,12 @@ def _purge_deleted_orgs_locked() -> None:
                         # the row cascade that erases the gids — that is how
                         # every `tenant_<gid>` credential of an org came to be
                         # orphaned with no #926 retry.
+                        _coordination.check_lease()
                         if not _drop_org_acl_users(org_id):
                             raise _acl_enumeration_refusal(org_id)
+                        _coordination.check_lease()
                         _drop_org_graphs_strict(org_id, row.get("graph_name"))
+                    _coordination.check_lease()
                     purge_org_control_plane(cp, org_id)
                     _audit_logger.append(
                         org_id, None, "team_delete_purged",
@@ -56367,6 +56299,7 @@ def _purge_deleted_accounts() -> None:
                     claimed_ids,
                     sole_owned_org_ids(cp, user_id))
                 for org_id in purge_org_ids:
+                    _coordination.check_lease()
                     claim_account_deletion_org(cp, user_id, org_id)
                     _cascade_soft_delete_org_sync(org_id, cascade_now, org_grace)
                 if unstamped:
@@ -56379,6 +56312,7 @@ def _purge_deleted_accounts() -> None:
                     stamp_account_deletion(cp, user_id, cascade_now,
                                            grace_hours=org_grace)
                     continue
+                _coordination.check_lease()
                 status = _supabase_admin_delete_user(user_id)
                 # Fail-closed: a successful erasure is EXACTLY 200/204 (the
                 # auth user was deleted) or 404 (already gone — idempotent).

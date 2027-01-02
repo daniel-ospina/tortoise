@@ -1457,8 +1457,7 @@ class TestSupabaseLaneSeam:
     def _seed_data_plane() -> None:
         """The graph store stays FalkorDB in both lanes — the Supabase lane
         only changes where TEAMS/GRAPHS rows are read from."""
-        import tortoise.hosted_api as ha
-        db = ha._make_sdk(namespace=None)._get_proj().db
+        db = _held_proj_db()
         _reset_graph(db, TestSupabaseLaneSeam.TEAM["graph_name"])
         g = db.select_graph(TestSupabaseLaneSeam.TEAM["graph_name"])
         g.query("CREATE (p:Point {id:'p1', content:'c', pointKind:'claim'})")
@@ -1553,7 +1552,6 @@ class TestSupabaseLaneSeam:
         resolves to the synthesized default row — state must be keyed under the
         canonical default, mirror the legacy org file, and resolve the bare-org
         incident subject (never the alias id)."""
-        import tortoise.hosted_api as ha
         from tortoise.backup_sweep import _graph_state_key
 
         cp = self._fortify_supabase_lane(monkeypatch)
@@ -1566,7 +1564,7 @@ class TestSupabaseLaneSeam:
             {"id": promoted_gid, "org_id": "team_s1", "name": "live-v4",
              "kind": "custom", "namespace": promoted_ns, "status": "active"},
         ])
-        db = ha._make_sdk(namespace=None)._get_proj().db
+        db = _held_proj_db()
         _reset_graph(db, promoted_ns)
         g = db.select_graph(promoted_ns)
         g.query("CREATE (p:Point {id:'p1', content:'c', pointKind:'claim'})")
