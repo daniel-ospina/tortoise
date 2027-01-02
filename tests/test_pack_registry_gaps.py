@@ -3153,3 +3153,26 @@ class TestRuleIsACoreKind:
             f"one kind, two answers — rule={sorted(bare)} core:rule={sorted(core)}")
         assert "core:rule" in shipped.read_filter_kinds("agent-ops:rule")
         assert "rule" in shipped.read_filter_kinds("agent-ops:rule")
+
+    def test_the_retired_spelling_has_a_sanctioned_convergence_exit(self, tmp_path):
+        from tortoise.migrate_kinds import migrate
+        from tortoise.sdk import TortoiseSDK
+
+        sdk = TortoiseSDK(db_path=str(tmp_path / "rule_migration.db"))
+        try:
+            graph = sdk._get_proj().g
+            # Seed the spelling as it appears in a graph written before promotion.
+            graph.query(
+                "CREATE (:Object {id: $i, name: $n, objectKind: 'agent-ops:rule'})",
+                params={"i": "legacy-rule", "n": "Legacy rule"},
+            )
+
+            migrate(sdk)
+
+            assert graph.query(
+                "MATCH (n:Object {id: $i}) RETURN n.objectKind",
+                params={"i": "legacy-rule"},
+            ).result_set == [["core:rule"]]
+            assert not migrate(sdk)
+        finally:
+            sdk.close()

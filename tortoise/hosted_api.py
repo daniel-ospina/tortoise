@@ -33898,7 +33898,7 @@ def capture_ingest_charge_bytes(body: SessionRequest) -> int:
     payload term is rendered by ``_capture_payload_envelope_bytes`` above, whose
     fallback is the SAME request rendered another way — never ``0``. Zeroing it
     was the fail-OPEN direction #4051 names: ``model_dump_json`` raises on a lone
-    surrogate (``"\ud800"``, which any JSON body can carry as an escape), that
+    surrogate (``"\\ud800"``, which any JSON body can carry as an escape), that
     state is reachable through ``metadata`` — a field this lane never stores —
     and it collapsed the charge to the node floor. Measured at the pre-fix head
     with the body the test now posts (a 200 KB turn, ``session_id`` included):
@@ -74238,10 +74238,8 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
         stored_sub_id = _stored_subscription_id()
         if stored_sub_id and event_sub_id and event_sub_id != stored_sub_id:
             _logger.warning(
-                "webhook: ignoring %s (event %s) for superseded subscription "
-                "%s — team %s is on %s",
-                etype, event.get("id") or "?", event_sub_id, org_id,
-                stored_sub_id)
+                "webhook: ignoring %s (event %s) for superseded subscription on team %s",
+                etype, event.get("id") or "?", org_id)
             return None, org_id
 
     if etype == "invoice.payment_failed":

@@ -3661,7 +3661,7 @@ class TestCaptureOrgIngestBound:
         """RED-FIRST: a lone surrogate must not make a 200 KB capture free.
 
         The byte term is ``model_dump_json``, which RAISES on a lone surrogate
-        (``"\ud800"`` — carried by any JSON body as an escape, accepted by the
+        (``"\\ud800"`` — carried by any JSON body as an escape, accepted by the
         schema). ``metadata`` is never stored by this lane, so the surrogate
         rides a field that costs nothing to keep, while 200 KB of turn text IS
         stored and extracted. The pre-fix fallback set the term to ``0`` and the
