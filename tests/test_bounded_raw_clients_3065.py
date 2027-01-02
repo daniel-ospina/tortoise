@@ -77,7 +77,7 @@ _BOUND_LIVES_ELSEWHERE = {
     # ``kwargs["socket_timeout"] = _restore_swap_timeout_s()`` (#3813) and NO
     # retry. The bound belongs to the POOL, so the call node cannot show it.
     "tortoise/hosted_backup.py":
-        "tests/test_dr_endpoints.py::TestRestoreSwapReadBound",
+        "tests/test_7357_transport_legibility.py::test_the_restore_swap_client_carries_the_note",
     # #8118: the viz server's boot client is ``FalkorDB(**kwargs)`` where
     # ``kwargs`` comes from ``apps/graph-viz/server/connection.py::
     # build_connection_kwargs()`` — a pure env→kwargs builder with its own unit
