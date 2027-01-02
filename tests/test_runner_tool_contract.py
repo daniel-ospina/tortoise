@@ -2211,11 +2211,14 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
     """Quote-aware (kind, text) tokens: quoted operators stay ordinary words."""
     tokens: list[tuple[str, str]] = []
     word: list[str] = []
+    word_quoted = False
 
     def flush() -> None:
+        nonlocal word_quoted
         if word:
             tokens.append(("word", "".join(word)))
             word.clear()
+        word_quoted = False
 
     i = 0
     while i < len(line):
@@ -2225,6 +2228,7 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
             i += 1
             continue
         if ch == "'" or line.startswith("$'", i):
+            word_quoted = True
             ansi = line.startswith("$'", i)
             i += 2 if ansi else 1
             while i < len(line):
@@ -2239,6 +2243,7 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
                 i += 1
             continue
         if ch == '"':
+            word_quoted = True
             i += 1
             while i < len(line):
                 if line[i] == "\\" and i + 1 < len(line):
@@ -2252,18 +2257,19 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
                 i += 1
             continue
         if ch == "\\" and i + 1 < len(line):
+            word_quoted = True
             word.append(line[i + 1])
             i += 2
             continue
         if ch in "<>":
             fd = ""
-            if word and "".join(word).isdigit():
+            if word and not word_quoted and "".join(word).isdigit():
                 fd = "".join(word)
                 word.clear()
             flush()
             op = ch
             i += 1
-            if i < len(line) and line[i] == ch:
+            if i < len(line) and (line[i] == ch or line[i - 1 : i + 1] == "<>"):
                 op += line[i]
                 i += 1
             if op == "<<" and i < len(line) and line[i] == "-":
@@ -2286,6 +2292,7 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
                     i = j
                     fd_dup = True
                 else:
+                    op += "&"
                     i += 1
             tokens.append(("redir-fd" if fd_dup else "redir", fd + op))
             continue
@@ -2562,12 +2569,36 @@ def _command_segments(code: str):
     yield code[start:]
 
 
-def _shell_command_tree(opening: str) -> list[list[tuple[int, int, list | None, bool]]]:
+def _redirected_shell_fds(command: str) -> set[str]:
+    tokens = _shell_tokens(command)
+    sources: dict[str, str | None] = {}
+    for index, (kind, text) in enumerate(tokens):
+        if kind not in {"redir", "redir-fd"}:
+            continue
+        operator = text.lstrip("0123456789")
+        default_fd = "0" if operator.startswith("<") else "1"
+        fd = (text[: len(text) - len(operator)] or default_fd).lstrip("0") or "0"
+        target = operator[2:] if kind == "redir-fd" else ""
+        if operator in {"<&", ">&"} and index + 1 < len(tokens):
+            target_kind, target_text = tokens[index + 1]
+            if target_kind == "word":
+                target = target_text
+        if target.isascii() and target.isdecimal():
+            target = target.lstrip("0") or "0"
+            sources[fd] = sources.get(target, target)
+        else:
+            sources[fd] = None
+    return {fd for fd, source in sources.items() if fd != source}
+
+
+_ShellCommand = tuple[int, int, list | None, set[str] | None]
+
+
+def _shell_command_tree(opening: str) -> list[list[_ShellCommand]]:
     """`opening` parsed into pipelines of commands, nested for `{ }` / `( )` / `$( )`.
 
-    Each command is `(start, end, inner, propagates)`: `inner` is the nested pipeline
-    list of a group (otherwise None), and `propagates` is True when the group's stdout
-    feeds its own pipeline (`{ }`, `( )`) rather than being captured as a word (`$( )`).
+    Each command stores its span, nested pipelines, and redirected descriptors.
+    A command substitution uses None because its output is captured.
     A here-document belongs to the command whose redirect it is, so ownership resolves
     against commands, not physical lines.
     """
@@ -2589,8 +2620,14 @@ def _shell_command_tree(opening: str) -> list[list[tuple[int, int, list | None, 
             return j
         j += 1
         while j < n:
-            if ch == '"' and opening[j] == "\\" and j + 1 < n:
+            if ch in '"`' and opening[j] == "\\" and j + 1 < n:
                 j += 2
+                continue
+            if ch == '"' and opening.startswith("$(", j):
+                j = skip_nested(j + 1)
+                continue
+            if ch == '"' and opening[j] == "`":
+                j = skip_quoted(j)
                 continue
             if opening[j] == ch:
                 return j + 1
@@ -2625,17 +2662,30 @@ def _shell_command_tree(opening: str) -> list[list[tuple[int, int, list | None, 
             j += 1
         return n
 
-    def scan_simple(j: int) -> int:
+    def scan_simple(j: int) -> tuple[int, set[str]]:
+        start = j
+        parts = []
         while j < n:
             ch = opening[j]
-            if ch in "'\"`\\":
+            nested_start = j
+            if ch == "`":
                 j = skip_quoted(j)
-                continue
-            if ch == "$" and j + 1 < n and opening[j + 1] == "(":
+            elif ch == '"':
+                after_quote = skip_quoted(j)
+                quoted = opening[j:after_quote]
+                if "$(" in quoted or "`" in quoted:
+                    j = after_quote
+            elif ch in "$<>" and j + 1 < n and opening[j + 1] == "(":
                 j = skip_nested(j + 1)
-                continue
-            if ch == "$" and j + 1 < n and opening[j + 1] == "{":
+            elif ch == "$" and j + 1 < n and opening[j + 1] == "{":
                 j = skip_braced(j + 1)
+            if j != nested_start:
+                parts.append(opening[start:nested_start])
+                parts.append("x")
+                start = j
+                continue
+            if ch in "'\"\\":
+                j = skip_quoted(j)
                 continue
             if ch in "<>":
                 j += 1
@@ -2666,10 +2716,11 @@ def _shell_command_tree(opening: str) -> list[list[tuple[int, int, list | None, 
             if ch == "}" and (j == 0 or opening[j - 1] in " \t;"):
                 break
             j += 1
-        return j
+        parts.append(opening[start:j])
+        return j, _redirected_shell_fds("".join(parts))
 
-    def parse_pipeline(j: int) -> tuple[list[tuple[int, int, list | None, bool]], int]:
-        commands: list[tuple[int, int, list | None, bool]] = []
+    def parse_pipeline(j: int) -> tuple[list[_ShellCommand], int]:
+        commands: list[_ShellCommand] = []
         command, j = parse_command(j)
         if command[1] <= command[0]:
             return commands, j
@@ -2691,15 +2742,15 @@ def _shell_command_tree(opening: str) -> list[list[tuple[int, int, list | None, 
             break
         return commands, j
 
-    def parse_command(j: int) -> tuple[tuple[int, int, list | None, bool], int]:
+    def parse_command(j: int) -> tuple[_ShellCommand, int]:
         while j < n and opening[j] in " \t\n":
             j += 1
         start = j
         if j < n and opening[j] == "{" and (j + 1 == n or opening[j + 1] in " \t\n"):
             inner, after, closed = parse_list(j + 1, "}")
             if closed:
-                end = scan_simple(after)
-                return (start, end, inner, True), end
+                end, redirects = scan_simple(after)
+                return (start, end, inner, redirects), end
         if (
             j < n
             and opening[j] in "($"
@@ -2708,10 +2759,10 @@ def _shell_command_tree(opening: str) -> list[list[tuple[int, int, list | None, 
             offset = 1 if opening[j] == "(" else 2
             inner, after, closed = parse_list(j + offset, ")")
             if closed:
-                end = scan_simple(after)
-                return (start, end, inner, opening[j] == "("), end
-        end = scan_simple(start)
-        return (start, end, None, False), end
+                end, redirects = scan_simple(after)
+                return (start, end, inner, redirects if opening[j] == "(" else None), end
+        end, redirects = scan_simple(start)
+        return (start, end, None, redirects), end
 
     def parse_list(j: int, closer: str | None) -> tuple[list[list[tuple]], int, bool]:
         pipelines: list[list[tuple]] = []
@@ -2767,14 +2818,17 @@ def _document_executes_as_shell(opening: str, tree: list, at: int) -> bool:
     start, end, _, _ = pipeline[index]
     if _runs_shell(opening[start:end]):
         return True
-    chain = [path[-1], *list(reversed(path[:-1]))]
-    for level, (level_pipeline, level_index) in enumerate(chain):
-        command = level_pipeline[level_index]
-        if level and not command[3]:
+    for level_pipeline, level_index in reversed(path):
+        _, _, _, redirects = level_pipeline[level_index]
+        if redirects is None or "1" in redirects:
             break
-        for start_after, end_after, _, _ in level_pipeline[level_index + 1 :]:
+        for start_after, end_after, _, redirects_after in level_pipeline[level_index + 1 :]:
+            if redirects_after is None or "0" in redirects_after:
+                return False
             if _runs_shell(opening[start_after:end_after]):
                 return True
+            if "1" in redirects_after:
+                return False
     return False
 
 
@@ -3298,6 +3352,53 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         (
             "      - run: |\n          {{ cat <<'DOC'; bash; }}\n          {command}\n          DOC",
             False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' > notes.txt | bash\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash </dev/null\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          {{ cat <<'DOC'; }} > notes.txt | bash\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 2> log | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' $(true >/dev/null) | bash\n"
+            "          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' `true >/dev/null` | bash\n"
+            "          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 00</dev/null\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 1>&01 | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 1>& 1 | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >&\"1\" | bash\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            '      - run: |\n          ignored="$(true ">/dev/null")" cat <<\'DOC\' | bash\n'
+            "          {command}\n          DOC",
+            True,
         ),
         (
             "      - run: |\n          cat <<'DOC' | bash -c true\n          {command}\n          DOC",
