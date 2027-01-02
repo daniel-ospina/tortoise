@@ -227,7 +227,7 @@ ontology:
 """
 
     def test_reference_to_a_starter_pack_resolves(self):
-        """All five starter packs are installed for every tenant, so a
+        """All default starter packs are installed for every tenant, so a
         reference into one must install."""
         from tortoise.pack_manifest_store import validate_manifest
         yaml_text = "depends_on:\n- dev\n" + VALID_MANIFEST + """  relations:

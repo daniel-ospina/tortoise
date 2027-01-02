@@ -8,13 +8,15 @@ For a starter file you can copy, see [`packs/_template/manifest.yaml`](../packs/
 
 Tortoise ships five core entity types (`Subject`, `Object`, `Point`, `Event`, `Source`) and a general-purpose core vocabulary. An expansion pack layers domain concepts on top of that core so extraction, search, and reasoning work in your domain's language.
 
-Five starter packs are enabled by default:
+Seven starter packs are enabled by default:
 
 - `dev` — software engineering (epics, issues, pull requests, bugs, incidents, risks, DORA metrics, runbooks)
 - `marketing` — campaigns, channels, audiences, content assets
 - `product-strategy` — features, requirements, components, interfaces, customer segments, use cases
 - `pm` (`packs/project-management/`) — project tracking (issues, sprints, cards, boards, estimates)
 - `agent-ops` — agent operational workflows and rationales
+- `finance` — revenue streams, commercial pricing tiers, and funding rounds
+- `gtm` — commercial deals and ideal customer profiles
 
 Two additional packs ship in the catalog for opt-in use:
 

@@ -1569,7 +1569,7 @@ class TestDocsPageAndSkillConfig:
         pack_src = (REPO_ROOT / "tortoise" / "pack_state.py").read_text(encoding="utf-8")
         assert re.search(
             r"ensure_tenant_packs\(\s*sdk\b[^)]*graph_name\s*=\s*graph_name", pack_src), (
-            "the row says reading the set seeds the five starters on a "
+            "the row says reading the set seeds the seven starters on a "
             "record-less graph; that is `get_tenant_packs`'s self-heal")
         assert re.search(r"_read_selection\(\s*g\s*\)\s+is\s+None", pack_src), (
             "the self-heal must stay suppressed for a DELIBERATELY configured "
@@ -1604,7 +1604,7 @@ class TestDocsPageAndSkillConfig:
             "row must not leave out")
         assert "full pack catalog" not in row_norm, (
             "the row must not say an unconfigured graph uses the full pack "
-            "catalog: a hosted default graph is seeded with the five starters, "
+            "catalog: a hosted default graph is seeded with the seven starters, "
             "so `configured: false` and 'the whole catalog' do not co-occur "
             "there (measured: catalog − resolved = {'venture'})")
         # Nor may it call the set unknowable in the chat: the read tool exists,

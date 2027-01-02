@@ -207,10 +207,18 @@ class _ReadableHTML(HTMLParser):
             self._flush_heading()
             self._heading_level = int(tag[1])
             self._heading_parts = []
-        elif tag == "li":
-            self._md_parts.append("\n- ")
         elif tag in _BLOCK_TAGS:
-            self._md_parts.append("\n")
+            # Block boundaries close an unclosed heading so it cannot swallow
+            # the rest of the page; <br> inside a heading is a word boundary.
+            if tag == "br" and self._heading_level > 0:
+                self._heading_parts.append(" ")
+            else:
+                if self._heading_level > 0:
+                    self._flush_heading()
+                if tag == "li":
+                    self._md_parts.append("\n- ")
+                else:
+                    self._md_parts.append("\n")
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
             if self._quote_depth > 0:
@@ -230,7 +238,12 @@ class _ReadableHTML(HTMLParser):
             return
         if tag in ("br", "hr"):
             self._parts.append("\n")
-            self._md_parts.append("\n")
+            if tag == "br" and self._heading_level > 0:
+                self._heading_parts.append(" ")
+            else:
+                if self._heading_level > 0:
+                    self._flush_heading()
+                self._md_parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
@@ -253,6 +266,8 @@ class _ReadableHTML(HTMLParser):
         if tag in ("h1", "h2", "h3") and self._heading_level == int(tag[1]):
             self._flush_heading()
         elif tag in _BLOCK_TAGS:
+            if self._heading_level > 0:
+                self._flush_heading()
             self._md_parts.append("\n")
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
@@ -2208,6 +2223,42 @@ def _has_part_children(sdk: Any, candidate_ids: set[str]) -> dict[str, list[str]
     return out
 
 
+def _staged_vp_entry(
+    sdk: Any,
+    eid: str,
+    props: dict[str, Any],
+    page_url: str,
+    *,
+    new_entity_ids: set[str],
+    primary_url: str,
+    origin: str,
+    seed_role: str,
+) -> dict[str, str]:
+    text = _entity_name(props, eid)
+    quote = str(props.get("quote") or text)
+    source_url = str(props.get("sourceUrl") or page_url or primary_url)
+    status = str(props.get("status") or "draft")
+    if eid in new_entity_ids:
+        status = "draft"
+        with suppress(Exception):
+            sdk.update_knowledge(
+                eid,
+                status="draft",
+                quote=quote,
+                sourceUrl=source_url,
+                proposedBy="website_seed",
+                websiteSeedRole=seed_role,
+                siteOrigin=origin,
+            )
+    return {
+        "id": eid,
+        "text": text,
+        "quote": quote,
+        "source_url": source_url,
+        "status": status,
+    }
+
+
 def _stage_extracted_value_propositions(
     sdk: Any,
     *,
@@ -2241,34 +2292,16 @@ def _stage_extracted_value_propositions(
     )[1]
     hero_id = hero[0]
 
-    def _entry_dict(
-        eid: str, props: dict[str, Any], page_url: str, *, seed_role: str
-    ) -> dict[str, str]:
-        text = _entity_name(props, eid)
-        quote = str(props.get("quote") or text)
-        source_url = str(props.get("sourceUrl") or page_url or primary_url)
-        status = str(props.get("status") or "draft")
-        if eid in new_entity_ids:
-            status = "draft"
-            with suppress(Exception):
-                sdk.update_knowledge(
-                    eid,
-                    status="draft",
-                    quote=quote,
-                    sourceUrl=source_url,
-                    proposedBy="website_seed",
-                    websiteSeedRole=seed_role,
-                    siteOrigin=origin,
-                )
-        return {
-            "id": eid,
-            "text": text,
-            "quote": quote,
-            "source_url": source_url,
-            "status": status,
-        }
-
-    primary = _entry_dict(hero_id, hero[1], hero[2], seed_role="primary")
+    primary = _staged_vp_entry(
+        sdk,
+        hero_id,
+        hero[1],
+        hero[2],
+        new_entity_ids=new_entity_ids,
+        primary_url=primary_url,
+        origin=origin,
+        seed_role="primary",
+    )
     if product_id and hero_id:
         with suppress(Exception):
             sdk.link_entities("realises", product_id, hero_id)
@@ -2276,7 +2309,16 @@ def _stage_extracted_value_propositions(
     for eid, props, page_url, _is_home in ordered:
         if eid == hero_id:
             continue
-        subs.append(_entry_dict(eid, props, page_url, seed_role="sub"))
+        subs.append(_staged_vp_entry(
+            sdk,
+            eid,
+            props,
+            page_url,
+            new_entity_ids=new_entity_ids,
+            primary_url=primary_url,
+            origin=origin,
+            seed_role="sub",
+        ))
     return primary, subs
 
 
@@ -2970,12 +3012,28 @@ def ingest_crawled_pages(
     sub_propositions: list[dict[str, str]] = []
     if found_existing_vp:
         value_proposition = existing_vp
-        sub_propositions = existing_subs
-        # Keep the graph idempotent once a seed proposal already exists (draft
-        # or settled): drop duplicate newly extracted VP candidates.
-        for vp_eid, *_ in extracted_vps:
-            if vp_eid in new_entity_ids:
-                _delete_entity_quietly(sdk, vp_eid)
+        sub_propositions = list(existing_subs)
+        # The hosted route ingests one page per call, so every page after the
+        # first sees an existing seed VP. Stage that page's genuinely new VPs
+        # as sub-propositions instead of deleting them (and orphaning their
+        # statement points).
+        seen_sub_ids = {
+            str(item.get("id") or "") for item in sub_propositions if item.get("id")
+        }
+        for vp_eid, vp_props, vp_page_url, _is_home in extracted_vps:
+            if vp_eid in seen_sub_ids:
+                continue
+            seen_sub_ids.add(vp_eid)
+            sub_propositions.append(_staged_vp_entry(
+                sdk,
+                vp_eid,
+                vp_props,
+                vp_page_url,
+                new_entity_ids=new_entity_ids,
+                primary_url=primary_url,
+                origin=origin,
+                seed_role="sub",
+            ))
     elif extracted_vps:
         value_proposition, sub_propositions = _stage_extracted_value_propositions(
             sdk,

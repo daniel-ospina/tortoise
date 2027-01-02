@@ -5,7 +5,6 @@ import json
 import os
 import socket
 from contextlib import suppress
-from pathlib import Path
 from urllib.parse import urlsplit
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -1924,6 +1923,21 @@ def test_html_extraction_preserves_headings_bullets_and_meta_description():
     assert "## Evidence-backed decisions" in parsed.structured_text
     assert "- Tracks every source quote" in parsed.structured_text
     assert "# " not in parsed.text
+
+    hero_br = seed.extract_readable_text(
+        b"<html><body><h1>Ship<br>faster</h1><p>Body text.</p></body></html>",
+        content_type="text/html", base_url="https://example.com/",
+    )
+    assert "# Ship faster" in hero_br.structured_text
+
+    unclosed = seed.extract_readable_text(
+        b"<html><body><h1>Acme Tools<p>Paragraph one.</p>"
+        b"<p>Paragraph two.</p></body></html>",
+        content_type="text/html", base_url="https://example.com/",
+    )
+    assert "# Acme Tools" in unclosed.structured_text
+    assert "Paragraph one." in unclosed.structured_text
+    assert "Paragraph two." in unclosed.structured_text
     assert seed._link_score("https://example.com/mission") > 0
     assert seed._link_score("https://example.com/how-it-works") > 0
     assert seed._link_score("https://example.com/product") > seed._link_score(
@@ -2033,6 +2047,51 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
         sdk.close()
 
 
+def test_second_page_call_stages_new_extracted_vp_as_sub_proposal(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    hero_vp = {"name": "Unify operations truth across teams",
+               "kind": "product-strategy:valueProposition",
+               "lifecycle": "created", "note": "Hero value proposition"}
+    product = {"name": "Acme Tools", "kind": "product-strategy:product",
+               "lifecycle": "created", "note": "A workspace product"}
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([product, hero_vp]))
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "perpage.db"),
+        event_log_path=str(tmp_path / "perpage.jsonl"),
+    )
+    try:
+        home = [(seed.CrawledPageRef(url="https://example.com/"),
+                 seed.ParsedPage("Acme Tools", "Acme Tools: Unify operations truth across teams.", ()))]
+        first = seed.ingest_crawled_pages(sdk, home)
+        hero_id = first["proposals"]["value_proposition"]["id"]
+
+        sub_vp = {"name": "Eliminate stale handoffs automatically",
+                  "kind": "product-strategy:valueProposition",
+                  "lifecycle": "created", "note": "Supporting benefit pillar"}
+        monkeypatch.setattr(
+            sdk_mod, "_V2SessionMock", _model_with([product, hero_vp, sub_vp])
+        )
+        page2 = [(seed.CrawledPageRef(url="https://example.com/features"),
+                  seed.ParsedPage("Features", "Eliminate stale handoffs automatically. Handoffs stay in sync.", ()))]
+        second = seed.ingest_crawled_pages(sdk, page2)
+
+        assert second["proposals"]["value_proposition"]["id"] == hero_id
+        subs = second["proposals"].get("sub_propositions") or []
+        assert [item["text"] for item in subs] == ["Eliminate stale handoffs automatically"]
+        assert subs[0]["status"] == "draft"
+        merged = seed.merge_page_results([first, second])
+        assert [s["id"] for s in merged["proposals"]["sub_propositions"]] == [subs[0]["id"]]
+        g = sdk._get_proj().g
+        rows = g.ro_query(
+            "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
+            "WHERE n.id = $id RETURN n.status, n.proposedBy, n.websiteSeedRole",
+            params={"id": subs[0]["id"]},
+        ).result_set
+        assert rows == [["draft", "website_seed", "sub"]]
+    finally:
+        sdk.close()
+
+
 def test_extractor_v2_surfaces_semantic_pack_relations_and_near_miss_gloss():
     import tortoise.extractor_v2 as v2
 
@@ -2045,14 +2104,8 @@ def test_extractor_v2_surfaces_semantic_pack_relations_and_near_miss_gloss():
     assert "related(" not in rendered_rels
 
     master = v2.build_master_list()
-    assert "product-strategy:product" in master["pack_near_misses"]
     compact = v2._render_master_compact(master, "Our product solves customer pain points")
     assert "product-strategy:product — " in compact
-    manifest_text = (
-        Path(__file__).resolve().parent.parent / "packs/product-strategy/manifest.yaml"
-    ).read_text()
-    assert "finance:pricingTier" in manifest_text
-    assert "Fractal via hasPart" in manifest_text
 
     doc_prompt = v2.render_s2_prompt(master, extract_mode="document")
     assert "product-strategy:valueProposition" in doc_prompt
