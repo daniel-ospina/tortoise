@@ -78,9 +78,7 @@ excuses nothing, it just moves the proof to the job that has the history. A
 pre-3.12 interpreter is that same case and exits 2 as well (never 1, which is
 reserved for drift).
 
-Its unit suite (`tests/test_substrate_map.py`) was deleted with the
-documentation-measuring pin family (#14948); the verify-only `--check` is
-exercised by the REQUIRED `docs` job on every push.
+The required docs job runs both --check and --self-test on every push.
 """
 
 from __future__ import annotations
@@ -782,11 +780,372 @@ def measure() -> dict:
     }
 
 
+def self_test() -> int:
+    """Run --check on synthetic files, controlling only Git's external answers."""
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    header = "| Lane | A | B | Family | C |\n|---|---|---|---|---|\n"
+    row = "| L | a | b | `tortoise/leaf.py` | c |\n"
+    lanes = header + row + f"| P | a | b | {PROSE_FAMILY_MARKER} | c |\n"
+    leaf = "| `leaf.py` | *leaf* |"
+    symbols = " ".join(symbol.removeprefix("def ") for symbol, _ in INTERFACE_SYMBOLS)
+    doc = (
+        f"measured_at_commit: abc1234\n{symbols}\n## 3. Lanes\n{lanes}"
+        f"## 4. Hotspots\n`tortoise/hot.py:1`\n## 5. Interfaces\n{leaf}\n"
+    )
+    files = {
+        DOC.relative_to(ROOT): doc,
+        INDEX.relative_to(ROOT): DOC.name,
+        Path("tortoise/hot.py"): "",
+        Path("tortoise/leaf.py"): (
+            "if TYPE_CHECKING:\n    import tortoise.types\n"
+            "if typing.TYPE_CHECKING:\n    import tortoise.types\n"
+            "def lazy():\n    from . import later\n"
+        ),
+    }
+    for symbol, rel in INTERFACE_SYMBOLS:
+        declaration = symbol + ("(): pass" if symbol.startswith("def ") else " = None")
+        files[Path(rel)] = files.get(Path(rel), "") + declaration + "\n"
+
+    map_path = DOC.relative_to(ROOT)
+    failures = 0
+
+    def check(
+        name: str,
+        expected: int,
+        diagnostic: str,
+        *,
+        path: Path = map_path,
+        content: str | bytes | None = doc,
+        git_status: int = 0,
+        git_stderr: str | None = None,
+        shallow_status: int = 0,
+        shallow: str = "false",
+        error: OSError | subprocess.TimeoutExpired | None = None,
+        shallow_error: OSError | subprocess.TimeoutExpired | None = None,
+        expect_git: bool = True,
+    ) -> None:
+        nonlocal failures
+        output = StringIO()
+        calls: list[
+            tuple[
+                list[str],
+                OSError | subprocess.TimeoutExpired | None,
+                subprocess.CompletedProcess[str],
+            ]
+        ] = []
+        if expect_git:
+            calls.append(
+                (
+                    ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
+                    error,
+                    subprocess.CompletedProcess(
+                        ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
+                        git_status,
+                        "",
+                        ("unknown revision\n" if git_status == 128 else "")
+                        if git_stderr is None
+                        else git_stderr,
+                    ),
+                )
+            )
+            if error is None and git_status != 0:
+                calls.append(
+                    (
+                        ["git", "rev-parse", "--is-shallow-repository"],
+                        shallow_error,
+                        subprocess.CompletedProcess(
+                            ["git", "rev-parse", "--is-shallow-repository"],
+                            shallow_status,
+                            f"{shallow}\n" if shallow else "",
+                            "",
+                        ),
+                    )
+                )
+        expected_calls = iter(calls)
+
+        def fake_run(cmd, *args, **kwargs):
+            if args:
+                raise AssertionError(f"{cmd}: unexpected positional args {args!r}")
+            call = next(expected_calls, None)
+            if call is None:
+                raise AssertionError(f"{cmd}: unexpected extra git call")
+            expected_cmd, call_error, reply = call
+            if not isinstance(cmd, (list, tuple)) or list(cmd) != expected_cmd:
+                raise AssertionError(f"expected git call {expected_cmd!r}, got {cmd!r}")
+            allowed_kwargs = {"cwd", "capture_output", "text", "timeout", "env", "check"}
+            unexpected = set(kwargs) - allowed_kwargs
+            if unexpected:
+                raise AssertionError(
+                    f"{cmd}: unexpected subprocess.run kwargs {sorted(unexpected)!r}"
+                )
+            if kwargs.get("cwd") != root:
+                raise AssertionError(f"{cmd}: expected cwd={root!r}, got {kwargs.get('cwd')!r}")
+            if kwargs.get("capture_output") is not True or kwargs.get("text") is not True:
+                raise AssertionError(f"{cmd}: expected capture_output=True and text=True")
+            timeout = kwargs.get("timeout")
+            if not (
+                isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
+            ):
+                raise AssertionError(f"{cmd}: expected a positive numeric timeout")
+            env = kwargs.get("env")
+            if not isinstance(env, dict) or env.get("GIT_TERMINAL_PROMPT") != "0":
+                raise AssertionError(f"{cmd}: expected GIT_TERMINAL_PROMPT=0")
+            if "PATH" in os.environ and env.get("PATH") != os.environ["PATH"]:
+                raise AssertionError(f"{cmd}: expected inherited PATH in env")
+            if "merge-base" in expected_cmd and env.get("GIT_NO_LAZY_FETCH") != "1":
+                raise AssertionError(f"{cmd}: expected GIT_NO_LAZY_FETCH=1")
+            if call_error is not None:
+                raise call_error
+            if kwargs.get("check") and reply.returncode != 0:
+                raise subprocess.CalledProcessError(
+                    reply.returncode, list(cmd), output=reply.stdout, stderr=reply.stderr
+                )
+            return reply
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for rel, value in {**files, path: content}.items():
+                if value is not None:
+                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    if isinstance(value, bytes):
+                        (root / rel).write_bytes(value)
+                    else:
+                        (root / rel).write_text(value, encoding="utf-8")
+            with (
+                patch.multiple(
+                    sys.modules[__name__],
+                    ROOT=root,
+                    DOC=root / DOC.relative_to(ROOT),
+                    INDEX=root / INDEX.relative_to(ROOT),
+                ),
+                patch.object(subprocess, "run", side_effect=fake_run),
+                redirect_stdout(output),
+                redirect_stderr(output),
+            ):
+                try:
+                    status = main([__file__, "--check"])
+                except SystemExit as exc:
+                    status = exc.code
+                except (
+                    AssertionError,
+                    UnicodeDecodeError,
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                    OSError,
+                ) as exc:
+                    status = None
+                    print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        if status is not None:
+            remaining = [expected_cmd for expected_cmd, _, _ in expected_calls]
+            if remaining:
+                status = None
+                print(
+                    f"AssertionError: unconsumed expected git calls: {remaining!r}",
+                    file=sys.stderr,
+                )
+        if status == expected and diagnostic in output.getvalue():
+            print(f"PASS {name} (exit {status})")
+        else:
+            failures += 1
+            print(
+                f"FAIL {name}: expected exit {expected} and {diagnostic!r}, "
+                f"got exit {status}: {output.getvalue()}",
+                file=sys.stderr,
+            )
+
+    check("clean", 0, "substrate map: CLEAN")
+    for name, old, new, diagnostic in (
+        ("missing tables", "## ", "# ", "§3/§4 (lane + hotspot tables) not found"),
+        ("empty families", "`tortoise/", "tortoise/", "§3/§4 declare no code file families"),
+        ("lane path", "tortoise/leaf.py", "x/y", "family does not resolve: x/y"),
+        ("hotspot path", "hot.py", "gone.py", "family does not resolve: tortoise/gone.py"),
+        ("lane header", header, "", "lane table (header"),
+        ("empty lanes", lanes, header, "lane table has no rows"),
+        ("short lane", row, "| L | a |\n", "not a 5-cell table row"),
+        ("unmeasured lane", "`tortoise/leaf.py`", "none", "L declares no checkable file family"),
+        (
+            "interface mention",
+            "_DOC_RETIRED_KEYS",
+            "",
+            "dropped from the document: _DOC_RETIRED_KEYS",
+        ),
+        ("missing interface map", "## 5.", "# 5.", "§5 (the interface map) not found"),
+        ("no leaves", leaf, "", "§5 carries no `*leaf*`"),
+        ("unnamed leaf", "`leaf.py`", "leaf.py", "§5 leaf row names no module"),
+        ("missing leaf", "`leaf.py`", "`gone.py`", "file that does not resolve: tortoise/gone.py"),
+    ):
+        check(name, 1, diagnostic, content=doc.replace(old, new))
+    check(
+        "invalid measurement",
+        1,
+        "frontmatter carries no",
+        content=doc.replace("abc1234", "bad"),
+        expect_git=False,
+    )
+
+    check(
+        "interface file",
+        1,
+        "interface file does not resolve: tortoise/migrate_kinds.py",
+        path=Path("tortoise/migrate_kinds.py"),
+        content=None,
+    )
+    for symbol, rel in (
+        ("_DOC_RETIRED_KEYS", "tortoise/projection/entities.py"),
+        ("relabel_legacy_documents", "tortoise/migrate_kinds.py"),
+    ):
+        check(
+            symbol,
+            1,
+            f"{symbol} declaration missing from {rel}",
+            path=Path(rel),
+            content=files[Path(rel)].replace(symbol, symbol + "_old"),
+        )
+
+    for name, block in (
+        ("type guard else", "if TYPE_CHECKING:\n    pass\nelse:"),
+        ("exception handler", "try:\n    pass\nexcept Exception:"),
+        ("with body", "with lock:"),
+        ("for body", "for x in xs:"),
+        ("while body", "while ready:"),
+        ("match case", "match x:\n    case _:"),
+        ("class body", "class C:"),
+        ("for else", "for x in xs:\n    pass\nelse:"),
+        ("while else", "while ready:\n    pass\nelse:"),
+        ("try else", "try:\n    pass\nexcept Exception:\n    pass\nelse:"),
+        ("try finally", "try:\n    pass\nfinally:"),
+        ("if body", "if flag:"),
+    ):
+        check(
+            name,
+            1,
+            "imports at module level: .dep",
+            path=Path("tortoise/leaf.py"),
+            content=block
+            + ("\n        " if name == "match case" else "\n    ")
+            + "from . import dep",
+        )
+    for name, statement, module in (
+        ("absolute import", "import tortoise.dep", "tortoise.dep"),
+        ("absolute from import", "from tortoise.dep import x", "tortoise.dep"),
+        ("relative from import", "from .dep import x", ".dep"),
+    ):
+        check(
+            name,
+            1,
+            f"imports at module level: {module}",
+            path=Path("tortoise/leaf.py"),
+            content=statement,
+        )
+    index = INDEX.relative_to(ROOT)
+    check("missing index", 1, "docs/00_index.md does not exist", path=index, content=None)
+    check("registration", 1, "is not registered in docs/00_index.md", path=index, content="")
+    check("unrelated commit", 1, "abc1234 is not an ancestor of HEAD", git_status=1)
+    check(
+        "state error: missing map",
+        2,
+        f"state error: {DOC.relative_to(ROOT)} does not exist",
+        content=None,
+        expect_git=False,
+    )
+    check(
+        "invalid leaf",
+        2,
+        "state error: cannot parse leaf.py",
+        path=Path("tortoise/leaf.py"),
+        content="(",
+        expect_git=False,
+    )
+    check("invalid UTF-8 map", 2, "state error: cannot read", content=b"\xff\xfe", expect_git=False)
+    check(
+        "invalid UTF-8 leaf",
+        2,
+        "state error: cannot read",
+        path=Path("tortoise/leaf.py"),
+        content=b"\xff\xfe",
+        expect_git=False,
+    )
+    check("failed depth probe", 2, "could not say whether", git_status=1, shallow_status=1)
+    check(
+        "missing object in shallow history",
+        2,
+        "checkout is SHALLOW",
+        git_status=128,
+        shallow="true",
+    )
+    check(
+        "missing object with failed depth probe",
+        2,
+        "could not say whether",
+        git_status=128,
+        shallow_status=1,
+    )
+    check("shallow history", 2, "checkout is SHALLOW", git_status=1, shallow="true")
+    check("unknown depth", 2, "could not say whether", git_status=1, shallow="?")
+    check("empty depth", 2, "could not say whether", git_status=1, shallow="")
+    check("missing object", 2, "cannot be verified here: unknown revision", git_status=128)
+    check(
+        "missing object without detail",
+        2,
+        "cannot be verified here: git gave no detail",
+        git_status=128,
+        git_stderr="",
+    )
+    check("timeout", 2, "could not be verified within", error=subprocess.TimeoutExpired("git", 10))
+    check("missing git", 2, "state error: git unavailable", error=FileNotFoundError())
+    check("git permission error", 2, "state error: git unavailable", error=PermissionError())
+    check(
+        "depth probe timeout",
+        2,
+        "could not say whether",
+        git_status=1,
+        shallow_error=subprocess.TimeoutExpired("git", 10),
+    )
+    check(
+        "depth probe missing git",
+        2,
+        "could not say whether",
+        git_status=1,
+        shallow_error=FileNotFoundError(),
+    )
+    check(
+        "depth probe permission error",
+        2,
+        "could not say whether",
+        git_status=1,
+        shallow_error=PermissionError(),
+    )
+    source = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
+    stderr = StringIO()
+    startup_status = None
+    with patch.object(sys, "version_info", (3, 11, 0, "final", 0)), redirect_stderr(stderr):
+        try:
+            exec(source, {"__name__": "_selftest_py311", "__file__": __file__})
+        except SystemExit as exc:
+            startup_status = exc.code
+    if startup_status == 2 and "requires Python >= 3.12" in stderr.getvalue():
+        print("PASS pre-3.12 startup refusal (exit 2)")
+    else:
+        failures += 1
+        print(
+            "FAIL pre-3.12 startup refusal: expected exit 2 and version diagnostic, "
+            f"got exit {startup_status}: {stderr.getvalue()}",
+            file=sys.stderr,
+        )
+    return int(failures != 0)
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
+    if args == ["--self-test"]:
+        return self_test()
     unknown = [a for a in args if a not in ("--check", "--json")]
     if unknown:
-        print(f"usage: {Path(__file__).name} [--check|--json]", file=sys.stderr)
+        print(f"usage: {Path(__file__).name} [--check|--json|--self-test]", file=sys.stderr)
         return 2
 
     result = measure()
