@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { InlineSpinner } from './LoadingIndicator.jsx'
 import {
   SPINE_HREF,
   addCustomerSegment,
@@ -42,6 +43,7 @@ export function WebsiteSeedStep({
   const [skipped, setSkipped] = useState(false)
   const [vpDraft, setVpDraft] = useState('')
   const [vpState, setVpState] = useState('pending')
+  const [vpPending, setVpPending] = useState('')
   const [vpError, setVpError] = useState('')
   const [customerSegment, setCustomerSegment] = useState('')
   const [firstGoal, setFirstGoal] = useState('')
@@ -85,6 +87,7 @@ export function WebsiteSeedStep({
       const nextVp = getValuePropositionProposal(result)
       setVpDraft(nextVp?.text || '')
       setVpState('pending')
+      setVpPending('')
       setVpError('')
       setCustomerSegment('')
       setFirstGoal('')
@@ -123,6 +126,7 @@ export function WebsiteSeedStep({
       return
     }
     setVpState('saving')
+    setVpPending('confirm')
     setVpError('')
     try {
       const saved = await confirmValueProposition({
@@ -135,23 +139,28 @@ export function WebsiteSeedStep({
         fetchImpl,
       })
       setVpState('confirmed')
+      setVpPending('')
       if (typeof onValuePropositionConfirmed === 'function') onValuePropositionConfirmed(saved)
     } catch (err) {
       setVpError(err?.message || 'Could not add that value proposition. Try again.')
       setVpState('pending')
+      setVpPending('')
     }
   }
 
   async function skipVp() {
     if (!vpProposal || vpState === 'saving') return
     setVpState('saving')
+    setVpPending('skip')
     setVpError('')
     try {
       await skipValueProposition({ proposal: vpProposal, orgId, graphId, fetchImpl })
       setVpState('skipped')
+      setVpPending('')
     } catch (err) {
       setVpError(err?.message || 'Could not skip that proposal. Try again.')
       setVpState('pending')
+      setVpPending('')
     }
   }
 
@@ -254,7 +263,7 @@ export function WebsiteSeedStep({
             </div>
           )}
           {vpProposal && vpState !== 'skipped' && (
-            <section className="website-seed-proposal" aria-label="Value proposition proposal">
+            <section className="website-seed-proposal" aria-label="Value proposition proposal" aria-busy={vpState === 'saving'}>
               <label htmlFor={vpId}>Value proposition</label>
               <textarea
                 id={vpId}
@@ -279,7 +288,9 @@ export function WebsiteSeedStep({
                     className="btn-primary"
                     onClick={confirmVp}
                     disabled={vpState === 'saving'}
+                    aria-busy={vpState === 'saving' && vpPending === 'confirm'}
                   >
+                    {vpState === 'saving' && vpPending === 'confirm' && <InlineSpinner />}
                     Confirm
                   </button>
                   <button
@@ -287,7 +298,9 @@ export function WebsiteSeedStep({
                     className="ghost"
                     onClick={skipVp}
                     disabled={vpState === 'saving'}
+                    aria-busy={vpState === 'saving' && vpPending === 'skip'}
                   >
+                    {vpState === 'saving' && vpPending === 'skip' && <InlineSpinner />}
                     Skip (don&apos;t add)
                   </button>
                 </div>
@@ -295,7 +308,7 @@ export function WebsiteSeedStep({
               {vpError && <p className="error" role="alert">{vpError}</p>}
             </section>
           )}
-          <section className="website-seed-details" aria-label="Customer and first goal">
+          <section className="website-seed-details" aria-label="Customer and first goal" aria-busy={detailsState === 'saving'}>
             <h3>Tell us who you serve</h3>
             <div className="website-seed-fields">
               <label htmlFor={segmentId}>Customer segment</label>
@@ -333,7 +346,9 @@ export function WebsiteSeedStep({
                 className="ghost"
                 onClick={saveCustomerDetails}
                 disabled={detailsState === 'saving' || !detailsPending}
+                aria-busy={detailsState === 'saving'}
               >
+                {detailsState === 'saving' && <InlineSpinner />}
                 Add to my map
               </button>
             </div>
@@ -360,6 +375,7 @@ export function WebsiteSeedStep({
       ) : (
         <form
           className="website-seed-form"
+          aria-busy={status === 'loading'}
           onSubmit={(event) => {
             event.preventDefault()
             if (status !== 'loading') submit()
@@ -379,7 +395,7 @@ export function WebsiteSeedStep({
             />
           </div>
           {status === 'loading' && (
-            <p className="dim website-seed-status" role="status">Reading your website...</p>
+            <p className="dim website-seed-status" role="status"><InlineSpinner />Reading your website...</p>
           )}
           {status === 'error' && (
             <p className="error website-seed-status" role="alert">{error}</p>
@@ -394,7 +410,9 @@ export function WebsiteSeedStep({
                 type="submit"
                 className="btn-primary"
                 disabled={status === 'loading'}
+                aria-busy={status === 'loading'}
               >
+                {status === 'loading' && <InlineSpinner />}
                 Map my website
               </button>
             )}

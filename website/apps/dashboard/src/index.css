@@ -2039,6 +2039,34 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   }
 }
 
+/* #18083: shared inline spinner for async onboarding and wizard actions.
+   The spin is decorative; reduced-motion keeps the static accent ring. */
+@keyframes inline-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.inline-spinner {
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-right: 0.45em;
+  border-radius: 999px;
+  border: 2px solid var(--border, rgba(148, 163, 184, 0.3));
+  border-top-color: var(--accent, #06b6d4);
+  animation: inline-spin 0.8s linear infinite;
+  flex-shrink: 0;
+  vertical-align: -0.1em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inline-spinner {
+    animation: none;
+    border-color: var(--accent, #06b6d4);
+  }
+}
+
 .sm-empty-graphs {
   display: flex;
   flex-direction: column;

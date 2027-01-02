@@ -79,6 +79,7 @@ import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
 import { useNavOverflowFade } from './navOverflowFade.js'
 import { OrganizationLoading } from './OrganizationLoading.jsx'
+import { InlineSpinner } from './LoadingIndicator.jsx'
 import { WizardAttribution } from './WizardAttribution.jsx'
 import { startOnboardingWebsite, useOnboardingWebsite } from './onboardingWebsite.js'
 import { validateWebsiteSeedInput } from './websiteSeed.js'
@@ -1067,7 +1068,8 @@ function SettingsTab(props) {
                           Connect GitHub to bring issues, pull requests, and repository docs into your Organization.
                         </p>
                         <div style={{ marginTop: '0.5rem' }}>
-                          <button type="button" className="btn-primary" onClick={onConnectGithub} disabled={github.busy}>
+                          <button type="button" className="btn-primary" onClick={onConnectGithub} disabled={github.busy} aria-busy={github.busy}>
+                            {github.busy && <InlineSpinner />}
                             {github.busy ? 'Connecting…' : 'Connect GitHub'}
                           </button>
                         </div>
@@ -5294,6 +5296,7 @@ function claimIntentInFlight() {
   const [wizardOrgError, setWizardOrgError] = React.useState('')
   const [wizardOrgBusy, setWizardOrgBusy] = React.useState(false)
   const [wizardForkBusy, setWizardForkBusy] = React.useState(false)
+  const [wizardForkPending, setWizardForkPending] = React.useState('')
   const [wizardForkError, setWizardForkError] = React.useState('')
   // `wizardForkChosen` is declared ABOVE the step-announcement effect (review
   // cycle 5 item 4) so `isBuildFork` can be a DEP of it without a TDZ.
@@ -7722,6 +7725,7 @@ function claimIntentInFlight() {
   // SEMANTICS are W2-owned — W1 renders the shell only.
   async function handleWizardFork(forkId) {
     setWizardForkBusy(true)
+    setWizardForkPending(forkId)
     setWizardForkError('')
     try {
       // #2407: 'unsure' ("Not sure yet — decide later") is a fork-card ANSWER,
@@ -7791,6 +7795,7 @@ function claimIntentInFlight() {
       }
     } finally {
       setWizardForkBusy(false)
+      setWizardForkPending('')
     }
   }
 
@@ -11731,8 +11736,10 @@ function claimIntentInFlight() {
                                   aria-label="Extract agent sessions into memory"
                                   onClick={() => toggleSessionRecordingAndExtract(!wizardRecordingOn)}
                                   disabled={memoryBusy === 'sessions'}
+                                  aria-busy={memoryBusy === 'sessions'}
                                 />
                                 <div className="toggle-body">
+                                  {memoryBusy === 'sessions' && <p className="dim small"><InlineSpinner /></p>}
                                   {/* ⛔ #14907 open P1, applied at #14918 cycle 16: this
                                       paragraph asserted filing as a PRESENT FACT ("Tortoise
                                       files the sessions …"), which the same page
@@ -11810,7 +11817,7 @@ function claimIntentInFlight() {
             observation) lives in `connectionObservation.js`. */}
         {onboarding && canObserveHarness(leaf, wizardLocalLaneOn) && (
                                 <div className="harness-connect-status">
-                                  <div role="status">
+                                  <div role="status" aria-busy={wizardConnectBusy}>
                                     <p className="wizard-caption">
                                       {harnessConnectionEvidence(onboarding, leaf)
                                         ? harnessSeenLine(displayName)
@@ -11818,7 +11825,9 @@ function claimIntentInFlight() {
                                     </p>
                                   </div>
                                   <button type="button" className="ghost small"
-                                    onClick={wizardRecheckConnection} disabled={wizardConnectBusy}>
+                                    onClick={wizardRecheckConnection} disabled={wizardConnectBusy}
+                                    aria-busy={wizardConnectBusy}>
+                                    {wizardConnectBusy && <InlineSpinner />}
                                     {wizardConnectBusy ? 'Checking…' : 'Re-check connection'}
                                   </button>
                                 </div>
@@ -11931,7 +11940,8 @@ function claimIntentInFlight() {
         ? 'Create an API key to call the SDK from your application.'
         : 'Create an API key to include it in the setup prompt.'}</p>
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', marginTop: '0.5rem' }}>
-        <button type="button" className="btn-primary small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
+        <button type="button" className="btn-primary small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy} aria-busy={wizardDurableBusy}>
+          {wizardDurableBusy && <InlineSpinner />}
           {wizardDurableBusy ? 'Creating…' : 'Create an API key'}
         </button>
         <button type="button" className="ghost small" aria-expanded={wizardShowPaste}
@@ -11987,7 +11997,8 @@ function claimIntentInFlight() {
               onClick={() => setWizardShowPaste((v) => !v)}>
               Paste a saved key
             </button>
-            <button type="button" className="ghost small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy}>
+            <button type="button" className="ghost small" onClick={wizardMintDurableKey} disabled={wizardDurableBusy} aria-busy={wizardDurableBusy}>
+              {wizardDurableBusy && <InlineSpinner />}
               {wizardDurableBusy ? 'Creating…' : 'Create a new key instead'}
             </button>
           </>
@@ -12010,7 +12021,7 @@ function claimIntentInFlight() {
   // answer and a mint CTA could burn a slot while an unloaded row already
   // exists. The gate re-renders the moment `keysLoaded` flips.
   const wizardLoadingKeyAffordance = (
-    <p className="dim small" aria-live="polite">Checking your organization&apos;s API keys…</p>
+    <p className="dim small" role="status" aria-live="polite"><InlineSpinner />Checking your organization&apos;s API keys…</p>
   )
 
   // #3783 (review P2 — the dead end this closes): the wait state above had no
@@ -12092,6 +12103,8 @@ function claimIntentInFlight() {
     docsWantOn,
     indexJob,
     docsJob,
+    indexBusy,
+    docsBusy,
     memoryBusy,
     memoryErrors,
     onToggleIssues: toggleIssues,
@@ -12211,6 +12224,7 @@ function claimIntentInFlight() {
               />
             ) : wizardAttributionWaiting ? (
               <div className="wizard" ref={wizardCardRef} tabIndex={-1} aria-busy="true">
+                <InlineSpinner />
                 <span className="sr-only" role="status" aria-live="polite">Loading</span>
               </div>
             ) : (
@@ -12390,7 +12404,7 @@ function claimIntentInFlight() {
                         // deterministic org_id). #2324: value is state-only —
                         // no prefill fallback chain that resurrects text on
                         // delete, and no phantom org name to fight.
-                        <form onSubmit={(event) => { event.preventDefault(); handleWizardCreateOrg() }}>
+                        <form aria-busy={wizardOrgBusy} onSubmit={(event) => { event.preventDefault(); handleWizardCreateOrg() }}>
                           <label className="small" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', marginBottom: '0.6rem' }}>
                             <span className="dim small">Organization name</span>
                             <input
@@ -12431,7 +12445,8 @@ function claimIntentInFlight() {
                             </p>
                           )}
                           <div className="wizard-nav-actions">
-                              <button type="submit" className="btn-primary" disabled={wizardOrgBusy}>
+                              <button type="submit" className="btn-primary" disabled={wizardOrgBusy} aria-busy={wizardOrgBusy}>
+                                {wizardOrgBusy && <InlineSpinner />}
                                 {wizardOrgBusy ? 'Creating…' : 'Create Organization'}
                               </button>
                             </div>
@@ -12450,7 +12465,8 @@ function claimIntentInFlight() {
                               <span className="small">{inv.org_name || 'Invitation'}</span>
                               {inv.error && <span className="account-invite-error small" role="alert">{inv.error}</span>}
                               <div style={{ display: 'flex', gap: '0.4rem' }}>
-                                <button type="button" className="ghost small" onClick={() => acceptPendingInvite(inv)} disabled={pendingInvitesBusy !== ''}>
+                                <button type="button" className="ghost small" onClick={() => acceptPendingInvite(inv)} disabled={pendingInvitesBusy !== ''} aria-busy={pendingInvitesBusy === inv.invitation_id}>
+                                  {pendingInvitesBusy === inv.invitation_id && <InlineSpinner />}
                                   {pendingInvitesBusy === inv.invitation_id ? 'Joining…' : 'Accept'}
                                 </button>
                                 <button type="button" className="ghost small" onClick={() => declinePendingInvite(inv)} disabled={pendingInvitesBusy !== ''}>Decline</button>
@@ -12564,11 +12580,12 @@ function claimIntentInFlight() {
                             type="button"
                             className={isCurrent ? 'fork-option active' : 'fork-option'}
                             aria-pressed={isCurrent}
+                            aria-busy={wizardForkBusy && wizardForkPending === opt.id}
                             disabled={disabled}
                             onClick={() => handleWizardFork(opt.id)}
                             style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: disabled ? 'default' : 'pointer' }}
                           >
-                            <strong>{opt.label}</strong>
+                            <strong>{wizardForkBusy && wizardForkPending === opt.id && <InlineSpinner />}{opt.label}</strong>
                             <span className="dim small">{opt.description}</span>
                           </button>
                           )
@@ -12666,7 +12683,8 @@ function claimIntentInFlight() {
   -d '{\"content\":\"my first application is set up\"}'`}
                           </pre>
                           <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
-                            <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy}>
+                            <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy} aria-busy={wizardConnectBusy}>
+                              {wizardConnectBusy && <InlineSpinner />}
                               {wizardConnectBusy ? 'Checking…' : "I've set it up — Continue →"}
                             </button>
                             <a className="ghost" href={SDK_DOCS_HREF} target="_blank" rel="noreferrer">
@@ -12827,7 +12845,8 @@ function claimIntentInFlight() {
                           <div className="wizard-nav">
                             <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
                             <div className="wizard-nav-actions">
-                              <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy || !wizardHarness}>
+                              <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy || !wizardHarness} aria-busy={wizardConnectBusy}>
+                                {wizardConnectBusy && <InlineSpinner />}
                                 {wizardConnectBusy ? 'Checking…' : (allKeyless
                                   ? (HARNESS_CONTINUE_LABEL[wizardHarness] || "I've connected it — Continue →")
                                   /* #3232 HISTORY: the group USED to be keyed on the
@@ -12886,7 +12905,8 @@ function claimIntentInFlight() {
                         <button type="button" className="ghost" onClick={() => setWizardStep(1)}>← Back</button>
                         <div className="wizard-nav-actions">
                           {wizardDurableKey && (
-                            <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy}>
+                            <button type="button" className="btn-primary" onClick={wizardHarnessContinue} disabled={wizardConnectBusy} aria-busy={wizardConnectBusy}>
+                              {wizardConnectBusy && <InlineSpinner />}
                               {/* cycle 9: same correction as the arm above — the
                                   destination is the data-sources step
                                   (`wizardHarnessContinue` ends in `setWizardStep(3)`),
@@ -14008,8 +14028,10 @@ function claimIntentInFlight() {
                           <button
                             className="ghost small"
                             disabled={pendingInvitesBusy !== ''}
+                            aria-busy={pendingInvitesBusy === inv.invitation_id}
                             onClick={() => acceptPendingInvite(inv)}
                           >
+                            {pendingInvitesBusy === inv.invitation_id && <InlineSpinner />}
                             {pendingInvitesBusy === inv.invitation_id ? 'Joining…' : 'Accept'}
                           </button>
                           <button
@@ -16092,6 +16114,7 @@ function MemorySources(props) {
     state, stateUnavailable = false, loading, wizardHarness, github,
     issuesWantOn, docsWantOn,
     indexJob, docsJob,
+    indexBusy = false, docsBusy = false,
     memoryBusy, memoryErrors,
     reposList, reposLoaded, reposLoadFailed, docsScope, issuesScope, branchLists,
     graphs = [],
@@ -16149,6 +16172,13 @@ function MemorySources(props) {
     requestedOpenSeq = 0,
     onRequestedOpenHandled = null,
   } = props
+
+  // #18083: a Sync button reports busy only for its own sync job (indexBusy /
+  // docsBusy or a starting/started job), never for a source toggle PATCH.
+  const issuesSyncing = Boolean(indexBusy)
+    || Boolean(indexJob && (indexJob.status === 'starting' || indexJob.status === 'started'))
+  const docsSyncing = Boolean(docsBusy)
+    || Boolean(docsJob && (docsJob.status === 'starting' || docsJob.status === 'started'))
 
   // #1894: relative-time ticker — keeps "Indexed · 2 min ago" and the job
   // status lines fresh WITHOUT a poll or reload. Declared BEFORE the early
@@ -16852,10 +16882,12 @@ function MemorySources(props) {
           aria-label="GitHub Issues as a data source"
           onClick={() => onToggleIssues(!issuesOn)}
           disabled={memoryBusy === 'issues'}
+          aria-busy={memoryBusy === 'issues'}
         />
         <div className="toggle-body">
           <h4>GitHub Issues</h4>
           <p>Syncs issues, pull requests, and status history from your repositories as work-item Objects and lifecycle Events. Optionally analyzes issue content into your business map using shared Ingest tokens.</p>
+          {memoryBusy === 'issues' && <p className="dim small"><InlineSpinner /></p>}
           {onIssueAnalysisChange && (
             <div className="issue-analysis-settings">
               <div className="issue-analysis-toggle">
@@ -16964,8 +16996,9 @@ function MemorySources(props) {
               <p className="dim small" aria-live="polite">
                 {availableReposCount != null ? `Connected (${availableReposCount} ${availableReposCount === 1 ? 'repo' : 'repos'} available). ` : 'Connected. '}
                 {githubLastIndexed ? `Last synced ${githubLastIndexed}. ` : ''}
-                <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || (indexJob && indexJob.status === 'started')}>
-                  {indexJob && indexJob.status === 'started' ? 'Syncing…' : 'Sync now'}
+                <button type="button" className="small" onClick={onReindexGithub} disabled={!issuesCanRun || memoryBusy === 'issues' || issuesSyncing} aria-busy={issuesSyncing}>
+                  {issuesSyncing && <InlineSpinner />}
+                  {issuesSyncing ? 'Syncing…' : 'Sync now'}
                 </button>
               </p>
               {/* #1845 / #16014: repo-scope selector (explicit All repos vs
@@ -17077,6 +17110,7 @@ function MemorySources(props) {
                     </div>
                   </fieldset>
                   <span className="dim small" aria-live="polite">
+                    {repoRoutingBusy && <InlineSpinner />}
                     {repoRoutingBusy ? 'Saving target graph…' : ''}
                   </span>
                   {repoRoutingError && <p className="error" role="alert">{repoRoutingError}</p>}
@@ -17085,7 +17119,8 @@ function MemorySources(props) {
             </>
           ) : issuesWantOn ? (
             <p className="dim small">
-              <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
+              <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy} aria-busy={github.busy}>
+                {github.busy && <InlineSpinner />}
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
               to sync issues and pull requests.
@@ -17111,13 +17146,16 @@ function MemorySources(props) {
           aria-label="GitHub Docs as a data source"
           onClick={() => onToggleDocs(!docsOn)}
           disabled={memoryBusy === 'docs'}  // #1924: NOT terminal once indexed — docs can be turned off independently of the GitHub connection (and of issues)
+          aria-busy={memoryBusy === 'docs'}
         />
         <div className="toggle-body">
           <h4>GitHub Docs</h4>
           <p>Syncs markdown files from your repositories' docs/ folders.</p>
+          {memoryBusy === 'docs' && <p className="dim small"><InlineSpinner /></p>}
           {!githubConnected && !docsIndexed && docsWantOn ? (
             <p className="dim small">
-              <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy}>
+              <button type="button" className="small" onClick={onConnectGithub} disabled={github.busy} aria-busy={github.busy}>
+                {github.busy && <InlineSpinner />}
                 {github.busy ? 'Connecting…' : 'Connect GitHub'}
               </button>{' '}
               to sync docs from your repositories.
@@ -17251,8 +17289,9 @@ function MemorySources(props) {
                   the mechanism, which is true in both modes. */}
               <p className="dim small">With All repos selected, everything you can access is synced. Pick specific repositories to narrow it down.</p>
               <p className="dim small">
-                <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs'}>
-                  {memoryBusy === 'docs' ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
+                <button type="button" className="small" onClick={onIndexDocs} disabled={!docsCanRun || memoryBusy === 'docs' || docsSyncing} aria-busy={docsSyncing}>
+                  {docsSyncing && <InlineSpinner />}
+                  {docsSyncing ? 'Syncing…' : docsIndexed ? 'Sync docs now' : 'Sync docs'}
                 </button>{' '}
                 {docsIndexed ? 'to refresh your synced docs.' : 'to bring docs from your repositories into your Organization.'}
               </p>
@@ -17286,8 +17325,10 @@ function MemorySources(props) {
           aria-label="Agent session recording"
           onClick={() => onToggleSessions(!sessionsOn)}
           disabled={memoryBusy === 'sessions'}
+          aria-busy={memoryBusy === 'sessions'}
         />
         <div className="toggle-body">
+          {memoryBusy === 'sessions' && <p className="dim small"><InlineSpinner /></p>}
           <h4>Agent session recording</h4>
           <p>
             When on, future sessions from machines that opted in (via <code>{CAPTURE_OPT_IN_LINE}</code> on the hook harnesses, or by installing the capture extension or plugin on Pi or Hermes) are filed to your Organization's
@@ -17325,8 +17366,10 @@ function MemorySources(props) {
           aria-label="Extract sessions into memory"
           onClick={() => onToggleCaptureExtract(!extractOn)}
           disabled={!!memoryBusy || !sessionsOn}
+          aria-busy={memoryBusy === 'extract'}
         />
         <div className="toggle-body">
+          {memoryBusy === 'extract' && <p className="dim small"><InlineSpinner /></p>}
           <h4>Extract sessions into memory</h4>
           <p>
             When on, each session captured through this service is also
@@ -17360,8 +17403,10 @@ function MemorySources(props) {
           aria-label="Automatic memory injection"
           onClick={() => onToggleAutoInject(!autoInjectOn)}
           disabled={!!memoryBusy || !isOwnerAdmin}
+          aria-busy={memoryBusy === 'auto_inject'}
         />
         <div className="toggle-body">
+          {memoryBusy === 'auto_inject' && <p className="dim small"><InlineSpinner /></p>}
           <h4>Automatic memory injection</h4>
           <p>
             When on, connected agents automatically inject relevant Tortoise
@@ -17450,7 +17495,7 @@ function GithubIndexStatus({ job, now }) {
     const line = jobStatusLine(job, now)
     const analysis = jobAnalysisSummary(job)
     const base = line ? `Syncing… · ${line}` : 'Syncing in progress…'
-    return <p className="dim small" aria-live="polite">{analysis.length ? `${base} · ${analysis.join(' · ')}` : base}</p>
+    return <p className="dim small" role="status" aria-live="polite"><InlineSpinner />{analysis.length ? `${base} · ${analysis.join(' · ')}` : base}</p>
   }
   if (job.status === 'completed') {
     const repos = job.repos_processed != null ? ` across ${job.repos_processed} repos` : ''
@@ -17481,7 +17526,7 @@ function DocsIndexStatus({ job, now }) {
     // review P2-10: 'starting' is the pre-POST state — same in-progress line.
     // #1894: live progress line (elapsed + repos + ETA).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Docs syncing… · ${line}` : 'Syncing docs in progress…'}</p>
+    return <p className="dim small" role="status" aria-live="polite"><InlineSpinner />{line ? `Docs syncing… · ${line}` : 'Syncing docs in progress…'}</p>
   }
   if (job.status === 'completed') {
     const quota = job.quota_hit ? ' (plan quota reached)' : ''

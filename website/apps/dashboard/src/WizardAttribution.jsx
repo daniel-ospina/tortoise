@@ -7,6 +7,7 @@
 // selection). Selecting a radio never auto-submits — Continue is the commit for
 // every option, including Other and Prefer not to say.
 import { useEffect, useId, useRef, useState } from 'react'
+import { InlineSpinner } from './LoadingIndicator.jsx'
 import {
   WIZARD_ATTRIBUTION_OPTIONS,
   WIZARD_ATTRIBUTION_QUESTION,
@@ -44,6 +45,7 @@ export function WizardAttribution({
   const [selected, setSelected] = useState('')
   const [otherText, setOtherText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState('')
   const [error, setError] = useState('')
 
   // A submit belongs to the org it was issued for and to this mounted
@@ -62,6 +64,7 @@ export function WizardAttribution({
     setSelected('')
     setOtherText('')
     setBusy(false)
+    setPendingAction('')
     setError('')
   }, [orgId])
 
@@ -109,11 +112,13 @@ export function WizardAttribution({
       && activeOrgRef.current === submittedOrgId
       && submitSeqRef.current === submittedToken
     setBusy(true)
+    setPendingAction(skip ? 'skip' : 'submit')
     setError('')
     const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch : null)
     if (!doFetch) {
       setError('Could not save your answer right now — try again.')
       setBusy(false)
+      setPendingAction('')
       return
     }
     const payload = skip
@@ -144,6 +149,7 @@ export function WizardAttribution({
       if (!res || !res.ok) {
         setError(attributionErrorMessage(res && res.status))
         setBusy(false)
+        setPendingAction('')
         return
       }
       let out = null
@@ -153,11 +159,13 @@ export function WizardAttribution({
         ? out.status
         : (skip ? 'skipped' : 'answered')
       setBusy(false)
+      setPendingAction('')
       if (typeof onDone === 'function') onDone(terminal, submittedOrgId)
     } catch {
       if (!isCurrent()) return
       setError('Could not save your answer right now — try again.')
       setBusy(false)
+      setPendingAction('')
     }
   }
 
@@ -168,7 +176,7 @@ export function WizardAttribution({
         {WIZARD_ATTRIBUTION_QUESTION}
       </h1>
       <p className="welcome-lede">{WIZARD_ATTRIBUTION_HELPER}</p>
-      <form onSubmit={(event) => { event.preventDefault(); commit(false) }}>
+      <form aria-busy={busy} onSubmit={(event) => { event.preventDefault(); commit(false) }}>
         <fieldset className="attribution-fieldset">
           <legend className="sr-only">{WIZARD_ATTRIBUTION_QUESTION}</legend>
           <div className="attribution-options">
@@ -211,15 +219,19 @@ export function WizardAttribution({
             type="submit"
             className="btn-primary"
             disabled={!selected || busy}
+            aria-busy={busy && pendingAction === 'submit'}
           >
-            {busy ? 'Saving…' : WIZARD_ATTRIBUTION_CONTINUE_LABEL}
+            {busy && pendingAction === 'submit' && <InlineSpinner />}
+            {busy && pendingAction === 'submit' ? 'Saving…' : WIZARD_ATTRIBUTION_CONTINUE_LABEL}
           </button>
           <button
             type="button"
             className="ghost"
             disabled={busy}
+            aria-busy={busy && pendingAction === 'skip'}
             onClick={() => commit(true)}
           >
+            {busy && pendingAction === 'skip' && <InlineSpinner />}
             {WIZARD_ATTRIBUTION_SKIP_LABEL}
           </button>
         </div>
