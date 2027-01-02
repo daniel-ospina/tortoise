@@ -2556,6 +2556,23 @@ def test_the_minted_identity_id_helper_forces_the_full_matrix():
     assert result["test_files"] == "ALL", result
 
 
+def test_record_driver_helper_change_selects_all_surfaces():
+    """A shared record-driver double is imported ACROSS surfaces (#18007).
+
+    `tests/_record_driver_doubles.py` is imported by the core record suites
+    (`test_14524_record_write_round_trips.py`) AND by the API surface
+    (`test_hosted_api.py`, `test_quantity_value.py`) and sdk tests, so a change
+    to it has to select the API matrix too. The generic
+    `test_every_shared_module_entry_selects_the_full_matrix` derives its
+    invariant from the entries ALREADY in `SHARED_MODULES`, so it cannot notice
+    a MISSING entry — that is the under-selection this pin exists for
+    (#1349/#3332/#3910).
+    """
+    result = _sel(["tests/_record_driver_doubles.py"])
+    assert result["full"] is True
+    assert result["test_files"] == "ALL"
+
+
 def test_every_shared_module_entry_selects_the_full_matrix():
     """#4097: `SHARED_MODULES` is a hand-maintained list, so derive its invariant here.
 

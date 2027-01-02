@@ -28,6 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import record_projection as rp
 from tortoise import record_serve
 from tortoise.allowance_gate import (
@@ -351,7 +352,7 @@ class _FakePgStore:
         return _FakePgConn(self)
 
 
-class _FakePgConn:
+class _FakePgConn(Psycopg2ConnectionDouble):
     def __init__(self, store: _FakePgStore) -> None:
         self.store = store
         self.tenant_org_id: str | None = None
@@ -454,7 +455,7 @@ class _FakePgCursor:
         params = tuple(params or ())
         self._rows = []
         self.description = None
-        if sql == rp.TENANT_GUC_SQL:
+        if sql in rp.TENANT_GUC_PROLOGUE_SQLS:
             self.conn.tenant_org_id = str(params[0]) if params else None
             return
         if sql == rp.TENANT_SCOPE_SQL:

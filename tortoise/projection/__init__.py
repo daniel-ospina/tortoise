@@ -6099,19 +6099,17 @@ def _supersede_moved_rels() -> frozenset[str]:
     family and DO carry a descriptor, so the skip below is again exactly the
     families 2b MOVES.
 
-    ⛔ A `:Source` target IS journalled — by its `url`, on BOTH routes
-    (`id_addressed_target`'s Source arm; `resolve_structural_target(by_url=True)`
-    here, `public.source.node_key` in the record). An earlier revision of this
-    docstring named the `:Source` as the residual and called it a FOLD change,
-    which the code that landed in #9836 refutes: `#9834`'s remaining subject is
-    the `DirectEdgeCreated` CARRIER's id sweep (`EPISTEMIC_LABELS`), a different
-    leg — not this descriptor.
+    ⛔ A `:Source` target IS journalled — by its own `id` (since #15702 slice
+    2; a legacy Source without an id falls back to `url`) on BOTH routes
+    (`id_addressed_target`'s Source arm; `_endpoint_resolution` in the record).
+    An earlier revision of this docstring named the `:Source` as the residual;
+    `#9834`'s remaining subject is the `DirectEdgeCreated` CARRIER's id sweep
+    (`EPISTEMIC_LABELS`), a different leg — not this descriptor.
 
     ⛔ The residual that REMAINS is a target with NO NAMEABLE IDENTITY: an
-    epistemic node missing its own identity property (an `Event` with no
-    `eventId` — whose `id` the meeting guard can share between two distinct
-    nodes, so it may not be used — a Point/Subject/Object with no `id`), or a
-    node that is neither epistemic nor a `:Source`. `id_addressed_target` returns
+    epistemic node missing its own identity property (`id` for every addressed
+    label, since #15734 for `Event` and #15702 slice 2 for `Source`), or a node
+    that is neither epistemic nor a `:Source`. `id_addressed_target` returns
     `None` for those, so live still MOVES that edge while BOTH rebuild routes
     hold nothing.
 
@@ -6159,13 +6157,14 @@ def _supersede_took_this_edge(etype, ev_seq, src, tgt, succ, supersede_last) -> 
     the `E2E-11.6` no-dead-point invariant at the price of losing the edge on the
     journal route (`#9836`). They are the ID-ADDRESSED family now and carry one, so
     the journal route and the record route both keep the edge at the successor —
-    for a Point, a Subject, an Object, an `Event` (by its `eventId`) and a
-    `:Source` (by its `url`) alike, which is every label the family addresses.
+    for a Point, a Subject, an Object, an `Event` and a `:Source` alike, all
+    addressed by their own `id` (`ID_ADDRESSED_TARGET_ADDRESSING`), which is
+    every label the family addresses.
     ⛔ The ONE shape still outside that: a target with NO NAMEABLE IDENTITY (an
-    `Event` with no `eventId`, an epistemic node with no `id`, and anything that
-    is neither epistemic nor a `:Source`) — `id_addressed_target` returns `None`,
-    so no descriptor exists at all, live holds the edge at the successor and both
-    rebuild routes hold nothing.
+    epistemic node with no `id`, and anything that is neither epistemic nor a
+    `:Source`; legacy Source without id falls back to `url`) — `id_addressed_target`
+    returns `None`, so no descriptor exists at all, live holds the edge at the
+    successor and both rebuild routes hold nothing.
     """
     from tortoise.journal_fold import supersede_took_edge
 
@@ -22307,10 +22306,11 @@ class FalkorProjection(
             # (`tortoise/journal_fold.py`); its premise is TRUE for exactly
             # three families: direct IMPL/NAND (2a), the derivable structural
             # rels (2b natural-key descriptors), and since #9836 the
-            # ID_ADDRESSED_STRUCTURAL_RELS (aboutAction/wasDerivedFrom) — the
-            # two structural families' union IS STRUCTURAL_REPOINT_RELS. Every
-            # other rel (#9553 class 4: ownedBy/hasPart/dependsOn) is kept at
-            # the old point live, so the kernel must not drop it.
+            # ID_ADDRESSED_STRUCTURAL_RELS (#18001: every other DECLARED
+            # structural predicate) — the two structural families' union IS
+            # STRUCTURAL_REPOINT_RELS. Only the documented non-transferable rels
+            # (`NON_TRANSFERABLE_STRUCTURAL_RELS`: related/tests/hasMember) are
+            # kept at the old point live, so the kernel must not drop them.
             for op in journal_fold_state.direct_edge_ops:
                 _kind = op.kind
                 ev = op.event

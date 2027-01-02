@@ -106,8 +106,9 @@ def _now_iso() -> str:
 # NOT the same question as "does 2b journal a descriptor for it": `aboutAction`
 # and `wasDerivedFrom` DO carry one since #9836, as the ID-ADDRESSED family
 # (`ID_ADDRESSED_STRUCTURAL_RELS` below — the target is keyed by its own
-# IDENTITY property, `ID_ADDRESSED_TARGET_ADDRESSING`: `id`, or `eventId` for an
-# `Event` — never by a natural key). A rel added here is one pass-2 RE-CREATES at
+# IDENTITY property, `ID_ADDRESSED_TARGET_ADDRESSING`: `id` for every addressed
+# label (Event since #15734, Source since #15702 slice 2) — never by a natural
+# key). A rel added here is one pass-2 RE-CREATES at
 # old; the
 # two properties are independent, and conflating them is what left that family
 # moved-but-unjournalled.
@@ -167,19 +168,18 @@ STRUCTURAL_REL_LABELS = {
     'aboutDocument': 'Source',
     'extractedFrom': 'Source',
 }
-# ⛔ `consideredIn` (#15147 S4) is deliberately NOT a row here, and this is a
-# decision rather than an omission. This map is `rel -> ONE label addressed by
-# that label's NATURAL key` — `stub_key` reads it to emit a supersede
-# `DirectEdgeRepoint`, and the name/handle about-seam reads it to scope a
-# resolution. `consideredIn` is written by `create_edge` (id/eventId-addressed)
-# and is carried by a `DirectEdgeCreated` descriptor whose label the producer
-# OBSERVED (`_record_structural_edge`), so replay resolves its endpoints through
-# the fold's `EPISTEMIC_LABELS` id sweep — `RECORD_ADDRESSABLE_EDGE_LABELS` — and
-# never through this map. A row here would claim a natural-key resolution and a
-# supersede transfer that do not exist for it: it is not in
-# `SUPERSEDE_STRUCTURAL_RELS`, so no repoint descriptor is ever emitted. The
-# target label it does have (`:Event`) is a property of the writer, not of this
-# vocabulary.
+# ⛔ `consideredIn` (#15147 S4) is deliberately NOT a row here. This map is
+# `rel -> ONE label addressed by that label's NATURAL key` — `stub_key` reads it
+# for the snapshot-derivable family, and the name/handle about-seam reads it to
+# scope a resolution. `consideredIn` is written by `create_edge`
+# (id/eventId-addressed) and is carried by a `DirectEdgeCreated` descriptor whose
+# label the producer OBSERVED (`_record_structural_edge`), so replay resolves
+# its endpoints through the fold's `EPISTEMIC_LABELS` id sweep —
+# `RECORD_ADDRESSABLE_EDGE_LABELS` — and never through this map. Since `#18001`
+# it IS transferred by `supersede_point` through the ID-ADDRESSED family
+# (`ID_ADDRESSED_STRUCTURAL_RELS`), where the descriptor carries the observed
+# target label (`:Event`) and addresses it by its own identity; a natural-key
+# row here would misclaim that resolution.
 
 #: The about* rels an ``EventRecorded`` record may carry replay links for
 #: (#8398). A subset of ``STRUCTURAL_REL_LABELS`` — ``extractedFrom`` is not an
@@ -238,52 +238,29 @@ def id_addressed_target(labels, target: dict):
     node's label list (the 2b SELECT's ``labels(target)``) and ``target`` its
     property map; the result is the label the node is filed under on BOTH replay
     routes and the key they address it by — which is :data:`EPISTEMIC_LABEL_ORDER`
-    for an epistemic node and ``Source`` (a URL) for a provenance/document node.
+    for an epistemic node and ``Source`` (by its ``id``, legacy ``url`` fallback)
+    for a provenance/document node.
 
     ⛔ ONE identity rule for both routes, and it is the tree's existing one, not
     this helper's invention: the label is chosen in
     :data:`EPISTEMIC_LABEL_ORDER` (Point-first, the fold's own sweep order, so a
     multi-labelled node resolves the same way the 2a-DIRECT transfer resolves it)
     and the key is that label's OWN identity property
-    (:data:`ID_ADDRESSED_TARGET_ADDRESSING`) — ``id`` for Point/Subject/Object and
-    ``eventId`` for **Event**, which is the property the record already files an
-    Event under (``public.event.node_key = event_id``
-    ``chk_event_node_key_is_contract_key``, matched by
-    ``record_projection._ENTITY_MATCH_COLUMNS['event'] = ('node_key',)``) and the
-    property the fold declares as an Event's PRIMARY identity
-    (``projection._CANONICAL_ENTITY_ID_PROPS``). The label and the key move
-    TOGETHER, exactly as :func:`stub_key`'s docstring warns for the name-keyed
-    family.
+    (:data:`ID_ADDRESSED_TARGET_ADDRESSING`) — ``id`` for every label it maps
+    (Point/Subject/Object, ``:Event`` since #15734, and ``:Source`` since
+    #15702 slice 2). The label and the key move TOGETHER, exactly as
+    :func:`stub_key`'s docstring warns for the name-keyed family.
 
-    ⛔ ``eventId`` RATHER THAN ``id`` FOR EVENT, and this is not a detail. The
-    meeting guard (``entities._event_guarded_merge``) MERGEs its SUFFIX branch on
-    ``eventId`` while the props it writes keep ``id = <candidate>`` — so two
-    distinct Events of one candidate BOTH carry the candidate in ``id``
-    (``tortoise/live.py::EPISTEMIC_ID_KEYS`` states the same and forbids using
-    the coalesced value as an identity). Keying an Event descriptor on ``id``
-    therefore names no identity: the graph's replay finds 2 nodes and refuses,
-    and the record's ``node_key`` lookup names the other one. ``eventId`` is what
-    makes the two routes single-valued again, and what lets each row of the 2b
-    transfer keep its own target.
+    ⛔ ``:Source`` joined the id-addressed family in #15702 slice 2: a Source
+    carries an immutable ``id`` whose ``url`` is a lookup property, so the
+    descriptor carries the observed ``id``. The ``url`` fallback below covers
+    only a legacy Source minted without an id; it names the same node.
 
-    ⛔ A ``:Source`` TARGET IS ADDRESSED, BY ITS ``url`` (#9836 review P1). The
-    id sweep above is about EPISTEMIC nodes, and an earlier revision of this
-    helper refused a Source on the false premise that "not addressable by id"
-    meant "not addressable": both routes already resolve a ``:Source`` by url —
-    the graph through :func:`resolve_structural_target`'s Source arm (the one
-    ``extractedFrom``/``aboutDocument`` use), the record through
-    ``public.source.node_key``, which IS a Source's url (`chk_source_node_key_is_
-    contract_key`) and is what `relation.tgt_key` holds for a Source target. So a Source target is journalled by the SAME key live's edge
-    carries (the node's ``url`` property, observed at the transfer), and the
-    addressing is a property of the LABEL (:data:`ID_ADDRESSED_TARGET_ADDRESSING`),
-    never of the descriptor.
-
-    Returns ``None`` — the caller must SKIP emission — only when the target is
-    neither epistemic (no addressable label, or a label whose identity property
-    is missing) NOR a ``:Source`` carrying a usable ``url``. Filing a descriptor
-    for such a node would make the record RICHER than the graph, the one
-    direction Interface A forbids. Such an edge still dies at rebuild, as it does
-    today; it is NOT half-journaled.
+    Returns ``None`` — the caller must SKIP emission — only when the target's
+    observed label has no addressable identity property, or that property is
+    missing/empty. Filing a descriptor for such a node would make the record
+    RICHER than the graph, the one direction Interface A forbids. Such an edge
+    still dies at rebuild, as it does today; it is NOT half-journaled.
     """
     held = {str(label) for label in (labels or ())}
     props = target or {}
@@ -295,10 +272,7 @@ def id_addressed_target(labels, target: dict):
                 return None
             return (label, ident)
     if "Source" in held:
-        # #15702 slice 2 — addressed by the IMMUTABLE `id`
-        # (`ID_ADDRESSED_TARGET_ADDRESSING`). The `url` fallback covers a target
-        # a pre-#15735 writer minted without an id; it names the same node.
-        ident = (target or {}).get('id') or (target or {}).get('url')
+        ident = props.get("id") or props.get("url")
         if not isinstance(ident, str) or not ident:
             return None
         return ("Source", ident)
@@ -688,27 +662,23 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
 
     ``by_id=True`` (#9836) switches the match from the label's NATURAL key
     (`name`/`url`) to the node's OWN identity property
-    (:data:`ID_ADDRESSED_TARGET_ADDRESSING` — ``id``, or ``eventId`` for Event) —
-    the addressing the id-addressed repoint family uses, and the only one that
-    resolves for a target whose rel fixes no label (`wasDerivedFrom`) or whose
-    label has no natural key at all (a Point, the `aboutAction`/`aboutPoint`
-    shape). Callers pass ``by_id=True`` for exactly
-    :data:`ID_ADDRESSED_STRUCTURAL_RELS` — the flag is a per-REL property of the
-    descriptor, never a descriptor-supplied choice, so a forged journal cannot
-    ask for a different resolution; which PROPERTY the flag then matches is a
-    per-LABEL property, so a forged ``target_label`` cannot choose it either.
+    (:data:`ID_ADDRESSED_TARGET_ADDRESSING` maps every addressed label — Point,
+    Subject, Object, Event, Source — to ``id``) — the addressing the
+    id-addressed repoint family uses, and the only one that resolves for a
+    target whose rel fixes no label (`wasDerivedFrom`) or whose label has no
+    natural key at all (a Point, the `aboutAction`/`aboutPoint` shape). Callers
+    pass ``by_id=True`` for exactly :data:`ID_ADDRESSED_STRUCTURAL_RELS` — the
+    flag is a per-REL property of the descriptor, never a descriptor-supplied
+    choice, so a forged journal cannot ask for a different resolution; which
+    PROPERTY the flag then matches is a per-LABEL property, so a forged
+    ``target_label`` cannot choose it either.
 
-    ``by_url=True`` (#9836 review P1) is the OTHER addressing of that same
-    family, for a ``:Source`` target: an exact ``MATCH (s:Source {url:$url})``
-    and nothing else. It differs from the ``label == "Source"`` arms below in
-    the two ways that matter for a REPLAY of an observed edge — it never mints
-    (a phantom Source mis-points the rebuilt edge, adversarial class B1) and it
-    never canonicalises through ``resolve_source_key`` (a write lane: the
-    descriptor already carries the ``url`` the live node HAS, so resolving
-    anything else could land the edge on a different node than live's transfer
-    did). Which of ``by_id``/``by_url`` applies is decided by the target LABEL
-    (:data:`ID_ADDRESSED_TARGET_ADDRESSING`), itself a fixed vocabulary — never
-    a descriptor-supplied choice.
+    ``by_url=True`` is the legacy Source addressing: an exact
+    ``MATCH (s:Source {url:$url})`` and nothing else. It remains for pre-#15702
+    descriptors that named a Source by url; it never mints and never
+    canonicalises through ``resolve_source_key`` (a write lane: the descriptor
+    already carries the ``url`` the live node HAS). Current descriptors address
+    a ``:Source`` by its own ``id`` under the same map every other label uses.
 
     Create-if-missing semantics survive for ONE arm — ``extractedFrom``
     (Source): it MERGEs the provenance stub by ``url`` exactly as the live
@@ -790,27 +760,15 @@ def resolve_structural_target(g, label: str, key: str, rel: str, *,
         # and picking one would land the edge on a different node than live's
         # transfer did.
         #
-        # ⛔ #9836 review (P2): the match property is the LABEL's OWN
-        # (`ID_ADDRESSED_TARGET_ADDRESSING`) — ``eventId`` for Event, ``id`` for the
-        # rest — not ``id`` for every label. The earlier blanket ``{id:$id}`` was
-        # justified as "a live producer cannot create that shape for these rels",
-        # and that premise is FALSE in this tree for Event:
-        # ``entities._event_guarded_merge``'s SUFFIX branch MERGEs on the suffixed
-        # ``eventId`` while ``id`` keeps the candidate, so two distinct meeting
-        # Events legitimately share one ``id`` (``live.py::EPISTEMIC_ID_KEYS``
-        # states it). Under the blanket match this arm hit the ambiguity refusal
-        # and DROPPED the descriptor while live had already moved every edge, and
-        # the record — which files an Event under ``node_key`` = ``event_id`` —
-        # resolved a different Event than the graph had. Keying on the label's own
-        # identity makes the refusal genuinely defensive again (the graph's MERGE
-        # key IS ``eventId``) and puts both routes on the same node.
+        # The match property is the LABEL's OWN
+        # (`ID_ADDRESSED_TARGET_ADDRESSING`, which maps every addressed label —
+        # including Event since #15734 and Source since #15702 slice 2 — to
+        # ``id``), never a hardcoded property or descriptor choice. The Event
+        # and Source historical special cases are recorded beside that map.
         prop = ID_ADDRESSED_TARGET_ADDRESSING.get(label)
-        if prop is None or prop == "url":
-            # Not an ID-addressed label. `Source` IS addressable but by its
-            # `url`, i.e. through the ``by_url`` arm above — the caller picks the
-            # arm from the SAME map (:data:`ID_ADDRESSED_TARGET_ADDRESSING`), so
-            # reaching here with a url-scheme label means the caller passed the
-            # wrong flag; refuse rather than silently resolve under it.
+        if prop is None:
+            # Not an ID-addressed label; refuse rather than resolve under a
+            # scheme this table does not grant.
             return None
         rows = g.query(
             f"MATCH (x:{label} {{{prop}:$id}}) RETURN ID(x), x.{prop} LIMIT 2",
@@ -1743,20 +1701,49 @@ def structural_edge_record_carrier(rel: str) -> str | None:
     return "record" if rel in RECORD_CARRIED_STRUCTURAL_RELS else None
 
 
+#: Declared structural predicates that a Point supersede deliberately does NOT
+#: transfer, each because its own contract pins the edge to the retired point:
+#:
+#:   * `related` — #5025 owner ruling (ONTOLOGY §3.2): the neutral association is
+#:     neither transferred nor resurrected;
+#:   * `tests` — #17200 contract: the link stays with the statement version
+#:     tested (a replacement is a different version);
+#:   * `hasMember` — CHOICE-SETS.md §6: membership belongs to the set identity
+#:     journaled on its source (`SetCreated`), so moving the bare edge would
+#:     detach the set from its record; the set writer owns those edges.
+#:
+#: ⛔ This is an EXCLUSION LIST, not the transfer set: the transfer set is the
+#: declared structural predicate vocabulary minus these three (#18001). Adding a
+#: new structural predicate therefore widens the transfer automatically instead
+#: of silently leaving it behind on the superseded point.
+NON_TRANSFERABLE_STRUCTURAL_RELS = frozenset({
+    "related", "tests", "hasMember",
+})
+
 #: The structural rels `TortoiseSDK.supersede_point`'s 2b leg MOVES from the old
-#: point to the successor live. Mirrored from the writer's own
-#: `sdk.SUPERSEDE_STRUCTURAL_RELS` (the single source of truth the MCP dry-run
-#: preview also imports) and pinned equal by
-#: `tests/test_9553_class4_structural_edge_records.py::test_the_supersede_transfer_set_matches_the_writer`.
+#: point to the successor live (#18001). ONE source of truth, derived from the
+#: declared structural predicate vocabulary (`STRUCTURAL_WRITE_PREDICATES`) —
+#: never a hand-picked subset — minus :data:`NON_TRANSFERABLE_STRUCTURAL_RELS`.
+#: `sdk.SUPERSEDE_STRUCTURAL_RELS` (which the MCP dry-run preview also imports)
+#: is this tuple, and `rebuild_all`'s `DirectEdgeCreated` fold reads the set
+#: through `_supersede_moved_rels`, so adding a declared structural predicate
+#: cannot silently stop being skipped on replay (or start being skipped when it
+#: is not moved).
 #:
 #: ⛔ WHY IT LIVES HERE. `rebuild_all`'s `DirectEdgeCreated` fold must not skip a
 #: creation whose endpoint was superseded UNLESS a supersede actually MOVED that
 #: edge — and leg 2b moves only the OUTGOING side. The fold cannot import
-#: `tortoise.sdk` (cycle), so the set is mirrored and drift-pinned.
-SUPERSEDE_TRANSFERRED_RELS = frozenset({
-    "aboutSubject", "aboutObject", "aboutAction", "aboutEvent",
-    "aboutPoint", "aboutDocument", "extractedFrom", "wasDerivedFrom",
-})
+#: `tortoise.sdk` (cycle), so the set is defined beside the vocabulary it derives
+#: from and drift-pinned by
+#: `tests/test_9553_class4_structural_edge_records.py::test_the_supersede_transfer_set_matches_the_writer`.
+SUPERSEDE_TRANSFERRED_RELS = frozenset(
+    STRUCTURAL_WRITE_PREDICATES - NON_TRANSFERABLE_STRUCTURAL_RELS
+)
+
+#: Ordered form of :data:`SUPERSEDE_TRANSFERRED_RELS` — deterministic iteration
+#: for every writer/preview loop. `sdk.SUPERSEDE_STRUCTURAL_RELS` re-exports this
+#: exact tuple object.
+SUPERSEDE_STRUCTURAL_RELS = tuple(sorted(SUPERSEDE_TRANSFERRED_RELS))
 
 #: The structural rels a supersede TRANSFERS whose target is addressed by the
 #: node's OWN `id`, not by a name/url natural key (#9836).
@@ -1781,19 +1768,21 @@ SUPERSEDE_TRANSFERRED_RELS = frozenset({
 #: recreatable, neither `rebuild_all` pass-2 nor the `DirectEdgeCreated` fold puts
 #: them back at the old point. So the whole 2b contract — journal the move,
 #: replay the move — can be extended to them by addressing the target the way the
-#: rest of the tree addresses it: by `id` for an EPISTEMIC node (the same sweep
-#: the 2a-DIRECT leg runs, `EPISTEMIC_LABELS` on `p.id`) and by `url` for a
-#: `:Source` (:data:`ID_ADDRESSED_TARGET_ADDRESSING` — a Source's identity IS its
-#: url, and BOTH replay routes already resolve one that way). The descriptor
-#: therefore carries the label it OBSERVED LIVE in `target_label`, which is the
-#: field's own meaning on the structural route.
+#: rest of the tree addresses it: by `id` for every addressed label (Point,
+#: Subject, Object, Event since #15734, Source since #15702 slice 2; legacy
+#: ``url`` fallback only for an id-less Source —
+#: :data:`ID_ADDRESSED_TARGET_ADDRESSING`). The descriptor therefore carries the
+#: label it OBSERVED LIVE in `target_label`, which is the field's own meaning on
+#: the structural route.
 #:
 #: ⛔ These are NOT in :data:`DERIVABLE_STRUCTURAL_RELS` and must never be added
 #: there: that set is the snapshot-resurrection set, and a member is an edge
 #: pass-2 re-creates at OLD from the point's immutable snapshot. Neither of these
 #: is ever snapshot-recreated, so claiming membership would make the replay's
 #: delete-leg guard reason about a resurrection that does not exist.
-ID_ADDRESSED_STRUCTURAL_RELS = frozenset({"aboutAction", "wasDerivedFrom"})
+ID_ADDRESSED_STRUCTURAL_RELS = (
+    SUPERSEDE_TRANSFERRED_RELS - DERIVABLE_STRUCTURAL_RELS
+)
 
 #: label → HOW an ID-ADDRESSED descriptor's target is addressed (#9836): the
 #: label's OWN identity property. The pair the descriptor carries is
@@ -1805,40 +1794,12 @@ ID_ADDRESSED_STRUCTURAL_RELS = frozenset({"aboutAction", "wasDerivedFrom"})
 #:
 #: ⛔ THE ADDRESSING IS A PROPERTY OF THE LABEL, NOT OF THE DESCRIPTOR, and the
 #: label set is fixed — so a forged journal cannot ask for a resolution scheme
-#: this map does not grant. It exists because "not addressable by `id`" is NOT
-#: "not addressable": a `:Source` has no interesting `id` to match (its identity
-#: is its `url`, `chk_source_node_key_is_contract_key`) and BOTH replay routes
-#: already resolve one by url — the graph through
-#: :func:`resolve_structural_target`'s ``by_url`` arm, the record through
-#: ``relations.tgt_key``, which holds the Source's ``node_key`` (= its url). An
-#: earlier revision of this lane read the id sweep's boundary as the family's
-#: boundary and DECLINED a `:Source` target; the edge then moved live and
-#: vanished on both rebuilds, which is the divergence class this lane exists to
-#: remove (review P1, measured).
-#:
-#: ⛔ ``Source`` → ``url``, EVERYTHING ELSE → ``id``, and the split is the
-#: tree's own, not this table's opinion:
-#:
-#:   * ``projection._CANONICAL_ENTITY_ID_PROPS`` declares ``id`` for Point,
-#:     Subject, Object **and Event** (Event since #15734 — the last holdout),
-#:     and ``url`` for a ``:Source``;
-#:   * the record files every node under ``node_key``, and ``public.event``
-#:     pins ``node_key = id`` since ``20261210000005_record_event_id_key.sql``,
-#:     exactly as ``public.source`` pins ``node_key = url``;
-#:   * ``live.EPISTEMIC_ID_KEYS`` orders ``id`` first for every epistemic label.
-#:
-#: The Event arm CHANGED in #15734, and the change is a repair rather than a
-#: preference. It used to be ``eventId`` because
-#: `entities._event_guarded_merge`'s SUFFIX branch MERGEd on the suffixed
-#: ``eventId`` while the props kept ``id = <candidate>`` — two distinct Events
-#: sharing one ``id``, so keying by ``id`` made the graph's replay see 2 nodes
-#: and pointed the record at the OTHER Event's row. That writer bug is fixed at
-#: the writer (`id` and `eventId` both follow the RESOLVED id) and the legacy
-#: shape is healed on graph open (`projection._heal_event_identity`), so
-#: ``eventId`` is now what it was always documented to be: the mirrored read
-#: alias, never the addressing key. Keying this route by ``eventId`` while the
-#: rest of the tree keys Event by ``id`` would re-open the divergence from the
-#: other side.
+#: this map does not grant. Every addressed label maps to ``id`` (Point,
+#: Subject, Object, Event since #15734, Source since #15702 slice 2); the
+#: record and graph both resolve a descriptor by that property. Source used to
+#: be addressed by its ``url`` before #15702 slice 2 and Event by ``eventId``
+#: before #15734; those writer-era aliases are healed at their writers and the
+#: legacy ``by_url``/url-fallback arms remain only for pre-migration descriptors.
 ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
     "Point": "id",
     "Subject": "id",
@@ -1859,6 +1820,9 @@ ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
 #: that reads a descriptor's `tgt` as a target key rather than as a bare node id.
 STRUCTURAL_REPOINT_RELS = (DERIVABLE_STRUCTURAL_RELS
                            | ID_ADDRESSED_STRUCTURAL_RELS)
+assert STRUCTURAL_REPOINT_RELS == SUPERSEDE_TRANSFERRED_RELS, (
+    "every transferred structural predicate must belong to exactly one "
+    "addressing family (derivable or id-addressed)")
 
 
 #: Logged once per relation, not once per write: the decline is a DECLARED gap

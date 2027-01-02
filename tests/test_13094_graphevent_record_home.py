@@ -54,6 +54,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import event_record as er
 from tortoise import event_store
 
@@ -157,7 +158,7 @@ class _Cursor:
         return list(self._owner.rows)
 
 
-class _FakeRecord:
+class _FakeRecord(Psycopg2ConnectionDouble):
     """An injected `connect` seam: it records the statements the mirror issues."""
 
     def __init__(self, *, rowcount=1, rows=None, fail_with=None,
