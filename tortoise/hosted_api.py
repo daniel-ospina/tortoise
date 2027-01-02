@@ -67276,7 +67276,11 @@ async def connect_trello_connector(
     """
     import os as _os
 
-    from tortoise.connectors.trello import TrelloAPIError, TrelloConnector
+    from tortoise.connectors.trello import (
+        TrelloAPIError,
+        TrelloConnector,
+        _normalize_board_ids,
+    )
     from tortoise.crypto import encrypt_token
     from tortoise.supabase_control import (
         connector_by_org_source as _sb_conn_by_source,
@@ -67405,8 +67409,12 @@ async def connect_trello_connector(
                 and (body.logical_source_key is None
                      or body.logical_source_key
                      == existing.get("logical_source_key"))
-                and merged_config.get("board_ids")
-                == existing_config.get("board_ids")
+                # Compare the NORMALIZED board scope (absent/None and [] both
+                # mean all boards; order is irrelevant), not the raw JSON.
+                and frozenset(_normalize_board_ids(
+                    merged_config.get("board_ids")))
+                == frozenset(_normalize_board_ids(
+                    existing_config.get("board_ids")))
             )
             update: dict = {
                 "credential_enc": credential_enc,

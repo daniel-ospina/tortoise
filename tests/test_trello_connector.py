@@ -1145,6 +1145,39 @@ def test_hosted_auth_connect_rotate_and_boards(trello_client) -> None:
     assert bogus.status_code == 422, bogus.text
     assert "not-a-board" in bogus.text
 
+    # A real scope change (adding a board) clears the cursor...
+    preserved = {"schema": 1, "cards": {"card1": {"digest": "d"}}}
+    row["sync_cursor"] = dict(preserved)
+    added = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "board_ids": ["b2", BOARD_ID]})
+    assert added.status_code == 200, added.text
+    row = cp.tables["connectors"][0]
+    assert row["sync_cursor"] is None
+    assert int(row["config_generation"]) == 4
+    # ...but an order-only reorder is the SAME scope: cursor survives.
+    row["sync_cursor"] = dict(preserved)
+    reordered = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "board_ids": [BOARD_ID, "b2"]})
+    assert reordered.status_code == 200, reordered.text
+    row = cp.tables["connectors"][0]
+    assert row["sync_cursor"] == preserved
+    assert int(row["config_generation"]) == 5
+    # Existing all-boards scope: [] and omitted/None are the SAME scope.
+    row["config"] = {}
+    row["sync_cursor"] = dict(preserved)
+    all_boards = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "board_ids": []})
+    assert all_boards.status_code == 200, all_boards.text
+    row = cp.tables["connectors"][0]
+    assert row["sync_cursor"] == preserved
+    assert int(row["config_generation"]) == 6
+    row["config"] = {"board_ids": []}
+    row["sync_cursor"] = dict(preserved)
+    omitted = tc.post("/v1/connectors/trello/connect", json={"token": "tok-1"})
+    assert omitted.status_code == 200, omitted.text
+    row = cp.tables["connectors"][0]
+    assert row["sync_cursor"] == preserved
+    assert int(row["config_generation"]) == 7
 
 def test_hosted_trello_rotation_refuses_a_foreign_graph_row(
         trello_client) -> None:
