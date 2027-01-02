@@ -45,6 +45,7 @@ fails inside the write itself.
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 from pathlib import Path
 
@@ -55,6 +56,7 @@ from tests._declared_lane_probe import (
     LaneProbe,
     assert_no_foreign_undeclared,
 )
+from tortoise.hosted_coordination import CoordinationUnavailable
 from tortoise.projection import (
     DirectCacheWriteRefused,
     _statement_writes,
@@ -73,6 +75,7 @@ _DECLARED_LABELS = frozenset({"ContextSubscription", "DeliveryReceipt"})
 #: with the reason it needs no direct call.
 _EXERCISED_WRITERS = frozenset({
     "ensure_subscription_schema", "create_subscription", "delete_subscription",
+    "dispatch_pending",
 })
 _EXERCISED_READERS = frozenset({
     "get_subscription", "list_subscriptions", "count_subscriptions",
@@ -408,6 +411,114 @@ def test_a_cursor_failure_is_reported_as_failed_not_delivered(
         f"log says the event landed when it will be re-POSTed: {summary}"
     )
     assert summary["failed"] >= 1, f"the failure is not counted at all: {summary}"
+
+
+def test_dispatch_pending_passive_cursor_write_declares_its_lane(
+        sdk_with_journal, monkeypatch):
+    """`dispatch_pending`'s own `_run` (the all-passive page cursor advance)
+    must open the webhook write lane like every other writer, and a passive row
+    must never be POSTed."""
+    from tortoise import event_store
+    from tortoise import webhook_delivery as wd
+
+    proj = sdk_with_journal._get_proj()
+    assert proj._journal_backed is True
+    sub = wd.create_subscription(proj, url="https://hooks.example.com/passive",
+                                 types=[], description="9233 passive")
+    seq = event_store.next_seq(proj)
+    event_store.append_event(
+        proj, seq, "CommitmentSupportMoved",
+        {"id": f"passive-{seq}", "seq": seq}, f"passive-{seq}")
+
+    probe = _instrument(monkeypatch, refuse=False, owner=proj)
+    transport = _ScriptedTransport()
+    summary = wd.dispatch_pending(proj, transport=transport, batch=1)
+
+    assert transport.calls == [], "a passive row was POSTed"
+    assert summary["delivered"] == 0 and summary["failed"] == 0, summary
+    assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == seq, (
+        "the passive page did not advance the cursor")
+    passive_writes = [
+        (c, r) for c, r, w in probe.own()
+        if w and "WHERE s.cursor IS NULL OR s.cursor < $cursor" in c
+    ]
+    assert passive_writes, "the passive cursor write was not reached"
+    assert all(r == wd.WEBHOOK_WRITE_LANE for _c, r in passive_writes), (
+        f"the passive cursor write ran outside the webhook lane: {passive_writes}")
+    assert_no_foreign_undeclared(probe)
+
+
+def test_a_refused_passive_cursor_write_is_not_swallowed(
+        sdk_with_journal, monkeypatch):
+    """A §17.1 refusal of `dispatch_pending`'s passive cursor write propagates."""
+    from tortoise import event_store
+    from tortoise import webhook_delivery as wd
+
+    proj = sdk_with_journal._get_proj()
+    sub = wd.create_subscription(proj, url="https://hooks.example.com/passive",
+                                 types=[], description="9233 passive refuse")
+    seq = event_store.next_seq(proj)
+    event_store.append_event(
+        proj, seq, "CommitmentSupportMoved",
+        {"id": f"passive-{seq}", "seq": seq}, f"passive-{seq}")
+
+    _instrument(monkeypatch,
+                refuse="WHERE s.cursor IS NULL OR s.cursor < $cursor",
+                owner=proj)
+    transport = _ScriptedTransport()
+    with pytest.raises(DirectCacheWriteRefused):
+        wd.dispatch_pending(proj, transport=transport, batch=1)
+
+    assert transport.calls == [], "the POST happened, so the passive branch was not under test"
+    assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == 0, (
+        "the fixture refused the wrong statement — the cursor moved")
+
+
+def test_a_coordination_refusal_on_the_passive_cursor_write_is_not_swallowed(
+        sdk_with_journal, monkeypatch):
+    """#17981 made `CoordinationUnavailable` a refusal on the write path too.
+
+    The passive cursor branch only re-raised `DirectCacheWriteRefused`, so a lost
+    shared-coordination lease was caught by `except Exception`, logged as a
+    cursor hiccup, and swallowed — leaving the cursor unmoved while the pass
+    reported no failure.
+    """
+    from tortoise import event_store
+    from tortoise import webhook_delivery as wd
+    from tortoise.hosted_coordination import CoordinationUnavailable
+
+    proj = sdk_with_journal._get_proj()
+    sub = wd.create_subscription(proj, url="https://hooks.example.com/passive",
+                                 types=[], description="9233 passive lease")
+    seq = event_store.next_seq(proj)
+    event_store.append_event(
+        proj, seq, "CommitmentSupportMoved",
+        {"id": f"passive-{seq}", "seq": seq}, f"passive-{seq}")
+
+    calls = {"n": 0}
+
+    def _lease_lost():
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise CoordinationUnavailable("shared coordination lease lost")
+
+    # `create_subscription` populated the schema flag, so the dispatch-time
+    # `ensure_subscription_schema` returns early and does NOT consume a lease
+    # check — call #2 is the passive `_run`'s check_lease (the branch under test),
+    # not an unrelated schema write outside the refusal-armed `try`.
+    assert getattr(proj, wd._SCHEMA_ATTR, False) is True, (
+        "schema caching changed: call #2 would no longer be the passive `_run`")
+
+    monkeypatch.setattr(wd, "check_lease", _lease_lost)
+    transport = _ScriptedTransport()
+    with pytest.raises(CoordinationUnavailable):
+        wd.dispatch_pending(proj, transport=transport, batch=1)
+
+    assert calls["n"] == 2, (
+        f"expected loop-top + passive `_run` lease checks, saw {calls['n']}")
+    assert transport.calls == []
+    assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == 0, (
+        "the passive cursor write landed before the lease check")
 
 
 def test_a_refused_failure_write_is_not_swallowed(sdk_with_journal,
@@ -866,18 +977,21 @@ def test_raw_handle_queries_are_the_pinned_read_only_set():
     )
 
 
-def test_every_funnel_caller_is_covered_or_stated():
-    """AST vs the two walks: a NEW `_run`-calling function fails here instead of
-    being silently uncovered — which is what makes the declaration's "the class
-    check is the counterweight" claim true rather than aspirational."""
-    tree = _module_tree()
+def _funnel_callers(tree: ast.Module) -> set[str]:
     owner = _enclosing_functions(tree)
-
     callers: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                 and node.func.id == "_run":
             callers.add(owner.get(id(node), "<module>"))
+    return callers
+
+
+def test_every_funnel_caller_is_covered_or_stated():
+    """AST vs the two walks: a NEW `_run`-calling function fails here instead of
+    being silently uncovered — which is what makes the declaration's "the class
+    check is the counterweight" claim true rather than aspirational."""
+    callers = _funnel_callers(_module_tree())
 
     covered = (_EXERCISED_WRITERS | _EXERCISED_READERS | set(_STATED_OTHERS))
     assert callers == covered, (
@@ -885,20 +999,43 @@ def test_every_funnel_caller_is_covered_or_stated():
         f"unseen={sorted(callers - covered)} stale={sorted(covered - callers)}"
     )
 
+
+def test_the_funnel_census_rejects_a_new_uncovered_caller():
+    """Negative control: a new `_run` caller that is not in the covered set is
+    still reported as unseen."""
+    tree = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def create_subscription(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def unseen_writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n")
+    callers = _funnel_callers(tree)
+    covered = (_EXERCISED_WRITERS | _EXERCISED_READERS | set(_STATED_OTHERS))
+    assert callers - covered == {"unseen_writer"}, (
+        "a new uncovered `_run` caller would pass the census: "
+        f"unseen={sorted(callers - covered)}")
+
+
 def _statement_text(call: ast.Call) -> str | None:
     """The literal statement a `_run`-shaped call passes, or `None` if unknowable.
 
     The statement is the first ARGUMENT THAT IS A STRING — `_run(proj, cypher,
     params)` puts the projection first, so reading `args[0]` would render `proj`.
-    A `JoinedStr` (the `_DUE_PREDICATE` statements) contributes its constant
-    parts; an argument that is a variable (`ensure_subscription_schema`'s loop
-    `stmt`) has no renderable text, and `None` is then treated as MUTATING — the
-    pin fails closed rather than skipping a site it cannot read.
+    A `JoinedStr` is RENDERED against the module's own namespace (the same
+    `_render_fstring` the raw-handle pin uses), so the `_DUE_PREDICATE`
+    statements still classify as reads. An interpolated part that cannot be
+    rendered (`f"... {update_clause}"` with a local) has no knowable text, and
+    `None` is then treated as MUTATING — the pin fails closed rather than
+    dropping the interpolation and calling a writer read-only. The same holds
+    for an argument that is a variable (`ensure_subscription_schema`'s loop
+    `stmt`).
     """
     for arg in call.args:
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
             return arg.value
         if isinstance(arg, ast.JoinedStr):
+            if any(isinstance(v, ast.FormattedValue) for v in arg.values):
+                return _render_fstring(arg)
             parts = [v.value for v in arg.values
                      if isinstance(v, ast.Constant) and isinstance(v.value, str)]
             return " ".join(parts)
@@ -909,10 +1046,13 @@ def _write_path_functions(tree: ast.Module) -> frozenset[str]:
     """Functions that issue a MUTATING statement through `_run` — derived.
 
     Uses `_statement_writes`, the same predicate `_run` gates on, so the pin and
-    the funnel cannot disagree about what a write is. Read-only funnel callers
-    (`_due_subscriptions`, the readers) are excluded: there is no refusal for
-    their statements to swallow, and the artifact that admits a read into the
-    write set is a classifier change, which re-derives this set.
+    the funnel cannot disagree about what a write is. A statement that cannot be
+    rendered (a local-variable interpolation, `ensure_subscription_schema`'s
+    loop `stmt`) fails CLOSED into this set, so a read-only caller with an
+    unrenderable f-string (`count_subscriptions`) is conservatively treated as
+    a writer; that only tightens the swallow pin (it must arm any handler it
+    has). A module-constant f-string renders, so a read-only caller like
+    `_due_subscriptions` stays out.
     """
     out = {"_run"}
     for fn in ast.walk(tree):
@@ -944,29 +1084,687 @@ def _try_body_ids(node: ast.Try) -> set[int]:
     return ids
 
 
-def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
-    """Does this clause catch (near-)everything, refusals included?
+def _handler_type_names(node: ast.expr | None) -> set[str]:
+    """Every exception-class name a handler's `type` expression can match.
 
-    A bare `except:`, `except Exception`, `except BaseException`, the exception
-    GROUP names, and a tuple that contains any of them (`except (Exception,
-    OSError):`) — the tuple shape is a swallow that a name-only check misses.
+    Official `ast` grammar: `ExceptHandler(expr? type, identifier? name, stmt* body)`;
+    the type expression is a `Name` (`DirectCacheWriteRefused`), an `Attribute`
+    (`projection.DirectCacheWriteRefused`), or a `Tuple` of them. Tuple `elts`
+    can nest in the AST, but CPython rejects a nested tuple when MATCHING the
+    handler (`TypeError: catching classes that do not inherit from
+    BaseException`), so the names are still collected for coverage detection
+    while `_invalid_handler_type` makes the shape unable to ARM a try.
     """
-    broad = {"Exception", "BaseException", "ExceptionGroup", "BaseExceptionGroup"}
-    node = handler.type
     if node is None:
-        return True
+        return set()
     if isinstance(node, ast.Name):
-        return node.id in broad
+        return {node.id}
+    if isinstance(node, ast.Attribute):
+        return {node.attr}
     if isinstance(node, ast.Tuple):
-        return any(isinstance(e, ast.Name) and e.id in broad for e in node.elts)
+        names: set[str] = set()
+        for elt in node.elts:
+            names |= _handler_type_names(elt)
+        return names
+    return set()
+
+
+#: Builtin type names that are NOT `BaseException` subclasses (derived, never a
+#: hand-typed list). A handler naming one (`except object:`, `except int:`)
+#: raises `TypeError` while MATCHING and replaces the refusal instead of
+#: propagating it, so it can never arm a try — the same shape as a literal.
+_NON_EXCEPTION_BUILTINS = frozenset(
+    name for name, obj in vars(builtins).items()
+    if isinstance(obj, type) and not issubclass(obj, BaseException))
+
+
+class _AliasMap(dict):
+    """Alias map plus shape facts about assignment aliases.
+
+    `invalid`: names whose assigned VALUE has an except-type shape CPython
+    rejects at matching time (a nested tuple, a list, a literal, a
+    non-exception builtin, a union/binop expression). `tuple_aliases`: names
+    whose value is a (flat) tuple, so using such a name as an ELEMENT of another
+    tuple nests the tuple at runtime (`except (REFUSALS,)`) and is likewise
+    invalid. A bare CALL RHS is deliberately NOT here: it might return a class
+    at runtime, so it stays opaque-but-armable (fail-closed on refusals).
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.invalid: set[str] = set()
+        self.tuple_aliases: set[str] = set()
+
+
+def _invalid_handler_type(node: ast.expr | None, aliases=None) -> bool:
+    """Is this handler `type` a shape CPython rejects at exception matching?
+
+    `except ((A, B), C):` parses, but its tuple member is a tuple — not an
+    exception class — so matching any exception raises `TypeError` instead of
+    running the handler; the same holds for a tuple member that is any other
+    non-name expression (`except (DirectCacheWriteRefused, None):`), or a
+    TUPLE ALIAS used as a tuple element (`except (REFUSALS,)`). Such a clause
+    can never propagate the refusal it names, so it must not arm a try (and
+    must still be reported as unarmed). Only `Name`, `Attribute`, and a flat
+    `Tuple` of them can resolve to an exception class here, so anything else
+    is fail-closed.
+    """
+    if node is None:
+        return False
+    invalid = getattr(aliases, "invalid", set())
+    tuple_aliases = getattr(aliases, "tuple_aliases", set())
+    if isinstance(node, ast.Tuple):
+        for elt in node.elts:
+            if isinstance(elt, ast.Tuple) or _invalid_handler_type(elt, aliases):
+                return True
+            if (isinstance(elt, ast.Name) and elt.id in tuple_aliases) or \
+               (isinstance(elt, ast.Attribute) and elt.attr in tuple_aliases):
+                return True
+        return False
+    if isinstance(node, ast.Name):
+        return node.id in invalid or node.id in _NON_EXCEPTION_BUILTINS
+    if isinstance(node, ast.Attribute):
+        return node.attr in invalid or node.attr in _NON_EXCEPTION_BUILTINS
+    return True
+
+
+#: The refusal classes the write path must re-raise ahead of any broad clause.
+_REQUIRED_REFUSALS = frozenset({
+    "DirectCacheWriteRefused", "CoordinationUnavailable",
+})
+
+#: The names that catch (near-)everything, REFUSALS INCLUDED. The exception
+#: GROUP names are deliberately NOT here: a plain refusal is not an
+#: `ExceptionGroup`, so `except ExceptionGroup: ...` lets it fall through to the
+#: next clause — treating it as broad would credit a later swallowing handler.
+_BROAD_NAMES = frozenset({"Exception", "BaseException"})
+
+#: Every ANCESTOR class name of each refusal class (derived from the imported
+#: classes, never a hand-typed list): `except RuntimeError:` (or `except
+#: Exception:`) catches the refusal too, so a catcher that names an ancestor is
+#: treated as a catcher of that refusal — it must bare-raise to be armed. Only
+#: `BaseException` subclasses count: `object` is in every MRO but catching it is
+#: a `TypeError`, not a catch.
+_REFUSAL_ANCESTORS: dict[str, frozenset[str]] = {
+    cls.__name__: frozenset(
+        base.__name__ for base in cls.__mro__[1:]
+        if isinstance(base, type) and issubclass(base, BaseException))
+    for cls in (DirectCacheWriteRefused, CoordinationUnavailable)
+}
+
+
+def _expr_canonical_names(node: ast.expr | None,
+                          aliases: dict[str, frozenset[str]]) -> frozenset[str]:
+    """Canonical class names an expression resolves to through `aliases`.
+
+    A `Name` resolves through the alias map (`REFUSALS` -> both required
+    classes, `Refused` -> one); an `Attribute` resolves by its attribute name
+    (`mod.DirectCacheWriteRefused`); a `Tuple` is the union of its elements.
+    """
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, frozenset({node.id}))
+    if isinstance(node, ast.Attribute):
+        return aliases.get(node.attr, frozenset({node.attr}))
+    if isinstance(node, ast.Tuple | ast.List):
+        names: set[str] = set()
+        for elt in node.elts:
+            names |= _expr_canonical_names(elt, aliases)
+        return frozenset(names)
+    return frozenset()
+
+
+def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
+    """(shape_valid, is_tuple) for an assignment VALUE used as an except type.
+
+    A flat tuple of class names is valid; a nested tuple (including a tuple
+    ALIAS used as an element) or any non-class expression is a `TypeError` at
+    matching time. `is_tuple` lets a chained alias carry the tuple shape.
+    """
+    invalid = aliases.invalid
+    tuple_aliases = aliases.tuple_aliases
+    if isinstance(value, ast.Name):
+        return ((value.id not in invalid
+                 and value.id not in _NON_EXCEPTION_BUILTINS),
+                (value.id in tuple_aliases))
+    if isinstance(value, ast.Attribute):
+        return ((value.attr not in invalid
+                 and value.attr not in _NON_EXCEPTION_BUILTINS),
+                (value.attr in tuple_aliases))
+    if isinstance(value, ast.List):
+        # A list is never a valid exception type at matching time (TypeError),
+        # even though it is ordered like a tuple: invalid, and tuple-shaped so
+        # a chained alias/element use stays fail-closed.
+        return False, True
+    if isinstance(value, ast.Tuple):
+        ok = True
+        for elt in value.elts:
+            if isinstance(elt, ast.Tuple):
+                ok = False
+            elif isinstance(elt, ast.Name):
+                ok = (ok and elt.id not in invalid
+                      and elt.id not in tuple_aliases
+                      and elt.id not in _NON_EXCEPTION_BUILTINS)
+            elif isinstance(elt, ast.Attribute):
+                ok = (ok and elt.attr not in invalid
+                      and elt.attr not in tuple_aliases
+                      and elt.attr not in _NON_EXCEPTION_BUILTINS)
+            else:
+                ok = False
+        return ok, True
+    return False, False
+
+
+
+def _definitely_not_class(node: ast.expr) -> bool:
+    """Is this RHS value KNOWN to be something no `except` clause can catch?
+
+    A literal (`R = None`, `R = 42`, `R = "x"`, `R = {}`), a comprehension, a
+    LIST (never a valid exception type), a TUPLE with a known non-class member
+    (`except (A, None)` is a `TypeError`), or an OPERATOR expression (`A | B`
+    is a `types.UnionType`, not a class) can never match, so `except R:` raises
+    `TypeError` while matching and replaces the refusal — the alias must be
+    INVALID, not merely opaque. A bare CALL (`R = tuple([...])`) is left
+    opaque-but-armable: it could return a class at runtime, so it still fails
+    closed on refusals without being rejected outright.
+    """
+    if isinstance(
+        node, ast.Constant | ast.Dict | ast.Set | ast.List | ast.ListComp
+        | ast.SetComp | ast.DictComp | ast.GeneratorExp | ast.JoinedStr
+        | ast.BinOp | ast.UnaryOp | ast.BoolOp | ast.Compare | ast.Lambda):
+        return True
+    if isinstance(node, ast.Tuple):
+        return any(_definitely_not_class(elt) for elt in node.elts)
     return False
 
 
-def _is_refusal_arm(handler: ast.ExceptHandler) -> bool:
-    """`except DirectCacheWriteRefused: raise` — the arm contract 3 promises."""
-    return (isinstance(handler.type, ast.Name)
-            and handler.type.id == "DirectCacheWriteRefused"
-            and any(isinstance(s, ast.Raise) for s in handler.body))
+def _expr_is_resolvable(node: ast.expr) -> bool:
+    """Does this expression have a statically nameable exception-class shape?
+
+    `Name`/`Attribute` resolve by name; a `Tuple`/`List` only resolves when
+    EVERY element does. Any other shape (`Call`, `Subscript`, `BinOp`, ...) is
+    opaque: its runtime value could be a refusal class or an ancestor, so an
+    alias bound to it must fail closed (`_REQUIRED_REFUSALS`) rather than be
+    read as an unrelated class that turns the pin off.
+    """
+    if isinstance(node, ast.Name | ast.Attribute):
+        return True
+    if isinstance(node, ast.Tuple | ast.List):
+        return all(_expr_is_resolvable(elt) for elt in node.elts)
+    return False
+
+
+def _assignment_target_names(target: ast.expr) -> list[str]:
+    """Every name an assignment target binds (`Name`, attribute attr, tuple)."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Attribute):
+        return [target.attr]
+    if isinstance(target, ast.Starred):
+        return _assignment_target_names(target.value)
+    if isinstance(target, ast.Tuple | ast.List):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_assignment_target_names(elt))
+        return names
+    return []
+
+
+def _assignment_bindings(target: ast.expr,
+                         value: ast.expr | None
+                         ) -> list[tuple[str, ast.expr | None]]:
+    """(name, value-expression) pairs an assignment binds.
+
+    A `None` value means OPAQUE (fail-closed): a starred or length-mismatched
+    unpacking binds names whose runtime value cannot be paired to an element.
+    """
+    if isinstance(target, ast.Name | ast.Attribute):
+        return [(name, value) for name in _assignment_target_names(target)]
+    if isinstance(target, ast.Tuple | ast.List):
+        if (isinstance(value, ast.Tuple | ast.List)
+                and len(target.elts) == len(value.elts)
+                and not any(isinstance(elt, ast.Starred)
+                            for elt in target.elts)):
+            pairs: list[tuple[str, ast.expr | None]] = []
+            for t, v in zip(target.elts, value.elts, strict=True):
+                pairs.extend(_assignment_bindings(t, v))
+            return pairs
+        return [(name, None) for name in _assignment_target_names(target)]
+    if isinstance(target, ast.Starred):
+        return [(name, None) for name in _assignment_target_names(target)]
+    return []
+
+
+def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
+    """Local names that resolve to a refusal class, an ancestor, or a broad one.
+
+    Covers `from ... import Class [as X]`, plain assignments
+    (`Refused = DirectCacheWriteRefused`, `Refused = mod.DirectCacheWriteRefused`),
+    TUPLE aliases (`REFUSALS = (CoordinationUnavailable,
+    DirectCacheWriteRefused)` then `except REFUSALS:`), tuple/list unpacking
+    (`COORD, DIRECT = ...`), walrus bindings, and attribute assignment targets
+    (`E.REFUSALS = ...`) in both module-level and function-local scopes;
+    attribute references (`module.Class`) match through the attribute name and
+    the canonical class name. Aliasing an ANCESTOR or a BROAD name resolves the
+    same way, so `except E: pass` cannot hide a swallowed refusal behind a
+    rename or a shared constant. An assignment whose RHS cannot be statically
+    resolved (`tuple([...])`, a call, a starred unpacking) fails CLOSED by
+    aliasing the name to `_REQUIRED_REFUSALS` — a handler naming it is at risk
+    for every refusal instead of silently unrelated. Each local name maps to
+    the SET of canonical names it resolves to (a tuple alias carries more than
+    one).
+    """
+    known = set(_REQUIRED_REFUSALS) | set(_BROAD_NAMES)
+    for ancestors in _REFUSAL_ANCESTORS.values():
+        known |= set(ancestors)
+    aliases = _AliasMap({name: frozenset({name}) for name in known})
+
+    bindings: list[tuple[str, ast.expr | None]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if alias.name in known:
+                    aliases[bound] = frozenset({alias.name})
+                elif alias.name in _NON_EXCEPTION_BUILTINS:
+                    # `from builtins import object as O` binds a non-class; an
+                    # `except O:` is a matching-time TypeError, never an arm.
+                    aliases.invalid.add(bound)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                bindings.extend(_assignment_bindings(target, node.value))
+        elif isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                bindings.extend(_assignment_bindings(node.target, node.value))
+        elif isinstance(node, ast.NamedExpr):
+            bindings.extend(_assignment_bindings(node.target, node.value))
+        elif isinstance(node, ast.AugAssign | ast.For | ast.AsyncFor):
+            bindings.extend(
+                (n, None) for n in _assignment_target_names(node.target))
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    bindings.extend(
+                        (n, None)
+                        for n in _assignment_target_names(item.optional_vars))
+        elif isinstance(node, ast.comprehension):
+            bindings.extend(
+                (n, None) for n in _assignment_target_names(node.target))
+        elif (isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar)
+              and node.name):
+            bindings.append((node.name, None))
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bindings.append((node.rest, None))
+        elif isinstance(node, ast.arg):
+            bindings.append((node.arg, None))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                bindings.append((bound, None))
+                # An imported binding is a MODULE, never an exception class:
+                # `except mod:` raises TypeError while matching.
+                aliases.invalid.add(bound)
+
+    # MONOTONIC fixed point: each name's canonical set only GROWS (and the
+    # shape sets only ever ADD members), so a rename cycle or alternating
+    # assignments (`Refused = A; Refused = B`) terminate, and an assignment
+    # to a seeded class name (`Exception = RuntimeError`) cannot shrink it
+    # out of the broad/refusal/ancestor classification.
+    changed = True
+    while changed:
+        changed = False
+        for name, value in bindings:
+            if value is None or not _expr_is_resolvable(value):
+                # Opaque binding (`tuple([...])`, a call, a starred or
+                # length-mismatched unpacking): fail CLOSED by treating the
+                # name as a catcher of every required refusal. A bare raise
+                # under it is still a real re-raise, so it stays armable.
+                resolved = frozenset(_REQUIRED_REFUSALS)
+                merged = aliases.get(name, frozenset()) | resolved
+                if aliases.get(name) != merged:
+                    aliases[name] = merged
+                    changed = True
+                # Unknown shape may be a flat tuple: as a tuple ELEMENT
+                # (`except (R,)`) it would nest and be a TypeError, so it must
+                # not arm a tuple clause. Direct `except R: raise` stays valid.
+                if name not in aliases.tuple_aliases:
+                    aliases.tuple_aliases.add(name)
+                    changed = True
+                # A known non-class literal (`R = None`) can never match: a
+                # handler naming it is a TypeError at matching time, never an
+                # arm — unlike a call, which might still return a class.
+                if (value is not None and _definitely_not_class(value)
+                        and name not in aliases.invalid):
+                    aliases.invalid.add(name)
+                    changed = True
+                continue
+            resolved = frozenset(_expr_canonical_names(value, aliases) & known)
+            shape_valid, is_tuple = _assignment_shape(value, aliases)
+            merged = aliases.get(name, frozenset()) | resolved
+            if merged and aliases.get(name) != merged:
+                aliases[name] = merged
+                changed = True
+            if not shape_valid and name not in aliases.invalid:
+                aliases.invalid.add(name)
+                changed = True
+            if is_tuple and name not in aliases.tuple_aliases:
+                aliases.tuple_aliases.add(name)
+                changed = True
+    return aliases
+
+
+def _handler_target_refusals(node: ast.expr | None,
+                            aliases: dict[str, frozenset[str]]) -> set[str]:
+    """Refusal classes a handler NAMES or inherits, even in an invalid shape.
+
+    A nested exception tuple or any other non-class expression (Python 3.12
+    union expression, literal, call) is a `TypeError` at matching time, so the
+    refusal it would otherwise catch never propagates: EVERY required refusal is
+    at risk, not only the names it happens to spell. An ancestor name
+    (`RuntimeError`) catches the refusal at runtime even though it never names
+    it, so it puts the class in play too. Used to decide which classes a handler
+    puts in play, never to credit one as a re-raise arm.
+    """
+    if _invalid_handler_type(node, aliases):
+        return set(_REQUIRED_REFUSALS)
+    targets: set[str] = set()
+    for name in _handler_type_names(node):
+        for canonical in aliases.get(name, frozenset({name})):
+            if canonical in _REQUIRED_REFUSALS:
+                targets.add(canonical)
+                continue
+            targets |= {cls for cls, ancestors in _REFUSAL_ANCESTORS.items()
+                        if canonical in ancestors}
+    return targets
+
+
+def _handler_refusal_classes(node: ast.expr | None,
+                             aliases: dict[str, frozenset[str]]) -> set[str]:
+    """Canonical refusal classes this handler's `type` actually catches.
+
+    A nested-tuple type catches nothing (it raises `TypeError`), so it returns
+    no classes: the site stays reported rather than certified.
+    """
+    if _invalid_handler_type(node, aliases):
+        return set()
+    return _handler_target_refusals(node, aliases)
+
+
+def _refusal_arm_classes(handler: ast.ExceptHandler,
+                         aliases: dict[str, frozenset[str]]) -> set[str]:
+    """Required refusal classes this handler re-raises with a bare `raise`."""
+    if not _has_bare_raise(handler.body):
+        return set()
+    return _handler_refusal_classes(handler.type, aliases)
+
+
+def _unarmed_refusals(handlers: list[ast.ExceptHandler],
+                      aliases: dict[str, frozenset[str]]) -> set[str]:
+    """Required refusal classes this try swallows or fails to re-raise.
+
+    ORDER MATTERS: a broad `except Exception` placed BEFORE the refusal arm
+    swallows the refusal at runtime even though the arm exists in the same try.
+    Per class, the FIRST handler that can catch it decides: a bare-raise refusal
+    arm covers it; a broad clause or a catcher that does not bare-raise leaves
+    it unarmed. A class no handler can catch (and no broad clause catches) is not
+    at risk and is not reported.
+    """
+    first_broad = next(
+        (i for i, h in enumerate(handlers) if _is_broad_handler(h, aliases)),
+        None)
+    scan = handlers if first_broad is None else handlers[:first_broad]
+    # A broad clause that itself UNCONDITIONALLY bare-raises propagates every
+    # refusal it catches, so it is a valid arm — the same shape
+    # `_refusal_arm_classes` credits for `except Exception: raise`.
+    broad_arm = (first_broad is not None
+                 and _has_bare_raise(handlers[first_broad].body)
+                 and not _invalid_handler_type(handlers[first_broad].type,
+                                               aliases))
+    missing: set[str] = set()
+    for cls in _REQUIRED_REFUSALS:
+        at_risk = first_broad is not None
+        covered = broad_arm
+        for handler in scan:
+            if cls not in _handler_target_refusals(handler.type, aliases):
+                continue
+            at_risk = True
+            covered = (_has_bare_raise(handler.body)
+                       and not _invalid_handler_type(handler.type, aliases))
+            break
+        if at_risk and not covered:
+            missing.add(cls)
+    return missing
+
+
+def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
+                          aliases: dict[str, frozenset[str]]) -> bool:
+    """Every required refusal class is covered by a bare-raise arm ahead of any
+    broad clause — or by that broad clause itself when it bare-raises.
+
+    FIRST CATCHER WINS, per class: a refusal-catching clause that swallows
+    SHADOWS a later bare-raise arm for the same class (the later one is dead
+    code), so the union of every arm in the try would be a false pass.
+    """
+    first_broad = next(
+        (i for i, h in enumerate(handlers) if _is_broad_handler(h, aliases)),
+        len(handlers))
+    broad_arm = (first_broad < len(handlers)
+                 and _has_bare_raise(handlers[first_broad].body)
+                 and not _invalid_handler_type(handlers[first_broad].type,
+                                               aliases))
+    covered: set[str] = set()
+    for cls in _REQUIRED_REFUSALS:
+        decided = False
+        for handler in handlers[:first_broad]:
+            if cls not in _handler_target_refusals(handler.type, aliases):
+                continue
+            decided = True
+            if (_has_bare_raise(handler.body)
+                    and not _invalid_handler_type(handler.type, aliases)):
+                covered.add(cls)
+            break
+        if not decided and broad_arm:
+            covered.add(cls)
+    return _REQUIRED_REFUSALS.issubset(covered)
+
+
+#: The reachable TERMINATIONS of a block, as a set — one term per path.
+#: `"raise"`: that path re-raises the refusal bare. `"exit"`: that path leaves the
+#: handler without propagating it (`break`/`return`/`continue`/`raise OtherError`)
+#: — the swallow. `"fall"`: that path reaches the end of the block and the handler
+#: completes normally — also the swallow.
+_RAISE_T = "raise"
+_EXIT_T = "exit"
+_FALL_T = "fall"
+
+
+def _block_terms(stmts) -> frozenset[str]:
+    """The set of reachable terminations of a statement list, in order.
+
+    PATH-SENSITIVE on purpose: a bare `raise` re-raises only when control
+    actually REACHES it, and the handler is armed only when EVERY path through
+    it does. A set (not a single outcome) is what makes a CONDITIONAL exit
+    visible: `if flag: break` followed by `raise` terminates in `{"exit",
+    "raise"}` — one path scatters the refusal — so the handler is unarmed
+    (#18130 review: a `break` before the schema handler's bare raise left the
+    index unbuilt while this pin still called the handler armed).
+    """
+    cur: frozenset[str] = frozenset({_FALL_T})
+    for stmt in stmts:
+        if _FALL_T not in cur:
+            break                  # nothing after this statement is reachable
+        cur = (cur - {_FALL_T}) | _stmt_terms(stmt)
+    return cur
+
+
+def _stmt_terms(stmt) -> frozenset[str]:
+    if isinstance(stmt, ast.Raise):
+        if stmt.exc is None and stmt.cause is None:
+            return frozenset({_RAISE_T})
+        return frozenset({_EXIT_T})   # `raise OtherError` replaces the refusal
+    if isinstance(stmt, ast.Return | ast.Break | ast.Continue):
+        return frozenset({_EXIT_T})
+    if isinstance(stmt, ast.If):
+        # No `else` means the false path falls through to the next statement.
+        return (_block_terms(stmt.body)
+                | (_block_terms(stmt.orelse) if stmt.orelse
+                   else frozenset({_FALL_T})))
+    if isinstance(stmt, ast.With | ast.AsyncWith):
+        # A context manager can SUPPRESS the in-flight exception on exit
+        # (`with contextlib.suppress(Exception): raise` swallows the refusal),
+        # so a raise inside a `with` NEVER credits a handler as armed. The body
+        # terms are still unioned so an exit inside it stays visible in a
+        # `finally:` probe.
+        return _block_terms(stmt.body) | frozenset({_FALL_T})
+    if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
+        # A loop may execute zero times (so its bare raise does not cover the
+        # path) but an EXIT inside it — or in its `else:` — is a real exit, so
+        # surface it for the `finally:` probe.
+        terms = _block_terms(stmt.body) | frozenset({_FALL_T})
+        if stmt.orelse:
+            terms |= _block_terms(stmt.orelse)
+        return terms
+    if isinstance(stmt, ast.Match):
+        # Without an unguarded wildcard case a value can fall through, and a
+        # guarded `case _ if flag` can fail its guard.
+        exhaustive = (stmt.cases
+                      and any(isinstance(c.pattern, ast.MatchAs)
+                              and c.pattern.pattern is None
+                              and c.guard is None for c in stmt.cases)
+                      and not any(c.guard is not None for c in stmt.cases))
+        terms: frozenset[str] = frozenset()
+        for case in stmt.cases:
+            terms |= _block_terms(case.body)
+        return terms if exhaustive else terms | {_FALL_T}
+    if isinstance(stmt, ast.Try | ast.TryStar):
+        # A `finally` that EXITS discards the in-flight exception (the refusal),
+        # so it overrides whatever the body did. A bare `raise` in `finally`
+        # re-raises the IN-FLIGHT exception — which is only the refusal when the
+        # body did not replace it — so the body's own terms still decide.
+        # Otherwise a `try` with handlers or an `else` can swallow on its own,
+        # so it stays fail-closed (unarmed).
+        if stmt.finalbody and _EXIT_T in _block_terms(stmt.finalbody):
+            return frozenset({_EXIT_T})
+        if stmt.handlers or stmt.orelse:
+            # Fail-closed for ARMING (a handler or `else` can complete
+            # normally), but an exit inside the body, a handler, or the `else`
+            # is still surfaced so a `finally:` probe sees it.
+            terms = _block_terms(stmt.body) | frozenset({_FALL_T})
+            for handler in stmt.handlers:
+                terms |= _block_terms(handler.body)
+            if stmt.orelse:
+                terms |= _block_terms(stmt.orelse)
+            return terms
+        return _block_terms(stmt.body)
+    # Loops may execute zero times or `break` out, and a nested function's
+    # `raise` is not this handler's; both credit nothing.
+    return frozenset({_FALL_T})
+
+
+def _has_bare_raise(stmts) -> bool:
+    """Does EVERY path through this handler block reach a bare `raise`?
+
+    `ast.Raise.exc is None and cause is None` is the AST shape of bare `raise`;
+    any other termination (`exit` or `fall`) on ANY path makes it unarmed.
+    """
+    return _block_terms(stmts) == frozenset({_RAISE_T})
+
+
+def _is_broad_handler(handler: ast.ExceptHandler,
+                      aliases: dict[str, frozenset[str]] | None = None) -> bool:
+    """Does this clause catch (near-)everything, REFUSALS included?
+
+    A bare `except:`, `except Exception`, `except BaseException`, and a tuple
+    that contains any of them (`except (Exception, OSError):`) — including
+    attribute spellings, nested tuples, and aliased imports/assignments
+    (`aliases`). The exception GROUP names are not broad here: they do not catch
+    a plain refusal.
+    """
+    if handler.type is None:
+        return True
+    aliases = aliases or {}
+    names: set[str] = set()
+    for name in _handler_type_names(handler.type):
+        names |= aliases.get(name, frozenset({name}))
+    return bool(names & _BROAD_NAMES)
+
+
+def _try_finally_exits(node: ast.Try | ast.TryStar) -> bool:
+    """Does this try's own `finally:` exit (`return`/`break`/`continue`, or
+    `raise Other`)? CPython DISCARDS the in-flight exception then, so a refusal
+    propagating out of the body or a handler is swallowed one level up — the
+    same shape `_stmt_terms` rejects inside a handler body.
+    """
+    return bool(node.finalbody) and _EXIT_T in _block_terms(node.finalbody)
+
+
+def _with_ancestor_ids(fn: ast.AST) -> set[int]:
+    """Ids of every node inside a `with`/`async with` in this function subtree.
+
+    A context manager can suppress the in-flight refusal on exit
+    (`with contextlib.suppress(Exception): try: writer() except ...: raise`),
+    so a try nested under a `with` is never credited as guarding a write — the
+    same rule `_stmt_terms` applies to a `with` inside a handler body.
+    """
+    ids: set[int] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.With | ast.AsyncWith):
+            for child in ast.walk(node):
+                if child is not node:
+                    ids.add(id(child))
+    return ids
+
+
+def _write_path_call_ids(stmts, write_path) -> set[int]:
+    """Ids of the write-path calls (`_run` or a derived writer) in a block."""
+    ids: set[int] = set()
+    for stmt in stmts:
+        for child in ast.walk(stmt):
+            if (isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Name)
+                    and child.func.id in write_path):
+                ids.add(id(child))
+    return ids
+
+
+def _swallowing_write_path_handlers(
+        tree: ast.Module) -> tuple[list[str], frozenset[str]]:
+    """Write-path try blocks that swallow a required refusal."""
+    write_path = _write_path_functions(tree)
+    aliases = _refusal_aliases(tree)
+    offenders: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        inside_with = _with_ancestor_ids(fn)
+        protected: set[int] = set()
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Try | ast.TryStar):
+                protected |= _try_body_ids(node)
+            if not isinstance(node, ast.Try | ast.TryStar):
+                continue
+            call_ids = _write_path_call_ids(node.body, write_path)
+            if not call_ids:
+                continue        # not a write-path handler
+            # `except*` wraps a plain refusal in an ExceptionGroup, so a bare
+            # `raise` there is NOT the refusal the upstream arms catch; a `with`
+            # (around the try OR around the write inside it) can have the
+            # refusal suppressed on exit.
+            if (isinstance(node, ast.TryStar)
+                    or id(node) in inside_with
+                    or bool(call_ids & inside_with)
+                    or _try_finally_exits(node)
+                    or _unarmed_refusals(node.handlers, aliases)):
+                offenders.append(f"{fn.name}:{node.lineno}")
+        # A write-path call wrapped in a `with` and sitting in NO try body at
+        # all: the context manager can suppress the refusal with no arm anywhere.
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in write_path
+                    and id(node) in inside_with
+                    and id(node) not in protected):
+                offenders.append(f"{fn.name}:{node.lineno}")
+    return offenders, write_path
 
 
 def _call_names(stmts) -> set[str]:
@@ -989,58 +1787,52 @@ def test_every_ordinary_failure_handler_on_the_write_path_re_raises_refusals():
     DERIVED from the classifier, so a new writer is inspected the moment it
     exists rather than when someone remembers to add it here.
 
-    MUTATION: delete an `except DirectCacheWriteRefused: raise` arm (the prune's,
-    or `_mark_delivered`'s receipt) — this test names the site. So does changing
-    a broad clause to `except (Exception, OSError):` and dropping the arm.
+    MUTATION: delete a `DirectCacheWriteRefused`/`CoordinationUnavailable`
+    re-raise arm (the prune's, or `_mark_delivered`'s receipt), reorder a broad
+    clause ahead of the arm, or change a broad clause to `except (Exception,
+    OSError):` — this test names the site.
     """
     tree = _module_tree()
-    write_path = _write_path_functions(tree)
-    offenders: list[str] = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        for node in ast.walk(fn):
-            if not isinstance(node, ast.Try):
-                continue
-            if not (_call_names(node.body) & write_path):
-                continue        # not a write-path handler
-            if not any(_is_broad_handler(h) for h in node.handlers):
-                continue        # nothing swallowed — the failure propagates
-            if not any(_is_refusal_arm(h) for h in node.handlers):
-                offenders.append(f"{fn.name}:{node.lineno}")
+    offenders, write_path = _swallowing_write_path_handlers(tree)
 
     assert not offenders, (
-        "a handler on the write path swallows a §17.1 refusal — it must re-raise "
-        f"`DirectCacheWriteRefused` ahead of its broad clause: {offenders} "
+        "a handler on the write path swallows a refusal — it must re-raise "
+        "`DirectCacheWriteRefused` and `CoordinationUnavailable` ahead of its "
+        f"broad clause: {offenders} "
         f"(derive-checked write path: {sorted(write_path)})"
     )
 
 
 def test_every_dispatch_write_is_refusal_armed():
     """The dispatch LOOP must not let an ordinary failure end the pass, and must
-    not let a refusal be swallowed: every `_mark_*` call in `dispatch_pending`
-    sits inside a `try` BODY that carries the refusal arm (a call in the same
-    try's `finally:` is not guarded — a raise there bypasses its handlers).
+    not let a refusal be swallowed: every `_mark_*` call and the passive-page
+    `_run` cursor write in `dispatch_pending` sits inside a `try` BODY that
+    carries the refusal arm (a call in the same try's `finally:` is not guarded
+    — a raise there bypasses its handlers).
 
     RED before the fix: the undecryptable-secret branch's `_mark_failed` call had
     no `try` at all, so a graph hiccup there escaped the loop and aborted every
     remaining subscription (#9233 review round 4).
     """
     tree = _module_tree()
+    aliases = _refusal_aliases(tree)
     dispatch = next(
         n for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "dispatch_pending")
     guarded: set[int] = set()
+    inside_with = _with_ancestor_ids(dispatch)
     for node in ast.walk(dispatch):
-        if isinstance(node, ast.Try) and any(_is_refusal_arm(h) for h in node.handlers):
+        if isinstance(node, ast.Try) and _try_is_refusal_armed(
+                node.handlers, aliases) and not _try_finally_exits(node) \
+                and id(node) not in inside_with:
             guarded |= _try_body_ids(node)
 
     unguarded = [
         f"{node.func.id}:{node.lineno}"
         for node in ast.walk(dispatch)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        and node.func.id in {"_mark_failed", "_mark_delivered"}
-        and id(node) not in guarded
+        and node.func.id in {"_mark_failed", "_mark_delivered", "_run"}
+        and (id(node) not in guarded or id(node) in inside_with)
     ]
     assert not unguarded, (
         "a dispatch write is outside every refusal-armed try: an ordinary "
@@ -1049,16 +1841,850 @@ def test_every_dispatch_write_is_refusal_armed():
     )
 
 
+def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows():
+    """Positive and negative controls for the AST matcher itself.
+
+    Positive: `except (CoordinationUnavailable, DirectCacheWriteRefused): raise`
+    (#17981's shape), attribute spellings, and aliased imports are refusal arms
+    for BOTH required classes. Negative: a tuple that omits a required class, a
+    nested exception tuple (a `TypeError` at matching time, never a re-raise), a
+    handler that catches the refusal without a REACHABLE unconditional bare
+    `raise` (logs, passes, `raise OtherError`, `break` before the raise, or an
+    `if flag: raise` with no `else`), or a broad clause placed before the arm
+    does NOT arm the try.
+    """
+    def _handlers(source: str) -> tuple[list[ast.ExceptHandler], dict[str, str]]:
+        tree = ast.parse(source)
+        handlers = [n for n in ast.walk(tree)
+                    if isinstance(n, ast.ExceptHandler)]
+        return handlers, _refusal_aliases(tree)
+
+    for source, expected in (
+        ("try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n",
+         {"DirectCacheWriteRefused"}),
+        # a `finally: raise` re-raises the refusal when the body kept it intact
+        ("try:\n pass\nexcept (CoordinationUnavailable, "
+         "DirectCacheWriteRefused):\n try:\n  raise\n finally:\n  raise\n",
+         set(_REQUIRED_REFUSALS)),
+        ("try:\n pass\nexcept projection.DirectCacheWriteRefused:\n raise\n",
+         {"DirectCacheWriteRefused"}),
+        ("try:\n pass\nexcept (CoordinationUnavailable, "
+         "DirectCacheWriteRefused):\n raise\n",
+         set(_REQUIRED_REFUSALS)),
+        # an exhaustive `if`/`else` where BOTH paths bare-raise is a re-raise
+        ("try:\n pass\nexcept (CoordinationUnavailable, "
+         "DirectCacheWriteRefused):\n if flag:\n  raise\n else:\n  raise\n",
+         set(_REQUIRED_REFUSALS)),
+        ("from tortoise.projection import DirectCacheWriteRefused as Refused\n"
+         "from tortoise.hosted_coordination import CoordinationUnavailable as CU\n"
+         "try:\n pass\nexcept (CU, Refused):\n raise\n",
+         set(_REQUIRED_REFUSALS)),
+        # an ANCESTOR of both refusals catches them too, so a bare raise there
+        # is a real arm (the swallowed form is in the negative list below)
+        ("try:\n pass\nexcept RuntimeError:\n raise\n",
+         set(_REQUIRED_REFUSALS)),
+        # `Exception` is an ancestor of both refusals, so a bare raise under a
+        # tuple naming it re-raises them (it is not a "missing" arm)
+        ("try:\n pass\nexcept (Exception, CoordinationUnavailable):\n raise\n",
+         set(_REQUIRED_REFUSALS)),
+    ):
+        handlers, aliases = _handlers(source)
+        assert _refusal_arm_classes(handlers[0], aliases) == expected, source
+
+    for source in (
+        # tuple that omits DirectCacheWriteRefused — catches only the other class
+        "try:\n pass\nexcept (CoordinationUnavailable, ValueError):\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, ValueError, OSError):"
+        "\n raise\n",
+    ):
+        handlers, aliases = _handlers(source)
+        assert _refusal_arm_classes(
+            handlers[0], aliases) == {"CoordinationUnavailable"}, source
+
+    # Every one of these must yield EMPTY coverage — asserting only "not both"
+    # would let a matcher that accepts any `raise` or descends into nested
+    # functions pass vacuously.
+    for source in (
+        # a nested exception tuple is a TypeError at matching time
+        "try:\n pass\nexcept ((CoordinationUnavailable, "
+        "DirectCacheWriteRefused), ValueError):\n raise\n",
+        # a non-class member in the tuple is ALSO a TypeError at matching time
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused, None):\n raise\n",
+        # a superclass catcher that SWALLOWS a refusal is not an arm
+        "try:\n pass\nexcept RuntimeError:\n pass\n",
+        # a union-expression handler type is a TypeError at matching time
+        "try:\n pass\nexcept (CoordinationUnavailable | "
+        "DirectCacheWriteRefused):\n raise\n",
+        # a suppressing context manager swallows the refusal inside the `with`
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        " with contextlib.suppress(Exception):\n  raise\n",
+        # the raise is syntactically present but UNREACHABLE
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n break\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n return\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n continue\n raise\n",
+        # a CONDITIONAL exit before the raise swallows it on that path
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  break\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  return\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  raise OtherError\n raise\n",
+        # a `finally` that exits discards the in-flight refusal
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  raise\n finally:\n  return\n",
+        # a CONDITIONAL raise does not cover the false path
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  raise\n else:\n  pass\n",
+        # a guarded wildcard match is not exhaustive
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n match v:\n  case _ if flag:\n   raise\n",
+        # a `finally: raise` re-raises the IN-FLIGHT exception, so a body that
+        # raised something else (or a call that might) still swallows the refusal
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  raise OtherError\n"
+        " finally:\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  cleanup()\n"
+        " finally:\n  raise\n",
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n logger.warning('swallowed')\n",
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n"
+        " raise RuntimeError('replaced')\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n raise RuntimeError('replaced')\n",
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n"
+        " def inner():\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n def inner():\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  cleanup()\n"
+        " except Exception:\n  raise\n",
+    ):
+        handlers, aliases = _handlers(source)
+        # One fixture per case: a missing comma silently glues two literals into
+        # one source and the extra case stops being executed (round-3 finding).
+        assert sum(isinstance(n, ast.Try | ast.TryStar)
+                   for n in ast.parse(source).body) == 1, (
+            f"fixture merged two cases — check for a missing comma: {source!r}")
+        assert _refusal_arm_classes(handlers[0], aliases) == set(), source
+
+    # Explicit bare-raise controls: unqualified `raise` is accepted, `raise E` is not.
+    handlers, _ = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n")
+    assert _has_bare_raise(handlers[0].body)
+    handlers, _ = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise RuntimeError()\n")
+    assert not _has_bare_raise(handlers[0].body)
+
+    # A refusal-only handler that swallows instead of bare-raising is unarmed
+    # even without a broad clause (both a two-class wrong-raise and a pass).
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == {"DirectCacheWriteRefused"}
+    assert not _try_is_refusal_armed(handlers, aliases)
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n raise RuntimeError('replaced')\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # A refusal catcher that swallows SHADOWS a later bare-raise arm for the
+    # same class — the later handler is dead code, so the try is NOT armed.
+    handlers, aliases = _handlers(
+        "try:\n pass\n"
+        "except (CoordinationUnavailable, DirectCacheWriteRefused):\n pass\n"
+        "except (CoordinationUnavailable, DirectCacheWriteRefused):\n raise\n")
+    assert not _try_is_refusal_armed(handlers, aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
+    # A superclass catcher that swallows a refusal is reported for BOTH classes.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept RuntimeError:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # A union-expression handler type is a TypeError at matching time: it puts
+    # EVERY required refusal at risk even if it names one of them.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable | "
+        "DirectCacheWriteRefused):\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # ... including when the broad/ancestor name is ALIASED on import.
+    handlers, aliases = _handlers(
+        "from builtins import Exception as E\n"
+        "try:\n pass\nexcept E:\n pass\n")
+    assert _is_broad_handler(handlers[0], aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    handlers, aliases = _handlers(
+        "from builtins import RuntimeError as RTE\n"
+        "try:\n pass\nexcept RTE:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
+    # ... and when a plain ASSIGNMENT aliases the class (chained too).
+    handlers, aliases = _handlers(
+        "Refused = CoordinationUnavailable\nAlias = Refused\n"
+        "try:\n pass\nexcept Alias:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == {"CoordinationUnavailable"}
+    handlers, aliases = _handlers(
+        "Broad = Exception\n"
+        "try:\n pass\nexcept Broad:\n pass\n")
+    assert _is_broad_handler(handlers[0], aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
+    # A TUPLE alias used as a tuple element is a nested tuple at runtime: the
+    # handler is a TypeError at match time and must NOT be credited as an arm.
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = (REFUSALS,)\n"
+        "try:\n pass\nexcept OUTER:\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "try:\n pass\nexcept (REFUSALS,):\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+    # ... including through an ATTRIBUTE-spelled tuple alias (and a chain):
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = mod.REFUSALS\n"
+        "try:\n pass\nexcept (OUTER,):\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+    handlers, aliases = _handlers(
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = mod.REFUSALS\nC = OUTER\n"
+        "try:\n pass\nexcept (C,):\n raise\n")
+    assert _refusal_arm_classes(handlers[0], aliases) == set()
+
+    # A rename cycle among SEEDED class names must TERMINATE (monotone fixed
+    # point) and must not shrink a seeded name out of broad detection.
+    handlers, aliases = _handlers(
+        "Exception = RuntimeError\nRuntimeError = BaseException\n"
+        "BaseException = Exception\n"
+        "try:\n pass\nexcept Exception:\n pass\n")
+    assert _is_broad_handler(handlers[0], aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
+    # A broad clause that itself bare-raises propagates the refusal, so it is
+    # credited by BOTH predicates (no self-contradiction with
+    # `_refusal_arm_classes`'s acceptance of `except Exception: raise`).
+    handlers, aliases = _handlers("try:\n pass\nexcept Exception:\n raise\n")
+    assert _unarmed_refusals(handlers, aliases) == set()
+    assert _try_is_refusal_armed(handlers, aliases)
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n pass\nexcept Exception:\n raise\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # A tuple omitting DirectCacheWriteRefused before a broad clause leaves that
+    # refusal class unarmed — the pin still reports it.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable, ValueError):\n raise\n"
+        "except Exception:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == {"DirectCacheWriteRefused"}
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # Broad-except ordering: a broad clause BEFORE the arm swallows the refusal.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept Exception:\n pass\n"
+        "except (CoordinationUnavailable, DirectCacheWriteRefused):\n raise\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # broad-except swallowing is still recognized as broad
+    for source in (
+        "try:\n pass\nexcept:\n pass\n",
+        "try:\n pass\nexcept Exception:\n pass\n",
+        "try:\n pass\nexcept (Exception, OSError):\n pass\n",
+        "try:\n pass\nexcept builtins.BaseException:\n pass\n",
+    ):
+        handlers, _ = _handlers(source)
+        assert _is_broad_handler(handlers[0]), source
+
+    handlers, _ = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n")
+    assert not _is_broad_handler(handlers[0])
+
+
+def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
+    """Negative control on the derived write-path pin: broad-except swallowing,
+    a tuple that omits either required refusal, a non-bare raise, and a broad
+    clause placed BEFORE the refusal arm are all reported; the `#17981` tuple
+    arm (and the two separate arms) are accepted."""
+    prefix = (
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n")
+    swallowing = ast.parse(
+        prefix + "    except Exception:\n        pass\n")
+    offenders, _ = _swallowing_write_path_handlers(swallowing)
+    assert offenders == ["caller:5"], offenders
+
+    # A tuple arm that omits DirectCacheWriteRefused does not arm the try; the
+    # broad clause still swallows the refusal, so the site is reported.
+    incomplete_tuple = ast.parse(
+        prefix + "    except (CoordinationUnavailable, ValueError):\n"
+        "        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(incomplete_tuple)[0] == ["caller:5"]
+
+    # Losing the CoordinationUnavailable arm re-opens the exact #18130 bug.
+    missing_coordination = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(missing_coordination)[0] == ["caller:5"]
+
+    # Catching the refusal without a bare `raise` does not arm the try either,
+    # with or without a following broad clause.
+    non_bare_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        pass\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(non_bare_raise)[0] == ["caller:5"]
+    refusal_only_swallow = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        pass\n")
+    assert _swallowing_write_path_handlers(refusal_only_swallow)[0] == ["caller:5"]
+
+    # `raise OtherError` replaces the exception instead of re-raising it.
+    wrong_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        raise RuntimeError('replaced')\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(wrong_raise)[0] == ["caller:5"]
+    refusal_only_wrong_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        raise RuntimeError('replaced')\n")
+    assert _swallowing_write_path_handlers(refusal_only_wrong_raise)[0] == [
+        "caller:5"]
+
+    # The raise must be REACHABLE and UNCONDITIONAL: a `break` before it exits
+    # the loop and swallows the refusal (the exact mutation that left the index
+    # DDL refused while `ensure_subscription_schema` set its schema flag).
+    unreachable_raise = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    for stmt in ('a', 'b'):\n"
+        "        try:\n"
+        "            writer(proj)\n"
+        "        except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "            break\n"
+        "            raise\n")
+    assert _swallowing_write_path_handlers(unreachable_raise)[0] == [
+        "caller:6"], _swallowing_write_path_handlers(unreachable_raise)
+
+    conditional_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        if flag:\n"
+        "            raise\n")
+    assert _swallowing_write_path_handlers(conditional_raise)[0] == ["caller:5"]
+
+    # A CONDITIONAL exit before the arm swallows the refusal on that path.
+    conditional_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        if flag:\n"
+        "            return\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(conditional_exit)[0] == ["caller:5"]
+
+    # `finally` exiting on the way out discards the in-flight refusal.
+    finally_return = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        try:\n"
+        "            raise\n"
+        "        finally:\n"
+        "            return\n")
+    assert _swallowing_write_path_handlers(finally_return)[0] == ["caller:5"]
+
+    nested_tuple_arm = ast.parse(
+        prefix + "    except ((CoordinationUnavailable, "
+        "DirectCacheWriteRefused), ValueError):\n        raise\n")
+    assert _swallowing_write_path_handlers(nested_tuple_arm)[0] == ["caller:5"]
+
+    # A superclass catcher swallows both refusals (`RuntimeError` is their MRO
+    # ancestor); a bare raise under it propagates them and is armed.
+    superclass_swallow = ast.parse(
+        prefix + "    except RuntimeError:\n        pass\n")
+    assert _swallowing_write_path_handlers(superclass_swallow)[0] == [
+        "caller:5"]
+    superclass_armed = ast.parse(
+        prefix + "    except RuntimeError:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(superclass_armed)[0] == []
+
+    # `except*` wraps a plain refusal in an ExceptionGroup and swallows it.
+    try_star_swallow = ast.parse(
+        prefix + "    except* Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(try_star_swallow)[0] == ["caller:5"]
+    # Even a bare `raise` in `except*` re-raises an ExceptionGroup (not the
+    # refusal class the upstream arms catch), so it never counts as an arm.
+    try_star_raise = ast.parse(
+        prefix + "    except* (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n")
+    assert _swallowing_write_path_handlers(try_star_raise)[0] == ["caller:5"]
+
+    # A try nested under a `with` can have its refusal suppressed on exit
+    # (`with contextlib.suppress(Exception): try: writer() except ...: raise`).
+    with_wrapped = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    with contextlib.suppress(Exception):\n"
+        "        try:\n"
+        "            writer(proj)\n"
+        "        except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "            raise\n")
+    assert _swallowing_write_path_handlers(with_wrapped)[0] == ["caller:6"]
+
+    # An assignment alias of a refusal class is resolved, so it cannot hide a
+    # swallow behind a local rename.
+    assign_alias = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "Refused = CoordinationUnavailable\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except Refused:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(assign_alias)[0] == ["caller:6"]
+
+    # An exception-GROUP clause does NOT catch a plain refusal, so an arm there
+    # lets the refusal fall through to the following swallowing clause.
+    group_arm_then_swallow = ast.parse(
+        prefix + "    except ExceptionGroup:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(group_arm_then_swallow)[0] == [
+        "caller:5"]
+    # ... and `object` is not a catchable exception class at all (`TypeError`).
+    object_arm_then_swallow = ast.parse(
+        prefix + "    except object:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(object_arm_then_swallow)[0] == [
+        "caller:5"]
+    # A handler type that is a NON-EXCEPTION builtin (`except object:`) raises
+    # `TypeError` while matching, replacing the refusal: it is never an arm and
+    # is always reported, even with no following broad clause.
+    for builtin_arm_src in ("    except object:\n        pass\n",
+                            "    except int:\n        raise\n",
+                            "    except type:\n        pass\n"):
+        builtin_clause = ast.parse(prefix + builtin_arm_src)
+        assert _swallowing_write_path_handlers(builtin_clause)[0] == [
+            "caller:5"], builtin_arm_src
+    # ... and through an alias of the builtin.
+    builtin_alias = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "R = object\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except R:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(builtin_alias)[0] == ["caller:6"]
+    # A group clause alone is NOT a swallow: the plain refusal propagates out.
+    group_swallow = ast.parse(
+        prefix + "    except ExceptionGroup:\n        pass\n")
+    assert _swallowing_write_path_handlers(group_swallow)[0] == []
+
+    # A suppressing context manager around the WRITE (inside an armed try, or
+    # with no try at all) swallows the refusal before/without the arm.
+    with_around_write = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n".rstrip() +
+        "\n" +
+        "def caller2(proj):\n"
+        "    try:\n"
+        "        with contextlib.suppress(Exception):\n"
+        "            writer(proj)\n"
+        "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(with_around_write)[0] == [
+        "caller2:10"]
+    with_around_write_no_try = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    with contextlib.suppress(Exception):\n"
+        "        writer(proj)\n")
+    assert _swallowing_write_path_handlers(with_around_write_no_try)[0] == [
+        "caller:6"]
+
+    # A broad clause BEFORE the arm swallows the refusal at runtime.
+    wrong_order = ast.parse(
+        prefix + "    except Exception:\n        pass\n"
+        "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n")
+    assert _swallowing_write_path_handlers(wrong_order)[0] == ["caller:5"]
+
+    # A broad clause that ITSELF unconditionally bare-raises propagates the
+    # refusal — it is an arm, not a swallow (the ancestor shape above agrees).
+    broad_bare_raise = ast.parse(
+        prefix + "    except Exception:\n        raise\n")
+    assert _swallowing_write_path_handlers(broad_bare_raise)[0] == []
+    # ... but a refusal catcher that swallows still shadows it.
+    shadowed_broad_arm = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        pass\n"
+        "    except Exception:\n        raise\n")
+    assert _swallowing_write_path_handlers(shadowed_broad_arm)[0] == [
+        "caller:5"]
+
+    # A `finally:` that EXITS discards the in-flight refusal one level up, so the
+    # try is a swallow even with a refusal arm in its handlers (and even with no
+    # handlers at all).
+    finally_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        return\n")
+    assert _swallowing_write_path_handlers(finally_exit)[0] == ["caller:5"]
+    finally_exit_no_handlers = ast.parse(
+        prefix + "    finally:\n        break\n")
+    assert _swallowing_write_path_handlers(finally_exit_no_handlers)[0] == [
+        "caller:5"]
+    # An exit hidden in a LOOP inside `finally:` still discards the refusal.
+    finally_loop_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        for x in y:\n            return\n")
+    assert _swallowing_write_path_handlers(finally_loop_exit)[0] == ["caller:5"]
+    # ... and one hidden in a nested try/except inside `finally:`.
+    finally_nested_try_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        try:\n            return\n"
+        "        except Exception:\n            pass\n")
+    assert _swallowing_write_path_handlers(finally_nested_try_exit)[0] == [
+        "caller:5"]
+    # ... and one in a loop's `else:` inside `finally:`.
+    finally_loop_else_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        for x in y:\n            pass\n"
+        "        else:\n            return\n")
+    assert _swallowing_write_path_handlers(finally_loop_else_exit)[0] == [
+        "caller:5"]
+    # A bare `raise` in `finally:` re-raises the in-flight refusal — armed.
+    finally_bare_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        raise\n")
+    assert _swallowing_write_path_handlers(finally_bare_raise)[0] == []
+
+    # A context manager suppressing the exception and a union-expression type
+    # (TypeError at matching time) swallow the refusal and are reported.
+    suppressed_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        with contextlib.suppress(Exception):\n            raise\n")
+    assert _swallowing_write_path_handlers(suppressed_raise)[0] == ["caller:5"]
+    union_swallow = ast.parse(
+        prefix + "    except (CoordinationUnavailable | "
+        "DirectCacheWriteRefused):\n        pass\n")
+    assert _swallowing_write_path_handlers(union_swallow)[0] == ["caller:5"]
+
+    armed = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n".rstrip() +
+        "\n    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(armed)[0] == []
+
+    armed_separate = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        raise\n"
+        "    except CoordinationUnavailable:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(armed_separate)[0] == []
+
+    armed_no_broad = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n".rstrip() + "\n")
+    assert _swallowing_write_path_handlers(armed_no_broad)[0] == []
+
+    armed_separate_no_broad = ast.parse(
+        prefix + "    except DirectCacheWriteRefused:\n        raise\n"
+        "    except CoordinationUnavailable:\n        raise\n")
+    assert _swallowing_write_path_handlers(armed_separate_no_broad)[0] == []
+
+    # Assignment aliases must resolve too: a shared tuple constant
+    # (`REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)`) or a
+    # plain `Refused = DirectCacheWriteRefused` used as `except REFUSALS:` would
+    # otherwise resolve to an unknown name and turn the whole pin off.
+    tuple_alias_swallow = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except REFUSALS:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(tuple_alias_swallow)[0] == ["caller:6"]
+
+    tuple_alias_armed = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except REFUSALS:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(tuple_alias_armed)[0] == []
+
+    single_alias_swallow = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    Refused = DirectCacheWriteRefused\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except Refused:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(single_alias_swallow)[0] == ["caller:6"]
+
+    # A module-level alias to an attribute spelling resolves through the attr.
+    attr_alias_swallow = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "Refused = projection.DirectCacheWriteRefused\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except Refused:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(attr_alias_swallow)[0] == [
+        "caller:6"]
+
+    # A TUPLE alias used as a tuple element (or chained inside a tuple) is a
+    # nested tuple at runtime — a TypeError at matching time — so it must be
+    # reported, never credited as an armed handler.
+    nested_tuple_alias = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "OUTER = (REFUSALS,)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except OUTER:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(nested_tuple_alias)[0] == [
+        "caller:7"]
+    nested_tuple_alias_literal = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except (REFUSALS,):\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(nested_tuple_alias_literal)[0] == [
+        "caller:6"]
+
+
+    # Alias shapes the resolver cannot name statically FAIL CLOSED instead of
+    # resolving to "unrelated class" and turning the pin off: a call RHS, a
+    # tuple-unpacking target, a walrus binding, and an attribute assignment.
+    for label, alias_src, exc_name in (
+        ("call-rhs", "REFUSALS = tuple([CoordinationUnavailable, "
+                     "DirectCacheWriteRefused])\n", "REFUSALS"),
+        ("unpack", "COORD, DIRECT = CoordinationUnavailable, "
+                   "DirectCacheWriteRefused\n", "COORD"),
+        ("walrus", "(Refused := DirectCacheWriteRefused)\n", "Refused"),
+        ("attr-assign", "E = object(); E.REFUSALS = (CoordinationUnavailable, "
+                        "DirectCacheWriteRefused)\n", "E.REFUSALS"),
+        ("aug-assign", "R = (); R += (CoordinationUnavailable, "
+                       "DirectCacheWriteRefused)\n", "R"),
+        ("for-target", "for R in (CoordinationUnavailable, "
+                       "DirectCacheWriteRefused): pass\n", "R"),
+        ("with-target", "with ctx() as R: pass\n", "R"),
+        ("comprehension", "[R for R in (CoordinationUnavailable, "
+                          "DirectCacheWriteRefused)]\n", "R"),
+        ("match-mapping", "match v:\n    case {**R}:\n        pass\n", "R"),
+        ("param", "def helper(R): pass\n", "R"),
+    ):
+        source = (
+            "def _run(proj, cypher): pass\n"
+            "def writer(proj):\n"
+            "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+            + alias_src +
+            "def caller(proj):\n"
+            "    try:\n"
+            "        writer(proj)\n"
+            f"    except {exc_name}:\n"
+            "        pass\n")
+        try_line = next(
+            n.lineno for n in ast.walk(ast.parse(source))
+            if isinstance(n, ast.Try))
+        assert _swallowing_write_path_handlers(ast.parse(source))[0] == [
+            f"caller:{try_line}"], label
+        # ... and a bare raise under that same opaque clause is still armed.
+        assert source.endswith("        pass\n"), label
+        armed_source = source[: -len("        pass\n")] + "        raise\n"
+        assert _swallowing_write_path_handlers(ast.parse(armed_source))[0] == [], \
+            label
+
+    # A renamed non-exception builtin import (`from builtins import object as
+    # O`) is a matching-time TypeError, never an arm — directly or inside a
+    # mixed refusal tuple; and an imported module binding is not a class either.
+    imported_nonclass_prefix = (
+        "from builtins import object as O\n" + prefix)
+    for handler_src in (
+        "    except O:\n        raise\n",
+        "    except (CoordinationUnavailable, DirectCacheWriteRefused, O):\n"
+        "        raise\n",
+    ):
+        imported_nonclass = ast.parse(imported_nonclass_prefix + handler_src)
+        assert _swallowing_write_path_handlers(imported_nonclass)[0] == [
+            "caller:6"], handler_src
+    shadowed_broad = ast.parse(
+        "from builtins import object as Exception\n" + prefix
+        + "    except Exception:\n        raise\n")
+    assert _swallowing_write_path_handlers(shadowed_broad)[0] == ["caller:6"]
+    imported_module = ast.parse(
+        "import R\n" + prefix + "    except R:\n        raise\n")
+    assert _swallowing_write_path_handlers(imported_module)[0] == ["caller:6"]
+
+    # An opaque alias used as a TUPLE ELEMENT (`except (R,)`) is a nested
+    # tuple at runtime, so it must not arm — while the direct `except R: raise`
+    # positive control above stays accepted.
+    opaque_tuple_element = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "R = tuple([CoordinationUnavailable, DirectCacheWriteRefused])\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except (R,):\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(opaque_tuple_element)[0] == [
+        "caller:6"]
+
+    # A LIST RHS is never a valid exception type at matching time (TypeError):
+    # it must not arm, whether used directly or through a chain.
+    list_rhs = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "R = [CoordinationUnavailable, DirectCacheWriteRefused]\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except R:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(list_rhs)[0] == ["caller:6"]
+
+    # A literal RHS (`R = None`) is KNOWN to be a non-class: `except R:` raises
+    # `TypeError` while matching, so it must never arm a try — a call RHS
+    # (`tuple([...])`) stays armable above because it can still return a class.
+    for literal in ("None", "42", "'x'", "{}"):
+        literal_alias = ast.parse(
+            "def _run(proj, cypher): pass\n"
+            "def writer(proj):\n"
+            "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+            f"R = {literal}\n"
+            "def caller(proj):\n"
+            "    try:\n"
+            "        writer(proj)\n"
+            "    except R:\n"
+            "        raise\n")
+        assert _swallowing_write_path_handlers(literal_alias)[0] == [
+            "caller:6"], literal
+
+    # A COMPOSITE RHS whose member is a known non-class (`R = (A, None)`, a
+    # list, a union expression) is the same TypeError as the literal case, not
+    # an opaque-but-armable call.
+    for composite in ("(DirectCacheWriteRefused, None)",
+                      "[DirectCacheWriteRefused, None]", "[1]", "(1,)",
+                      "'a' + 'b'", "1 + 1", "-1", "not flag",
+                      "CoordinationUnavailable | DirectCacheWriteRefused"):
+        composite_alias = ast.parse(
+            "def _run(proj, cypher): pass\n"
+            "def writer(proj):\n"
+            "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+            f"R = {composite}\n"
+            "def caller(proj):\n"
+            "    try:\n"
+            "        writer(proj)\n"
+            "    except R:\n"
+            "        raise\n")
+        assert _swallowing_write_path_handlers(composite_alias)[0] == [
+            "caller:6"], composite
+
+    # A writer whose mutating statement comes from an INTERPOLATION must stay
+    # in the write path: an unrenderable f-string is unknowable, not read-only.
+    interpolated_writer = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj, update_clause):\n"
+        "    _run(proj, f'MATCH (s:ContextSubscription) {update_clause}')\n"
+        "def caller(proj, update_clause):\n"
+        "    try:\n"
+        "        writer(proj, update_clause)\n"
+        "    except Exception:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(interpolated_writer)[0] == [
+        "caller:5"]
+
+    # The DERIVED write-path set fails closed: every declared writer is in it,
+    # an unrenderable local-variable interpolation stays in it (fail-closed),
+    # and a module-constant f-string still renders as the read it is.
+    write_path = _write_path_functions(_module_tree())
+    assert write_path >= _EXERCISED_WRITERS, sorted(write_path)
+    assert "count_subscriptions" in write_path
+    assert "_due_subscriptions" not in write_path, sorted(write_path)
+
+    # Alternating aliases must CONVERGE (union-only fixed point); a
+    # last-write-wins loop would spin forever and hang CI instead of failing.
+    alternating = ast.parse(
+        "Refused = DirectCacheWriteRefused\n"
+        "Refused = CoordinationUnavailable\n")
+    assert _refusal_aliases(alternating)["Refused"] == _REQUIRED_REFUSALS
+
 # ── the never-raises CONTRACT statements name their one exception ──────────
 
 HOSTED_API = Path(__file__).resolve().parent.parent / "tortoise" / "hosted_api.py"
 
 #: Every place a caller READS this lane's best-effort contract, `(module, function)`.
-#: `dispatch_pending` now has exactly ONE exception (§17.1 refusal), so each of
-#: these statements must name it: a reader who trusts an unconditional
-#: "never raises" adds a call site with no refusal arm, which is the drift the
-#: `#9233` raise path exists to remove (review round 5 — the sweep pass kept the
-#: stale "the same best-effort one `dispatch_pending` keeps").
+#: `dispatch_pending` now has ONE exception CLASS (the write-guard refusal and
+#: the shared-coordination refusal), so each of these statements must name both:
+#: a reader who trusts an unconditional "never raises" adds a call site with no
+#: refusal arm, which is the drift the `#9233` raise path exists to remove (review
+#: round 5 — the sweep pass kept the stale "the same best-effort one
+#: `dispatch_pending` keeps").
 _NEVER_RAISES_CONTRACT_SITES = (
     ("webhook_delivery", "dispatch_pending"),
     ("webhook_delivery", "_status_code"),
@@ -1087,10 +2713,8 @@ _CONTRACT_POINTERS = ("best-effort",)
 
 _CONTRACT_PHRASES = _UNCONDITIONAL_CONTRACT_PHRASES + _CONTRACT_POINTERS
 
-#: The carve-out tokens: the lane (whitespace-tolerant — `§ 17.1` is the same
-#: claim) and the exception's own name.
-_CARVE_OUT_17_1_RE = re.compile(r"§\s*17\s*\.\s*1")
-_CARVE_OUT_TOKENS = ("directcachewriterefused",)
+#: The carve-out tokens: BOTH refusal classes that propagate out of the store.
+_CARVE_OUT_TOKENS = ("directcachewriterefused", "coordinationunavailable")
 
 
 def _paragraphs(doc: str) -> list[str]:
@@ -1113,8 +2737,8 @@ def _is_unconditional_contract_paragraph(paragraph: str) -> bool:
 
 
 def _states_carve_out(paragraph: str) -> bool:
-    return (bool(_CARVE_OUT_17_1_RE.search(paragraph))
-            or _has_any_phrase(paragraph, _CARVE_OUT_TOKENS))
+    lowered = paragraph.lower().replace("\u2019", "'")
+    return all(token in lowered for token in _CARVE_OUT_TOKENS)
 
 
 def _missing_carve_out(doc: str) -> bool:
@@ -1161,8 +2785,13 @@ def test_the_contract_pin_reads_paragraphs_not_the_whole_docstring():
     # (a) the pre-fix SHAPE: claim stated, carve-out only in a NEIGHBOUR
     neighbour = (
         "Push pending events. NEVER raises.\n\n"
-        "See the module header for the §17.1 write-lane declaration.\n")
+        "See the module header for the §17.1 write-lane declaration: a\n"
+        "DirectCacheWriteRefused or CoordinationUnavailable refusal propagates.\n")
     assert _is_unconditional_contract_paragraph(_paragraphs(neighbour)[0])
+    assert _states_carve_out(neighbour), (
+        "the neighbouring paragraph names BOTH refusals, so a whole-document "
+        "search treats the doc as caveated — only then does this fixture "
+        "distinguish paragraph scope")
     assert _missing_carve_out(neighbour), (
         "a carve-out in a neighbouring paragraph must not satisfy the pin")
 
@@ -1170,26 +2799,42 @@ def test_the_contract_pin_reads_paragraphs_not_the_whole_docstring():
     #     must have been a live case (it carries a strong phrase of its own)
     reword = (
         "This pass contains every delivery and graph failure per graph, including\n"
-        "a §17.1 ``DirectCacheWriteRefused`` from the dispatch, so the loop\n"
-        "cannot escape it.\n")
+        "a §17.1 ``DirectCacheWriteRefused`` and a shared-lease\n"
+        "``CoordinationUnavailable`` from the dispatch, so the loop cannot escape it.\n")
     assert _is_unconditional_contract_paragraph(reword), (
         "the reword case carries no unconditional contract phrase, so it can "
         "only pass through the nothing-stated branch — it would not prove the "
         "checker accepts a reword")
     assert not _missing_carve_out(reword), (
-        "a correct reword that names the refusal in the same paragraph must pass")
+        "a correct reword that names the refusals in the same paragraph must pass")
     assert _missing_carve_out(
-        reword.replace("§17.1 ", "").replace("DirectCacheWriteRefused", "it")), (
+        reword.replace("§17.1 ", "").replace(
+            "DirectCacheWriteRefused", "it").replace(
+            "CoordinationUnavailable", "it")), (
         "the same reword with its carve-out stripped must RED — otherwise the "
         "case above passes for the wrong reason")
+    assert _missing_carve_out(
+        reword.replace("§17.1 ", "").replace(
+            "CoordinationUnavailable", "it")), (
+        "naming only DirectCacheWriteRefused must RED — both refusal classes "
+        "propagate out of the store")
+    assert _missing_carve_out(
+        reword.replace("§17.1 ", "").replace(
+            "DirectCacheWriteRefused", "it")), (
+        "naming only CoordinationUnavailable must RED — both refusal classes "
+        "propagate out of the store")
 
     # (c) a strong claim in ONE paragraph and the carve-out in another (the
     #     residual hole `any()` left open) — must red even though a contract
     #     paragraph does name the refusal
     elsewhere = (
         "Never raises for a subscriber or transport failure.\n\n"
-        "Best-effort containment: a §17.1 ``DirectCacheWriteRefused`` propagates\n"
-        "out of the store, per graph.\n")
+        "Best-effort containment: a §17.1 ``DirectCacheWriteRefused`` or\n"
+        "shared-lease ``CoordinationUnavailable`` propagates out of the store,\n"
+        "per graph.\n")
+    assert _states_carve_out(elsewhere), (
+        "the neighbouring paragraph names BOTH refusals so a whole-document "
+        "search would call this doc caveated")
     assert _missing_carve_out(elsewhere), (
         "an unconditional claim whose carve-out lives in a DIFFERENT paragraph "
         "must red — that is the hole `any()` left open")
@@ -1244,8 +2889,9 @@ def test_every_never_raises_contract_statement_names_the_refusal_carve_out():
 
     assert not offenders, (
         "these statements assert an unconditional never-raises contract while "
-        "`dispatch_pending` re-raises `DirectCacheWriteRefused`: "
-        f"{offenders} — name the §17.1 refusal as the ONE exception"
+        "`dispatch_pending` re-raises `DirectCacheWriteRefused` and "
+        "`CoordinationUnavailable`: "
+        f"{offenders} — name BOTH refusal classes as the ONE exception class"
     )
 
 
