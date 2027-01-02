@@ -77,9 +77,12 @@ test("exposes the allowlist twin and does nothing on an organic landing", () => 
 });
 
 test("paid visitor: incoming UTMs win over hardcoded CTA utm_* and ref survives", () => {
+  // The legacy CTA's campaign/medium differ from the landing's on purpose: with
+  // identical values a forwarder that skipped utm_campaign/utm_medium would
+  // still satisfy the assertions below by leaving the hardcoded value in place.
   const cta =
     "https://app.premiselabs.co/auth?utm_source=blog&utm_medium=article" +
-    "&utm_campaign=paid_harness_exp1&utm_content=ptr_blog_cta_bottom" +
+    "&utm_campaign=blog_cta_legacy&utm_content=ptr_blog_cta_bottom" +
     "&ref=ptr_blog_cta_bottom";
   const { anchors } = load(PAID_PAGE, [makeAnchor(cta)]);
   const href = anchors[0].getAttribute("href");

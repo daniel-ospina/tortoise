@@ -13323,6 +13323,14 @@ surfaces:
   # is right above.
   - test_runtime_urls_are_canonical.py  # #11767: dual-registered api + core + onboarding — measured: abuse.py-only → ['core'], SKILL.md-only → ['onboarding'], email_notify.py-only → ['api']
   - test_website_static.py
+  # #18056: the cookie-less UTM forwarder (`website/assets/utm-forward.js`) and the
+  # four marketing pages + blog SSR head that load it. `website/docs.html` and
+  # `website/functions/blog/[[path]].ts` are `onboarding` SOURCE_PATTERNS, and a
+  # named-surface match REPLACES the `core` fallback — so without this row a
+  # docs-page-only diff can drop the forwarder script and select `onboarding`
+  # without running the guard that detects the deletion (the #1349/#2938
+  # silent-drop class).
+  - test_18056_utm_forward.py
   # #14948 (wave 2): the crawler surface — `/sitemap.xml` is an INDEX on its own host, and the
   # served ⇄ advertised sitemap graph is closed in both directions (#11615 = a 404 at the
   # conventional entry point; #11623 = an index naming children on other subdomains, which the

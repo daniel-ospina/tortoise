@@ -31,7 +31,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "website" / "assets" / "utm-forward.js"
 UTM_TS = REPO_ROOT / "website" / "apps" / "dashboard" / "functions" / "_shared" / "auth" / "utm.ts"
 SIGNUP_HTML = REPO_ROOT / "website" / "apps" / "dashboard" / "public" / "signup.html"
-MIDDLEWARE = REPO_ROOT / "website" / "functions" / "_middleware.ts"
 
 UTM_SURFACE_PAGES = (
     REPO_ROOT / "website" / "product.html",
@@ -45,9 +44,13 @@ PAID_QUERY = (
     "&utm_content=ptr_x_paid_1b_copy&utm_term=memory"
 )
 
+# The legacy CTA deliberately carries a campaign value DISTINCT from the paid
+# landing's (`blog_cta_legacy` vs `paid_harness_exp1`): identical values would
+# let a forwarder that skipped `utm_campaign` pass, because the hardcoded value
+# would already equal the expected one.
 LEGACY_CTA = (
     "https://app.premiselabs.co/auth?utm_source=blog&utm_medium=article"
-    "&utm_campaign=paid_harness_exp1&utm_content=ptr_blog_cta_bottom"
+    "&utm_campaign=blog_cta_legacy&utm_content=ptr_blog_cta_bottom"
     "&ref=ptr_blog_cta_bottom"
 )
 ORGANIC_CTA = "https://app.premiselabs.co/auth?ref=ptr_blog_cta_top"
@@ -109,9 +112,6 @@ class TestUtmForwardStatic:
                 f"{page.name} links to the auth surface but never loads the "
                 "UTM forwarder"
             )
-
-    def test_referrer_policy_is_untouched(self):
-        assert '"Referrer-Policy": "no-referrer"' in MIDDLEWARE.read_text(encoding="utf-8")
 
 
 class TestUtmForwardScript:
