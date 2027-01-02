@@ -359,15 +359,76 @@ def test_a_missing_name_degrades_silently_for_a_forward_migration(tmp_path: Path
 
 def test_selfhost_smoke_container_can_be_reaped():
     workflow = yaml.safe_load(_SELFHOST.read_text(encoding="utf-8"))
-    commands = [
-        line.strip()
-        for step in workflow["jobs"]["smoke"]["steps"]
-        for line in step.get("run", "").replace("\\\n", " ").splitlines()
+    value_flags = {
+        "-e", "--env", "-p", "--publish", "--name", "--label", "-l",
+        "-v", "--volume", "--network", "--entrypoint", "-w", "--workdir",
+        "-u", "--user", "--restart", "--env-file", "--mount", "--add-host",
+        "--platform", "--pull",
+    }
+    docker_runs: list[tuple[list[list[str]], int]] = []
+    for step in workflow["jobs"]["smoke"]["steps"]:
+        run_script = step.get("run")
+        if not run_script:
+            continue
+        joined = re.sub(r"\\\r?\n", " ", run_script)
+        step_tokens = [
+            tokens
+            for raw_line in joined.splitlines()
+            if (tokens := shlex.split(raw_line, comments=True))
+        ]
+        for idx, tokens in enumerate(step_tokens):
+            if tokens[:2] == ["docker", "run"]:
+                docker_runs.append((step_tokens, idx))
+    assert len(docker_runs) == 1, f"expected 1 docker run in smoke job, got {len(docker_runs)}"
+    step_tokens, run_idx = docker_runs[0]
+    name_assignments = [
+        tokens
+        for tokens in step_tokens[:run_idx]
+        if tokens and tokens[0].startswith("NAME=")
     ]
-    assert 'NAME="tortoise-ci-smoke-$GITHUB_RUN_ID"' in commands
-    docker_run, = (
-        shlex.split(line) for line in commands if line.startswith("docker run -d ")
+    assert name_assignments, "expected NAME assignment before docker run in smoke step"
+    assert name_assignments[-1] == ["NAME=tortoise-ci-smoke-$GITHUB_RUN_ID"]
+
+    args = step_tokens[run_idx][2:]
+    has_rm = False
+    labels: list[str] = []
+    names: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if not tok.startswith("-"):
+            break
+        if tok == "--rm":
+            has_rm = True
+            i += 1
+        elif tok in ("--label", "-l"):
+            assert i + 1 < len(args), f"missing value for {tok}"
+            labels.append(args[i + 1])
+            i += 2
+        elif tok.startswith("--label="):
+            labels.append(tok.split("=", 1)[1])
+            i += 1
+        elif tok == "--name":
+            assert i + 1 < len(args), "missing value for --name"
+            names.append(args[i + 1])
+            i += 2
+        elif tok.startswith("--name="):
+            names.append(tok.split("=", 1)[1])
+            i += 1
+        elif tok in value_flags:
+            i += 2
+        else:
+            i += 1
+    assert i < len(args) and args[i] == "$IMG", (
+        f"expected $IMG positional image argument after docker run flags, got {args[i:]!r}"
     )
-    assert "--rm" in docker_run
-    assert "--label" in docker_run
-    assert docker_run[docker_run.index("--label") + 1] == "tortoise-ci-smoke=1"
+    assert has_rm, "smoke docker run must pass --rm before the image argument"
+    assert "tortoise-ci-smoke=1" in labels, (
+        f"smoke docker run must pass --label tortoise-ci-smoke=1 before $IMG, got {labels!r}"
+    )
+    assert names == ["$NAME"], (
+        f'smoke docker run must pass --name "$NAME" before $IMG, got {names!r}'
+    )
