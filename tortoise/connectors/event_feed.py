@@ -1273,28 +1273,57 @@ def build_connector_event_worker(cp: Any, *, sdk: Any = None,
     """Construct a durable worker with the built-in provider adapters.
 
     The GitHub and Trello adapters are registered under their connector source
-    types; each resolves its target scope from the connector row, so one
-    adapter serves all tenants. Additional provider adapters (Linear/Slack)
-    plug in through ``adapters`` without touching the shared path.
+    types, and the Google Drive document adapter under ``google_drive``; each
+    resolves its target scope from the connector row, so one adapter serves all
+    tenants. Additional provider adapters (Linear/Slack) plug in through
+    ``adapters`` without touching the shared path. Google Drive items use the
+    document admission door (``_ingest_document_text``) supplied beside the
+    default item admission.
     """
     from tortoise.connectors.github import GitHubConnector
+    from tortoise.connectors.google_drive import (
+        GoogleDriveConnector,
+        _sweep_out_of_scope_drive_claims,
+        admit_google_drive_items,
+    )
     from tortoise.connectors.notion import NotionSyncAdapter
     from tortoise.connectors.sync_worker import ConnectorSyncWorker
     from tortoise.connectors.trello import TrelloConnector
 
     # `github` implements the event-feed adapter (poll_events); `notion`
-    # (#18082) implements the item sync adapter (poll -> SyncBatch of
-    # provenance-backed ConnectorSyncItems). The worker branches per adapter
-    # on poll_events, so both ride the same queue/lease/cursor seam.
+    # (#18082) and `google_drive` (#18051) implement item sync adapters
+    # (poll -> SyncBatch of provenance-backed ConnectorSyncItems). The worker
+    # branches per adapter on poll_events, so all ride the same queue/lease/
+    # cursor seam.
     merged: dict[str, Any] = {
         "github": GitHubConnector(),
         "notion": NotionSyncAdapter(),
+        "google_drive": GoogleDriveConnector(),
         # #18052: Trello cards mirror into core:WorkItem via poll_events.
         "trello": TrelloConnector(),
     }
     if adapters:
         merged.update(adapters)
-    return ConnectorSyncWorker(
+    admit_by_source = dict(worker_kwargs.pop("admit_items_by_source", None) or {})
+    sweep_by_source = dict(
+        worker_kwargs.pop("admit_sweep_by_source", None) or {})
+    holder: dict[str, Any] = {}
+
+    def _admit_google_drive(job, connector, items):
+        return admit_google_drive_items(holder["worker"], job, connector, items)
+
+    def _sweep_google_drive(job, connector):
+        worker = holder["worker"]
+        sdk_instance = worker._sdk_for(connector)
+        return _sweep_out_of_scope_drive_claims(
+            worker, connector, sdk_instance)
+
+    admit_by_source.setdefault("google_drive", _admit_google_drive)
+    sweep_by_source.setdefault("google_drive", _sweep_google_drive)
+    worker = ConnectorSyncWorker(
         cp, sdk=sdk, sdk_factory=sdk_factory, adapters=merged,
-        **worker_kwargs,
+        admit_items_by_source=admit_by_source,
+        admit_sweep_by_source=sweep_by_source, **worker_kwargs,
     )
+    holder["worker"] = worker
+    return worker

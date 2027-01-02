@@ -81,20 +81,17 @@ connectors:
       supabase_key: ""   # Set SUPABASE_SERVICE_KEY env var (#324)
 
   # ── #14907: tiles the dashboard grid was missing ──────────────────────────
-  # `asana` and `google_drive` have NO connector module yet: they are the
-  # dashboard's "coming soon" tiles, and their entry HERE is what makes a
-  # "Register interest" click recordable at all —
+  # `asana` has NO connector module yet: it is the dashboard's "coming soon"
+  # tile, and its entry HERE is what makes a "Register interest" click real —
   # `tortoise.demand.demand_tile_inventory()` is DEMAND_DECLARED_TILES plus
-  # every key in this file, and a key that is in neither is silently dropped by
-  # the write path (the shape tests/test_integrations_grid_inventory.py exists
-  # to catch).
+  # every key in this file, and a key in neither is silently dropped by the
+  # write path (the shape tests/test_integrations_grid_inventory.py exists to
+  # catch).
   #
   # `active: false` is load-bearing: `tortoise.connector_loader` skips an
   # inactive entry BEFORE importing it, so naming a module that does not exist
-  # is inert. Flipping one of these to `active: true` while shipping only a TILE
-  # (no module) would fail loudly at load, which is the right failure — the
-  # entry records demand, it does not claim a connector.
-  #
+  # is inert. `google_drive` is a real active connector (#18051); its OAuth is
+  # read-only (drive.readonly) and its scope is explicit/fail-closed.
   # `notion` (#18082) now names a real module/class but stays `active: false`
   # by default: token-first enablement (NOTION_API_KEY), activated per
   # environment rather than on every self-host boot.
@@ -107,10 +104,20 @@ connectors:
 
   google_drive:
     name: "Google Drive Documents"
-    module: ""
-    class: ""
-    active: false
-    config: {}
+    module: "tortoise.connectors.google_drive"
+    class: "GoogleDriveConnector"
+    active: true
+    config:
+      # #18051: read-only Drive connector. Scope is explicit (fail-closed):
+      # set folder_ids, file_ids, or all_files: true before the first sync.
+      folder_ids: []
+      file_ids: []
+      exclude_file_ids: []
+      all_files: false
+      include_shared_drives: false
+      max_files_per_sync: 25
+      max_file_bytes: 10000000
+      max_text_bytes: 100000
 
   notion:
     name: "Notion Pages & Databases"

@@ -2047,7 +2047,8 @@ def _project_spec_reading_event(
 
     ws: list[Any] = []
     rs: list[Any] = []
-    with _strict_write_scope(ws, rs):
+    with _strict_write_scope(ws, rs), getattr(
+            sdk, "_connector_ownership_write_scope", contextlib.nullcontext)():
         event = sdk._create_event(
             f"{spec.indicator_slug} reading",
             "measurement",
@@ -3081,7 +3082,9 @@ class AnalyticFeedConnector:
         if fencing_rev > 0 or hasattr(self.sdk, "_fenced_create_event"):
             if not hasattr(self.sdk, "_fenced_create_event"):
                 raise RuntimeError("sdk lacks _fenced_create_event for fenced analytic write")
-            with _strict_write_scope(ws, rs):
+            with _strict_write_scope(ws, rs), getattr(
+                    self.sdk, "_connector_ownership_write_scope",
+                    contextlib.nullcontext)():
                 event = self.sdk._fenced_create_event(
                     f"{reading.indicator_slug} reading",
                     "measurement",
@@ -3094,7 +3097,9 @@ class AnalyticFeedConnector:
                     **props,
                 )
         else:
-            with _strict_write_scope(ws, rs):
+            with _strict_write_scope(ws, rs), getattr(
+                    self.sdk, "_connector_ownership_write_scope",
+                    contextlib.nullcontext)():
                 event = self.sdk._create_event(
                     f"{reading.indicator_slug} reading",
                     "measurement",

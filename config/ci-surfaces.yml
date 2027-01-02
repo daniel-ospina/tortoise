@@ -2841,6 +2841,10 @@ surfaces:
   # #1349/#2938 silent-drop class), and the file would red
   # `tools/ci_selection.py --integrity` as unclassified.
   - test_connector_oauth_flow.py
+  # #18051: Google Drive connector — drives the OAuth start/callback routes in
+  # `tortoise/hosted_api.py` + the connector/sync-worker seam (run in `core`
+  # too for a connectors-only diff; both surfaces select this file's targets).
+  - test_google_drive_connector.py
   # #16575: provider-neutral analytic-feed base (registration, staging, atomic
   # prefix/generation commit RPC, Ontology §3.2 append-and-retire, checked write
   # outcomes, and five-surface non-resurrecting erasure).
@@ -9340,6 +9344,9 @@ surfaces:
   - test_3516_client_captured_at.py
   - test_connector_loader.py
   - test_connector_secrets.py
+  # #18051: Google Drive connector (core fallback — the connector and sync
+  # worker modules fall through to `core`; `api` covers the OAuth routes).
+  - test_google_drive_connector.py
   # #2639 (epic #17497): the durable connector sync worker — registered here
   # because `tortoise/connectors/sync_worker.py` falls through to `core`; the
   # `api` row covers the queue RPC helpers in `tortoise/supabase_control.py`.
@@ -15817,6 +15824,7 @@ durations:
   test_17491_stage1_nli_triage_funnel.py: 2.0  # new in #17491, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_onboarding_attribution.py: 2.0  # new in #17595, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_connector_event_feed.py: 2.0  # new in #7881, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_google_drive_connector.py: 2.0  # new in #18051, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_17493_out_of_order_backfill_reconciliation.py: 2.0  # new in #17493, DEFAULT_FAST_WEIGHT until a push-to-main junit sweep
   test_connector_sync_worker.py: 2.0  # new in #2639, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11935_capstone_prereg_contract.py: 0.2  # new in #11935 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core` + `tier1` registrations above put the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is hermetic: the pre-registration bundle read + sha256, the ordering gate over three temp git repos and one `--depth=1` clone, the verdict renderer/parser/checker rules and the entry-point guard — `tools/ci_timing.py --refresh-durations` replaces this from the first push-to-main junit sweep that includes the file. ⛔ No local seconds figure and no case count are quoted on purpose — ci-timing junit-census+top-15 2026-12-27 (run 52137417564): census-corroborated; was 1.3

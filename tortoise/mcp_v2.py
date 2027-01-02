@@ -1680,23 +1680,39 @@ def configure_workspace_source(source: str = "github",
                 "auth_url": None, "elicitation": "none",
             }
         url = None
-        try:
-            from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_graph_id, _current_org_id
-            from tortoise.sense_making import build_workspace_url
-            hosted = bool(_current_org_id.get() and _current_org_id.get() != SELFHOST_ORG_ID)
-            base = build_workspace_url("data-model", graph_id=_current_graph_id.get(), hosted=hosted)
-            if base:
-                # build_workspace_url already carries a query string when it
-                # encoded a graph id — a second '?' would truncate the second
-                # parameter.
-                separator = "&" if "?" in base else "?"
-                url = base.rstrip("/") + f"{separator}connect={src}"
-        except Exception:
-            url = None
+        oauth_state = None
+        if src in ("drive", "google_drive", "gdrive") and act in ("connect", "configure"):
+            m._reject_graph_bound_mcp_org_surface("google drive connect")
+            try:
+                from tortoise.hosted_api import start_google_drive_oauth
+                from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_org_id
+                org_id = _current_org_id.get()
+                if org_id and org_id != SELFHOST_ORG_ID:
+                    started = start_google_drive_oauth(org_id)
+                    url = started.get("auth_url")
+                    oauth_state = started.get("state")
+            except Exception:
+                url = None
+        if not url:
+            try:
+                from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_graph_id, _current_org_id
+                from tortoise.sense_making import build_workspace_url
+                hosted = bool(_current_org_id.get() and _current_org_id.get() != SELFHOST_ORG_ID)
+                base = build_workspace_url("data-model", graph_id=_current_graph_id.get(), hosted=hosted)
+                if base:
+                    # build_workspace_url already carries a query string when it
+                    # encoded a graph id — a second '?' would truncate the second
+                    # parameter.
+                    separator = "&" if "?" in base else "?"
+                    url = base.rstrip("/") + f"{separator}connect={src}"
+            except Exception:
+                url = None
         msg = f"Connect {src} in the workspace UI — credentials never pass through the model."
         out = {"source": src, "action": act, "requires_user": True,
                "message": msg, "auth_url": url,
                "elicitation": "clickable-url"}
+        if oauth_state:
+            out["state"] = oauth_state
         if ctx is not None and url:
             out["elicitation_result"] = _emit_url_mode_elicitation_sync(ctx, msg, url)
             if out["elicitation_result"].startswith("url-mode"):

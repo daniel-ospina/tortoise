@@ -1768,28 +1768,29 @@ def test_17669_alias_adoption_leaves_a_later_exact_journal_mint_keyless(sdk):
 @pytest.mark.parametrize("same_owner", [False, True])
 @pytest.mark.parametrize("in_bundle", [False, True])
 def test_17669_alias_key_adoption_respects_connector_ownership(sdk, same_owner, in_bundle):
-    alias = "Retry ceiling for external requests stays under half a minute"
-    owner = {"connectorId": "feed", "externalCoordinate": "doc-1"} if same_owner else {}
-    holder = {"kind": "observation", "content": "We cap API retry backoff at 30 seconds",
-              "aliases": [alias], **owner}
-    if not in_bundle:
-        holder = sdk._create_point(**holder)
-    retired = "The strawberry harvest is delayed"
-    sdk._create_point("observation", retired, status="retracted")
-    bundle = {"points": [
-        *([holder] if in_bundle else []),
-        {"content": alias, "props": {"pointKind": "observation"}, "key": "fresh",
-         "sourceUrl": "https://example.com", **owner},
-        {"kind": "observation", "content": retired, "key": "fresh"},
-    ]}
-    if same_owner:
-        result = sdk._ingest(bundle, promotion_policy="auto")
-        ids = result["ids"]["points"]
-        assert ids[-2] == ids[-1] == (ids[0] if in_bundle else holder["id"])
-    else:
-        with pytest.raises(BundleValidationError, match="terminal point"):
-            sdk._ingest(bundle, promotion_policy="auto")
-        assert not _points_with_key(sdk, "fresh")
+    with sdk._connector_ownership_write_scope():
+        alias = "Retry ceiling for external requests stays under half a minute"
+        owner = {"connectorId": "feed", "externalCoordinate": "doc-1"} if same_owner else {}
+        holder = {"kind": "observation", "content": "We cap API retry backoff at 30 seconds",
+                  "aliases": [alias], **owner}
+        if not in_bundle:
+            holder = sdk._create_point(**holder)
+        retired = "The strawberry harvest is delayed"
+        sdk._create_point("observation", retired, status="retracted")
+        bundle = {"points": [
+            *([holder] if in_bundle else []),
+            {"content": alias, "props": {"pointKind": "observation"}, "key": "fresh",
+             "sourceUrl": "https://example.com", **owner},
+            {"kind": "observation", "content": retired, "key": "fresh"},
+        ]}
+        if same_owner:
+            result = sdk._ingest(bundle, promotion_policy="auto")
+            ids = result["ids"]["points"]
+            assert ids[-2] == ids[-1] == (ids[0] if in_bundle else holder["id"])
+        else:
+            with pytest.raises(BundleValidationError, match="terminal point"):
+                sdk._ingest(bundle, promotion_policy="auto")
+            assert not _points_with_key(sdk, "fresh")
 
 
 def test_17669_scoped_replay_cannot_fold_on_an_unprovenanced_alias(sdk):
