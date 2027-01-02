@@ -21,9 +21,9 @@ MCP_URL = "https://api.premiselabs.co/mcp"
 
 PROJECT_HARNESSES = {
     "gemini": ".gemini/settings.json",
-    # `.devin/mcp_config.local.json` is the documented local override and the
-    # scope `devin mcp add` writes by default; it is the most specific layer.
-    "windsurf": ".devin/mcp_config.local.json",
+    # `--scope project` on a fresh repo creates the SHARED project file; the
+    # local override is only written when it already exists (it shadows shared).
+    "windsurf": ".devin/mcp_config.json",
     "opencode": "opencode.jsonc",
     "kiro": ".kiro/settings/mcp.json",
     "kilocode": "kilo.jsonc",
@@ -486,6 +486,30 @@ def test_windsurf_local_override_entry_is_read_and_wins(tmp_path, isolated_home)
         "serverUrl": MCP_URL}}}), encoding="utf-8")
     merged = mcp_selfcheck.classify("windsurf", project_dir=project)
     assert merged.status == mcp_selfcheck.ENV_UNSET, merged.line()
+
+
+@pytest.mark.parametrize("existing", [None, "shared", "local"])
+def test_windsurf_project_write_targets_the_shared_file_unless_override_exists(
+        existing, tmp_path, isolated_home):
+    project = _project(tmp_path)
+    shared = project / ".devin" / "mcp_config.json"
+    local = project / ".devin" / "mcp_config.local.json"
+    if existing == "shared":
+        shared.parent.mkdir(parents=True, exist_ok=True)
+        shared.write_text("{}\n", encoding="utf-8")
+    elif existing == "local":
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("{}\n", encoding="utf-8")
+
+    result = harness_onboard.write_config("windsurf", project, url=MCP_URL,
+                                          scope="project")
+    assert not result.refusals, result.refusals
+    expected = local if existing == "local" else shared
+    # A fresh repo must get the SHARED, diff-reviewable file: the local override
+    # is auto-excluded from Git, so creating it there loses the entry for the team.
+    assert result.wrote == [str(expected)], (existing, result.wrote, expected)
+    assert mcp_selfcheck.classify(
+        "windsurf", project_dir=project).status == mcp_selfcheck.RESOLVES_UNPROBED
 
 
 def test_aider_is_instructions_only_with_no_mcp_config(tmp_path, isolated_home):

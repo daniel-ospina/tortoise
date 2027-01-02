@@ -735,7 +735,13 @@ def _config_path(harness: str, project_dir: Path, *,
             return found
     root = project_dir if primary.walkup_project is False else (
         mcp_selfcheck._repo_root(project_dir) or project_dir)
-    return root / (project_rels[0] if project_rels else ".mcp.json")
+    # ⛔ The layer to CREATE is not always the most specific READ layer: Devin's
+    # local override outranks its shared project file on read but is auto-excluded
+    # from Git, so `--scope project` must still create the shared, diff-reviewable
+    # file (`Loader.project_create`).
+    create_rel = primary.project_create or (
+        project_rels[0] if project_rels else ".mcp.json")
+    return root / create_rel
 
 
 _JSON_WS = " \t\n\r"

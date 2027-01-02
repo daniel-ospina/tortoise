@@ -257,6 +257,12 @@ class Loader:
     #: True when a headerless remote entry gets OAuth from the harness itself
     #: (Copilot, Gemini, Windsurf, OpenCode, Kiro, Cline, Kilo Code).
     oauth_auto: bool = False
+    #: The project layer `onboard` CREATES when no project file exists, when that
+    #: differs from the most specific READ layer (`project[0]`). Devin's local
+    #: override (`.devin/mcp_config.local.json`) outranks the shared
+    #: `.devin/mcp_config.json` on READ, but it is auto-excluded from Git, so a
+    #: fresh `--scope project` install must still create the shared file.
+    project_create: str | None = None
     #: The value of `disable_field` that disables the entry (`enabled: false`
     #: on pi/Kilo, `disabled: true` on OpenCode/Cline/Kiro).
     disable_value: bool = False
@@ -369,7 +375,8 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
                 "~/.codeium/windsurf/mcp_config.json",
                 "~/.codeium/windsurf-next/mcp_config.json"), None,
                "Windsurf/Devin Local reads its mcp_config.json",
-               entry_adapter="windsurf", oauth_auto=True),
+               entry_adapter="windsurf", oauth_auto=True,
+               project_create=".devin/mcp_config.json"),
     ),
     # OpenCode v2 (opencode.ai/docs/mcp-servers + /docs/config): project
     # `opencode.json(c)` or `.opencode/opencode.json(c)`, global

@@ -968,7 +968,7 @@ def _run_pty_paused(j: dict, harness: str, pause_at: str, reply: str = "y\n",
         f"installer never reached pause point {pause_at} under a PTY")
 
 
-# 1) Six-client fresh/update/repeat journey on the real public payloads.
+# 1) Fresh/update/repeat journey on the real public payloads, every supported harness.
 @pytest.mark.parametrize("harness", ["claude", "codex", "cursor", "pi",
                                      "hermes", "antigravity",
                                      "copilot", "gemini", "windsurf",
