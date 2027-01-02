@@ -260,6 +260,10 @@ class Loader:
     #: The value of `disable_field` that disables the entry (`enabled: false`
     #: on pi/Kilo, `disabled: true` on OpenCode/Cline/Kiro).
     disable_value: bool = False
+    #: Shape-specific disable rule `(shape, field, value)` when a harness reads
+    #: both dialects: Kilo Code's OpenCode-shaped `mcp.servers` entries disable
+    #: with `disabled: true`, while its native `mcp` map uses `enabled: false`.
+    shape_disable_rule: tuple[str, str, bool] | None = None
     #: `auto` scope preference when both project and user layers exist. Copilot's
     #: native user config is read by CLI and VS Code unconditionally, while its
     #: project `.mcp.json` is trust-gated in the CLI.
@@ -406,7 +410,8 @@ HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
                "Kilo Code reads its mcp map from kilo.json(c)",
                entry_container=("mcp",), config_format="jsonc",
                entry_adapter="kilo", oauth_auto=True,
-               disable_field="enabled", disable_value=False),
+               disable_field="enabled", disable_value=False,
+               shape_disable_rule=("opencode", "disabled", True)),
     ),
     # Aider (aider.chat/docs/usage/conventions + docs/config): no MCP client.
     # Modelled so the harness vocabulary never silently omits it; the layers
@@ -447,13 +452,29 @@ def _loaders_for(harness: str) -> tuple[Loader, ...]:
     return HARNESS_LOADERS.get(_harness_key(harness), ())
 
 
+def loader_disable_match(loader: Loader,
+                         entry: dict | None) -> tuple[str, bool] | None:
+    """`(field, value)` that disables `entry` for this loader, or None."""
+    if not isinstance(entry, dict):
+        return None
+    shape_rule = loader.shape_disable_rule
+    if shape_rule is not None and entry.get("_entry_shape") == shape_rule[0]:
+        _shape, field, value = shape_rule
+        if field in entry and entry.get(field) is value:
+            return field, value
+        return None
+    if not loader.disable_field:
+        return None
+    if loader.disable_field not in entry:
+        return None
+    if entry.get(loader.disable_field) is loader.disable_value:
+        return loader.disable_field, loader.disable_value
+    return None
+
+
 def loader_entry_disabled(loader: Loader, entry: dict | None) -> bool:
     """True when `entry` sets the loader's disable field to its disabling value."""
-    if not isinstance(entry, dict) or not loader.disable_field:
-        return False
-    if loader.disable_field not in entry:
-        return False
-    return entry.get(loader.disable_field) is loader.disable_value
+    return loader_disable_match(loader, entry) is not None
 
 
 
@@ -2097,7 +2118,8 @@ def _entry_map(data: dict, container: tuple[str, ...]) -> dict | None:
     return cur
 
 
-def _canonical_entry(adapter: str, native: dict) -> dict:
+def _canonical_entry(adapter: str, native: dict, *,
+                     shape: str | None = None) -> dict:
     """Normalise one harness's native entry onto the fields selfcheck grades.
 
     The merge/classify/probe code speaks one vocabulary: `url`, `command`
@@ -2106,6 +2128,8 @@ def _canonical_entry(adapter: str, native: dict) -> dict:
     change drops env) working for the new dialects instead of forking them.
     """
     entry = dict(native)
+    if shape:
+        entry["_entry_shape"] = shape
     if adapter == "gemini":
         if "url" not in entry and "httpUrl" in entry:
             entry["url"] = entry.pop("httpUrl")
@@ -2831,9 +2855,16 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
         servers = _entry_map(data, container)
         if not isinstance(servers, dict):
             continue
+        shape = None
+        if adapter == "kilo" and container == ("mcp",):
+            mcp_block = data.get("mcp")
+            if (isinstance(mcp_block, dict)
+                    and servers is mcp_block.get("servers")):
+                shape = "opencode"
         entry = servers.get(SERVER_NAME)
         if isinstance(entry, dict):
-            layers.append((str(path), _canonical_entry(adapter, entry)))
+            layers.append((str(path),
+                           _canonical_entry(adapter, entry, shape=shape)))
     if not layers:
         return None, None, read, ENTRY_ABSENT
     # ⛔ THE PROJECT-SCOPE `auth` PROHIBITION APPLIES TO A SINGLE LAYER TOO (round 19, P2).
@@ -4911,12 +4942,15 @@ def _entry_rejected_by_its_loader(harness: str, project_dir: Path | None,
     if not source or not loader_name:
         return None
     for loader in _loaders_for(harness):
-        if loader.name != loader_name or not loader.disable_field:
+        if loader.name != loader_name:
             continue
-        field = loader.disable_field
+        if not loader.disable_field and loader.shape_disable_rule is None:
+            continue
         origin = entry.get("_origin") or {}
-        where = origin.get(field) or source
-        if loader_entry_disabled(loader, entry):
+        match = loader_disable_match(loader, entry)
+        if match is not None:
+            field, _value = match
+            where = origin.get(field) or source
             return loader.name, where, "disabled", field
         if canonical_layer_harness(harness) != "pi":
             continue
@@ -5146,9 +5180,10 @@ def _classify(harness: str, *, project_dir: Path | None = None
         # `/mcp` is not fixed by rewriting the user file.
         loader_name, path, kind, why = rejected
         if kind == "disabled":
-            disabled_value = next(
-                (ld.disable_value for ld in _loaders_for(harness)
-                 if ld.name == loader_name), False)
+            matched = next(
+                (loader_disable_match(ld, entry) for ld in _loaders_for(harness)
+                 if ld.name == loader_name), None)
+            disabled_value = matched[1] if matched is not None else False
             shown = json.dumps(disabled_value)
             keep = json.dumps(not disabled_value)
             return Verdict(

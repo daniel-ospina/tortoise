@@ -379,6 +379,24 @@ def test_kilocode_writes_into_an_existing_mcp_servers_container(
     assert second.wrote == [] and not second.diffs
 
 
+def test_kilocode_nested_mcp_servers_uses_opencode_disable_semantics(
+        tmp_path, isolated_home):
+    project = _project(tmp_path)
+    path = project / "kilo.jsonc"
+    path.write_text(json.dumps({"mcp": {"servers": {"tortoise": {
+        "type": "remote", "url": MCP_URL, "disabled": True}}}}, indent=2),
+        encoding="utf-8")
+    verdict = mcp_selfcheck.check("kilocode", project_dir=project, live=False)
+    assert verdict.status == mcp_selfcheck.ENTRY_DISABLED, verdict.line()
+    assert "disabled" in verdict.detail
+    # The nested OpenCode shape ignores `enabled: false` (OpenCode uses disabled).
+    path.write_text(json.dumps({"mcp": {"servers": {"tortoise": {
+        "type": "remote", "url": MCP_URL, "enabled": False}}}}, indent=2),
+        encoding="utf-8")
+    assert mcp_selfcheck.classify(
+        "kilocode", project_dir=project).status != mcp_selfcheck.ENTRY_DISABLED
+
+
 def test_aliases_resolve_to_canonical_harnesses(tmp_path, isolated_home):
     project = _project(tmp_path)
     assert harness_onboard.write_config("kilo", project, url=MCP_URL).wrote == [
