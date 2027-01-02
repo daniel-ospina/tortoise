@@ -167,6 +167,8 @@ SOURCE_KIND_DEFAULTS: dict[str, str | None] = {
     # Source materialization never alters EP inheritance).
     "notion_page": None,
     "notion_database_entry": None,
+    # #18052: Trello card mirror — neutral like the other connector kinds.
+    "trello_card": None,
     # Operational meeting-capture kinds (#2726; AD-4 owner decision
     # 1a2b53767fc-48842326cafb, 2026-12-27): differentiated T0-T4 baselines for
     # messy-prose admission. Raw first-hand transcript outranks mediated

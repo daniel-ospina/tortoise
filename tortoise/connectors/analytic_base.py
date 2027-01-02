@@ -127,6 +127,7 @@ _BUILTIN_CONNECTOR_SLUGS: frozenset[str] = frozenset({
     "google_drive",
     "confluence",
     "notion",
+    "trello",
     "asana",
 })
 
