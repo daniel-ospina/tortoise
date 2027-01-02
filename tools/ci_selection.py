@@ -477,6 +477,14 @@ SOURCE_PATTERNS = {
                    # file it grades (the same #1349/#3332/#3616 silent-drop class
                    # as its neighbours).
                    "website/assets/utm-forward.js",
+                   # The Node unit suite that grades the forwarder, and nothing
+                   # else runs it: the Python wrapper spawns it as a subprocess
+                   # (`test_18056_utm_forward.py::test_node_unit_suite_passes`),
+                   # so a PR editing ONLY this `.mjs` selected `core` and merged
+                   # without the edited assertions executing — measured:
+                   # `select(["tests/js/utm_forward.test.mjs"])` -> surfaces=["core"]
+                   # with the wrapper ABSENT.
+                   "tests/js/utm_forward.test.mjs",
                    # #13645: this page's own preview card. The card guard resolves
                    # EVERY page's `og:image` and holds it to its declared type,
                    # size and a 40 KB content floor, so a replaced card is a
