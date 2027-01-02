@@ -2005,6 +2005,7 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
     )
     try:
         update = sdk.update_knowledge
+        g = sdk._get_proj().g
 
         def fail_supporting_draft(eid, **props):
             if props.get("websiteSeedRole") == "sub":
@@ -2041,7 +2042,6 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
         for item in (vp, *subs):
             assert item["status"] == "draft"
 
-        g = sdk._get_proj().g
         vp_rows = g.ro_query(
             "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
             "RETURN n.name, n.status, n.proposedBy"
@@ -2052,13 +2052,17 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
             "MATCH (p:Object {objectKind: 'product-strategy:product'})-[:realises]->"
             "(v:Object {objectKind: 'product-strategy:valueProposition'}) RETURN v.id"
         ).result_set
-        assert [row[0] for row in realises_rows] == [vp["id"]]
+        assert {row[0] for row in realises_rows} == {vp["id"], *(s["id"] for s in subs)}
 
         g.query(
-            "MATCH (:Object {id: $product})-[r:realises]->(:Object {id: $vp}) DELETE r",
-            {"product": result["proposals"]["product"]["id"], "vp": vp["id"]},
+            "MATCH (:Object {id: $product})-[r:realises]->(v:Object) "
+            "WHERE v.id IN $vps DELETE r",
+            {
+                "product": result["proposals"]["product"]["id"],
+                "vps": [vp["id"], *(s["id"] for s in subs)],
+            },
         )
-        # Re-seeding restores the link to the same draft.
+        # Re-seeding restores the links to the same drafts.
         again = seed.seed_website_spine(
             sdk=sdk,
             url="https://example.com/",
@@ -2067,10 +2071,76 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
             transport=_transport(routes),
         )
         assert again["proposals"]["value_proposition"]["id"] == vp["id"]
-        assert g.ro_query(
-            "MATCH (:Object {id: $product})-[:realises]->(v:Object) RETURN v.id",
-            {"product": again["proposals"]["product"]["id"]},
-        ).result_set == [[vp["id"]]]
+        assert {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (:Object {id: $product})-[:realises]->(v:Object) RETURN v.id",
+                {"product": again["proposals"]["product"]["id"]},
+            ).result_set
+        } == {vp["id"], *(s["id"] for s in subs)}
+    finally:
+        sdk.close()
+
+
+def test_website_seed_cleans_up_unstaged_vps_when_requeue_write_fails(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "requeue.db"),
+        event_log_path=str(tmp_path / "requeue.jsonl"),
+    )
+    try:
+        update = sdk.update_knowledge
+        g = sdk._get_proj().g
+
+        def fail_draft_and_requeue(eid, **props):
+            if props.get("websiteSeedRole") == "sub" or props.get("needs_extraction"):
+                raise RuntimeError("write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_draft_and_requeue)
+            with pytest.raises(
+                RuntimeError, match="Could not requeue website page extraction"
+            ):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        # The un-staged entity is deleted even though the requeue write failed.
+        assert all(
+            row[0] == "website_seed"
+            for row in g.ro_query(
+                "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
+                "RETURN n.proposedBy"
+            ).result_set
+        )
     finally:
         sdk.close()
 
@@ -2116,6 +2186,12 @@ def test_second_page_call_stages_new_extracted_vp_as_sub_proposal(monkeypatch, t
             params={"id": subs[0]["id"]},
         ).result_set
         assert rows == [["draft", "website_seed", "sub"]]
+        linked = g.ro_query(
+            "MATCH (:Object {objectKind: 'product-strategy:product'})-[:realises]->(v:Object) "
+            "WHERE v.id = $id RETURN v.id",
+            params={"id": subs[0]["id"]},
+        ).result_set
+        assert linked == [[subs[0]["id"]]]
     finally:
         sdk.close()
 

@@ -3035,21 +3035,38 @@ def ingest_crawled_pages(
             )
     except Exception:
         # Requeue extraction before removing intermediate entities: identical
-        # page content is otherwise skipped on the next attempt.
-        for entry in page_entries:
-            if pending_vp_ids.intersection(entry["created_entity_ids"]):
-                if not sdk.update_knowledge(entry["source_id"], needs_extraction=True):
-                    raise RuntimeError("Could not requeue website page extraction")
-        _delete_new_points_about(sdk, pending_vp_ids, new_point_ids)
-        for eid in pending_vp_ids:
-            sdk.delete_knowledge(eid)
+        # page content is otherwise skipped on the next attempt. Cleanup must
+        # still run when the requeue write itself fails, or a second failure
+        # leaves un-staged VP objects behind with no retry signal.
+        requeue_failed = False
+        try:
+            for entry in page_entries:
+                if pending_vp_ids.intersection(entry["created_entity_ids"]):
+                    try:
+                        requeued = sdk.update_knowledge(
+                            entry["source_id"], needs_extraction=True
+                        )
+                    except Exception:
+                        requeued = False
+                    if not requeued:
+                        requeue_failed = True
+        finally:
+            _delete_new_points_about(sdk, pending_vp_ids, new_point_ids)
+            for eid in pending_vp_ids:
+                sdk.delete_knowledge(eid)
+        if requeue_failed:
+            raise RuntimeError("Could not requeue website page extraction")
         raise
 
     vp_id = str((value_proposition or {}).get("id") or "")
-    if canonical_product_id and vp_id:
-        with suppress(Exception):
-            sdk.link_entities("realises", canonical_product_id, vp_id)
     sub_vp_ids = {str(s.get("id") or "") for s in sub_propositions if s.get("id")}
+    # Every staged proposal gets the product link, not just the hero: confirming a
+    # supporting proposition promotes it to live, so an unlinked sub becomes an
+    # orphan. Re-linking on every seed also repairs a link removed after the fact.
+    if canonical_product_id:
+        for proposal_id in sorted({vp_id, *sub_vp_ids} - {""}):
+            with suppress(Exception):
+                sdk.link_entities("realises", canonical_product_id, proposal_id)
 
     for eid, labels, props, source_url in entity_rows:
         if eid == vp_id or eid in sub_vp_ids:
