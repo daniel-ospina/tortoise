@@ -89,7 +89,7 @@ def _walk_exceptions(
     exc: BaseException,
     limit: int = _MAX_EXCEPTION_NODES,
     *,
-    follow_suppressed_context: bool = True,
+    positive_evidence: bool = False,
 ) -> tuple[list[BaseException], bool]:
     """Walk reachable cause, context, and singleton-group exceptions.
 
@@ -105,6 +105,8 @@ def _walk_exceptions(
         if len(chain) >= limit:
             return chain, True
         current = pending.popleft()
+        if positive_evidence and not isinstance(current, Exception):
+            continue
         chain.append(current)
 
         # FastMCP 4.2.10 translates ConnectTimeout into MCPError, leaving
@@ -118,7 +120,7 @@ def _walk_exceptions(
         if current.__cause__ is not None:
             next_links.append(current.__cause__)
         if current.__context__ is not None and (
-            follow_suppressed_context or not current.__suppress_context__
+            not positive_evidence or not current.__suppress_context__
         ):
             next_links.append(current.__context__)
         for nxt in next_links:
@@ -136,9 +138,7 @@ def _cause_chain(exc: BaseException) -> list[BaseException]:
 
 
 def _is_connection_failure(exc: BaseException, fork) -> bool:
-    if not isinstance(exc, Exception):
-        return False
-    chain, truncated = _walk_exceptions(exc, follow_suppressed_context=True)
+    chain, truncated = _walk_exceptions(exc, positive_evidence=False)
     if truncated:
         return False
     for link in chain:
@@ -149,7 +149,7 @@ def _is_connection_failure(exc: BaseException, fork) -> bool:
         ):
             return False
     # Subgraph of chain, already proven within the node bound above.
-    evidence, _ = _walk_exceptions(exc, follow_suppressed_context=False)
+    evidence, _ = _walk_exceptions(exc, positive_evidence=True)
     return any(
         isinstance(link, (ConnectionError, fork.ConnectTimeout))
         or type(link).__name__ in _TRANSPORT_ERROR_NAMES
