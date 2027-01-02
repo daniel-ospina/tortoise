@@ -210,6 +210,25 @@ def test_title_matching_product_recovers_title_spelling_after_store_reuse():
     )
     assert [ent["name"] for ent in out["entities"]] == ["Ink Pro"]
 
+    # A known stored spelling wins over the title; a cased candidate is never
+    # down-cased by a lowercase title; a leading-article rewrite keeps an alias
+    # so the payload entity is renamed with the canonical.
+    known = pid.analyze_products(
+        ["ink pro"], text=text, title="ink pro", brand="Basecamp",
+        known_products=["Ink Pro"],
+    )
+    assert known.kept == ["Ink Pro"]
+    cased = pid.analyze_products(
+        ["Ink Pro"], text=text, title="ink pro", brand="Basecamp",
+    )
+    assert cased.kept == ["Ink Pro"]
+    article = pid.analyze_products(
+        ["the Ink Pro"], text="the Ink Pro is $20 per month for teams.",
+        title="Ink Pro", brand="Basecamp",
+    )
+    assert article.kept == ["Ink Pro"]
+    assert article.aliases == {"the Ink Pro": "Ink Pro"}
+
 
 def test_deployment_variants_fold_to_the_base_product():
     for variant in ("hosted Tortoise service", "Tortoise Cloud"):
