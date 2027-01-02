@@ -180,9 +180,10 @@ test('OAuth callback forwards bounded flow UTMs and drops malformed ones', async
     waitUntil: promise => pending2.push(promise),
   })
   await Promise.all(pending2)
-  assert.deepEqual(calls[1][1], {
-    method: 'POST', headers: { Authorization: 'Bearer access' }, redirect: 'error',
-  })
+  assert.equal(calls[1][1].method, 'POST')
+  assert.deepEqual(calls[1][1].headers, { Authorization: 'Bearer access' })
+  assert.equal(calls[1][1].redirect, 'error')
+  assert.ok(calls[1][1].signal instanceof AbortSignal)
 })
 
 const startBundle = buildSync({
@@ -263,9 +264,11 @@ test('OAuth callback retries transient telemetry refusals and logs final failure
   assert.equal(pending.length, 1)
   await Promise.all(pending)
   assert.equal(calls.length, 3)
-  assert.deepEqual(calls[0], ['https://api.example/v1/onboarding/oauth-signup', {
-    method: 'POST', headers: { Authorization: 'Bearer access' }, redirect: 'error',
-  }])
+  assert.equal(calls[0][0], 'https://api.example/v1/onboarding/oauth-signup')
+  assert.equal(calls[0][1].method, 'POST')
+  assert.deepEqual(calls[0][1].headers, { Authorization: 'Bearer access' })
+  assert.equal(calls[0][1].redirect, 'error')
+  assert.ok(calls[0][1].signal instanceof AbortSignal)
   assert.equal(warnings.length, 1)
   const warning = JSON.parse(warnings[0])
   assert.equal(warning.event, 'oauth_signup_telemetry')

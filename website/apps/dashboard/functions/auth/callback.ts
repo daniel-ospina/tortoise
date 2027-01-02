@@ -192,6 +192,8 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+const SIGNUP_TELEMETRY_ATTEMPT_TIMEOUT_MS = 4000;
+
 /**
  * Tell the hosted API to claim the one-time OAuth signup receipt (#17703).
  *
@@ -225,12 +227,16 @@ async function notifyOauthSignup(
   let reason = "network_error";
   for (let i = 0; i < SIGNUP_TELEMETRY_ATTEMPTS; i++) {
     attempts += 1;
+    const controller = new AbortController();
+    const attemptTimer = setTimeout(
+      () => controller.abort(), SIGNUP_TELEMETRY_ATTEMPT_TIMEOUT_MS);
     try {
       const res = await fetch(`${env.API_ORIGIN}/v1/onboarding/oauth-signup`, {
         method: "POST",
         headers,
         ...(body === undefined ? {} : { body }),
         redirect: "error",
+        signal: controller.signal,
       });
       if (res.ok) return;
       status = res.status;
@@ -239,6 +245,8 @@ async function notifyOauthSignup(
     } catch (err) {
       status = null;
       reason = errorClassName(err);
+    } finally {
+      clearTimeout(attemptTimer);
     }
     if (i < SIGNUP_TELEMETRY_ATTEMPTS - 1) {
       await sleep(SIGNUP_TELEMETRY_RETRY_DELAYS_MS[i] ?? 250);

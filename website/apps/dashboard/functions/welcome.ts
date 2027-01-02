@@ -128,10 +128,10 @@ function oauthConversionPage(target: string): string {
   }
   function boot() {
     // Never strand the sign-in on a stalled telemetry request. This guard is
-    // cleared once both telemetry fetches settle so the consented beacon wait
-    // below gets its own bounded window instead of being capped here.
+    // cleared once the fetch settles so the consented beacon wait below gets
+    // its own bounded window instead of being capped here.
     var fetchGuard = setTimeout(finish, 2000);
-    var conversionDone = fetch("/api/v1/onboarding/x-conversion", {
+    fetch("/api/v1/onboarding/x-conversion", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -155,47 +155,17 @@ function oauthConversionPage(target: string): string {
           } catch (e) { /* dataLayer push is best-effort */ }
         }
       })
-      .catch(function () { /* never strand the sign-in on telemetry */ });
-    // #18055: backstop the OAuth callback's best-effort receipt claim in case
-    // its Cloudflare waitUntil request was dropped or refused. The claim is
-    // idempotent (single-use DELETE; a second call emits no event).
-    var claimDone = fetch("/api/v1/onboarding/oauth-signup", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: "{}",
-    })
-      .then(function (res) {
-        if (res && typeof res.ok === "boolean" && !res.ok) {
-          try {
-            console.warn(JSON.stringify({
-              event: "oauth_signup_telemetry",
-              outcome: "landing_claim_failed",
-              reason: "http_status",
-              status: res.status,
-            }));
-          } catch (warnErr) { /* logging is best-effort */ }
-        }
-      })
-      .catch(function (e) {
+      .catch(function () { /* never strand the sign-in on telemetry */ })
+      .then(function () {
+        clearTimeout(fetchGuard);
+        var granted = false;
         try {
-          console.warn(JSON.stringify({
-            event: "oauth_signup_telemetry",
-            outcome: "landing_claim_failed",
-            reason: (e && e.name) ? String(e.name) : "network_error",
-          }));
-        } catch (warnErr) { /* logging is best-effort */ }
+          granted = (typeof window.consentState === "function") &&
+            window.consentState() === "granted";
+        } catch (e) { granted = false; }
+        if (granted && conversionPushed) navigateAfterBeacon();
+        else finish();
       });
-    Promise.all([conversionDone, claimDone]).then(function () {
-      clearTimeout(fetchGuard);
-      var granted = false;
-      try {
-        granted = (typeof window.consentState === "function") &&
-          window.consentState() === "granted";
-      } catch (e) { granted = false; }
-      if (granted && conversionPushed) navigateAfterBeacon();
-      else finish();
-    });
   }
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", boot);
