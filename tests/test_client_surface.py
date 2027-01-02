@@ -532,6 +532,62 @@ def test_closed_port_requires_transport_evidence():
     small_b.__cause__ = small_a
     assert _is_connection_failure(small_a, httpx)
 
+    # Control-flow exceptions (cancellation, interruption, termination) raised
+    # while cleaning up a ConnectTimeout are not transport evidence, whether the
+    # chain was cut with `from None` or left implicit.
+    import asyncio
+
+    def _raised_by_finally(mode, make):
+        def _cleanup():
+            if mode == "from_none":
+                raise make() from None
+            raise make()
+
+        try:
+            try:
+                raise httpx.ConnectTimeout("")
+            finally:
+                _cleanup()
+        except BaseException as exc:
+            return exc
+
+    for make in (lambda: SystemExit(0), KeyboardInterrupt, asyncio.CancelledError,
+                 GeneratorExit):
+        for mode in ("from_none", "implicit"):
+            raised = _raised_by_finally(mode, make)
+            assert not isinstance(raised, Exception)
+            assert raised.__suppress_context__ is (mode == "from_none")
+            assert not _is_connection_failure(raised, httpx)
+        wrapped_control = MCPError("Timed out while waiting for response.")
+        wrapped_control.__context__ = _raised_by_finally("from_none", make)
+        assert not _is_connection_failure(wrapped_control, httpx)
+
+    # A suppressed context is a deliberate chain cut: a ConnectTimeout behind it
+    # is not evidence, while an implicit (`raise …`) context still is.
+    cut = _raised_by_finally("from_none", lambda: RuntimeError("cleanup failed"))
+    assert cut.__suppress_context__ is True
+    assert not _is_connection_failure(cut, httpx)
+    implicit_context = _raised_by_finally(
+        "implicit", lambda: RuntimeError("cleanup failed"))
+    assert implicit_context.__suppress_context__ is False
+    assert _is_connection_failure(implicit_context, httpx)
+
+    # The healthy fastmcp 4.2.10 chain carries CancelledError links reached
+    # through `__context__` (measured: three of them); they must not read as a
+    # cancelled call.
+    healthy = MCPError("Timed out while waiting for response.")
+    healthy_group = ExceptionGroup("unhandled errors in a TaskGroup", [
+        httpx.ConnectTimeout("")])
+    healthy_group.__context__ = asyncio.CancelledError()
+    healthy.__context__ = healthy_group
+    assert _is_connection_failure(healthy, httpx)
+
+    # An explicit `__cause__` to a control-flow exception is a propagated
+    # cancellation, not a transport failure.
+    interrupted = RuntimeError("wrapper")
+    interrupted.__cause__ = KeyboardInterrupt()
+    assert not _is_connection_failure(interrupted, httpx)
+
     cycle = RuntimeError()
     cycle.__cause__ = cycle
     assert _cause_chain(cycle) == [cycle]

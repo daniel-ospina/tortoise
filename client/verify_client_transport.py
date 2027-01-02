@@ -80,60 +80,80 @@ _TRANSPORT_ERROR_NAMES = ("ConnectError", "NetworkError", "TransportError")
 
 def _walk_exceptions(
     exc: BaseException, limit: int = _MAX_EXCEPTION_NODES
-) -> tuple[list[BaseException], bool]:
+) -> tuple[list[tuple[BaseException, bool, bool]], bool]:
     """Walk reachable cause, context, and singleton-group exceptions.
 
-    Returns ``(nodes, truncated)``. Cycles are broken by object identity,
-    and exhausting ``limit`` with unvisited nodes remaining marks
+    Returns ``(entries, truncated)`` where each entry is
+    ``(exception, via_context, untrusted)``. Cycles are broken by object
+    identity, and exhausting ``limit`` with unvisited nodes remaining marks
     ``truncated=True`` so callers fail closed rather than certifying an
     uninspected tail.
+
+    ``via_context`` marks a node reached through a ``__context__`` link — the
+    implicit chain a run loop ALSO uses for its own cleanup noise — and
+    ``untrusted`` marks one reached across a SUPPRESSED context (``raise …
+    from None``), where the raiser deliberately cut the chain: such a node can
+    still DISQUALIFY, but it cannot prove the failure was a transport one.
     """
-    chain: list[BaseException] = []
+    entries: list[tuple[BaseException, bool, bool]] = []
     queued: set[int] = {id(exc)}
-    pending: deque[BaseException] = deque([exc])
+    pending: deque[tuple[BaseException, bool, bool]] = deque([(exc, False, False)])
     while pending:
-        if len(chain) >= limit:
-            return chain, True
-        current = pending.popleft()
-        chain.append(current)
+        if len(entries) >= limit:
+            return entries, True
+        current, via_context, untrusted = pending.popleft()
+        entries.append((current, via_context, untrusted))
 
         # FastMCP 4.2.10 translates ConnectTimeout into MCPError, leaving
         # the original transport exception in the task group's sole child.
         # Always inspect the group's own cause/context too, and never
         # descend into a non-singleton group (a mixed group cannot prove
         # every failure was network-related).
-        next_links: list[BaseException] = []
+        next_links: list[tuple[BaseException, bool, bool]] = []
         if isinstance(current, BaseExceptionGroup) and len(current.exceptions) == 1:
-            next_links.append(current.exceptions[0])
+            next_links.append((current.exceptions[0], via_context, untrusted))
         if current.__cause__ is not None:
-            next_links.append(current.__cause__)
+            next_links.append((current.__cause__, False, untrusted))
         if current.__context__ is not None:
-            next_links.append(current.__context__)
-        for nxt in next_links:
+            next_links.append((
+                current.__context__,
+                True,
+                untrusted or bool(current.__suppress_context__),
+            ))
+        for nxt, nxt_via_context, nxt_untrusted in next_links:
             nxt_id = id(nxt)
             if nxt_id not in queued:
                 queued.add(nxt_id)
-                pending.append(nxt)
-    return chain, False
+                pending.append((nxt, nxt_via_context, nxt_untrusted))
+    return entries, False
 
 
 def _cause_chain(exc: BaseException) -> list[BaseException]:
     """The exception's bounded cause/context/singleton-group walk."""
-    chain, _ = _walk_exceptions(exc)
-    return chain
+    entries, _ = _walk_exceptions(exc)
+    return [node for node, _, _ in entries]
 
 
 def _is_connection_failure(exc: BaseException, fork) -> bool:
-    chain, truncated = _walk_exceptions(exc)
+    entries, truncated = _walk_exceptions(exc)
     if truncated:
         return False
     saw_transport = False
-    for link in chain:
+    for link, via_context, untrusted in entries:
         if isinstance(link, _DISQUALIFYING_ERRORS):
             return False
         if isinstance(link, BaseExceptionGroup) and len(link.exceptions) != 1:
             return False
-        if (
+        # A cancellation, interrupt or process termination is not a transport
+        # failure when it PROPAGATED (the raised exception, or an explicit
+        # `__cause__`/group child). Reached only through `__context__`, the
+        # same BaseExceptions are the run loop's cancel-scope cleanup, which
+        # rides along every HEALTHY closed-port failure (measured on fastmcp
+        # 4.2.10: three CancelledError links in the healthy chain), so there
+        # they neither prove nor disprove the transport.
+        if not isinstance(link, Exception) and not via_context:
+            return False
+        if not untrusted and (
             isinstance(link, (ConnectionError, fork.ConnectTimeout))
             or type(link).__name__ in _TRANSPORT_ERROR_NAMES
         ):
