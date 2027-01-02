@@ -1371,8 +1371,9 @@ def _in_set_clause(prefix: str) -> bool:
     return idx >= 0 and not _CLAUSE.search(prefix[idx + 4:])
 
 
-def _scan(pattern, *, skip_set=False, skip_merge=False, require=None):
-    """{relpath: [normalized matching STATIC statements]} over ``tortoise/**.py``.
+def _scan(pattern, *, skip_set=False, skip_merge=False, require=None,
+          scan_dir=TORTOISE_DIR, repo_root=REPO_ROOT):
+    """{relpath: [normalized matching STATIC statements]} under ``scan_dir``.
 
     Matches are tested against a whole logical statement (see
     ``_logical_units``), so a wrapped/composed query is dispositioned as one
@@ -1392,12 +1393,12 @@ def _scan(pattern, *, skip_set=False, skip_merge=False, require=None):
     review, not by this regex.
     """
     hits: dict[str, list[str]] = {}
-    for root, _dirs, files in os.walk(TORTOISE_DIR):
+    for root, _dirs, files in os.walk(scan_dir):
         for fn in files:
             if not fn.endswith(".py"):
                 continue
             path = os.path.join(root, fn)
-            rel = os.path.relpath(path, REPO_ROOT)
+            rel = os.path.relpath(path, repo_root)
             for unit in _logical_units(path):
                 if require and not re.search(rf"(?i)\b{re.escape(require)}\b",
                                             unit):
@@ -1459,12 +1460,12 @@ def test_no_undispositioned_fstring_label_identity_read():
         _scan(_FSTRING_LABEL, require="MATCH"), _ALLOWED_FSTRING)
 
 
-def test_sweep_catches_evasive_query_forms():
+def test_sweep_catches_evasive_query_forms(tmp_path):
     """Self-test of the GUARD: a line-based sweep misses a reversed comparison,
     bracket property syntax, a string wrapped across lines, and a lower-case
     Cypher keyword. The logical-unit scan must catch all four — and must NOT
     fabricate a hit from a docstring that merely quotes a retired pattern."""
-    import tempfile
+    from pathlib import Path
 
     src = (
         'A = "MATCH (o:Object) WHERE $name = o.name RETURN o.id"\n'
@@ -1472,22 +1473,20 @@ def test_sweep_catches_evasive_query_forms():
         'C = ("MATCH (o:Object) WHERE o.name = "\n'
         '     "$value RETURN o.id")\n'
         'D = "match (o:Object {name:$n}) return o.id"\n'
-        'r"""docs: the old probe was o.name = $n (retired)"""\n'
+        'r"""docs: the old probe was o.name = $n and MATCH (o:{label} {name:$n}) (retired)"""\n'
     )
-    fd, path = tempfile.mkstemp(dir=TORTOISE_DIR, suffix=".py", text=True)
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(src)
-        rel = os.path.relpath(path, REPO_ROOT)
-        assert len(_scan(_OPERATOR, skip_set=True).get(rel, [])) == 3, \
-            "the sweep missed an evasive name-keyed comparison"
-        assert len(_scan(_KEYED_READ, skip_merge=True, require="MATCH")
-                   .get(rel, [])) == 1, \
-            "`require` is case-sensitive — a lower-case `match` slipped through"
-        assert _scan(_FSTRING_LABEL, require="MATCH").get(rel, []) == [], \
-            "a docstring that quotes a retired pattern must not fabricate a hit"
-    finally:
-        os.remove(path)
+    # The live-door census can read any module it discovers in the package.
+    path = tmp_path / "queries.py"
+    assert not path.resolve().is_relative_to(Path(TORTOISE_DIR).resolve())
+    path.write_text(src, encoding="utf-8")
+    roots = dict(scan_dir=tmp_path, repo_root=tmp_path)
+    comparisons = _scan(_OPERATOR, skip_set=True, **roots)[path.name]
+    assert len(comparisons) == 3, "expected only the three executable comparisons"
+    keyed = _scan(_KEYED_READ, skip_merge=True, require="MATCH", **roots)
+    assert len(keyed[path.name]) == 1, "a lower-case `match` slipped through"
+    assert not _scan(_FSTRING_LABEL, require="MATCH", **roots), (
+        "a docstring that quotes a retired pattern must not fabricate a hit"
+    )
 
 
 class TestThe12120BlankNameBlindSpot:
