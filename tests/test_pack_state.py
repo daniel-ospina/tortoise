@@ -151,12 +151,9 @@ class TestEnsureTenantPacks:
         """R8 (#1933, epic #1891): an EXISTING tenant with the old 4-pack
         starter set (dev/marketing/product-strategy/pm) converges to
         agent-ops active after upgrade with no manual intervention — the
-        idempotent additive MERGE of ensure_tenant_packs (the self-heal /
-        provisioning read path) adds the new namespace. The CI smoke bound
-        derives from len(DEFAULT_STARTER_PACKS), so the starter set is 5."""
+        idempotent additive MERGE of ensure_tenant_packs."""
         monkeypatch.delenv("TORTOISE_STARTER_PACKS", raising=False)
         assert "agent-ops" in DEFAULT_STARTER_PACKS
-        assert len(DEFAULT_STARTER_PACKS) == 5
         sdk = TortoiseSDK(db_path=str(tmp_path / "up.db"), namespace=f"test_pack_team_up_{os.urandom(4).hex()}")
         # pre-upgrade tenant: the OLD 4-pack starter set
         old = ensure_tenant_packs(sdk, starter=["dev", "marketing", "product-strategy", "pm"])
@@ -165,7 +162,7 @@ class TestEnsureTenantPacks:
         assert pre_names == ["dev", "marketing", "pm", "product-strategy"]
         assert "agent-ops" not in pre_names
         # post-upgrade: the next ensure_tenant_packs access (self-heal read
-        # path) uses the new 5-default — agent-ops MERGEs in additively
+        # path) adds the missing starters
         ensure_tenant_packs(sdk)
         rows = _read_installs(sdk)
         names = sorted(r[0] for r in rows)
@@ -176,7 +173,7 @@ class TestEnsureTenantPacks:
         # the introspection surface agrees (converged, no drift)
         packs = get_tenant_packs(sdk)
         assert "agent-ops" in [p["namespace"] for p in packs]
-        assert len(packs) == 5
+        assert sorted(p["namespace"] for p in packs) == names
 
 
 class TestGetTenantPacks:
@@ -478,9 +475,12 @@ _INTERNAL_HEADERS = {"Authorization": "Bearer test-internal-shared-secret-xyz"}
 
 
 class TestProvisioningHooks:
-    def test_internal_provision_activates_packs(self, registry_client):
+    def test_internal_provision_activates_packs(self, registry_client, monkeypatch):
         """Site 1 (registry mode): provision → PackInstall nodes present in
         the tenant graph immediately (pre-GET — pure eager path)."""
+        from tortoise.extractor_v2 import _values_suffixes, build_master_list
+
+        monkeypatch.delenv("TORTOISE_STARTER_PACKS", raising=False)
         tc, db_path = registry_client
         r = tc.post("/internal/provision", headers=_INTERNAL_HEADERS, json={
             "org_id": "t-reg-1", "org_name": "Reg One",
@@ -491,6 +491,11 @@ class TestProvisioningHooks:
         sdk = TortoiseSDK(db_path=db_path, namespace=org_id)
         rows = _read_installs(sdk)
         assert sorted(r[0] for r in rows) == sorted(_expected_defaults())
+
+        suffixes = _values_suffixes(build_master_list(sdk))
+        fields = suffixes["finance:fundingAgreement"]
+        assert "committedAmount(money)" in fields
+        assert "creditAllocation(quantity)" in fields
 
     def test_internal_provision_idempotent_rerun(self, registry_client):
         tc, db_path = registry_client
