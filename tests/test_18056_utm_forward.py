@@ -107,9 +107,20 @@ PARITY_CASES: tuple[tuple[str, dict[str, str]], ...] = (
     ("over the 256-char bound", {"utm_content": "a" * 300}),
     ("empty value", {"utm_content": ""}),
     ("whitespace-only value", {"utm_term": "   "}),
+    # Each rejected character class gets its OWN case: a combined `bad<script>`
+    # value is still rejected when a twin starts accepting `<` or `>` (the
+    # co-occurring `(`, `)` and `/` trip it), so the bucket cannot isolate one
+    # widened character.
+    ("angle delimiter", {"utm_medium": "bad<script>"}),
+    ("paren delimiter", {"utm_content": "a(b"}),
+    ("slash delimiter", {"utm_term": "a/b"}),
     ("html delimiters", {"utm_source": "bad<script>alert(1)</script>"}),
     ("quote delimiter", {"utm_medium": 'a"b'}),
     ("control character", {"utm_campaign": "a\tb"}),
+    # Bound-then-validate, not validate-then-bound: the canonical order trims,
+    # slices to the bound and then validates, so the invalid tail is cut away
+    # and the prefix survives. A twin that validates FIRST drops the value.
+    ("invalid tail past the bound", {"utm_source": "a" * 256 + "<script>"}),
     ("unknown key", {"utm_bad": "drop", "utm_source": "newsletter"}),
 )
 
@@ -182,15 +193,29 @@ def _run_node_utm_driver(driver: str, cases: list[list[str]]) -> dict[str, dict]
 # The forwarder tag is matched by its ATTRIBUTES, not its exact spelling: a
 # reordered attribute, different quoting/whitespace or a cache-buster follows
 # the same load, while an `async` load really does change the behavior and is
-# refused separately.
+# refused separately. The lookbehind rejects `data-src=` — a tag a browser
+# never fetches.
 UTM_FORWARD_TAG_RE = re.compile(
-    r"""<script\b[^>]*\bsrc=["']/assets/utm-forward\.js(?:[?#][^"']*)?["'][^>]*>""",
+    r"""<script\b[^>]*?(?<![\w-])src=["']/assets/utm-forward\.js(?:[?#][^"']*)?["'][^>]*>""",
     re.IGNORECASE,
 )
 
 
+def _reader_markup(markup: str) -> str:
+    """Markup a browser actually parses: HTML comments removed, including an
+    unterminated opener (which swallows the rest of the document).
+
+    Without this the guard is satisfied by a tag nobody loads — commenting the
+    script tag out (the natural way to disable it while debugging) leaves the
+    assertion green while the forwarder is gone, the silence this guard exists
+    to catch.
+    """
+    markup = re.sub(r"<!--.*?-->", " ", markup, flags=re.S)
+    return re.sub(r"<!--.*", " ", markup, flags=re.S)
+
+
 def _assert_loads_forwarder(html: str, where: str) -> None:
-    tags = [m.group(0) for m in UTM_FORWARD_TAG_RE.finditer(html)]
+    tags = [m.group(0) for m in UTM_FORWARD_TAG_RE.finditer(_reader_markup(html))]
     assert tags, f"{where} never loads the UTM forwarder (/assets/utm-forward.js)"
     for tag in tags:
         assert not re.search(r"\basync\b", tag, re.IGNORECASE), (
