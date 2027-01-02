@@ -252,8 +252,8 @@ def test_every_secret_rule_hint_is_necessary(monkeypatch):
                 if sample_kind == kind and redact_secrets(value)[1] == {kind: 1}
             ]
             assert matches, (kind, hints)
-            for hint in hints:
-                remaining = tuple(candidate for candidate in hints if candidate != hint)
+            for index, hint in enumerate(hints):
+                remaining = hints[:index] + hints[index + 1:]
                 # An empty tuple runs the regex unconditionally.
                 patch.setattr(security, "_SECRET_RULE_HINTS",
                               (remaining or ("<absent test sentinel>",),))
