@@ -824,16 +824,30 @@ def self_test() -> int:
         shallow_status: int = 0,
         shallow: str = "false",
         error: OSError | subprocess.TimeoutExpired | None = None,
+        shallow_error: OSError | subprocess.TimeoutExpired | None = None,
     ) -> None:
         nonlocal failures
         output = StringIO()
-        replies = [
-            subprocess.CompletedProcess(["git"], git_status, "", "unknown revision"),
-            subprocess.CompletedProcess(["git"], shallow_status, shallow, ""),
-        ]
-        reply_iter = iter(replies)
+        expected_calls = iter([
+            (
+                ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
+                error,
+                subprocess.CompletedProcess(["git"], git_status, "", "unknown revision"),
+            ),
+            (
+                ["git", "rev-parse", "--is-shallow-repository"],
+                shallow_error,
+                subprocess.CompletedProcess(["git"], shallow_status, shallow, ""),
+            ),
+        ])
 
         def fake_run(cmd, *args, **kwargs):
+            call = next(expected_calls, None)
+            if call is None:
+                raise AssertionError(f"{cmd}: unexpected extra git call")
+            expected_cmd, call_error, reply = call
+            if list(cmd) != expected_cmd:
+                raise AssertionError(f"expected git call {expected_cmd!r}, got {list(cmd)!r}")
             timeout = kwargs.get("timeout")
             env = kwargs.get("env") or {}
             if not (
@@ -844,9 +858,9 @@ def self_test() -> int:
                 raise AssertionError(f"{cmd}: expected GIT_TERMINAL_PROMPT=0")
             if "merge-base" in cmd and env.get("GIT_NO_LAZY_FETCH") != "1":
                 raise AssertionError(f"{cmd}: expected GIT_NO_LAZY_FETCH=1")
-            if error is not None:
-                raise error
-            return next(reply_iter)
+            if call_error is not None:
+                raise call_error
+            return reply
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -872,7 +886,7 @@ def self_test() -> int:
                     status = main([__file__, "--check"])
                 except SystemExit as exc:
                     status = exc.code
-                except (AssertionError, UnicodeDecodeError) as exc:
+                except (AssertionError, UnicodeDecodeError, subprocess.TimeoutExpired) as exc:
                     status = None
                     print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         if status == expected and diagnostic in output.getvalue():
@@ -1008,6 +1022,13 @@ def self_test() -> int:
     check("missing object", 2, "cannot be verified here: unknown revision", git_status=128)
     check("timeout", 2, "could not be verified within", error=subprocess.TimeoutExpired("git", 10))
     check("missing git", 2, "state error: git unavailable", error=FileNotFoundError())
+    check(
+        "depth probe timeout",
+        2,
+        "could not say whether",
+        git_status=1,
+        shallow_error=subprocess.TimeoutExpired("git", 10),
+    )
     source = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
     stderr = StringIO()
     startup_status = None
