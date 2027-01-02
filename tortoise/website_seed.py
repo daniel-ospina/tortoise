@@ -2164,9 +2164,6 @@ def _existing_seed_vp_proposal(
         role = str(props.get("websiteSeedRole") or "")
         text = _entity_name(props, str(eid))
         quote = str(props.get("quote") or text)
-        if product_id:
-            with suppress(Exception):
-                sdk.link_entities("realises", product_id, str(eid))
         item = {
             "id": str(eid),
             "text": text,
@@ -2301,6 +2298,9 @@ def _ensure_value_proposition_proposal(
         snapshot, origin=origin, homepage_url=homepage_url
     )
     if found_existing:
+        if reusable and product_id and reusable.get("id"):
+            with suppress(Exception):
+                sdk.link_entities("realises", product_id, str(reusable["id"]))
         return reusable
 
     if not allow_new_proposal:

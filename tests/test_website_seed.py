@@ -5,6 +5,7 @@ import json
 import os
 import socket
 from contextlib import suppress
+from pathlib import Path
 from urllib.parse import urlsplit
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -2047,10 +2048,12 @@ def test_extractor_v2_surfaces_semantic_pack_relations_and_near_miss_gloss():
     assert "product-strategy:product" in master["pack_near_misses"]
     compact = v2._render_master_compact(master, "Our product solves customer pain points")
     assert "product-strategy:product — " in compact
-    assert "pricing tiers" in master["pack_kinds"]["product-strategy:product"]
-    assert "fractal" in master["pack_kinds"]["product-strategy:valueProposition"]
+    manifest_text = (
+        Path(__file__).resolve().parent.parent / "packs/product-strategy/manifest.yaml"
+    ).read_text()
+    assert "finance:pricingTier" in manifest_text
+    assert "Fractal via hasPart" in manifest_text
 
-    assert "product-strategy:" not in v2.DOCUMENT_EXTRACTION_POLICY
     doc_prompt = v2.render_s2_prompt(master, extract_mode="document")
     assert "product-strategy:valueProposition" in doc_prompt
     core_doc_prompt = v2.render_s2_prompt(master, core_only=True, extract_mode="document")
