@@ -4,7 +4,7 @@ type: operations
 domain: operations
 doc_status: live
 created: 2026-08-23
-updated: 2026-12-27
+updated: 2027-01-01
 ownedBy: epistemic-team
 subjects.team: epistemic-team
 aboutSubjects: "epistemic-team"
@@ -70,12 +70,38 @@ Tortoise also publishes machine-readable discovery endpoints on
 - `https://premiselabs.co/.well-known/mcp.json` — MCP endpoint
   (`https://api.premiselabs.co/mcp`) and OAuth 2.1 discovery metadata.
 
-## Claude Code and Codex plugins
+## Additional coding harnesses (verified setup recipes)
 
-For Claude Code and Codex, the Tortoise plugin installs the hosted OAuth MCP
-server and the two core skills in one step (plus session capture and
-memory-injection/compaction-survival hooks in Claude Code, and compaction-survival
-hooks in Codex):
+Beyond the wizard's nine harnesses, Tortoise documents verified MCP setup for
+seven missing coding harnesses in [website/setup.md](../website/setup.md) §1 (Cline and Kilo Code share a section; each has its own config path and installer id). Each
+recipe is OAuth-first and names the harness's own config file and skills
+location:
+
+| Harness | Config file(s) | Skills directory |
+|---|---|---|
+| GitHub Copilot (CLI & VS Code) | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` override), workspace `.mcp.json` | `.github/skills/`, `~/.copilot/skills/` |
+| Gemini CLI | `~/.gemini/settings.json`, `.gemini/settings.json` | `.gemini/skills/`, `~/.gemini/skills/` |
+| Windsurf / Devin Local | `~/.config/devin/mcp_config.json`, `.devin/mcp_config.json`, `.devin/mcp_config.local.json` (local override — `devin mcp add` writes here by default) (legacy `~/.codeium/windsurf/mcp_config.json`) | `.devin/skills/` (legacy `.windsurf/skills/`) |
+| OpenCode | `opencode.jsonc` / `.opencode/opencode.jsonc`, `~/.config/opencode/opencode.jsonc` | `.opencode/skills/`, `~/.config/opencode/skills/` |
+| Aider | `.aider.conf.yml` (`read: CONVENTIONS.md`) — no MCP client | none |
+| Kiro | `~/.kiro/settings/mcp.json`, `.kiro/settings/mcp.json` | `.kiro/skills/`, `~/.kiro/skills/` |
+| Cline | `~/.cline/data/settings/cline_mcp_settings.json` (`CLINE_MCP_SETTINGS_PATH` override); IDE via MCP settings UI | `.cline/skills/`, `~/.cline/skills/` |
+| Kilo Code | `~/.config/kilo/kilo.jsonc`, project `kilo.jsonc` / `.kilo/kilo.jsonc` | `.kilo/skills/`, `~/.kilo/skills/` |
+
+`tortoise onboard --harness <copilot|gemini|windsurf|opencode|kiro|cline|kilocode>`
+writes the credential-free stdio bridge in each harness's native config shape
+(diff shown, idempotent). `--uninstall` removes only the marked instruction
+block, so delete the `tortoise` entry from the harness's config file by hand to
+undo the bridge write. `--harness aider` writes only the `CONVENTIONS.md` block. The skills installer
+(`install-tortoise-skills.sh --harness …`) accepts every harness with a
+documented skills directory listed above.
+
+## Claude Code, Codex, and GitHub Copilot plugins
+
+For Claude Code, Codex, and GitHub Copilot, the Tortoise plugin installs the
+hosted OAuth MCP server and the two core skills in one step (plus session capture
+and memory-injection/compaction-survival hooks in Claude Code, and
+compaction-survival hooks in Codex):
 
 - **Claude Code:** run `/plugin marketplace add daniel-ospina/tortoise` followed
   by `/plugin install tortoise@premise-labs`, then restart Claude Code and sign
@@ -86,6 +112,11 @@ hooks in Codex):
   Desktop plugins; review and trust them in `/hooks`). They reset the continuity
   ledger on compaction while `tortoise install codex` installs the per-turn
   injection hook that delivers the refresh.
+- **GitHub Copilot:** `copilot plugin marketplace add daniel-ospina/tortoise`
+  then `copilot plugin install tortoise@premise-labs`; the bundle ships
+  `.copilot-plugin/plugin.json` alongside the root and `.claude-plugin`
+  manifests, carries the keyless OAuth MCP and the two core skills, and keeps
+  the Claude-only capture hooks off (`hooks: {}`).
 
 See [plugins/tortoise/README.md](../plugins/tortoise/README.md) for full plugin
 details and capture opt-in instructions.

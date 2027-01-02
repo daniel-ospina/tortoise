@@ -178,18 +178,18 @@ def test_memory_consolidation_callers_keep_their_contract():
     `_confirm_reconciliation_verdict`: a true same-direction opposition still
     classifies and confirms, while the confirmation caller refuses a proposal for
     a reversed-role pair."""
-    a = {"content": "Alice does supervise Bob"}
-    b = {"content": "Alice does not supervise Bob"}
+    a = {"content": "Alice is supervising Bob"}
+    b = {"content": "Alice is not supervising Bob"}
     verdict = _classify_reconciliation_pair(a, b, shared_anchor_names=set())
     assert verdict is not None
     assert verdict["verdict"] == "contradiction"
     assert verdict["band"] == "stated_opposition"
     confirmed = _confirm_reconciliation_verdict(
         verdict, a, b, shared_anchor_names=set())
-    assert confirmed is not None and confirmed.get("confirmed") is True
+    assert confirmed == verdict | {"confirmed": True}
 
-    reversed_a = {"content": "Bob does not supervise Alice"}
-    reversed_b = {"content": "Alice does supervise Bob"}
+    reversed_a = {"content": "Bob is not supervising Alice"}
+    reversed_b = {"content": "Alice is supervising Bob"}
     stale_proposal = {
         "verdict": "contradiction",
         "band": "stated_opposition",
@@ -198,4 +198,4 @@ def test_memory_consolidation_callers_keep_their_contract():
     }
     assert _confirm_reconciliation_verdict(
         stale_proposal, reversed_a, reversed_b,
-        shared_anchor_names=set()) is None
+        shared_anchor_names=set()) == {"verdict": "abstain", "confirmed": False}

@@ -4398,6 +4398,7 @@ surfaces:
   - test_17817_a6_embedding_integrity.py
   - test_17817_slice1_bounded_execution.py
   - test_17817_slice3_gate_coalescing.py
+  - test_18011_capture_gate_saturation.py
   - test_17817_slice3_session_run_overlap.py
   - test_17844_mcp_get.py
   - test_17885_decision_menu.py

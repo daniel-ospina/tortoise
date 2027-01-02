@@ -623,6 +623,8 @@ def _dispose_capture_executor() -> None:
     with contextlib.suppress(Exception):
         _CAPTURE_GATE_READ_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
+        _CAPTURE_CPU_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
         _CAPTURE_INTAKE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     # Queued accept wrappers dropped by `cancel_futures=True` never run, so
     # their `finally` never releases: the process is tearing down, clear it.
@@ -20290,20 +20292,64 @@ async def _carry_allowances_off_loop(org: dict, resource: str, *,
     from tortoise.supabase_control import is_supabase_enabled
 
     try:
-        from tortoise.allowance_gate import ALLOWANCE_GATED_RESOURCES
+        from tortoise.allowance_gate import (
+            ALLOWANCE_GATED_RESOURCES,
+            ALLOWANCE_KEYS,
+            CARRIED_MARKER_KEY,
+            carry_allowance_keys,
+        )
         gated = resource in ALLOWANCE_GATED_RESOURCES
     except Exception:
         # `_carry_allowances` owns the loud import-drift refusal; fall through
         # so the fault maps at its one construction site.
         gated = True
+        ALLOWANCE_KEYS = {}
+        CARRIED_MARKER_KEY = "_allowances_carried"
+        carry_allowance_keys = None
 
+    hosted = is_supabase_enabled()
     try:
         if not gated:
             # Nothing to resolve: only `_carry_allowances`'s import-drift check
             # applies (a module import, no I/O), so no pool submission — and no
             # new fail-closed 503 path on a gate that reads nothing.
             org = _carry_allowances(org, resource)
-        elif is_supabase_enabled():
+        elif (
+            org.get("org_id")
+            and not org.get(CARRIED_MARKER_KEY)
+            and ALLOWANCE_KEYS
+            and carry_allowance_keys is not None
+        ):
+            missing = [k for k in ALLOWANCE_KEYS.values() if k not in org]
+            if missing:
+                org_id = org["org_id"]
+                key = (
+                    "carry_allowances",
+                    str(org_id),
+                    resource,
+                    bool(hosted),
+                    op,
+                    id(unavailable),
+                )
+
+                async def _carry_once():
+                    if hosted:
+                        return await _cp_offload(
+                            lambda: _carry_allowances({"org_id": org_id}, resource),
+                            unavailable=unavailable,
+                            op=f"{op}.allowance_carry",
+                        )
+                    return await _graph_offload(
+                        lambda: _carry_allowances({"org_id": org_id}, resource),
+                        op=f"{op}.allowance_carry",
+                    )
+
+                resolved_probe = await _single_flight(key, _carry_once)
+                carried = dict(org)
+                carry_allowance_keys(carried, resolved_probe or {}, keys=missing)
+                carried[CARRIED_MARKER_KEY] = True
+                return carried
+        elif hosted:
             # Supabase mode → the PostgREST lane (_orgs_row_fail_soft's httpx
             # ladder is a control-plane read, not a graph one).
             org = await _cp_offload(
@@ -20549,6 +20595,7 @@ async def _check_capture_limits_off_loop(org: dict, *,
                                          truth_carried: bool = False):
     """Check graph storage and points presence even for store-only captures."""
     from tortoise.allowance_gate import CARRIED_MARKER_KEY
+    from tortoise.quota import _point_count_flight_key
 
     carried = org
     if not org.get(CARRIED_MARKER_KEY):
@@ -20558,9 +20605,59 @@ async def _check_capture_limits_off_loop(org: dict, *,
         # A caller that carried the limits itself still enters storage only.
         carried = dict(carried)
         carried.pop("max_extraction_tokens")
-    return await _graph_offload(
-        lambda: _check_capture_limits(carried, sdk=sdk,
-                                      truth_carried=truth_carried), op=op)
+
+    org_id = carried.get("org_id")
+    # Bypass _single_flight when max_points is absent (quota.py:1924 fails closed
+    # on missing key vs explicit max_points=None unlimited at :1909-1910) or when
+    # any key is unhashable or NaN so fail-closed 500 validation runs unchanged.
+    _limit_keys = (
+        "max_points",
+        "max_graph_storage_mb",
+        "max_postgres_storage_bytes",
+        "max_extraction_tokens",
+        "tier",
+        "_extraction_is_monthly",
+    )
+    can_coalesce = bool(org_id) and "max_points" in carried
+    key_entries: list[tuple] = []
+    if can_coalesce:
+        for k in _limit_keys:
+            if k not in carried:
+                key_entries.append((False, None, None))
+                continue
+            v = carried[k]
+            if not isinstance(v, (type(None), bool, int, float, str)):
+                can_coalesce = False
+                break
+            if isinstance(v, float) and math.isnan(v):
+                can_coalesce = False
+                break
+            key_entries.append((True, type(v).__name__, v))
+
+    if not can_coalesce:
+        return await _graph_offload(
+            lambda: _check_capture_limits(carried, sdk=sdk,
+                                          truth_carried=truth_carried), op=op)
+
+    key = (
+        "capture_limits",
+        str(org_id),
+        *_point_count_flight_key(org_id, sdk),
+        tuple(key_entries),
+        bool(truth_carried),
+        op,
+        id(_check_capture_limits),
+    )
+
+    return await _single_flight(
+        key,
+        lambda: _graph_offload(
+            lambda: _check_capture_limits(
+                carried, sdk=sdk, truth_carried=truth_carried,
+            ),
+            op=op,
+        ),
+    )
 
 
 async def _capture_points_count_off_loop(org_id: str, sdk):
@@ -34303,6 +34400,40 @@ async def _capture_gate_read_off_loop(fn, /, *args, **kwargs):
     return await _run_off_loop(_CAPTURE_GATE_READ_EXECUTOR, fn, *args, **kwargs)
 
 
+_CAPTURE_CPU_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, min(_int_env("TORTOISE_CAPTURE_CPU_WORKERS", 1), 2)),
+    thread_name_prefix="tortoise-capture-cpu")
+
+
+async def _capture_cpu_off_loop(fn, /, *args, **kwargs):
+    """Run synchronous capture windowing/transcript CPU work off the event loop."""
+    return await _run_off_loop(_CAPTURE_CPU_EXECUTOR, fn, *args, **kwargs)
+
+
+def _prepare_capture_windows(conversation, *, clip_content: bool, clip_role: bool):
+    """Build stored/extraction/gate windows and transcript estimate off-loop."""
+    windowed = _capture_turn_window(
+        conversation, clip_content=clip_content, clip_role=clip_role)
+    extraction = _capture_extraction_window(
+        conversation, clip_content=clip_content, clip_role=clip_role)
+    transcript, _est = _session_llm_transcript(_capture_gate_window(windowed))
+    return windowed, extraction, transcript, _est
+
+
+async def _check_paid_capture_off_loop(org_id: str):
+    """Check paid-cap credit pause state, coalesced per org with zero TTL."""
+    from tortoise.credit_ledger import check_paid_capture
+
+    key = ("credit_pause", str(org_id), id(check_paid_capture))
+
+    async def _check_once():
+        return await _cp_offload(
+            lambda: check_paid_capture(org_id),
+            op="capture.credit_pause")
+
+    return await _single_flight(key, _check_once)
+
+
 # #17817 (Task 2-4): NETWORK-PHASE ATTRIBUTION — what this plane can and cannot
 # claim about a stage's time.
 #
@@ -34348,9 +34479,28 @@ async def _capture_enforce_cohort_cost_cap(org: dict) -> None:
     shared default executor (joined by `asyncio.run()` teardown) and never on
     the refusal lane (whose workers legitimately outlive an abandoned bound).
     """
-    from tortoise.cohort_cost import enforce_cohort_cost_cap
+    from tortoise.cohort_cost import CAP_ENV, SINCE_ENV, enforce_cohort_cost_cap
+    from tortoise.metering import _selfhost_transport_active
 
-    await _run_off_loop(_CAPTURE_GATE_EXECUTOR, enforce_cohort_cost_cap, org)
+    org_id = (org or {}).get("org_id")
+    if not org_id:
+        await _run_off_loop(_CAPTURE_GATE_EXECUTOR, enforce_cohort_cost_cap, org)
+        return
+
+    key = (
+        "cohort_cost_cap",
+        str(org_id),
+        bool(_selfhost_transport_active()),
+        os.environ.get(CAP_ENV),
+        os.environ.get(SINCE_ENV),
+        id(enforce_cohort_cost_cap),
+    )
+
+    async def _check_once():
+        return await _run_off_loop(
+            _CAPTURE_GATE_EXECUTOR, enforce_cohort_cost_cap, {"org_id": org_id})
+
+    await _single_flight(key, _check_once)
 
 
 async def _capture_file_cohort_cost_incident(
@@ -35022,15 +35172,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     extract_enabled = _capture_extract_enabled(org, _onboard_state)
     from tortoise.credit_ledger import (
         PAUSE_UNAVAILABLE,
-        check_paid_capture,
         paid_cap_armed,
     )
     _credit_pause = None
     if extract_enabled and not no_provider and paid_cap_armed():
         try:
-            _credit_pause = await _cp_offload(
-                lambda: check_paid_capture(org["org_id"]),
-                op="capture.credit_pause")
+            _credit_pause = await _check_paid_capture_off_loop(org["org_id"])
         except Exception:
             # A saturated or timed-out control-plane offload is a meter-read
             # fault, not a spending cap: store-only with its own reason.
@@ -35067,24 +35214,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # Recovery reconstructs the conversation from stored turns that were
     # already windowed and redacted once: clipping them again would mint a
     # false truncation marker when redaction markup grew a complete turn.
-    windowed = _capture_turn_window(
-        body.conversation, clip_content=not recovery, clip_role=not recovery)
-    # #6246: the SHARED extraction view, built ONCE and handed to whichever
-    # lane runs below, so a clipped turn with nothing to say contributes no
-    # unit to EITHER the m2 transcript lane or the default v2 lane. The STORED
-    # turns (`windowed`) keep their clipped text — this is the copy only the
-    # extractors see.
-    extraction = _capture_extraction_window(
-        body.conversation, clip_content=not recovery, clip_role=not recovery)
-
-    # P1 #1529 (D3): empty/blank conversation fails closed BEFORE any write —
-    # whole-conversation transcript emptiness (of the STORED window, the exact
-    # input the extractors receive), the SAME signal the extractors use, so
-    # the gate and the extractors cannot disagree (E2E-8 owned negative: an
-    # empty conversation is never ok=True / a silent extracted:0).
-    # 422 over 400: same family as the empty-conversation rejection; a
-    # handler-level check because blankness is transcript-derived.
-    transcript, _est = _session_llm_transcript(_capture_gate_window(windowed))
+    windowed, extraction, transcript, _est = await _capture_cpu_off_loop(
+        _prepare_capture_windows,
+        body.conversation,
+        clip_content=not recovery,
+        clip_role=not recovery,
+    )
     if not transcript.strip():
         raise HTTPException(
             status_code=422,
@@ -35385,7 +35520,8 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # binds fail-closed on `max_points` presence + the allowance dimensions;
     # the vacuous `max_sessions` check is gone (#4010).
     if (not session_existed or retry_failed_capture) and not store_only:
-        est = _session_extraction_estimate(
+        est = await _capture_cpu_off_loop(
+            _session_extraction_estimate,
             extraction if work and work.continuation else windowed,
             clip_content=not recovery, clip_role=not recovery)
         # #4625 leg 72: this read is a SYNC full-graph FalkorDB count, and the
@@ -44214,14 +44350,20 @@ async def _offload_graph_metadata(org_id: str, *, op: str) -> list[dict]:
     """Resolve graph references on the metadata store's bounded worker pool."""
     from tortoise.supabase_control import is_supabase_enabled
 
-    if is_supabase_enabled():
-        return await _cp_offload(
-            confine_context(functools.partial(_graph_list_for, org_id)), op=op,
-            queue_timeout=_REST_READ_QUEUE_TIMEOUT_S,
-            unavailable=lambda: _control_plane_unavailable(retry_after=True))
-    return await _graph_offload(
-        functools.partial(_registry_graph_list, org_id), op=op,
-        queue_timeout=_REST_READ_QUEUE_TIMEOUT_S)
+    hosted = is_supabase_enabled()
+    key = ("graph_metadata", str(org_id), bool(hosted), op)
+
+    async def _load_once():
+        if hosted:
+            return await _cp_offload(
+                confine_context(functools.partial(_graph_list_for, org_id)), op=op,
+                queue_timeout=_REST_READ_QUEUE_TIMEOUT_S,
+                unavailable=lambda: _control_plane_unavailable(retry_after=True))
+        return await _graph_offload(
+            functools.partial(_registry_graph_list, org_id), op=op,
+            queue_timeout=_REST_READ_QUEUE_TIMEOUT_S)
+
+    return await _single_flight(key, _load_once)
 
 
 #: Orgs per off-loop submission when the switcher lists graphs, PER LANE

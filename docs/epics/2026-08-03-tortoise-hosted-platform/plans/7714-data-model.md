@@ -16,7 +16,7 @@
 
 **FalkorDB relationship edges:** The epic plan §4 specifies `(:Membership)-[:BELONGS_TO]->(:Team)`, `(:APIKey)-[:BELONGS_TO]->(:Team)`, `(:Invitation)-[:FOR_TEAM]->(:Team)`. Created with Cypher `CREATE (m)-[:BELONGS_TO]->(t)` within the control_plane graph. `(:Team)-[:OWNS]->(:Graph)` is a logical relationship only — Graph entities live in tenant namespaces, so the mapping is via the `graph_name` property on Team.
 
-**SHA-256 API key hashing:** Reuse existing `tortoise.auth.hash_api_key()` with pepper from `TORTOISE_SECRET_PEPPER`. Keys stored as hex digest. Plaintext returned exactly once at creation. Key prefix: first 10 characters of plaintext (`tt_a1b2c3d4`) stored for dashboard display.
+**SHA-256 API key hashing:** Reuse existing `tortoise.auth.hash_api_key()` with pepper from `TORTOISE_SECRET_PEPPER`. Keys stored as hex digest. Plaintext returned exactly once at creation. Key prefix: first 10 characters of plaintext (`tt_example`) stored for dashboard display.
 
 ### Integration Surface Map
 
@@ -342,7 +342,7 @@ def migrate_teams_to_registry(self) -> dict:
 
 - Generate: `api_key = f"tt_{uuid.uuid4().hex}"`
 - Hash: `key_hash = hash_api_key(api_key)`
-- Prefix: `key_prefix = api_key[:10]` (e.g., `tt_a1b2c3d4`)
+- Prefix: `key_prefix = api_key[:10]` (e.g., `tt_example`)
 - `CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, key_prefix:$kp, created_by:$cb, created_at:$now})`
 - `MATCH (k:APIKey {id:$id}), (t:Team {id:$tid}) CREATE (k)-[:BELONGS_TO]->(t)`
 - Return: `{id, key_prefix, api_key, created_at}` — plaintext in THIS response only

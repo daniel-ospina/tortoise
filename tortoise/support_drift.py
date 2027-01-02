@@ -41,7 +41,7 @@ def _decisions(graph, affected: set[str]) -> dict[str, str]:
         "(c)-[:IMPL|NAND]-()-[:consideredIn]->(d:Event)",
     ):
         rows = graph.ro_query(
-            f"MATCH {pattern} WHERE coalesce(c.id,c.name) IN $ids "
+            f"MATCH {pattern} WHERE c.id IN $ids "
             "AND d.status='live' AND d.endedAt IS NOT NULL "
             "RETURN DISTINCT coalesce(d.id,d.eventId), d.eventKind, d.endedAt",
             params={"ids": sorted(affected)},

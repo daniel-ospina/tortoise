@@ -52,7 +52,7 @@ The chooser lives in welcome.html (HARNESS_* data with copy analytics wired to /
 
 ## Key decisions
 
-- **D1 — wizard UI**: one step at a time with a progress bar; state in the dashboard (React), resumable via a localStorage/cookie marker (`tt_onboarding_step` non-secret).
+- **D1 — wizard UI**: one step at a time with a progress bar; state in the dashboard (React), resumable via a localStorage/cookie marker (`tt_` + `onboarding_step` non-secret).
 - **D2 — harness chooser**: port the docs' per-harness commands into `src/harnesses.js` (single source; docs page can import the same data later).
 - **D3 — tortoise-decide**: ship `skills/tortoise-decide/SKILL.md` in this work (wrapping decide.py + the workflow) so the primer teaches something invokable.
 - **D4 — data-source step**: the GitHub connector is server-side (`gh` CLI). The wizard's connect step = guided repo/state config + a "fetch issues" preview via a small API endpoint (session-gated) that runs the connector's poll for the chosen repo. The raw GitHub token NEVER crosses origins (the connector uses the server's gh auth — no new secret surface). Docs/extraction ingestion is a follow-on (flag as out-of-scope here).
