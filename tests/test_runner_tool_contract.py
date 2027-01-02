@@ -2241,7 +2241,7 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
                     escape = _ANSI_C_NUMERIC_ESCAPE.match(line, i + 1)
                     if escape:
                         digits = escape[escape.lastindex]
-                        value = int(digits, 8 if escape.lastindex == 4 else 16)
+                        value = int(digits, 8) % 256 if escape.lastindex == 4 else int(digits, 16)
                         word.append(chr(value) if value <= 0x10FFFF else escape[0])
                         i = escape.end()
                     else:
@@ -2272,6 +2272,12 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
             word_quoted = True
             word.append(line[i + 1])
             i += 2
+            continue
+        if line.startswith("&>", i):
+            flush()
+            op = "&>>" if line.startswith("&>>", i) else "&>"
+            tokens.append(("redir", op))
+            i += len(op)
             continue
         if ch in "<>":
             fd = ""
@@ -2590,6 +2596,8 @@ def _redirected_shell_fds(command: str) -> set[str]:
                 sources[target_fd] = None
         else:
             sources[fd] = None
+            if operator in {"&>", "&>>"} or (text == ">&" and target != "-"):
+                sources["2"] = None
     return {fd for fd, source in sources.items() if fd != source}
 
 
@@ -3412,6 +3420,15 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         ),
         (
             "      - run: |\n          cat <<'DOC' | bash 0<&$'\\x30'\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' 2>&1 &>/dev/null 1>&2 | bash\n"
+            "          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<&$'\\460'\n          {command}\n          DOC",
             True,
         ),
         (
