@@ -1116,6 +1116,11 @@ _REQUIRED_REFUSALS = frozenset({
     "DirectCacheWriteRefused", "CoordinationUnavailable",
 })
 
+#: The names that catch (near-)everything, refusals included.
+_BROAD_NAMES = frozenset({
+    "Exception", "BaseException", "ExceptionGroup", "BaseExceptionGroup",
+})
+
 #: Every ANCESTOR class name of each refusal class (derived from the imported
 #: classes, never a hand-typed list): `except RuntimeError:` (or `except
 #: Exception:`) catches the refusal too, so a catcher that names an ancestor is
@@ -1127,17 +1132,22 @@ _REFUSAL_ANCESTORS: dict[str, frozenset[str]] = {
 
 
 def _refusal_aliases(tree: ast.Module) -> dict[str, str]:
-    """Local names that resolve to a required refusal class in this module.
+    """Local names that resolve to a refusal class, an ancestor, or a broad one.
 
     Covers `from ... import Class [as X]` in both module-level and function-local
     imports; attribute references (`module.Class`) match through
-    `_handler_type_names` and the canonical class name.
+    `_handler_type_names` and the canonical class name. Aliasing an ANCESTOR or
+    a BROAD name (`from builtins import Exception as E`) resolves the same way,
+    so `except E: pass` cannot hide a swallowed refusal behind a rename.
     """
     aliases = {name: name for name in _REQUIRED_REFUSALS}
+    for ancestors in _REFUSAL_ANCESTORS.values():
+        aliases.update({name: name for name in ancestors})
+    aliases.update({name: name for name in _BROAD_NAMES})
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if alias.name in _REQUIRED_REFUSALS:
+                if alias.name in aliases:
                     aliases[alias.asname or alias.name] = alias.name
     return aliases
 
@@ -1158,11 +1168,12 @@ def _handler_target_refusals(node: ast.expr | None,
         return set(_REQUIRED_REFUSALS)
     targets: set[str] = set()
     for name in _handler_type_names(node):
-        if name in aliases:
-            targets.add(aliases[name])
+        canonical = aliases.get(name, name)
+        if canonical in _REQUIRED_REFUSALS:
+            targets.add(canonical)
             continue
         targets |= {cls for cls, ancestors in _REFUSAL_ANCESTORS.items()
-                    if name in ancestors}
+                    if canonical in ancestors}
     return targets
 
 
@@ -1198,7 +1209,8 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
     at risk and is not reported.
     """
     first_broad = next(
-        (i for i, h in enumerate(handlers) if _is_broad_handler(h)), None)
+        (i for i, h in enumerate(handlers) if _is_broad_handler(h, aliases)),
+        None)
     scan = handlers if first_broad is None else handlers[:first_broad]
     # A broad clause that itself UNCONDITIONALLY bare-raises propagates every
     # refusal it catches, so it is a valid arm — the same shape
@@ -1232,7 +1244,7 @@ def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
     code), so the union of every arm in the try would be a false pass.
     """
     first_broad = next(
-        (i for i, h in enumerate(handlers) if _is_broad_handler(h)),
+        (i for i, h in enumerate(handlers) if _is_broad_handler(h, aliases)),
         len(handlers))
     broad_arm = (first_broad < len(handlers)
                  and _has_bare_raise(handlers[first_broad].body)
@@ -1303,9 +1315,12 @@ def _stmt_terms(stmt) -> frozenset[str]:
         return _block_terms(stmt.body) | frozenset({_FALL_T})
     if isinstance(stmt, ast.For | ast.AsyncFor | ast.While):
         # A loop may execute zero times (so its bare raise does not cover the
-        # path) but an EXIT inside it is a real exit — surface it for the
-        # `finally:` probe.
-        return _block_terms(stmt.body) | frozenset({_FALL_T})
+        # path) but an EXIT inside it — or in its `else:` — is a real exit, so
+        # surface it for the `finally:` probe.
+        terms = _block_terms(stmt.body) | frozenset({_FALL_T})
+        if stmt.orelse:
+            terms |= _block_terms(stmt.orelse)
+        return terms
     if isinstance(stmt, ast.Match):
         # Without an unguarded wildcard case a value can fall through, and a
         # guarded `case _ if flag` can fail its guard.
@@ -1352,18 +1367,21 @@ def _has_bare_raise(stmts) -> bool:
     return _block_terms(stmts) == frozenset({_RAISE_T})
 
 
-def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
+def _is_broad_handler(handler: ast.ExceptHandler,
+                      aliases: dict[str, str] | None = None) -> bool:
     """Does this clause catch (near-)everything, refusals included?
 
     A bare `except:`, `except Exception`, `except BaseException`, the exception
     GROUP names, and a tuple that contains any of them (`except (Exception,
-    OSError):`) — including attribute spellings and nested tuples.
+    OSError):`) — including attribute spellings, nested tuples, and aliased
+    imports (`aliases`).
     """
-    broad = {"Exception", "BaseException", "ExceptionGroup",
-             "BaseExceptionGroup"}
     if handler.type is None:
         return True
-    return bool(_handler_type_names(handler.type) & broad)
+    aliases = aliases or {}
+    names = {aliases.get(name, name)
+             for name in _handler_type_names(handler.type)}
+    return bool(names & _BROAD_NAMES)
 
 
 def _try_finally_exits(node: ast.Try | ast.TryStar) -> bool:
@@ -1646,6 +1664,17 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
     assert not _try_is_refusal_armed(handlers, aliases)
 
+    # ... including when the broad/ancestor name is ALIASED on import.
+    handlers, aliases = _handlers(
+        "from builtins import Exception as E\n"
+        "try:\n pass\nexcept E:\n pass\n")
+    assert _is_broad_handler(handlers[0], aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    handlers, aliases = _handlers(
+        "from builtins import RuntimeError as RTE\n"
+        "try:\n pass\nexcept RTE:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
     # A broad clause that itself bare-raises propagates the refusal, so it is
     # credited by BOTH predicates (no self-contradiction with
     # `_refusal_arm_classes`'s acceptance of `except Exception: raise`).
@@ -1854,6 +1883,14 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "    finally:\n        try:\n            return\n"
         "        except Exception:\n            pass\n")
     assert _swallowing_write_path_handlers(finally_nested_try_exit)[0] == [
+        "caller:5"]
+    # ... and one in a loop's `else:` inside `finally:`.
+    finally_loop_else_exit = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n"
+        "    finally:\n        for x in y:\n            pass\n"
+        "        else:\n            return\n")
+    assert _swallowing_write_path_handlers(finally_loop_else_exit)[0] == [
         "caller:5"]
     # A bare `raise` in `finally:` re-raises the in-flight refusal — armed.
     finally_bare_raise = ast.parse(
@@ -2112,8 +2149,9 @@ def test_every_never_raises_contract_statement_names_the_refusal_carve_out():
 
     assert not offenders, (
         "these statements assert an unconditional never-raises contract while "
-        "`dispatch_pending` re-raises `DirectCacheWriteRefused`: "
-        f"{offenders} — name the §17.1 refusal as the ONE exception"
+        "`dispatch_pending` re-raises `DirectCacheWriteRefused` and "
+        "`CoordinationUnavailable`: "
+        f"{offenders} — name BOTH refusal classes as the ONE exception class"
     )
 
 
