@@ -13,7 +13,7 @@ compaction-survival hooks):
 |---|---|---|
 | **MCP server** | `.mcp.json` | The hosted Tortoise tools (points, operators, relevance modifiers, NAND edges, decisions, EP confidence) at `https://api.premiselabs.co/mcp`, over OAuth — no key to paste |
 | **Skills** | `skills/` | `how-to-use-tortoise`, `tortoise-decide` — the two core Tortoise skills |
-| **Hooks** *(Claude Code)* | `hooks/hooks.json` + `scripts/` | The Claude Code capture and memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), compaction-survival refresh (`PreCompact` + `SessionStart` source=compact), local spool at every prompt, filing at session end |
+| **Hooks** *(Claude Code)* | `hooks/hooks.json` + `scripts/` | The Claude Code capture and memory-injection seam: memory digest at session start, per-turn memory injection (`volunteer-turn.sh`), compaction-survival refresh (`PreCompact`/`PostCompact` + `SessionStart` source=compact), local spool at every prompt, filing at session end |
 | **Hooks** *(Codex)* | `.codex-plugin/hooks.json` + `.codex-plugin/scripts/` | Codex compaction-survival hooks (`PreCompact` + `PostCompact`): reset the continuity epoch so the next per-turn injection refreshes critical goals/decisions (pair with `tortoise install codex` for Codex's per-turn injection hook; the refresh lands at the next user prompt, so a mid-turn auto-compaction resumes the rest of that turn before refreshing) |
 
 ## Install in Claude Code

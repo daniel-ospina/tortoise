@@ -121,9 +121,23 @@ def test_compaction_epoch_reset_and_idempotent_double_hook(tmp_path, monkeypatch
     assert consumed is not None
     assert consumed.compaction_pending is False
     assert consumed.compaction_epoch == 1
+    # PostCompact AFTER the refresh was delivered for this epoch must not reset
+    # or clear the delivered IDs again.
+    late_post = inject_continuity.record_compaction(
+        "claude", "sess-c", phase="post", now=1004.5)
+    assert late_post is not None
+    assert late_post.compaction_epoch == 1
+    assert late_post.compaction_pending is False
+    assert late_post.delivered_ids == ("object/goal_1",)
     # A LATER compaction starts a new epoch.
     third = inject_continuity.record_compaction("claude", "sess-c", now=1005.0)
     assert third is not None and third.compaction_epoch == 2
+    # A standalone PostCompact on a fresh session still begins a cycle.
+    fresh_post = inject_continuity.record_compaction(
+        "claude", "sess-fresh-post", phase="post", now=1006.0)
+    assert fresh_post is not None
+    assert fresh_post.compaction_epoch == 1
+    assert fresh_post.compaction_pending is True
 
 
 def test_render_compaction_refresh_is_bounded_and_has_explicit_elision_notice():
@@ -181,6 +195,11 @@ def test_layouts_and_plugin_bundles_register_compaction_hooks():
     assert pre.name == "pre-compact.sh"
     assert pre.source == CLAUDE_HOOKS / "pre-compact.sh"
     assert pre.timeout == 30
+    post = next(s for s in claude.scripts if s.event == "PostCompact")
+    assert post.name == "post-compact.sh"
+    assert post.source == CLAUDE_HOOKS / "post-compact.sh"
+    assert post.timeout == 30
+    assert post.command_args == ("post",)
 
     codex = hook_install.get_layout("codex")
     pre_c = next(s for s in codex.scripts if s.event == "PreCompact")
@@ -208,12 +227,15 @@ def test_layouts_and_plugin_bundles_register_compaction_hooks():
 
     # Claude plugin bundle: byte-identical script + PreCompact registration.
     claude_hooks = json.loads((PLUGIN_DIR / "hooks" / "hooks.json").read_text())
-    assert "PreCompact" in claude_hooks["hooks"]
+    assert {"PreCompact", "PostCompact"} <= set(claude_hooks["hooks"])
     cmd = claude_hooks["hooks"]["PreCompact"][0]["hooks"][0]["command"]
     assert cmd == '"${CLAUDE_PLUGIN_ROOT}/scripts/pre-compact.sh"'
-    bundled = PLUGIN_DIR / "scripts" / "pre-compact.sh"
-    assert bundled.read_bytes() == (CLAUDE_HOOKS / "pre-compact.sh").read_bytes()
-    assert bundled.stat().st_mode & 0o100
+    post_cmd = claude_hooks["hooks"]["PostCompact"][0]["hooks"][0]["command"]
+    assert post_cmd == '"${CLAUDE_PLUGIN_ROOT}/scripts/post-compact.sh" post'
+    for script_name in ("pre-compact.sh", "post-compact.sh"):
+        bundled = PLUGIN_DIR / "scripts" / script_name
+        assert bundled.read_bytes() == (CLAUDE_HOOKS / script_name).read_bytes()
+        assert bundled.stat().st_mode & 0o100
 
     # Codex plugin bundle: own hooks file (not the Claude seam) + script parity.
     manifest = json.loads((PLUGIN_DIR / ".codex-plugin" / "plugin.json").read_text())
@@ -241,11 +263,12 @@ def test_install_detect_upgrade_and_uninstall_compaction_hooks(tmp_path, monkeyp
     proj.mkdir()
     assert capture_install.install_capture("claude", root=proj, home=home).ok
     settings = json.loads((proj / ".claude" / "settings.json").read_text())
-    assert "PreCompact" in settings["hooks"]
+    assert {"PreCompact", "PostCompact"} <= set(settings["hooks"])
     assert (proj / ".claude" / "hooks" / "pre-compact.sh").is_file()
+    assert (proj / ".claude" / "hooks" / "post-compact.sh").is_file()
     assert hook_install.detect_install(proj, "claude") == []
     stale = proj / ".claude" / "hooks" / "pre-compact.sh"
-    stale.write_text(stale.read_text().replace("# tortoise-hook-version: 18", "# tortoise-hook-version: 17"))
+    stale.write_text(stale.read_text().replace("# tortoise-hook-version: 19", "# tortoise-hook-version: 18"))
     assert any(f.kind == "stale-script" and f.script == "pre-compact.sh"
                for f in hook_install.detect_install(proj, "claude"))
     assert hook_install.upgrade_install(proj, "claude", home=home).ok
@@ -253,7 +276,9 @@ def test_install_detect_upgrade_and_uninstall_compaction_hooks(tmp_path, monkeyp
     removed = capture_install.remove_capture("claude", root=proj, home=home, include_inject=True)
     assert removed.ok
     assert not (proj / ".claude" / "hooks" / "pre-compact.sh").exists()
-    assert "PreCompact" not in json.loads((proj / ".claude" / "settings.json").read_text()).get("hooks", {})
+    assert not (proj / ".claude" / "hooks" / "post-compact.sh").exists()
+    assert not ({"PreCompact", "PostCompact"} & set(
+        json.loads((proj / ".claude" / "settings.json").read_text()).get("hooks", {})))
 
     # Codex: PreCompact + PostCompact installed, drift detected, upgrade repairs,
     # full uninstall clears both scripts and registrations.
@@ -321,6 +346,16 @@ def test_claude_precompact_and_sessionstart_compact_refresh(tmp_path):
     r = _run_hook(vol, {"session_id": "claude-c1", "prompt": "What did we decide about Quartz billing?"}, env=env, args=["claude"])
     assert r.returncode == 0, r.stderr
     assert "Quartz zero-error billing migration" not in r.stdout
+
+    # PostCompact alone resets on a fresh session (idempotent if PreCompact ran)
+    # and its post-compaction turn refreshes critical goals/decisions.
+    post = CLAUDE_HOOKS / "post-compact.sh"
+    r = _run_hook(post, {"session_id": "claude-post", "hook_event_name": "PostCompact", "trigger": "auto"}, env=env)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ""
+    r = _run_hook(vol, {"session_id": "claude-post", "prompt": "Continue"}, env=env, args=["claude"])
+    assert r.returncode == 0, r.stderr
+    assert "# Tortoise memory refresh (post-compaction)" in r.stdout
 
     # SessionStart source=compact also resets the epoch itself when PreCompact
     # did not fire (both hooks are independent safety nets).
@@ -500,6 +535,8 @@ def test_new_compaction_hooks_fail_open_offline_unconfigured(tmp_path):
     }
     cases = [
         ("claude", CLAUDE_HOOKS / "pre-compact.sh", [], {"session_id": "s"}),
+        ("claude", CLAUDE_HOOKS / "post-compact.sh", ["post"],
+         {"session_id": "s", "hook_event_name": "PostCompact"}),
         ("codex", CODEX_HOOKS / "compact.sh", ["pre"], {"session_id": "s", "hook_event_name": "PreCompact"}),
         ("codex", CODEX_HOOKS / "compact.sh", ["post"], {"session_id": "s", "hook_event_name": "PostCompact"}),
         ("cursor", CURSOR_HOOKS / "pre-compact.sh", [], {"conversation_id": "c", "hook_event_name": "preCompact"}),

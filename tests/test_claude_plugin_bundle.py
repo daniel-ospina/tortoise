@@ -80,6 +80,7 @@ PLUGIN_HOOKS = {
     "session-turn.sh": ("UserPromptSubmit", 30),
     "volunteer-turn.sh": ("UserPromptSubmit", 10),
     "pre-compact.sh": ("PreCompact", 30),
+    "post-compact.sh": ("PostCompact", 30),
 }
 
 
@@ -170,7 +171,7 @@ def test_hooks_file_is_the_shape_claude_code_loads():
             assert inner["type"] == "command"
             assert isinstance(inner["timeout"], int) and inner["timeout"] > 0
             match = re.fullmatch(
-                r'"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/([a-z-]+\.sh)"(?: claude)?', inner["command"])
+                r'"\$\{CLAUDE_PLUGIN_ROOT\}/scripts/([a-z-]+\.sh)"(?: (?:claude|post))?', inner["command"])
             assert match, (
                 f"{event}: the command must be the quoted ${{CLAUDE_PLUGIN_ROOT}} "
                 f"path to a bundled script, got {inner['command']!r} — an absolute "
