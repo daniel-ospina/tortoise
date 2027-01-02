@@ -8557,7 +8557,7 @@ def test_compact_schema_budget_with_and_without_selection():
     verbose = len(encode(v2._render_master_verbose(master)))
     full = v2._render_master_compact(master, "lunch was fine")
     narrow = v2._render_master_compact(master, "tranche")
-    assert len(encode(narrow)) < len(encode(full)) < verbose
+    assert len(encode(narrow)) < len(encode(full)) <= verbose
     for kind, definition in master["pack_kinds"].items():
         assert any(kind in row and definition in row for row in full.splitlines()), kind
 

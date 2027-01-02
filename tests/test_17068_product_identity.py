@@ -96,7 +96,6 @@ def test_compact_master_render_keeps_product_boundary():
 
 
 def test_document_policy_names_value_proposition_product_boundary_and_ownership(monkeypatch):
-    assert "product-strategy:" not in v2.DOCUMENT_EXTRACTION_POLICY
     policy = v2.render_s2_prompt(core_only=False, extract_mode="document")
     assert "product-strategy:valueProposition" in policy
     assert "PRODUCT IDENTITY & COMMERCIAL TERMS" in policy
@@ -123,6 +122,22 @@ def test_document_policy_names_value_proposition_product_boundary_and_ownership(
         )
         assert "PRODUCT IDENTITY & COMMERCIAL TERMS" not in rendered, drop
         assert "VALUE PROPOSITIONS" not in rendered, drop
+    # A schema offering the product pair but neither segment kind keeps the
+    # identity rules and drops the direction prose that names them.
+    for drop in (
+        ("product-strategy:customerSegment",),
+        ("product-strategy:feature",),
+        ("product-strategy:customerSegment", "product-strategy:feature"),
+    ):
+        partial = v2.build_master_list()
+        for kind in drop:
+            partial["pack_kinds"].pop(kind, None)
+        rendered = v2.render_s2_prompt(
+            partial, extract_mode="document", core_only=False
+        )
+        assert "PRODUCT IDENTITY & COMMERCIAL TERMS" in rendered, drop
+        assert "product -> targets -> customerSegment" not in rendered, drop
+        assert "feature -> addresses -> customerSegment" not in rendered, drop
     monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", "compact")
     for story, expected in [("product roadmap", True), ("tranche", False)]:
         compact = v2.render_s2_prompt(story=story, core_only=False, extract_mode="document")
@@ -135,16 +150,14 @@ def test_document_policy_names_value_proposition_product_boundary_and_ownership(
     )
     assert "PRODUCT IDENTITY & COMMERCIAL TERMS" not in compact_partial
     assert "VALUE PROPOSITIONS" not in compact_partial
-    core_policy = v2._document_extraction_policy(core_only=True)
-    assert "product-strategy:" not in core_policy
-    assert "PRODUCT IDENTITY" not in core_policy
-    assert "VALUE PROPOSITIONS" not in core_policy
-    assert "valueProposition" not in core_policy
-    assert "realises" not in core_policy
-    assert "emit ONE product" not in core_policy
+    monkeypatch.delenv("TORTOISE_EXTRACTOR_PROMPT", raising=False)
     core_prompt = v2.render_s2_prompt(
         v2.build_master_list(), core_only=True, extract_mode="document"
     )
+    core_policy = core_prompt.split("DOCUMENT EXTRACTION POLICY", 1)[1].split("\n\n", 1)[0]
+    for absent in ("product-strategy:", "PRODUCT IDENTITY", "VALUE PROPOSITIONS",
+                   "valueProposition", "realises", "emit ONE product"):
+        assert absent not in core_policy
     assert "product-strategy:product" not in core_prompt
     assert "product-strategy:valueProposition" not in core_prompt
     assert "PRODUCT IDENTITY & COMMERCIAL TERMS" not in core_prompt

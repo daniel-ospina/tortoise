@@ -513,8 +513,6 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
     return _DOCUMENT_POLICY_TEMPLATE.format(kinds=kinds, fallback=fallback)
 
 
-DOCUMENT_EXTRACTION_POLICY = _document_extraction_policy()
-
 # #17939: the product document block is gated on the kinds #17068 wrote its
 # instructions for. Deliberately a pair (both must be offered) — the block
 # governs one offering end to end (identity, price attribution, direction,
@@ -522,6 +520,14 @@ DOCUMENT_EXTRACTION_POLICY = _document_extraction_policy()
 # extraction and the commercial prose would be a distractor.
 _PRODUCT_DOCUMENT_GATE_KINDS = frozenset(
     {"product-strategy:product", "product-strategy:valueProposition"})
+
+# The segment direction prose names two pack kinds the identity block does not
+# require, so it carries its own gate: telling a schema that offers neither to
+# emit those kind pairs contradicts the closed vocabulary and the write path
+# refuses the pair anyway.
+_PRODUCT_SEGMENT_GATE_KINDS = frozenset(
+    {"product-strategy:product", "product-strategy:customerSegment",
+     "product-strategy:feature"})
 
 _PRODUCT_DOCUMENT_RULES = (
     "- PRODUCT IDENTITY & COMMERCIAL TERMS: emit ONE `product-strategy:product` "
@@ -540,7 +546,11 @@ _PRODUCT_DOCUMENT_RULES = (
     "product with the declared `realises` relation (`product -> valueProposition`).\n"
     "For a company and its own product emit `product -[:ownedBy]-> organization` "
     "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
-    "`organization -[:produces]-> product`; a product's target segment is "
+    "`organization -[:produces]-> product`."
+)
+
+_PRODUCT_SEGMENT_RULES = (
+    "A product's target segment is "
     "`product -> targets -> customerSegment` and a feature addressing a segment "
     "is `feature -> addresses -> customerSegment`, NEVER "
     "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
@@ -777,8 +787,9 @@ def _s2s4_rules(master: dict | None = None, *,
 
     On the S2 document path, ``story`` (#17939) lets the product rules use
     the same pack selection as the master list. The gate requires both
-    product and value proposition kinds. The shipped product-strategy
-    section offers those alongside feature and customer segment kinds.
+    product and value proposition kinds; the segment direction sentence
+    needs feature and customer segment kinds too and is emitted only when
+    they are offered. The shipped product-strategy section offers all four.
     Partial schemas without the required pair omit the product rules.
     S4 and partial-gap prompts use the conversational policy.
     """
@@ -796,6 +807,8 @@ def _s2s4_rules(master: dict | None = None, *,
             offered = _offered_pack_kinds(master, story)
             if _PRODUCT_DOCUMENT_GATE_KINDS.issubset(offered):
                 parts.append(_PRODUCT_DOCUMENT_RULES)
+                if _PRODUCT_SEGMENT_GATE_KINDS.issubset(offered):
+                    parts.append(_PRODUCT_SEGMENT_RULES)
         pack_rels = "" if core_only else _pack_relations_text(master)
         if pack_rels:
             parts.append(pack_rels)
