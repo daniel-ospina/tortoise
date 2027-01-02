@@ -724,7 +724,8 @@ class TrelloConnector:
         deletion, so a live card is never labelled ``trello.card.deleted``.
         A 400/other request error or a malformed response is NOT proof the
         card is gone — return a non-None "still unknown/alive" value so the
-        caller keeps the mirrored state and re-probes on the next poll.
+        caller keeps the mirrored state and re-probes after the probe
+        throttle window (<=1h).
         """
         try:
             data = self._get(
@@ -734,16 +735,29 @@ class TrelloConnector:
         except TrelloAPIError as exc:
             if exc.code == "trello_not_found":
                 return None
+            if exc.code == "trello_auth_failed":
+                # One unreadable CARD must not park the connector either: a
+                # board the member lost access to returns 403 while the token
+                # itself is fine. Confirm the credential; a genuinely revoked
+                # token raises from validate_token and stays fatal.
+                self.validate_token(api_key=api_key, token=token)
+                logger.warning(
+                    "Trello card %s probe denied but the token is valid — "
+                    "keeping mirrored state until the next probe window (<=1h)",
+                    card_id)
+                return {"id": card_id, "probe": "unknown"}
             if exc.code == "trello_request_failed":
                 logger.warning(
                     "Trello card %s probe failed (%s) — keeping mirrored "
-                    "state and re-probing next poll", card_id, exc.code)
+                    "state until the next probe window (<=1h)",
+                    card_id, exc.code)
                 return {"id": card_id, "probe": "unknown"}
             raise
         if not isinstance(data, Mapping):
             logger.warning(
-                "Trello card %s probe returned a malformed payload — keeping "
-                "mirrored state and re-probing next poll", card_id)
+                "Trello card %s probe returned a malformed payload — "
+                "keeping mirrored state until the next probe window (<=1h)",
+                card_id)
             return {"id": card_id, "probe": "unknown"}
         return dict(data)
 
@@ -1225,7 +1239,16 @@ class TrelloConnector:
         # no longer returns. Cards on unselected/unpolled boards are left
         # alone (removing a board from config is not a deletion).
         probes_used = 0
-        for card_id, previous in prev_cards.items():
+        # Oldest-probed (and never-probed) cards first: with the per-poll cap
+        # a plain dict order would re-probe the same head of the list forever
+        # and starve the rest of the deletions.
+        deletion_order = sorted(
+            prev_cards.items(),
+            key=lambda item: (
+                (_clean_text(item[1].get("probedAt"))
+                 if isinstance(item[1], Mapping) else ""),
+                item[0]))
+        for card_id, previous in deletion_order:
             if card_id in new_states or not isinstance(previous, Mapping):
                 continue
             previous_board = _clean_text(previous.get("boardId"))

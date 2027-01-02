@@ -833,6 +833,68 @@ def test_probe_failure_or_malformed_reply_keeps_card_alive(sdk) -> None:
     ).result_set[0][0] is True
 
 
+def test_deletion_probes_are_capped_per_poll(sdk) -> None:
+    """At most 50 deletion probes per poll — the first poll after N cards move
+    away must not spend N requests — and the cap must not starve the tail."""
+    n = 55
+    fake = FakeTrello(cards=[_card(f"card{i}") for i in range(n)])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID]})
+    now = {"t": T0}
+    worker = _run_trello_worker(cp, sdk, fake, clock=lambda: now["t"])
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+
+    # Every card leaves the watched board but still exists upstream.
+    fake.cards = []
+    for i in range(n):
+        fake.upstream_cards[f"card{i}"] = dict(
+            _card(f"card{i}"), idBoard="b-other")
+    now["t"] = T0 + timedelta(hours=1)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    assert worker.run_one(now["t"]).status == "done"
+    probed = {p.rsplit("/", 1)[-1] for p, _ in fake.calls
+              if p.startswith("/cards/")}
+    assert len(probed) == 50
+    assert proj.g.query(
+        "MATCH (o:Object) WHERE o.trelloDeleted = true RETURN count(*)"
+    ).result_set[0][0] == 0
+
+    # The next poll probes the five the cap left behind — nobody starves.
+    now["t"] = T0 + timedelta(hours=2)
+    assert worker.enqueue(
+        ORG, CONN, trigger="manual", now=now["t"])["enqueued"]
+    assert worker.run_one(now["t"]).status == "done"
+    probed = {p.rsplit("/", 1)[-1] for p, _ in fake.calls
+              if p.startswith("/cards/")}
+    assert len(probed) == n
+
+
+def test_probe_auth_failure_with_a_valid_token_keeps_the_card(sdk) -> None:
+    """A 403 on one card whose TOKEN is still valid must keep the mirrored
+    state, not park the tenant's whole connector."""
+    fake = FakeTrello(cards=[_card(), _card("card2")])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID]})
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+
+    fake.cards = [dict(_card("card2"), name="Edited card2")]
+    fake.probe_errors["card1"] = TrelloAPIError(
+        "trello_auth_failed", status=403, permanent=True)
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    denied = worker.run_one(T0)
+    assert denied is not None and denied.status == "done", denied
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+    ).result_set[0][0] is False
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card2'}) RETURN o.title"
+    ).result_set[0][0] == "Edited card2"
+
+
 def test_probe_errors_map_to_sync_retryable_or_permanent(sdk) -> None:
     """The deletion probe's API errors go through the same TrelloAPIError
     mapping as the board scan: rate-limit/timeout retry, revoked token parks."""
@@ -856,11 +918,14 @@ def test_probe_errors_map_to_sync_retryable_or_permanent(sdk) -> None:
     with pytest.raises(SyncRetryableError):
         adapter.poll_events(connector=connector, cursor=cursor,
                             credential="tok-1")
+    # A per-card deny is NOT fatal while the token still validates: the card
+    # keeps its mirrored state (a revoked TOKEN parks, at
+    # test_poll_events_auth_failure_maps_to_permanent_error).
     fake.probe_errors["card1"] = TrelloAPIError(
         "trello_auth_failed", status=401, permanent=True)
-    with pytest.raises(SyncPermanentError):
-        adapter.poll_events(connector=connector, cursor=cursor,
-                            credential="tok-1")
+    batch = adapter.poll_events(connector=connector, cursor=cursor,
+                                credential="tok-1")
+    assert batch.events == ()
     fake.probe_errors["card1"] = TrelloAPIError(
         "trello_api_unavailable", status=503)
     with pytest.raises(SyncRetryableError):
