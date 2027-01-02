@@ -332,7 +332,8 @@ def test_claude_precompact_and_sessionstart_compact_refresh(tmp_path):
     # a normal startup digest (tab-delimited parser, no field bleed).
     r = _run_hook(start, {"session_id": "compact"}, env=env)
     assert r.returncode == 0, r.stderr
-    assert "post-compaction memory refresh" not in r.stdout
+    assert "# Tortoise memory refresh (post-compaction)" not in r.stdout
+    assert "# Tortoise memory (from previous sessions)" in r.stdout
 
 
 def test_codex_precompact_postcompact_triggers_one_shot_refresh(tmp_path):

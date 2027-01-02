@@ -300,9 +300,8 @@ fi
 PY3="$(command -v python3 2>/dev/null || true)"
 [ -z "$PY3" ] && exit 0
 
-# Extract the session id + event name from the hook stdin JSON. Cursor's
-# preCompact payload carries conversation_id (its base schema) while Claude
-# Codex and Cursor session/start payloads carry session_id.
+# Extract the session id + event name from the Codex hook stdin JSON
+# (session_id/sessionId).
 PARSED="$(printf '%s' "$IN" | "$PY3" -c '
 import sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
