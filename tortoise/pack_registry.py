@@ -2668,26 +2668,49 @@ def _iter_concepts_entries(
         yield key_slug, raw_slug, full_slug, scheme_slug, scheme_role, item
 
 
-@functools.lru_cache(maxsize=1)
-def _core_seeded_concept_names() -> frozenset[str]:
-    """Bare slugs of all core concepts seeded across the six core Type Schemes."""
-    names: set[str] = set(CORE_KINDS) | set(CORE_ENTITY_TYPES)
-    try:
-        from tortoise.skos_type_seeder import build_type_scheme_seed_events
+_CORE_SEEDED_CONCEPT_FALLBACK: frozenset[str] = frozenset({
+    "Object", "Subject", "Point", "Event", "Source", "Document",
+    "budget", "spec", "research", "brief", "statement",
+    "T0", "T1", "T2", "T3", "T4",
+})
 
-        for ev in build_type_scheme_seed_events(packs_dir=None):
-            if ev.get("type") == "ConceptCreated":
-                slug = str(ev.get("slug") or "")
-                if slug.startswith("core:"):
-                    names.add(slug.split(":", 1)[1])
-    except Exception:
-        # Fallback if seeder cannot be imported during early bootstrap.
-        names |= {
-            "Object", "Subject", "Point", "Event", "Source", "Document",
-            "budget", "spec", "research", "brief", "statement",
-            "T0", "T1", "T2", "T3", "T4",
-        }
+
+@functools.lru_cache(maxsize=1)
+def _load_core_seeded_concept_names() -> frozenset[str]:
+    from tortoise.skos_type_seeder import build_type_scheme_seed_events
+
+    names: set[str] = set(CORE_KINDS) | set(CORE_ENTITY_TYPES)
+    seeded_any = False
+    for ev in build_type_scheme_seed_events(packs_dir=None):
+        if isinstance(ev, dict) and ev.get("type") == "ConceptCreated":
+            slug = str(ev.get("slug") or "")
+            if slug.startswith("core:"):
+                bare = slug.split(":", 1)[1]
+                if bare:
+                    names.add(bare)
+                    seeded_any = True
+    if not seeded_any:
+        raise RuntimeError("skos_type_seeder returned no core ConceptCreated events")
     return frozenset(names)
+
+
+def _core_seeded_concept_names() -> frozenset[str]:
+    """Bare slugs of all core concepts seeded across the six core Type Schemes.
+
+    Caches only a successful non-empty seeder load so a transient bootstrap or
+    seeder error returns the fallback without poisoning later validations.
+    """
+    try:
+        return _load_core_seeded_concept_names()
+    except Exception:
+        # Fallback if seeder cannot be imported or fails during early bootstrap.
+        return frozenset(
+            set(CORE_KINDS) | set(CORE_ENTITY_TYPES) | _CORE_SEEDED_CONCEPT_FALLBACK
+        )
+
+
+_core_seeded_concept_names.cache_clear = _load_core_seeded_concept_names.cache_clear  # type: ignore[attr-defined]
+_core_seeded_concept_names.cache_info = _load_core_seeded_concept_names.cache_info  # type: ignore[attr-defined]
 
 
 def normalize_concepts_ontology(ont: dict[str, Any], ns: str) -> dict[str, Any]:

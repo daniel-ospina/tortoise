@@ -40748,6 +40748,9 @@ class TortoiseSDK:
                 _dq = ("MATCH (t)-[r:IMPL|NAND]->(old:Point {id:$old_id}) "
                        "RETURN type(r), r, t.id, ID(r), labels(t)")
             _rows = proj.g.query(_dq, params={"old_id": old_id}).result_set
+            # An absent or empty id cannot address a replayable move. Preserve
+            # the edge before either the live or journal-only path sees it.
+            _rows = [row for row in _rows if row[2] not in (None, "")]
             if not _rows:
                 return []
             # Filter: exclude edges whose OTHER endpoint is an operator Point
@@ -40812,9 +40815,8 @@ class TortoiseSDK:
         # (measured both: an int-id derived far endpoint, and an int-id derived
         # SUCCESSOR). An endpoint with NO ``:Point`` row is not a CLAIM
         # (:Subject/:Object/:Event, #7902) — ``None`` — and nothing can override
-        # it, nor it anything. An ABSENT / empty id does not resolve in the
-        # transfer at all (measured), so it is skipped for the same reason a
-        # non-``:Point`` endpoint is: no edge is written.
+        # it, nor it anything. The shared direct-edge reader excludes absent
+        # and empty far ids before this probe.
         def _claim_classes_for(node_id) -> frozenset[str] | None:
             if isinstance(node_id, str) and node_id:
                 return _direct_classes.get(node_id)

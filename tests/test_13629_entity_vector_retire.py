@@ -3811,10 +3811,41 @@ def test_parity_and_ready_are_two_different_answers(stores, monkeypatch):
     graph, record = stores
     graph.add("Object", "obj-1")
     record.holds("object", "obj-1")
+    expected_verdict = (
+        "VERDICT: PARITY holds on every label MEASURED (Object), but a strip is still "
+        "REFUSED by the WRITE GATE (see the blocked lines above for each refusing or "
+        "unevaluated gate)."
+    )
     report = _census(graph, labels=["Object"])
     assert report["parity"] is True
     assert report["ready"] is False          # no write-stop on this tree
-    assert "WRITE GATE" in parity.render(report, "g")
+    rendered = parity.render(report, "g")
+    assert "not evaluated" in rendered.lower()
+    verdict = next(line for line in rendered.splitlines()
+                   if line.startswith("VERDICT:"))
+    assert verdict == expected_verdict
+
+    coverage_reason = "coverage: record coverage not verified"
+    cov_report = strip.parity.census(
+        g=graph, record_dsn="postgresql://x", org_id="org", graph_id="graph",
+        labels=["Object"], strip_readiness=lambda _label: (False, coverage_reason))
+    assert cov_report["parity"] is True
+    assert cov_report["ready"] is False
+    cov_rendered = parity.render(cov_report, "g")
+    assert f"⛔ Object: {coverage_reason}" in cov_rendered
+    assert next(line for line in cov_rendered.splitlines()
+                if line.startswith("VERDICT:")) == expected_verdict
+
+    writer_reason = "writer: undeclared writer bypasses gate"
+    writer_report = strip.parity.census(
+        g=graph, record_dsn="postgresql://x", org_id="org", graph_id="graph",
+        labels=["Object"], strip_readiness=lambda _label: (False, writer_reason))
+    assert writer_report["parity"] is True
+    assert writer_report["ready"] is False
+    writer_rendered = parity.render(writer_report, "g")
+    assert f"⛔ Object: {writer_reason}" in writer_rendered
+    assert next(line for line in writer_rendered.splitlines()
+                if line.startswith("VERDICT:")) == expected_verdict
     monkeypatch.setattr(strip, "write_gate",
                         lambda entity_type, **_: (False, "stopped"))
     report = strip.parity.census(

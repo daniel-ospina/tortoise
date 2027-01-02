@@ -1063,3 +1063,143 @@ def test_manage_source_trust_syncs_tier_kind_concept_and_preserves_custom(tmp_pa
 
 
 
+
+
+def test_core_seeded_concept_names_recovers_after_transient_seeder_failure(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """#17835: transient seeder errors must not poison the core concept cache."""
+    import tortoise.skos_type_seeder as seeder
+    from tortoise.pack_registry import _core_seeded_concept_names
+
+    real_build = seeder.build_type_scheme_seed_events
+
+    def _manifest_for_org(extra_concept: str | None = None) -> dict:
+        concepts: list[dict] = [
+            {
+                "slug": "core:organization",
+                "scheme": "core:subjectTypes",
+                "schemeRole": "kind",
+                "altLabels": ["Company"],
+                "definition": "Core organization extended by acme",
+            },
+            {
+                "slug": "acme:team",
+                "scheme": "core:subjectTypes",
+                "schemeRole": "kind",
+                "prefLabel": "Team",
+                "broader": ["core:organization"],
+                "definition": "Team organization",
+            },
+        ]
+        if extra_concept is not None:
+            concepts.append({
+                "slug": extra_concept,
+                "scheme": "core:subjectTypes",
+                "schemeRole": "kind",
+                "prefLabel": "Unknown",
+                "definition": "Unknown core concept probe",
+            })
+        return {
+            "name": "Acme",
+            "namespace": "acme",
+            "version": "1.0.0",
+            "tier": "free",
+            "description": "Core concept cache recovery test pack",
+            "ontology": {"extends": "core", "concepts": concepts},
+        }
+
+    def _assert_recovered_manifest_validation(pack_root: Path) -> None:
+        valid_manifest = _manifest_for_org()
+        valid_yaml = yaml.safe_dump(valid_manifest)
+        valid_res = validate_manifest(valid_yaml)
+        assert valid_res.ok, valid_res.errors
+        invalid_manifest = _manifest_for_org("core:nonexistent_test_concept")
+        invalid_res = validate_manifest(yaml.safe_dump(invalid_manifest))
+        assert not invalid_res.ok
+        assert any(
+            "nonexistent_test_concept" in err and "unknown core concept" in err
+            for err in invalid_res.errors
+        ), invalid_res.errors
+        pack_dir = pack_root / "acme"
+        pack_dir.mkdir(parents=True, exist_ok=True)
+        (pack_dir / "manifest.yaml").write_text(valid_yaml, encoding="utf-8")
+        reg = PackRegistry(pack_root)
+        reg.load_all()
+        assert reg.errors == {}, reg.errors
+        assert reg.unresolved_refs == {}, reg.unresolved_refs
+
+    try:
+        # 1. Baseline happy path caches a successful load.
+        _core_seeded_concept_names.cache_clear()
+        calls = 0
+
+        def _counting_build(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_build(*args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(seeder, "build_type_scheme_seed_events", _counting_build)
+            first = _core_seeded_concept_names()
+            second = _core_seeded_concept_names()
+        assert calls == 1
+        assert "organization" in first
+        assert second == first
+        info = _core_seeded_concept_names.cache_info()
+        assert info.currsize == 1
+        assert info.hits >= 1
+
+        # 2 & 3. Transient ImportError returns fallback without caching and recovers without cache_clear().
+        _core_seeded_concept_names.cache_clear()
+        with monkeypatch.context() as mp:
+            def _raise_import(*args, **kwargs):
+                raise ImportError("transient")
+
+            mp.setattr(seeder, "build_type_scheme_seed_events", _raise_import)
+            fallback = _core_seeded_concept_names()
+            assert "organization" not in fallback
+            assert "Object" in fallback
+            assert _core_seeded_concept_names.cache_info().currsize == 0
+            unknown_errs = PackRegistry(tmp_path / "fallback_packs")._validate_concepts(
+                {"core:nonexistent_test_concept": {"prefLabel": "Unknown"}},
+                "acme",
+            )
+            assert any(
+                "nonexistent_test_concept" in err and "unknown core concept" in err
+                for err in unknown_errs
+            ), unknown_errs
+            assert _core_seeded_concept_names.cache_info().currsize == 0
+
+        recovered = _core_seeded_concept_names()
+        assert "organization" in recovered
+        assert _core_seeded_concept_names.cache_info().currsize == 1
+        _assert_recovered_manifest_validation(tmp_path / "recover_import")
+
+        # 4. Transient RuntimeError leaves cache empty and recovers without cache_clear().
+        _core_seeded_concept_names.cache_clear()
+        with monkeypatch.context() as mp:
+            def _raise_runtime(*args, **kwargs):
+                raise RuntimeError("boom")
+
+            mp.setattr(seeder, "build_type_scheme_seed_events", _raise_runtime)
+            fallback_rt = _core_seeded_concept_names()
+            assert "organization" not in fallback_rt
+            assert _core_seeded_concept_names.cache_info().currsize == 0
+
+        assert "organization" in _core_seeded_concept_names()
+        assert _core_seeded_concept_names.cache_info().currsize == 1
+
+        # 5. Empty seed output falls back without caching and recovers without cache_clear().
+        _core_seeded_concept_names.cache_clear()
+        with monkeypatch.context() as mp:
+            mp.setattr(seeder, "build_type_scheme_seed_events", lambda *args, **kwargs: [])
+            fallback_empty = _core_seeded_concept_names()
+            assert "organization" not in fallback_empty
+            assert _core_seeded_concept_names.cache_info().currsize == 0
+
+        assert "organization" in _core_seeded_concept_names()
+        assert _core_seeded_concept_names.cache_info().currsize == 1
+        _assert_recovered_manifest_validation(tmp_path / "recover_empty")
+    finally:
+        _core_seeded_concept_names.cache_clear()
