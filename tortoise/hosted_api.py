@@ -77418,6 +77418,110 @@ def _check_hosted_talking_point_graph_scope(
     return canonical_graph_id, allowed_scopes
 
 
+def _check_hosted_talking_point_record_scope(
+    org: dict,
+    tenant: tuple[str, str],
+    query_graph_id: str | None = None,
+) -> frozenset[str]:
+    """Verify policy, bound ``graph_id``, tenant match, and optional query scope before record reads."""
+    from tortoise.key_permissions import (
+        can_delete_graph,
+        can_read_graph,
+        can_write_graph,
+    )
+    from tortoise.talking_points import TalkingPointScopeError
+
+    has_bound_gid = "graph_id" in org and org.get("graph_id") is not None
+    raw_gid = org.get("graph_id") if has_bound_gid else None
+    gid = raw_gid if isinstance(raw_gid, str) and raw_gid.strip() and raw_gid.strip() != "default" else None
+    if has_bound_gid and gid is None:
+        raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+
+    policy = _effective_policy_for_org(org)
+    _both_all = (
+        getattr(policy, "read_mode", "none") == "all"
+        and getattr(policy, "write_mode", "none") == "all"
+    )
+    if not _both_all:
+        target_id = raw_gid if has_bound_gid else _policy_data_target_id(org)
+        if target_id is not None:
+            if not (
+                can_read_graph(policy, target_id)
+                or can_write_graph(policy, target_id)
+                or can_delete_graph(policy, target_id)
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error_code": "GRAPH_SCOPE_DENIED",
+                        "message": (
+                            "This credential's graph policy does not grant "
+                            "access to the targeted graph."
+                        ),
+                    },
+                )
+        elif (
+            getattr(policy, "read_mode", "none") != "all"
+            and getattr(policy, "write_mode", "none") != "all"
+            and getattr(policy, "delete_mode", None) != "all"
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error_code": "GRAPH_SCOPE_DENIED",
+                    "message": (
+                        "This credential's graph policy has no resolvable "
+                        "read, write, or delete target."
+                    ),
+                },
+            )
+
+    raw_ns = _data_graph_name(org)
+    expected_ns = raw_ns.strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
+    raw_public = _policy_data_target_id(org)
+    candidate_public_id = (
+        raw_public.strip()
+        if isinstance(raw_public, str) and raw_public.strip() and raw_public.strip() != "default"
+        else None
+    )
+    if candidate_public_id is not None and tenant[1] != candidate_public_id:
+        raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    allowed_scopes = frozenset(v for v in (expected_ns, candidate_public_id) if v is not None)
+    if not allowed_scopes:
+        raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    if query_graph_id is not None:
+        if not isinstance(query_graph_id, str) or not query_graph_id.strip():
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+        if query_graph_id.strip() not in allowed_scopes:
+            raise TalkingPointScopeError("Graph scope does not match the authorized graph.")
+    return allowed_scopes
+
+
+async def _assert_hosted_talking_point_graph_owned_off_loop(org: dict) -> None:
+    """Verify active-graph ownership and namespace without opening FalkorDB in Supabase mode (#2114)."""
+    gid = org.get("graph_id")
+    if not gid:
+        return
+    ns = _data_graph_name(org)
+    if not ns:
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "GRAPH_NOT_FOUND", "message": "graph not found for key"},
+        )
+    from tortoise.supabase_control import is_supabase_enabled
+
+    if is_supabase_enabled():
+        await _cp_offload(
+            lambda: _assert_graph_owned(org, gid, ns),
+            op="list_talking_points.graph_owned",
+        )
+    else:
+        await _graph_offload(
+            lambda: _assert_graph_owned(org, gid, ns),
+            op="list_talking_points.graph_owned",
+        )
+
+
 @app.get("/v1/talking-points")
 async def list_talking_points(
     since: str | None = None,
@@ -77435,12 +77539,17 @@ async def list_talking_points(
     ID). Invalid cursors/filters or repeated ``graph_id`` params return 400 and
     a mismatched ``graph_id`` returns a sanitized 403.
     """
+    import tortoise.talking_points as _tp_mod
     from tortoise import record_serve
+    from tortoise.cache_projection import CacheProjectionError
+    from tortoise.record_projection import RecordProjectionError, scope_connection
     from tortoise.talking_points import (
+        MARKETING_TALKING_POINT_KIND,
+        TALKING_POINTS_SCHEMA_VERSION,
         InvalidISO8601Error,
         TalkingPointContractError,
         TalkingPointScopeError,
-        poll_talking_points,
+        _validate_talking_point_filters,
     )
 
     _require_scope(org, "graphs:read", "list_talking_points")
@@ -77463,6 +77572,136 @@ async def list_talking_points(
         if not graph_id.strip():
             raise HTTPException(status_code=400, detail="graph_id must be a non-empty string")
         query_graph_id = graph_id.strip()
+
+    mode = record_serve.serve_mode()
+    fallback_reason: str | None = None
+    if mode != record_serve.MODE_OFF:
+        try:
+            _validate_talking_point_filters(since, status, [tag] if tag else None)
+        except (InvalidISO8601Error, TalkingPointContractError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _bind_actor_context(org)
+        await _bind_http_ep_visibility_async(org, request)
+        tenant = _resolve_record_tenant(org)
+        if tenant is None:
+            if mode == record_serve.MODE_RECORD:
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "this credential resolves no record tenant, so the read "
+                        "cannot be served from the record — absence is NOT established"
+                    ),
+                )
+            fallback_reason = record_serve.FALLBACK_RECORD_TENANT_UNRESOLVED
+        else:
+            try:
+                allowed_scopes = _check_hosted_talking_point_record_scope(
+                    org, tenant, query_graph_id,
+                )
+            except TalkingPointScopeError:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Graph scope does not match the authorized graph.",
+                ) from None
+            await _assert_hosted_talking_point_graph_owned_off_loop(org)
+            from tortoise.ep_visibility import resolve_visible_ids
+
+            _vis = resolve_visible_ids()
+            if _vis is not None and len(_vis) == 0:
+                return {
+                    "schema_version": TALKING_POINTS_SCHEMA_VERSION,
+                    "items": [],
+                    "count": 0,
+                    "since": since,
+                    "cursor": since,
+                }
+
+            def _record_refusal(exc=None):
+                if mode == record_serve.MODE_PREFER:
+                    never_ran = getattr(exc, "refused", False) is True
+                    return record_serve.CacheAnswerRequired(
+                        record_serve.FALLBACK_RECORD_LANE_REFUSED
+                        if never_ran
+                        else record_serve.FALLBACK_RECORD_BOUND_MISS
+                    )
+                return _record_read_unavailable()
+
+            def _fetch_and_poll_record() -> dict:
+                org_id, rec_graph_id = tenant
+                conn = None
+                try:
+                    conn = record_serve.open_record()
+                    cur = scope_connection(conn, org_id)
+                    try:
+                        rows = record_serve.read_points_listing(
+                            conn,
+                            org_id=org_id,
+                            graph_id=rec_graph_id,
+                            expanded_kinds=[MARKETING_TALKING_POINT_KIND],
+                            include_retracted=True,
+                            include_operators=False,
+                            include_legacy_kind=True,
+                            offset=0,
+                            limit=None,
+                            cur=cur,
+                            visible_ids=_vis,
+                        )[0]
+                    finally:
+                        with contextlib.suppress(Exception):
+                            cur.close()
+                except (
+                    record_serve.AnchorDidNotBind,
+                    record_serve.CacheAnswerRequired,
+                    record_serve.RecordUnavailable,
+                    record_serve.RecordReadBoundMiss,
+                    CacheProjectionError,
+                    RecordProjectionError,
+                    record_serve.RecordServeError,
+                ):
+                    raise
+                except Exception as exc:
+                    raise record_serve.RecordUnavailable(
+                        f"list_talking_points record read failed ({type(exc).__name__})"
+                    ) from exc
+                finally:
+                    if conn is not None:
+                        with contextlib.suppress(Exception):
+                            conn.close()
+                return _tp_mod.poll_talking_points_from_record_rows(
+                    rows,
+                    since=since,
+                    status=status,
+                    tags=[tag] if tag else None,
+                    allowed_scope_ids=allowed_scopes,
+                    visible_ids=_vis,
+                )
+
+            try:
+                return await _read_offload(
+                    _fetch_and_poll_record,
+                    op="list_talking_points.record",
+                    unavailable=_record_refusal,
+                    timeout=record_read_timeout_s(),
+                )
+            except record_serve.CacheAnswerRequired as needed:
+                if mode == record_serve.MODE_RECORD:
+                    raise _record_read_unavailable() from needed
+                fallback_reason = needed.reason
+            except (record_serve.RecordUnavailable, record_serve.RecordReadBoundMiss) as exc:
+                if mode == record_serve.MODE_RECORD:
+                    raise _record_read_unavailable() from exc
+                fallback_reason = (
+                    record_serve.FALLBACK_RECORD_BOUND_MISS
+                    if isinstance(exc, record_serve.RecordReadBoundMiss)
+                    else record_serve.FALLBACK_RECORD_UNAVAILABLE
+                )
+            except (
+                record_serve.RecordServeError,
+                CacheProjectionError,
+                RecordProjectionError,
+            ) as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+
     try:
         sdk = await _data_sdk_offloaded(org, attach_projection=True)
     except HTTPException:
@@ -77473,17 +77712,21 @@ async def list_talking_points(
         canonical_graph_id, allowed_scopes = _check_hosted_talking_point_graph_scope(
             org, sdk, query_graph_id,
         )
-        return await _read_offload(
-            lambda: poll_talking_points(
+        result = await _read_offload(
+            lambda: _tp_mod.poll_talking_points(
                 sdk,
                 since=since,
                 status=status,
                 tags=[tag] if tag else None,
                 graph_id=canonical_graph_id,
                 allowed_scope_ids=allowed_scopes,
+                use_record_serve=(fallback_reason is None),
             ),
             op="list_talking_points",
         )
+        if fallback_reason is not None:
+            record_serve.note_fallback(fallback_reason)
+        return result
     except TalkingPointScopeError:
         raise HTTPException(
             status_code=403,
