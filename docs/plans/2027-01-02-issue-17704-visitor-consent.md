@@ -15,7 +15,7 @@ aboutObjects: tortoise
 
 **Team:** epistemic-team
 
-### Scope + Plan — visitor permission on the website and at sign-up
+## Scope + Plan — visitor permission on the website and at sign-up
 
 **Objective:** Let visitors control optional analytics without making it a condition of sign-up.
 **Indicator:** Optional scripts before permission, advertising details queued and pages without a reachable withdrawal control.
@@ -31,7 +31,7 @@ aboutObjects: tortoise
 
 Path: decided-ruling (Tortoise decision `1a2c512b3f4-d8d96180cba1`)
 
-### Integration Surface Map
+## Integration Surface Map
 
 | Surface | Direction and contract | Test layer and failure modes |
 |---|---|---|
@@ -39,7 +39,7 @@ Path: decided-ruling (Tortoise decision `1a2c512b3f4-d8d96180cba1`)
 | PostHog | Only load after permission, with recording off | Script and queue checks for early or repeated loading |
 | Sign-up and sign-in return | Keep the destination and omit advertising | Mock sign-up and response tests for private details and lost destinations |
 
-### Wiring
+## Wiring
 
 | Caller | Change | Check |
 |---|---|---|
@@ -47,11 +47,12 @@ Path: decided-ruling (Tortoise decision `1a2c512b3f4-d8d96180cba1`)
 | Email sign-up and pending confirmation | Remove advertising queue entries. Keep identification conditional on permission and a valid account. | Test each answer and completion state. |
 | Return from external sign-in | Redirect directly to the validated destination. | Test normal, unsafe, claim and recovery destinations. |
 
-### Review Scope Contract
+## Review Scope Contract
 
 **Class:** code
 
-**Risk surface**
+### Risk surface
+
 - R1 Early loading, stale permission or inaccessible withdrawal → browser and consent state tests.
 - R2 Private details queued for advertising → sign-up and confirmation tests with and without permission.
 - R3 A broken sign-in return → redirect and reset tests.
@@ -65,6 +66,6 @@ Path: decided-ruling (Tortoise decision `1a2c512b3f4-d8d96180cba1`)
 
 **Rounds:** 1 (verifiers: 1, class: code)
 
-### Verification Plan
+## Verification Plan
 
 Run the dashboard tests with `npm test` in `website/apps/dashboard`. Check the consent state transitions, sign-up event payloads and redirect responses. Run `tests/test_website_static.py` and `tests/test_signup_form_safety.py` for the page contracts. Use the legal suite's offline Playwright test for phone layouts, focus, withdrawal and return visits without vendor contact. No database writes or live advertising tests.
