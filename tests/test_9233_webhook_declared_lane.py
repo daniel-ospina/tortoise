@@ -55,6 +55,7 @@ from tests._declared_lane_probe import (
     LaneProbe,
     assert_no_foreign_undeclared,
 )
+from tortoise.hosted_coordination import CoordinationUnavailable
 from tortoise.projection import (
     DirectCacheWriteRefused,
     _statement_writes,
@@ -1095,19 +1096,34 @@ def _invalid_handler_type(node: ast.expr | None) -> bool:
 
     `except ((A, B), C):` parses, but its tuple member is a tuple — not an
     exception class — so matching any exception raises `TypeError` instead of
-    running the handler. Such a clause can never propagate the refusal it
-    names, so it must not arm a try (and must still be reported as unarmed).
+    running the handler; the same holds for a tuple member that is any other
+    non-name expression (`except (DirectCacheWriteRefused, None):`). Such a
+    clause can never propagate the refusal it names, so it must not arm a try
+    (and must still be reported as unarmed). Only `Name`, `Attribute`, and
+    `Tuple` of them can resolve to an exception class here, so anything else is
+    fail-closed.
     """
+    if node is None:
+        return False
     if isinstance(node, ast.Tuple):
         return any(isinstance(elt, ast.Tuple) or _invalid_handler_type(elt)
                    for elt in node.elts)
-    return False
+    return not isinstance(node, ast.Name | ast.Attribute)
 
 
 #: The refusal classes the write path must re-raise ahead of any broad clause.
 _REQUIRED_REFUSALS = frozenset({
     "DirectCacheWriteRefused", "CoordinationUnavailable",
 })
+
+#: Every ANCESTOR class name of each refusal class (derived from the imported
+#: classes, never a hand-typed list): `except RuntimeError:` (or `except
+#: Exception:`) catches the refusal too, so a catcher that names an ancestor is
+#: treated as a catcher of that refusal — it must bare-raise to be armed.
+_REFUSAL_ANCESTORS: dict[str, frozenset[str]] = {
+    cls.__name__: frozenset(base.__name__ for base in cls.__mro__[1:])
+    for cls in (DirectCacheWriteRefused, CoordinationUnavailable)
+}
 
 
 def _refusal_aliases(tree: ast.Module) -> dict[str, str]:
@@ -1128,14 +1144,22 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, str]:
 
 def _handler_target_refusals(node: ast.expr | None,
                             aliases: dict[str, str]) -> set[str]:
-    """Refusal classes a handler NAMES, even in a shape that cannot catch them.
+    """Refusal classes a handler NAMES or inherits, even in an invalid shape.
 
     A nested exception tuple is a `TypeError` at matching time, so the class it
-    names is still at risk: the refusal never propagates. Used to decide which
-    classes a handler puts in play, never to credit one as a re-raise arm.
+    names is still at risk: the refusal never propagates. An ancestor name
+    (`RuntimeError`) catches the refusal at runtime even though it never names
+    it, so it puts the class in play too. Used to decide which classes a handler
+    puts in play, never to credit one as a re-raise arm.
     """
-    return {aliases[name] for name in _handler_type_names(node)
-            if name in aliases}
+    targets: set[str] = set()
+    for name in _handler_type_names(node):
+        if name in aliases:
+            targets.add(aliases[name])
+            continue
+        targets |= {cls for cls, ancestors in _REFUSAL_ANCESTORS.items()
+                    if name in ancestors}
+    return targets
 
 
 def _handler_refusal_classes(node: ast.expr | None,
@@ -1191,17 +1215,27 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
 def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
                           aliases: dict[str, str]) -> bool:
     """Every required refusal class has a bare-raise arm ahead of any broad
-    clause (or ahead of the end of the handler list when there is no broad)."""
+    clause (or ahead of the end of the handler list when there is no broad).
+
+    FIRST CATCHER WINS, per class: a refusal-catching clause that swallows
+    SHADOWS a later bare-raise arm for the same class (the later one is dead
+    code), so the union of every arm in the try would be a false pass.
+    """
     first_broad = next(
         (i for i, h in enumerate(handlers) if _is_broad_handler(h)),
         len(handlers))
     covered: set[str] = set()
-    for handler in handlers[:first_broad]:
-        covered |= _refusal_arm_classes(handler, aliases)
+    for cls in _REQUIRED_REFUSALS:
+        for handler in handlers[:first_broad]:
+            if cls not in _handler_target_refusals(handler.type, aliases):
+                continue
+            if (_has_bare_raise(handler.body)
+                    and not _invalid_handler_type(handler.type)):
+                covered.add(cls)
+            break
     return _REQUIRED_REFUSALS.issubset(covered)
 
 
-#: What a statement block DOES to the refusing exception. `raises`: every path
 #: The reachable TERMINATIONS of a block, as a set — one term per path.
 #: `"raise"`: that path re-raises the refusal bare. `"exit"`: that path leaves the
 #: handler without propagating it (`break`/`return`/`continue`/`raise OtherError`)
@@ -1307,7 +1341,8 @@ def _swallowing_write_path_handlers(
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         for node in ast.walk(fn):
-            if not isinstance(node, ast.Try):
+            # `except*` swallows a plain refusal wrapped in an ExceptionGroup too.
+            if not isinstance(node, ast.Try | ast.TryStar):
                 continue
             if not (_call_names(node.body) & write_path):
                 continue        # not a write-path handler
@@ -1426,6 +1461,14 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
          "from tortoise.hosted_coordination import CoordinationUnavailable as CU\n"
          "try:\n pass\nexcept (CU, Refused):\n raise\n",
          set(_REQUIRED_REFUSALS)),
+        # an ANCESTOR of both refusals catches them too, so a bare raise there
+        # is a real arm (the swallowed form is in the negative list below)
+        ("try:\n pass\nexcept RuntimeError:\n raise\n",
+         set(_REQUIRED_REFUSALS)),
+        # `Exception` is an ancestor of both refusals, so a bare raise under a
+        # tuple naming it re-raises them (it is not a "missing" arm)
+        ("try:\n pass\nexcept (Exception, CoordinationUnavailable):\n raise\n",
+         set(_REQUIRED_REFUSALS)),
     ):
         handlers, aliases = _handlers(source)
         assert _refusal_arm_classes(handlers[0], aliases) == expected, source
@@ -1433,7 +1476,8 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     for source in (
         # tuple that omits DirectCacheWriteRefused — catches only the other class
         "try:\n pass\nexcept (CoordinationUnavailable, ValueError):\n raise\n",
-        "try:\n pass\nexcept (Exception, CoordinationUnavailable):\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, ValueError, OSError):"
+        "\n raise\n",
     ):
         handlers, aliases = _handlers(source)
         assert _refusal_arm_classes(
@@ -1446,6 +1490,11 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         # a nested exception tuple is a TypeError at matching time
         "try:\n pass\nexcept ((CoordinationUnavailable, "
         "DirectCacheWriteRefused), ValueError):\n raise\n",
+        # a non-class member in the tuple is ALSO a TypeError at matching time
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused, None):\n raise\n",
+        # a superclass catcher that SWALLOWS a refusal is not an arm
+        "try:\n pass\nexcept RuntimeError:\n pass\n",
         # the raise is syntactically present but UNREACHABLE
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n break\n raise\n",
@@ -1519,6 +1568,21 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     handlers, aliases = _handlers(
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n raise RuntimeError('replaced')\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+    assert not _try_is_refusal_armed(handlers, aliases)
+
+    # A refusal catcher that swallows SHADOWS a later bare-raise arm for the
+    # same class — the later handler is dead code, so the try is NOT armed.
+    handlers, aliases = _handlers(
+        "try:\n pass\n"
+        "except (CoordinationUnavailable, DirectCacheWriteRefused):\n pass\n"
+        "except (CoordinationUnavailable, DirectCacheWriteRefused):\n raise\n")
+    assert not _try_is_refusal_armed(handlers, aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
+    # A superclass catcher that swallows a refusal is reported for BOTH classes.
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept RuntimeError:\n pass\n")
     assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
     assert not _try_is_refusal_armed(handlers, aliases)
 
@@ -1656,6 +1720,22 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         prefix + "    except ((CoordinationUnavailable, "
         "DirectCacheWriteRefused), ValueError):\n        raise\n")
     assert _swallowing_write_path_handlers(nested_tuple_arm)[0] == ["caller:5"]
+
+    # A superclass catcher swallows both refusals (`RuntimeError` is their MRO
+    # ancestor); a bare raise under it propagates them and is armed.
+    superclass_swallow = ast.parse(
+        prefix + "    except RuntimeError:\n        pass\n")
+    assert _swallowing_write_path_handlers(superclass_swallow)[0] == [
+        "caller:5"]
+    superclass_armed = ast.parse(
+        prefix + "    except RuntimeError:\n        raise\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(superclass_armed)[0] == []
+
+    # `except*` wraps a plain refusal in an ExceptionGroup and swallows it.
+    try_star_swallow = ast.parse(
+        prefix + "    except* Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(try_star_swallow)[0] == ["caller:5"]
 
     # A broad clause BEFORE the arm swallows the refusal at runtime.
     wrong_order = ast.parse(
