@@ -1,0 +1,811 @@
+"""#18052 — Trello connector: auth, pagination, WorkItem mirror, incremental sync.
+
+Covers the issue's named behaviours at the coarsest useful level:
+
+* authentication/token validation (authorize URL + GET /members/me failure);
+* board/card pagination (``limit`` + ``before`` paging, loop guard);
+* card → ``core:WorkItem`` mapping (title, description, list/status, labels,
+  due date, comments, checklist state, canonical card URL) with a stable
+  content digest;
+* initial + incremental sync through the real embedded SDK and the #2639/#7881
+  durable worker: 0 duplicate WorkItems on repeated syncs, card move/edit
+  updates the same Object in place (preserving provenance and an existing
+  Goal/Decision edge), archival/deletion reflected without duplicating nodes;
+* registration: event worker adapter, manifest entry, hosted enable path.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+try:
+    from cryptography.fernet import Fernet as _Fernet
+
+    os.environ.setdefault("TORTOISE_ENCRYPTION_KEY",
+                          _Fernet.generate_key().decode())
+except Exception:  # pragma: no cover
+    pass
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tests._embedded import _wipe_or  # noqa: E402
+from tests.fake_control_plane import FakeControlPlane  # noqa: E402
+from tortoise.connectors.event_feed import build_connector_event_worker  # noqa: E402
+from tortoise.connectors.sync_worker import (  # noqa: E402
+    ConnectorSyncWorker,
+    SyncPermanentError,
+)
+from tortoise.connectors.trello import (  # noqa: E402
+    TrelloAPIError,
+    TrelloConnector,
+    build_authorize_url,
+    card_record_state,
+)
+
+T0 = datetime(2026, 1, 5, 12, 0, 0, tzinfo=UTC)
+ORG = "org-trello"
+CONN = "11111111-0000-0000-0000-0000000000f1"
+BOARD_ID = "b1"
+LIST_TODO = "l1"
+LIST_DOING = "l2"
+
+
+@pytest.fixture(autouse=True)
+def _no_embeddings(monkeypatch):
+    monkeypatch.setattr(
+        "tortoise.embeddings.compute_embedding", lambda *a, **k: None)
+
+
+@pytest.fixture(scope="module")
+def sdk(tmp_path_factory):
+    from tortoise.sdk import TortoiseSDK
+
+    store = TortoiseSDK(str(tmp_path_factory.mktemp("trello_conn") / "tr.db"))
+    yield store
+    store.close()
+
+
+@pytest.fixture(autouse=True)
+def _clean_graph(sdk):
+    _wipe_or(sdk._get_proj())
+
+
+# ── fake Trello upstream ────────────────────────────────────────────────────
+
+
+class FakeTrello:
+    """In-memory Trello REST stand-in with real pagination semantics.
+
+    ``calls`` records (path, params) so pagination and auth are observable.
+    Request params include key+token; assertions strip them before comparing.
+    """
+
+    def __init__(self, *, boards=None, lists=None, labels=None, cards=None,
+                 comments=None, member=None, ignore_before=False):
+        self.boards = list(boards if boards is not None else [{
+            "id": BOARD_ID, "name": "Roadmap",
+            "url": f"https://trello.com/b/{BOARD_ID}", "closed": False,
+        }])
+        self.lists = dict(lists if lists is not None else {
+            LIST_TODO: {"id": LIST_TODO, "name": "To Do", "closed": False},
+            LIST_DOING: {"id": LIST_DOING, "name": "Doing", "closed": False},
+        })
+        self.labels = dict(labels if labels is not None else {
+            "lab1": {"name": "bug", "color": "red"},
+            "lab2": {"name": "", "color": "green"},
+        })
+        self.cards = list(cards or [])
+        self.comments = list(comments or [])
+        self.member = member or {"id": "m1", "username": "alice",
+                                 "fullName": "Alice"}
+        self.ignore_before = ignore_before
+        self.calls: list[tuple[str, dict]] = []
+
+    def __call__(self, method, path, params):
+        self.calls.append((path, dict(params)))
+        if params.get("token") == "bad-token":
+            raise TrelloAPIError("trello_auth_failed", status=401,
+                                 permanent=True)
+        if path == "/members/me":
+            return dict(self.member)
+        if path == "/members/me/boards":
+            return [dict(b) for b in self.boards]
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 2 and parts[0] == "boards":
+            for board in self.boards:
+                if board["id"] == parts[1]:
+                    return dict(board)
+            raise TrelloAPIError("trello_not_found", status=404,
+                                 permanent=True)
+        if len(parts) == 3 and parts[0] == "boards":
+            resource = parts[2]
+            if resource == "lists":
+                return [dict(v) for v in self.lists.values()]
+            if resource == "labels":
+                return [{"id": k, **v} for k, v in self.labels.items()]
+            if resource == "cards":
+                return _page(self.cards, params, self.ignore_before)
+            if resource == "actions":
+                return _page(self.comments, params, self.ignore_before)
+        raise AssertionError(f"unexpected Trello path: {path}")
+
+
+def _page(rows, params, ignore_before):
+    limit = int(params.get("limit") or 1000)
+    before = params.get("before")
+    ordered = sorted(rows, key=lambda r: str(r.get("id") or ""), reverse=True)
+    start = 0
+    if before and not ignore_before:
+        ids = [str(r.get("id")) for r in ordered]
+        if before in ids:
+            start = ids.index(before) + 1
+    return [dict(r) for r in ordered[start:start + limit]]
+
+
+def _card(card_id="card1", *, name="Write onboarding doc", list_id=LIST_TODO,
+          desc="Explain the setup flow.", closed=False,
+          labels=("lab1",), due="2026-02-01T00:00:00.000Z",
+          updated="2026-01-02T10:00:00.000Z", checklists=None):
+    return {
+        "id": card_id,
+        "idBoard": BOARD_ID,
+        "idList": list_id,
+        "name": name,
+        "desc": desc,
+        "url": f"https://trello.com/c/{card_id}/1-write-onboarding-doc",
+        "shortUrl": f"https://trello.com/c/{card_id}",
+        "shortLink": card_id,
+        "closed": closed,
+        "dateLastActivity": updated,
+        "due": due,
+        "dueComplete": False,
+        "idLabels": list(labels),
+        "checklists": checklists if checklists is not None else [{
+            "id": "cl1", "name": "Steps", "checkItems": [
+                {"id": "ci1", "name": "Draft", "state": "complete"},
+                {"id": "ci2", "name": "Review", "state": "incomplete"},
+            ],
+        }],
+    }
+
+
+def _comment(action_id, card_id="card1", text="Looks good", date="",
+             author="Bob"):
+    return {
+        "id": action_id,
+        "date": date or "2026-01-02T11:00:00.000Z",
+        "data": {"card": {"id": card_id}, "text": text},
+        "memberCreator": {"id": "m2", "username": "bob", "fullName": author},
+    }
+
+
+def _connector_cp(*, config=None, credential_enc=None):
+    from tortoise.crypto import encrypt_token
+
+    if credential_enc is None:
+        credential_enc = encrypt_token(
+            json.dumps({"api_key": "key-1", "token": "tok-1"}),
+            org_id=ORG, table="connectors", column="credential_enc")
+    return FakeControlPlane(tables={
+        "organizations": [
+            {"id": ORG, "name": "Org", "graph_name": "org_trello"},
+        ],
+        "connectors": [
+            {"id": CONN, "org_id": ORG, "source_type": "trello",
+             "config": config if config is not None else {
+                 "board_ids": [BOARD_ID],
+             },
+             "sync_status": "idle", "sync_cursor": None,
+             "credential_enc": credential_enc, "config_generation": 1,
+             "graph_id": "graph-trello", "created_at": T0.isoformat()},
+        ],
+        "connector_sync_jobs": [],
+    })
+
+
+def _node_counts(proj):
+    return {
+        label: proj.g.query(
+            f"MATCH (n:{label}) RETURN count(n)").result_set[0][0]
+        for label in ("Object", "Event", "Source")
+    }
+
+
+# ── authentication / validation ─────────────────────────────────────────────
+
+
+def test_authorize_url_and_token_validation() -> None:
+    url = build_authorize_url("app-key")
+    assert url.startswith("https://trello.com/1/authorize?")
+    assert "key=app-key" in url
+    assert "scope=read" in url
+    assert "expiration=never" in url
+    assert "response_type=token" in url
+
+    redirect = build_authorize_url("app-key",
+                                   return_url="https://app.example/settings")
+    assert "callback_method=fragment" in redirect
+    assert "return_url=https%3A%2F%2Fapp.example%2Fsettings" in redirect
+    assert "response_type=token" not in redirect
+    with pytest.raises(ValueError):
+        build_authorize_url("")
+    with pytest.raises(ValueError):
+        build_authorize_url("k", expiration="forever")
+
+    fake = FakeTrello()
+    conn = TrelloConnector(config={"api_key": "app-key"},
+                           transport=fake, clock=lambda: T0)
+    member = conn.validate_token(token="good-token")
+    assert member == {"id": "m1", "username": "alice", "fullName": "Alice"}
+    assert fake.calls[-1][1]["token"] == "good-token"
+    assert fake.calls[-1][1]["token"] != "bad-token"
+
+    with pytest.raises(TrelloAPIError) as err:
+        conn.validate_token(token="bad-token")
+    assert err.value.code == "trello_auth_failed"
+    assert err.value.permanent is True
+
+
+def test_poll_events_auth_failure_maps_to_permanent_error() -> None:
+    fake = FakeTrello()
+    conn = TrelloConnector(config={"api_key": "app-key"},
+                           transport=fake, clock=lambda: T0)
+    with pytest.raises(SyncPermanentError) as err:
+        conn.poll_events(connector={"config": {}}, cursor=None,
+                         credential="bad-token")
+    assert "trello_auth_failed" in str(err.value)
+
+
+# ── mapping + pagination ────────────────────────────────────────────────────
+
+
+def test_card_state_maps_workitem_fields_and_digest_is_stable() -> None:
+    board = {"id": BOARD_ID, "name": "Roadmap"}
+    lists = {LIST_TODO: {"id": LIST_TODO, "name": "To Do"}}
+    labels = {"lab1": {"name": "bug", "color": "red"},
+              "lab2": {"name": "", "color": "green"}}
+    card = _card(labels=("lab1", "lab2"))
+    # Normalized rows — the shape _fetch_board_comments hands card_record_state.
+    comments = [
+        {"id": "a1", "author": "Bob", "text": "Looks good",
+         "date": "2026-01-02T11:00:00.000Z"},
+        {"id": "a2", "author": "Bob", "text": "Ship it",
+         "date": "2026-01-02T12:00:00.000Z"},
+    ]
+    state = card_record_state(
+        card, board=board, list_by_id=lists, label_by_id=labels,
+        comments=comments, now="2026-01-03T00:00:00Z")
+    assert state["name"] == "Write onboarding doc"
+    assert state["description"] == "Explain the setup flow."
+    assert state["listId"] == LIST_TODO and state["listName"] == "To Do"
+    assert state["labels"] == ["bug", "green"]
+    assert state["due"] == "2026-02-01T00:00:00.000Z"
+    assert state["url"] == "https://trello.com/c/card1"
+    assert state["commentCount"] == 2
+    assert state["comments"] == ["Bob: Looks good", "Bob: Ship it"]
+    assert state["checklistTotal"] == 2 and state["checklistDone"] == 1
+    assert state["checklists"] == ["Steps (1/2)"]
+
+    # Mere input reordering (labels / comments order) keeps the digest.
+    reordered = _card(labels=("lab2", "lab1"))
+    same = card_record_state(
+        reordered, board=board, list_by_id=lists, label_by_id=labels,
+        comments=list(reversed(comments)), now="2026-01-03T00:00:00Z")
+    assert same["digest"] == state["digest"]
+
+    # An edit changes the digest; a move changes the list + digest.
+    edited = _card(desc="New description.")
+    assert card_record_state(
+        edited, board=board, list_by_id=lists, label_by_id=labels,
+        comments=comments, now="2026-01-03T00:00:00Z")["digest"] != state["digest"]
+    moved = card_record_state(
+        _card(list_id=LIST_DOING), board=board,
+        list_by_id={**lists, LIST_DOING: {"id": LIST_DOING, "name": "Doing"}},
+        label_by_id=labels, comments=comments,
+        now="2026-01-03T00:00:00Z")
+    assert moved["listName"] == "Doing"
+    assert moved["digest"] != state["digest"]
+
+
+def test_board_card_pagination_walks_pages_and_has_a_loop_guard() -> None:
+    cards = [_card(f"card{i}") for i in range(3)]
+    fake = FakeTrello(cards=cards)
+    conn = TrelloConnector(
+        config={"api_key": "app-key", "token": "tok-1",
+                "board_ids": [BOARD_ID], "limit": 2, "max_pages": 5},
+        transport=fake, clock=lambda: T0)
+    fetched = conn._fetch_cards(BOARD_ID, api_key="k", token="t")
+    assert [c["id"] for c in fetched] == ["card2", "card1", "card0"]
+    card_calls = [(p, q) for p, q in fake.calls if p.endswith("/cards")]
+    assert len(card_calls) == 2
+    assert "before" not in card_calls[0][1]
+    assert card_calls[1][1]["before"] == "card1"
+    assert card_calls[0][1]["limit"] == 2
+
+    # An upstream that ignores `before` must not loop forever.
+    looping = FakeTrello(cards=cards, ignore_before=True)
+    conn2 = TrelloConnector(
+        config={"api_key": "app-key", "token": "tok-1",
+                "board_ids": [BOARD_ID], "limit": 2, "max_pages": 5},
+        transport=looping, clock=lambda: T0)
+    again = conn2._fetch_cards(BOARD_ID, api_key="k", token="t")
+    assert [c["id"] for c in again] == ["card2", "card1"]
+    assert len([p for p, _ in looping.calls if p.endswith("/cards")]) == 2
+
+
+# ── sync worker integration (real embedded SDK) ─────────────────────────────
+
+
+def _run_trello_worker(cp, sdk, fake):
+    adapter = TrelloConnector(
+        config={"api_key": "unused", "token": "unused"},
+        transport=fake, clock=lambda: T0)
+    return ConnectorSyncWorker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-trello",
+        adapters={"trello": adapter}, clock=lambda: T0,
+    )
+
+
+def test_initial_and_incremental_sync_mirror_workitems_idempotently(sdk) -> None:
+    fake = FakeTrello(
+        cards=[_card()],
+        comments=[_comment("a1")],
+    )
+    cp = _connector_cp()
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+
+    # ── initial sync ──────────────────────────────────────────────────
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done", first
+    assert first.events_created == 1
+    counts = _node_counts(proj)
+    assert counts == {"Object": 1, "Event": 1, "Source": 1}, counts
+
+    obj_row = proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.objectKind, "
+        "o.title, o.url, o.trelloListName, o.trelloLabels, o.trelloDue, "
+        "o.trelloCommentCount, o.trelloChecklistDone, o.trelloChecklistTotal, "
+        "o.trelloClosed, o.trelloDeleted").result_set[0]
+    assert obj_row[0] == "core:WorkItem"
+    assert obj_row[1] == "Write onboarding doc"
+    assert obj_row[2] == "https://trello.com/c/card1"
+    assert obj_row[3] == "To Do"
+    assert obj_row[4] == ["bug"]
+    assert obj_row[5] == "2026-02-01T00:00:00.000Z"
+    assert obj_row[6] == 1
+    assert (obj_row[7], obj_row[8]) == (1, 2)
+    assert (obj_row[9], obj_row[10]) == (False, False)
+
+    ev_kind = proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.sourceKind").result_set[0]
+    assert list(ev_kind) == ["trello.card.created", "trello_card"]
+    # Provenance: one Source at the canonical card URL referencing the item.
+    src_rows = proj.g.query(
+        "MATCH (s:Source)-[:references]->(e:Event "
+        "{eventId:'trello-card-card1'}) RETURN s.url, s.sourceKind").result_set
+    assert src_rows == [["https://trello.com/c/card1", "trello_card"]]
+    ref_obj = proj.g.query(
+        "MATCH (s:Source {url:'https://trello.com/c/card1'})"
+        "-[:references]->(o:Object {id:'trello-card-card1'}) "
+        "RETURN count(*)").result_set[0][0]
+    assert ref_obj == 1
+
+    # An agent links the WorkItem to a governing Goal; later syncs keep it.
+    proj.g.query(
+        "CREATE (g:Object {id:'goal-1', name:'Onboarding goal'}) "
+        "WITH g MATCH (o:Object {id:'trello-card-card1'}) "
+        "MERGE (o)-[:addresses]->(g)")
+    counts = _node_counts(proj)
+
+    # ── repeated sync: unchanged board emits nothing, 0 new nodes ─────
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    repeat = worker.run_one(T0)
+    assert repeat is not None and repeat.status == "done"
+    assert repeat.events_created == 0 and repeat.events_admitted == 0
+    assert _node_counts(proj) == counts
+
+    # A cursor-less replay (e.g. lost cursor) also creates no duplicates.
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    replay = worker.run_one(T0)
+    assert replay is not None and replay.status == "done"
+    assert _node_counts(proj) == counts
+    assert replay.events_created == 0
+
+    # ── move across lists + edit title/description/comment ───────────
+    fake.cards = [_card(
+        name="Write onboarding guide", list_id=LIST_DOING,
+        desc="Updated steps.")]
+    fake.comments = [_comment("a1"), _comment(
+        "a2", text="Moved to Doing", date="2026-01-03T09:00:00.000Z")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    moved = worker.run_one(T0)
+    assert moved is not None and moved.status == "done"
+    assert moved.events_created == 0  # same Event node updated in place
+    assert _node_counts(proj) == counts
+    updated = proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.title, "
+        "o.trelloListName, o.trelloDescription, o.trelloCommentCount, "
+        "o.url").result_set[0]
+    assert updated[0] == "Write onboarding guide"
+    assert updated[1] == "Doing"
+    assert updated[2] == "Updated steps."
+    assert updated[3] == 2
+    assert updated[4] == "https://trello.com/c/card1"
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind").result_set[0][0] == "trello.card.moved"
+    goal_edges = proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'})-[:addresses]->"
+        "(g:Object {id:'goal-1'}) RETURN count(*)").result_set[0][0]
+    assert goal_edges == 1
+
+    # ── archive then delete ───────────────────────────────────────────
+    fake.cards = [_card(
+        name="Write onboarding guide", list_id=LIST_DOING, closed=True)]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    archived = worker.run_one(T0)
+    assert archived is not None and archived.status == "done"
+    assert _node_counts(proj) == counts
+    arch_row = proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloClosed, "
+        "o.trelloDeleted").result_set[0]
+    assert (arch_row[0], arch_row[1]) == (True, False)
+    assert list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt IS NOT NULL").result_set[0]) == [
+            "trello.card.archived", True]
+
+    # Restore (un-archive) the same card: same node updates back to open.
+    fake.cards = [_card(
+        name="Write onboarding guide", list_id=LIST_DOING, closed=False)]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    restored = worker.run_one(T0)
+    assert restored is not None and restored.status == "done"
+    assert _node_counts(proj) == counts
+    restore_row = proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloClosed, "
+        "o.trelloDeleted").result_set[0]
+    assert (restore_row[0], restore_row[1]) == (False, False)
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt IS NULL").result_set[0] == [
+            "trello.card.restored", True]
+
+    fake.cards = []
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    deleted = worker.run_one(T0)
+    assert deleted is not None and deleted.status == "done"
+    assert _node_counts(proj) == counts
+    del_row = proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloClosed, "
+        "o.trelloDeleted").result_set[0]
+    assert (del_row[0], del_row[1]) == (True, True)
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind").result_set[0][0] == "trello.card.deleted"
+    assert proj.g.query(
+        "MATCH (s:Source {url:'https://trello.com/c/card1'}) "
+        "RETURN count(*)").result_set[0][0] == 1
+
+
+def test_trello_erasure_tombstone_withholds_reingested_card(sdk) -> None:
+    """An erased card coordinate is withheld on re-poll, and the connector's
+    cursor still advances (the cursor carries the short link, not the erased
+    canonical URL, so one erased card cannot dead-letter the whole board)."""
+    fake = FakeTrello(cards=[_card()])
+    cp = _connector_cp()
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    assert worker.run_one(T0).status == "done"
+    counts = _node_counts(proj)
+    assert "https://trello.com/c/card1" not in json.dumps(
+        cp.tables["connectors"][0]["sync_cursor"])
+
+    cp.tables["connector_erasure_tombstones"] = [{
+        "id": "tomb-trello-1", "org_id": ORG, "connector_id": CONN,
+        "logical_source_key": "", "external_coordinate":
+            "https://trello.com/c/card1",
+        "reason": "gdpr_erasure", "erased_at": T0.isoformat(),
+    }]
+    fake.cards = [_card(name="Changed after erasure")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done", outcome
+    assert outcome.events_withheld == 1
+    assert outcome.events_admitted == 0
+    assert _node_counts(proj) == counts
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.title"
+    ).result_set[0][0] == "Write onboarding doc"
+
+
+def test_truncated_card_scan_does_not_tombstone_live_cards(sdk) -> None:
+    """A scan that stopped at max_pages is partial: a card absent from that
+    partial list is NOT deleted (live WorkItems must never be tombstoned by
+    pagination truncation)."""
+    fake = FakeTrello(cards=[_card("card2")])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID],
+                               "limit": 1, "max_pages": 1})
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done", first
+
+    # A new card now sorts first; the page of 1 returns only card3, so card2
+    # is missing from a TRUNCATED list.
+    fake.cards = [_card("card3"), _card("card2")]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    second = worker.run_one(T0)
+    assert second is not None and second.status == "done", second
+    assert second.adapter_metrics.get("cards_scan_truncated_boards") == 1
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card2'}) "
+        "RETURN o.trelloDeleted, o.trelloClosed"
+    ).result_set[0] == [False, False]
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card2'}) RETURN e.eventKind"
+    ).result_set[0][0] == "trello.card.created"
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card3'}) RETURN e.eventKind"
+    ).result_set[0][0] == "trello.card.created"
+
+
+def test_comment_pagination_and_truncation_flag() -> None:
+    comments = [
+        {"id": f"act{i:05d}", "date": "2026-01-02T11:00:00.000Z",
+         "data": {"card": {"id": "card1"}, "text": f"comment {i}"},
+         "memberCreator": {"fullName": "Bob"}}
+        for i in range(1001)
+    ]
+    fake = FakeTrello(comments=comments)
+    conn = TrelloConnector(
+        config={"api_key": "app-key", "token": "tok-1",
+                "board_ids": [BOARD_ID], "max_pages": 2},
+        transport=fake, clock=lambda: T0)
+    by_card, truncated = conn._fetch_board_comments(
+        BOARD_ID, api_key="k", token="t", include_comments=True, max_pages=2)
+    assert truncated is False
+    assert len(by_card["card1"]) == 1001
+    action_calls = [q for p, q in fake.calls if p.endswith("/actions")]
+    assert len(action_calls) == 2 and "before" in action_calls[1]
+
+    fake2 = FakeTrello(comments=comments)
+    conn2 = TrelloConnector(
+        config={"api_key": "app-key", "token": "tok-1",
+                "board_ids": [BOARD_ID], "max_pages": 1},
+        transport=fake2, clock=lambda: T0)
+    _by_card, truncated2 = conn2._fetch_board_comments(
+        BOARD_ID, api_key="k", token="t", include_comments=True, max_pages=1)
+    assert truncated2 is True
+
+
+def test_event_worker_and_manifest_register_trello(sdk) -> None:
+    cp = _connector_cp()
+    worker = build_connector_event_worker(
+        cp, sdk_factory=lambda **_: sdk, worker_id="w-built", clock=lambda: T0)
+    adapter = worker.get_adapter("trello")
+    assert isinstance(adapter, TrelloConnector)
+    assert adapter.provider == "trello"
+    assert isinstance(worker.get_adapter("github"), object)
+
+    import yaml
+
+    manifest = yaml.safe_load(
+        (REPO_ROOT / "config" / "connector_manifest.yaml").read_text())
+    entry = manifest["connectors"]["trello"]
+    assert entry["module"] == "tortoise.connectors.trello"
+    assert entry["class"] == "TrelloConnector"
+    assert entry["active"] is False
+
+
+def test_poll_events_requires_tenant_credential_not_ambient_token() -> None:
+    """A connector row with no credential must NOT fall back to TRELLO_TOKEN
+    (process env) — that would mirror another tenant's Trello workspace."""
+    fake = FakeTrello(cards=[_card()])
+    conn = TrelloConnector(
+        config={"api_key": "app-key", "token": "ambient-env-token"},
+        transport=fake, clock=lambda: T0)
+    with pytest.raises(SyncPermanentError) as err:
+        conn.poll_events(connector={"config": {}}, cursor=None,
+                         credential=None)
+    assert "trello_credentials_missing" in str(err.value)
+    with pytest.raises(SyncPermanentError):
+        conn.poll_events(connector={"config": {}}, cursor=None,
+                         credential="{not-json")
+    assert not any(p == "/members/me/boards" for p, _ in fake.calls)
+
+
+def test_card_title_with_pii_shape_does_not_refuse_the_cursor(sdk) -> None:
+    """Titles are free text and may look like emails/phone numbers; the cursor
+    stores only opaque ids/digests so one such card cannot dead-letter sync."""
+    fake = FakeTrello(cards=[_card(
+        name="Email bob@example.com or call 555-123-4567")])
+    cp = _connector_cp()
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    first = worker.run_one(T0)
+    assert first is not None and first.status == "done", first
+    cursor_json = json.dumps(cp.tables["connectors"][0]["sync_cursor"])
+    assert "bob@example.com" not in cursor_json
+    assert "555-123-4567" not in cursor_json
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.title"
+    ).result_set[0][0] == "Email bob@example.com or call 555-123-4567"
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    again = worker.run_one(T0)
+    assert again is not None and again.status == "done"
+    assert again.events_created == 0
+
+
+def test_per_connector_include_comments_false_is_honored(sdk) -> None:
+    fake = FakeTrello(cards=[_card()], comments=[_comment("a1")])
+    cp = _connector_cp(config={"board_ids": [BOARD_ID],
+                               "include_comments": False})
+    worker = _run_trello_worker(cp, sdk, fake)
+    proj = sdk._get_proj()
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    outcome = worker.run_one(T0)
+    assert outcome is not None and outcome.status == "done", outcome
+    assert not any(p.endswith("/actions") for p, _ in fake.calls)
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN "
+        "o.trelloCommentCount, o.trelloComments"
+    ).result_set[0] == [0, []]
+
+
+# ── hosted enable path (auth URL + connect + boards) ────────────────────────
+
+
+@pytest.fixture
+def trello_client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tests._http_fixtures import patched_tortoise_sdk
+    from tortoise import supabase_control as sc
+
+    cp = FakeControlPlane(tables={
+        "organizations": [{"id": ORG, "name": "Org",
+                           "graph_id": "graph-trello"}],
+        "connectors": [],
+    })
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: cp)
+    monkeypatch.setenv("TRELLO_API_KEY", "app-key")
+    monkeypatch.delenv("TRELLO_RETURN_URL", raising=False)
+    fake = FakeTrello()
+    import tortoise.connectors.trello as trello_mod
+
+    monkeypatch.setattr(trello_mod, "_http_json", fake)
+
+    from tortoise.hosted_api import app, get_current_org_session_ungated
+    app.dependency_overrides[get_current_org_session_ungated] = \
+        lambda: {"org_id": ORG, "graph_id": "graph-trello",
+                 "default_graph_id": "graph-trello"}
+    try:
+        with patched_tortoise_sdk(str(tmp_path / "trello-api.db")), \
+                TestClient(app) as tc:
+            yield tc, cp, fake
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_hosted_auth_connect_rotate_and_boards(trello_client) -> None:
+    tc, cp, _fake = trello_client
+
+    # The authorize URL is the 2-click start target; state is informational.
+    started = tc.post("/v1/connectors/trello/auth")
+    assert started.status_code == 200, started.text
+    body = started.json()
+    assert "https://trello.com/1/authorize?" in body["auth_url"]
+    assert "key=app-key" in body["auth_url"]
+    assert "scope=read" in body["auth_url"] and "expiration=never" in body["auth_url"]
+    assert body["state"]
+
+    # Boards picker works with the token alone (no stored credential read).
+    boards = tc.post("/v1/connectors/trello/boards", json={"token": "tok-1"})
+    assert boards.status_code == 200, boards.text
+    assert boards.json()["boards"] == [{
+        "id": BOARD_ID, "name": "Roadmap",
+        "url": f"https://trello.com/b/{BOARD_ID}", "closed": False}]
+
+    # Bad token → 401 and no connector row is written.
+    bad = tc.post("/v1/connectors/trello/connect", json={"token": "bad-token"})
+    assert bad.status_code == 401, bad.text
+    assert cp.tables["connectors"] == []
+
+    # Connect validates, stores the encrypted credential, leaves ONE row.
+    created = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "board_ids": [BOARD_ID]})
+    assert created.status_code == 200, created.text
+    payload = created.json()
+    assert payload["member"]["username"] == "alice"
+    assert "credential_enc" not in payload["connector"]
+    assert payload["sync_job"]["enqueued"] is True
+    jobs = cp.tables.get("connector_sync_jobs") or []
+    assert len(jobs) == 1 and jobs[0]["status"] == "queued"
+    rows = cp.tables["connectors"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source_type"] == "trello"
+    assert row["graph_id"] == "graph-trello"
+    assert row["config"]["board_ids"] == [BOARD_ID]
+    from tortoise.crypto import decrypt_token
+    cred = json.loads(decrypt_token(row["credential_enc"]))
+    assert cred == {"api_key": "app-key", "token": "tok-1"}
+    # A model-created source_type='trello' connector is accepted at the boundary.
+    req = tc.post("/v1/connectors", json={
+        "source_type": "trello", "graph_id": "graph-trello"})
+    assert req.status_code == 409, req.text  # duplicate row → 409, not 422
+
+    # Repeat connect ROTATES the same row (no second connector), rotates the
+    # credential, bumps config_generation and clears the cursor.
+    row["sync_cursor"] = {"schema": 1, "cards": {}, "boards": {}}
+    rotated = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "board_ids": [BOARD_ID, "b2"]})
+    assert rotated.status_code == 200, rotated.text
+    assert len(cp.tables["connectors"]) == 1
+    row = cp.tables["connectors"][0]
+    assert row["config"]["board_ids"] == [BOARD_ID, "b2"]
+    assert row["sync_cursor"] is None
+    assert int(row["config_generation"]) == 2
+
+
+def test_hosted_trello_rotation_refuses_a_foreign_graph_row(
+        trello_client) -> None:
+    """A caller scoped to graph-trello cannot rotate an existing connector row
+    scoped to another graph (the GET/PATCH/DELETE visibility boundary)."""
+    tc, cp, _fake = trello_client
+    cp.tables["connectors"].append({
+        "id": "99999999-0000-0000-0000-000000000001",
+        "org_id": ORG, "source_type": "trello",
+        "config": {"board_ids": [BOARD_ID]},
+        "sync_status": "idle", "sync_cursor": {"schema": 1, "cards": {}},
+        "credential_enc": "keep-me", "config_generation": 3,
+        "graph_id": "graph-other", "created_at": T0.isoformat(),
+    })
+    resp = tc.post("/v1/connectors/trello/connect", json={"token": "tok-1"})
+    assert resp.status_code == 404, resp.text
+    row = cp.tables["connectors"][0]
+    assert row["credential_enc"] == "keep-me"
+    assert int(row["config_generation"]) == 3
+    assert row["sync_cursor"] == {"schema": 1, "cards": {}}
+
+
+def test_hosted_trello_connect_normalizes_graph_id(trello_client) -> None:
+    tc, cp, _fake = trello_client
+    created = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "graph_id": "  graph-trello  "})
+    assert created.status_code == 200, created.text
+    assert cp.tables["connectors"][0]["graph_id"] == "graph-trello"
+    # Whitespace-only graph_id falls back to the org graph rather than writing
+    # an empty graph_id (which would make the connector permanently unusable).
+    rotated = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "graph_id": "   "})
+    assert rotated.status_code == 200, rotated.text
+    assert cp.tables["connectors"][0]["graph_id"] == "graph-trello"
+
+
+def test_hosted_trello_endpoints_require_configured_key(trello_client,
+                                                         monkeypatch) -> None:
+    tc, _cp, _fake = trello_client
+    monkeypatch.delenv("TRELLO_API_KEY", raising=False)
+    assert tc.post("/v1/connectors/trello/auth").status_code == 503
+    assert tc.post("/v1/connectors/trello/boards",
+                   json={"token": "tok-1"}).status_code == 503
+    assert tc.post("/v1/connectors/trello/connect",
+                   json={"token": "tok-1"}).status_code == 503

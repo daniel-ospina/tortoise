@@ -1134,16 +1134,17 @@ def build_connector_event_worker(cp: Any, *, sdk: Any = None,
                                  sdk_factory: Any = None,
                                  adapters: Mapping[str, Any] | None = None,
                                  **worker_kwargs: Any) -> Any:
-    """Construct a durable worker with the built-in GitHub event adapter.
+    """Construct a durable worker with the built-in provider adapters.
 
-    The GitHub adapter is registered under the ``github`` connector source
-    type; it resolves each connector's repo from its own row, so one adapter
-    serves all tenants. Additional provider adapters (Linear/Slack) plug in
-    through ``adapters`` without touching the shared path.
+    The GitHub and Trello adapters are registered under their connector source
+    types; each resolves its target scope from the connector row, so one
+    adapter serves all tenants. Additional provider adapters (Linear/Slack)
+    plug in through ``adapters`` without touching the shared path.
     """
     from tortoise.connectors.github import GitHubConnector
     from tortoise.connectors.notion import NotionSyncAdapter
     from tortoise.connectors.sync_worker import ConnectorSyncWorker
+    from tortoise.connectors.trello import TrelloConnector
 
     # `github` implements the event-feed adapter (poll_events); `notion`
     # (#18082) implements the item sync adapter (poll -> SyncBatch of
@@ -1152,6 +1153,8 @@ def build_connector_event_worker(cp: Any, *, sdk: Any = None,
     merged: dict[str, Any] = {
         "github": GitHubConnector(),
         "notion": NotionSyncAdapter(),
+        # #18052: Trello cards mirror into core:WorkItem via poll_events.
+        "trello": TrelloConnector(),
     }
     if adapters:
         merged.update(adapters)

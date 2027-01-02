@@ -462,19 +462,37 @@ _MIGRATIONS = Path(__file__).resolve().parent.parent / "supabase" / "migrations"
 
 
 def _check_list_from_migration(column: str) -> set[str]:
-    """Extract `CHECK (<column> IN ('a', 'b', ...))` from the connectors SQL."""
+    """Extract the EFFECTIVE `CHECK (<column> IN ('a', 'b', ...))` list.
+
+    Migration files are immutable history: the original connectors migration
+    declares the initial CHECK and a later migration may replace it with a
+    superset (e.g. #18052 adding 'trello'). Sorted by filename, the LAST
+    declaration in the concatenated SQL is the current schema's list.
+    """
     sql = "".join(p.read_text()
                   for p in sorted(_MIGRATIONS.glob("*connectors*.sql")))
-    m = re.search(rf"CHECK\s*\(\s*{column}\s+IN\s*\(([^)]*)\)", sql, re.S)
-    assert m, f"no CHECK ({column} IN ...) in the connectors migration"
-    return set(re.findall(r"'([^']+)'", m.group(1)))
+    matches = list(re.finditer(
+        rf"CHECK\s*\(\s*{column}\s+IN\s*\(([^)]*)\)", sql, re.S))
+    assert matches, f"no CHECK ({column} IN ...) in the connectors migration"
+    return set(re.findall(r"'([^']+)'", matches[-1].group(1)))
+
+
+def _source_type_slug_check() -> re.Pattern[str]:
+    """The provider-neutral `source_type ~ '^...'` CHECK from the migrations."""
+    sql = "".join(p.read_text()
+                  for p in sorted(_MIGRATIONS.glob("*.sql")))
+    m = re.search(r"source_type\s*~\s*'(\^[^']+)'", sql)
+    assert m, "no provider-neutral source_type slug CHECK in migrations"
+    return re.compile(m.group(1))
 
 
 def test_the_validators_mirror_the_migration_check_lists() -> None:
-    """Set equality with the DECLARED CHECKs, in both directions.
+    """sync_status keeps exact SQL-CHECK mirror equality; source_type keeps the
+    historical enum values and every allowlisted value satisfies the
+    provider-neutral slug CHECK (20261217020000_analytic_feed_staging.sql).
 
-    REDs on: dropping or adding a member on either side — the failure the
-    boundary validators would otherwise hide until a real caller hit it.
+    REDs on: a dropped historical source type, a source type the DB slug CHECK
+    refuses, or a sync_status drift between the code and the SQL enum.
     """
     from tortoise.hosted_api import (
         _CONNECTOR_SOURCE_TYPES,
@@ -487,11 +505,21 @@ def test_the_validators_mirror_the_migration_check_lists() -> None:
     # Guard the derivation: a collapsed parse would make equality vacuous.
     assert len(declared_source) >= 7 and len(declared_sync) >= 4, (
         f"migration CHECK parse collapsed ({declared_source}, {declared_sync})")
-    assert declared_source == _CONNECTOR_SOURCE_TYPES
+    # sync_status keeps the closed SQL enum → exact mirror.
     assert declared_sync == _CONNECTOR_SYNC_STATUSES
-    # ...and every declared member actually validates through the models, so a
-    # frozenset that is right but unbound (e.g. a typo'd field name) still fails.
-    for v in sorted(declared_source):
+    # source_type's static enum was superseded by the provider-neutral slug
+    # CHECK in 20261217020000_analytic_feed_staging.sql (so analytic providers
+    # can register at runtime). The built-in allowlist must therefore:
+    #   * keep every historically enumerated value (no silent drop), and
+    #   * every member must satisfy the DB slug CHECK, or the insert 500s at
+    #     PostgREST instead of the boundary answering 422.
+    assert declared_source <= _CONNECTOR_SOURCE_TYPES, (
+        f"connector types dropped from the allowlist: "
+        f"{sorted(declared_source - _CONNECTOR_SOURCE_TYPES)}")
+    slug_check = _source_type_slug_check()
+    for v in sorted(declared_source | _CONNECTOR_SOURCE_TYPES):
+        assert slug_check.fullmatch(v), (
+            f"{v!r} is refused by the DB source_type slug CHECK")
         assert ConnectorCreateRequest(source_type=v).source_type == v
     for v in sorted(declared_sync):
         assert ConnectorUpdateRequest(sync_status=v).sync_status == v

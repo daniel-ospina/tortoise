@@ -1029,6 +1029,8 @@ _CONNECTOR_SOURCE_KINDS: frozenset = frozenset({
     "linear_cycle",
     # #18082: Notion connector kinds (page + database item).
     "notion_page", "notion_database_entry",
+    # #18052: Trello cards mirrored as core:WorkItem with a real card URL.
+    "trello_card",
 })
 
 

@@ -9168,6 +9168,8 @@ _EVENT_CONNECTOR_SOURCE_KINDS: frozenset[str] = frozenset({
     # #18082: Notion connector kinds.
     "notion_page",
     "notion_database_entry",
+    # #18052: Trello card mirror.
+    "trello_card",
 })
 
 
