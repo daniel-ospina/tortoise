@@ -608,6 +608,9 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # #18082 — the SKOS legacy kind-map gains the two Notion source kinds;
     # contributes no column or table (registry closure, same shape as #16871).
     "20270102010000_record_skos_legacy_kind_map_notion_18082.sql",
+    # #18052 — the SKOS legacy kind-map gains the Trello source kind; creates
+    # no column or table (same forward-redefinition shape as #18082).
+    "20270102010001_record_skos_legacy_kind_map_trello_18052.sql",
     "20270102043000_record_talking_points_index.sql",
 )
 
@@ -9169,6 +9172,8 @@ _EVENT_CONNECTOR_SOURCE_KINDS: frozenset[str] = frozenset({
     # #18082: Notion connector kinds.
     "notion_page",
     "notion_database_entry",
+    # #18052: Trello card mirror.
+    "trello_card",
 })
 
 

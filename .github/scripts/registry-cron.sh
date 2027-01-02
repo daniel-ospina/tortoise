@@ -3265,15 +3265,12 @@ while :; do
   ATTEMPT_ELAPSED=$(( $(date +%s) - ATTEMPT_START ))
   ATTEMPT_REPORTED="$(printf '%s' "$RUN" | jq -r 'if (type=="object") and (.status|type=="string") and (.status|test("\\S")) then "yes" else "no" end' 2>/dev/null || echo no)"
   case "$ATTEMPT_REPORTED" in yes) ;; *) ATTEMPT_REPORTED=no ;; esac
-  RETRYABLE=0
-  if [ "$CURL_RC" -eq 28 ]; then
+  # rc=28 (our own ceiling) and any READABLE app report are terminal — a
+  # report means the sweep already ran, so a transport rc that still delivered
+  # one must not trigger a second full-budget sweep.
+  RETRYABLE=1
+  if [ "$CURL_RC" -eq 28 ] || [ "$ATTEMPT_REPORTED" = "yes" ]; then
     RETRYABLE=0
-  elif [ "$CURL_RC" -ne 0 ]; then
-    RETRYABLE=1
-  elif [ -z "${RUN//[[:space:]]/}" ]; then
-    RETRYABLE=1
-  elif [ "$ATTEMPT_REPORTED" != "yes" ]; then
-    RETRYABLE=1
   fi
   ATTEMPT_RANK="$(sweep_no_report_rank "$CURL_RC" "$RUN" "$ATTEMPT_REPORTED")"
   if [ "$ATTEMPT_RANK" -ge 0 ] \

@@ -643,6 +643,11 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # by construction: `CREATE OR REPLACE FUNCTION` + `REVOKE`, creates=None.
     (REPO_ROOT / "supabase" / "migrations"
      / "20270102010000_record_skos_legacy_kind_map_notion_18082.sql", None),
+    # #18052 — forward redefinition of `_skos_resolve_legacy()` adding the
+    # Trello source kind (trello_card), preserving the Notion kinds. Re-apply
+    # safe by construction: `CREATE OR REPLACE FUNCTION` + `REVOKE`, creates=None.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20270102010001_record_skos_legacy_kind_map_trello_18052.sql", None),
     (REPO_ROOT / "supabase" / "migrations"
      / "20270102043000_record_talking_points_index.sql", None),
 ]

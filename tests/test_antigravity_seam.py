@@ -462,9 +462,9 @@ def test_a_host_with_no_python3_leaves_a_breadcrumb_instead_of_silence(
     installed = (capture_install.antigravity_home(home) / "hooks"
                  / "tortoise-session-end.sh")
     assert installed.is_file()
-    # The install records THIS checkout in `hook-src-dir`, and that record is
-    # the documented workaround for a GUI client — so point it at a missing
-    # directory: this test is about the host where NOTHING usable resolves.
+    # Point the source record at a missing directory so no checkout resolves,
+    # even if the installer wrote a durable source record.
+    (home / ".tortoise").mkdir(parents=True, exist_ok=True)
     (home / ".tortoise" / "hook-src-dir").write_text(
         str(home / "no-checkout"), encoding="utf-8")
 
@@ -574,6 +574,7 @@ def test_the_documented_python_bin_override_is_honoured_by_the_parse(tmp_path):
     assert install.ok, install.error
     installed = (capture_install.antigravity_home(home) / "hooks"
                  / "tortoise-session-end.sh")
+    (home / ".tortoise").mkdir(parents=True, exist_ok=True)
     (home / ".tortoise" / "hook-src-dir").write_text(
         str(home / "no-checkout"), encoding="utf-8")
 
@@ -622,6 +623,7 @@ def test_the_virtual_env_leg_resolves_a_parse_interpreter(tmp_path):
     assert install.ok, install.error
     installed = (capture_install.antigravity_home(home) / "hooks"
                  / "tortoise-session-end.sh")
+    (home / ".tortoise").mkdir(parents=True, exist_ok=True)
     (home / ".tortoise" / "hook-src-dir").write_text(
         str(home / "no-checkout"), encoding="utf-8")
     # ⛔ BUILT HERE, NOT BORROWED FROM THE ENVIRONMENT. A venv is exactly
@@ -680,6 +682,7 @@ def test_the_checkout_leg_resolves_a_parse_interpreter(tmp_path):
     assert install.ok, install.error
     installed = (capture_install.antigravity_home(home) / "hooks"
                  / "tortoise-session-end.sh")
+    (home / ".tortoise").mkdir(parents=True, exist_ok=True)
     (home / ".tortoise" / "hook-src-dir").write_text(
         str(home / "no-checkout"), encoding="utf-8")
     checkout = tmp_path / "checkout"

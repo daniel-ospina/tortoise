@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import closing
+from contextlib import ExitStack, closing
 
 import pytest
 
+from tests._embedded import _uri_set_supported
+from tests._live_utils import drop_test_graph
 from tests.test_9078_record_written_by_production_path import (
     RECORD_DB_ENV,
     _app_role_dsn,
@@ -49,6 +51,16 @@ _SLUGS = (
     "clear-summary",
     "revision",
 )
+
+
+def _scratch_sdk(stack: ExitStack, path, role: str, log_path) -> TortoiseSDK:
+    # The server honors explicit test names across distinct tmp_path directories.
+    name = f"test_16333_{role}_{os.urandom(6).hex()}"
+    sdk = stack.enter_context(closing(TortoiseSDK(
+        str(path), graph_name=name, event_log_path=str(log_path))))
+    if _uri_set_supported():
+        stack.callback(drop_test_graph, sdk._get_proj(), name=name)
+    return sdk
 
 
 def _url(slug: str) -> str:
@@ -190,10 +202,8 @@ def test_document_title_update_preserves_omitted_fields_live_and_in_journal(
 
     events_dir = tmp_path / "events"
     events_dir.mkdir()
-    sdk = TortoiseSDK(
-        str(tmp_path / "graph.db"), graph_name="test_16333_live",
-        event_log_path=str(events_dir / "events.jsonl"))
-    try:
+    with ExitStack() as stack:
+        sdk = _scratch_sdk(stack, tmp_path / "graph.db", "live", events_dir / "events.jsonl")
         api = EventAPI(sdk._get_event_log(), initiated_by="extractor",
                        projection=sdk._get_proj())
         expected: dict[str, dict] = {}
@@ -202,8 +212,6 @@ def test_document_title_update_preserves_omitted_fields_live_and_in_journal(
             expected[url] = want
         for url, want in expected.items():
             assert _measured(_source_props(sdk._get_proj(), url)) == want
-    finally:
-        sdk.close()
 
     records = [r for r in _records(events_dir)
                if r.get("type") == "DocumentCreated"]
@@ -251,7 +259,7 @@ def _record_row(admin, tenant: tuple[str, str], key: str) -> tuple:
     return row
 
 
-def _restored_graph(dsn: str, tenant: tuple[str, str], tmp_path, tag: str):
+def _restored_graph(stack: ExitStack, dsn: str, tenant: tuple[str, str], tmp_path, tag: str):
     psycopg2 = pytest.importorskip("psycopg2")
     conn = psycopg2.connect(_app_role_dsn(dsn))
     try:
@@ -259,7 +267,11 @@ def _restored_graph(dsn: str, tenant: tuple[str, str], tmp_path, tag: str):
         conn.rollback()
     finally:
         conn.close()
-    restore = FalkorProjection(str(tmp_path / f"restore-{tag}.db"))
+    name = f"test_16333_restore_{os.urandom(6).hex()}"
+    restore = stack.enter_context(closing(FalkorProjection(
+        str(tmp_path / f"restore-{tag}.db"), graph_name=name)))
+    if _uri_set_supported():
+        stack.callback(drop_test_graph, restore, name=name)
     outcome = rrestore.restore_from_record_view(
         view, org_id=tenant[0], graph_id=tenant[1],
         cache_graph=restore.g.name, project=restore)
@@ -267,11 +279,9 @@ def _restored_graph(dsn: str, tenant: tuple[str, str], tmp_path, tag: str):
     return restore
 
 
-def _replayed_graph(events_dir, tmp_path, tag: str):
-    replay = TortoiseSDK(
-        str(tmp_path / f"replay-{tag}.db"),
-        graph_name=f"test_16333_replay_{tag}",
-        event_log_path=str(tmp_path / f"replay-{tag}.jsonl"))
+def _replayed_graph(stack: ExitStack, events_dir, tmp_path, tag: str):
+    replay = _scratch_sdk(stack, tmp_path / f"replay-{tag}.db", "replay",
+                          tmp_path / f"replay-{tag}.jsonl")
     replay._get_proj().rebuild_all(str(events_dir), confirm_destructive=True)
     return replay
 
@@ -311,15 +321,13 @@ def test_16333_matrix_parity_across_four_views_and_scope_isolation(
 
         events_dir = tmp_path / "events"
         events_dir.mkdir()
-        sdk = TortoiseSDK(
-            str(tmp_path / "graph.db"), graph_name="test_16333_live",
-            event_log_path=str(events_dir / "events.jsonl"))
         other_events = tmp_path / "other-events"
         other_events.mkdir()
-        other_sdk = TortoiseSDK(
-            str(tmp_path / "other-graph.db"), graph_name="test_16333_other",
-            event_log_path=str(other_events / "events.jsonl"))
-        try:
+        with ExitStack() as stack:
+            sdk = _scratch_sdk(stack, tmp_path / "graph.db", "live",
+                               events_dir / "events.jsonl")
+            other_sdk = _scratch_sdk(stack, tmp_path / "other-graph.db", "other",
+                                     other_events / "events.jsonl")
             api = EventAPI(sdk._get_event_log(), initiated_by="extractor",
                            projection=sdk._get_proj())
             other_api = EventAPI(
@@ -347,9 +355,9 @@ def test_16333_matrix_parity_across_four_views_and_scope_isolation(
                     summary="Other boxes", content_hash=other_hash,
                 ) == other_url
 
-            restore = _restored_graph(dsn, tenant, tmp_path, "16333")
-            replay = _replayed_graph(events_dir, tmp_path, "16333")
-            try:
+            with ExitStack() as views:
+                restore = _restored_graph(views, dsn, tenant, tmp_path, "16333")
+                replay = _replayed_graph(views, events_dir, tmp_path, "16333")
                 for url, want in expected.items():
                     _assert_all_views(
                         admin, sdk, restore, replay, tenant, url, want)
@@ -369,9 +377,3 @@ def test_16333_matrix_parity_across_four_views_and_scope_isolation(
                     "MATCH (s:Source {id:$id}) RETURN s",
                     params={"id": other_url},
                 ).result_set
-            finally:
-                replay.close()
-                restore.close()
-        finally:
-            other_sdk.close()
-            sdk.close()

@@ -33898,7 +33898,7 @@ def capture_ingest_charge_bytes(body: SessionRequest) -> int:
     payload term is rendered by ``_capture_payload_envelope_bytes`` above, whose
     fallback is the SAME request rendered another way — never ``0``. Zeroing it
     was the fail-OPEN direction #4051 names: ``model_dump_json`` raises on a lone
-    surrogate (``"\ud800"``, which any JSON body can carry as an escape), that
+    surrogate (``"\\ud800"``, which any JSON body can carry as an escape), that
     state is reachable through ``metadata`` — a field this lane never stores —
     and it collapsed the charge to the node floor. Measured at the pre-fix head
     with the body the test now posts (a 200 KB turn, ``session_id`` included):
@@ -66576,6 +66576,7 @@ async def _clear_github_credentials_off_loop(org_id: str) -> None:
 # the model boundary (422), following the SessionRequest.harness precedent above.
 _CONNECTOR_SOURCE_TYPES = frozenset({
     "github", "slack", "linear", "google_drive", "confluence", "notion", "asana",
+    "trello",
 })
 _CONNECTOR_SYNC_STATUSES = frozenset({"idle", "syncing", "error", "completed"})
 
@@ -66727,6 +66728,68 @@ class ConnectorUpdateRequest(BaseModel):
         if v is not None and (not isinstance(v, str) or not v.strip()):
             raise ValueError("admission_scope must be non-empty when provided")
         return v.strip() if v is not None else None
+
+
+class TrelloConnectRequest(BaseModel):
+    """#18052: validate a Trello user token and create/rotate the connector.
+
+    The Trello API key is server-owned (TRELLO_API_KEY); only the user token
+    and the selected board ids come from the caller. The token is validated
+    against GET /1/members/me before anything is written and stored only in
+    the encrypted credential column.
+    """
+
+    token: str
+    board_ids: list[str] | None = None
+    graph_id: str | None = None
+    admission_scope: str | None = None
+    logical_source_key: str | None = None
+
+    @field_validator("token")
+    @classmethod
+    def _validate_token(cls, v):
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("token must be non-empty")
+        return v.strip()
+
+    @field_validator("board_ids")
+    @classmethod
+    def _validate_board_ids(cls, v):
+        if v is None:
+            return None
+        if not isinstance(v, list):
+            raise ValueError("board_ids must be a list of Trello board ids")
+        out: list[str] = []
+        for item in v:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError("board_ids entries must be non-empty strings")
+            clean = item.strip()
+            if clean not in out:
+                out.append(clean)
+        if len(out) > 100:
+            raise ValueError("board_ids must contain at most 100 boards")
+        return out
+
+    @field_validator("admission_scope")
+    @classmethod
+    def _validate_admission_scope(cls, v):
+        if v is not None and (not isinstance(v, str) or not v.strip()):
+            raise ValueError("admission_scope must be non-empty when provided")
+        return v.strip() if v is not None else None
+
+
+class TrelloBoardsRequest(BaseModel):
+    """#18052: list the boards a Trello user token can see (board picker)."""
+
+    token: str
+    include_closed: bool = False
+
+    @field_validator("token")
+    @classmethod
+    def _validate_token(cls, v):
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("token must be non-empty")
+        return v.strip()
 
 
 def _connector_visible_to_caller(org: dict, row: dict) -> bool:
@@ -67190,6 +67253,286 @@ async def delete_connector(
     raise HTTPException(status_code=501, detail="Self-host not yet implemented")
 
 
+@app.post("/v1/connectors/trello/connect")
+async def connect_trello_connector(
+    body: TrelloConnectRequest,
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+    _finite: None = Depends(_reject_non_finite_body),
+):
+    """#18052: validate a Trello token and create/rotate the org's connector.
+
+    Agent-addressable enable path (#3540): one call validates the token against
+    Trello, stores ``{api_key, token}`` encrypted on the connector row, and
+    leaves EXACTLY ONE row for (org, 'trello') — a repeat connect rotates that
+    row's credential/config in place. A same-scope rotation (same graph, board
+    selection, admission scope and logical source key) keeps the cursor as the
+    deletion baseline; a scope change clears it and starts a fresh sync.
+
+    ``graph_id`` defaults to the caller org's graph (body ``graph_id`` >
+    ``org.graph_id`` > ``org.default_graph_id``); 422 when none resolves,
+    because the sync worker refuses a graph-less connector. ``board_ids`` is
+    tri-state on a rotation: omitted/None keeps the existing selection (all
+    boards on create), ``[...]`` replaces it, and ``[]`` resets to all boards.
+    """
+    import os as _os
+
+    from tortoise.connectors.trello import (
+        TrelloAPIError,
+        TrelloConnector,
+        _normalize_board_ids,
+    )
+    from tortoise.crypto import encrypt_token
+    from tortoise.supabase_control import (
+        connector_by_org_source as _sb_conn_by_source,
+    )
+    from tortoise.supabase_control import (
+        connector_create as _sb_conn_create,
+    )
+    from tortoise.supabase_control import (
+        connector_sync_job_enqueue as _sb_sync_enqueue,
+    )
+    from tortoise.supabase_control import (
+        connector_update as _sb_conn_update,
+    )
+    from tortoise.supabase_control import (
+        get_control_plane,
+        is_supabase_enabled,
+    )
+
+    org_id = org["org_id"]
+    if not is_supabase_enabled():
+        raise HTTPException(
+            status_code=501, detail="Self-host connector creation not yet implemented")
+    api_key = (_os.environ.get("TRELLO_API_KEY") or "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503, detail="Trello connector not configured")
+    requested_graph_id = (
+        body.graph_id.strip()
+        if isinstance(body.graph_id, str) and body.graph_id.strip()
+        else None
+    )
+    target_graph_id = (
+        requested_graph_id
+        or org.get("graph_id")
+        or org.get("default_graph_id")
+    )
+    if not isinstance(target_graph_id, str) or not target_graph_id.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="graph_id is required to connect a connector")
+    target_graph_id = target_graph_id.strip()
+    if not _connector_visible_to_caller(
+            org,
+            {"graph_id": target_graph_id,
+             "admission_scope": body.admission_scope or "org:default"}):
+        raise HTTPException(
+            status_code=403,
+            detail="Caller is not authorized for the requested connector graph_id or admission_scope")
+
+    def _validate() -> dict:
+        return TrelloConnector(config={"api_key": api_key}).validate_token(
+            token=body.token)
+
+    try:
+        member = await _cp_offload(_validate, op="trello_validate_token",
+                                   pool="oauth")
+    except TrelloAPIError as exc:
+        if exc.code == "trello_auth_failed":
+            raise HTTPException(
+                status_code=401, detail="Trello rejected the token") from None
+        if exc.code == "trello_rate_limited":
+            raise HTTPException(
+                status_code=429, detail="Trello rate limited; retry shortly") from None
+        if exc.code == "trello_api_unavailable":
+            raise HTTPException(
+                status_code=503, detail="Trello API unavailable") from None
+        raise HTTPException(
+            status_code=400, detail="Invalid Trello credentials") from None
+
+    if body.board_ids:
+        # A board id the token cannot see (a pasted URL, a typo, a revoked
+        # board) would otherwise be persisted and 400 on every later poll.
+        # Refuse it here, naming the ids, while the caller is still present.
+        def _known_board_ids() -> set[str]:
+            return {str(b["id"]) for b in TrelloConnector(
+                config={"api_key": api_key}).list_boards(
+                    token=body.token, include_closed=True)}
+
+        try:
+            known_boards = await _cp_offload(
+                _known_board_ids, op="trello_validate_boards", pool="oauth")
+        except TrelloAPIError:
+            raise HTTPException(
+                status_code=400,
+                detail="Could not verify the selected Trello boards") from None
+        unknown_boards = sorted(
+            b for b in body.board_ids if b not in known_boards)
+        if unknown_boards:
+            raise HTTPException(
+                status_code=422,
+                detail="Unknown Trello board ids: "
+                       + ", ".join(unknown_boards))
+
+    config: dict = {}
+    if body.board_ids is not None:
+        config["board_ids"] = list(body.board_ids)
+    credential_enc = encrypt_token(
+        _json.dumps({"api_key": api_key, "token": body.token}),
+        org_id=org_id, table="connectors", column="credential_enc",
+    )
+
+    def _upsert() -> tuple[dict, dict]:
+        cp = get_control_plane()
+        existing = _sb_conn_by_source(cp, org_id, "trello")
+        if existing is not None:
+            if not _connector_visible_to_caller(org, existing):
+                raise RuntimeError("trello_connector_not_visible")
+            generation = existing.get("config_generation")
+            existing_config = dict(existing.get("config") or {})
+            merged_config = dict(existing_config)
+            if config:
+                merged_config.update(config)
+                update_cfg = True
+            else:
+                update_cfg = False
+            # A same-scope rotation (same graph, board selection, admission
+            # scope and logical source key) keeps the cursor: it is the only
+            # baseline for detecting cards deleted upstream, so clearing it
+            # would leave an already-mirrored deleted card live forever. A
+            # scope change starts a fresh sync.
+            same_scope = (
+                (requested_graph_id is None
+                 or requested_graph_id == existing.get("graph_id"))
+                and (body.admission_scope is None
+                     or body.admission_scope == existing.get("admission_scope"))
+                and (body.logical_source_key is None
+                     or body.logical_source_key
+                     == existing.get("logical_source_key"))
+                # Compare the NORMALIZED board scope (absent/None and [] both
+                # mean all boards; order is irrelevant), not the raw JSON.
+                and frozenset(_normalize_board_ids(
+                    merged_config.get("board_ids")))
+                == frozenset(_normalize_board_ids(
+                    existing_config.get("board_ids")))
+            )
+            update: dict = {
+                "credential_enc": credential_enc,
+                "sync_cursor": existing.get("sync_cursor") if same_scope else None,
+                "sync_status": "idle",
+                "last_error": None,
+            }
+            if update_cfg:
+                update["config"] = merged_config
+            if requested_graph_id is not None:
+                update["graph_id"] = target_graph_id
+            if body.admission_scope is not None:
+                update["admission_scope"] = body.admission_scope
+            if body.logical_source_key is not None:
+                update["logical_source_key"] = body.logical_source_key
+            if generation is not None:
+                update["config_generation"] = int(generation) + 1
+                update["expected_config_generation"] = generation
+            if not _sb_conn_update(cp, org_id, existing["id"], **update):
+                raise RuntimeError("trello_connector_rotation_conflict")
+            row = _sb_conn_by_source(cp, org_id, "trello") or existing
+        else:
+            row = _sb_conn_create(
+                cp, org_id=org_id, source_type="trello",
+                config=config, credential_enc=credential_enc,
+                graph_id=target_graph_id,
+                admission_scope=body.admission_scope or "org:default",
+                logical_source_key=body.logical_source_key or "",
+            )
+            if not row:
+                raise RuntimeError("trello_connector_create_failed")
+        # Trigger the initial (or post-rotation) sync on the durable queue. The
+        # worker consumes it when deployed; a queue outage must not lose the
+        # connector the user just connected, so report the enqueue outcome
+        # instead of failing the connect.
+        try:
+            sync_job = _sb_sync_enqueue(
+                cp, org_id=org_id, connector_id=str(row["id"]),
+                trigger="manual",
+                idempotency_key=(
+                    f"connect:{row['id']}:{row.get('config_generation', 1)}"),
+            )
+        except Exception:
+            sync_job = {"enqueued": False, "reason": "enqueue_failed"}
+        return row, sync_job
+
+    try:
+        row, sync_job = await _cp_offload(_upsert, op="trello_connector_upsert",
+                                          pool="oauth")
+    except RuntimeError as exc:
+        if "HTTP 409" in str(exc):
+            # Lost a concurrent create race: the row now exists, rotate it.
+            try:
+                row, sync_job = await _cp_offload(
+                    _upsert, op="trello_connector_upsert", pool="oauth")
+            except RuntimeError:
+                raise HTTPException(
+                    status_code=409, detail="A connector was created concurrently; retry") from None
+        elif "trello_connector_not_visible" in str(exc):
+            raise HTTPException(
+                status_code=404, detail="Connector not found") from None
+        elif "rotation_conflict" in str(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="Connector configuration changed concurrently; retry") from None
+        else:
+            raise HTTPException(
+                status_code=500, detail="Failed to create connector") from None
+    return {"connector": {k: v for k, v in row.items()
+                          if k != "credential_enc"},
+            "member": member,
+            "sync_job": sync_job}
+
+
+@app.post("/v1/connectors/trello/boards")
+async def list_trello_boards(
+    body: TrelloBoardsRequest,
+    org: dict = Depends(get_current_org_session_ungated),  # noqa: B008
+    _finite: None = Depends(_reject_non_finite_body),
+):
+    """#18052: list the boards a Trello token can see (the board picker).
+
+    The token is validated by this same upstream call and is never stored here,
+    so it can be used before /v1/connectors/trello/connect to choose boards.
+    """
+    import os as _os
+
+    from tortoise.connectors.trello import TrelloAPIError, TrelloConnector
+
+    api_key = (_os.environ.get("TRELLO_API_KEY") or "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503, detail="Trello connector not configured")
+    connector = TrelloConnector(config={"api_key": api_key})
+
+    def _list() -> list[dict]:
+        return connector.list_boards(
+            token=body.token, include_closed=body.include_closed)
+
+    try:
+        boards = await _cp_offload(_list, op="trello_list_boards",
+                                   pool="oauth")
+    except TrelloAPIError as exc:
+        if exc.code == "trello_auth_failed":
+            raise HTTPException(
+                status_code=401, detail="Trello rejected the token") from None
+        if exc.code == "trello_rate_limited":
+            raise HTTPException(
+                status_code=429, detail="Trello rate limited; retry shortly") from None
+        if exc.code == "trello_api_unavailable":
+            raise HTTPException(
+                status_code=503, detail="Trello API unavailable") from None
+        raise HTTPException(
+            status_code=400, detail="Invalid Trello credentials") from None
+    return {"connector": {"source_type": "trello", "org_id": org["org_id"]},
+            "boards": boards}
+
+
 @app.post("/v1/connectors/{source_type}/auth")
 async def connector_auth(
     source_type: str,
@@ -67238,6 +67581,39 @@ async def connector_auth(
             "state": state,
         }
         auth_url = f"{_GITHUB_AUTHORIZE_URL}?{urlencode(params)}"
+        return {"auth_url": auth_url, "state": state}
+    if source_type == "trello":
+        # #18052: Trello's token authorize URL. scope=read because v1 is a
+        # read-only mirror; expiration=never so a background sync does not
+        # break after 30 days. The caller completes the flow and posts the
+        # returned token to /v1/connectors/trello/connect (which validates it
+        # via /members/me before storing it encrypted).
+        import os as _os
+        import secrets
+
+        from tortoise.connectors.trello import build_authorize_url
+
+        api_key = (_os.environ.get("TRELLO_API_KEY") or "").strip()
+        if not api_key:
+            raise HTTPException(
+                status_code=503, detail="Trello connector not configured")
+        # No server-side CSRF state row: Trello's token flow has no server
+        # callback — completion goes through the authenticated
+        # /v1/connectors/trello/connect endpoint (org session + upstream token
+        # validation). The state is still returned for clients that correlate
+        # the redirect, but nothing is persisted to expire.
+        state = secrets.token_urlsafe(24)
+        try:
+            auth_url = build_authorize_url(
+                api_key,
+                return_url=_os.environ.get("TRELLO_RETURN_URL"),
+                expiration="never",
+                scope="read",
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=503,
+                detail="Trello connector not configured") from None
         return {"auth_url": auth_url, "state": state}
     # Dispatch to a runtime-registered analytic provider OAuth handler when declared.
     from tortoise.connectors.analytic_base import get_analytic_provider
@@ -74238,10 +74614,8 @@ def _webhook_apply_event(sdk, org_id: str, event: dict) -> tuple[str | None, str
         stored_sub_id = _stored_subscription_id()
         if stored_sub_id and event_sub_id and event_sub_id != stored_sub_id:
             _logger.warning(
-                "webhook: ignoring %s (event %s) for superseded subscription "
-                "%s — team %s is on %s",
-                etype, event.get("id") or "?", event_sub_id, org_id,
-                stored_sub_id)
+                "webhook: ignoring %s (event %s) for superseded subscription on team %s",
+                etype, event.get("id") or "?", org_id)
             return None, org_id
 
     if etype == "invoice.payment_failed":

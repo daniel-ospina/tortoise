@@ -264,6 +264,11 @@ _DOORS: dict[tuple[str, str], tuple[str, int]] = {
     # linear/slack (bare projection, no journal handle, one `proj.apply`).
     ("tortoise/connectors/notion.py", "NotionConnector.ingest"):
         ("exempt:no-journal-handle", 1),
+    # #18052: the Trello connector's projection fold — same class as
+    # notion/linear (bare projection, no journal handle, two `proj.apply`
+    # calls: the ObjectRegistered + EventRecorded pair).
+    ("tortoise/connectors/trello.py", "TrelloConnector.ingest"):
+        ("exempt:no-journal-handle", 2),
     ("tortoise/connectors/slack.py", "SlackConnector.ingest"):
         ("exempt:no-journal-handle", 1),
     ("tortoise/connectors/slack.py", "SlackConnector._fold_webhook_event"):
@@ -662,9 +667,10 @@ def test_connector_ingest_holds_no_journal_handle():
     from tortoise.connectors.linear import LinearConnector
     from tortoise.connectors.notion import NotionConnector
     from tortoise.connectors.slack import SlackConnector
+    from tortoise.connectors.trello import TrelloConnector
 
     for cls in (GitHubConnector, LinearConnector, NotionConnector,
-                SlackConnector):
+                SlackConnector, TrelloConnector):
         params = list(inspect.signature(cls.ingest).parameters)
         assert params == ["self", "proj"], (
             f"{cls.__name__}.ingest now takes {params} — if a journal/sdk handle "
