@@ -1807,11 +1807,13 @@ class TestBillingSupabaseStore:
         assert "sub_old" not in caplog.text
         assert "sub_new" not in caplog.text
         assert any(
-            all(value in message for value in (
+            record.name == "tortoise.hosted_api"
+            and record.levelno == logging.WARNING
+            and all(value in record.getMessage() for value in (
                 "superseded subscription", "customer.subscription.deleted",
                 "evt_sb_old", self.ORG_ID,
             ))
-            for message in caplog.messages
+            for record in caplog.records
         )
 
     def test_checkout_reuses_the_stored_customer(self, monkeypatch, sb):
