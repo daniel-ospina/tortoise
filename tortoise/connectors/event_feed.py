@@ -608,7 +608,19 @@ def _carry_trello_event_kind(proj: Any,
                 records[index] = patched
             continue
 
-        if kind_in != _TRELLO_CARD_CREATED or not existing_kind:
+        if kind_in != _TRELLO_CARD_CREATED:
+            # A card that is ALREADY closed keeps its archive instant across
+            # later edits and moves on the cursor-present path too: those
+            # arrive as `updated`/`moved` with endedAt = the poll's now, which
+            # would otherwise overwrite the closed instant every poll.
+            if raw.get("endedAt") is not None and existing_ended:
+                if records is None:
+                    records = [r for r in event.records]
+                patched = dict(raw)
+                patched["endedAt"] = existing_ended
+                records[index] = patched
+            continue
+        if not existing_kind:
             continue
         item_state = raw.get("itemState")
         if isinstance(item_state, Mapping) and "closed" in item_state:
@@ -620,8 +632,12 @@ def _carry_trello_event_kind(proj: Any,
                               and str(existing_ended) != "")
         if was_closed:
             if incoming_closed:
-                new_kind, new_ended = existing_kind, (
-                    existing_ended or raw.get("endedAt"))
+                # A live card cannot be `deleted`: the replay's closed state
+                # reconciles to archived (the cursor path does the same).
+                new_kind = (_TRELLO_CARD_ARCHIVED
+                            if existing_kind == _TRELLO_CARD_DELETED
+                            else existing_kind)
+                new_ended = existing_ended or raw.get("endedAt")
             else:
                 new_kind, new_ended = _TRELLO_CARD_RESTORED, None
         elif existing_kind == _TRELLO_CARD_CREATED and existing_ended_set:

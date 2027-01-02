@@ -550,6 +550,32 @@ def test_initial_and_incremental_sync_mirror_workitems_idempotently(sdk) -> None
         "MATCH (s:Source {url:'https://trello.com/c/card1'}) "
         "RETURN count(*)").result_set[0][0] == 1
 
+    # A tombstoned card the API returns again after a cursor reset must not
+    # leave the Event saying `deleted` while the Object says it exists.
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    fake.cards = [_card(name="Write onboarding guide", list_id=LIST_DOING,
+                        closed=True)]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    closed_replay = worker.run_one(T0)
+    assert closed_replay is not None and closed_replay.status == "done"
+    assert proj.g.query(
+        "MATCH (o:Object {id:'trello-card-card1'}) RETURN o.trelloDeleted"
+    ).result_set[0][0] is False
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind").result_set[0][0] == "trello.card.archived"
+
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    fake.cards = [_card(name="Write onboarding guide", list_id=LIST_DOING,
+                        closed=False)]
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    live_replay = worker.run_one(T0)
+    assert live_replay is not None and live_replay.status == "done"
+    assert list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt IS NULL").result_set[0]) == [
+            "trello.card.restored", True]
+
 
 def test_trello_erasure_tombstone_withholds_reingested_card(sdk) -> None:
     """An erased card coordinate is withheld on re-poll, and the connector's
@@ -702,7 +728,9 @@ def test_cursorless_replay_reconciles_event_kind_with_current_state(sdk) -> None
     edited = list(proj.g.query(
         "MATCH (e:Event {eventId:'trello-card-card1'}) "
         "RETURN e.eventKind, e.endedAt").result_set[0])
-    assert edited[0] == "trello.card.updated" and edited[1]
+    assert edited[0] == "trello.card.updated"
+    # Editing a card that is ALREADY archived must not move its archive instant.
+    assert edited[1] == archived_at
     now["t"] = T0.replace(day=20)
     cp.tables["connectors"][0]["sync_cursor"] = None
     assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
@@ -988,6 +1016,31 @@ def test_hosted_trello_connect_normalizes_graph_id(trello_client) -> None:
         "token": "tok-1", "graph_id": "   "})
     assert rotated.status_code == 200, rotated.text
     assert cp.tables["connectors"][0]["graph_id"] == "graph-trello"
+
+
+def test_hosted_trello_offloads_use_the_oauth_pool(trello_client,
+                                                  monkeypatch) -> None:
+    """These routes are attacker-reachable and make a third-party HTTPS call
+    with a 30s bound: on the AUTH-CRITICAL default pool eight slow requests
+    would park every auth worker. They must run on the #3669 oauth lane."""
+    import tortoise.hosted_api as hosted
+
+    tc, _cp, _fake = trello_client
+    seen: list[str] = []
+    real_offload = hosted._cp_offload
+
+    async def _recording(fn, *, op, **kwargs):
+        seen.append(kwargs.get("pool") or "auth")
+        return await real_offload(fn, op=op, **kwargs)
+
+    monkeypatch.setattr(hosted, "_cp_offload", _recording)
+    assert tc.post("/v1/connectors/trello/boards",
+                   json={"token": "tok-1"}).status_code == 200
+    assert tc.post("/v1/connectors/trello/connect",
+                   json={"token": "tok-1"}).status_code == 200
+    assert tc.post("/v1/connectors/trello/connect",
+                   json={"token": "tok-1"}).status_code == 200
+    assert len(seen) >= 5 and set(seen) == {"oauth"}, seen
 
 
 def test_hosted_trello_endpoints_require_configured_key(trello_client,
