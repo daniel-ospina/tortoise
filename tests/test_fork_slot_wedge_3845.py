@@ -12,9 +12,7 @@ These guards assert OBSERVABLES, not constants:
 * a real hung ``redis-module-fork`` child is found, killed, and REAPED, and a
   real ``GRAPH.COPY`` succeeds afterwards (the EEXIST does not persist);
 * a snapshot child (``redis-rdb-bgsave``) is never touched;
-* a restore whose fork slot cannot be released still completes through the
-  fork-free promotion, installs exactly the backed-up content, and never
-  appends to a non-empty destination.
+* a restore never uses the module fork slot. Both versions survive restart.
 """
 
 from __future__ import annotations
@@ -26,13 +24,11 @@ import os
 import subprocess
 import sys
 import threading
-import types
 
 import pytest
 import redis as redis_mod
 
 from tortoise.fork_slot import (
-    ForkSlotRecovery,
     _list_processes,
     find_hung_module_fork_children,
     is_fork_refusal,
@@ -42,7 +38,6 @@ from tortoise.fork_slot import (
 from tortoise.hosted_backup import (
     DUMP_FORMAT,
     MemoryStorage,
-    _promote_payload_fork_free,
     encrypt_backup,
     restore_backup,
 )
@@ -281,143 +276,62 @@ class TestForkSlotRecovery:
 # ── restore: wedge cannot fail the swap ─────────────────────────────────────
 
 
-def _refuse_first_copy(monkeypatch, *, times: int = 1) -> dict:
-    """Make the restore's GRAPH.COPY seam refuse ``times`` times, then work.
+@pytest.mark.parametrize("aof", [False, True], ids=["snapshot", "append-only"])
+def test_restore_avoids_fork_and_survives_restart(tmp_path, monkeypatch, aof):
+    from tortoise.projection import FalkorProjection
 
-    #3813: the restore no longer calls ``Graph.copy`` — it issues
-    ``GRAPH.COPY`` through ``hosted_backup._issue_graph_copy`` on its own
-    derived client (its own read bound). Injecting at that seam is what makes
-    the refusal actually reach ``_graph_copy_or_diagnose``; patching
-    ``_EmbeddedGraphMixin.copy`` is now dead code (the same re-point the
-    branch applied to ``tests/test_hosted_backup.py``).
-    """
-    import tortoise.hosted_backup as hb
-
-    real = hb._issue_graph_copy
-    state = {"seen": 0}
-
-    def flaky(client, src_name, dst_name):
-        if state["seen"] < times:
-            state["seen"] += 1
-            raise redis_mod.exceptions.ResponseError(_REFUSAL)
-        return real(client, src_name, dst_name)
-
-    monkeypatch.setattr(hb, "_issue_graph_copy", flaky)
-    return state
-
-
-class TestRestoreSurvivesWedge:
-    def test_wedged_slot_is_released_and_reported_distinctly(self, falkor, monkeypatch):
-        """Recovery releases the slot; the copy is retried and the restore is real."""
-        db = falkor.db
-        live = db.select_graph("org_wedge")
-        live.query("CREATE (p:Point {id:'old'})")
+    monkeypatch.setenv("TORTOISE_EMBEDDED_AOF", "1" if aof else "0")
+    path = str(tmp_path / "restart.db")
+    name = "org_wedge"
+    proj = FalkorProjection(path, graph_name=name)
+    try:
+        proj.g.query("CREATE (:Point {id:'old'})")
         store = MemoryStorage()
-        key = _upload(store, org_id="team_w", graph_name="org_wedge",
-                      payload=_payload(graph_name="org_wedge", n_nodes=2))
-        _refuse_first_copy(monkeypatch, times=1)
+        key = _upload(store, org_id="team_w", graph_name=name,
+                      payload=_payload(graph_name=name, n_nodes=2))
+        client = getattr(proj.db, "connection", None) or proj.db.client
+        before = client.info("server")["run_id"]
 
-        import tortoise.hosted_backup as hb
-        monkeypatch.setattr(
-            hb, "recover_fork_slot",
-            lambda *a, **kw: ForkSlotRecovery(wedged=True, recovered=True,
-                                              killed_pids=[4242],
-                                              detail="reaped 1 hung child"))
+        def copy_count():
+            return sum(stat["calls"] for command, stat in client.info("commandstats").items()
+                       if command.lower() == "cmdstat_graph.copy")
 
-        result = restore_backup(db, None, store, key, org_id="team_w",
-                                graph_name="org_wedge", key=_KEY, drill=True)
-        assert result["restored"] == {"nodes": 2, "edges": 0}
-        # Reported as a WEDGE (distinctly), with what recovery did.
-        assert result["fork_slot"]["wedged"] is True
-        assert result["fork_slot"]["recovered"] is True
-        assert result["fork_slot"]["killed_pids"] == [4242]
-        # The live graph holds the restorable content, old data gone.
-        rows = live.query("MATCH (n:Point) RETURN n.id ORDER BY n.id").result_set
-        assert [r[0] for r in rows] == ["pt-0", "pt-1"]
+        assert bool(client.info("persistence")["aof_enabled"]) is aof
+        copies = copy_count()
+        result = restore_backup(proj.db, None, store, key, org_id="team_w",
+                                graph_name=name, key=_KEY, drill=True)
+        # A read-created graph has no append-only record. Replay must find
+        # both rename sources even when neither contains a node.
+        empty = "test_8828_empty"
+        proj.db.select_graph(empty).query("MATCH (n) RETURN count(n)")
+        key = _upload(store, org_id="team_w", graph_name=empty,
+                      payload=_payload(graph_name=empty, n_nodes=0))
+        empty_result = restore_backup(proj.db, None, store, key, org_id="team_w",
+                                      graph_name=empty, key=_KEY, drill=True)
+        assert copy_count() == copies
+        previous = result["rollback_graph"]
+    finally:
+        proj.close()
 
-    def test_unrecoverable_wedge_promotes_fork_free_without_lying(self, falkor, monkeypatch):
-        """No fork available → fork-free promotion; content exact, not temp-as-live."""
-        db = falkor.db
-        live = db.select_graph("org_nofork")
-        live.query("CREATE (p:Point {id:'old'})")
-        store = MemoryStorage()
-        key = _upload(store, org_id="team_nf", graph_name="org_nofork",
-                      payload=_payload(graph_name="org_nofork", n_nodes=3))
-        # EVERY copy refuses: the slot cannot be released.
-        _refuse_first_copy(monkeypatch, times=99)
-
-        import tortoise.hosted_backup as hb
-        monkeypatch.setattr(
-            hb, "recover_fork_slot",
-            lambda *a, **kw: ForkSlotRecovery(wedged=True, recovered=False,
-                                              detail="held by a foreign child"))
-
-        result = restore_backup(db, None, store, key, org_id="team_nf",
-                                graph_name="org_nofork", key=_KEY, drill=True)
-        assert result["restored"] == {"nodes": 3, "edges": 0}
-        assert result["fork_slot"]["wedged"] is True
-        assert result["fork_slot"]["recovered"] is False
-        # The live graph — not the temp graph — holds exactly the payload.
-        rows = live.query("MATCH (n:Point) RETURN n.id ORDER BY n.id").result_set
-        assert [r[0] for r in rows] == ["pt-0", "pt-1", "pt-2"]
-        assert live.query("MATCH (n) RETURN count(n)").result_set[0][0] == 3
-        assert db.select_graph("org_nofork").query(
-            "MATCH (n) RETURN count(n)").result_set[0][0] == 3
-        scratch = [g for g in db.list_graphs() if "_restore_" in g or "_pre_restore_" in g]
-        assert scratch == []
-
-    def test_retry_exhaustion_surfaces_a_wedge_so_the_fallback_engages(
-            self, falkor, monkeypatch):
-        """A retry that keeps re-wedging must END as a wedge, not a raw copy error.
-
-        The retry forks again and can lose the same race; if exhaustion leaked
-        the raw ``could not fork`` response the swap would report a generic
-        copy failure and never reach the fork-free promotion. Exhaustion must
-        therefore be `ForkSlotWedgedError` — and the restore must still land.
-        """
-        db = falkor.db
-        live = db.select_graph("org_retry")
-        live.query("CREATE (p:Point {id:'old'})")
-        store = MemoryStorage()
-        key = _upload(store, org_id="team_r", graph_name="org_retry",
-                      payload=_payload(graph_name="org_retry", n_nodes=2))
-        _refuse_first_copy(monkeypatch, times=99)  # every retry also refuses
-
-        import tortoise.hosted_backup as hb
-        monkeypatch.setattr(
-            hb, "recover_fork_slot",
-            lambda *a, **kw: ForkSlotRecovery(wedged=True, recovered=True,
-                                              killed_pids=[7], detail="reaped 1"))
-
-        result = restore_backup(db, None, store, key, org_id="team_r",
-                                graph_name="org_retry", key=_KEY, drill=True)
-        assert result["restored"] == {"nodes": 2, "edges": 0}
-        assert result["fork_slot"]["wedged"] is True
-        assert [r[0] for r in live.query(
-            "MATCH (n:Point) RETURN n.id ORDER BY n.id").result_set] == ["pt-0", "pt-1"]
-
-    def test_fork_free_promotion_refuses_a_non_empty_destination(self):
-        """Correctness is not weakened: never append a restore onto live data."""
-        class _NonEmptyGraph:
-            def __init__(self):
-                self.queries: list[str] = []
-
-            def delete(self):
-                raise RuntimeError("simulated delete failure")
-
-            def query(self, q, params=None):
-                self.queries.append(q)
-                return types.SimpleNamespace(result_set=[[7]])
-
-        g = _NonEmptyGraph()
-        with pytest.raises(RuntimeError):
-            _promote_payload_fork_free(
-                g, _payload(graph_name="g", n_nodes=1),
-                live_name="g", temp_name="g_tmp",
-                expected_nodes=1, expected_edges=0,
-            )
-        # Observable: the promotion never issued a single write (no CREATE).
-        assert not [q for q in g.queries if "CREATE" in q]
+    reopened = FalkorProjection(path, graph_name=name)
+    try:
+        client = getattr(reopened.db, "connection", None) or reopened.db.client
+        assert client.info("server")["run_id"] != before
+        empty_versions = {empty, empty_result["rollback_graph"]}
+        assert set(reopened.db.list_graphs()) == {name, previous} | empty_versions
+        for version in empty_versions:
+            assert reopened.db.select_graph(version).query("MATCH (n) RETURN count(n)").result_set == [[0]]
+        query = "MATCH (p:Point) RETURN p.id ORDER BY p.id"
+        assert reopened.g.query(query).result_set == [["pt-0"], ["pt-1"]]
+        assert reopened.db.select_graph(previous).query(query).result_set == [["old"]]
+        with client.pipeline() as pipe:
+            pipe.renamenx(name, "replacement")
+            pipe.renamenx(previous, name)
+            assert pipe.execute() == [True, True]
+        assert reopened.g.query(query).result_set == [["old"]]
+        assert reopened.db.select_graph("replacement").query(query).result_set == [["pt-0"], ["pt-1"]]
+    finally:
+        reopened.close()
 
 
 class TestTitleWaitIsStillStrict:

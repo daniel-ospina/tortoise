@@ -303,7 +303,7 @@ def _no_server_retry():
     transient (``retryable_transient`` -> ``ingest:retries_exhausted`` ->
     ``--retry-failed``, #3068), and the embedded lane keeps its OWN single
     reconnect (``_embedded_retry()``, #3350) because it talks to a local daemon
-    this process manages. ``hosted_backup._restore_copy_client`` uses the same
+    this process manages. ``hosted_backup._restore_swap_client`` uses the same
     ``Retry(NoBackoff(), 0)`` idiom for the same "no multiplier" reason.
 
     Built per call rather than shared so no state is aliased across clients.

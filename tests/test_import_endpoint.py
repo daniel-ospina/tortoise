@@ -14,7 +14,7 @@ Integration-layer matrix (plan Integration Surface Map S4–S6):
 - Quarantine: dangling-edge dump → 422, live graph untouched.
 - Idempotency: re-import of the same payload sha256 → 200 already-imported,
   no double swap.
-- Crash-mid-swap: a live-delete failure leaves the old graph intact (helper
+- Crash-mid-swap: denied publication leaves the old graph intact (helper
   level) and the endpoint maps a swap failure to 503 + quarantine.
 
 Also runs the ``_restore_into_temp_verify_swap`` helper regression surface
@@ -104,7 +104,7 @@ def _embedded_local_file_lane():
     docker session the URI-aware redirect would flip the seed/count
     constructions to derived SERVER graphs while the patched app keeps
     reading the local file — the import/swap assertions then compare two
-    different stores (and the GRAPH.COPY swap fails on the server's
+    different stores (and the restore swap fails on the server's
     non-test-prefixed names). Popping the URI for this module keeps the whole
     harness on one local file on BOTH lanes. Documented divergence from the
     plan's Task 10 "13 migrate out" list: this is an embedded-file-contract
@@ -1697,16 +1697,14 @@ class TestImportIdempotencyAndSwapSafety:
 
     def test_import_swap_failure_503_quarantined_live_untouched(
             self, sb_client, as_user, monkeypatch, capture_audit):
-        """A server-side swap failure (RuntimeError) maps to 503 + quarantine;
-        the live graph is never partially swapped (the temp graph is where the
-        failure leaves verified content, never the live graph)."""
+        """A failure before publication maps to 503 and quarantine."""
         tc, fake, db_path = sb_client
         _seed_team(fake)
         _seed_live_graph(db_path, n_points=1)
         as_user()
 
         def _boom(db, payload, *, live_name, **kwargs):
-            raise RuntimeError("simulated GRAPH.COPY failure")
+            raise RuntimeError("simulated restore failure")
 
         monkeypatch.setattr(ha_mod, "_restore_into_temp_verify_swap", _boom)
         key = os.urandom(32)
@@ -1716,10 +1714,11 @@ class TestImportIdempotencyAndSwapSafety:
         assert any(e["operation"] == "quarantined_import" for e in capture_audit)
         assert _counts(db_path)["ids"] == ["old-0"]
 
-    def test_helper_crash_mid_swap_keeps_old_graph(self, tmp_path):
-        """Helper-level crash safety: if the live-graph delete fails mid-swap,
-        the old graph survives (delete is best-effort; a failed copy surfaces
-        as RuntimeError with the verified temp graph intact)."""
+    def test_denied_publication_keeps_old_graph(self, tmp_path, monkeypatch):
+        """If the transaction cannot be queued, neither rename may take effect."""
+        from redis.client import Pipeline
+        from redis.exceptions import NoPermissionError
+
         db_path = str(tmp_path / "crash.db")
         proj = FalkorProjection(db_path, graph_name="crash_live")
         db = proj.db
@@ -1728,35 +1727,23 @@ class TestImportIdempotencyAndSwapSafety:
             live.query("CREATE (p:Point {id:'old-0', content:'old'})")
             payload = _build_payload(n_points=2, n_edges=1)
 
-            real_select = db.select_graph
+            rename = Pipeline.renamenx
 
-            def _failing_select(name):
-                g = real_select(name)
-                if name == "crash_live":
-                    orig = g.delete  # noqa: F841
+            def deny_second_rename(pipe, source, dest):
+                if dest == "crash_live":
+                    raise NoPermissionError("private permission detail")
+                return rename(pipe, source, dest)
 
-                    def _boom(*a, **k):
-                        raise RuntimeError("simulated crash in live delete")
-
-                    g.delete = _boom
-                return g
-
-            db.select_graph = _failing_select
-            try:
-                with pytest.raises(RuntimeError):
-                    _restore_into_temp_verify_swap(
-                        db, payload, live_name="crash_live"
-                    )
-            finally:
-                db.select_graph = real_select
-
-            # old graph intact (delete failed → copy failed on existing dest)
+            monkeypatch.setattr(Pipeline, "renamenx", deny_second_rename)
+            with pytest.raises(RuntimeError, match="before retrying") as error:
+                _restore_into_temp_verify_swap(db, payload, live_name="crash_live")
+            assert "private permission detail" not in str(error.value)
             left = db.select_graph("crash_live")
             ids = [r[0] for r in left.query(
                 "MATCH (n:Point) RETURN n.id").result_set]
             assert ids == ["old-0"]
         finally:
-            proj._conn.close() if hasattr(proj, "_conn") else None
+            proj.close()
 
 
 def test_the_client_seam_turns_a_wait_bound_refusal_into_an_inconclusive_skip(

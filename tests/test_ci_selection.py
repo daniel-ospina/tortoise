@@ -4987,7 +4987,7 @@ def test_socket_bound_2969_guard_runs_on_every_spread_site():
 def test_7357_note_guard_runs_on_every_surface_its_subjects_select():
     # PR #9393 review (three cycles, P2): `tests/test_7357_transport_legibility.py`
     # pins the instance-outage NOTE on the two in-package raw clients
-    # (`hosted_backup._restore_copy_client`, `acl_graph_users._admin_client`) and
+    # (`hosted_backup._restore_swap_client`, `acl_graph_users._admin_client`) and
     # the classifier arms behind it (`tortoise/retry.py`). Its registration was
     # `core`-only — but `tortoise/acl_graph_users.py` is an exact
     # SOURCE_PATTERNS["api"] entry and is deliberately NOT in `CORE_ALSO`, so an

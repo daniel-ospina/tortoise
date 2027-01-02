@@ -296,8 +296,8 @@ downtime so far.
    describe the hosted lane as having the per-graph ACL layer — it does not.
 
    **So the credential in `FALKORDB_CLOUD_URI` must cover the app's DATA path —
-   and one measurement: `GRAPH.MEMORY USAGE`.** The console's **`Write`** preset
-   covers the data path — `+GRAPH.QUERY +GRAPH.RO_QUERY +GRAPH.EXPLAIN
+   plus restore publication and storage measurement.** The console's **`Write`** preset
+   supplies the basic data commands — `+GRAPH.QUERY +GRAPH.RO_QUERY +GRAPH.EXPLAIN
    +GRAPH.PROFILE +GRAPH.LIST +GRAPH.DELETE +GRAPH.COPY +PING`, plus the key
    verbs (`DEL` / `RESTORE` / `RENAME`) and `EXISTS` (the SDK's retry presence
    probe). It does **not** cover the per-org
@@ -311,10 +311,19 @@ downtime so far.
    ⛔ **Neither preset is right here.** `Write` alone zeroes the storage meter
    (above); `Admin` fixes it but hands a production data-plane credential
    `+FLUSHALL +GRAPH.CONFIG +MEMORY +MONITOR +SLOWLOG +BGREWRITEAOF` to buy the
-   one grant it needs. Send a **custom ACL: the `Write` string plus
-   `+GRAPH.MEMORY`** — the API takes a raw ACL string (`POST …/users`; there is
-   no preset field). That is the minimum that runs the data path, the restore
-   path and the storage meter.
+   measurement grant. Use a **custom ACL** with the vendor's `Write` string,
+   `+GRAPH.MEMORY` and the restore permissions below. The API takes a raw ACL
+   string (`POST …/users`).
+
+   **Restore permissions for hosted and self-hosted deployments.** Verify
+   `+WATCH +UNWATCH +MULTI +EXEC +RENAMENX +EXISTS +PTTL` on the application
+   credential, including access to the staging and rollback names. A grant
+   for `RENAME` alone does not grant `RENAMENX`. Before rollout, exercise a
+   replacement of an existing disposable graph on the actual service tier.
+   Verify both versions and rehearse recovery as described in
+   [Restore / drill](ops/registry-backup-dr.md#restore--drill). A single-key
+   drill does not exercise every permission. Stop rollout if the service
+   refuses a transaction or puts the keys in different cluster slots.
 
    It does **not** need:
 
@@ -334,12 +343,7 @@ downtime so far.
      +MONITOR +SLOWLOG` — a larger blast radius than the conservative barrier.
      Leave it out of the custom ACL.
 
-   Two grants are easy to drop from a hand-written "query-only" ACL, and both
-   fail LATE: **`+GRAPH.COPY`** (restore/drill swaps issue it on this lane —
-   `hosted_backup.restore_backup`), and **`+GRAPH.MEMORY`** (the storage meter,
-   which fails soft and therefore fails SILENTLY).
-
-   **Self-hosted is unchanged** (#8617 ruling 2). `TORTOISE_ACL_LAYER` unset
+   **Self-hosted graph provisioning** (#8617 ruling 2). `TORTOISE_ACL_LAYER` unset
    (the default, `strict`) still creates the per-graph user on every graph
    mint, and *there* the **app** credential genuinely needs:
 
@@ -347,7 +351,8 @@ downtime so far.
      prints its exact string; there is no console on a self-hosted server to
      copy from — it already carries `GRAPH.QUERY`,
      `GRAPH.RO_QUERY`, `GRAPH.LIST`, `GRAPH.DELETE`, `GRAPH.COPY`, `EXISTS`,
-     `INFO` and the key verbs), **plus `+GRAPH.MEMORY`** for the storage meter.
+     `INFO` and the key verbs), **plus `+GRAPH.MEMORY`** for the storage meter
+     and the restore permissions above.
      ⛔ Do **not** hand-write the set from a prose list, including the one in the
      Cloud bullet: an enumeration can silently omit a verb the app does issue
      and the omission fails LATE and QUIET — `EXISTS` is the SDK's retry

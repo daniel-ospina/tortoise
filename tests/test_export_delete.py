@@ -20,6 +20,7 @@ import threading
 import time
 import warnings
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1543,6 +1544,42 @@ class TestDropTeamGraphImplCloudShape:
     orphaned the graph after the teams row was deleted (no retry — the
     #926 retry-anchor design broke)."""
 
+    def test_purge_releases_only_owned_restore_versions(self, tmp_path, monkeypatch):
+        from tortoise.hosted_backup import _restore_into_temp_verify_swap, dump_graph
+        from tortoise.projection import FalkorProjection
+
+        name = "test_purge_8828"
+        proj = FalkorProjection(str(tmp_path / "purge.db"), graph_name=name)
+        try:
+            proj.g.query("CREATE (:Point {id:'saved'})")
+            payload = dump_graph(proj.g, graph_name=name)
+            result = _restore_into_temp_verify_swap(proj.db, payload, live_name=name)
+            rollback = result["rollback_graph"]
+            other = rollback.replace(name, name + "_other", 1)
+            lookalike = rollback + "_custom"
+            for key in (other, lookalike):
+                proj.db.select_graph(key).query("CREATE (:Point {id:'keep'})")
+            monkeypatch.setattr(ha_mod, "_make_sdk", lambda namespace: SimpleNamespace(_get_proj=lambda: proj))
+            ha_mod._drop_org_graph_strict("team-abc", name)
+            remaining = set(proj.db.list_graphs())
+            assert not {name, rollback} & remaining
+            assert {other, lookalike} <= remaining
+        finally:
+            proj.close()
+
+    def test_purge_retries_on_restore_enumeration_failure(self, monkeypatch):
+        def unavailable(command):
+            raise ConnectionError("cannot list rollback graphs")
+
+        db = SimpleNamespace(
+            connection=SimpleNamespace(execute_command=unavailable),
+            select_graph=lambda name: SimpleNamespace(delete=lambda: None),
+        )
+        sdk = SimpleNamespace(_get_proj=lambda: SimpleNamespace(db=db))
+        monkeypatch.setattr(ha_mod, "_make_sdk", lambda namespace: sdk)
+        with pytest.raises(ConnectionError, match="cannot list"):
+            ha_mod._drop_org_graph_strict("team-abc")
+
     def test_impl_drops_via_select_graph_when_delete_graph_absent(self, monkeypatch):
         dropped = []
 
@@ -1555,6 +1592,8 @@ class TestDropTeamGraphImplCloudShape:
 
         class FakeDB:
             """Cloud-shaped: select_graph present, delete_graph ABSENT."""
+
+            connection = SimpleNamespace(execute_command=lambda command: [])
 
             def select_graph(self, name):
                 return FakeGraph(name)
@@ -1601,6 +1640,8 @@ class TestDropTeamGraphImplCloudShape:
         from redis.exceptions import ResponseError
 
         class AbsentDB:
+            connection = SimpleNamespace(execute_command=lambda command: [])
+
             def select_graph(self, name):
                 g = type("G", (), {})()
 

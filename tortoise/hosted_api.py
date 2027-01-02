@@ -168,6 +168,7 @@ from tortoise.hosted_backup import (
     StorageUnavailable,
     _r2_config_from_env,
     _restore_into_temp_verify_swap,
+    _restore_versions,
     create_backup,
     decrypt_backup,
     list_backups,
@@ -54793,7 +54794,7 @@ def _check_foreign_kinds(payload: dict) -> None:
 
 def _rebuild_import_indexes(sdk, graph_name: str) -> None:
     """Rebuild range/FTS/vector indexes on the swapped live graph — the
-    logical dump + GRAPH.COPY restores data, not schema (mirror of the
+    logical dump restores data, not schema (mirror of the
     backups-restore endpoint, #924 review P2). Off the event loop."""
     db_uri = os.environ.get("TORTOISE_DB_URI")
     if db_uri:
@@ -55009,36 +55010,12 @@ async def import_org(org_id: str, request: Request,
                 )
                 raise HTTPException(status_code=422, detail=f"Import rejected: {e}")  # noqa: B904
             except RuntimeError as e:
-                # Server-side swap failure — verified temp graph intact, and
-                # the live graph is untouched for pre-swap failures / the
-                # pre-restore copy is recoverable for post-swap failures
-                # (#3154's post-swap boolean-index audit raises after the
-                # swap); still quarantined (a failed import attempt is
-                # recorded; the ledger makes re-import converge).
+                # A lost EXEC response leaves the outcome unknown. Quarantine
+                # the attempt without recording a successful import.
                 await _quarantine_import(
                     request, org_id, user, sha256=sha, reason=str(e)
                 )
-                # #15356 round-3 P1: this arm RELAYS, exactly like
-                # `/backups/restore` — which reaches the SAME
-                # `_restore_into_temp_verify_swap` seam and answers
-                # `detail=f"Restore failed: {e}"`. The population here is
-                # CURATED by our own layer and its text IS the customer's
-                # remedy: `RestoreCopyTimeoutError` says the server-side copy
-                # may still be running, names the intact temp graph and states
-                # the live graph was NOT restored; the swap arms carry the same
-                # safety statement. Genericising this one dropped the
-                # retry-safety statement on `/import` while `/backups/restore`
-                # kept it, so the two routes described the same failure
-                # differently. The pack-apply arm below DOES interpolate a
-                # foreign exception and is separately genericised.
-                # ⛔ NOT a residual: `org_graph_name` runs in the SIBLING `try`
-                # above (its own `except GraphLocatorRefused` already answers
-                # 409), so a control-plane transport fault escapes `import_org`
-                # entirely and gets the global handler's generic 500 — it never
-                # reaches this body. (A previous round "corrected" this into an
-                # invented residual; that correction was wrong and is reverted.
-                # Contrast the three `/backups` arms, where the lookup IS inside
-                # the guarded `try` and #15569 is real.)
+                # Both restore routes relay only the curated recovery guidance.
                 raise HTTPException(
                     status_code=503,
                     detail=f"Import failed: {e}") from e
@@ -55909,13 +55886,19 @@ def _drop_org_graph_impl(org_id: str, graph_name: str | None = None) -> None:
     # sweep, never minted, or manually removed must not poison the org row
     # forever); genuine failures (auth, dead connection) still propagate and
     # keep the row for retry.
-    try:
-        proj.db.select_graph(target).delete()
-    except Exception as e:
-        if is_missing_graph_error(e):
-            _logger.debug("graph %s already absent — skipping", target)
-        else:
-            raise
+    def drop(name: str) -> None:
+        try:
+            proj.db.select_graph(name).delete()
+        except Exception as e:
+            if not is_missing_graph_error(e):
+                raise
+            _logger.debug("graph %s already absent — skipping", name)
+
+    drop(target)
+    # Deleting live also invalidates an in-flight restore's WATCH. Enumerate
+    # afterwards so a swap that committed just before the drop is covered.
+    for version in _restore_versions(proj.db, target):
+        drop(version)
 
 
 def _drop_org_acl_users(org_id: str) -> bool:
@@ -71545,7 +71528,7 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
     """Restore the org graph from a backup (Builder plan, tier `pro`; confirm=true required).
 
     Restores into a temp graph, verifies node/edge counts against the payload,
-    then swaps (pre-restore safety copy → delete live → copy temp). The live
+    then publishes the verified graph and retains the previous one. The live
     graph is only touched after the temp graph verifies. ``confirm=true`` is
     a footgun guard, not role authorization — every org key already has full
     write access to the org graph.
@@ -71617,7 +71600,7 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
                     body.backup_key, org_id=org_id, graph_name=graph_name),
             )
             # Rebuild indexes on the restored live graph (range/FTS/vector) —
-            # the logical dump + GRAPH.COPY restores data, not schema. Off the
+            # the logical dump restores data, not schema. Off the
             # event loop: a large graph's index build must not stall all tenants.
             # #924 review P2: bind the rebuild to the RESOLVED graph (the SDK
             # projection bound to namespace=org_id would index the phantom
@@ -71665,15 +71648,7 @@ async def backups_restore(body: BackupRestoreRequest, request: Request, org: dic
                 detail=(f"Restore failed ({ref}). Quote the reference if you "
                         "report this.")) from None
         except RuntimeError as e:
-            # #15356 review P1: CURATED by our own layer — the fork-wedged
-            # restore state ("verified temp graph … intact") and the missing-`R2_*`
-            # config are the customer's only remedy, so they are RELAYED. The
-            # foreign text that used to ride along with them is no longer
-            # interpolated (see `hosted_backup.py`'s swap arms).
-            # ⚠️ Deliberately NO `err_` reference here: these carry no foreign
-            # fault to correlate server-side, so a ref would point at nothing.
-            # That asymmetry with the arms above is intentional — do not
-            # "fix" it by genericising the operator's only remedy.
+            # Relay the curated recovery guidance and configuration errors.
             # ⚠️ RECORDED RESIDUAL — the control-plane lookup this `try` also
             # performs (`resolve_active_graph` → `_sweep_graph_list` →
             # `org_graph_name`) re-wraps a transport cause verbatim, so a
@@ -72902,17 +72877,7 @@ def _drill_execute(
     except Exception:
         pass
     within_rto = duration_s <= _DRILL_RTO_S
-    # #3845: surface a wedge distinctly — "fork slot wedged" must never be
-    # readable as a plain "copy failed". #4233: surface a copy (either the
-    # pre-restore safety copy or the swap) that outlived the restore's read
-    # bound the same way, so an RTO breach caused by it is attributable from
-    # the PERSISTED record/incident, not only the immediate response. Both
-    # absent on the clean path, so a healthy drill record is unchanged.
-    detail = {k: v for k, v in (
-        ("restored", result.get("restored")),
-        ("fork_slot", result.get("fork_slot")),
-        ("copy_read_bound_overrun", result.get("copy_read_bound_overrun")),
-    ) if v is not None}
+    detail = {"restored": result["restored"]}
     record = _drill_record(
         run=run, status="ok" if within_rto else "rto_breach",
         org_id=org_id, graph_id=graph_id, backup_key=backup_key,
@@ -73130,11 +73095,6 @@ async def backups_drill_scheduled(request: Request):
                         "rto_s": result.get("rto_s"),
                         "org_id": (result.get("record") or {}).get("org_id"),
                         "backup_key": (result.get("record") or {}).get("backup_key"),
-                        # #4233: if either GRAPH.COPY (pre-restore safety copy or
-                        # swap) outlived the restore's read bound, name it — that
-                        # is the attributable cause.
-                        "copy_read_bound_overrun": result.get(
-                            "copy_read_bound_overrun"),
                     },
                 )
             except Exception:

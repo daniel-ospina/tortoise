@@ -2107,7 +2107,7 @@ surfaces:
   # pins only THAT the clients go through the seam; this file pins WHAT the
   # seam says on each channel.
   # #7357: the instance-outage NOTE on the two in-package raw clients
-  # (`hosted_backup._restore_copy_client`, `acl_graph_users._admin_client`).
+  # (`hosted_backup._restore_swap_client`, `acl_graph_users._admin_client`).
   # DUAL-REGISTERED with `core` (its fallback surface — see the #7357 block
   # there, which is load-bearing for `tortoise/retry.py` and
   # `tortoise/cypher_guard.py`, NEITHER of which matches a named pattern).
