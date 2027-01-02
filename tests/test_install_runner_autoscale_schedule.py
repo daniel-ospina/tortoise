@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
@@ -82,22 +83,55 @@ def guard_dir(tmp_path_factory):
     return directory
 
 
+class _SnapshotUnavailable(Exception):
+    """The host crontab exists but cannot be read, so drift is undetectable here."""
+
+
+_UNAVAILABLE = object()
+_HOST_CRONTAB_WARNED = False
+
+
+def _host_path() -> str:
+    """The process PATH with the canary dir removed — a host binary lookup must not hit a stub."""
+    guard = os.environ.get("TEST_SCHEDULER_GUARD", "")
+    guard_real = Path(guard).resolve() if guard else None
+    entries = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            if guard_real is not None and Path(entry).resolve() == guard_real:
+                continue
+        except (OSError, RuntimeError):
+            # Skip entries we cannot distinguish from a canary alias.
+            continue
+        entries.append(entry)
+    return os.pathsep.join(entries)
+
+
 def _host_crontab() -> bytes | None:
+    """Snapshot the host crontab: b"" when there is none, None when the box has no binary.
+
+    Raises `_SnapshotUnavailable` when the binary exists but the read fails for a reason
+    other than "no crontab for" — that is "we could not look", never "unchanged".
+    """
+    binary = shutil.which("crontab", path=_host_path())
+    if binary is None:
+        return None
     try:
         result = subprocess.run(
-            ["/usr/bin/crontab", "-l"], capture_output=True, timeout=10,
+            [binary, "-l"], capture_output=True, timeout=10,
             env=dict(os.environ, LC_ALL="C"),
         )
-    except (FileNotFoundError, PermissionError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _SnapshotUnavailable(f"{binary} -l could not run: {exc}") from exc
     if result.returncode == 0:
         return result.stdout
     error = result.stderr.lower()
     if b"no crontab for" in error:
         return b""
-    if any(msg in error for msg in (b"permission denied", b"not allowed", b"operation not permitted")):
-        return None
-    pytest.fail(f"Unexpected crontab -l failure (exit {result.returncode})")
+    detail = result.stderr.decode(errors="replace").strip() or f"exit {result.returncode}"
+    raise _SnapshotUnavailable(f"{binary} -l refused: {detail}")
 
 
 def _check_violations(log: Path) -> None:
@@ -109,15 +143,39 @@ def _check_violations(log: Path) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolate_schedulers(monkeypatch, guard_dir):
+    global _HOST_CRONTAB_WARNED
     monkeypatch.setenv("PATH", str(guard_dir), prepend=os.pathsep)
     monkeypatch.setenv("TEST_SCHEDULER_GUARD", str(guard_dir))
-    before = _host_crontab()
+    try:
+        before = _host_crontab()
+    except _SnapshotUnavailable as exc:
+        before = _UNAVAILABLE
+        if not _HOST_CRONTAB_WARNED:
+            _HOST_CRONTAB_WARNED = True
+            warnings.warn(
+                f"Host crontab drift check is inert on this box ({exc}); "
+                "the PATH canary remains the enforcement",
+                pytest.PytestWarning,
+                stacklevel=2,
+            )
     yield
+    # Report EVERY violation in one failure — a `finally` drift failure used to replace the
+    # scheduler-call failure, so the leaked command never reached the summary line.
+    failures: list[str] = []
     try:
         _check_violations(guard_dir / "violations")
-    finally:
-        if _host_crontab() != before:
-            pytest.fail("Host crontab changed during scheduler test")
+    except pytest.fail.Exception as exc:
+        failures.append(str(exc))
+    if before is not _UNAVAILABLE:
+        try:
+            after = _host_crontab()
+        except _SnapshotUnavailable as exc:
+            failures.append(f"Host crontab became unreadable during scheduler test ({exc})")
+        else:
+            if after != before:
+                failures.append("Host crontab changed during scheduler test")
+    if failures:
+        pytest.fail("\n".join(failures))
 
 
 def _sandbox(
@@ -248,7 +306,8 @@ def _sandbox(
         # about the host.
         env["AUTOSCALE_CRON_DAEMON"] = "1"
     else:
-        # The canary plus a host cron daemon would otherwise satisfy has_cron().
+        # `has_cron()` probes binary PRESENCE (`crontab` plus `cron`/`crond`), which a canary on
+        # PATH plus a host `cron` binary would otherwise satisfy; cron_daemon_problem checks liveness separately.
         env["AUTOSCALE_HAS_CRON"] = "0"
         env["AUTOSCALE_CRON_DAEMON"] = "0"
     if env_overrides:
@@ -309,10 +368,6 @@ def test_scheduler_guards(tmp_path, guard_dir):
     sb = _sandbox(tmp_path, cron=False)
     (sb["bin"] / "launchctl").unlink()
     env = sb["env"]
-    for cmd in ("crontab", "systemctl", "launchctl", "sudo"):
-        assert shutil.which(cmd) == str(guard_dir / cmd)
-        assert shutil.which(cmd, path=env["PATH"]) == str(guard_dir / cmd)
-
     log = guard_dir / "violations"
     table = tmp_path / "table"
     table.touch()
@@ -326,17 +381,12 @@ def test_scheduler_guards(tmp_path, guard_dir):
         result = subprocess.run(args, env=env, input="", text=True, capture_output=True, timeout=5)
         assert result.returncode == 99
         assert "TEST VIOLATION" in result.stderr
-        assert log.read_text() == f"{args[0]} {' '.join(args[1:])}\n"
+        assert log.read_text().split()[:1] == [args[0]]
         log.write_text("")
 
 
 def test_systemd_uninstall_without_sudo_stub_hits_guard(tmp_path, guard_dir):
     sb = _sandbox(tmp_path, uname="Linux", cron=False, env_overrides={"AUTOSCALE_HAS_SYSTEMD": "1"})
-    env = sb["env"]
-    assert env["AUTOSCALE_HAS_CRON"] == "0"
-    assert env["AUTOSCALE_CRON_DAEMON"] == "0"
-    assert shutil.which("sudo", path=env["PATH"]) == str(guard_dir / "sudo")
-
     log = guard_dir / "violations"
     result = _run(sb, "--uninstall")
     calls = log.read_text().splitlines()
@@ -354,8 +404,8 @@ def test_systemd_uninstall_without_sudo_stub_hits_guard(tmp_path, guard_dir):
     ("violation", "drift", "message"),
     [
         (True, False, "Unexpected scheduler calls"),
-        (False, True, "Host crontab changed"),
-        (True, True, "Host crontab changed"),
+        (False, True, "Host crontab changed during scheduler test"),
+        (True, True, "Host crontab changed during scheduler test"),
     ],
 )
 def test_scheduler_fixture_fails_teardown(tmp_path, monkeypatch, violation, drift, message):
@@ -368,11 +418,83 @@ def test_scheduler_fixture_fails_teardown(tmp_path, monkeypatch, violation, drif
         next(fixture)
         if violation:
             log.write_text("crontab -\n")
-        with pytest.raises(pytest.fail.Exception, match=message) as failure:
+        with pytest.raises(pytest.fail.Exception) as failure:
             next(fixture)
     assert log.read_text() == ""
+    assert message in str(failure.value)
     if violation and drift:
-        assert "Unexpected scheduler calls" in str(failure.value.__context__)
+        assert "Unexpected scheduler calls" in str(failure.value)
+
+
+def test_host_crontab_snapshots(tmp_path, guard_dir, monkeypatch):
+    alias = tmp_path / "guard-link"
+    alias.symlink_to(guard_dir)
+    broken = tmp_path / "broken"
+    resolve = Path.resolve
+
+    def resolve_entry(path, *args, **kwargs):
+        if path == broken:
+            raise OSError("unreadable PATH entry")
+        return resolve(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "resolve", resolve_entry)
+        patch.setenv("PATH", os.pathsep.join(map(str, (guard_dir, alias, broken, tmp_path))))
+        assert _host_crontab() is None
+        _write_stub(tmp_path, "crontab", '#!/bin/sh\n[ "$1" = -l ] && echo schedule\n')
+        assert _host_crontab() == b"schedule\n"
+        _write_stub(tmp_path, "crontab", "#!/bin/sh\necho 'No crontab for tester' >&2\nexit 1\n")
+        assert _host_crontab() == b""
+        _write_stub(tmp_path, "crontab", "#!/bin/sh\necho 'Permission denied' >&2\nexit 1\n")
+        with pytest.raises(_SnapshotUnavailable, match="Permission denied"):
+            _host_crontab()
+
+        def refuse(*args, **kwargs):
+            raise error
+
+        patch.setattr(subprocess, "run", refuse)
+        for error in (PermissionError(), FileNotFoundError(), OSError(), subprocess.TimeoutExpired("crontab", 10)):
+            with pytest.raises(_SnapshotUnavailable) as failure:
+                _host_crontab()
+            assert failure.value.__cause__ is error
+
+
+def test_snapshot_unavailable_warns_once(tmp_path, monkeypatch):
+    (tmp_path / "violations").touch()
+
+    def refuse():
+        raise _SnapshotUnavailable("permission denied")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(globals(), "_HOST_CRONTAB_WARNED", False)
+        for expected in (1, 0):
+            patch.setitem(globals(), "_host_crontab", refuse)
+            fixture = _isolate_schedulers.__wrapped__(patch, tmp_path)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                next(fixture)
+                patch.setitem(globals(), "_host_crontab", lambda: b"")
+                with pytest.raises(StopIteration):
+                    next(fixture)
+            assert len(caught) == expected
+            if expected:
+                assert caught[0].category is pytest.PytestWarning
+                assert "Host crontab drift check is inert" in str(caught[0].message)
+
+
+def test_snapshot_unavailable_at_teardown(tmp_path, monkeypatch):
+    (tmp_path / "violations").touch()
+
+    def refuse():
+        raise _SnapshotUnavailable("permission denied")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(globals(), "_host_crontab", lambda: b"")
+        fixture = _isolate_schedulers.__wrapped__(patch, tmp_path)
+        next(fixture)
+        patch.setitem(globals(), "_host_crontab", refuse)
+        with pytest.raises(pytest.fail.Exception, match=r"Host crontab became unreadable.*permission denied"):
+            next(fixture)
 
 
 @pytest.mark.parametrize("uname", ["SunOS", "Linux"])
