@@ -3814,7 +3814,13 @@ def test_parity_and_ready_are_two_different_answers(stores, monkeypatch):
     report = _census(graph, labels=["Object"])
     assert report["parity"] is True
     assert report["ready"] is False          # no write-stop on this tree
-    assert "WRITE GATE" in parity.render(report, "g")
+    verdict = next(line for line in parity.render(report, "g").splitlines()
+                   if line.startswith("VERDICT:"))
+    assert verdict == (
+        "VERDICT: PARITY holds on every label MEASURED (Object), but a strip is still "
+        "REFUSED by the WRITE GATE. The blocked lines above identify the coverage or "
+        "writer arm refusing the strip."
+    )
     monkeypatch.setattr(strip, "write_gate",
                         lambda entity_type, **_: (False, "stopped"))
     report = strip.parity.census(
