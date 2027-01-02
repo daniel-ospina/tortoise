@@ -35,6 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -44,6 +45,7 @@ __all__ = [
     "NOTION_API_KEY_ENV",
     "NOTION_SOURCE_KIND_DATABASE_ENTRY",
     "NOTION_SOURCE_KIND_PAGE",
+    "CollectedPage",
     "NotionAPIError",
     "NotionConnector",
     "NotionRateLimitError",
@@ -385,6 +387,100 @@ def _page_parent_ref(page: Mapping[str, Any]) -> str:
     return ""
 
 
+_PROPERTY_AUDIT_KEYS = frozenset({
+    "created_time", "last_edited_time", "created_by", "last_edited_by",
+})
+
+
+def _property_value_markdown(prop: Mapping[str, Any]) -> str:
+    """Render one Notion page property value to a short Markdown string."""
+    ptype = str(prop.get("type") or "")
+    value = prop.get(ptype)
+    if value is None:
+        return ""
+    if ptype in ("rich_text", "title"):
+        return rich_text_to_markdown(value)
+    if ptype in ("select", "status"):
+        return str((value or {}).get("name") or "")
+    if ptype == "multi_select":
+        return ", ".join(
+            str((opt or {}).get("name") or "") for opt in (value or []))
+    if ptype == "number":
+        return str(value)
+    if ptype == "checkbox":
+        return "[x]" if value else "[ ]"
+    if ptype == "date":
+        if not isinstance(value, Mapping):
+            return ""
+        start = str(value.get("start") or "")
+        end = str(value.get("end") or "")
+        return f"{start} → {end}" if start and end else start
+    if ptype == "people":
+        names = []
+        for person in (value or []):
+            if isinstance(person, Mapping):
+                names.append(str(person.get("name") or person.get("id") or ""))
+        return ", ".join(n for n in names if n)
+    if ptype in ("url", "email", "phone_number"):
+        return str(value)
+    if ptype == "relation":
+        ids = [str((rel or {}).get("id") or "") for rel in (value or [])
+               if isinstance(rel, Mapping)]
+        return ", ".join(i for i in ids if i)
+    if ptype == "files":
+        names = [str((f or {}).get("name") or "") for f in (value or [])
+                 if isinstance(f, Mapping)]
+        return ", ".join(n for n in names if n)
+    if ptype in ("formula", "rollup"):
+        inner = value.get(ptype) if isinstance(value, Mapping) else None
+        if isinstance(inner, Mapping):
+            for key in ("string", "number", "boolean", "date"):
+                if inner.get(key) is not None:
+                    return str(inner[key])
+        return ""
+    if ptype == "unique_id":
+        prefix = str(value.get("prefix") or "") if isinstance(value, Mapping) else ""
+        number = value.get("number") if isinstance(value, Mapping) else ""
+        return f"{prefix}-{number}" if prefix else str(number or "")
+    return ""
+
+
+def _page_properties_markdown(page: Mapping[str, Any]) -> str:
+    """Render a page's NON-title properties (database columns) to Markdown.
+
+    A database item's meaningful content lives in `properties` (status, dates,
+    people, numbers, relations), not in child blocks — a property edit must
+    land in the rendered content so the event digest moves with it.
+    """
+    properties = page.get("properties")
+    if not isinstance(properties, Mapping):
+        return ""
+    lines: list[str] = []
+    for name, prop in properties.items():
+        if not isinstance(prop, Mapping):
+            continue
+        ptype = str(prop.get("type") or "")
+        if ptype == "title" or ptype in _PROPERTY_AUDIT_KEYS:
+            continue
+        rendered = _property_value_markdown(prop).strip()
+        if rendered:
+            lines.append(f"- **{name}**: {rendered}")
+    if not lines:
+        return ""
+    return "## Properties\n\n" + "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class CollectedPage:
+    """One page/item ready to emit: stored content + untruncated full text."""
+
+    page: dict
+    source_kind: str
+    title: str
+    content: str
+    full_text: str
+
+
 class NotionConnector:
     """Poll Notion pages + database items → EventRecorded dicts / sync items.
 
@@ -402,6 +498,8 @@ class NotionConnector:
         *,
         sleep_fn: Callable[[float], None] | None = None,
         allow_env: bool = True,
+        api_base: str | None = None,
+        notion_version: str | None = None,
     ):
         cfg = config or {}
         env_api_key = os.environ.get(NOTION_API_KEY_ENV) if allow_env else None
@@ -439,8 +537,12 @@ class NotionConnector:
             self.max_retries = max(0, int(cfg.get("max_retries", _DEFAULT_MAX_RETRIES)))
         except (TypeError, ValueError):
             self.max_retries = _DEFAULT_MAX_RETRIES
-        self.api_base = str(cfg.get("api_base") or _NOTION_API_BASE).rstrip("/")
-        self.notion_version = str(cfg.get("notion_version") or _NOTION_VERSION)
+        # The API base and API version are constructor-only (never read from
+        # connector config, which is tenant-writable): a config-driven base URL
+        # would let a tenant point the credential-bearing request at their own
+        # host (token exfiltration) or an internal address (SSRF).
+        self.api_base = str(api_base or _NOTION_API_BASE).rstrip("/")
+        self.notion_version = str(notion_version or _NOTION_VERSION)
         self.cursor = cfg.get("cursor") if isinstance(cfg.get("cursor"), (Mapping, str)) else None
         self.api = api
         self._sleep = sleep_fn or time.sleep
@@ -466,7 +568,21 @@ class NotionConnector:
         if not self.api_key:
             return {}
         url = f"{self.api_base}{path}"
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        data: bytes | None = None
+        if method.upper() == "GET":
+            # Notion GET endpoints (block children, page retrieve) take their
+            # pagination arguments in the QUERY STRING — a JSON body on a GET is
+            # ignored, so the cursor would never reach the server and the same
+            # first page would re-fetch until max_pages.
+            if payload:
+                query = urllib.parse.urlencode({
+                    key: value for key, value in payload.items()
+                    if value is not None
+                })
+                if query:
+                    url = f"{url}?{query}"
+        elif payload is not None:
+            data = json.dumps(payload).encode("utf-8")
         attempt = 0
         while True:
             req = urllib.request.Request(url, data=data, headers=self._headers(), method=method)
@@ -673,9 +789,14 @@ class NotionConnector:
                 try:
                     page = self._request("GET", f"/pages/{safe}")
                 except NotionAPIError as exc:
-                    logger.warning("Notion page fetch failed for %s: http %s",
-                                   page_id, exc.status)
-                    continue
+                    # Only a gone page (404) is skippable. An auth refusal, an
+                    # exhausted 429 or a 5xx must surface: swallowing them here
+                    # would let a broken credential produce a green zero-item
+                    # sync instead of a retryable failure.
+                    if exc.status == 404:
+                        logger.warning("Notion page not found: %s", page_id)
+                        continue
+                    raise
                 if isinstance(page, dict) and page.get("id"):
                     _add(page, NOTION_SOURCE_KIND_PAGE)
         elif not explicit_scope:
@@ -702,27 +823,43 @@ class NotionConnector:
         self._children_cache[block_id] = blocks
         return blocks
 
-    def _page_content(self, page: Mapping[str, Any]) -> tuple[str, str]:
+    def _page_content(self, page: Mapping[str, Any]) -> tuple[str, str, str]:
+        """Return ``(title, content, full_text)`` for one page.
+
+        ``content`` is capped at ``max_content_chars``; ``full_text`` is the
+        UNTRUNCATED render, which the event digest hashes — an edit past the
+        truncation bound must still move the ``:Source`` version (#8010).
+        Non-title page properties are rendered too: for a database item the
+        columns ARE its content, and a property edit that leaves title + blocks
+        untouched must change the digest.
+        """
         page_id = str(page.get("id") or "")
         title = _page_title(page) or "Untitled"
+        properties_md = _page_properties_markdown(page)
         body_md = ""
         if page_id:
             blocks = self.list_block_children(page_id)
             body_md = blocks_to_markdown(
                 blocks, children_of=self.list_block_children, max_depth=self.max_depth)
-        content = f"# {title}\n\n{body_md}".strip() if body_md else f"# {title}"
+        sections = [f"# {title}"]
+        if properties_md:
+            sections.append(properties_md)
+        if body_md:
+            sections.append(body_md)
+        full_text = "\n\n".join(sections).strip()
+        content = full_text
         if self.max_content_chars and len(content) > self.max_content_chars:
             content = content[: self.max_content_chars]
-        return title, content
+        return title, content, full_text
 
-    def collect(self) -> tuple[list[tuple[dict, str, str, str]], str | None]:
-        """Collect ``(page, source_kind, title, content)`` for every new page."""
+    def collect(self) -> tuple[list[CollectedPage], str | None]:
+        """Collect every page/item newer than the cursor, plus the newest edit."""
         if not self.api_key:
             return [], None
         self._children_cache = {}
         since_dt = self._since_datetime()
         candidates = self._page_candidates(since_dt)
-        collected: list[tuple[dict, str, str, str]] = []
+        collected: list[CollectedPage] = []
         newest_iso: str | None = None
         for page, source_kind in candidates:
             edited = page.get("last_edited_time")
@@ -731,8 +868,10 @@ class NotionConnector:
                 newest_dt = _parse_iso(newest_iso)
                 if edited_dt is not None and (newest_dt is None or edited_dt > newest_dt):
                     newest_iso = edited
-            title, content = self._page_content(page)
-            collected.append((page, source_kind, title, content))
+            title, content, full_text = self._page_content(page)
+            collected.append(CollectedPage(
+                page=page, source_kind=source_kind, title=title,
+                content=content, full_text=full_text))
         return collected, newest_iso
 
     # ── Event mapping ───────────────────────────────────────────────
@@ -744,6 +883,7 @@ class NotionConnector:
         title: str,
         content: str,
         source_kind: str,
+        full_text: str | None = None,
     ) -> dict | None:
         page_id = str(page.get("id") or "")
         if not page_id:
@@ -757,16 +897,17 @@ class NotionConnector:
         parent_ref = _page_parent_ref(page)
         source = f"notion:{parent_ref}" if parent_ref else "notion:"
         # #8010: the stored `object` is capped at 200 chars for display, but the
-        # version digest must hash the FULL text — a body edit past char 200 has
-        # to move the :Source version or every derived Event reads `current`.
-        full_text = f"{title}\x00{content}"
+        # version digest must hash the FULL text — a body edit past char 200 (or
+        # past the stored-content truncation bound) has to move the :Source
+        # version or every derived Event reads `current`.
+        digest_text = f"{title}\x00{full_text if full_text is not None else content}"
         return {
             "type": "EventRecorded",
             "eventId": f"notion-page-{page_id}",
             "eventKind": "notion.page.updated",
             "subject": f"page:notion:{page_id}",
             "object": title[:200],
-            "textDigest": hashlib.sha256(full_text.encode("utf-8")).hexdigest(),
+            "textDigest": hashlib.sha256(digest_text.encode("utf-8")).hexdigest(),
             "startedAt": created,
             "endedAt": None,
             "source": source,
@@ -778,37 +919,60 @@ class NotionConnector:
     # ── Polling / ingest ────────────────────────────────────────────
 
     def poll(self) -> list[dict]:
-        """Fetch new/changed pages + database items → EventRecorded dicts."""
+        """Fetch new/changed pages + database items → EventRecorded dicts.
+
+        Pure read: the cursor is NOT advanced here. Callers that ingest should
+        use :meth:`ingest`, which advances the cursor only after every event was
+        gated and applied — and a caller that polls and then calls ``ingest()``
+        (``pipeline_cli.cmd_run``) must not have the first poll hide the batch
+        from the second.
+        """
         if not self.api_key:
             return []
         try:
-            collected, newest_iso = self.collect()
+            collected, _newest_iso = self.collect()
         except NotionAPIError as exc:
             logger.warning("Notion poll failed: %s", exc)
             return []
         events: list[dict] = []
-        for page, source_kind, title, content in collected:
+        for item in collected:
             event = self._page_to_event(
-                page, title=title, content=content, source_kind=source_kind)
+                item.page, title=item.title, content=item.content,
+                source_kind=item.source_kind, full_text=item.full_text)
             if event is not None:
                 events.append(event)
-        self._advance_cursor(newest_iso)
         return events
 
     def ingest(self, proj) -> int:
-        """Poll + apply to projection. Returns count of applied events.
+        """Poll once, gate + apply, then advance the cursor. Returns count.
 
         #9068: the batch is gated BEFORE the first ``apply`` — the connector
         folds straight into the projection with no SDK door in front of it.
+        The cursor advances only after the whole batch applied, so a refused
+        gate or a mid-batch apply failure does not skip those edits forever.
         """
         from tortoise.connectors import _gate_kinds
 
-        events = self.poll()
+        if not self.api_key:
+            return 0
+        try:
+            collected, newest_iso = self.collect()
+        except NotionAPIError as exc:
+            logger.warning("Notion poll failed: %s", exc)
+            return 0
+        events: list[dict] = []
+        for item in collected:
+            event = self._page_to_event(
+                item.page, title=item.title, content=item.content,
+                source_kind=item.source_kind, full_text=item.full_text)
+            if event is not None:
+                events.append(event)
         _gate_kinds(proj, events)
         count = 0
         for ev in events:
             proj.apply(ev)
             count += 1
+        self._advance_cursor(newest_iso)
         return count
 
 
@@ -846,7 +1010,10 @@ class NotionSyncAdapter:
         )
 
         cfg = dict(connector.get("config") or {}) if isinstance(connector.get("config"), Mapping) else {}
-        api_key = credential if credential else str(cfg.get("api_key") or "")
+        # The tenant worker path uses ONLY the connector row's decrypted
+        # credential: never the process's ambient env, and never a plaintext
+        # api_key from `config` (config is returned verbatim by GET /v1/connectors).
+        api_key = credential or ""
         if not api_key:
             raise SyncPermanentError("notion_missing_credential")
         cfg["api_key"] = api_key
@@ -857,29 +1024,30 @@ class NotionSyncAdapter:
             collected, newest_iso = notion.collect()
         except NotionAPIError as exc:
             # The worker classifies adapter exceptions as retryable, but keep
-            # the distinction explicit so a 4xx credential refusal surfaces as
+            # the distinction explicit so an auth/rate-limit failure surfaces as
             # retryable-transport rather than silently vanishing.
             raise SyncRetryableError("notion_api_failed") from exc
 
         items: list[Any] = []
-        for page, source_kind, title, content in collected:
+        for item in collected:
+            page = item.page
             page_id = str(page.get("id") or "")
-            if not page_id or not content.strip():
+            if not page_id or not item.content.strip():
                 continue
             url = page.get("url")
             items.append(ConnectorSyncItem(
                 external_coordinate=f"notion:{page_id}",
-                content=content,
+                content=item.content,
                 kind="statement",
                 source_url=url if isinstance(url, str) else "",
-                source_kind=source_kind,
+                source_kind=item.source_kind,
                 occurred_at=(page.get("last_edited_time")
                              if isinstance(page.get("last_edited_time"), str) else None),
                 properties={
-                    "title": title[:200],
+                    "title": item.title[:200],
                     "lastEditedTime": str(page.get("last_edited_time") or ""),
                     "objectType": ("database_entry"
-                                   if source_kind == NOTION_SOURCE_KIND_DATABASE_ENTRY
+                                   if item.source_kind == NOTION_SOURCE_KIND_DATABASE_ENTRY
                                    else "page"),
                 },
             ))

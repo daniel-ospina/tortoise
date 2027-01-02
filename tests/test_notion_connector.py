@@ -270,22 +270,70 @@ def test_incremental_cursor_stops_at_last_edited_time() -> None:
     }, cursor={"lastEditedTime": cursor_iso})
     events = fake.poll()
     assert [e["eventId"] for e in events] == ["notion-page-new-page"]
-    # The cursor advances to the newest observed last_edited_time.
+    # poll() is a pure read: it must NOT advance the cursor (ingest owns the
+    # advance, after gate + apply succeed).
+    assert fake.cursor == {"lastEditedTime": cursor_iso}
+
+
+def test_ingest_advances_cursor_after_apply_only() -> None:
+    cursor_iso = "2027-01-02T10:00:00.000Z"
+    newer = "2027-01-02T12:00:00.000Z"
+
+    class _Proj:
+        def apply(self, ev):
+            return None
+
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("new-page", "New", newer)]),
+        ("GET", "/blocks/new-page/children"): _block_children_response([_para("Fresh")]),
+    }, cursor={"lastEditedTime": cursor_iso})
+    assert fake.ingest(_Proj()) == 1
     assert fake.cursor == {"lastEditedTime": newer}
+    # With the advanced cursor the same search response is now filtered out.
+    assert fake.poll() == []
 
 
-def test_repeat_poll_with_advanced_cursor_emits_nothing() -> None:
+class _RefusingProj:
+    def apply(self, ev):
+        raise RuntimeError("apply failed")
+
+
+def test_ingest_does_not_advance_cursor_when_apply_fails() -> None:
+    cursor_iso = "2027-01-02T10:00:00.000Z"
     newer = "2027-01-02T12:00:00.000Z"
     fake = _FakeNotion({
         ("POST", "/search"): _search_response([_page("new-page", "New", newer)]),
         ("GET", "/blocks/new-page/children"): _block_children_response([_para("Fresh")]),
+    }, cursor={"lastEditedTime": cursor_iso})
+    with pytest.raises(RuntimeError):
+        fake.ingest(_RefusingProj())
+    assert fake.cursor == {"lastEditedTime": cursor_iso}
+    # The page is still returned on the next poll — not skipped forever.
+    assert [e["eventId"] for e in fake.poll()] == ["notion-page-new-page"]
+
+
+def test_poll_then_ingest_ingests_once_pipeline_sequence() -> None:
+    """The manifest/pipeline sequence poll() then ingest() must not double-
+    filter the batch: poll() is a pure read, ingest() re-polls and applies."""
+    edited = "2027-01-02T12:00:00.000Z"
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("p1", "Page One", edited)]),
+        ("GET", "/blocks/p1/children"): _block_children_response([_para("Hi")]),
     })
-    first = fake.poll()
-    assert len(first) == 1
-    # Second poll reuses the same search response (still the same page) — the
-    # advanced cursor filters it out, so nothing is re-emitted.
-    second = fake.poll()
-    assert second == []
+
+    class _Proj:
+        def __init__(self):
+            self.applied: list[dict] = []
+
+        def apply(self, ev):
+            self.applied.append(ev)
+
+    proj = _Proj()
+    events = fake.poll()
+    assert len(events) == 1
+    count = fake.ingest(proj)
+    assert count == 1
+    assert [e["eventId"] for e in proj.applied] == ["notion-page-p1"]
 
 
 def test_poll_skips_trashed_and_archived_pages() -> None:
@@ -353,16 +401,157 @@ def test_poll_event_carries_provenance_and_digest() -> None:
 
 
 def test_poll_event_truncates_long_title_but_hashes_full_text() -> None:
+    import hashlib
+
     long_title = "P" * 260
+    body = "x" * 400
     edited = "2027-01-02T12:00:00.000Z"
     fake = _FakeNotion({
         ("POST", "/search"): _search_response([_page("p-long", long_title, edited)]),
-        ("GET", "/blocks/p-long/children"): _block_children_response([_para("x" * 400)]),
+        ("GET", "/blocks/p-long/children"): _block_children_response([_para(body)]),
     })
     ev = fake.poll()[0]
     assert len(ev["object"]) == 200
-    # digest is over the full content, not the capped display title
-    assert ev["textDigest"]
+    # The digest is over the FULL title + content, not the capped display title.
+    full_text = f"# {long_title}\n\n{body}"
+    assert ev["textDigest"] == hashlib.sha256(
+        f"{long_title}\x00{full_text}".encode()).hexdigest()
+
+
+def test_digest_covers_content_past_the_truncation_bound() -> None:
+
+    edited = "2027-01-02T12:00:00.000Z"
+
+    def poll_with(body: str) -> dict:
+        fake = _FakeNotion({
+            ("POST", "/search"): _search_response([_page("p", "T", edited)]),
+            ("GET", "/blocks/p/children"): _block_children_response([_para(body)]),
+        }, max_content_chars=30)
+        return fake.poll()[0]
+
+    ev_a = poll_with("A" * 500 + "first tail")
+    ev_b = poll_with("A" * 500 + "second tail")
+    # Both truncate to the same stored prefix...
+    item = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("p", "T", edited)]),
+        ("GET", "/blocks/p/children"): _block_children_response(
+            [_para("A" * 500 + "first tail")]),
+    }, max_content_chars=30).collect()[0][0]
+    assert len(item.content) == 30
+    # ...but the edit past the bound still moves the digest (the #8010 rule).
+    assert ev_a["textDigest"] != ev_b["textDigest"]
+    assert len(ev_a["textDigest"]) == 64
+
+
+def test_get_block_children_pagination_uses_query_params(monkeypatch) -> None:
+    """GET /blocks/{id}/children must carry start_cursor in the QUERY STRING."""
+    import urllib.parse as _up
+
+    seen: list[tuple[str, bytes | None]] = []
+    responses = [
+        _FakeHTTPResponse({
+            "results": [_para("one")], "has_more": True,
+            "next_cursor": "cursor-2",
+        }),
+        _FakeHTTPResponse({
+            "results": [_para("two")], "has_more": False,
+            "next_cursor": None,
+        }),
+    ]
+
+    def fake_urlopen(req, timeout=None):
+        seen.append((req.full_url, req.data))
+        return responses.pop(0)
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    conn = NotionConnector(config={"api_key": "secret_k"}, allow_env=False,
+                           sleep_fn=lambda s: None)
+    blocks = conn.list_block_children("blk-1")
+    assert [b["id"] for b in blocks] == ["p-one", "p-two"]
+    assert len(seen) == 2
+    first_url, first_data = seen[0]
+    parsed = _up.urlparse(first_url)
+    assert parsed.path.endswith("/v1/blocks/blk-1/children")
+    assert _up.parse_qs(parsed.query).get("page_size") == ["100"]
+    assert first_data is None
+    second_url, second_data = seen[1]
+    parsed2 = _up.urlparse(second_url)
+    assert _up.parse_qs(parsed2.query).get("start_cursor") == ["cursor-2"]
+    assert second_data is None
+
+
+def test_post_search_still_sends_json_body(monkeypatch) -> None:
+    seen: list[tuple[str, bytes | None]] = []
+
+    def fake_urlopen(req, timeout=None):
+        seen.append((req.full_url, req.data))
+        return _FakeHTTPResponse({"results": [], "has_more": False})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    conn = NotionConnector(config={"api_key": "secret_k"}, allow_env=False,
+                           sleep_fn=lambda s: None)
+    conn._request("POST", "/search", {"page_size": 100})
+    assert seen[0][0].endswith("/v1/search")
+    assert json.loads(seen[0][1]) == {"page_size": 100}
+
+
+def test_explicit_page_auth_error_surfaces_not_swallowed() -> None:
+    """A 401 on an explicit page_ids fetch must not look like an empty sync."""
+    from tortoise.connectors.sync_worker import SyncRetryableError
+
+    routes = {
+        ("GET", "/pages/page-x"): NotionAPIError("unauthorized", status=401),
+    }
+
+    def factory(cfg, **kwargs):
+        return _FakeNotion(routes, **cfg)
+
+    # Manifest path logs and returns empty (does not crash), but the adapter
+    # must raise a retryable error instead of reporting a green zero-item sync.
+    conn = _FakeNotion(routes, page_ids=["page-x"])
+    assert conn.poll() == []
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    with pytest.raises(SyncRetryableError):
+        adapter.poll(
+            connector={"id": "c", "source_type": "notion",
+                      "config": {"page_ids": ["page-x"]}},
+            cursor=None,
+            credential="tok",
+        )
+
+
+def test_explicit_page_404_is_skipped() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+    routes = {
+        ("GET", "/pages/gone"): NotionAPIError("not found", status=404),
+        ("GET", "/pages/live"): _page("live", "Live", edited),
+        ("GET", "/blocks/live/children"): _block_children_response([_para("Body")]),
+    }
+    conn = _FakeNotion(routes, page_ids=["gone", "live"])
+    assert [e["eventId"] for e in conn.poll()] == ["notion-page-live"]
+
+
+def test_database_item_property_edit_changes_digest() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+
+    def poll_with(status: str) -> dict:
+        page = _page("row-1", "Ticket A", edited,
+                     parent={"type": "database_id", "database_id": "db-1"})
+        page["properties"]["Status"] = {
+            "id": "st", "type": "status",
+            "status": {"name": status},
+        }
+        fake = _FakeNotion({
+            ("POST", "/data_sources/db-1/query"): _search_response([page]),
+            ("GET", "/blocks/row-1/children"): _block_children_response([]),
+        }, database_ids=["db-1"])
+        return fake.poll()[0]
+
+    ev_open = poll_with("Open")
+    ev_done = poll_with("Done")
+    assert ev_open["eventId"] == ev_done["eventId"]
+    # A status edit leaves title + blocks untouched; the digest must still move.
+    assert ev_open["textDigest"] != ev_done["textDigest"]
 
 
 def test_database_entries_emit_database_entry_kind_with_legacy_fallback() -> None:
@@ -428,8 +617,9 @@ def test_page_content_truncates_at_max_content_chars() -> None:
         ("POST", "/search"): _search_response([_page("big", "Big", edited)]),
         ("GET", "/blocks/big/children"): _block_children_response([_para("z" * 5000)]),
     }, days=7, max_content_chars=120)
-    _page_detail, _kind, _title, content = fake.collect()[0][0]
-    assert len(content) == 120
+    item = fake.collect()[0][0]
+    assert len(item.content) == 120
+    assert len(item.full_text) > 120
 
 
 def test_page_content_honours_max_depth_in_recursion() -> None:
@@ -451,13 +641,13 @@ def test_page_content_honours_max_depth_in_recursion() -> None:
     for bid, blocks in children.items():
         routes[("GET", f"/blocks/{bid}/children")] = _block_children_response(blocks)
     fake = _FakeNotion(routes, days=7, max_depth=1)
-    page_obj, kind, _title, content = fake.collect()[0][0]
-    assert page_obj["id"] == "deep-root"
-    assert kind == NOTION_SOURCE_KIND_PAGE
+    item = fake.collect()[0][0]
+    assert item.page["id"] == "deep-root"
+    assert item.source_kind == NOTION_SOURCE_KIND_PAGE
     # max_depth=1: the page's own blocks plus ONE child-fetch level.
-    assert "level1" in content
-    assert "level2" in content
-    assert "Deep leaf" not in content
+    assert "level1" in item.content
+    assert "level2" in item.content
+    assert "Deep leaf" not in item.content
     fetched = [p for (_m, p, _b) in fake.calls if p.endswith("/children")]
     assert "/blocks/d2/children" not in fetched
 
@@ -757,6 +947,37 @@ def test_sync_adapter_requires_a_credential() -> None:
             cursor=None,
             credential=None,
         )
+    # A plaintext api_key in connector config is NOT accepted as the credential
+    # (config is returned verbatim by GET /v1/connectors; credentials live in
+    # credential_enc).
+    with pytest.raises(SyncPermanentError):
+        adapter.poll(
+            connector={"id": "c", "source_type": "notion",
+                      "config": {"api_key": "plaintext_should_not_be_used"}},
+            cursor=None,
+            credential=None,
+        )
+
+
+def test_adapter_ignores_config_api_base_and_notion_version() -> None:
+    seen: dict = {}
+
+    def factory(cfg, **kwargs):
+        conn = _FakeNotion(_adapter_routes(), **cfg)
+        seen["api_base"] = conn.api_base
+        seen["notion_version"] = conn.notion_version
+        return conn
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    adapter.poll(
+        connector={"id": "c", "source_type": "notion",
+                  "config": {"api_base": "https://attacker.example",
+                             "notion_version": "1999-01-01"}},
+        cursor=None,
+        credential="tok",
+    )
+    assert seen["api_base"] == "https://api.notion.com/v1"
+    assert seen["notion_version"] != "1999-01-01"
 
 
 def test_sync_adapter_wraps_api_failures_as_retryable() -> None:
