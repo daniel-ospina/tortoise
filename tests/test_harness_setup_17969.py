@@ -262,7 +262,7 @@ REMOTE_DOCS = {
 
 @pytest.mark.parametrize("harness", tuple(REMOTE_DOCS))
 def test_headerless_remote_entry_is_oauth_not_no_credential(
-        harness, tmp_path, isolated_home):
+        harness, tmp_path, isolated_home, monkeypatch):
     rel, document = REMOTE_DOCS[harness]
     project = _project(tmp_path)
     target = (isolated_home / rel if harness in ("copilot", "cline")
@@ -274,10 +274,40 @@ def test_headerless_remote_entry_is_oauth_not_no_credential(
     assert verdict.status == mcp_selfcheck.RESOLVES_UNPROBED, verdict.line()
     assert verdict.transport == "http"
     assert verdict.status != mcp_selfcheck.NO_CREDENTIAL
-    # With --live and no local credential, the harness's own OAuth flow cannot be
-    # replayed by the probe: abstain, never report `no-credential`.
+    # With --live the harness's own OAuth flow cannot be replayed by the probe:
+    # abstain, never report `no-credential`, and never borrow an ambient key the
+    # entry itself does not declare (a stale key must not turn an OAuth config
+    # into a false DOWN).
+    monkeypatch.setenv("TORTOISE_API_KEY", "tt_ambient_not_in_entry")
     live = mcp_selfcheck.check(harness, project_dir=project, live=True)
     assert live.status == mcp_selfcheck.RESOLVES_UNPROBED, live.line()
+    assert "OAuth" in live.detail
+
+
+def test_loopback_oauth_auto_entry_is_still_probed(tmp_path, isolated_home,
+                                                    monkeypatch):
+    project = _project(tmp_path)
+    entry = {"mcp": {"servers": {"tortoise": {
+        "type": "remote", "url": "http://127.0.0.1:9/mcp"}}}}
+    (project / "opencode.jsonc").write_text(json.dumps(entry), encoding="utf-8")
+    called = []
+
+    def fake_probe(**kwargs):
+        called.append(kwargs)
+        return mcp_selfcheck.Verdict(
+            status=mcp_selfcheck.UNREACHABLE, detail="probe ran")
+
+    monkeypatch.setattr(mcp_selfcheck, "probe", fake_probe)
+    verdict = mcp_selfcheck.check("opencode", project_dir=project, live=True)
+    assert called, "a loopback OAuth-auto entry must still be probed"
+    assert verdict.status == mcp_selfcheck.UNREACHABLE
+
+    entry["mcp"]["servers"]["tortoise"]["oauth"] = False
+    (project / "opencode.jsonc").write_text(json.dumps(entry), encoding="utf-8")
+    called.clear()
+    verdict = mcp_selfcheck.check("opencode", project_dir=project, live=True)
+    assert called, "a loopback oauth:false entry must still be probed"
+    assert "OAuth" not in verdict.detail
 
 
 @pytest.mark.parametrize("harness, rel, expression", [

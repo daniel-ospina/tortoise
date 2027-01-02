@@ -257,20 +257,16 @@ Remote servers use OAuth 2.0 automatically — run `kilo mcp auth tortoise` or `
 - **Skills:** `.kilo/skills/` (project) or `~/.kilo/skills/` (global; `.agents/skills/` is also read) — the skills installer supports `--harness kilocode`.
 - **Instructions:** `AGENTS.md` (or `.kilo/rules/`, legacy `.kilocode/rules/`).
 
-### Aider (No MCP Client — Conventions + CLI Bridge Guidance)
+### Aider (No MCP Client — Conventions + CLI Guidance)
 
-Aider has **no MCP client support** (v0.24+ docs: no MCP configuration). Connect Tortoise to Aider through instructions and the local CLI/bridge, never by inventing an MCP config Aider does not read:
-
-1. Install the CLI on Python ≥ 3.12 (`uv tool install tortoise-graph`), and authenticate with `tortoise login` (OAuth) or `tortoise init --api-key` using a key from the user's password manager / secret store. Never pass a key through the LLM or append it to `~/.zshrc`/`~/.bashrc` unless explicitly asked.
-2. Run `tortoise onboard --harness aider` to write Tortoise's MCP-first instruction block into `CONVENTIONS.md` (shown as a diff, idempotent, reversible with `--uninstall`).
-3. Load it in Aider with `aider --read CONVENTIONS.md`, or add it to `.aider.conf.yml` at the repo root or home directory:
+Aider has **no MCP client support** (v0.24+ docs: no MCP configuration), so there is no MCP server entry to add here and no MCP-only step to invent. Aider reads project instructions from a conventions file; load Tortoise's `CONVENTIONS.md` block in Aider with `aider --read CONVENTIONS.md`, or add it to `.aider.conf.yml` at the repo root or home directory:
 
 ```yaml
 read:
   - CONVENTIONS.md
 ```
 
-There is no Aider skills directory convention — do not claim the skills installer supports Aider.
+The optional local instruction installer for `aider` (and the CLI it uses) is in section 3 — keep that opt-in separate from MCP-only setup. There is no Aider skills directory convention, so the skills installer does not claim Aider support.
 
 ### Pi (OAuth-first)
 

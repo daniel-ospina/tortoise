@@ -6375,22 +6375,30 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
     if static.transport == "http" and _oauth_auto_harness(harness):
         _src, entry, _read, _st = read_entry(harness, project_dir=project_dir)
         if (entry and not _header_carries_credential(entry)
-                and not credentials_present(project_dir)):
-            # The harness will run its own OAuth flow on first connect; without a
-            # local credential the probe cannot reproduce it, so this is an
-            # abstention instead of a false `no-credential` DOWN.
-            return Verdict(
-                status=RESOLVES_UNPROBED,
-                detail=("the entry relies on the harness's OAuth sign-in; no "
-                        "credential resolves here to probe the endpoint — an "
-                        "abstention, not a pass"),
-                fix=("complete the harness's OAuth sign-in (sign in and authorize "
-                     "Tortoise), or export a key to verify the endpoint from this "
-                     "shell"),
-                source=static.source, transport=static.transport,
-                configs_read=static.configs_read,
-                tier=static.tier, tier_source=static.tier_source,
-                tier_origin=static.tier_origin, loader=static.loader)
+                and not _oauth_disabled(entry)):
+            # The harness will run its own OAuth flow on first connect and the
+            # config carries no header credential. Never borrow an ambient
+            # shell/store key for this shape: that grades a credential the
+            # config never declares and turns a stale key into a false DOWN.
+            # A loopback endpoint is exempt because it may need no credential
+            # at all (auth_mode=none) and IS probeable.
+            raw_url = entry.get("url")
+            endpoint_is_loopback = _is_loopback_endpoint(
+                _expand(raw_url)[0] if isinstance(raw_url, str) else "")
+            if not endpoint_is_loopback:
+                return Verdict(
+                    status=RESOLVES_UNPROBED,
+                    detail=("the entry relies on the harness's OAuth sign-in; "
+                            "the probe cannot replay that browser flow, so the "
+                            "endpoint is not probed — an abstention, not a pass"),
+                    fix=("complete the harness's OAuth sign-in (sign in and authorize "
+                         "Tortoise) and confirm tools appear, or put an explicit "
+                         "Authorization header in the entry if you meant to verify "
+                         "a static key"),
+                    source=static.source, transport=static.transport,
+                    configs_read=static.configs_read,
+                    tier=static.tier, tier_source=static.tier_source,
+                    tier_origin=static.tier_origin, loader=static.loader)
     token, reproducible = _entry_bearer(harness, project_dir)
     if not reproducible:
         # The entry declares an `Authorization` header that expands to nothing (its
