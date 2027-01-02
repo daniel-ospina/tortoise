@@ -1229,3 +1229,61 @@ def test_declared_directions_reads_the_row_that_licenses_the_write():
     assert declared_directions(label="splitsInto", registry=mixed) == [
         ("<-", "the pack relation 'splitsInto' (pack)")], \
         declared_directions(label="splitsInto", registry=mixed)
+
+
+def _multi_kind_plan(predicate, sources, destinations):
+    plans = []
+    for left in (sources, sources[::-1]):
+        for right in (destinations, destinations[::-1]):
+            edges, drops = plan_relation_edges(
+                [{"src": "epic-node", "dst": "theme-node", "predicate": predicate}],
+                {"epic-node": [("obj-e", kind) for kind in left],
+                 "theme-node": [("obj-t", kind) for kind in right]})
+            assert not drops
+            edge, = edges
+            plans.append(edge)
+    assert all(edge == plans[0] for edge in plans)
+    return plans[0]
+
+
+def test_multi_kind_declared_reversal_18034():
+    for left, right in (
+        (["core:organization", "dev:epic"], ["dev:theme"]),
+        (["dev:epic"], ["core:organization", "dev:theme"]),
+    ):
+        edge = _multi_kind_plan("hasPart", left, right)
+        assert (edge.predicate, edge.src_id, edge.dst_id) == ("hasPart", "obj-t", "obj-e")
+        assert edge.orientation["outcome"] == "reversed_orientation"
+
+
+def test_multi_kind_conflicting_orientations_abstain():
+    for predicate, left, right in (
+        ("hasPart", ["dev:epic"], ["dev:theme", "dev:epic"]),
+        ("managedBy", ["core:team", "dev:issue"], ["core:team", "dev:issue"]),
+        ("participatesIn", ["core:meeting", "core:team"], ["core:meeting", "core:team"]),
+    ):
+        edge = _multi_kind_plan(predicate, left, right)
+        assert (edge.src_id, edge.dst_id, edge.orientation) == ("obj-e", "obj-t", None)
+
+
+def test_multi_kind_fallbacks_reverse_only_on_matching_pairs(monkeypatch):
+    from tortoise import relation_guards
+
+    # Keep the sprint declaration, but exercise the ontology fallbacks without
+    # the direct ownership and participation declarations masking them.
+    pairs = relation_guards.declared_relation_pairs()
+    monkeypatch.setattr(relation_guards, "declared_relation_pairs",
+                        lambda: {"partOfSprint": pairs["partOfSprint"]})
+    for predicate, left, right, evidence in (
+        ("managedBy", ["core:other", "core:team", "core:role"],
+         ["core:organization", "dev:issue"], "ontology-3.6-managedBy"),
+        ("participatesIn", ["core:goal", "core:meeting"],
+         ["core:goal", "core:team"], "ontology-3.6-participatesIn"),
+        ("hasPart", ["core:organization", "pm:card"],
+         ["core:organization", "pm:sprint"], "declared-containment-reversed"),
+    ):
+        edge = _multi_kind_plan(predicate, left, right)
+        assert (edge.src_id, edge.dst_id) == ("obj-t", "obj-e"), edge
+        assert edge.orientation["evidence"] == evidence
+    edge = _multi_kind_plan("managedBy", ["core:team"], ["core:other", "core:role"])
+    assert (edge.src_id, edge.dst_id, edge.orientation) == ("obj-e", "obj-t", None)

@@ -444,18 +444,6 @@ def _entity_kinds(entity_index: dict, name: str) -> tuple[str, tuple[str, ...]]:
     return hid, kinds
 
 
-def _entity_kind(entity_index: dict, name: str) -> tuple[str, str | None]:
-    """``(id, kind)`` for an endpoint name — the FIRST of `_entity_kinds`'s order.
-
-    Deterministic and payload-order independent (#11608): the single-kind callers
-    (the orientation legs) read the sorted-first kind instead of the first one
-    appended. A caller that must consider every kind the node carries (the
-    declared-hierarchy match) reads :func:`_entity_kinds` directly.
-    """
-    hid, kinds = _entity_kinds(entity_index, name)
-    return hid, (kinds[0] if kinds else None)
-
-
 def _predicate_in_plan(edges: list[RelationEdge], *,
                        predicate: str, src_name: str, dst_name: str) -> bool:
     """Did the stated ``predicate`` on ``src_name -> dst_name`` survive PLANNING?"""
@@ -1007,7 +995,13 @@ def _operator_direction_and_semantics(
     return planned_dir, op_semantics, dir_basis
 
 
-def _declared_orientation(predicate: str, src_kind: str | None,
+def _declared_orientation(predicate, src_kind, dst_kind, declared=None, **kwargs) -> dict | None:
+    """Extractor and dispatch callers treat any non-None return as a swap."""
+    match = _declared_orientation_match(predicate, src_kind, dst_kind, declared, **kwargs)
+    return match[0] if match is not None else None
+
+
+def _declared_orientation_match(predicate: str, src_kind: str | None,
                           dst_kind: str | None,
                           declared: dict | None = None,
                           *,
@@ -1016,8 +1010,8 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                           stated_names: tuple[str | None, str | None] | None = None,
                           pair_names: tuple[str | None, str | None] | None = None,
                           registry: object = None
-                          ) -> dict | None:
-    """The DECLARED-orientation correction for this stated pair, or ``None``.
+                          ) -> tuple[dict | None, str] | None:
+    """Return (correction or None, predicate) for a match, None for no match.
 
     The predicate's own declared pairs are read first; when it has none (a
     core meaning predicate such as `produces` that no pack spells directly),
@@ -1059,7 +1053,7 @@ def _declared_orientation(predicate: str, src_kind: str | None,
         verdict = orient_declared_pair(
             predicate, src_kind, dst_kind, declared=declared)
         if verdict.outcome == ORIENTATION_REVERSED:
-            return verdict.payload
+            return verdict.payload, predicate
         # #15674 — the MEANING's declared pairs (mirroring `ownedBy`). The
         # fallback is keyed on the direct verdict ABSTAINING, not on whether
         # the predicate has any direct rows at all: packs declare `produces`
@@ -1117,7 +1111,12 @@ def _declared_orientation(predicate: str, src_kind: str | None,
                         # the active word places producer -> product.
                         pairs = tuple((to, frm) for frm, to in pairs)
                     return _meaning_reversal_payload(
-                        predicate, src_kind, dst_kind, pairs)
+                        predicate, src_kind, dst_kind, pairs), predicate
+                return None, predicate
+            if outcome == ORIENTATION_AS_ASKED:
+                return None, predicate
+        if verdict.outcome == ORIENTATION_AS_ASKED:
+            return None, predicate
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
     return None
@@ -1389,6 +1388,7 @@ _CONTAINMENT_DECLARATIONS_UNSET: object = object()
 def _containment_orientation(
     predicate: str, src_kind: str | None, dst_kind: str | None,
     declarations: object = _CONTAINMENT_DECLARATIONS_UNSET,
+    *, include_unchanged: bool = False,
 ) -> tuple[dict | None, str] | None:
     """Declaration-driven orientation for a CONTAINMENT statement.
 
@@ -1468,7 +1468,7 @@ def _containment_orientation(
     # from a second lookup that can disagree with a `partOf` hierarchy row.
     want_src_is_container = match.written_as == CONTAINER_FIRST
     swap = want_src_is_container != declared_container_is_src
-    if not swap and predicate == match.predicate:
+    if not include_unchanged and not swap and predicate == match.predicate:
         return None
     payload = None
     if swap:
@@ -1496,6 +1496,40 @@ def _containment_orientation(
                 f"{match.part_kind}) (#14910)"),
         }
     return payload, match.predicate
+
+
+def _pair_orientation(
+    predicate, src_kind, dst_kind, *, declared_pairs, semantics,
+    stated_names, pair_names, registry, containment_rows,
+) -> tuple[dict | None, str] | None:
+    """Keep an affirmative unchanged order distinct from a nonmatching pair."""
+    if _subject_or_unresolved_ownership_abstain(predicate, src_kind, dst_kind):
+        return None
+    if declared_pairs is not None:
+        stated = ((dst_kind, src_kind) if stated_names == pair_names[::-1]
+                  and stated_names != pair_names else (src_kind, dst_kind))
+        match = _declared_orientation_match(
+            predicate, src_kind, dst_kind, declared_pairs, semantics=semantics,
+            stated_kinds=stated, stated_names=stated_names,
+            pair_names=pair_names, registry=registry)
+        if match is not None:
+            return match
+    allow_owned = declared_pairs is not None
+    correction = (_managed_by_orientation(
+        predicate, src_kind, dst_kind, allow_owned=allow_owned)
+        or _participates_in_orientation(predicate, src_kind, dst_kind))
+    if correction is not None:
+        return correction, predicate
+    # These two readers report corrections only. A correction in the opposite
+    # direction is positive evidence for keeping the stated order.
+    if (_managed_by_orientation(predicate, dst_kind, src_kind, allow_owned=allow_owned)
+            or _participates_in_orientation(predicate, dst_kind, src_kind)):
+        return None, predicate
+    if (declared_pairs is not None and containment_rows
+            and (not semantics or semantics.strip().casefold() in ("", "haspart"))):
+        return _containment_orientation(
+            predicate, src_kind, dst_kind, containment_rows, include_unchanged=True)
+    return None
 
 
 def _fold_onto(
@@ -1970,54 +2004,18 @@ def plan_relation_edges(
         _guard_dst = (_stated_dst.strip()
                       if isinstance(_stated_dst, str) and _stated_dst.strip()
                       else dst)
-        _guard_src_id, _guard_src_kind = _entity_kind(endpoints, _guard_src)
-        _guard_dst_id, _guard_dst_kind = _entity_kind(endpoints, _guard_dst)
         _is_produces = _relation_meaning(predicate, semantics) == "produces"
-        if _is_produces:
-            # The twin identity is the STORED direction of the produces row —
-            # the order the orientation leg below writes. Computed from the
-            # STATED pair so an extractor-preoriented record (which carries
-            # `stated_src`/`stated_dst`) answers the same question as a direct
-            # plan (#15674 review P2).
-            _orient_outcome = _meaning_orientation_outcome(
-                predicate, semantics, _guard_src_kind, _guard_dst_kind,
-                registry)
-            _expected_realises = (
-                (_guard_dst_id, _guard_src_id)
-                if _orient_outcome == "reversed_orientation"
-                else (_guard_src_id, _guard_dst_id))
-        if (_is_produces
-                and (dst, src) in realised_pairs
-                and _realises_in_plan_by_ids(
-                    edges, src_id=_expected_realises[0],
-                    dst_id=_expected_realises[1])):
-            _drop_once(
-                drops, seen_drops, src=src, dst=dst, predicate=predicate,
-                semantics=semantics,
-                reason=(
-                    f"`{src} produces {dst}` and a planned `realises` over the "
-                    f"same pair are ONE fact from opposite ends — one fact, one "
-                    f"edge (#15674): `realises` records concrete thing -> "
-                    f"capability and the competing `produces` edge is not "
-                    f"written alongside it. `realises` is the spelling PLANNED "
-                    f"for this fact"))
-            continue
-        # Where the twin wrote NOTHING (refused, or routed to a writer this leg
-        # does not call) this statement is the only carrier of the fact, and it
-        # falls through to be planned like any other `dependsOn`.
         src_id, src_kinds = _entity_kinds(endpoints, src)
         dst_id, dst_kinds = _entity_kinds(endpoints, dst)
-        src_kind = src_kinds[0] if src_kinds else None
-        dst_kind = dst_kinds[0] if dst_kinds else None
 
         # #14936 (Owner Decision 1, 2026-12-16): `memberOf` (member -> group)
         # normalises onto `hasPart` (group -> member) by reversing its endpoints
         # and declaring the reversal on `RelationEdge.orientation`.
         _member_of_orientation: dict | None = None
         if _member_of_pred:
-            _orig_src_kind, _orig_dst_kind = src_kind, dst_kind
+            _orig_src_kind = src_kinds[0] if src_kinds else None
+            _orig_dst_kind = dst_kinds[0] if dst_kinds else None
             src_id, dst_id = dst_id, src_id
-            src_kind, dst_kind = dst_kind, src_kind
             src_kinds, dst_kinds = dst_kinds, src_kinds
             try:
                 from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
@@ -2068,54 +2066,43 @@ def plan_relation_edges(
                     hierarchy=declared_edges)
             except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
                 containment_rows = None
-        _abstain_ownership = _subject_or_unresolved_ownership_abstain(
-            predicate, src_kind, dst_kind)
-        orientation = (_declared_orientation(predicate, src_kind, dst_kind,
-                                             declared_pairs,
-                                             semantics=semantics,
-                                             stated_kinds=(_guard_src_kind,
-                                                           _guard_dst_kind),
-                                             stated_names=(_guard_src,
-                                                           _guard_dst),
-                                             pair_names=(src, dst),
-                                             registry=registry)
-                       if (declared_pairs is not None and not _abstain_ownership)
-                       else None)
-        if orientation is not None:
-            src_id, dst_id = dst_id, src_id
-            src_kind, dst_kind = dst_kind, src_kind
-            src_kinds, dst_kinds = dst_kinds, src_kinds
-        else:
-            managed = (
-                None if _abstain_ownership
-                else _managed_by_orientation(
-                    predicate, src_kind, dst_kind,
-                    allow_owned=(declared_pairs is not None),
-                )
-            )
-            if managed is not None:
-                orientation = managed
+        # #18034: receipts may differ in their witness kinds. Only a change
+        # in written direction or predicate constitutes a competing outcome.
+        matches = {}
+        for src_kind in src_kinds or (None,):
+            for dst_kind in dst_kinds or (None,):
+                match = _pair_orientation(
+                    predicate, src_kind, dst_kind, declared_pairs=declared_pairs,
+                    semantics=semantics, stated_names=(_guard_src, _guard_dst),
+                    pair_names=(src, dst), registry=registry,
+                    containment_rows=containment_rows)
+                if match is not None:
+                    payload, verb = match
+                    matches.setdefault((payload is not None, verb), match)
+        orientation = None
+        if len(matches) == 1:
+            orientation, predicate = next(iter(matches.values()))
+            if orientation is not None:
                 src_id, dst_id = dst_id, src_id
-                src_kind, dst_kind = dst_kind, src_kind
                 src_kinds, dst_kinds = dst_kinds, src_kinds
-            else:
-                participates = _participates_in_orientation(predicate, src_kind, dst_kind)
-                if participates is not None:
-                    orientation = participates
-                    src_id, dst_id = dst_id, src_id
-                    src_kind, dst_kind = dst_kind, src_kind
-                    src_kinds, dst_kinds = dst_kinds, src_kinds
-                elif (declared_pairs is not None and containment_rows
-                      and (semantics is None or not semantics.strip()
-                           or semantics.strip().casefold() == "haspart")):
-                    containment = _containment_orientation(
-                        predicate, src_kind, dst_kind, containment_rows)
-                    if containment is not None:
-                        orientation, predicate = containment
-                        if orientation is not None:
-                            src_id, dst_id = dst_id, src_id
-                            src_kind, dst_kind = dst_kind, src_kind
-                            src_kinds, dst_kinds = dst_kinds, src_kinds
+
+        # Compare the actual oriented IDs, including extractor-preoriented rows.
+        if (_is_produces
+                and (dst, src) in realised_pairs
+                and _realises_in_plan_by_ids(
+                    edges, src_id=src_id,
+                    dst_id=dst_id)):
+            _drop_once(
+                drops, seen_drops, src=src, dst=dst, predicate=predicate,
+                semantics=semantics,
+                reason=(
+                    f"`{src} produces {dst}` and a planned `realises` over the "
+                    f"same pair are ONE fact from opposite ends — one fact, one "
+                    f"edge (#15674): `realises` records concrete thing -> "
+                    f"capability and the competing `produces` edge is not "
+                    f"written alongside it. `realises` is the spelling PLANNED "
+                    f"for this fact"))
+            continue
         if orientation is None and _member_of_orientation is not None:
             orientation = _member_of_orientation
 
