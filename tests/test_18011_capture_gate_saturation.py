@@ -467,8 +467,6 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
         async def _run_presence(missing_first: bool = first_missing) -> None:
             ha._reset_gate_flights_for_tests()
             limit_calls: list[dict] = []
-            make_room_calls: list[int] = []
-            bg_evict_calls: list[int] = []
             started = threading.Event()
             release = threading.Event()
             lock = threading.Lock()
@@ -493,8 +491,6 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
                 if is_first_unlim:
                     started.set()
                     assert release.wait(timeout=5.0)
-                make_room_calls.append(1)
-                bg_evict_calls.append(1)
                 allowance_gate.restore_published_cache_fold_denial(denial)
                 return denial
 
@@ -530,8 +526,6 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
             # Exactly 1 missing-max_points execution (bypassed _single_flight) + 1 coalesced unlimited execution.
             assert len(sf_keys) == 2, f"missing max_points must bypass _single_flight, got {len(sf_keys)} keys: {sf_keys}"
             assert len(limit_calls) == 2
-            assert len(make_room_calls) == 1
-            assert len(bg_evict_calls) == 1
             assert allowance_gate.cache_fold_denial() is None
 
         asyncio.run(_run_presence())
@@ -845,3 +839,306 @@ def test_capture_limits_flight_key_isolates_every_effective_dimension(
             assert res_a != res_b, f"{label}: distinct inputs received identical answer"
 
     asyncio.run(_run())
+
+
+def test_capture_limits_real_gate_path_makes_room_and_schedules_bg_eviction_once_per_burst(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R4 wiring pin: the REAL `_check_capture_limits -> enforce_capture_limits`
+    path passes the armed `make_room` / `schedule_bg_eviction` hooks through and a
+    coalesced burst runs them at most once."""
+    ha = _ha()
+    from datetime import UTC, datetime
+
+    from tortoise import quota
+    from tortoise.allowance_gate import CARRIED_MARKER_KEY, MeterReading
+
+    ha._reset_gate_flights_for_tests()
+    make_room_calls: list[str] = []
+    bg_evict_calls: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def _over_cap_reading(_org):
+        return MeterReading(
+            used=200.0, measured_at=datetime.now(UTC).isoformat(),
+            estimated=True, note="over cap",
+        )
+
+    def _make_room(dim, org_id, allowance, refuse_at):
+        make_room_calls.append(org_id)
+        started.set()
+        assert release.wait(timeout=5.0)
+        return False
+
+    def _schedule_bg(dim, org_id, allowance, refuse_at, used):
+        bg_evict_calls.append(org_id)
+        return True
+
+    monkeypatch.setattr(
+        quota, "_graph_storage_write_seams",
+        lambda _sdk, _org_id: ({"graph_storage": _over_cap_reading}, _make_room))
+    monkeypatch.setattr(
+        quota, "_graph_storage_bg_scheduler",
+        lambda _sdk, _org_id: _schedule_bg)
+
+    async def _run() -> None:
+        org = {"org_id": "org-real-evict", "max_points": None,
+               "max_graph_storage_mb": 100, CARRIED_MARKER_KEY: True}
+        t1 = asyncio.create_task(ha._check_capture_limits_off_loop(
+            org, sdk=object(), truth_carried=True))
+        assert await asyncio.to_thread(started.wait, 5.0)
+        t2 = asyncio.create_task(ha._check_capture_limits_off_loop(
+            org, sdk=object(), truth_carried=True))
+        await asyncio.sleep(0.05)  # let the second caller join the same flight
+        release.set()
+        d1, d2 = await asyncio.gather(t1, t2)
+        assert d1 is not None and d2 == d1
+        assert d1.dimension == "graph_storage"
+
+    asyncio.run(_run())
+    assert make_room_calls == ["org-real-evict"]
+    assert bg_evict_calls == ["org-real-evict"]
+
+
+def test_new_single_flight_seams_key_isolation_and_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ha = _ha()
+    from tortoise import cohort_cost, credit_ledger, metering, supabase_control
+    from tortoise.allowance_gate import ALLOWANCE_KEYS, CARRIED_MARKER_KEY
+
+    # 1. Cohort cost cap isolates org, env caps and the selfhost flag; a
+    #    falsy org_id bypasses coalescing and keeps the original org dict.
+    async def _run_cohort_keys() -> None:
+        ha._reset_gate_flights_for_tests()
+        calls: list[str] = []
+        gate = threading.Event()
+        release = threading.Event()
+
+        def _fake_cohort(org):
+            calls.append(str((org or {}).get("org_id")))
+            if not gate.is_set():
+                gate.set()
+                assert release.wait(timeout=5.0)
+            return None
+
+        monkeypatch.setattr(cohort_cost, "enforce_cohort_cost_cap", _fake_cohort)
+        monkeypatch.setenv(cohort_cost.CAP_ENV, "5")
+        monkeypatch.setenv(cohort_cost.SINCE_ENV, "2027-01-01")
+        monkeypatch.setattr(metering, "_selfhost_transport_active", lambda: False)
+
+        # Distinct orgs do not share a flight.
+        t1 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c1"}))
+        t2 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c2"}))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.gather(t1, t2)
+        assert sorted(calls) == ["org-c1", "org-c2"]
+
+        # Same org, different CAP_ENV does not share a flight.
+        calls.clear()
+        gate.clear()
+        release.clear()
+        t1 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c3"}))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        monkeypatch.setenv(cohort_cost.CAP_ENV, "9")
+        t2 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c3"}))
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.gather(t1, t2)
+        assert calls == ["org-c3", "org-c3"]
+
+        # Same org + env, selfhost flag flip does not share a flight.
+        calls.clear()
+        gate.clear()
+        release.clear()
+        t1 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c4"}))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        monkeypatch.setattr(metering, "_selfhost_transport_active", lambda: True)
+        t2 = asyncio.create_task(ha._capture_enforce_cohort_cost_cap({"org_id": "org-c4"}))
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.gather(t1, t2)
+        assert calls == ["org-c4", "org-c4"]
+
+        # Falsy org_id runs directly with the original org dict (no coalescing).
+        monkeypatch.setattr(metering, "_selfhost_transport_active", lambda: False)
+        seen_org: dict = {}
+
+        def _capture_org(org):
+            seen_org["value"] = org
+            return None
+
+        monkeypatch.setattr(cohort_cost, "enforce_cohort_cost_cap", _capture_org)
+        await ha._capture_enforce_cohort_cost_cap({"org_id": ""})
+        assert seen_org["value"] == {"org_id": ""}
+
+    asyncio.run(_run_cohort_keys())
+
+    # 2. Paid-cap credit check isolates org_id and clears the flight on error.
+    async def _run_credit_keys() -> None:
+        ha._reset_gate_flights_for_tests()
+        calls: list[str] = []
+        gate = threading.Event()
+        release = threading.Event()
+
+        def _fake_credit(org_id):
+            calls.append(org_id)
+            if len(calls) == 1:
+                gate.set()
+                assert release.wait(timeout=5.0)
+            return "cap"
+
+        monkeypatch.setattr(credit_ledger, "check_paid_capture", _fake_credit)
+        t1 = asyncio.create_task(ha._check_paid_capture_off_loop("org-cr1"))
+        t2 = asyncio.create_task(ha._check_paid_capture_off_loop("org-cr2"))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        release.set()
+        assert await asyncio.gather(t1, t2) == ["cap", "cap"]
+        assert sorted(calls) == ["org-cr1", "org-cr2"]
+
+        def _boom_credit(_org_id):
+            raise RuntimeError("credit store down")
+
+        monkeypatch.setattr(credit_ledger, "check_paid_capture", _boom_credit)
+        with pytest.raises(RuntimeError):
+            await ha._check_paid_capture_off_loop("org-cr3")
+        assert not ha._GATE_FLIGHTS.get(asyncio.get_running_loop())
+
+    asyncio.run(_run_credit_keys())
+
+    # 3. Graph metadata isolates hosted mode and op; the registry branch runs.
+    async def _run_metadata_keys() -> None:
+        ha._reset_gate_flights_for_tests()
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: False)
+        calls: list[str] = []
+        gate = threading.Event()
+        release = threading.Event()
+
+        def _fake_registry(org_id):
+            calls.append(org_id)
+            if len(calls) == 1:
+                gate.set()
+                assert release.wait(timeout=5.0)
+            return [{"graph_id": f"reg-{org_id}"}]
+
+        monkeypatch.setattr(ha, "_registry_graph_list", _fake_registry)
+        t1 = asyncio.create_task(ha._offload_graph_metadata("org-r", op="narrow"))
+        t2 = asyncio.create_task(ha._offload_graph_metadata("org-r", op="narrow"))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        release.set()
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert r1 == r2 == [{"graph_id": "reg-org-r"}]
+        assert calls == ["org-r"]
+
+        # Distinct op does not share the flight.
+        calls.clear()
+        gate.clear()
+        release.clear()
+        t1 = asyncio.create_task(ha._offload_graph_metadata("org-r", op="narrow"))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        t2 = asyncio.create_task(ha._offload_graph_metadata("org-r", op="other"))
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.gather(t1, t2)
+        assert calls == ["org-r", "org-r"]
+
+        # Hosted mode uses its own key + `_graph_list_for` lane.
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+        hosted_calls: list[str] = []
+        monkeypatch.setattr(
+            ha, "_graph_list_for",
+            lambda org_id: hosted_calls.append(org_id) or [])
+        assert await ha._offload_graph_metadata("org-r", op="narrow") == []
+        assert hosted_calls == ["org-r"]
+
+    asyncio.run(_run_metadata_keys())
+
+    # 4. Allowance carry coalesces on the registry (hosted=False) branch too.
+    async def _run_carry_registry() -> None:
+        ha._reset_gate_flights_for_tests()
+        monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: False)
+        calls: list[dict] = []
+        gate = threading.Event()
+        release = threading.Event()
+
+        def _fake_carry(org, resource):
+            calls.append({"org": dict(org), "resource": resource})
+            if len(calls) == 1:
+                gate.set()
+                assert release.wait(timeout=5.0)
+            return {"org_id": org["org_id"],
+                    ALLOWANCE_KEYS["graph_storage"]: 75,
+                    ALLOWANCE_KEYS["postgres_storage"]: 1024,
+                    ALLOWANCE_KEYS["capture_extraction"]: 500_000}
+
+        monkeypatch.setattr(ha, "_carry_allowances", _fake_carry)
+        t1 = asyncio.create_task(
+            ha._carry_allowances_off_loop({"org_id": "org-reg"}, "sessions"))
+        t2 = asyncio.create_task(
+            ha._carry_allowances_off_loop({"org_id": "org-reg"}, "sessions"))
+        assert await asyncio.to_thread(gate.wait, 5.0)
+        release.set()
+        a, b = await asyncio.gather(t1, t2)
+        assert len(calls) == 1 and calls[0]["org"] == {"org_id": "org-reg"}
+        assert a[ALLOWANCE_KEYS["graph_storage"]] == 75
+        assert b[ALLOWANCE_KEYS["capture_extraction"]] == 500_000
+        assert a[CARRIED_MARKER_KEY] is True and b[CARRIED_MARKER_KEY] is True
+
+    asyncio.run(_run_carry_registry())
+
+
+def test_capture_paid_cap_offload_fault_falls_back_to_pause_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R4: a credit-check offload fault becomes `PAUSE_UNAVAILABLE` (store-only),
+    not a failed capture."""
+    ha = _ha()
+    from tortoise import credit_ledger
+
+    class _StopAfterCredit(Exception):
+        pass
+
+    recorded: dict = {}
+
+    async def _recording_ok(_org):
+        return True, None, {}
+
+    monkeypatch.setattr(ha, "_session_recording_allowed_off_loop", _recording_ok)
+    monkeypatch.setattr(ha, "_llm_provider_available", lambda: True)
+    monkeypatch.setattr(ha, "_capture_extract_enabled", lambda _org, _onboard: True)
+    monkeypatch.setattr(credit_ledger, "paid_cap_armed", lambda: True)
+
+    async def _boom_paid(_org_id):
+        raise RuntimeError("credit ledger offload fault")
+
+    monkeypatch.setattr(ha, "_check_paid_capture_off_loop", _boom_paid)
+
+    class _FakeSdk:
+        _journal_write_failures = 0
+
+        def _get_event_log(self):
+            return None
+
+        def _pg_record_scope(self):
+            return None
+
+    async def _probe(_org, _session_id):
+        return _FakeSdk(), object(), (0, None, None, None, None)
+
+    monkeypatch.setattr(ha, "_capture_session_probe_off_loop", _probe)
+
+    async def _stop_at_limits(_org, *, extracting, op, unavailable=None):
+        recorded["extracting"] = extracting
+        raise _StopAfterCredit()
+
+    monkeypatch.setattr(ha, "_capture_limits_and_pause", _stop_at_limits)
+
+    body = ha.SessionRequest(
+        conversation=_sample_conversation(), session_id="sess-credit-fault")
+    org = {"org_id": "org-credit-fault", "tier": "pro", "scopes": []}
+    with pytest.raises(_StopAfterCredit):
+        asyncio.run(ha._capture_session_impl(body, None, org, slot=None))
+    assert recorded["extracting"] is False
