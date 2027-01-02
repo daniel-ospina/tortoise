@@ -1168,22 +1168,28 @@ def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
 
 
 def _has_bare_raise(stmts) -> bool:
-    """Does this handler body execute an unqualified `raise` re-raise?
+    """Does this handler body execute a bare `raise` on its own control flow?
 
-    `raise OtherError` replaces the exception and a nested function's `raise` is
-    not this handler's; `ast.Raise.exc is None` is the AST shape of bare `raise`.
+    `raise OtherError` replaces the exception; a nested function's or nested
+    try/except handler's `raise` is not a guaranteed re-raise of THIS handler's
+    refusal (the inner block can also complete normally). Only the handler's own
+    `if`/loop/with/`match` control flow is followed; `ast.Raise.exc is None` is
+    the AST shape of bare `raise`.
     """
-    stack = list(stmts)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.Raise):
-            if node.exc is None and node.cause is None:
+    for stmt in stmts:
+        if isinstance(stmt, ast.Raise):
+            if stmt.exc is None and stmt.cause is None:
                 return True
             continue
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef
-                      | ast.ClassDef | ast.Lambda):
-            continue
-        stack.extend(ast.iter_child_nodes(node))
+        if isinstance(stmt, ast.If | ast.For | ast.AsyncFor | ast.While):
+            if _has_bare_raise(stmt.body) or _has_bare_raise(stmt.orelse):
+                return True
+        elif isinstance(stmt, ast.With | ast.AsyncWith):
+            if _has_bare_raise(stmt.body):
+                return True
+        elif isinstance(stmt, ast.Match) and any(
+                _has_bare_raise(case.body) for case in stmt.cases):
+            return True
     return False
 
 
@@ -1328,29 +1334,54 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         assert _refusal_arm_classes(handlers[0], aliases) == expected, source
 
     for source in (
-        # tuple that omits DirectCacheWriteRefused
+        # tuple that omits DirectCacheWriteRefused — catches only the other class
         "try:\n pass\nexcept (CoordinationUnavailable, ValueError):\n raise\n",
         "try:\n pass\nexcept (Exception, CoordinationUnavailable):\n raise\n",
-        # catches the refusal but swallows it (no raise at all)
+    ):
+        handlers, aliases = _handlers(source)
+        assert _refusal_arm_classes(
+            handlers[0], aliases) == {"CoordinationUnavailable"}, source
+
+    # Every one of these must yield EMPTY coverage — asserting only "not both"
+    # would let a matcher that accepts any `raise` or descends into nested
+    # functions pass vacuously.
+    for source in (
         "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n",
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n logger.warning('swallowed')\n",
-        # catches it but raises a DIFFERENT exception instead of bare `raise`
         "try:\n pass\nexcept DirectCacheWriteRefused:\n"
         " raise RuntimeError('replaced')\n",
-        # a bare raise in an inner function is not this handler's re-raise
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n raise RuntimeError('replaced')\n",
         "try:\n pass\nexcept DirectCacheWriteRefused:\n"
         " def inner():\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n def inner():\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  cleanup()\n"
+        " except Exception:\n  raise\n",
     ):
         handlers, aliases = _handlers(source)
-        caught = _refusal_arm_classes(handlers[0], aliases)
-        assert not _REQUIRED_REFUSALS.issubset(caught), source
+        assert _refusal_arm_classes(handlers[0], aliases) == set(), source
+
+    # Explicit bare-raise controls: unqualified `raise` is accepted, `raise E` is not.
+    handlers, _ = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n")
+    assert _has_bare_raise(handlers[0].body)
+    handlers, _ = _handlers(
+        "try:\n pass\nexcept DirectCacheWriteRefused:\n raise RuntimeError()\n")
+    assert not _has_bare_raise(handlers[0].body)
 
     # A refusal-only handler that swallows instead of bare-raising is unarmed
-    # even without a broad clause.
+    # even without a broad clause (both a two-class wrong-raise and a pass).
     handlers, aliases = _handlers(
         "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n")
     assert _unarmed_refusals(handlers, aliases) == {"DirectCacheWriteRefused"}
+    assert not _try_is_refusal_armed(handlers, aliases)
+    handlers, aliases = _handlers(
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n raise RuntimeError('replaced')\n")
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
     assert not _try_is_refusal_armed(handlers, aliases)
 
     # A tuple omitting DirectCacheWriteRefused before a broad clause leaves that
@@ -1425,6 +1456,20 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         prefix + "    except DirectCacheWriteRefused:\n        pass\n")
     assert _swallowing_write_path_handlers(refusal_only_swallow)[0] == ["caller:5"]
 
+    # `raise OtherError` replaces the exception instead of re-raising it.
+    wrong_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        raise RuntimeError('replaced')\n"
+        "    except Exception:\n        pass\n")
+    assert _swallowing_write_path_handlers(wrong_raise)[0] == ["caller:5"]
+    refusal_only_wrong_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        raise RuntimeError('replaced')\n")
+    assert _swallowing_write_path_handlers(refusal_only_wrong_raise)[0] == [
+        "caller:5"]
+
     # A broad clause BEFORE the arm swallows the refusal at runtime.
     wrong_order = ast.parse(
         prefix + "    except Exception:\n        pass\n"
@@ -1460,11 +1505,12 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
 HOSTED_API = Path(__file__).resolve().parent.parent / "tortoise" / "hosted_api.py"
 
 #: Every place a caller READS this lane's best-effort contract, `(module, function)`.
-#: `dispatch_pending` now has exactly ONE exception (§17.1 refusal), so each of
-#: these statements must name it: a reader who trusts an unconditional
-#: "never raises" adds a call site with no refusal arm, which is the drift the
-#: `#9233` raise path exists to remove (review round 5 — the sweep pass kept the
-#: stale "the same best-effort one `dispatch_pending` keeps").
+#: `dispatch_pending` now has ONE exception CLASS (the write-guard refusal and
+#: the shared-coordination refusal), so each of these statements must name both:
+#: a reader who trusts an unconditional "never raises" adds a call site with no
+#: refusal arm, which is the drift the `#9233` raise path exists to remove (review
+#: round 5 — the sweep pass kept the stale "the same best-effort one
+#: `dispatch_pending` keeps").
 _NEVER_RAISES_CONTRACT_SITES = (
     ("webhook_delivery", "dispatch_pending"),
     ("webhook_delivery", "_status_code"),
@@ -1493,10 +1539,8 @@ _CONTRACT_POINTERS = ("best-effort",)
 
 _CONTRACT_PHRASES = _UNCONDITIONAL_CONTRACT_PHRASES + _CONTRACT_POINTERS
 
-#: The carve-out tokens: the lane (whitespace-tolerant — `§ 17.1` is the same
-#: claim) and the exception's own name.
-_CARVE_OUT_17_1_RE = re.compile(r"§\s*17\s*\.\s*1")
-_CARVE_OUT_TOKENS = ("directcachewriterefused",)
+#: The carve-out tokens: BOTH refusal classes that propagate out of the store.
+_CARVE_OUT_TOKENS = ("directcachewriterefused", "coordinationunavailable")
 
 
 def _paragraphs(doc: str) -> list[str]:
@@ -1519,8 +1563,8 @@ def _is_unconditional_contract_paragraph(paragraph: str) -> bool:
 
 
 def _states_carve_out(paragraph: str) -> bool:
-    return (bool(_CARVE_OUT_17_1_RE.search(paragraph))
-            or _has_any_phrase(paragraph, _CARVE_OUT_TOKENS))
+    lowered = paragraph.lower().replace("\u2019", "'")
+    return all(token in lowered for token in _CARVE_OUT_TOKENS)
 
 
 def _missing_carve_out(doc: str) -> bool:
@@ -1576,18 +1620,30 @@ def test_the_contract_pin_reads_paragraphs_not_the_whole_docstring():
     #     must have been a live case (it carries a strong phrase of its own)
     reword = (
         "This pass contains every delivery and graph failure per graph, including\n"
-        "a §17.1 ``DirectCacheWriteRefused`` from the dispatch, so the loop\n"
-        "cannot escape it.\n")
+        "a §17.1 ``DirectCacheWriteRefused`` and a shared-lease\n"
+        "``CoordinationUnavailable`` from the dispatch, so the loop cannot escape it.\n")
     assert _is_unconditional_contract_paragraph(reword), (
         "the reword case carries no unconditional contract phrase, so it can "
         "only pass through the nothing-stated branch — it would not prove the "
         "checker accepts a reword")
     assert not _missing_carve_out(reword), (
-        "a correct reword that names the refusal in the same paragraph must pass")
+        "a correct reword that names the refusals in the same paragraph must pass")
     assert _missing_carve_out(
-        reword.replace("§17.1 ", "").replace("DirectCacheWriteRefused", "it")), (
+        reword.replace("§17.1 ", "").replace(
+            "DirectCacheWriteRefused", "it").replace(
+            "CoordinationUnavailable", "it")), (
         "the same reword with its carve-out stripped must RED — otherwise the "
         "case above passes for the wrong reason")
+    assert _missing_carve_out(
+        reword.replace("§17.1 ", "").replace(
+            "CoordinationUnavailable", "it")), (
+        "naming only DirectCacheWriteRefused must RED — both refusal classes "
+        "propagate out of the store")
+    assert _missing_carve_out(
+        reword.replace("§17.1 ", "").replace(
+            "DirectCacheWriteRefused", "it")), (
+        "naming only CoordinationUnavailable must RED — both refusal classes "
+        "propagate out of the store")
 
     # (c) a strong claim in ONE paragraph and the carve-out in another (the
     #     residual hole `any()` left open) — must red even though a contract

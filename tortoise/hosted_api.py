@@ -10605,7 +10605,8 @@ async def _dispatch_webhooks(org_id: str, graph_namespace: str | None = None,
     everything above it (an unreachable graph, a build failure) and logs — a
     delivery problem must never surface as a dream failure, and it must never
     abort the worker (the roots are already drained; a raise here would be read
-    as a dream bug). ⚠️ That INCLUDES a §17.1 refusal of the store's own write
+    as a dream bug). ⚠️ That INCLUDES a §17.1 ``DirectCacheWriteRefused`` or
+    shared-lease ``CoordinationUnavailable`` refusal of the store's own write
     (#9233), which is deliberately loud at the dispatcher: swallowing it here is
     the documented behaviour of this wrapper, and the refusal is logged as the
     error it is rather than as a delivery.
@@ -11007,12 +11008,14 @@ async def _webhook_retry_sweep_pass() -> dict:
     Never raises for a delivery/graph problem (``_guarded_step`` still wraps it):
     a dead subscriber endpoint, an unreadable graph, or a failed enumeration
     costs this pass, never the loop. ⚠️ ``dispatch_pending``'s ONE exception
-    (#9233) is contained HERE, per graph: a §17.1 ``DirectCacheWriteRefused``
-    refusing that store's own write originates in the dispatch and is caught by
-    ``_one``'s ``except Exception``, so it costs that tenant's pass rather than
-    the sweep — which is what lets this pass call the dispatcher without a
-    refusal arm of its own. A new call site does NOT inherit that containment:
-    it needs its own arm.
+    class propagates (#9233): a §17.1 ``DirectCacheWriteRefused`` or a
+    shared-lease ``CoordinationUnavailable`` refusal of that store's own write.
+    ``_one`` contains the write-guard refusal per graph (``except Exception``),
+    so it costs that tenant's pass rather than the sweep; it explicitly re-raises
+    ``CoordinationUnavailable`` so a lost coordination lease ends the pass rather
+    than being silently swallowed (the enumeration arm re-raises it for the same
+    reason). A new call site does NOT inherit that containment: it needs its own
+    arm.
 
     Cancellation DOES propagate — shutdown cancels the loop task, so the pass
     must not swallow ``CancelledError`` to keep its ``_WEBHOOK_SWEEP_INFLIGHT``

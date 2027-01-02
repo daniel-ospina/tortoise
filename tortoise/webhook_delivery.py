@@ -804,7 +804,8 @@ def _status_code(value) -> int | None:
     """Coerce a transport's status to an int, or ``None`` when unusable.
 
     Defensive on purpose: ``dispatch_pending`` never raises for a subscriber or
-    transport failure (a §17.1 refusal of its own write is the ONE exception),
+    transport failure (a §17.1 ``DirectCacheWriteRefused`` or shared-lease
+    ``CoordinationUnavailable`` refusal of its own write is the ONE exception),
     and a transport (or a subclass) that returns a non-numeric status would
     otherwise raise INSIDE the dispatch loop and escape to the dream worker as a
     failure.
