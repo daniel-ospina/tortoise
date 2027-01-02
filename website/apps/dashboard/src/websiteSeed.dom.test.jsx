@@ -173,6 +173,7 @@ describe('WebsiteSeedStep', () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp', status: 'started', status_url: '/v1/onboarding/seed-website/job-vp' }, 202))
       .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp', status: 'completed', result: preview }, 200))
+      .mockResolvedValueOnce(jsonResponse({ from_id: 'prod-1', to_id: 'vp-1' }, 200))
       .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1' }, 200))
       .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1', status: 'live' }, 200))
       .mockResolvedValueOnce(jsonResponse({ to_id: 'seg-1' }, 200))
@@ -192,11 +193,19 @@ describe('WebsiteSeedStep', () => {
     fireEvent.change(vpField, { target: { value: 'Fix slow handoffs in one shared workspace.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(screen.getByText('Added to your map.')).toBeTruthy())
-    const patchCall = fetchMock.mock.calls[2]
+    const linkCall = fetchMock.mock.calls[2]
+    expect(linkCall[0]).toContain('/api/v1/relations/link')
+    expect(JSON.parse(linkCall[1].body)).toEqual({
+      from_id: 'prod-1',
+      to_id: 'vp-1',
+      predicate: 'realises',
+      graph_id: null,
+    })
+    const patchCall = fetchMock.mock.calls[3]
     expect(patchCall[0]).toContain('/api/v1/sense-making/entities/vp-1')
     expect(patchCall[1].method).toBe('PATCH')
     expect(JSON.parse(patchCall[1].body)).toEqual({ name: 'Fix slow handoffs in one shared workspace.' })
-    expect(fetchMock.mock.calls[3][0]).toContain('/api/v1/sense-making/entities/vp-1/promote')
+    expect(fetchMock.mock.calls[4][0]).toContain('/api/v1/sense-making/entities/vp-1/promote')
 
     expect(screen.getByLabelText('Customer segment')).toBeTruthy()
     expect(screen.getByLabelText('First goal')).toBeTruthy()
@@ -204,8 +213,8 @@ describe('WebsiteSeedStep', () => {
     fireEvent.change(screen.getByLabelText('First goal'), { target: { value: 'Launch the workspace' } })
     fireEvent.click(screen.getByRole('button', { name: /Add to my map/i }))
     await waitFor(() => expect(screen.getByText('Saved to your map.')).toBeTruthy())
-    expect(fetchMock.mock.calls[4][0]).toContain('/api/v1/relations/link')
-    expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual({
+    expect(fetchMock.mock.calls[5][0]).toContain('/api/v1/relations/link')
+    expect(JSON.parse(fetchMock.mock.calls[5][1].body)).toEqual({
       from_id: 'prod-1',
       predicate: 'targets',
       draft_target: {
@@ -215,9 +224,9 @@ describe('WebsiteSeedStep', () => {
       },
       graph_id: null,
     })
-    expect(fetchMock.mock.calls[5][0]).toContain('/api/v1/sense-making/entities/seg-1/promote')
-    expect(fetchMock.mock.calls[6][0]).toContain('/api/v1/sense-making/goals')
-    expect(JSON.parse(fetchMock.mock.calls[6][1].body)).toEqual({ title: 'Launch the workspace' })
+    expect(fetchMock.mock.calls[6][0]).toContain('/api/v1/sense-making/entities/seg-1/promote')
+    expect(fetchMock.mock.calls[7][0]).toContain('/api/v1/sense-making/goals')
+    expect(JSON.parse(fetchMock.mock.calls[7][1].body)).toEqual({ title: 'Launch the workspace' })
   })
 
   test('each supporting proposition can be confirmed or skipped after the primary', async () => {

@@ -2227,6 +2227,52 @@ def _has_part_children(sdk: Any, candidate_ids: set[str]) -> dict[str, list[str]
     return out
 
 
+def _vp_product_links(sdk: Any, candidate_ids: set[str]) -> dict[str, list[str]]:
+    """Return ``{vp_id: [product_id, ...]}`` for existing ``realises`` links."""
+    if not candidate_ids:
+        return {}
+    try:
+        rows = _read_rows(
+            sdk,
+            "MATCH (p:Object)-[r]->(v:Object) "
+            "WHERE (type(r) = 'realises' OR "
+            "(type(r) = 'IMPL' AND r.label = 'realises')) "
+            "AND coalesce(v.id, v.eventId) IN $ids "
+            "RETURN coalesce(v.id, v.eventId), coalesce(p.id, p.eventId), "
+            "p.objectKind",
+            {"ids": sorted(candidate_ids)},
+        )
+    except Exception:
+        return {}
+    out: dict[str, list[str]] = {}
+    for vp_id, product_id, kind in rows:
+        if (
+            vp_id
+            and product_id
+            and _normalize_kind_token(kind) == "product"
+        ):
+            out.setdefault(str(vp_id), []).append(str(product_id))
+    return out
+
+
+def _fallback_vp_product(
+    page_product_ids: Any,
+    *,
+    pruned_product_ids: set[str],
+    canonical_product_id: str,
+) -> str:
+    """Pick the product a proposition without an extracted link belongs to."""
+    retained = sorted({
+        str(pid) for pid in (page_product_ids or ())
+        if pid and str(pid) not in pruned_product_ids
+    })
+    if len(retained) == 1:
+        return retained[0]
+    if not retained or (canonical_product_id and canonical_product_id in retained):
+        return canonical_product_id
+    return ""
+
+
 def _staged_vp_entry(
     sdk: Any,
     eid: str,
@@ -2838,6 +2884,7 @@ def ingest_crawled_pages(
     entity_rows: list[tuple[str, list[str], dict[str, Any], str]] = []
     products_found: list[tuple[str, str]] = []
     extracted_vps: list[tuple[str, dict[str, Any], str, bool]] = []
+    vp_page_products: dict[str, list[str]] = {}
     excluded_new_ids: set[str] = set()
     team_members: dict[str, dict[str, str]] = {}
     anchor_person = anchors.get("person") or {}
@@ -2851,6 +2898,17 @@ def ingest_crawled_pages(
                 "page_url": role_page_url or primary_url,
             }
     for entry in page_entries:
+        entry_product_ids: list[str] = []
+        for _row_eid, (_row_labels, _row_props) in (entry.get("rows") or {}).items():
+            if not _row_eid:
+                continue
+            _row_kind = str(
+                _row_props.get("objectKind")
+                or _row_props.get("subjectKind")
+                or (_row_labels[0] if _row_labels else "")
+            )
+            if _normalize_kind_token(_row_kind) == "product":
+                entry_product_ids.append(str(_row_eid))
         for eid, (labels, props) in (entry.get("rows") or {}).items():
             if not eid:
                 continue
@@ -2867,10 +2925,19 @@ def ingest_crawled_pages(
                 continue
             if token == "valueproposition":
                 is_home = (urlsplit(str(entry["page_url"])).path or "/") == "/"
-                if is_new and str(props.get("proposedBy") or "") != "website_seed":
+                # Pre-existing un-staged VPs are leftovers from a failed
+                # staging pass (e.g. the requeue write also failed); stage
+                # them on retry instead of losing them behind the
+                # already-processed source marker.
+                if (
+                    str(props.get("proposedBy") or "") != "website_seed"
+                    and str(props.get("status") or "")
+                    not in ("live", "archived", "retracted")
+                ):
                     extracted_vps.append(
                         (str(eid), dict(props or {}), str(entry["page_url"]), is_home)
                     )
+                    vp_page_products[str(eid)] = list(entry_product_ids)
                 continue
             if token == "organization" and str(eid) != org_anchor_id:
                 # Named customer/partner organizations are not auto-extracted.
@@ -2917,6 +2984,26 @@ def ingest_crawled_pages(
     site_text = "\n".join(
         str(entry.get("text") or "") for entry in page_entries
     )
+    # Retry recovery for an entity a failed staging pass left un-staged: the
+    # source is already marked processed, so the extraction rows are empty and
+    # the only durable trace is the entity still named by this site's text.
+    seen_vp_ids = {eid for eid, *_ in extracted_vps}
+    lowered_site_text = site_text.casefold()
+    for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
+        if str(eid) in seen_vp_ids or "Object" not in labels:
+            continue
+        props = dict(props or {})
+        if _normalize_kind_token(props.get("objectKind")) != "valueproposition":
+            continue
+        if str(props.get("proposedBy") or "") == "website_seed":
+            continue
+        if str(props.get("status") or "") in ("live", "archived", "retracted"):
+            continue
+        name = _entity_name(props, str(eid))
+        if not name or name.casefold() not in lowered_site_text:
+            continue
+        extracted_vps.append((str(eid), props, primary_url, True))
+        vp_page_products[str(eid)] = []
     known_products = _origin_product_names(sdk, origin)
     product_candidates = sorted({
         name for entry in page_entries
@@ -3033,11 +3120,55 @@ def ingest_crawled_pages(
                 meta_description=primary_meta_description,
                 structured_text=primary_structured_text,
             )
+        vp_id = str((value_proposition or {}).get("id") or "")
+        sub_vp_ids = {str(s.get("id") or "") for s in sub_propositions if s.get("id")}
+        # Every staged proposal gets its product link, not just the hero:
+        # confirming a supporting proposition promotes it to live, so an unlinked
+        # sub becomes an orphan. Keep an extracted product association (a
+        # multi-product site can bind the VP to a different product than the
+        # site canonical), and only fall back to the evidence's product when
+        # extraction supplied none. Verify the link landed before returning
+        # the draft for promotion.
+        proposal_ids = sorted({vp_id, *sub_vp_ids} - {""})
+        existing_links = _vp_product_links(sdk, set(proposal_ids))
+        for proposal_id in proposal_ids:
+            if existing_links.get(proposal_id):
+                continue
+            fallback_product = _fallback_vp_product(
+                vp_page_products.get(proposal_id, ()),
+                pruned_product_ids=set(pruned_product_ids or ()),
+                canonical_product_id=canonical_product_id,
+            )
+            if fallback_product:
+                sdk.link_entities("realises", fallback_product, proposal_id)
+        verified_links = _vp_product_links(sdk, set(proposal_ids))
+        for proposal_id in proposal_ids:
+            if verified_links.get(proposal_id):
+                continue
+            fallback_product = _fallback_vp_product(
+                vp_page_products.get(proposal_id, ()),
+                pruned_product_ids=set(pruned_product_ids or ()),
+                canonical_product_id=canonical_product_id,
+            )
+            if fallback_product:
+                raise RuntimeError(
+                    "Could not link website value proposition to its product"
+                )
+        for proposal in [value_proposition, *sub_propositions]:
+            if not isinstance(proposal, dict):
+                continue
+            linked = verified_links.get(str(proposal.get("id") or "")) or []
+            if linked:
+                proposal["product_id"] = (
+                    canonical_product_id if canonical_product_id in linked
+                    else sorted(linked)[0]
+                )
     except Exception:
         # Requeue extraction before removing intermediate entities: identical
-        # page content is otherwise skipped on the next attempt. Cleanup must
-        # still run when the requeue write itself fails, or a second failure
-        # leaves un-staged VP objects behind with no retry signal.
+        # page content is otherwise skipped on the next attempt. Cleanup and
+        # requeue are one recoverable unit: when the requeue write itself
+        # fails, keep the pending entities so a later seed retry can stage
+        # them instead of losing them behind the already-processed marker.
         requeue_failed = False
         try:
             for entry in page_entries:
@@ -3051,23 +3182,13 @@ def ingest_crawled_pages(
                     if not requeued:
                         requeue_failed = True
         finally:
-            _delete_new_points_about(sdk, pending_vp_ids, new_point_ids)
-            for eid in pending_vp_ids:
-                sdk.delete_knowledge(eid)
+            if not requeue_failed:
+                _delete_new_points_about(sdk, pending_vp_ids, new_point_ids)
+                for eid in pending_vp_ids:
+                    sdk.delete_knowledge(eid)
         if requeue_failed:
-            raise RuntimeError("Could not requeue website page extraction")
+            raise RuntimeError("Could not requeue website page extraction") from None
         raise
-
-    vp_id = str((value_proposition or {}).get("id") or "")
-    sub_vp_ids = {str(s.get("id") or "") for s in sub_propositions if s.get("id")}
-    # Every staged proposal gets the product link, not just the hero: confirming a
-    # supporting proposition promotes it to live, so an unlinked sub becomes an
-    # orphan. Re-linking on every seed also repairs a link removed after the fact.
-    if canonical_product_id:
-        for proposal_id in sorted({vp_id, *sub_vp_ids} - {""}):
-            with suppress(Exception):
-                sdk.link_entities("realises", canonical_product_id, proposal_id)
-
     for eid, labels, props, source_url in entity_rows:
         if eid == vp_id or eid in sub_vp_ids:
             continue

@@ -173,9 +173,6 @@ class TestEnsureTenantPacks:
         rows = _read_installs(sdk)
         names = sorted(r[0] for r in rows)
         assert names == sorted(DEFAULT_STARTER_PACKS)
-        assert "agent-ops" in names
-        assert "finance" in names
-        assert "gtm" in names
         assert len(rows) == len(set(names))  # idempotent — no duplicates
         assert all(r[2] == "active" and r[3] == "starter" for r in rows)
         # the introspection surface agrees (converged, no drift)

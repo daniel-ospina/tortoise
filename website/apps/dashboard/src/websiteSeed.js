@@ -298,7 +298,26 @@ export async function confirmValueProposition({
   const value = String(text ?? proposal?.text ?? '').trim()
   if (!value) throw new Error('Write a value proposition first.')
   const id = String(proposal?.id ?? '').trim()
+  const linkFromId = String(
+    productId || proposal?.product_id || fromId || '',
+  ).trim()
   if (id) {
+    if (linkFromId) {
+      await writeApi(
+        fetchImpl,
+        apiUrl('/v1/relations/link', { orgId, graphId, baseUrl }),
+        {
+          method: 'POST',
+          body: {
+            from_id: linkFromId,
+            to_id: id,
+            predicate: 'realises',
+            ...(String(graphId ?? '').trim() === 'default' ? {} : { graph_id: graphId }),
+          },
+          signal,
+        },
+      )
+    }
     await writeApi(
       fetchImpl,
       apiUrl(`/v1/sense-making/entities/${encodeURIComponent(id)}`, { orgId, graphId, baseUrl }),
@@ -311,7 +330,6 @@ export async function confirmValueProposition({
     )
     return { id, text: value, status: 'live' }
   }
-  const linkFromId = String(fromId || productId || '').trim()
   if (linkFromId) {
     return createLinkedDraftObject({
       value,
