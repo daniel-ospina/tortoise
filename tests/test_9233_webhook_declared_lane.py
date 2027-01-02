@@ -1362,8 +1362,13 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
+                bound = alias.asname or alias.name
                 if alias.name in known:
-                    aliases[alias.asname or alias.name] = frozenset({alias.name})
+                    aliases[bound] = frozenset({alias.name})
+                elif alias.name in _NON_EXCEPTION_BUILTINS:
+                    # `from builtins import object as O` binds a non-class; an
+                    # `except O:` is a matching-time TypeError, never an arm.
+                    aliases.invalid.add(bound)
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 bindings.extend(_assignment_bindings(target, node.value))
@@ -1393,7 +1398,11 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
             bindings.append((node.arg, None))
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                bindings.append((alias.asname or alias.name.split(".")[0], None))
+                bound = alias.asname or alias.name.split(".")[0]
+                bindings.append((bound, None))
+                # An imported binding is a MODULE, never an exception class:
+                # `except mod:` raises TypeError while matching.
+                aliases.invalid.add(bound)
 
     # MONOTONIC fixed point: each name's canonical set only GROWS (and the
     # shape sets only ever ADD members), so a rename cycle or alternating
@@ -2526,7 +2535,6 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
                           "DirectCacheWriteRefused)]\n", "R"),
         ("match-mapping", "match v:\n    case {**R}:\n        pass\n", "R"),
         ("param", "def helper(R): pass\n", "R"),
-        ("import", "import R\n", "R"),
     ):
         source = (
             "def _run(proj, cypher): pass\n"
@@ -2548,6 +2556,27 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         armed_source = source[: -len("        pass\n")] + "        raise\n"
         assert _swallowing_write_path_handlers(ast.parse(armed_source))[0] == [], \
             label
+
+    # A renamed non-exception builtin import (`from builtins import object as
+    # O`) is a matching-time TypeError, never an arm — directly or inside a
+    # mixed refusal tuple; and an imported module binding is not a class either.
+    imported_nonclass_prefix = (
+        "from builtins import object as O\n" + prefix)
+    for handler_src in (
+        "    except O:\n        raise\n",
+        "    except (CoordinationUnavailable, DirectCacheWriteRefused, O):\n"
+        "        raise\n",
+    ):
+        imported_nonclass = ast.parse(imported_nonclass_prefix + handler_src)
+        assert _swallowing_write_path_handlers(imported_nonclass)[0] == [
+            "caller:6"], handler_src
+    shadowed_broad = ast.parse(
+        "from builtins import object as Exception\n" + prefix
+        + "    except Exception:\n        raise\n")
+    assert _swallowing_write_path_handlers(shadowed_broad)[0] == ["caller:6"]
+    imported_module = ast.parse(
+        "import R\n" + prefix + "    except R:\n        raise\n")
+    assert _swallowing_write_path_handlers(imported_module)[0] == ["caller:6"]
 
     # An opaque alias used as a TUPLE ELEMENT (`except (R,)`) is a nested
     # tuple at runtime, so it must not arm — while the direct `except R: raise`
