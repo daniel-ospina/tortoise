@@ -217,7 +217,7 @@ def _point_structural_descriptors(proj: Any, ids: list[str]) -> list[tuple]:
         if rel in DERIVABLE_STRUCTURAL_RELS:
             keyed = stub_key(rel, target)
         elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
-            keyed = id_addressed_target(labels, target)
+            keyed = id_addressed_target(labels, target, rel=rel)
         else:
             continue
         if keyed is not None:

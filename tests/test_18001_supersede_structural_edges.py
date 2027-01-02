@@ -872,3 +872,43 @@ def test_preview_supersede_refuses_like_writer_on_repair_failure(
                 _preview_supersede(sdk, old, new)
     finally:
         sdk.close()
+
+
+def test_depends_on_repoints_only_replayable_targets(sdk_env):
+    from tortoise.mcp_server import _preview_supersede
+
+    sdk, journal, root = sdk_env
+    old, new = [sdk._create_point("statement", text, claim_class="derived")["id"]
+                for text in ("old claim", "new claim")]
+    # Legacy graph IDs can be numeric even though the journal uses string keys.
+    sdk._create_point("statement", "dependency", id="0")
+    assert sdk._create_edge("dependsOn", old, "0")["created"]
+    proj = sdk._get_proj()
+    proj.g.query(
+        "MATCH (o:Point {id:$old})-[:dependsOn]->(t:Point {id:'0'}) "
+        "SET t.id = 0 CREATE (o)-[:dependsOn]->(:Point), "
+        "(o)-[:dependsOn]->(:Point {id:'', name:'no fallback'})",
+        params={"old": old},
+    )
+    preview = _preview_supersede(sdk, old, new)
+    result = sdk._supersede_point(old, new)
+    query = "MATCH (o:Point)-[:dependsOn]->(t:Point) RETURN o.id, t.id"
+    assert result["edges_transferred"] == 1
+    assert {tuple(row) for row in proj.g.query(query).result_set} == {
+        (old, None), (old, ""), (new, 0)}
+    assert [(e["src"], e["target_label"], e["tgt"], e["edge_type"])
+            for e in _records(journal) if e["type"] == "DirectEdgeRepoint"] == [
+        (old, "Point", "0", "dependsOn")]
+    assert preview["edges_transferred_from_old"] == preview["edges_created_at_new"] == 1
+    assert preview["edges_remaining_at_old"] == 2
+    assert preview["edges"] == [{"type": "dependsOn", "from": new, "to": "0"}]
+    assert {e["to"] for e in preview["edges_kept_attached"]} == {None, ""}
+
+    # Rebuild into a clean graph. The snapshot guard rejects raw integer Point IDs.
+    replay = TortoiseSDK(str(root / "replay.db"), event_log_path=str(journal))
+    try:
+        rebuilt = replay._get_proj()
+        rebuilt.rebuild_all(str(root), confirm_destructive=True)
+        assert rebuilt.g.query(query).result_set == [[new, "0"]]
+    finally:
+        replay.close()
