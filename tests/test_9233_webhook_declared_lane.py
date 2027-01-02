@@ -1205,7 +1205,12 @@ def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
         return (value.id not in invalid), (value.id in tuple_aliases)
     if isinstance(value, ast.Attribute):
         return (value.attr not in invalid), (value.attr in tuple_aliases)
-    if isinstance(value, ast.Tuple | ast.List):
+    if isinstance(value, ast.List):
+        # A list is never a valid exception type at matching time (TypeError),
+        # even though it is ordered like a tuple: invalid, and tuple-shaped so
+        # a chained alias/element use stays fail-closed.
+        return False, True
+    if isinstance(value, ast.Tuple):
         ok = True
         for elt in value.elts:
             if isinstance(elt, ast.Tuple):
@@ -1316,6 +1321,21 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
                 bindings.extend(_assignment_bindings(node.target, node.value))
         elif isinstance(node, ast.NamedExpr):
             bindings.extend(_assignment_bindings(node.target, node.value))
+        elif isinstance(node, ast.AugAssign | ast.For | ast.AsyncFor):
+            bindings.extend(
+                (n, None) for n in _assignment_target_names(node.target))
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    bindings.extend(
+                        (n, None)
+                        for n in _assignment_target_names(item.optional_vars))
+        elif isinstance(node, ast.comprehension):
+            bindings.extend(
+                (n, None) for n in _assignment_target_names(node.target))
+        elif (isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar)
+              and node.name):
+            bindings.append((node.name, None))
 
     # MONOTONIC fixed point: each name's canonical set only GROWS (and the
     # shape sets only ever ADD members), so a rename cycle or alternating
@@ -1335,6 +1355,12 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
                 merged = aliases.get(name, frozenset()) | resolved
                 if aliases.get(name) != merged:
                     aliases[name] = merged
+                    changed = True
+                # Unknown shape may be a flat tuple: as a tuple ELEMENT
+                # (`except (R,)`) it would nest and be a TypeError, so it must
+                # not arm a tuple clause. Direct `except R: raise` stays valid.
+                if name not in aliases.tuple_aliases:
+                    aliases.tuple_aliases.add(name)
                     changed = True
                 continue
             resolved = frozenset(_expr_canonical_names(value, aliases) & known)
@@ -2405,6 +2431,13 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         ("walrus", "(Refused := DirectCacheWriteRefused)\n", "Refused"),
         ("attr-assign", "E = object(); E.REFUSALS = (CoordinationUnavailable, "
                         "DirectCacheWriteRefused)\n", "E.REFUSALS"),
+        ("aug-assign", "R = (); R += (CoordinationUnavailable, "
+                       "DirectCacheWriteRefused)\n", "R"),
+        ("for-target", "for R in (CoordinationUnavailable, "
+                       "DirectCacheWriteRefused): pass\n", "R"),
+        ("with-target", "with ctx() as R: pass\n", "R"),
+        ("comprehension", "[R for R in (CoordinationUnavailable, "
+                          "DirectCacheWriteRefused)]\n", "R"),
     ):
         source = (
             "def _run(proj, cypher): pass\n"
@@ -2422,6 +2455,36 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         armed_source = source.replace("        pass\n", "        raise\n", 1)
         assert _swallowing_write_path_handlers(ast.parse(armed_source))[0] == [], \
             label
+
+    # An opaque alias used as a TUPLE ELEMENT (`except (R,)`) is a nested
+    # tuple at runtime, so it must not arm — while the direct `except R: raise`
+    # positive control above stays accepted.
+    opaque_tuple_element = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "R = tuple([CoordinationUnavailable, DirectCacheWriteRefused])\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except (R,):\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(opaque_tuple_element)[0] == [
+        "caller:6"]
+
+    # A LIST RHS is never a valid exception type at matching time (TypeError):
+    # it must not arm, whether used directly or through a chain.
+    list_rhs = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "R = [CoordinationUnavailable, DirectCacheWriteRefused]\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except R:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(list_rhs)[0] == ["caller:6"]
 
     # Alternating aliases must CONVERGE (union-only fixed point); a
     # last-write-wins loop would spin forever and hang CI instead of failing.
