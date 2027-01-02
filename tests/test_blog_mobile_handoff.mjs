@@ -209,11 +209,13 @@ console.log("article route renders the handoff CTA with request UTMs");
   assert(decodedBody.includes("ref=mobile_handoff"), "SSR mailto body carries ref=mobile_handoff");
   assert(!decodedBody.includes("evil"), "unknown request params are not carried");
   assert(!/<script/i.test(handoffBlock), "no inline script is emitted inside the handoff CTA");
-  // The article's script allowlist is unchanged (consent.js, blog-config, blog.js, JSON-LD).
+  // The article's script allowlist (consent.js, utm-forward.js from #18056,
+  // blog-config, blog.js, JSON-LD) — any extra script is an unexpected addition.
   const scriptTags = [...article.matchAll(/<script([^>]*)>/gi)].map((m) => m[1]);
   for (const attrs of scriptTags) {
     assert(
       attrs.includes('src="/consent.js"') ||
+        attrs.includes('src="/assets/utm-forward.js"') ||
         attrs.includes('src="/blog/blog.js"') ||
         attrs.includes('id="blog-config"') ||
         attrs.includes('type="application/ld+json"'),
