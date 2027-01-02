@@ -1525,7 +1525,11 @@ def _workflow_paths(root: Path | None = None) -> list[Path]:
 
 
 def _jobs(path: Path) -> list[tuple[str, list[str]]]:
-    """(job name, its lines) for every job in a workflow file.
+    return [(name, body) for name, body, _ in _jobs_with_runs(path)]
+
+
+def _jobs_with_runs(path: Path) -> list[tuple[str, list[str], list[str]]]:
+    """Keep each job's decoded scripts separate from its augmented hazard scan lines.
 
     Each `run:` value AS YAML RESOLVED IT is ADDED to its job's body and never substituted for
     the physical lines: the scan is allowed to see more, never less, and the physical lines are
@@ -1555,6 +1559,7 @@ def _jobs(path: Path) -> list[tuple[str, list[str]]]:
                     for folded in value.splitlines()
                     if folded.strip() and folded.strip() not in present
                 ],
+                runs,
             )
         )
     return out
@@ -2087,45 +2092,54 @@ def _gh_hazards(body: list[str], scripts: frozenset[str]) -> list[str]:
     return hits
 
 
-_RUN_VALUE_RE = re.compile(r"^(?:        |      - )run:[ \t]+(.*)$")
 _CONTRACT_COMMAND_RE = re.compile(
-    r"^(?:bash )?\.github/scripts/" + re.escape(CONTRACT_STEP) + r"(?=$|[\s;&|<>()])"
+    r"^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S*|env|command|exec|!)[ \t]+)*"
+    r"(?:(?:/usr/bin/|/bin/)?(?:ba)?sh[ \t]+)?\.github/scripts/"
+    + re.escape(CONTRACT_STEP)
+    + r"(?=$|[\s<>])"
 )
-_BLOCK_RUN_RE = re.compile(r"^[|>](?:[1-9][+-]?|[+-][1-9]?)?(?:\s+#.*)?\s*$")
 
 
-def _has_contract_step_command(body: list[str]) -> bool:
-    """Recognize jobs attempting the contract, including defused steps."""
-    for at, line in enumerate(body):
-        match = _RUN_VALUE_RE.match(line)
-        if not match:
-            continue
-        value = match.group(1)
-        if _BLOCK_RUN_RE.fullmatch(value):
-            run_indent = line.index("run:")
-            _, end = _step_bounds(body, at)
-            for block_line in body[at + 1:end]:
-                command = block_line.lstrip()
-                if not command:
-                    continue
-                if len(block_line) - len(command) <= run_indent:
-                    break
-                if _CONTRACT_COMMAND_RE.match(command):
-                    return True
-            continue
-        if value.startswith(('"', "'")):
-            try:
-                value = yaml.safe_load(value)
-            except yaml.YAMLError:
-                continue
-            if isinstance(value, str) and any(
-                _CONTRACT_COMMAND_RE.match(command.lstrip()) for command in value.splitlines()
-            ):
-                return True
-            continue
-        if _CONTRACT_COMMAND_RE.match(value):
-            return True
-    return False
+def _shell_command_segments(script: str) -> list[str]:
+    """Keep command boundaries while masking quoted and escaped argument text."""
+    segments = []
+    buffer: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(script):
+        char = script[i]
+        i += 1
+        if char == "\\" and quote != "'" and i < len(script):
+            if script[i] != "\n":
+                buffer.append("_")
+            i += 1
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+            buffer.append("_")
+        elif char == "#" and (not buffer or buffer[-1].isspace()):
+            end = script.find("\n", i)
+            i = len(script) if end == -1 else end
+        elif char in "\n;&|()":
+            if buffer:
+                segments.append("".join(buffer).strip())
+                buffer.clear()
+        else:
+            buffer.append(char)
+    if buffer:
+        segments.append("".join(buffer).strip())
+    return segments
+
+
+def _has_contract_step_command(runs: list[str]) -> bool:
+    """Scan complete YAML scalars, including attempts in defused steps."""
+    return any(
+        _CONTRACT_COMMAND_RE.match(segment)
+        for script in runs
+        for segment in _shell_command_segments(script)
+    )
 
 
 def _undeclared_gh_jobs(
@@ -2137,7 +2151,7 @@ def _undeclared_gh_jobs(
     """Return pool-eligible jobs whose gh use lacks a registry declaration."""
     undeclared: list[str] = []
     for path in _workflow_paths(workflows):
-        for job, body in _jobs(path):
+        for job, body, runs in _jobs_with_runs(path):
             text = "\n".join(body)
             if not _poolable_label(text):
                 continue
@@ -2145,7 +2159,7 @@ def _undeclared_gh_jobs(
                 continue
             # A contract step can be the only evidence of gh use when the helper
             # scan cannot follow a job's call path.
-            if not (_has_contract_step_command(body) or _gh_hazards(body, scripts)):
+            if not (_has_contract_step_command(runs) or _gh_hazards(body, scripts)):
                 continue
             undeclared.append(f"{path.name}::{job}")
     return undeclared
@@ -2264,6 +2278,22 @@ def test_contract_step_requires_a_standalone_command(suffix, valid):
         ('      - run: "{command} || true"', True),
         ("      - run: '{command} || true'", True),
         ("      - run: |\n          set +e\n          {command}", True),
+        ('      - run: "{command}\n          || true"', True),
+        ("      - run: '{command}\n          || true'", True),
+        ("      - run: set +e; {command} || true", True),
+        ("      - run: true && {command}", True),
+        ("      - run: false || {command}", True),
+        ("      - run: ({command})", True),
+        ("      - run: FOO=1 {command}", True),
+        ("      - run: env FOO=1 {command}", True),
+        ("      - run: ' ! command {command}'", True),
+        ("      - run: echo hi | exec {command}", True),
+        ("      - run: |\n          true & \\\n          {command}", True),
+        ('      - run: echo "set +e; {command}"', False),
+        ('      - run: echo "set +e; {command} || true"', False),
+        ("      - run: echo 'hi; {command} || true'", False),
+        ("      - run: |\n          # {command}\n          echo hi", False),
+        ("      - run: |\n          echo hi # hidden; {command}", False),
         ("      - name: disabled\n        # run: {command}", False),
         ('      - run: echo "{command}"', False),
     ],
