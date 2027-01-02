@@ -1805,7 +1805,13 @@ def add_drift_evidence(entity_id: str, stance: str, text: str,
     sdk = _sdk()
     try:
         res = m._safe(
-            m._quota_gated(sdk.add_drift_evidence, "points", abuse_weight=1),
+            # Fail-closed (#13829): mixes Source registration, evidence Point
+            # creation and two edge writes across multiple SDK paths, not a
+            # single proven record-first chokepoint.
+            m._quota_gated(
+                sdk.add_drift_evidence, "points", abuse_weight=1,
+                truth_carried=False,
+            ),
             entity_id, stance=stance, text=text, source_url=source_url,
             source_kind=source_kind, tier=tier, observed_at=observed_at,
         )
@@ -1853,7 +1859,11 @@ def merge_entities(candidate_id: str, action: str = "merge",
     sdk = _sdk()
     try:
         res = m._safe(
-            m._quota_gated(sdk.merge_entities, "points"),
+            # Fail-closed (#13829): multi-node merge + provenance/repointing
+            # maintenance, not a single record-first door.
+            m._quota_gated(
+                sdk.merge_entities, "points", truth_carried=False,
+            ),
             candidate_id, action=action, target_id=target_id,
         )
         return res if _is_safe_error(res) else _strip_payload(res)
@@ -1925,7 +1935,11 @@ def confirm_or_snooze_attention(item_id: str, action: str = "confirm",
     try:
         graph_id, hosted = _workspace_location()
         res = m._safe(
-            m._quota_gated(sdk.confirm_or_snooze_attention, "points"),
+            # Fail-closed (#13829): Clarify queue + optional provider callback,
+            # not a single record-first journal door.
+            m._quota_gated(
+                sdk.confirm_or_snooze_attention, "points", truth_carried=False,
+            ),
             item_id, action=action, days=days, target_id=target_id,
             graph_id=graph_id, hosted=hosted,
         )
