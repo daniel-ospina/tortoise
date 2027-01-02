@@ -1589,6 +1589,45 @@ def test_bm25_source_tier_before_scoring(monkeypatch, search_sdk, sibling, eligi
     ]
 
 
+@pytest.mark.parametrize("url", ["shared", "distinct"])
+@pytest.mark.parametrize("eligibility", ["kind", "concept", "both"])
+def test_bm25_document_kind_before_scoring(monkeypatch, search_sdk, url, eligibility):
+    monkeypatch.setenv("TORTOISE_BM25_LEXICAL", "1")
+    monkeypatch.setenv("TORTOISE_RECORD_TEXT_LEG", "0")
+    kind = "note" if eligibility == "concept" else "guide"
+    wanted = dict(source_row("wanted", "document", "Ridge maple forest", "shared"), documentKind=kind)
+    if eligibility != "kind":
+        wanted["genreConceptId"] = "custom"
+        monkeypatch.setattr(
+            search_sdk, "_resolve_filter_kind_concept_ids", lambda *a, **kw: ["custom"])
+    other = dict(source_row("other", "document", "Ridge ridge ridge", url), documentKind="note")
+    graph = search_sdk._get_proj().g
+    rankings = []
+    rank = search_engine.run_bm25_query
+
+    def capture(*args, **kwargs):
+        assert kwargs["limit"] == 1
+        result = rank(*args, **kwargs)
+        rankings.append(result.copy())
+        return result
+
+    monkeypatch.setattr(search_engine, "run_bm25_query", capture)
+
+    def search_after_adding(row):
+        graph._query("CREATE (s:Source) SET s=$row", {"row": row})
+        search_sdk._mark_cache_skipped_write()
+        hits = search_sdk._tortoise_fts_query(
+            "ridge", entity_type="document", kind="guide", limit=1, pool_size=1, _lexical_only=True)
+        return [(h["id"], h["content"], h["point_kind"]) for h in hits]
+
+    control = search_after_adding(wanted)
+    assert control == [("shared", wanted["title"], kind)]
+    assert rankings[0][0][0] == "wanted" and rankings[0][0][1] > 0
+    hits = search_after_adding(other)
+    assert rankings[1] == rankings[0]
+    assert hits == control
+
+
 @pytest.mark.parametrize("pool_size", [2, None], ids=["small", "default"])
 def test_promoted_source_survives_full_bm25_window(monkeypatch, source_store, pool_size):
     from tortoise.retrieval import DEFAULT_POOL_SIZE
