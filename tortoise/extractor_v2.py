@@ -495,6 +495,20 @@ DOCUMENT_EXTRACTION_POLICY = (
     "non-compliance fact as `NAND` or `MITIGATES` (an actor/vendor failing "
     "to satisfy a requirement or SLA records non-compliance without refuting "
     "the requirement itself).\n"
+    "- PRODUCT IDENTITY & COMMERCIAL TERMS: emit ONE `product-strategy:product` "
+    "per whole offering the company sells. A pricing tier or plan (Free, Pro, "
+    "Starter, Personal, Business), add-on bundle, deployment variant (Hosted/Cloud), "
+    "release version (X 4 / v5), marketing tagline, or a legal defined-term alias "
+    "(\"the Service\") is NOT a separate product. Record prices, tiers, and "
+    "billing terms as `statement` points about the product (with exact quotes and "
+    "numbers); never mint them as product entities. Keep two genuinely distinct "
+    "products distinct even if they share a plan label (each price point attaches "
+    "to the product it names or describes, never to the shared tier label).\n"
+    "- VALUE PROPOSITIONS: when the excerpt states why a customer segment should "
+    "choose a product over alternatives (the outcome it delivers), emit a "
+    "`product-strategy:valueProposition` entity carrying that concise statement, "
+    "with a `statement` point quoting the source verbatim, and link it to the "
+    "product with the declared `realises` relation (`product -> valueProposition`).\n"
     "- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: emit declared core or pack "
     "relations ONLY when the excerpt explicitly asserts a relationship between "
     "two emitted entities (never for mere co-mention, discussion, or single-"
@@ -504,7 +518,14 @@ DOCUMENT_EXTRACTION_POLICY = (
     "`Entity -> Subject`, NEVER `Subject -> Entity`; `participatesIn`: "
     "`Subject -> Event`; containment & organisational membership: "
     "`container/group -> part/member` via `hasPart` — preferring any declared "
-    "pack containment predicate instead of adding a duplicate generic `hasPart`)."
+    "pack containment predicate instead of adding a duplicate generic `hasPart`). "
+    "For a company and its own product emit `product -[:ownedBy]-> organization` "
+    "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
+    "`organization -[:produces]-> product`; a product's target segment is "
+    "`product -[:targets]-> customerSegment` and a feature addressing a segment "
+    "is `feature -[:addresses]-> customerSegment`, NEVER "
+    "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
+    "are refused at write time — preserve the fact as a statement point instead)."
 )
 
 
@@ -512,7 +533,7 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
     """Return document-mode extraction policy respecting ``core_only`` gating."""
     if not core_only:
         return DOCUMENT_EXTRACTION_POLICY
-    return (
+    policy = (
         DOCUMENT_EXTRACTION_POLICY.replace(
             "SUBJECTS, OBJECTS, or PACK KINDS in the master list above",
             "SUBJECTS or OBJECTS in the master list above",
@@ -524,6 +545,21 @@ def _document_extraction_policy(*, core_only: bool = False) -> str:
             "and emit `\"unclassified\"` for domain-specific kinds outside core",
         )
     )
+    ownership_suffix = (
+        " For a company and its own product emit `product -[:ownedBy]-> organization` "
+        "(`fromKind: product-strategy:product`, `toKind: Subject`), NEVER "
+        "`organization -[:produces]-> product`; a product's target segment is "
+        "`product -[:targets]-> customerSegment` and a feature addressing a segment "
+        "is `feature -[:addresses]-> customerSegment`, NEVER "
+        "`organization -[:serves]-> customer/customerSegment` (undeclared kind pairs "
+        "are refused at write time — preserve the fact as a statement point instead)."
+    )
+    policy = policy.replace(ownership_suffix, "")
+    start = policy.find("- PRODUCT IDENTITY & COMMERCIAL TERMS: ")
+    end = policy.find("- EXPLICIT RELATIONS & ONTOLOGY §3.6 DIRECTION: ")
+    if start != -1 and end != -1 and start < end:
+        policy = policy[:start] + policy[end:]
+    return policy
 
 # #2453 companion (renders with ANTI_ROUTINE_EXCLUSION at the SAME
 # high-weight slot): the master-list carve-out alone was too weak for the
@@ -1342,9 +1378,10 @@ def _needs_gloss(kind: str, desc: str) -> bool:
     low = d.lower()
     if any(m in low for m in ("not", "uncertain", "≡", "link:", "never", "only")):
         return True
-    if len(d.split()) > 6:  # longer descriptions carry real semantics  # noqa: SIM103
-        return True
-    return False
+    # Six or more words carry real semantics: product-strategy:product's
+    # "A marketable offering the company sells" is 6 words and its boundary
+    # (against pricing tiers and variants) must reach the compact prompt (#17068).
+    return len(d.split()) >= 6
 
 
 def _select_pack_kinds(story: str | None, pack_kinds: dict,
@@ -18978,6 +19015,7 @@ def _parse_mitigates_target(op: Mapping) -> tuple[str | None, str, str, str | No
 def _resolve_dispatch_supersessions(payload_points: list, pairs,
                                     seen: set, warnings: list,
                                     aliases: Mapping[str, str] | None = None,
+                                    prior_ids: set[str] | None = None,
                                     ) -> list[dict]:
     """Turn the dispatch's CONTENT-keyed state-change pairs into CORRECTS records.
 
@@ -19015,6 +19053,12 @@ def _resolve_dispatch_supersessions(payload_points: list, pairs,
         old_c = _norm(str(pair.get("superseded_content") or "")[: _MAX_CONTENT])
         new_c = _norm(str(pair.get("supersedes_by_content") or "")[: _MAX_CONTENT])
         old, new = by_content.get(old_c, ""), by_content.get(new_c, "")
+        if not old:
+            # #15628: a cross-capture replacement's older side is an already-stored
+            # prior, resolved by its id rather than by content matching.
+            _prior_id = str(pair.get("superseded_prior_id") or "").strip()
+            if _prior_id and (prior_ids is None or _prior_id in prior_ids):
+                old = _prior_id
         if not old or not new or old == new:
             warnings.append(
                 "connection dispatch: a state-change pair could not be resolved to "
@@ -20924,6 +20968,15 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
     for _alias, _apid in _retained_aliases.items():
         if _apid and _apid in _payload_id_by_norm.values():
             _payload_id_by_norm.setdefault(_alias, _apid)
+    _search_prior_map = search if isinstance(search, Mapping) else {}
+    _prior_by_id: dict[str, dict] = {}
+    for _psec in ("points", "events"):
+        for _prow in _search_prior_map.get(_psec) or ():
+            if not isinstance(_prow, Mapping):
+                continue
+            _pid_s = str(_prow.get("id") or "").strip()
+            if _pid_s:
+                _prior_by_id.setdefault(_pid_s, _prow)
     _valid_supersede_pairs: list[dict] = []
     for _pair in embed_list.get("supersede_pairs") or ():
         if not isinstance(_pair, Mapping):
@@ -20931,6 +20984,45 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             continue
         _old_c = _norm(str(_pair.get("superseded_content") or "")[: _MAX_CONTENT])
         _new_c = _norm(str(_pair.get("supersedes_by_content") or "")[: _MAX_CONTENT])
+        _prior_side_id = str(_pair.get("superseded_prior_id") or "").strip()
+        _prior_side = _prior_by_id.get(_prior_side_id) if _prior_side_id else None
+        if _prior_side is not None:
+            # #15628: explicit same-source replacement of an already-stored prior.
+            # Different/one-sided sources never replace (Guard 5 downgraded them to a
+            # contradiction before this wire); here the provenance is re-checked against
+            # the prior's own enriched source, and a refusal becomes competing evidence.
+            _prior_text = str(_prior_side.get("content") or "")
+            _new_text = str(_pair.get("supersedes_by_content") or "")
+            if _repeats_prior_value(_new_text, _prior_text):
+                warnings.append(
+                    "connection dispatch: a cross-capture state-change pair "
+                    "repeats the prior's own value — skipped (a repeat is not an "
+                    "explicit reversal)")
+                continue
+            _new_src = _point_source_by_norm.get(_new_c, "")
+            if not _same_origin_source(
+                    _new_src, _prior_side,
+                    multi_source=bool(embed_list.get("_multi_source"))):
+                _osrc = _party_source_identities(_prior_side)
+                _nsrc = _party_source_identities(_new_src)
+                warnings.append(
+                    "connection dispatch: cross-capture state-change pair across "
+                    f"different sources ({sorted(_osrc)} vs {sorted(_nsrc)}) — "
+                    "supersession refused (#14924); competing evidence kept")
+                _new_id = _payload_id_by_norm.get(_new_c, "")
+                if _new_id and _new_id != _prior_side_id:
+                    _refused_supersede_conflicts.append((_new_id, _prior_side_id))
+                continue
+            _valid_supersede_pairs.append(_pair)
+            continue
+        if _prior_side_id:
+            # A cross-capture pair whose prior id did not resolve to a retrieved row
+            # must not fall through to same-capture content resolution.
+            warnings.append(
+                "connection dispatch: cross-capture state-change pair named "
+                f"unresolved prior id {_prior_side_id[:40]!r} — supersession "
+                "refused; no supersession record was written")
+            continue
         if _repeats_prior_value(
                 str(_pair.get("supersedes_by_content") or ""),
                 str(_pair.get("superseded_content") or "")):
@@ -20956,7 +21048,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         _valid_supersede_pairs.append(_pair)
     supersessions.extend(_resolve_dispatch_supersessions(
         payload_points, _valid_supersede_pairs,
-        pt_record_pairs, warnings, aliases=_retained_aliases))
+        pt_record_pairs, warnings, aliases=_retained_aliases,
+        prior_ids=set(_prior_by_id) if _prior_by_id else None))
 
     # ── operators (dependency order 4) — TWO-PASS ─────────────────────────
     # Pass 1 emits IMPL/NAND and collects the emitted edges; pass 2 processes
@@ -20972,6 +21065,18 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         _etext = str(_ex.get("content") or "")
         if _eid and _etext:
             prior_event_ids.setdefault(_norm(_etext), _eid)
+    # #15628: ids of already-stored PRIOR points/events. The mint-before-wire
+    # pre-pass below must not MATERIALIZE a prior id (or a prior content it already
+    # recognises) as a brand-new statement Point — a cross-capture NAND names the
+    # prior by its resolved id, and the write leg wires that id into a conflict
+    # instead of re-creating the prior row.
+    _prior_graph_ids: set[str] = set()
+    for _prior_section in ("points", "events"):
+        for _prior_row in _search_prior_map.get(_prior_section) or ():
+            if isinstance(_prior_row, Mapping):
+                _prior_id_s = str(_prior_row.get("id") or "").strip()
+                if _prior_id_s:
+                    _prior_graph_ids.add(_prior_id_s)
 
     def _resolve(ref: str) -> str:
         # BOTH key forms of BOTH maps (#10997 review 7-8, P1): `point_ids` holds the
@@ -21468,12 +21573,20 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         for _side in ("src", "dst"):
             _ref = str(_op.get(_side, "") or "")
             if _ref and not _resolve(_ref):
+                if _ref.strip() in _prior_graph_ids:
+                    # #15628: a resolved prior id is ALREADY a graph row — never
+                    # mint it as a new statement Point. The operator pass below
+                    # resolves it through `_resolve_point_supersede` and records
+                    # competing evidence.
+                    continue
                 _mint_endpoint(_ref, f"{_op_type} {_side}", _op)
         if _op_type == "MITIGATES":
             _explicit_mech, _t_src, _t_dst, _parse_warn = _parse_mitigates_target(_op)
             if _parse_warn is None:
                 for _side, _ref in (("src", _t_src), ("dst", _t_dst)):
                     if _ref and not _resolve(_ref):
+                        if _ref.strip() in _prior_graph_ids:
+                            continue
                         _mint_endpoint(_ref, f"MITIGATES target_edge {_side}", _op)
 
     # source-turn map over the emitted payload points — the NAND-direction
@@ -21632,11 +21745,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         str(p.get("id") or "") for p in payload_points
         if str(p.get("id") or "") not in _minted_point_ids}
     _written_point_ids.discard("")
-    _prior_graph_ids: set[str] = {
-        str(r.get("id") or "").strip()
-        for r in (search or {}).get("points") or []
-        if isinstance(r, dict) and str(r.get("id") or "").strip()
-    }
 
     for op in _all_ops:
         if not isinstance(op, dict):
@@ -26753,7 +26861,14 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
             _cd = dispatch_connections(
                 complete_list, decider=_s3_decider, escalate=_s3_escalate,
                 store_entities=_store_parents or None,
-                source_turns=_source_turns, stage1=_s3_stage1)
+                source_turns=_source_turns, stage1=_s3_stage1,
+                # #15628: the retrieved PRIOR union is handed to the dispatch as a
+                # READ-ONLY cross-capture candidate source (bounded inside it). Prior
+                # rows stay out of the creation batch; a conflict wires by prior id.
+                priors={
+                    "points": (search or {}).get("points") or (),
+                    "events": (search or {}).get("events") or (),
+                })
             if _s3_escalate_stats:
                 _cd_stats = _cd.setdefault("stats", {})
                 _cd_stats["cost_usd"] = (

@@ -41,6 +41,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Future
 from contextvars import ContextVar
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
@@ -268,6 +269,9 @@ from .projection import _graph_metadata_write_scope
 # must state what the store will HOLD — the transport model lives in the
 # projection package (one home), not in a second copy at this call site.
 from .projection import _stored_prop_value, _UNSTORED
+from .projection.edges import (
+    SUPERSEDE_STRUCTURAL_RELS as _EDGES_SUPERSEDE_STRUCTURAL_RELS,
+)
 from .projection.entities import (  # #3998: the declared :Source surface
     # #16965: publishable label set, one declaration for every Point/read leg
     PUBLISHABLE_PAYLOAD_LABELS,
@@ -1228,20 +1232,20 @@ _ID_RESOLVABLE_TYPES = "['string', 'integer', 'float', 'boolean']"
 # live.TERMINAL_EXCLUDED_STATUSES = TERMINAL_STATUS_VALUES | {deprecated}.
 STALE_TERMINAL_STATUSES = TERMINAL_EXCLUDED_STATUSES
 
-# The structural rels `supersede_point` transfers in its 2b leg (#122). Single
-# source of truth for the WRITER and for every mirror of it: the MCP dry-run
-# preview imports this name rather than re-listing the rels, so a rel added to
-# (or dropped from) the transfer cannot drift out of the preview. A superset of
-# `projection.edges.STRUCTURAL_REL_LABELS` (which carries only the
-# snapshot-derivable subset): `aboutAction` (Action dissolved in Ontology v3.0)
-# and `wasDerivedFrom` (A10 raw family) transfer but are never snapshot-recreated
-# — their repoint descriptor is keyed by the target's OWN `id` (or its `url`
-# for a `:Source`) under the label the transfer observed
-# (`projection.edges.ID_ADDRESSED_STRUCTURAL_RELS`, #9836), not by a natural key.
-SUPERSEDE_STRUCTURAL_RELS = (
-    'aboutSubject', 'aboutObject', 'aboutAction', 'aboutEvent',
-    'aboutPoint', 'aboutDocument', 'extractedFrom', 'wasDerivedFrom',
-)
+# The structural rels `supersede_point` transfers in its 2b leg (#122, #18001).
+# ONE source of truth: `projection.edges.SUPERSEDE_STRUCTURAL_RELS` — the
+# declared structural predicate vocabulary minus the three documented
+# non-transferable contracts (`related`, `tests`, `hasMember`). The MCP dry-run
+# preview and every replay leg read this same name/set, so a declared predicate
+# cannot silently fall out of the transfer (or out of replay) again.
+SUPERSEDE_STRUCTURAL_RELS = _EDGES_SUPERSEDE_STRUCTURAL_RELS
+
+#: Bounds for the record->cache repair `_hydrate_supersede_cache` runs before a
+#: supersede on a record-armed deployment. The neighbour cap matches the
+#: decision-neighbourhood bound; a truncated read refuses the supersede before
+#: any mutation rather than moving a partial edge set.
+_SUPERSEDE_HYDRATE_MAX_NEIGHBORS = 20_000
+_SUPERSEDE_HYDRATE_TIMEOUT_S = 5.0
 
 # Epic #902 W4 A0 — single-source valid-value sets for ingest() (consumed by
 # the SDK validation AND the MCP pre-validation so the two layers cannot
@@ -5286,6 +5290,74 @@ def _session_success_retries(sdk, session_record):
     yield pending_record
 
 
+_CAPTURE_ACK_PREP_MAX_WORKERS = 4
+# A primary-write failure returns before a parked embed finishes, so an
+# unbounded per-call thread could outlive the 4-worker capture-write pool.
+# Each live helper holds one permit until it actually exits.
+_CAPTURE_ACK_PREP_PERMITS = threading.BoundedSemaphore(_CAPTURE_ACK_PREP_MAX_WORKERS)
+
+
+def _start_capture_ack_prep(fn):
+    """Run one capture ACK turn-prep pass on a per-call daemon thread (#17817).
+
+    When a prep permit is free, the helper overlaps the required durable
+    writes; when all permits are in use, returns None so the caller writes the
+    Session first and runs the prep inline after the MERGE — durable writes
+    never wait on a saturated prep lane. The permit caps live helpers even
+    when a primary write fails and returns before a parked helper finishes.
+    The context is copied so the `background_capture` embed-lane classification
+    survives on the helper, and the live-write authorization the door's
+    decorator opened is stripped: the prep only scrubs/embeds (reads + external
+    HTTP), never a graph write.
+    """
+    prep = Future()
+    ctx = contextvars.copy_context()
+    try:
+        from .projection import _CACHE_WRITE_AUTHORIZED
+
+        ctx.run(_CACHE_WRITE_AUTHORIZED.set, None)
+    except Exception:  # pragma: no cover - projection always exports it
+        pass
+
+    def _run() -> None:
+        try:
+            if not prep.set_running_or_notify_cancel():
+                return
+            try:
+                result = ctx.run(fn)
+            except BaseException as exc:
+                prep.set_exception(exc)
+            else:
+                prep.set_result(result)
+        finally:
+            _CAPTURE_ACK_PREP_PERMITS.release()
+
+    if not _CAPTURE_ACK_PREP_PERMITS.acquire(blocking=False):
+        return None
+    try:
+        threading.Thread(
+            target=_run, name="capture-ack-prep", daemon=True).start()
+    except BaseException:
+        _CAPTURE_ACK_PREP_PERMITS.release()
+        raise
+    return prep
+
+
+def _discard_capture_ack_prep(prep):
+    if prep is None or prep.cancel():
+        return
+
+    def _log_failure(done):
+        if (error := done.exception()) is not None:
+            _logger.warning(
+                "capture ACK prep failed while a primary capture error was "
+                "already propagating: %r", error)
+
+    # A running embedder owns its timeout. Report any late error without
+    # holding the capture-write worker on the failed request.
+    prep.add_done_callback(_log_failure)
+
+
 @_declares_live_write_lane("_write_session_and_turns")
 def _write_session_and_turns(
     proj,
@@ -5699,16 +5771,41 @@ def _write_session_and_turns(
     repair_success = session_record.get("capture_ok") is True
     confirm_session = cache_fold_denial is not None or deferred_lane is not None or repair_success
     session_sink = [] if confirm_session else None
-    sdk._emit_event("SessionRecorded", record_sink=session_sink, **session_record)
-    if repair_success and (not session_sink or not _capture_record_landed(session_sink[0])):
-        for retry in _session_success_retries(sdk, session_record):
-            session_sink = []
-            sdk._emit_event("SessionRecorded", record_sink=session_sink, **retry)
-            if session_sink and _capture_record_landed(session_sink[0]):
-                # If every write fails, the graph and trailing counter still
-                # need the original completion, including its diagnostic.
-                session_record = retry
-                break
+    # #17817 (Slice 3): the turn-text prep (scrub -> optional enrich -> embed)
+    # does not depend on the Session record append or the :Session graph MERGE,
+    # and both of those are network/DB waits on this worker. Start the prep on
+    # a per-call thread so it overlaps them; if the prep lane is saturated the
+    # helper is skipped and the prep runs inline after the MERGE below.
+    _ack_prep = None
+    if enrich_fn is None and (texts_and_counts is None or embed_fn is not None):
+        def _prepare_turn_prep():
+            if texts_and_counts is None:
+                t_texts, t_counts = _capture_turn_texts_with_redactions(turns)
+            else:
+                t_texts, t_counts = texts_and_counts
+            if embed_fn is not None:
+                embs = embed_fn(t_texts)
+            elif turn_embs is not None:
+                embs = turn_embs
+            else:
+                embs = [None] * len(t_texts)
+            return t_texts, t_counts, None, embs
+
+        _ack_prep = _start_capture_ack_prep(_prepare_turn_prep)
+    try:
+        sdk._emit_event("SessionRecorded", record_sink=session_sink, **session_record)
+        if repair_success and (not session_sink or not _capture_record_landed(session_sink[0])):
+            for retry in _session_success_retries(sdk, session_record):
+                session_sink = []
+                sdk._emit_event("SessionRecorded", record_sink=session_sink, **retry)
+                if session_sink and _capture_record_landed(session_sink[0]):
+                    # If every write fails, the graph and trailing counter still
+                    # need the original completion, including its diagnostic.
+                    session_record = retry
+                    break
+    except BaseException:
+        _discard_capture_ack_prep(_ack_prep)
+        raise
     # #7405 (audit G8): the `:Session` MERGE rides the bounded write retry.
     # Before this a rebuild's per-query abort raised out of this writer BEFORE
     # the turn store below, so the capture lost the whole session — row and
@@ -5775,7 +5872,11 @@ def _write_session_and_turns(
     repair_session = session_sink is not None and (
         not session_sink or not _capture_record_landed(session_sink[0]))
     if cache_fold_denial is None or repair_session:
-        merge_session()
+        try:
+            merge_session()
+        except BaseException:
+            _discard_capture_ack_prep(_ack_prep)
+            raise
 
     # The stored text is the WRITER'S OWN definition (#4911's scrubber runs
     # there), and the vector is derived from it, so the two cannot describe
@@ -5783,44 +5884,49 @@ def _write_session_and_turns(
     # a caller that has already computed the pair. NO caller passes it today —
     # the sync SDK lane and the hosted lane both take the recompute branch below
     # — so that branch is the live path for every caller.
-    if texts_and_counts is None:
-        turn_texts, redaction_counts = _capture_turn_texts_with_redactions(turns)
+    if _ack_prep is not None:
+        turn_texts, redaction_counts, embedding_texts, turn_embs = (
+            _ack_prep.result())
     else:
-        turn_texts, redaction_counts = texts_and_counts
-    # #8488 scope 1: the text the vector describes. ``None`` (flag OFF, or an
-    # enrichment that returned nothing) means embed the raw stored text —
-    # byte-identical to pre-#8488. A list of the SAME length (flag ON) is the
-    # ``embeddingText``: embedded here, stored + journalled by
-    # ``_write_capture_turns``, and attested by ``stamp_journal_embedding``.
-    embedding_texts: list[str] | None = None
-    if enrich_fn is not None:
-        # Fail-soft at the SEAM too (review P2): this runs AFTER the caller's
-        # :Session MERGE, so an exception here would leave a committed Session
-        # with zero turns — the same after-the-write class `_write_capture_turns`
-        # guards its length check against. ``enrich_fn`` is caller-supplied and
-        # the module's stated posture is that enrichment is never fatal.
-        try:
-            _enriched = enrich_fn(turn_texts)
-        except Exception:  # noqa: BLE001, RUF100
-            _logger.warning(
-                "context enrichment failed — embedding the raw stored turn "
-                "text (#8488)", exc_info=True)
-            _enriched = None
-        if _enriched is not None and len(_enriched) == len(turn_texts):
-            embedding_texts = list(_enriched)
-        elif _enriched is not None:
-            # #8488 review round 2 (P2): ``None`` is the documented "the arm did
-            # not run" answer; only a non-None list of the wrong length is an
-            # anomaly.
-            _logger.warning(
-                "context enrichment returned %d rows for %d turns — embedding "
-                "the raw stored text instead (#8488)",
-                len(_enriched), len(turn_texts))
-    texts_to_embed = embedding_texts if embedding_texts is not None else turn_texts
-    if embed_fn is not None:
-        turn_embs = embed_fn(texts_to_embed)
-    elif turn_embs is None:
-        turn_embs = [None] * len(texts_to_embed)
+        if texts_and_counts is None:
+            turn_texts, redaction_counts = _capture_turn_texts_with_redactions(turns)
+        else:
+            turn_texts, redaction_counts = texts_and_counts
+        # #8488 scope 1: the text the vector describes. ``None`` (flag OFF, or an
+        # enrichment that returned nothing) means embed the raw stored text —
+        # byte-identical to pre-#8488. A list of the SAME length (flag ON) is the
+        # ``embeddingText``: embedded here, stored + journalled by
+        # ``_write_capture_turns``, and attested by ``stamp_journal_embedding``.
+        embedding_texts: list[str] | None = None
+        if enrich_fn is not None:
+            # Fail-soft at the SEAM too (review P2): this runs AFTER the caller's
+            # :Session MERGE, so an exception here would leave a committed Session
+            # with zero turns — the same after-the-write class `_write_capture_turns`
+            # guards its length check against. ``enrich_fn`` is caller-supplied and
+            # the module's stated posture is that enrichment is never fatal.
+            try:
+                _enriched = enrich_fn(turn_texts)
+            except Exception:  # noqa: BLE001, RUF100
+                _logger.warning(
+                    "context enrichment failed — embedding the raw stored turn "
+                    "text (#8488)", exc_info=True)
+                _enriched = None
+            if _enriched is not None and len(_enriched) == len(turn_texts):
+                embedding_texts = list(_enriched)
+            elif _enriched is not None:
+                # #8488 review round 2 (P2): ``None`` is the documented "the arm did
+                # not run" answer; only a non-None list of the wrong length is an
+                # anomaly.
+                _logger.warning(
+                    "context enrichment returned %d rows for %d turns — embedding "
+                    "the raw stored text instead (#8488)",
+                    len(_enriched), len(turn_texts))
+        texts_to_embed = (embedding_texts if embedding_texts is not None
+                          else turn_texts)
+        if embed_fn is not None:
+            turn_embs = embed_fn(texts_to_embed)
+        elif turn_embs is None:
+            turn_embs = [None] * len(texts_to_embed)
     prior_counts = []
     redacted_total = _write_capture_turns(
         proj, sdk, session_id, turns, now=now, turn_embs=turn_embs,
@@ -32620,6 +32726,8 @@ class TortoiseSDK:
         narrative_sink: list[str] | None = None,
         clip_content: bool = True,
         clip_role: bool = True,
+        document_title: str | None = None,
+        product_context: dict | None = None,
     ) -> tuple[list[dict], dict]:
         """v2 LLM extraction over a conversation (#1350) — the 5-stage
         pipeline for hosted/self-hosted capture, replacing the M2 two-stage
@@ -32991,6 +33099,39 @@ class TortoiseSDK:
                 "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
+        _document_products: list[str] = []
+        if is_document and isinstance(payload, dict):
+            from .product_identity import normalize_document_payload
+
+            _product_text = "\n".join(
+                str(m.get("content") or "")
+                for m in (conversation or ())
+                if isinstance(m, dict)
+            )
+            _scope = product_context if isinstance(product_context, dict) else {}
+            _before_relations = list(out.get("relations") or ())
+            payload, _normalized_relations, _product_analysis = (
+                normalize_document_payload(
+                    payload,
+                    text=_product_text,
+                    title=str(document_title or _scope.get("site_title") or ""),
+                    brand=str(_scope.get("site_title") or _scope.get("brand") or ""),
+                    source_url=str(document_source or ""),
+                    known_products=list(_scope.get("known_products") or ()),
+                    relations=_before_relations,
+                )
+            )
+            if _before_relations or _normalized_relations:
+                out["relations"] = _normalized_relations
+            if _product_analysis.warnings:
+                warnings.extend(_product_analysis.warnings)
+            from .product_identity import is_product_kind as _is_prod_kind
+
+            _document_products = [
+                str(ent.get("name"))
+                for ent in (payload.get("entities") or ())
+                if isinstance(ent, dict) and _is_prod_kind(ent.get("kind"))
+            ]
         # The commit payload truncates S1 at 4,000 characters. Check the full
         # text before releasing it to hosted capture, including the omitted tail.
         story = None
@@ -34511,7 +34652,8 @@ class TortoiseSDK:
                             (_sid, _info.get("kind") or None)]
                 relation_write = apply_relation_edges(
                     self, out.get("relations") or [], relation_endpoint_index,
-                    event_index=event_endpoint_index, warn=warnings.append)
+                    event_index=event_endpoint_index, warn=warnings.append,
+                    filter_undeclared_kinds=is_document)
                 for _rw_edge in (relation_write.get("edges") or []):
                     if (
                         isinstance(_rw_edge, dict)
@@ -34622,6 +34764,9 @@ class TortoiseSDK:
             "relation_grounding": out.get("relation_grounding") or {},
             # #16034: additive document-mode extraction surface.
             "entities_written": len(entity_index),
+            # #17068: product candidates that survived the product-identity
+            # pass even if the write door later held the entity.
+            "document_products": list(_document_products),
             # Ids this extraction MINTED (not adopted pre-existing holders),
             # so callers can scope cleanup to the ingest's own new nodes.
             "entity_ids": sorted(minted_entity_ids),
@@ -39764,6 +39909,143 @@ class TortoiseSDK:
             })
         return out
 
+    @staticmethod
+    def _raise_supersede_closure_error(
+        point_id: str, *, hydrated: bool, reason: str, resident: bool,
+        truncated: bool, successor: bool = False,
+    ) -> None:
+        if truncated:
+            raise ValueError(
+                f"supersede_point: {point_id!r} has more incident relations than "
+                f"the cache repair can materialise "
+                f"({_SUPERSEDE_HYDRATE_MAX_NEIGHBORS}); refusing rather than "
+                "transferring a partial edge set")
+        if successor:
+            if not hydrated or not resident:
+                raise ValueError(
+                    f"supersede_point: successor {point_id!r} is not resident in "
+                    f"the derived cache and could not be rehydrated from the "
+                    f"record ({reason}); refusing rather than "
+                    "destroying the transferred edges")
+            return
+        if not hydrated and (not resident or reason != "not_found"):
+            _why = (
+                "is not resident in the derived cache"
+                if not resident else
+                "is resident but its record edge closure could not be repaired"
+            )
+            raise ValueError(
+                f"supersede_point: {point_id!r} {_why} and could not be "
+                f"rehydrated from the record ({reason}); refusing "
+                "rather than losing its edges")
+
+    def _hydrate_supersede_cache(self, proj, old_id: str, new_id: str) -> None:
+        """Materialise a record-armed supersede's endpoints + moved edges (#18001).
+
+        On a record-armed deployment the hot cache is a partial projection: an
+        evicted point or an edge whose far endpoint is cold is absent from
+        FalkorDB while the record (`public.relation` / `public.point`) still
+        holds it. The 2a/2a-DIRECT/2b transfer legs enumerate the superseded
+        point's edges FROM THE GRAPH to emit their `DirectEdgeRepoint`
+        descriptors — so a cold endpoint makes that enumeration miss them, the
+        record never hears the move, and the edge survives only at the retired
+        point (live reads of the replacement show none). The graph MERGEs also
+        silently match nothing when the successor node is cold while the old
+        edge DELETE still runs, destroying the edge in the cache.
+
+        Repair the cache from the record BEFORE the guards/transfer read it:
+        the seed + full incident closure of the retired point (restores its
+        edges and their far endpoints), and the successor's seed when absent
+        (so the graph MERGE lands). This is a cache-only projection under the
+        replay lane; it invents no record and appends no journal line. Runs only
+        when the Postgres record scope is armed — embedded deployments have no
+        cold-node split. Fail CLOSED when the record is the only holder and the
+        repair cannot complete: silently proceeding is exactly the edge loss.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            return
+        org_id, graph_id = scope
+
+        def _resident(pid: str) -> bool:
+            rows = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN count(n)",
+                params={"id": pid},
+            ).result_set
+            return bool(rows and rows[0] and rows[0][0])
+
+        old_resident = _resident(old_id)
+        new_resident = _resident(new_id)
+        from . import cache_rehydrate
+
+        old_res = cache_rehydrate.hydrate_node_closure(
+            proj, org_id=org_id, graph_id=graph_id, label="Point",
+            key=old_id,
+            max_neighbors=_SUPERSEDE_HYDRATE_MAX_NEIGHBORS,
+            timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+            enforce_budget=False,
+            record_usage=False,
+            merge_relations_by_endpoints=True,
+        )
+        self._raise_supersede_closure_error(
+            old_id, hydrated=old_res.hydrated, reason=old_res.reason,
+            resident=old_resident, truncated=old_res.truncated)
+        if not new_resident:
+            new_res = cache_rehydrate.hydrate_node_closure(
+                proj, org_id=org_id, graph_id=graph_id, label="Point",
+                key=new_id, max_neighbors=0,
+                timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+                enforce_budget=False,
+                record_usage=False,
+                merge_relations_by_endpoints=True,
+            )
+            self._raise_supersede_closure_error(
+                new_id, hydrated=new_res.hydrated, reason=new_res.reason,
+                resident=_resident(new_id), truncated=False, successor=True)
+
+    def _preview_supersede_cache_repair(self, proj, old_id: str, new_id: str):
+        """Read-only twin of `_hydrate_supersede_cache` for dry-run (#18001).
+
+        Returns the retired point's closure and any separate successor seed.
+        """
+        scope = self._pg_record_scope()
+        if scope is None:
+            return None, None
+        org_id, graph_id = scope
+
+        def _resident(pid: str) -> bool:
+            rows = proj.g.query(
+                "MATCH (n:Point {id:$id}) RETURN count(n)",
+                params={"id": pid},
+            ).result_set
+            return bool(rows and rows[0] and rows[0][0])
+
+        old_resident = _resident(old_id)
+        new_resident = _resident(new_id)
+        from . import cache_rehydrate
+
+        old_read = cache_rehydrate.read_node_closure(
+            org_id=org_id, graph_id=graph_id, label="Point", key=old_id,
+            max_neighbors=_SUPERSEDE_HYDRATE_MAX_NEIGHBORS,
+            timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+            enforce_budget=False, count_metrics=False,
+        )
+        self._raise_supersede_closure_error(
+            old_id, hydrated=old_read.ok, reason=old_read.reason,
+            resident=old_resident, truncated=old_read.truncated)
+        new_read = None
+        if not new_resident:
+            new_read = cache_rehydrate.read_node_closure(
+                org_id=org_id, graph_id=graph_id, label="Point", key=new_id,
+                max_neighbors=0,
+                timeout_s=_SUPERSEDE_HYDRATE_TIMEOUT_S,
+                enforce_budget=False, count_metrics=False,
+            )
+            self._raise_supersede_closure_error(
+                new_id, hydrated=new_read.ok, reason=new_read.reason,
+                resident=new_read.ok, truncated=False, successor=True)
+        return old_read, new_read
+
     @_declares_live_write_lane("supersede_point")
     @_graph_mutation_clock_serialized
     @_cache_fold_disclosing
@@ -39963,6 +40245,13 @@ class TortoiseSDK:
                 _supersede_classes.get(old_id)):
             raise ValueError(_claim_class.supersede_refusal(
                 old_id=old_id, new_id=new_id))
+        # #18001: on a record-armed deployment, repair the hot cache from the
+        # record BEFORE any preflight/transfer query reads the superseded
+        # point's edges. A cold/evicted endpoint otherwise makes the edge
+        # enumeration miss the edge (no DirectEdgeRepoint emitted, record row
+        # stranded at the retired point) and the successor MERGE match nothing
+        # while the old-edge DELETE still runs.
+        self._hydrate_supersede_cache(proj, old_id, new_id)
         _prob_point_meta: dict | None = None
         if not _bypass_probabilistic_gate:
             from .probabilistic_supersession import (
@@ -41066,30 +41355,28 @@ class TortoiseSDK:
             # merge node using null property value") and a `{idx:null}` MATCH
             # never matches, so the null class must merge on the bare pattern
             # (type + endpoints), exactly as the 2a-DIRECT leg below does.
+            # #18001: ONE atomic MATCH(edge)+MATCH(destination) -> MERGE ->
+            # DELETE. The old shape ran the MERGE first and deleted the old
+            # edge unconditionally, so a cold/absent successor made the MERGE
+            # match nothing while the DELETE still destroyed the edge. Here a
+            # missing successor yields no matched row (nothing deleted) and the
+            # old edge survives; a present one moves in the same statement.
+            _op_params = {"op_id": op_id, "old_id": old_id, "new_id": new_id,
+                          "rid": rid}
             if idx is None:
-                proj.g.query(
-                    f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$new_id}}) "
-                    f"MERGE (op)-[:{edge_type}]->(new)",
-                    params={"op_id": op_id, "new_id": new_id},
-                )
+                _op_merge = f"MERGE (op)-[nr:{edge_type}]->(new)"
             else:
-                proj.g.query(
-                    f"MATCH (op:Point {{id:$op_id}}), (new:Point {{id:$new_id}}) "
-                    f"MERGE (op)-[:{edge_type} {{idx:$idx}}]->(new)",
-                    params={"op_id": op_id, "new_id": new_id, "idx": idx},
-                )
-            # Delete the old edge by IDENTITY, never by an `{idx:$idx}` pattern:
-            # at idx null such a pattern matches nothing (the edge would be
-            # stranded), and even at a known idx the identity is the precise
-            # key. The 2a-INPUT leg and the rebuild replay already delete by
-            # `ID(r)`; 2a now matches them.
-            proj.g.query(
+                _op_params["idx"] = idx
+                _op_merge = f"MERGE (op)-[nr:{edge_type} {{idx:$idx}}]->(new)"
+            _op_moved = proj.g.query(
                 f"MATCH (op:Point {{id:$op_id}})-[r:{edge_type}]->"
-                f"(old:Point {{id:$old_id}}) "
-                f"WHERE ID(r) = $rid DELETE r",
-                params={"op_id": op_id, "old_id": old_id, "rid": rid},
-            )
-            transferred += 1
+                f"(old:Point {{id:$old_id}}), (new:Point {{id:$new_id}}) "
+                f"WHERE ID(r) = $rid {_op_merge} "
+                "WITH r, nr DELETE r RETURN count(nr)",
+                params=_op_params,
+            ).result_set
+            if _op_moved and _op_moved[0] and _op_moved[0][0]:
+                transferred += 1
 
         # 2a-INPUT (#6180): the operator's reverse INPUT mirror follows its
         # support source onto the successor. MERGE, like 2a — a successor
@@ -41109,23 +41396,21 @@ class TortoiseSDK:
             # #6180 null-idx leg: the mirror may carry no idx (see 2a) — merge
             # on the bare pattern then, because `{idx:null}` is refused by
             # MERGE and never matched by MATCH.
+            # #18001: atomic move (see 2a above) — never delete the mirror
+            # when the successor node is absent.
+            _in_params = {"old_id": old_id, "op_id": op_id,
+                          "new_id": new_id, "rid": rid}
             if idx is None:
-                proj.g.query(
-                    "MATCH (new:Point {id:$new_id}), (op:Point {id:$op_id}) "
-                    "MERGE (new)-[:INPUT]->(op)",
-                    params={"new_id": new_id, "op_id": op_id},
-                )
+                _in_merge = "MERGE (new)-[ni:INPUT]->(op)"
             else:
-                proj.g.query(
-                    "MATCH (new:Point {id:$new_id}), (op:Point {id:$op_id}) "
-                    "MERGE (new)-[:INPUT {idx:$idx}]->(op)",
-                    params={"new_id": new_id, "op_id": op_id, "idx": idx},
-                )
+                _in_params["idx"] = idx
+                _in_merge = "MERGE (new)-[ni:INPUT {idx:$idx}]->(op)"
             proj.g.query(
                 "MATCH (old:Point {id:$old_id})-[ri:INPUT]->"
-                "(op:Point {id:$op_id}) "
-                "WHERE ID(ri) = $rid DELETE ri",
-                params={"old_id": old_id, "op_id": op_id, "rid": rid},
+                "(op:Point {id:$op_id}), (new:Point {id:$new_id}) "
+                f"WHERE ID(ri) = $rid {_in_merge} "
+                "WITH ri, ni DELETE ri RETURN count(ni)",
+                params=_in_params,
             )
 
         # 2a-DIRECT (epic #902 §8 / plan §5.3 review fix): transfer
@@ -41169,6 +41454,10 @@ class TortoiseSDK:
         # So ``_direct_incident_edges`` is SHARED as one collection
         # IMPLEMENTATION (the door and the mutation cannot disagree about what
         # an edge set IS), while each pass reads its own current state.
+        _succ_present = bool(proj.g.query(
+            "MATCH (n:Point {id:$id}) RETURN ID(n) LIMIT 1",
+            params={"id": new_id},
+        ).result_set)
         for direction in ("out", "in"):
             rows = _direct_incident_edges(direction)
             for row in rows:
@@ -41198,8 +41487,31 @@ class TortoiseSDK:
                     )
                     transferred += 1
                     continue
-                _attrs = {k: v for k, v in rdict.items()
-                          if k in DIRECT_EDGE_ATTR_KEYS}
+                # #8622: anchor BOTH endpoints on their resolved labels. An
+                # unresolvable label means the endpoint is not an epistemic
+                # node (a raw/legacy edge the write path itself refuses), so
+                # the transfer cannot be performed.
+                if new_label is None or tid_label is None:
+                    # #18001: an unresolvable endpoint cannot be re-anchored;
+                    # leave the old edge in place rather than delete it (the
+                    # old shape deleted it unconditionally, losing the edge).
+                    # Skip BEFORE emission: a DirectEdgeRepoint descriptor is
+                    # a move claim, so journalling one for an edge that stays
+                    # on old makes journal-rebuild diverge from live (review
+                    # finding on PR #18017).
+                    continue
+                if not _succ_present:
+                    # #18001: a missing successor cannot receive the edge; keep
+                    # the old edge AND skip the move descriptor (a descriptor
+                    # for a preserved edge diverges journal-rebuild from live).
+                    _logger.warning(
+                        "supersede_point: %s edge %s->%s not moved — the "
+                        "successor %s is not resident in the derived cache; "
+                        "the old edge is preserved (#18001)",
+                        rtype, old_id, tid, new_id)
+                    continue
+                _keep = {k: v for k, v in rdict.items()
+                         if k in DIRECT_EDGE_ATTR_KEYS}
                 # EMIT-BEFORE-TRANSFER: the REPOINT descriptor (plan §4.4 —
                 # A10's pass-2b repoint apply consumes it post-rebuild).
                 # Flat descriptor shape (REVIEW-FIX P2: match
@@ -41212,67 +41524,38 @@ class TortoiseSDK:
                         src=(tid if direction == "in" else new_id),
                         tgt=(new_id if direction == "in" else tid),
                         edge_type=rtype,
-                        **{k: v for k, v in _attrs.items()},
+                        **_keep,
                     )
                 # MERGE-collapse (count()==1 twin guard): the MERGE matches
                 # the bare pattern; if the target edge already exists it
-                # converges instead of duplicating. rtype is validated
-                # IMPL/NAND (from the query) — interpolated into the MERGE
-                # pattern (FalkorDB requires ONE relationship type per
-                # MERGE pattern).
-                # MERGE (bare) then SET separately — MERGE+SET in ONE
-                # statement matches the full pattern (attrs included) and
-                # creates a PARALLEL edge on attribute change; the two-
-                # statement form collapses to one edge and last-writer-wins
-                # on attrs (the plan's no-parallel-direct-edges contract).
-                # Two-step MERGE (FalkorDB quirk — same as create_direct_edge):
-                # MATCH the existing nodes, then MERGE the edge between them
-                # (never creates duplicate nodes; collapses to one edge).
-                # #8622: anchor BOTH endpoints on their resolved labels. An
-                # unresolvable label means the endpoint is not an epistemic
-                # node (a raw/legacy edge the write path itself refuses), so
-                # the transfer cannot be performed — the delete-leg below still
-                # runs, mirroring the pre-#7902 "no such endpoint" outcome
-                # WITHOUT the silent hope that a :Point match existed.
-                if new_label is not None and tid_label is not None:
-                    if direction == "out":
-                        mq = (f"MATCH (new:{new_label} {{id:$new_id}}), "
-                              f"(t:{tid_label} {{id:$tid}}) "
-                              f"MERGE (new)-[nr:{rtype}]->(t)")
-                    else:
-                        mq = (f"MATCH (t:{tid_label} {{id:$tid}}), "
-                              f"(new:{new_label} {{id:$new_id}}) "
-                              f"MERGE (t)-[nr:{rtype}]->(new)")
-                    proj.g.query(mq, params={"new_id": new_id, "tid": tid})
-                    _keep = {k: v for k, v in rdict.items()
-                             if k in DIRECT_EDGE_ATTR_KEYS}
-                    if direction == "out":
-                        _a_label, _b_label = new_label, tid_label
-                    else:
-                        _a_label, _b_label = tid_label, new_label
-                    proj.g.query(
-                        f"MATCH (a:{_a_label} {{id:$a}})-[r:{rtype}]->"
-                        f"(b:{_b_label} {{id:$b}}) SET r += $attrs",
-                        params={"a": (tid if direction == "in" else new_id),
-                                "b": (new_id if direction == "in" else tid),
-                                "attrs": _keep},
-                    )
-                # Delete the OLD edge by its internal id (precision),
-                # constrained to the old point's incident edges (REVIEW-FIX
-                # P2: never graph-wide — internal ids may be reused).
+                # converges instead of duplicating.
+                # #18001: ONE atomic statement — MATCH(old edge)+MATCH(new
+                # successor) -> MERGE the new edge -> carry attrs -> DELETE the
+                # old edge by identity. A missing successor matches no row, so
+                # nothing is created AND nothing is deleted (zero lost edges).
+                _m_params = {"old_id": old_id, "new_id": new_id, "tid": tid,
+                             "rid": rid}
+                _m_carry = ""
+                if _keep:
+                    _m_params["attrs"] = _keep
+                    _m_carry = "SET nr += $attrs "
                 if direction == "out":
-                    proj.g.query(
-                        f"MATCH (old:Point {{id:$old_id}})-[r:{rtype}]->() "
-                        f"WHERE ID(r) = $rid DELETE r",
-                        params={"rid": rid, "old_id": old_id},
-                    )
+                    mq = (f"MATCH (old:Point {{id:$old_id}})-[r:{rtype}]->"
+                          f"(t:{tid_label} {{id:$tid}}), "
+                          f"(new:{new_label} {{id:$new_id}}) "
+                          f"WHERE ID(r) = $rid "
+                          f"MERGE (new)-[nr:{rtype}]->(t) "
+                          f"WITH r, nr {_m_carry}DELETE r RETURN count(nr)")
                 else:
-                    proj.g.query(
-                        f"MATCH ()-[r:{rtype}]->(old:Point {{id:$old_id}}) "
-                        f"WHERE ID(r) = $rid DELETE r",
-                        params={"rid": rid, "old_id": old_id},
-                    )
-                transferred += 1
+                    mq = (f"MATCH (t:{tid_label} {{id:$tid}})-[r:{rtype}]->"
+                          f"(old:Point {{id:$old_id}}), "
+                          f"(new:{new_label} {{id:$new_id}}) "
+                          f"WHERE ID(r) = $rid "
+                          f"MERGE (t)-[nr:{rtype}]->(new) "
+                          f"WITH r, nr {_m_carry}DELETE r RETURN count(nr)")
+                _moved = proj.g.query(mq, params=_m_params).result_set
+                if _moved and _moved[0] and _moved[0][0]:
+                    transferred += 1
 
         # 2b. Transfer plain structural edges (#122) — about*, extractedFrom, wasDerivedFrom, etc.
         # These edges connect the Point to entities (Subject, Object, Source, etc.)
@@ -41291,13 +41574,15 @@ class TortoiseSDK:
         #     successor THAT SUPERSEDE NAMED (`succ[src]`, ONE HOP per descriptor —
         #     NOT the terminal `_final(src)`, which is only the skip guard) AND
         #     delete the resurrection at old.
-        #   * the ID-ADDRESSED family (`aboutAction`, `wasDerivedFrom`, #9836)
-        #     keys its target by the node's OWN `id` — or by its `url` when the
-        #     target is a `:Source` — and carries the label it observed live: the
-        #     only addressing that resolves for them (a Point has no `name`;
-        #     `wasDerivedFrom`'s target label is not a function of the rel).
-        #     Nothing ever resurrects these at old, so the descriptor's whole job
-        #     is the MOVE, which live already performs.
+        #   * the ID-ADDRESSED family (#9836) — every transferred structural
+        #     predicate not in the derivable set (originally `aboutAction`/
+        #     `wasDerivedFrom`; widened by #18001) — keys its target by the
+        #     node's OWN `id` (legacy Source url fallback only), and carries
+        #     the label it observed live: the only addressing that resolves for
+        #     them (a Point has no `name`; `wasDerivedFrom`'s target label is
+        #     not a function of the rel). Nothing ever resurrects these at old,
+        #     so the descriptor's whole job is the MOVE, which live already
+        #     performs.
         # The journal carries the target's LOGICAL identity only (`tgt=<key>` or,
         # for the delete-only guard, `tgt=new_id`) — never the FalkorDB internal
         # ID (internal ids die at rebuild).
@@ -41328,6 +41613,12 @@ class TortoiseSDK:
             params={"id": new_id},
         ).result_set
         succ_internals = {row[0] for row in succ_rows}
+        if not succ_internals:
+            _logger.warning(
+                "supersede_point: successor %s is not resident in the derived "
+                "cache; preserving every structural edge on %s (#18001)",
+                new_id, old_id)
+            structural_rels = ()
         # #7822: the delete-only descriptor keys its replay delete-leg on the
         # LOGICAL successor id and the replay deletes EVERY (old)-[rel]->(t)
         # edge, so ONE descriptor per rel covers every successor node the
@@ -41348,7 +41639,19 @@ class TortoiseSDK:
                 f"properties(r)",
                 params={"old_id": old_id},
             ).result_set
+            _seen_targets: dict = {}
             for row in struct_rows:
+                # #18001: duplicate parallel old edges (raw write / legacy)
+                # share a target's internal id. The first row's combined MATCH
+                # moves and deletes EVERY old parallel edge to that target, so
+                # later rows must not re-run the query (it would find no old
+                # edge and log a false "not moved"); they still book the
+                # old-side row count the writer has always reported.
+                if row[0] in _seen_targets:
+                    _seen_targets[row[0]] += 1
+                    transferred += 1
+                    continue
+                _seen_targets[row[0]] = 1
                 # Row shape: [internal id, logical id, labels, properties,
                 # edge properties] —
                 # #2489 extends the SELECT with properties(target) so the shared
@@ -41494,9 +41797,10 @@ class TortoiseSDK:
                                 **edge_props,
                             )
                 elif rel in ID_ADDRESSED_STRUCTURAL_RELS:
-                    # #9836 — the ID-ADDRESSED family (`aboutAction`,
-                    # `wasDerivedFrom`): transferred by this leg, but NOT
-                    # snapshot-derivable, so before this they moved LIVE and
+                    # #9836/#18001 — the ID-ADDRESSED family (every transferred
+                    # structural predicate not in the derivable set):
+                    # transferred by this leg, but NOT snapshot-derivable, so
+                    # before this they moved LIVE and
                     # journaled NOTHING — the journal route then lost the edge
                     # (its `DirectEdgeCreated` is skipped by the superseded-
                     # endpoint gate, and pass-2 never resurrects them) while the
@@ -41504,29 +41808,22 @@ class TortoiseSDK:
                     # gate above was the whole of that loss.
                     # ⛔ The target is addressed the way the rest of the tree
                     # addresses it, and the scheme is a property of the OBSERVED
-                    # LABEL (`ID_ADDRESSED_TARGET_ADDRESSING`): a Point/Subject/
-                    # Object by its own `id`, an `Event` by its `eventId` (the
-                    # meeting guard can give two distinct Events one `id`, so `id`
-                    # names no Event identity; `eventId` is what the record files an
-                    # Event under), Point-first via the fold's own `EPISTEMIC_LABELS`
-                    # order — the SAME rule the 2a-DIRECT leg above applies to a far
-                    # endpoint, #8622 — and a `:Source` by
-                    # its `url` — a Source's identity IS its url, and BOTH replay
-                    # routes already resolve one that way (`resolve_structural_target(
-                    # by_url=True)`; `relation.tgt_key`). A name key is unavailable
-                    # by construction: a Point has no `name`, and `wasDerivedFrom`'s
-                    # target label is not a function of the rel (ONTOLOGY §3.2 says
-                    # Object->Object; the writers type-check nothing). The label
-                    # rides `target_label`, which is what that field means on the
-                    # structural route.
+                    # LABEL (`ID_ADDRESSED_TARGET_ADDRESSING`): every epistemic
+                    # label — Point/Subject/Object/Event/Source — by its own
+                    # `id` (Event since #15734, Source since #15702 slice 2),
+                    # resolved Point-first via the fold's own `EPISTEMIC_LABELS`
+                    # order — the SAME rule the 2a-DIRECT leg above applies to a
+                    # far endpoint, #8622. The label rides `target_label`, which
+                    # is what that field means on the structural route; the
+                    # record resolves the row by that label's identity key
+                    # (`_endpoint_resolution`). A name key is unavailable by
+                    # construction: a Point has no `name`, and `wasDerivedFrom`'s
+                    # target label is not a function of the rel (ONTOLOGY §3.2
+                    # says Object->Object; the writers type-check nothing).
                     # SKIP (never half-journal) a target with NO addressable label
-                    # and no url — filing a descriptor for it would make the record
-                    # RICHER than the graph. Same reason, same helper as the 2a
-                    # leg's label resolution. ⚠️ An earlier revision of this arm
-                    # skipped `:Source` on the claim that a source target "cannot be
-                    # addressed"; it can — by url, on both routes — and the skip
-                    # is what left the edge moved live and present on NEITHER
-                    # rebuild (measured, review P1).
+                    # — filing a descriptor for it would make the record RICHER
+                    # than the graph. Same reason, same helper as the 2a leg's
+                    # label resolution.
                     id_keyed = id_addressed_target(row[2], target_props)
                     if id_keyed is not None:
                         target_label, target_key = id_keyed
@@ -41568,23 +41865,35 @@ class TortoiseSDK:
                 # empty map is not writable by FalkorDB and the projection degrades
                 # it to null with a #7369 warning, so the empty case must stay a
                 # plain MERGE with no `attrs` key at all.
-                _params = {"new_id": new_id, "tid": target_graph_id}
+                _params = {"old_id": old_id, "new_id": new_id,
+                           "tid": target_graph_id}
                 _carry = ""
                 if edge_props:
                     _carry = "ON CREATE SET nr += $attrs"
                     _params["attrs"] = edge_props
-                proj.g.query(
-                    f"MATCH (new:Point {{id:$new_id}}), (t) WHERE id(t) = $tid "
-                    f"MERGE (new)-[nr:{rel}]->(t) {_carry}",
+                # #18001: ONE atomic statement — MATCH the old edge AND a
+                # resident successor -> MERGE the new edge (carrying attrs ON
+                # CREATE) -> DELETE the old edge in the same query. The old
+                # shape ran the MERGE and then an independent DELETE, so a
+                # cold/absent successor made the MERGE a silent no-op while the
+                # DELETE destroyed the edge. Here a missing successor matches no
+                # row, so the old edge SURVIVES (record markers stay honest).
+                _moved = proj.g.query(
+                    f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t), "
+                    f"(new:Point {{id:$new_id}}) "
+                    f"WHERE id(t) = $tid "
+                    f"MERGE (new)-[nr:{rel}]->(t) {_carry} "
+                    "WITH r, nr DELETE r RETURN count(nr)",
                     params=_params,
-                )
-                # Delete old edge (match by exact internal node id)
-                proj.g.query(
-                    f"MATCH (old:Point {{id:$old_id}})-[r:{rel}]->(t) WHERE id(t) = $tid "
-                    f"DELETE r",
-                    params={"old_id": old_id, "tid": target_graph_id},
-                )
-                transferred += 1
+                ).result_set
+                if _moved and _moved[0] and _moved[0][0]:
+                    transferred += 1
+                else:
+                    _logger.warning(
+                        "supersede_point: %s edge %s->%s not moved — the "
+                        "successor %s is not resident in the derived cache; "
+                        "the old edge is preserved (#18001)",
+                        rel, old_id, target_graph_id, new_id)
 
         if _reconciliation is not None:
             _reconciliation.apply(proj)
@@ -100522,6 +100831,7 @@ class TortoiseSDK:
         piece_chars: int | None = None,
         token_budget: int | None = None,
         on_usage=None,
+        product_context: dict | None = None,
     ) -> dict:
         """Ingest one raw text or Markdown document through extractor_v2 (#15761, #16034).
 
@@ -100842,6 +101152,8 @@ class TortoiseSDK:
                 model_override=point_model,
                 token_budget=token_budget,
                 on_usage=on_usage,
+                document_title=scrubbed_title,
+                product_context=product_context,
             )
 
             warnings: list[str] = list(dict.fromkeys(
@@ -100939,6 +101251,7 @@ class TortoiseSDK:
                 "extract_mode": "document",
                 "entities_written": int(meta.get("entities_written") or 0),
                 "entity_ids": list(meta.get("entity_ids") or ()),
+                "product_candidates": list(meta.get("document_products") or ()),
                 "operator_ids": operator_ids,
                 # #16034 review P2-2: structured budget outcome so a caller
                 # (e.g. the hosted docs job) can tell a METERING fault

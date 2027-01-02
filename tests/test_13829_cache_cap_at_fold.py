@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import live_write
 from tortoise.allowance_gate import (
     DIMENSIONS,
@@ -2568,7 +2569,7 @@ def test_slice1_over_cap_preserves_mechanism_and_owned_by_cycle_invariants(
         def fetchone(self):
             return self._one
 
-    class _PgConn:
+    class _PgConn(Psycopg2ConnectionDouble):
         def __init__(self):
             self.closed = False
 
@@ -4147,7 +4148,7 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
         def fetchone(self):
             return self._one
 
-    class _PgConn:
+    class _PgConn(Psycopg2ConnectionDouble):
         def __init__(self):
             self.closed = False
 
@@ -4208,11 +4209,20 @@ def test_16404_armed_postgres_rank_options_reads_scoped_static_sql_and_closes(
     assert "public.event" in sqls and "public.relation" in sqls
     from tortoise import record_projection as _rp
 
+    # #18007: the read seam's FIRST statement is the scope-only combined
+    # prologue with a single (org_id,) bind — asserted unconditionally, so a
+    # regression to the joined `record_cursor` form or to the legacy
+    # two-statement prologue cannot pass this test silently.
+    assert executed[0] == (_rp.TENANT_GUC_SCOPE_SQL, (org_id,)), executed[0]
+    seen_sqls = {sql for sql, _ in executed}
+    assert not seen_sqls & {_rp.TENANT_GUC_SQL, _rp.TENANT_GUC_WARM_SQL,
+                            _rp.TENANT_GUC_SCOPE_WARM_SQL}, executed
+
     for _sql, params in executed:
-        if _sql == _rp.TENANT_GUC_SQL:
-            # #14524 combined prologue on the scope-only read seam binds
-            # (org_id, None) because that seam has no graph id to probe.
-            assert params == (org_id, None), params
+        if _sql == _rp.TENANT_GUC_SCOPE_SQL:
+            # #18007 scope-only combined prologue: one (org_id,) bind and no
+            # record_cursor join on this read seam.
+            assert params == (org_id,), params
             continue
         if params and len(params) >= 2 and params[0] == org_id:
             assert params[1] == graph_id, (

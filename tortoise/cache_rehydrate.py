@@ -640,42 +640,65 @@ def _org_over_rehydration_budget(org_id: str) -> bool:
         return False
 
 
-def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
-                         key: str, max_neighbors: int | None = None,
-                         timeout_s: float | None = None, conn: Any = None,
-                         tenant_id: str | None = None,
-                         record_usage: bool = True) -> RehydrateResult:
-    """Read a node's seed + closed 1-hop closure from the record into the cache.
+#: Relations whose live writers stamp ``idx`` and may legitimately mint parallel
+#: edges between the same endpoints (operator slots). Every other relationship is
+#: minted BARE by its live writer while ``public.relation`` stores ``idx=0`` — so
+#: an idx-keyed MERGE would create a parallel twin beside a resident bare edge
+#: (#18001 review: CONTAINS, direct IMPL/NAND, mitigated_by, CORRECTS …).
+#: ``IMPL``/``NAND``/``hasPart`` are idx-keyed ONLY when the source endpoint is
+#: the operator Point; a mitigation's ``(m)-[:IMPL]->(op)`` is bare and has the
+#: operator as target. ``INPUT`` is idx-keyed when the target is the operator.
+_IDX_KEYED_OPERATOR_RELS = frozenset({"IMPL", "NAND", "hasPart", "INPUT"})
 
-    The record transaction is read-only and tenant-scoped; the only write is
-    the cache projection inside `projection._replay_write_scope()`. Any failure
-    degrades to `RehydrateResult(hydrated=False, reason=...)` — a caller's read
-    must never crash because a background repair could not run.
+
+@dataclass(frozen=True)
+class ClosureRead:
+    """Read-only record closure for one node (#18001 preview parity)."""
+
+    ok: bool
+    reason: str = ""
+    nodes: tuple[Any, ...] = ()
+    relations: tuple[Any, ...] = ()
+    truncated: bool = False
+
+
+def read_node_closure(*, org_id: str, graph_id: str, label: str,
+                      key: str, max_neighbors: int | None = None,
+                      timeout_s: float | None = None, conn: Any = None,
+                      enforce_budget: bool = True,
+                      count_metrics: bool = False) -> ClosureRead:
+    """Read a node's seed + closed 1-hop closure from the record WITHOUT writing.
+
+    Shared by :func:`hydrate_node_closure` (which then projects the closure)
+    and the supersede dry-run preview (#18001), so truncation/failure checks and
+    the record edge set come from the same reader as the write repair.
     """
     from .cache_projection import (
         NODE_TABLES,
         UnprojectableRecord,
         node_from_row,
-        project_records,
-        record_plan,
         relation_from_row,
     )
     from .record_serve import ENTITY_UNION_LABELS
 
-    _count("attempts")
-    if _org_over_rehydration_budget(org_id):
-        _count("skipped_over_budget")
-        return RehydrateResult(False, reason="over_budget")
+    def _bump(name: str) -> None:
+        if count_metrics:
+            _count(name)
+
+    _bump("attempts")
+    if enforce_budget and _org_over_rehydration_budget(org_id):
+        _bump("skipped_over_budget")
+        return ClosureRead(False, reason="over_budget")
     if label not in ENTITY_UNION_LABELS:
-        _count("skipped_unserved_label")
-        return RehydrateResult(False, reason="unserved_label")
+        _bump("skipped_unserved_label")
+        return ClosureRead(False, reason="unserved_label")
     if not isinstance(key, str) or not key:
-        _count("not_found")
-        return RehydrateResult(False, reason="not_found")
+        _bump("not_found")
+        return ClosureRead(False, reason="not_found")
     table = NODE_TABLES.get(label)
     if table is None:
-        _count("skipped_unserved_label")
-        return RehydrateResult(False, reason="unserved_label")
+        _bump("skipped_unserved_label")
+        return ClosureRead(False, reason="unserved_label")
 
     eff_max = (max_neighbors_config() if max_neighbors is None
                else max_neighbors)
@@ -691,11 +714,6 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     if not math.isfinite(timeout_seconds_value) or timeout_seconds_value <= 0:
         timeout_seconds_value = _DEFAULT_TIMEOUT_S
     timeout_ms = max(1, round(timeout_seconds_value * 1000))
-    # Postgres read stages are strictly bounded by the remaining wall time:
-    # each stage tightens the transaction-local `statement_timeout` via
-    # `set_config(..., true)` to the remaining budget (clamped to the caller's
-    # ceiling) and checks the monotonic deadline before it starts. The
-    # FalkorDB cache projection runs only if the deadline has not elapsed.
     deadline = _monotonic() + timeout_seconds_value
 
     from .record_projection import scope_connection
@@ -707,41 +725,36 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     try:
         if conn is None:
             from .record_serve import open_record
-            # `consistent_read=True` opens REPEATABLE READ, READ ONLY so the
-            # record is provably never written by this door, and the statement
-            # timeout is the caller's bound (clamped by the door's ceiling).
             conn = open_record(statement_timeout_ms=timeout_ms,
                                consistent_read=True)
             owns_conn = True
-        # Install the RLS tenant scope (same ONE door `_scoped_read_cursor` /
-        # `read_nodes_batch` use) and reuse this cursor for the closure reads.
         cur = scope_connection(conn, org_id)
         if not _tighten_statement_timeout(cur, deadline, timeout_ms):
-            _count("errors")
-            return RehydrateResult(False, reason="timeout")
+            _bump("errors")
+            return ClosureRead(False, reason="timeout")
         row = _read_seed_row(cur, org_id=org_id, graph_id=graph_id,
                              table=table, key=key)
         if row is None:
-            _count("not_found")
-            return RehydrateResult(False, reason="not_found")
+            _bump("not_found")
+            return ClosureRead(False, reason="not_found")
         try:
             seed_node = node_from_row(label, row)
         except UnprojectableRecord as exc:
             _logger.debug("cache_rehydrate: seed %s %r unprojectable: %s",
                           label, key, exc)
-            _count("errors")
-            return RehydrateResult(False, reason="unprojectable")
+            _bump("errors")
+            return ClosureRead(False, reason="unprojectable")
         nodes_by_coord[(seed_node.label, seed_node.key)] = seed_node
 
         if not _tighten_statement_timeout(cur, deadline, timeout_ms):
-            _count("errors")
-            return RehydrateResult(False, reason="timeout")
+            _bump("errors")
+            return ClosureRead(False, reason="timeout")
         rel_rows = _read_incident_relations(
             cur, org_id=org_id, graph_id=graph_id, label=label, key=key,
             limit=eff_max + 1)
         truncated = len(rel_rows) > eff_max
         if truncated:
-            _count("truncated")
+            _bump("truncated")
         rel_rows = rel_rows[:eff_max]
         for rel_row in rel_rows:
             try:
@@ -750,8 +763,6 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                 _logger.debug("cache_rehydrate: skipping unprojectable relation "
                               "row: %s", exc)
 
-        # Distinct neighbour coordinates (excluding the seed) whose labels the
-        # record can project, grouped per label for one batched read each.
         seed_coord = (seed_node.label, seed_node.key)
         neighbours: dict[str, set[str]] = {}
         for rel in relations:
@@ -762,22 +773,20 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                 neighbours.setdefault(coord[0], set()).add(coord[1])
         for n_label, n_keys in neighbours.items():
             if not _tighten_statement_timeout(cur, deadline, timeout_ms):
-                _count("errors")
-                return RehydrateResult(False, reason="timeout")
+                _bump("errors")
+                return ClosureRead(False, reason="timeout")
             raw_fetched = _fetch_nodes_by_label(
                 cur, org_id=org_id, graph_id=graph_id, label=n_label,
                 keys=n_keys, apply_folds=False)
             for node in raw_fetched:
                 nodes_by_coord[(node.label, node.key)] = node
-        # Apply the event-stream lifecycle fold ONCE per label across the seed
-        # and its neighbours (a pure replay, but one stream read per label).
         by_label: dict[str, list[Any]] = {}
         for node in nodes_by_coord.values():
             by_label.setdefault(node.label, []).append(node)
         for n_label, group in by_label.items():
             if not _tighten_statement_timeout(cur, deadline, timeout_ms):
-                _count("errors")
-                return RehydrateResult(False, reason="timeout")
+                _bump("errors")
+                return ClosureRead(False, reason="timeout")
             for node in _fold_lifecycle_nodes(
                     cur, org_id=org_id, graph_id=graph_id, label=n_label,
                     nodes=group):
@@ -785,25 +794,55 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     except Exception as exc:  # noqa: BLE001, RUF100 — a repair must never crash a read
         _logger.debug("cache_rehydrate: record closure read failed for %s %r: %s",
                       label, key, exc)
-        _count("errors")
-        return RehydrateResult(False, reason="error")
+        _bump("errors")
+        return ClosureRead(False, reason="error")
     finally:
         if owns_conn and conn is not None:
             with contextlib.suppress(Exception):
                 conn.close()
 
-    filtered_relations = [
+    filtered_relations = tuple(
         rel for rel in relations
         if (rel.src_label, rel.src_key) in nodes_by_coord
         and (rel.tgt_label, rel.tgt_key) in nodes_by_coord
-    ]
-    written_nodes = list(nodes_by_coord.values())
+    )
+    written_nodes = tuple(nodes_by_coord.values())
     if not written_nodes:
-        _count("not_found")
-        return RehydrateResult(False, reason="not_found")
+        _bump("not_found")
+        return ClosureRead(False, reason="not_found")
     if _monotonic() >= deadline:
-        _count("errors")
-        return RehydrateResult(False, reason="timeout")
+        _bump("errors")
+        return ClosureRead(False, reason="timeout")
+    return ClosureRead(True, nodes=written_nodes,
+                       relations=filtered_relations, truncated=truncated)
+
+
+def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
+                         key: str, max_neighbors: int | None = None,
+                         timeout_s: float | None = None, conn: Any = None,
+                         tenant_id: str | None = None,
+                         record_usage: bool = True,
+                         enforce_budget: bool = True,
+                         merge_relations_by_endpoints: bool = False) -> RehydrateResult:
+    """Read a node's seed + closed 1-hop closure from the record into the cache.
+
+    The record transaction is read-only and tenant-scoped; the only write is
+    the cache projection inside `projection._replay_write_scope()`. Any failure
+    degrades to `RehydrateResult(hydrated=False, reason=...)` — a caller's read
+    must never crash because a background repair could not run.
+    """
+    from .cache_projection import project_records, record_plan
+
+    read = read_node_closure(
+        org_id=org_id, graph_id=graph_id, label=label, key=key,
+        max_neighbors=max_neighbors, timeout_s=timeout_s, conn=conn,
+        enforce_budget=enforce_budget, count_metrics=True)
+    if not read.ok:
+        return RehydrateResult(False, reason=read.reason)
+    nodes_by_coord = {(node.label, node.key): node for node in read.nodes}
+    written_nodes = list(read.nodes)
+    filtered_relations = list(read.relations)
+    truncated = read.truncated
 
     try:
         retired_labels = _retired_graph_vector_labels(
@@ -813,7 +852,48 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                 _omit_graph_embedding(n) if n.label in retired_labels else n
                 for n in written_nodes
             ]
-        plan = record_plan(written_nodes, filtered_relations)
+        if merge_relations_by_endpoints:
+            from .cache_projection import (
+                ProjectionPlan,
+                hygiene_relations,
+                relation_statement,
+            )
+
+            def _is_operator(coord):
+                node = nodes_by_coord.get(coord)
+                props = getattr(node, "props", None) or {}
+                return bool(props.get("is_operator")) or (
+                    props.get("op_type") is not None)
+
+            def _by_endpoints(rel):
+                # Default to the endpoint-only MERGE: the live writers mint
+                # nearly every relationship BARE (no `idx`), while
+                # public.relation stores idx=0 — an idx-keyed MERGE would mint
+                # a parallel twin beside a resident live edge. Only live
+                # OPERATOR-SLOT edges carry a real identity idx and can have
+                # parallel same-type edges between one pair, so those alone
+                # keep the standard idx-keyed statement. Direction pins the
+                # side the operator sits on: typed operator edges have the
+                # operator as SOURCE (a mitigation's `(m)-[:IMPL]->(op)` is
+                # bare, operator as TARGET); INPUT has the operator as TARGET.
+                if rel.rel_type not in _IDX_KEYED_OPERATOR_RELS:
+                    return True
+                if rel.rel_type == "INPUT":
+                    return not _is_operator((rel.tgt_label, rel.tgt_key))
+                return not _is_operator((rel.src_label, rel.src_key))
+
+            projected_relations = hygiene_relations(
+                written_nodes, filtered_relations)
+            _node_plan = record_plan(written_nodes, ())
+            _rel_stmts = tuple(
+                relation_statement(rel, by_endpoints=_by_endpoints(rel))
+                for rel in projected_relations)
+            plan = ProjectionPlan(
+                statements=_node_plan.statements + _rel_stmts,
+                nodes=_node_plan.nodes,
+                relations=projected_relations)
+        else:
+            plan = record_plan(written_nodes, filtered_relations)
         graph = getattr(proj, "g", None)
         if graph is None:
             raise RuntimeError("projection has no graph handle")
@@ -824,7 +904,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
 
         point_ids = [node.key for node in written_nodes
                      if node.label == "Point"]
-        if _org_over_rehydration_budget(org_id):
+        if enforce_budget and _org_over_rehydration_budget(org_id):
             _count("skipped_over_budget")
             return RehydrateResult(False, reason="over_budget")
         with _replay_write_scope():
@@ -869,7 +949,7 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
     return RehydrateResult(
         hydrated=True,
         nodes_written=len(written_nodes),
-        relations_written=len(filtered_relations),
+        relations_written=len(plan.relations),
         truncated=truncated,
     )
 

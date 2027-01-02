@@ -45,6 +45,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tests.test_record_schema_placement import (
     SECTION_TABLE,
     expand_edge_property,
@@ -2243,7 +2244,7 @@ class _FakeCursor:
     def execute(self, sql, params=None):
         self._seen.append(sql)
         self._last = sql
-        if sql == cp._rp.TENANT_GUC_SQL:
+        if sql in cp._rp.TENANT_GUC_PROLOGUE_SQLS:
             self._tenant = params[0] if params else None
         m = re.search(r"FROM public\.(\w+)", sql)
         table = m.group(1) if m else None
@@ -2284,7 +2285,7 @@ class _FakeCursor:
         return False
 
 
-class _FakeConn:
+class _FakeConn(Psycopg2ConnectionDouble):
     def __init__(self, rows_by_table, seen: list[str] | None = None):
         self._rows = rows_by_table
         self._seen: list[str] = seen if seen is not None else []
@@ -2365,13 +2366,13 @@ def test_read_record_view_asks_for_the_scope_it_was_given():
             seen.append(sql)
             super().execute(sql, params)
 
-    class _Conn:
+    class _Conn(Psycopg2ConnectionDouble):
         def cursor(self):
             return _Cursor({})
 
     cp.read_record_view(_Conn(), org_id="o", graph_id="g")
     assert seen, "the reader issued no query at all"
-    assert seen[0] == cp._rp.TENANT_GUC_SQL, (
+    assert seen[0] == cp._rp.TENANT_GUC_SCOPE_SQL, (
         "the reader selected before scoping the connection — every row it got "
         "back came from a connection with no tenant GUC")
     assert seen[1] == cp._rp.TENANT_SCOPE_SQL, (

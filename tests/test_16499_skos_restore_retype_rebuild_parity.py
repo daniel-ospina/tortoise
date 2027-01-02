@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._record_driver_doubles import Psycopg2ConnectionDouble
 from tortoise import cache_projection as cp
 from tortoise import consistency
 from tortoise.concept_cache import (
@@ -49,7 +50,7 @@ def _fake_pg_conn(tables: dict[str, list[dict]]):
 
         def execute(self, sql, params=None):
             self._last = sql
-            if sql == cp._rp.TENANT_GUC_SQL:
+            if sql in cp._rp.TENANT_GUC_PROLOGUE_SQLS:
                 self._tenant = params[0] if params else None
                 return
             if "to_regclass" in sql:
@@ -87,7 +88,7 @@ def _fake_pg_conn(tables: dict[str, list[dict]]):
         def __exit__(self, *exc):
             return False
 
-    class _FakeConn:
+    class _FakeConn(Psycopg2ConnectionDouble):
         def cursor(self):
             return _FakeCur()
 
