@@ -188,7 +188,7 @@ export function WebsiteSeedStep({
         () => addFirstGoal({ title: goal, orgId, graphId, fetchImpl }),
       ])
     }
-    if (!pending.length || detailsState === 'saving') return
+    if (!pending.length) return
     setDetailsState('saving')
     setDetailsError('')
     const nextSaved = { ...savedDetails }
