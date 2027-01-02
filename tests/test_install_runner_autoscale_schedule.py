@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -63,6 +64,60 @@ def _write_stub(bindir: Path, name: str, body: str) -> Path:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+@pytest.fixture(scope="module")
+def guard_dir(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("scheduler-guard")
+    (directory / "violations").touch()
+    for cmd in ("crontab", "launchctl", "systemctl", "sudo"):
+        _write_stub(
+            directory,
+            cmd,
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "{cmd} $*" >> "${{0%/*}}/violations"\n'
+            f'echo "⛔ TEST VIOLATION: {cmd} must never reach the host scheduler ($*)" >&2\n'
+            "exit 99\n",
+        )
+    return directory
+
+
+def _host_crontab() -> bytes | None:
+    try:
+        result = subprocess.run(
+            ["/usr/bin/crontab", "-l"], capture_output=True, timeout=10,
+            env=dict(os.environ, LC_ALL="C"),
+        )
+    except (FileNotFoundError, PermissionError):
+        return None
+    if result.returncode == 0:
+        return result.stdout
+    error = result.stderr.lower()
+    if b"no crontab for" in error:
+        return b""
+    if any(msg in error for msg in (b"permission denied", b"not allowed", b"operation not permitted")):
+        return None
+    pytest.fail(f"Unexpected crontab -l failure (exit {result.returncode})")
+
+
+def _check_violations(log: Path) -> None:
+    lines = log.read_text()
+    if lines:
+        log.write_text("")
+        pytest.fail(f"Unexpected scheduler calls:\n{lines}")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_schedulers(monkeypatch, guard_dir):
+    monkeypatch.setenv("PATH", str(guard_dir), prepend=os.pathsep)
+    monkeypatch.setenv("TEST_SCHEDULER_GUARD", str(guard_dir))
+    before = _host_crontab()
+    yield
+    try:
+        _check_violations(guard_dir / "violations")
+    finally:
+        if _host_crontab() != before:
+            pytest.fail("Host crontab changed during scheduler test")
 
 
 def _sandbox(
@@ -169,12 +224,13 @@ def _sandbox(
         '#!/usr/bin/env bash\nif [ "$1" = "-c" ]; then exit 0; fi\nexit 0\n',
     )
 
+    guard_dir = os.environ["TEST_SCHEDULER_GUARD"]
     env = dict(os.environ)
     for key in _ENV_LEAKS:
         env.pop(key, None)
     env.update(
         {
-            "PATH": f"{bindir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "PATH": f"{bindir}{os.pathsep}{guard_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
             "HOME": str(home),
             "STUB_LOG": str(logdir),
             "AUTOSCALE_REPO_ROOT": str(repo),
@@ -191,6 +247,10 @@ def _sandbox(
         # disagreed. `AUTOSCALE_CRON_DAEMON=1` says "this cron box has a live daemon" and nothing
         # about the host.
         env["AUTOSCALE_CRON_DAEMON"] = "1"
+    else:
+        # The canary plus a host cron daemon would otherwise satisfy has_cron().
+        env["AUTOSCALE_HAS_CRON"] = "0"
+        env["AUTOSCALE_CRON_DAEMON"] = "0"
     if env_overrides:
         env.update(env_overrides)
     return {
@@ -245,13 +305,84 @@ def _systemd_stubs(sb: dict, *, active: str = "active", enabled: str = "enabled"
 
 
 # ── refusals: nothing is written, and the reason is named ────────────────────────────────────
-def test_unsupported_platform_is_refused_with_nothing_written(tmp_path):
+def test_scheduler_guards(tmp_path, guard_dir):
+    sb = _sandbox(tmp_path, cron=False)
+    (sb["bin"] / "launchctl").unlink()
+    env = sb["env"]
+    for cmd in ("crontab", "systemctl", "launchctl", "sudo"):
+        assert shutil.which(cmd) == str(guard_dir / cmd)
+        assert shutil.which(cmd, path=env["PATH"]) == str(guard_dir / cmd)
+
+    log = guard_dir / "violations"
+    table = tmp_path / "table"
+    table.touch()
+    for args in (
+        ["crontab", "-"],
+        ["crontab", str(table)],
+        ["systemctl"],
+        ["launchctl"],
+        ["sudo", "-n", "systemctl", "status"],
+    ):
+        result = subprocess.run(args, env=env, input="", text=True, capture_output=True, timeout=5)
+        assert result.returncode == 99
+        assert "TEST VIOLATION" in result.stderr
+        assert log.read_text() == f"{args[0]} {' '.join(args[1:])}\n"
+        log.write_text("")
+
+
+def test_systemd_uninstall_without_sudo_stub_hits_guard(tmp_path, guard_dir):
+    sb = _sandbox(tmp_path, uname="Linux", cron=False, env_overrides={"AUTOSCALE_HAS_SYSTEMD": "1"})
+    env = sb["env"]
+    assert env["AUTOSCALE_HAS_CRON"] == "0"
+    assert env["AUTOSCALE_CRON_DAEMON"] == "0"
+    assert shutil.which("sudo", path=env["PATH"]) == str(guard_dir / "sudo")
+
+    log = guard_dir / "violations"
+    result = _run(sb, "--uninstall")
+    calls = log.read_text().splitlines()
+    expected = [
+        "sudo -n systemctl disable --now runner-autoscale.timer",
+        f"sudo -n rm -f {sb['units']}/runner-autoscale.timer {sb['units']}/runner-autoscale.service",
+    ]
+    log.write_text("".join(f"{call}\n" for call in calls if call not in expected))
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert "TEST VIOLATION: sudo" in result.stderr
+    assert calls == expected
+
+
+@pytest.mark.parametrize(
+    ("violation", "drift", "message"),
+    [
+        (True, False, "Unexpected scheduler calls"),
+        (False, True, "Host crontab changed"),
+        (True, True, "Host crontab changed"),
+    ],
+)
+def test_scheduler_fixture_fails_teardown(tmp_path, monkeypatch, violation, drift, message):
+    log = tmp_path / "violations"
+    log.touch()
+    snapshots = iter((b"before", b"after" if drift else b"before"))
+    with monkeypatch.context() as patch:
+        patch.setitem(globals(), "_host_crontab", lambda: next(snapshots))
+        fixture = _isolate_schedulers.__wrapped__(patch, tmp_path)
+        next(fixture)
+        if violation:
+            log.write_text("crontab -\n")
+        with pytest.raises(pytest.fail.Exception, match=message) as failure:
+            next(fixture)
+    assert log.read_text() == ""
+    if violation and drift:
+        assert "Unexpected scheduler calls" in str(failure.value.__context__)
+
+
+@pytest.mark.parametrize("uname", ["SunOS", "Linux"])
+def test_unsupported_platform_is_refused_with_nothing_written(tmp_path, uname):
     """An unsupported platform is refused (exit 2) and NOTHING is written: no scheduler is
     improvised, and the runnable copy is not refreshed first (it used to be — VGATE round 1).
 
     Mutation: move the platform gate below `install -m 0755` -> the run-copy lands -> RED.
     """
-    sb = _sandbox(tmp_path, uname="SunOS", cron=False)
+    sb = _sandbox(tmp_path, uname=uname, cron=False, env_overrides={"AUTOSCALE_HAS_SYSTEMD": "0"})
     res = _run(sb)
     assert res.returncode == 2, (res.stdout, res.stderr)
     assert "REFUSED" in res.stderr, res.stderr
