@@ -1540,7 +1540,8 @@ def test_adapter_ignores_config_cursor_in_favour_of_committed_cursor() -> None:
     # config carries a future-dated cursor; the worker has NO committed cursor.
     batch = adapter.poll(
         connector={"id": "c", "source_type": "notion",
-                   "config": {"cursor": {"lastEditedTime": "2999-01-01T00:00:00.000Z"}}},
+                   "config": {"days": 0,
+                              "cursor": {"lastEditedTime": "2999-01-01T00:00:00.000Z"}}},
         cursor=None,
         credential="tok",
     )
@@ -1571,7 +1572,7 @@ def test_workspace_database_search_404_fallback_returns_pages_only() -> None:
         ("POST", "/search"): search,
         ("GET", "/pages/p1"): page,
         ("GET", "/blocks/p1/children"): _block_children_response([_para("Body")]),
-    }, days=7)
+    }, days=0)
     assert [e["eventId"] for e in fake.poll()] == ["notion-page-p1"]
 
 
