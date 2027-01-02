@@ -28,6 +28,7 @@ from tortoise.connectors.notion import (
     NotionConnector,
     NotionRateLimitError,
     NotionSyncAdapter,
+    _notion_timestamp_iso,
     _property_value_markdown,
     blocks_to_markdown,
     rich_text_to_markdown,
@@ -667,6 +668,30 @@ def test_database_entries_emit_database_entry_kind_with_legacy_fallback() -> Non
         b for (m, p, b) in fake.calls if p == "/data_sources/db-1/query")
     assert "filter" in first_query_body
     assert first_query_body["filter"]["timestamp"] == "last_edited_time"
+
+
+@pytest.mark.parametrize("endpoint", ["data_sources", "databases"])
+def test_database_query_uses_inclusive_edit_timestamp(endpoint: str) -> None:
+    since_dt = datetime(2027, 1, 1, tzinfo=UTC)
+    query_path = f"/{endpoint}/db-1/query"
+    routes = {("POST", query_path): _search_response([])}
+    if endpoint == "databases":
+        routes[("POST", "/data_sources/db-1/query")] = NotionAPIError(
+            "not found", status=404,
+        )
+    fake = _FakeNotion(routes, database_ids=["db-1"])
+
+    fake._query_database_entries("db-1", since_dt)
+
+    payload, = [
+        body for method, path, body in fake.calls
+        if method == "POST" and path == query_path
+    ]
+    assert payload["filter"] == {
+        "timestamp": "last_edited_time",
+        "last_edited_time": {"on_or_after": _notion_timestamp_iso(since_dt)},
+    }
+    assert "after" not in payload["filter"]["last_edited_time"]
 
 
 def test_database_id_resolves_to_its_data_sources() -> None:
