@@ -26,6 +26,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.12.0",
     "jsdom": "^26.1.0",
+    "posthog-js": "1.469.0",
     "vite": "^6.4.5",
     "vitest": "^4.1.12"
   },

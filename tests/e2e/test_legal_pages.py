@@ -1379,7 +1379,7 @@ def test_mock_email_signup_created_signs_in_and_redirects(page: Page) -> None:
     then
     navigates to its post-login target. Asserts the request fired with the
     typed payload, the navigation landed off the signup URL on the app origin,
-    the x_signup conversion event (#736), and zero console errors.
+    no queued advertising conversion, and zero console errors.
 
     Runs on the APP origin (`_app_url`): the page belongs to the
     `tortoise-dashboard` project. `window.__DASHBOARD_BASE_URL` is pinned to
@@ -1399,27 +1399,21 @@ def test_mock_email_signup_created_signs_in_and_redirects(page: Page) -> None:
     page.on("pageerror", lambda e: console_errors.append(str(e)))
 
     fired: dict = {}
-    captured: dict = {}
     # Keep the post-login navigation on the app origin UNDER TEST — the page
     # defaults __DASHBOARD_BASE_URL to production.
     page.add_init_script(
         f"window.__DASHBOARD_BASE_URL = {json.dumps(APP_BASE_URL)};"
     )
-    # Capture the x_signup push SYNCHRONOUSLY in the page (pushSignupEvents
-    # runs in the same task as the /welcome redirect — the JS context is
-    # destroyed on commit, so post-navigation reads always miss it).
-    page.expose_function("__e2eCaptureXSignup", lambda entry: captured.update(x_signup=entry))
+    # The redirect destroys the signup document. Remember only whether
+    # advertising was queued, synchronously, across that navigation.
     page.add_init_script("""
-        (function () {
-          var origPush = Array.prototype.push;
-          var dl = (window.dataLayer = window.dataLayer || []);
-          dl.push = function () {
-            var entry = arguments[0];
-            var result = origPush.apply(this, arguments);
-            if (entry && entry.event === 'x_signup') window.__e2eCaptureXSignup(entry);
-            return result;
-          };
-        })();
+        window.dataLayer = [];
+        window.dataLayer.push = function (...entries) {
+          if (entries.some(entry => entry?.event === 'x_signup')) {
+            sessionStorage.setItem('__e2e_x_signup', 'queued');
+          }
+          return Array.prototype.push.apply(this, entries);
+        };
     """)
 
     def handle(route):
@@ -1456,20 +1450,7 @@ def test_mock_email_signup_created_signs_in_and_redirects(page: Page) -> None:
         lambda url: url.startswith(APP_BASE_URL) and url.rstrip("/") != signup_url,
         timeout=15_000,
     )
-    # The expose_function binding is a round-trip: the page pushes x_signup and
-    # navigates in the SAME task, so the callback can still be in flight when
-    # wait_for_url returns. Poll rather than read immediately.
-    deadline = time.time() + 5
-    while "x_signup" not in captured and time.time() < deadline:
-        page.wait_for_timeout(50)
-
-    # X conversion event (#736 Path A): the dataLayer push fired on success
-    # with event=x_signup, the typed email, and a non-empty conversion_id
-    # (Supabase user id — the dedup key for the X Lead event).
-    assert captured.get("x_signup"), "x_signup entry missing from dataLayer"
-    entry = captured["x_signup"]
-    assert entry.get("conversion_id") and entry.get("email") == email, \
-        f"x_signup entry malformed: {entry}"
+    assert page.evaluate("sessionStorage.getItem('__e2e_x_signup')") is None
 
     # The signup request fired with the typed payload.
     assert "signup" in fired, "/auth/signup request never fired"
@@ -1825,14 +1806,57 @@ def test_privacy_per_tool_conditional_framing(page: Page) -> None:
         assert framed, f"tool {tool!r} has no conditional/consent-framed occurrence on /privacy"
 
 
+@pytest.mark.parametrize("asset", [
+    "product.html", "investors.html", "design-partners-intro.html",
+    "tortoise-for-product-teams.html", "apps/dashboard/public/signup.html",
+    "apps/dashboard/public/welcome.html",
+])
+def test_visitor_consent_controls(page: Page, asset: str) -> None:
+    """Exercise the actual pages, including gated footers, without contacting vendors."""
+    page.set_viewport_size({"width": 375, "height": 667})
+    page.add_init_script("Object.defineProperty(navigator, 'webdriver', {value: false})")
+    page.route("**/*", lambda route: route.abort())
+    page.route("https://site.example/visit", lambda route: route.fulfill(
+        path=WEBSITE_DIR / asset, content_type="text/html"))
+    page.route("https://site.example/consent.js", lambda route: route.fulfill(
+        path=WEBSITE_DIR / "consent.js", content_type="text/javascript"))
+    page.goto("https://site.example/visit")
+    assert page.evaluate("window.posthog === undefined")
+    if asset.endswith("/signup.html"):
+        # Analytics must be optional even when the form is taller than the screen.
+        page.set_viewport_size({"width": 375, "height": 560})
+        page.evaluate("scrollTo(0, document.body.scrollHeight)")
+        page.locator("#btn-email").click(timeout=3000)
+        page.locator("#email").click(timeout=3000)
+        page.locator("#btn-email-cancel").click(timeout=3000)
+        assert page.evaluate("window.consentState()") is None
+        page.set_viewport_size({"width": 375, "height": 667})
+        page.evaluate("scrollTo(0, 0)")
+    accept = page.get_by_role("button", name="Allow analytics")
+    accept.scroll_into_view_if_needed()
+    box = accept.bounding_box()
+    assert box and box["x"] + box["width"] <= 375
+    start = page.evaluate("scrollY")
+    accept.click()
+    # The inline form can shrink. A first answer must never jump down to the footer.
+    assert page.evaluate("scrollY") <= start
+    assert page.evaluate("window.consentState()") == "granted"
+    page.get_by_role("button", name="Privacy choices").click(timeout=3000)
+    page.get_by_role("button", name="Withdraw").press("Enter")
+    assert page.evaluate("window.consentState()") == "denied"
+    page.reload()
+    assert page.evaluate("window.posthog === undefined")
+    assert page.get_by_role("button", name="Privacy choices").is_visible()
+
+
 def test_consent_js_served_and_banner_present(page: Page) -> None:
     """#10(h): the shared consent module serves 200 with the wired PostHog
     project API key (project 548850, US Cloud) replacing the fail-safe
-    placeholder, the wired Google Tag Manager container (GTM-WQR34GSC — the
-    single consent-gated tag container carrying GA4, #736) with NO direct
-    gtag loader, the dormant Meta Pixel stub, plus the banner markup; every
-    tortoise funnel page loads it (defer); the company landing page
-    (index.html) deliberately does NOT (no analytics per design)."""
+    placeholder, the held Google Tag Manager container (GTM-WQR34GSC —
+    pending verification, #17704) with NO direct gtag loader and no
+    advertising pixel loader, plus the banner markup; every tortoise funnel
+    page loads it (defer); the company landing page (index.html)
+    deliberately does NOT (no analytics per design)."""
     resp = page.request.get(BASE_URL + "/consent.js", timeout=15_000)
     assert resp.status == 200, f"/consent.js status {resp.status}"
     js = resp.text()
@@ -1859,8 +1883,8 @@ def test_consent_js_served_and_banner_present(page: Page) -> None:
         "consent.js missing the dataLayer gtm.start init before the GTM snippet"
     assert "gtag(" not in js, \
         "consent.js still contains a direct gtag loader (GA4 must come via GTM)"
-    assert "__META_PIXEL_ID__" in js, \
-        "consent.js missing the dormant Meta Pixel stub (placeholder ID, fail-safe)"
+    assert "fbevents.js" not in js and "fbq(" not in js, \
+        "consent.js must not carry an advertising pixel loader (#17704)"
 
     # #13645: the module must EMIT the decision, not merely store it. The niche
     # product page's only page-view capture listens for this event, so a module

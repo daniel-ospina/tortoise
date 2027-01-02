@@ -443,21 +443,16 @@ def test_healthy_load_shows_no_error_banner(page: Page) -> None:
 def test_mock_email_signup_created_signs_in_and_redirects_url_clean(page: Page) -> None:
     """Success path — the BFF contract: `/auth/signup` 200 with the created user
     means the account exists AND the route signed it in server-side, so the page
-    navigates to its post-login target. Must keep the URL clean and push the
-    x_signup conversion event (#736).
+    navigates to its post-login target. Must keep the URL clean and never queue
+    advertising details.
 
     `__DASHBOARD_BASE_URL` is pinned to the app origin under test (see
     `_open_signup`) — at its production default the navigation itself would
     carry the test to app.premiselabs.co."""
     email = f"e2e-{uuid.uuid4().hex[:8]}@premise-labs.dev"
     console_errors = _page_js_errors(page)
-    # Stash the x_signup push in sessionStorage as it is MADE. pushSignupEvents
-    # runs in the same task as the navigation, so the JS context is destroyed on
-    # commit and a post-navigation read of window/dataLayer always misses it.
-    # sessionStorage survives a same-origin navigation, so the value is still
-    # there on the landing page — and unlike an exposed-function binding (which
-    # is a round-trip that the immediately-following navigation can drop) the
-    # stash is a synchronous write in the page.
+    # Record a regression synchronously. Reading the queue after navigation
+    # would miss a push made just before leaving the sign-up page.
     page.add_init_script("""
         (function () {
           var origPush = Array.prototype.push;
@@ -466,7 +461,7 @@ def test_mock_email_signup_created_signs_in_and_redirects_url_clean(page: Page) 
             var entry = arguments[0];
             var result = origPush.apply(this, arguments);
             if (entry && entry.event === 'x_signup') {
-              try { sessionStorage.setItem('__e2e_x_signup', JSON.stringify(entry)); } catch (e) {}
+              try { sessionStorage.setItem('__e2e_x_signup', 'queued'); } catch (e) {}
             }
             return result;
           };
@@ -500,9 +495,5 @@ def test_mock_email_signup_created_signs_in_and_redirects_url_clean(page: Page) 
         timeout=15_000,
     )
     assert "email=" not in page.url and "password=" not in page.url
-    raw = page.evaluate("() => sessionStorage.getItem('__e2e_x_signup')")
-    assert raw, "x_signup entry missing from dataLayer"
-    entry = json.loads(raw)
-    assert entry.get("conversion_id") and entry.get("email") == email, \
-        f"x_signup entry malformed: {entry}"
+    assert page.evaluate("sessionStorage.getItem('__e2e_x_signup')") is None
     assert console_errors == [], f"page JS errors: {console_errors}"

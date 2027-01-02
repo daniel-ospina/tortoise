@@ -706,6 +706,8 @@
       <p id="auth-mode-prompt"><span id="auth-mode-prompt-text">Already have an account?</span> <a href="/auth" id="auth-mode-link" onclick="toggleAuthModeFromFooter(); return false;">Sign in</a></p>
       <p class="footer-legal"><a href="https://premiselabs.co/tortoise/faq">FAQ</a> · <a href="https://premiselabs.co/privacy">Privacy Policy</a> · <a href="https://premiselabs.co/tos">Terms of Service</a> · <a href="https://premiselabs.co/tortoise/license">License</a> · <a href="https://premiselabs.co/dpa">DPA</a> · <a href="https://premiselabs.co/tortoise/security">Security</a></p>
     </div>
+    <!-- Keep optional analytics below the form, clear of the sign-up buttons. -->
+    <div id="consent-inline"></div>
   </div>
 
   <!-- #3501: NO supabase-js, NO cross-subdomain bridge. The BFF holds the
@@ -1596,10 +1598,9 @@
       }
       return q;
     }
-    // #17903: OAuth sign-ins return through /welcome with a one-time
-    // conversion landing (welcome.html -> /api/v1/onboarding/x-conversion).
+    // OAuth sign-ins return through /welcome.
     // The original same-origin return-to rides along as `next` and is
-    // re-validated by the server and the landing page.
+    // re-validated by the server before redirecting.
     function oauthLandingPath(nextPath) {
       var base = "/welcome?oauth=1";
       if (typeof nextPath === "string" && nextPath && nextPath !== "/") {
@@ -1649,16 +1650,8 @@
       return { code: data.providerError || data.error || "", message: data.message || "" };
     }
 
-    // Analytics (#528) + X conversion (#736 Path A): client-side tracking —
-    // only when the consent banner granted it (consent.js defines
-    // window.consentState; window.posthog is a no-op stub until consent).
-    // Server-side account telemetry (user_signed_up, tenant_provisioned etc.)
-    // is not gated by the banner, so the signup event is emitted by
-    // POST /v1/signup/email (#18055) and this page only identifies the
-    // consenting browser for the web funnel. Wrapped in try/catch (#527): a
-    // stub/analytics throw must never abort the signup success path.
-    // /auth/signup rejects duplicate accounts and returns a user id on success
-    // without exposing identities.
+    // Signup counting is server-side. Analytics permission only covers
+    // identifying a consenting browser in PostHog, never an ad conversion.
     function hasSignupId(user) {
       return typeof user?.id === "string" && user.id.trim().length > 0;
     }
@@ -1670,16 +1663,6 @@
         }
       } catch (analyticsErr) {
         console.warn("analytics skipped:", analyticsErr);
-      }
-      try {
-        window.dataLayer = window.dataLayer || [];
-        window.dataLayer.push({
-          event: "x_signup",
-          email: user?.email || "",
-          conversion_id: user?.id || "",
-        });
-      } catch (dlErr) {
-        console.warn("dataLayer push skipped:", dlErr);
       }
     }
 
@@ -1778,10 +1761,6 @@
         // session; `confirmationRequired`) or the account was created
         // pre-confirmed and the route signed the user in.
         if (payload.confirmationRequired) {
-          // Analytics + conversion tracking (see pushSignupEvents). GoTrue's
-          // confirmation-required body carries no user object, so the event is
-          // keyed on the address; attribution moves server-side on confirm.
-          pushSignupEvents({ email: email });
           showConfirmationRequired(email);
           return;
         }

@@ -11,6 +11,8 @@ aboutObjects: tortoise
 
 # Engineering Wiki — Log
 
+[06:25] INGEST: Visitor analytics and consent (#17704). Recorded the [approved choices](https://github.com/daniel-ospina/tortoise/issues/17704#issuecomment-8300811242) for all five questions on 2027-01-02. Updated synthesis.md with the findings from seven issue threads and 20 web documents.
+
 [16:24] INGEST: research on #338 library→service model migration → updated synthesis.md (9 claims, 5 internal + 17 external sources). Full report: `docs/research/2026-08-07-338-service-model.md`
 
 [18:42] INGEST: research on EP convergent argument bug → updated synthesis.md (9 findings, 6 external + 5 internal sources). Full report: `negation-game-explorations/tortoise/research/ep-convergent-argument-fix-2026-07-29.md`
