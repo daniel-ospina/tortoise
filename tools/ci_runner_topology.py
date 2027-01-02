@@ -352,10 +352,12 @@ class Plan:
     #: Runners the engaging-arm cap keeps this run from arming (or keeps carrying the label from a
     #: previous, wider arm), keyed by runner name -> why. Reported, never written.
     over_cap: dict[str, str] = field(default_factory=dict)
-    #: The cap this plan was bounded by; None means the configured value was not a legal cap.
+    #: The engaging bound this plan applied: `"all"` (every eligible candidate), a numeric cap, or
+    #: None when the configured value was not a legal cap.
     arm_cap: Literal["all"] | int | None = None
-    #: The runners this plan ARMS (the first `arm_cap` candidates, ids ascending). Empty for a
-    #: disarm, and empty when the cap is unreadable — nothing was armed then.
+    #: The runners this plan ARMS — the first numeric `arm_cap` candidates (ids ascending), or every
+    #: eligible candidate under `all`. Empty for a disarm, and empty when the cap is unreadable —
+    #: nothing was armed then.
     armed: list[str] = field(default_factory=list)
 
     def add(self, runner: Runner, desired: Sequence[str]) -> None:
@@ -1526,9 +1528,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         for name, why in sorted(pending.out_of_scope.items()):
             print(f"  ⚠️  OUT-OF-SCOPE {name}: {why}")
         if pending.armed:
+            # `at most` is a BOUND claim: under the default `all` there is no bound, and printing one
+            # would tell the operator about containment the run does not apply.
             print(
-                f"  arm: {len(pending.armed)} runner(s) at most (cap {pending.arm_cap} — "
-                f"{ARM_CAP_ENV}) -> {', '.join(pending.armed[:6])}"
+                f"  arm: {len(pending.armed)} runner(s)"
+                f"{' at most' if pending.arm_cap != 'all' else ''}"
+                f" (cap {pending.arm_cap} — {ARM_CAP_ENV}) -> {', '.join(pending.armed[:6])}"
                 f"{' …' if len(pending.armed) > 6 else ''}"
             )
         if post is not None:

@@ -1016,7 +1016,7 @@ def test_engage_and_strip_non_x64_are_ONE_topology_not_a_conflict(tmp_path: Path
     # The x64-only topology reaches a clean pool — the owner-gated half is reachable BY FLAG.
     assert payload["post"]["ok"] is True, payload["post"]
     assert payload["owner_gated"] == {}
-    # 15 online attaches and 3 owner-gated strips.
+    # 15 online attaches and 3 strips (the `--strip-non-x64` flag, not owner-gated).
     assert len(payload["changes"]) == 15 + 3
     assert payload["arm_cap"] == topo.ARM_CAP_DEFAULT
 
@@ -1428,12 +1428,14 @@ def test_every_gate_citation_is_a_symbol_that_exists():
     )
 
 
-@pytest.mark.parametrize("value", ["abc", "-1", " ", "all ", "²"])
+@pytest.mark.parametrize("value", ["abc", "-1", " ", "all ", "²", "ALL", "+3", "\t"])
 def test_an_illegal_cap_is_a_refusal_not_an_unbounded_arm(monkeypatch, value):
     """`ci_runner_gate.sh` refuses the pass on a non-numeric cap; so does this (`ARM_CAP_UNREADABLE`).
 
     The failure mode of guessing is silent and wide: a typo in the variable would arm 16 runners
-    under a cap the operator believed was 3.
+    under a cap the operator believed was 3. Case-folded (`ALL`) and plus-signed (`+3`) tokens are
+    REFUSED by the gate's `case "$FALLBACK_ARM_MAX" in all) … ''|*[!0-9]*) return 1`, so accepting
+    them here would let the two readers of one lever disagree.
     """
     monkeypatch.setenv(topo.ARM_CAP_ENV, value)
     assert topo.fallback_arm_cap() is None
