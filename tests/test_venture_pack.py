@@ -179,7 +179,7 @@ class TestVentureManifest:
 
     def test_no_cross_pack_references(self, venture):
         """Venture relations and chains stay within venture + core; the one
-        declared cross-pack link is the #18054 symmetric SKOS exactMatch
+        cross-pack kind equivalence is the #18054 symmetric SKOS exactMatch
         between venture:fundingAgreement and finance:fundingAgreement."""
         own_ns = {f"venture:{k}" for k in
                   (set(venture.object_kinds) | set(venture.event_kinds)
