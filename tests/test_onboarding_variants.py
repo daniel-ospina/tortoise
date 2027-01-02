@@ -7902,3 +7902,12 @@ def test_3232_the_tools_appear_bound_is_sentence_bounded(line, appears):
     assert _tools_appear_after_cue(doc) is appears, (
         f"the tools-appear window is wrong for {line!r} (expected "
         f"{'a tools clause' if appears else 'no tools clause'})")
+
+
+@pytest.mark.parametrize("directory", ["website", "docs"])
+def test_published_docs_contain_no_key_shapes(directory):
+    paths = list((REPO_ROOT / directory).rglob("*.md"))
+    assert paths, f"No Markdown found under {directory}"
+    key_shape = re.compile(r"tt_[A-Za-z0-9]{8,}")
+    assert not [str(path.relative_to(REPO_ROOT)) for path in paths
+                if key_shape.search(path.read_text(encoding="utf-8"))]

@@ -151,6 +151,17 @@ class TestEmailSignup:
             },
         })
         assert r.status_code == 200, r.text
+        for status, code, expected in (
+            (422, "user_already_exists", 409),
+            (429, "over_email_send_rate_limit", 429),
+        ):
+            fake, _ = _fake_post(httpx.Response(
+                status, json={"id": user_id, "error_code": code, "msg": code}))
+            monkeypatch.setattr(httpx, "post", fake)
+            retry = client.post("/v1/signup/email", json={
+                "email": "a@b.co", "password": "password123",
+            })
+            assert retry.status_code == expected, retry.text
         assert events == [{
             "event": "user_signed_up",
             "distinct_id": user_id,
@@ -178,6 +189,20 @@ class TestEmailSignup:
         assert events == []
         assert "reason=missing_user_id" in caplog.text
         assert "private@example.com" not in caplog.text
+
+    def test_telemetry_dispatch_failure_never_breaks_signup(self, client, monkeypatch, caplog):
+        _configured(monkeypatch, email_confirm="false")
+        fake, _ = _fake_post(httpx.Response(201, json={"id": "user-1"}))
+        monkeypatch.setattr(httpx, "post", fake)
+
+        async def fail_dispatch(hook, *, op):
+            raise RuntimeError("dispatch unavailable")
+
+        monkeypatch.setattr(ha_mod, "_telemetry_hook_off_loop", fail_dispatch)
+        r = client.post("/v1/signup/email", json={"email": "a@b.co", "password": "password123"})
+        assert r.status_code == 200, r.text
+        assert r.json()["message"] == "user_created"
+        assert "reason=dispatch_error error_class=RuntimeError" in caplog.text
 
     def test_acquisition_storage_failure_never_breaks_signup(
             self, client, monkeypatch, _acquisition_control_plane):

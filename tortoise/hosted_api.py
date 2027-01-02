@@ -62388,7 +62388,7 @@ async def track_oauth_signup(
             detail="Signup telemetry storage unavailable — retry later",
             headers={"Retry-After": "1"}) from None
     if not rows:
-        _logger.info(
+        _logger.debug(
             "oauth signup telemetry skipped: event=user_signed_up reason=no_receipt")
         return
     provider = rows[0].get("provider") if isinstance(rows[0], dict) else None
