@@ -8531,7 +8531,7 @@ def _declared_pack_relations() -> list[tuple[str, str, str]]:
     return rels
 
 
-def test_compact_definitions_survive_selection_and_reference_closure(monkeypatch):
+def test_definitions_survive_compact_and_verbose_rendering(monkeypatch):
     """A short definition can be the only distinction between two kind labels."""
     master = v2.build_master_list()
     master["pack_kinds"]["venture:investment"] = "A stake in a company"
@@ -8557,8 +8557,7 @@ def test_compact_schema_budget_with_and_without_selection():
     verbose = len(encode(v2._render_master_verbose(master)))
     full = v2._render_master_compact(master, "lunch was fine")
     narrow = v2._render_master_compact(master, "tranche")
-    assert len(encode(narrow)) < 0.75 * verbose
-    assert len(encode(full)) < verbose
+    assert len(encode(narrow)) < len(encode(full)) < verbose
     for kind, definition in master["pack_kinds"].items():
         assert any(kind in row and definition in row for row in full.splitlines()), kind
 

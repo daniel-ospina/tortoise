@@ -88,7 +88,7 @@ def _model(entities, points=None, *, relations=None):
 # ── prompt / pack boundary ─────────────────────────────────────────────────
 
 
-def test_compact_master_render_keeps_six_word_product_boundary():
+def test_compact_master_render_keeps_product_boundary():
     master = v2.build_master_list()
     rendered = v2._render_master_compact(master, None)
     assert "- product-strategy:product — A marketable offering the company sells" in rendered
@@ -102,6 +102,8 @@ def test_document_policy_names_value_proposition_product_boundary_and_ownership(
     assert "PRODUCT IDENTITY & COMMERCIAL TERMS" in policy
     assert "product -[:ownedBy]-> organization" in policy
     assert "organization -[:produces]-> product" in policy
+    assert "product -> targets -> customerSegment" in policy
+    assert "feature -> addresses -> customerSegment" in policy
     assert "`realises` relation (`product -> valueProposition`)" in policy
     prompt = v2.render_s2_prompt(
         v2.build_master_list(), extract_mode="document", session_date="2026-12-22"

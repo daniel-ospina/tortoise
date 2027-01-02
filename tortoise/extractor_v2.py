@@ -775,14 +775,12 @@ def _s2s4_rules(master: dict | None = None, *,
     must not reappear here through its value declarations. The pack-HINT
     block is unaffected — a policy hint names no kind.
 
-    ``story`` (#17939) feeds ``_offered_pack_kinds`` so the product document
-    block below is gated on the SAME offered vocabulary the rendered PACK
-    KINDS section carries (compact selects by story; verbose offers all).
-    The gate keys on ``_PRODUCT_DOCUMENT_GATE_KINDS`` — the two kinds whose
-    instructions #17068 wrote — even though that block also constrains
-    ``customerSegment``/``feature`` edges: those are core kinds already in
-    the vocabulary, and the commercial rules only make sense when a product
-    is on offer.
+    On the S2 document path, ``story`` (#17939) lets the product rules use
+    the same pack selection as the master list. The gate requires both
+    product and value proposition kinds. The shipped product-strategy
+    section offers those alongside feature and customer segment kinds.
+    Partial schemas without the required pair omit the product rules.
+    S4 and partial-gap prompts use the conversational policy.
     """
     if extract_mode == "document":
         value_rule = VALUE_FIDELITY_RULE.replace(
@@ -1259,7 +1257,7 @@ def master_kind_forms(master: dict) -> set[str]:
 # shipped catalogue, a narrow story ("tranche") renders 2,502 tokens vs the
 # 4,836 verbose master (0.52x), while a story that matches no trigger falls
 # back to all kinds and renders 4,559 (0.94x — near verbose, and the full S2
-# document prompt 13,185 vs 13,462). Evidence still says shorter context
+# document prompt 13,183 vs 13,460). Evidence still says shorter context
 # IMPROVES structured-output quality (lost-in-the-middle), and "Mind Your
 # Format" says A/B on the actual model — hence the toggle.
 
