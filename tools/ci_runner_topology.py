@@ -738,10 +738,17 @@ def plan(
                 )
             continue
         in_arm = runner.name in armed
-        result.add(
-            runner,
-            desired_label_set(runner, engage=engage, strip_non_x64=strip_non_x64, arm=in_arm),
-        )
+        if engage and cap is None:
+            # ⛔ AN UNREADABLE CAP REFUSES THE PASS, INCLUDING `--strip-non-x64`: the gate returns
+            # before any label write on the same value (`ci_runner_gate.sh::arm_ids`), and a
+            # destructive strip under a refused pass is the fail-open direction this guard exists
+            # to close. Every managed runner is left exactly as read.
+            desired = sorted(runner.custom_labels)
+        else:
+            desired = desired_label_set(
+                runner, engage=engage, strip_non_x64=strip_non_x64, arm=in_arm
+            )
+        result.add(runner, desired)
         if engage and cap is None and not unmanaged_reason(runner):
             result.over_cap[runner.name] = (
                 f"not armed: {ARM_CAP_ENV}={os.environ.get(ARM_CAP_ENV)!r} is not a legal cap, and "
@@ -1322,22 +1329,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return EXIT_USAGE
 
-    # ⛔ A CAP OF ZERO IS A DISARMED GATE, NOT A QUIET NO-OP. `ci_runner_gate.sh`'s
-    # `FALLBACK_ARM_MAX` block:
+    # ⛔ A CAP OF ZERO IS A DISARMED GATE, AND AN UNREADABLE CAP IS A REFUSED PASS — NEITHER IS A
+    # QUIET NO-OP. `ci_runner_gate.sh`'s `FALLBACK_ARM_MAX` block:
     # "A value of 0 ... means the fallback is DISARMED: the pool is released and the engaging
-    # pass REFUSES, rather than reporting a successful engage carrying nothing." This tool must
-    # not answer a disarmed gate with "0 changes — already at the desired topology" and exit 0:
-    # that is a report of a successful engage which delivered nothing, and an operator reads it
-    # as "the arm is in place". Refused for `--dry-run` too — the pre-flight is judged by the
-    # gates the write will be.
-    if args.verb == "apply" and engage and fallback_arm_cap() == 0:
-        print(
-            f"refusing: {ARM_CAP_ENV}=0 means the fallback is DISARMED — `ci_runner_gate.sh` "
-            f"releases the pool and REFUSES its engaging pass on that value, rather than "
-            f"reporting a successful engage carrying nothing. Nothing was written.",
-            file=sys.stderr,
-        )
-        return EXIT_USAGE
+    # pass REFUSES, rather than reporting a successful engage carrying nothing." The gate also
+    # refuses an unreadable cap before any label write (`ci_runner_gate.sh::arm_ids`). This tool
+    # must not answer either with "0 changes — already at the desired topology" and exit 0, nor
+    # apply a destructive `--strip-non-x64` under a refused pass. Refused for `--dry-run` too —
+    # the pre-flight is judged by the gates the write will be.
+    if args.verb == "apply" and engage:
+        cap = fallback_arm_cap()
+        if cap is None:
+            print(
+                f"refusing: {ARM_CAP_ENV}={os.environ.get(ARM_CAP_ENV)!r} is not a legal "
+                f"engaging-arm cap — `ci_runner_gate.sh` refuses the pass on the same value and "
+                f"returns before any label write, so this run refuses too. Nothing was written.",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if cap == 0:
+            print(
+                f"refusing: {ARM_CAP_ENV}=0 means the fallback is DISARMED — `ci_runner_gate.sh` "
+                f"releases the pool and REFUSES its engaging pass on that value, rather than "
+                f"reporting a successful engage carrying nothing. Nothing was written.",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
 
     if args.from_fixture:
         runners = parse_runners(json.loads(args.from_fixture.read_text()))

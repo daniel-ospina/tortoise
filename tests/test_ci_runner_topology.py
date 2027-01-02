@@ -1458,7 +1458,7 @@ def test_every_gate_citation_is_a_symbol_that_exists():
     )
 
 
-@pytest.mark.parametrize("value", ["abc", "-1", " ", "all ", "²", "ALL", "+3", "\t"])
+@pytest.mark.parametrize("value", ["abc", "-1", " ", "all ", "²", "ALL", "+3", "\t", "٣"])
 def test_an_illegal_cap_is_a_refusal_not_an_unbounded_arm(monkeypatch, value):
     """`ci_runner_gate.sh` refuses the pass on a non-numeric cap; so does this (`ARM_CAP_UNREADABLE`).
 
@@ -1521,6 +1521,32 @@ def test_the_human_render_does_not_count_offline_carriers_as_capacity(capsys):
     topo._print_human(report)
     out = capsys.readouterr().out
     assert "serving_fallback=2 (+1 offline, cannot serve)" in out, out
+
+
+def test_an_unreadable_cap_refuses_apply_before_any_strip(tmp_path: Path, monkeypatch, capsys):
+    """REGRESSION: an engaging apply with an unreadable cap (e.g. Arabic-Indic `٣`) still applied
+    `--strip-non-x64`, removing the ARM64 carriers' fallback labels while arming nothing.
+
+    The gate returns before any label write on an unreadable cap (`ci_runner_gate.sh::arm_ids`),
+    so the refused pass must plan and write NOTHING — not merely arm nothing.
+    """
+    fixture = tmp_path / "runners.json"
+    fixture.write_text(json.dumps(MEASURED_2026_11_07))
+    monkeypatch.setenv(topo.ARM_CAP_ENV, "٣")
+    writes: list[object] = []
+    monkeypatch.setattr(topo, "apply_plan", lambda *a, **kw: writes.append((a, kw)) or [])
+    monkeypatch.setattr(topo, "fetch_runners", lambda repo=topo.REPO: pytest.fail("must not read the pool"))
+    rc = topo.main(["apply", "--dry-run", "--strip-non-x64", "--from-fixture", str(fixture)])
+    captured = capsys.readouterr()
+    assert rc == 2, (rc, captured.out, captured.err)
+    assert writes == [], "an unreadable cap must refuse before any label changes"
+    assert "changed:" not in captured.out, "no success line may print when the engage is refused"
+    assert "not a legal" in captured.err, captured.err
+    # The pure plan carries the same contract, including the ARM64 carriers this fixture has.
+    pending = topo.plan(measured(), engage=True, strip_non_x64=True, arm_cap=None)
+    assert pending.armed == [] and pending.changes == {}, (
+        "nothing may be stripped under an unreadable cap"
+    )
 
 
 def test_a_zero_cap_is_a_disarmed_gate_and_apply_refuses(tmp_path: Path):
