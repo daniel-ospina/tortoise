@@ -584,6 +584,26 @@ def analyze_products(
             key=lambda k: (score(k), -keys.index(k)),
         )
         canonical_name = by_key[best_key]
+        # A store-bound rewrite (S3 stage-1 reuse of an earlier node) can hand
+        # us an older casing of the page's own title ("ink pro" for a page
+        # titled "Ink Pro"). Recover the title's surface spelling when the
+        # candidate is all-lowercase, while a known stored spelling wins and an
+        # already-cased candidate is never down-cased by a lowercase title
+        # (#18072).
+        if (title_tokens and meta[best_key]["core"]
+                and set(meta[best_key]["core"]) == title_tokens):
+            core_key = " ".join(meta[best_key]["core"])
+            known_surface = (known.get(core_key)
+                             or known.get(name_key(canonical_name)))
+            title_surface = _surface_for_tokens(
+                meta[best_key]["core"], title, brand)
+            if known_surface:
+                canonical_name = known_surface
+            elif (title_surface
+                  and title_surface != title_surface.lower()
+                  and (canonical_name == canonical_name.lower()
+                       or name_key(canonical_name) != core_key)):
+                canonical_name = title_surface
         all_generic = all(meta[m]["generic_only"] for m in members)
 
         grounded = any(_find_mentions(all_text, by_key[m]) for m in members)
@@ -706,6 +726,15 @@ def analyze_products(
                     analysis.dropped[by_key[m]] = "tagline"
                 continue
 
+        # A leading article (or another stripping rewrite) can change the
+        # normalized key, not just casing. Record the alias only on the keep
+        # path so a dropped cluster cannot leave a dangling alias/warning; the
+        # self-alias cleanup below drops case-only entries that
+        # `spelling_rewrite` already covers.
+        if (canonical_name != by_key[best_key]
+                and name_key(canonical_name)
+                != name_key(by_key[best_key])):
+            analysis.aliases[by_key[best_key]] = canonical_name
         # Member with a commercial variant suffix is a tier/alias of the kept
         # canonical (e.g. Basecamp Personal -> Basecamp), never a second product.
         for m in members:
@@ -1003,7 +1032,13 @@ def normalize_document_payload(
         if name_key(target) in target_name_by_key
     }
     dropped_keys = {name_key(n) for n in analysis.dropped}
-    if not analysis.aliases and not analysis.dropped:
+    spelling_rewrite = any(
+        str(ent.get("name") or "").strip() != kept_keys.get(name_key(str(ent.get("name") or "")))
+        for ent in product_entities
+        if isinstance(ent, dict)
+        and name_key(str(ent.get("name") or "")) in kept_keys
+    )
+    if not analysis.aliases and not analysis.dropped and not spelling_rewrite:
         return payload, list(relations or ()), analysis
 
     represented_keys = {
