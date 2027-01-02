@@ -6,9 +6,9 @@ What this file pins:
 1. **Manifest validity + scope** — the pack compiles clean in the whole-registry
    catalog and declares the approved kind set: Objects hold STATE, Events are
    dated occurrences that carry no state, and no relation or chain step points
-   at another pack. The ONE cross-pack link (#18054) is the symmetric SKOS
-   `exactMatch` between `venture:fundingAgreement` and
-   `finance:fundingAgreement`, declared through `depends_on: [finance]`.
+   at another pack. The single cross-pack kind equivalence is the #18054
+   symmetric SKOS `exactMatch` between `venture:fundingAgreement` and
+   `finance:fundingAgreement`.
 2. **Kind coverage vs the domain's thing-types** — every recurring thing-type in
    the source corpus maps to a pack kind or a core kind, and the kinds that were
    deliberately excluded (CRM deal/opportunity, HR role opening) stay excluded.
