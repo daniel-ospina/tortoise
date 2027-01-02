@@ -930,7 +930,7 @@ def _raw_props(sdk, label: str, node_id: str) -> dict:
     return dict(rows[0][0])
 
 
-def test_17495_second_review_security_hardening(mixed_env):
+def test_17495_second_review_security_hardening(mixed_env, monkeypatch):
     """Regression coverage for the five P1/P2 second-review findings."""
     from tortoise.canonical_drift import list_drift_queue
     from tortoise.sdk import _filter_scoped_entity_search_ids
@@ -979,6 +979,9 @@ def test_17495_second_review_security_hardening(mixed_env):
     assert pub_binding_id not in {
         it.get("entity_id") for it in queue.get("items", [])
     }
+    # Enrich the seeded graph without caching an SDK built under mixed_env's
+    # temporary constructor patch in the process-wide stdio server.
+    monkeypatch.setattr(mcp_server, "sdk", sdk)
     with ep_visibility_scope(vis_binding):
         meta, url = mcp_server._build_ui_enrichment_sync(
             "tortoise_get_entity", {"id": pub_binding_id},

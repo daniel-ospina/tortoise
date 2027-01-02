@@ -149,14 +149,20 @@ def mcp_transport(monkeypatch):
     Stdio mode with no TORTOISE_API_KEY = local dev mode (the CI/live-FalkorDB
     default), which is what these tests exercise.
     """
+    from tortoise import mcp_server
     from tortoise.mcp_auth import _transport_mode
 
     monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    # Keep the MCP reader on the same live URI as this test's independent
+    # writer even if another fixture initialized the process-wide SDK.
+    reader = TortoiseSDK()
+    monkeypatch.setattr(mcp_server, "sdk", reader)
     token = _transport_mode.set("stdio")
     try:
         yield
     finally:
         _transport_mode.reset(token)
+        reader.close()
 
 
 @pytest.mark.skipif(not FALKORDB_AVAILABLE, reason="FalkorDB not available")
@@ -628,9 +634,17 @@ class TestMigrationScript:
 class TestMCPSurface:
     """Test tortoise_search with relationship_filter and traversal_path."""
 
-    def test_relationship_filter_format(self):
+    @pytest.mark.parametrize("stale_reader", [False, True], ids=["fresh", "cached-other-graph"])
+    def test_relationship_filter_format(self, request, monkeypatch, stale_reader):
         """relationship_filter with 'predicate:target_id' format."""
+        from tortoise import mcp_server
         from tortoise.mcp_server import tortoise_search
+
+        if stale_reader:
+            # A previous fixture left a lazy reader bound to its own graph (#17832).
+            previous = TortoiseSDK(graph_name="test_" + _os.urandom(8).hex())
+            monkeypatch.setattr(mcp_server, "_sdk", previous)
+            request.addfinalizer(previous.close)
 
         sdk_obj = TortoiseSDK()
         ids = {}
