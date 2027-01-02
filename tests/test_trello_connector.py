@@ -764,7 +764,7 @@ def test_event_worker_and_manifest_register_trello(sdk) -> None:
     adapter = worker.get_adapter("trello")
     assert isinstance(adapter, TrelloConnector)
     assert adapter.provider == "trello"
-    assert isinstance(worker.get_adapter("github"), object)
+    assert worker.get_adapter("github") is not None
 
     import yaml
 
@@ -933,9 +933,18 @@ def test_hosted_auth_connect_rotate_and_boards(trello_client) -> None:
         "source_type": "trello", "graph_id": "graph-trello"})
     assert req.status_code == 409, req.text  # duplicate row → 409, not 422
 
-    # Repeat connect ROTATES the same row (no second connector), rotates the
-    # credential, bumps config_generation and clears the cursor.
+    # Repeat connect ROTATES the same row (no second connector) and bumps
+    # config_generation. A same-scope rotation (same boards) keeps the cursor
+    # so the deletion baseline for mirrored cards survives; a board-selection
+    # change clears it and starts a fresh sync.
     row["sync_cursor"] = {"schema": 1, "cards": {}, "boards": {}}
+    same_scope = tc.post("/v1/connectors/trello/connect", json={
+        "token": "tok-1", "board_ids": [BOARD_ID]})
+    assert same_scope.status_code == 200, same_scope.text
+    assert len(cp.tables["connectors"]) == 1
+    row = cp.tables["connectors"][0]
+    assert row["sync_cursor"] == {"schema": 1, "cards": {}, "boards": {}}
+    assert int(row["config_generation"]) == 2
     rotated = tc.post("/v1/connectors/trello/connect", json={
         "token": "tok-1", "board_ids": [BOARD_ID, "b2"]})
     assert rotated.status_code == 200, rotated.text
@@ -943,7 +952,7 @@ def test_hosted_auth_connect_rotate_and_boards(trello_client) -> None:
     row = cp.tables["connectors"][0]
     assert row["config"]["board_ids"] == [BOARD_ID, "b2"]
     assert row["sync_cursor"] is None
-    assert int(row["config_generation"]) == 2
+    assert int(row["config_generation"]) == 3
 
 
 def test_hosted_trello_rotation_refuses_a_foreign_graph_row(

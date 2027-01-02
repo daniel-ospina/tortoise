@@ -67360,15 +67360,36 @@ async def connect_trello_connector(
             if not _connector_visible_to_caller(org, existing):
                 raise RuntimeError("trello_connector_not_visible")
             generation = existing.get("config_generation")
+            existing_config = dict(existing.get("config") or {})
+            merged_config = dict(existing_config)
+            if config:
+                merged_config.update(config)
+                update_cfg = True
+            else:
+                update_cfg = False
+            # A same-scope rotation (same graph, board selection, admission
+            # scope and logical source key) keeps the cursor: it is the only
+            # baseline for detecting cards deleted upstream, so clearing it
+            # would leave an already-mirrored deleted card live forever. A
+            # scope change starts a fresh sync.
+            same_scope = (
+                (requested_graph_id is None
+                 or requested_graph_id == existing.get("graph_id"))
+                and (body.admission_scope is None
+                     or body.admission_scope == existing.get("admission_scope"))
+                and (body.logical_source_key is None
+                     or body.logical_source_key
+                     == existing.get("logical_source_key"))
+                and merged_config.get("board_ids")
+                == existing_config.get("board_ids")
+            )
             update: dict = {
                 "credential_enc": credential_enc,
-                "sync_cursor": None,
+                "sync_cursor": existing.get("sync_cursor") if same_scope else None,
                 "sync_status": "idle",
                 "last_error": None,
             }
-            if config:
-                merged_config = dict(existing.get("config") or {})
-                merged_config.update(config)
+            if update_cfg:
                 update["config"] = merged_config
             if requested_graph_id is not None:
                 update["graph_id"] = target_graph_id
