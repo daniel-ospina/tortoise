@@ -65,7 +65,7 @@
   function onAccept() {
     if (applied === "granted") {
       hideBanner();
-      choices.focus();
+      choices.focus({ preventScroll: true });
       return;
     }
     remember("granted");
@@ -124,6 +124,8 @@
       "color:#060b14;font-weight:600}" +
       "#consent-banner .consent-accept:hover{background:#22d3ee;border-color:#22d3ee}" +
       "#consent-banner .consent-decline:hover{border-color:#94a3b8;color:#fff}";
+    // No advertising pixel loader exists here: analytics permission never
+    // authorises an advertising tag.
 
     (document.head || document.documentElement).appendChild(style);
   }
@@ -250,9 +252,7 @@
   // analytics-only operation is verified and publication separately approved.
   var GTM_ANALYTICS_VERIFIED = false;
   var GTM_CONTAINER_ID = "GTM-WQR34GSC";
-  var META_PIXEL_ID = "__META_PIXEL_ID__"; // dormant stub (fail-safe)
   var gtmLoaded = false;
-  var metaPixelLoaded = false;
 
   // Standard GTM loader (official snippet logic — dataLayer initialized
   // BEFORE the gtm.js request). Fail-safe: placeholder ID stays inert.
@@ -270,32 +270,6 @@
     s.async = true;
     s.src = "https://www.googletagmanager.com/gtm.js?id=" + GTM_CONTAINER_ID;
     (document.head || document.documentElement).appendChild(s);
-  }
-
-  function loadMetaPixel() {
-    if (!META_PIXEL_ID || META_PIXEL_ID.indexOf("__") === 0 || metaPixelLoaded) {
-      return; // fail-safe: placeholder ID or already loaded — stay inert
-    }
-    metaPixelLoaded = true;
-    // Meta Pixel base code (official snippet).
-    !function (f, b, e, v, n, t, s) {
-      if (f.fbq) { return; }
-      n = f.fbq = function () {
-        n.callMethod ? n.callMethod.apply(n, arguments) : n.queue.push(arguments);
-      };
-      if (!f._fbq) { f._fbq = n; }
-      n.push = n;
-      n.loaded = !0;
-      n.version = "2.0";
-      n.queue = [];
-      t = b.createElement(e);
-      t.async = !0;
-      t.src = v;
-      s = b.getElementsByTagName(e)[0];
-      s.parentNode.insertBefore(t, s);
-    }(window, document, "script", "https://connect.facebook.net/en_US/fbevents.js");
-    fbq("init", META_PIXEL_ID);
-    fbq("track", "PageView");
   }
 
   // Runs after a consent decision — reads the live state and loads the

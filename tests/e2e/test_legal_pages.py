@@ -1852,11 +1852,11 @@ def test_visitor_consent_controls(page: Page, asset: str) -> None:
 def test_consent_js_served_and_banner_present(page: Page) -> None:
     """#10(h): the shared consent module serves 200 with the wired PostHog
     project API key (project 548850, US Cloud) replacing the fail-safe
-    placeholder, the wired Google Tag Manager container (GTM-WQR34GSC — the
-    held pending verification, #17704) with NO direct
-    gtag loader, the dormant Meta Pixel stub, plus the banner markup; every
-    tortoise funnel page loads it (defer); the company landing page
-    (index.html) deliberately does NOT (no analytics per design)."""
+    placeholder, the held Google Tag Manager container (GTM-WQR34GSC —
+    pending verification, #17704) with NO direct gtag loader and no
+    advertising pixel loader, plus the banner markup; every tortoise funnel
+    page loads it (defer); the company landing page (index.html)
+    deliberately does NOT (no analytics per design)."""
     resp = page.request.get(BASE_URL + "/consent.js", timeout=15_000)
     assert resp.status == 200, f"/consent.js status {resp.status}"
     js = resp.text()
@@ -1883,8 +1883,8 @@ def test_consent_js_served_and_banner_present(page: Page) -> None:
         "consent.js missing the dataLayer gtm.start init before the GTM snippet"
     assert "gtag(" not in js, \
         "consent.js still contains a direct gtag loader (GA4 must come via GTM)"
-    assert "__META_PIXEL_ID__" in js, \
-        "consent.js missing the dormant Meta Pixel stub (placeholder ID, fail-safe)"
+    assert "fbevents.js" not in js and "fbq(" not in js, \
+        "consent.js must not carry an advertising pixel loader (#17704)"
 
     # #13645: the module must EMIT the decision, not merely store it. The niche
     # product page's only page-view capture listens for this event, so a module
