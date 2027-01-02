@@ -709,7 +709,14 @@ class NotionConnector:
         *,
         stop_when: Callable[[Mapping[str, Any]], bool] | None = None,
     ) -> Iterator[dict]:
-        """Yield every result across Notion's start_cursor / next_cursor pages."""
+        """Yield every result across Notion's start_cursor / next_cursor pages.
+
+        ``stop_when`` is a COMPLETE scan (a descending search that reached the
+        committed cursor). A page that reported ``has_more`` and was abandoned
+        anyway — no usable ``next_cursor``, a repeated cursor, or the
+        ``max_pages`` bound — marks the run incomplete instead, so no caller
+        treats the truncated read as the whole window.
+        """
         cursor: str | None = None
         seen_cursors: set[str] = set()
         page_count = 0
@@ -794,30 +801,87 @@ class NotionConnector:
 
     # ── Discovery ───────────────────────────────────────────────────
 
-    def _query_database_entries(self, database_id: str, since_dt: datetime | None) -> list[dict]:
-        safe_id = urllib.parse.quote(database_id, safe="")
+    def _data_source_ids(self, database_id: str) -> list[str]:
+        """Resolve a configured database id to the data source ids it holds.
+
+        Under the data-sources model (API 2025-09-03+, and this connector pins
+        a later version) a database is a CONTAINER: rows are queried per data
+        source through ``/v1/data_sources/{id}/query``, and a database id is
+        NOT a data source id — the two are not interchangeable. ``GET
+        /v1/databases/{id}`` returns the container's ``data_sources`` list.
+        A caller-supplied id may instead already be a data source id (or a
+        legacy database on an older API version), so a 400/404 there falls
+        through to querying the id as a data source.
+        """
+        safe = urllib.parse.quote(database_id, safe="")
+        try:
+            database = self._request("GET", f"/databases/{safe}")
+        except NotionAPIError as exc:
+            if exc.status in (400, 404):
+                return [database_id]
+            raise
+        sources = database.get("data_sources") if isinstance(database, Mapping) else None
+        ids: list[str] = []
+        if isinstance(sources, list):
+            for source in sources:
+                sid = source.get("id") if isinstance(source, Mapping) else None
+                if isinstance(sid, str) and sid and sid not in ids:
+                    ids.append(sid)
+        return ids or [database_id]
+
+    def _query_database_entries(
+        self,
+        database_id: str,
+        since_dt: datetime | None,
+        *,
+        queried: set[str] | None = None,
+    ) -> list[dict]:
         payload: dict[str, Any] = {}
         if since_dt is not None:
             payload["filter"] = {
                 "timestamp": "last_edited_time",
                 "last_edited_time": {"after": _notion_after_iso(since_dt)},
             }
-        # Only the FIRST leg's 400/404 is a compatibility fallback (an older
-        # workspace rejects /data_sources, a legacy id 404s). A failed fallback
-        # leg has no compatibility meaning: 404 = gone database (skip), anything
-        # else must surface instead of a green zero-item sync.
-        for idx, path in enumerate(
-                (f"/data_sources/{safe_id}/query", f"/databases/{safe_id}/query")):
-            try:
-                return list(self._iter_paginated("POST", path, payload))
-            except NotionAPIError as exc:
-                if idx == 0 and exc.status in (400, 404):
+        entries: list[dict] = []
+        satisfied = False
+        for data_source_id in self._data_source_ids(database_id):
+            # Workspace discovery returns BOTH data source ids and their parent
+            # database ids; resolving the container would re-query a data
+            # source that was already read under its own id.
+            if queried is not None:
+                if data_source_id in queried:
+                    satisfied = True
                     continue
-                if exc.status == 404:
-                    logger.warning("Notion database not found: %s", database_id)
-                    return []
+                queried.add(data_source_id)
+            safe = urllib.parse.quote(data_source_id, safe="")
+            try:
+                entries.extend(
+                    self._iter_paginated("POST", f"/data_sources/{safe}/query", payload))
+                satisfied = True
+            except NotionAPIError as exc:
+                # A legacy id 404s on the data-sources endpoint and an older
+                # workspace rejects /data_sources with 400 — both fall through
+                # to the legacy query leg below. Anything else must surface
+                # instead of reporting a green zero-item sync.
+                if exc.status in (400, 404):
+                    continue
                 raise
-        return []
+        if satisfied:
+            return entries
+        # Legacy fallback: pre-data-sources API versions serve rows at
+        # /v1/databases/{id}/query for a database id. A failed fallback leg has
+        # no compatibility meaning: 404 = gone database (skip), anything else
+        # must surface instead of a green zero-item sync.
+        safe_id = urllib.parse.quote(database_id, safe="")
+        try:
+            entries.extend(
+                self._iter_paginated("POST", f"/databases/{safe_id}/query", payload))
+        except NotionAPIError as exc:
+            if exc.status == 404:
+                logger.warning("Notion database not found: %s", database_id)
+                return []
+            raise
+        return entries
 
     def _workspace_database_ids(self) -> list[str]:
         ids: list[str] = []
@@ -889,8 +953,10 @@ class NotionConnector:
         database_ids = list(self.database_ids)
         if not explicit_scope:
             database_ids = self._workspace_database_ids()
+        queried_sources: set[str] = set()
         for db_id in database_ids:
-            for entry in self._query_database_entries(db_id, since_dt):
+            for entry in self._query_database_entries(
+                    db_id, since_dt, queried=queried_sources):
                 _add(entry, NOTION_SOURCE_KIND_DATABASE_ENTRY)
 
         if self.page_ids:

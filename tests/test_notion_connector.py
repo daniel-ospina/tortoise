@@ -200,24 +200,26 @@ def test_blocks_to_markdown_respects_max_depth() -> None:
 
 
 def test_blocks_to_markdown_cycle_guard_terminates() -> None:
-    # A synced block whose child id replays the parent id must terminate.
+    # A synced block whose child id replays the parent id must terminate, and
+    # the visited guard is what stops it: without the guard the depth bound
+    # would still terminate the walk, but only after re-fetching "loop" once
+    # per level and repeating "Inside" at every one of them.
+    fetches: list[str] = []
     blocks = [{"object": "block", "id": "loop", "type": "synced_block",
                "has_children": True, "synced_block": {}}]
-    calls: list[str] = []
 
-    def children_of(bid: str):
-        calls.append(bid)
+    def children_of(bid: str) -> list[dict]:
+        fetches.append(bid)
         return [
             {"object": "block", "id": "loop", "type": "synced_block",
              "has_children": True, "synced_block": {}},
-            _para("Inside"),
+            _para("Inside", block_id="inside-loop"),
         ]
 
     md = blocks_to_markdown(blocks, children_of=children_of, max_depth=50)
-    assert "Inside" in md
-    # The visited guard — not the depth cap (50) — must stop the walk: the
-    # looping block is expanded exactly once.
-    assert calls.count("loop") == 1
+    # max_depth=50 is far above the loop: only the visited guard stops it.
+    assert fetches == ["loop"]
+    assert md.count("Inside") == 1
 
 
 def test_blocks_to_markdown_table_renders_header_separator() -> None:
@@ -342,7 +344,7 @@ def test_poll_then_ingest_ingests_once_pipeline_sequence() -> None:
     fake = _FakeNotion({
         ("POST", "/search"): _search_response([_page("p1", "Page One", edited)]),
         ("GET", "/blocks/p1/children"): _block_children_response([_para("Hi")]),
-    })
+    }, days=0)
 
     class _Proj:
         def __init__(self):
@@ -378,6 +380,61 @@ def test_poll_without_api_key_returns_empty() -> None:
     assert fake.poll() == []
 
 
+def test_incomplete_search_pagination_withholds_the_checkpoint() -> None:
+    """A truncated window must not commit a cursor past the unread slice.
+
+    The search is sorted newest-first, so the pages already read are the NEWEST
+    ones. Advancing the cursor to their newest edit time would permanently skip
+    the older slice still sitting behind has_more.
+    """
+    cursor_iso = "2027-01-02T10:00:00.000Z"
+    newer = "2027-01-02T12:00:00.000Z"
+
+    class _Proj:
+        def __init__(self):
+            self.applied: list[dict] = []
+
+        def apply(self, ev):
+            self.applied.append(ev)
+
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response(
+            [_page("new-page", "New", newer)], has_more=True, next_cursor=None),
+        ("GET", "/blocks/new-page/children"): _block_children_response([_para("Fresh")]),
+    }, cursor={"lastEditedTime": cursor_iso})
+    proj = _Proj()
+    assert fake.ingest(proj) == 1
+    assert fake.cursor == {"lastEditedTime": cursor_iso}
+    assert [e["eventId"] for e in proj.applied] == ["notion-page-new-page"]
+    # The page comes back on the next run — nothing was skipped forever.
+    assert [e["eventId"] for e in fake.poll()] == ["notion-page-new-page"]
+
+
+def test_incomplete_block_tree_does_not_advance_the_cursor() -> None:
+    cursor_iso = "2027-01-02T10:00:00.000Z"
+    newer = "2027-01-02T12:00:00.000Z"
+    page = _page("p1", "New", newer)
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([page]),
+        ("GET", "/pages/p1"): page,
+        ("GET", "/blocks/p1/children"): _block_children_response(
+            [_para("Fresh")], has_more=True, next_cursor=None),
+    }, cursor={"lastEditedTime": cursor_iso})
+
+    class _Proj:
+        def __init__(self):
+            self.applied: list[dict] = []
+
+        def apply(self, ev):
+            self.applied.append(ev)
+
+    proj = _Proj()
+    assert fake.ingest(proj) == 1
+    assert [e["eventId"] for e in proj.applied] == ["notion-page-p1"]
+    # The block tree was truncated: the cursor must stay where it was.
+    assert fake.cursor == {"lastEditedTime": cursor_iso}
+
+
 # ── provenance mapping ──────────────────────────────────────────────────────
 
 
@@ -394,7 +451,7 @@ def test_poll_event_carries_provenance_and_digest() -> None:
             _h(1, "Quarterly Plan"),
             _para("Revenue target is 42."),
         ]),
-    })
+    }, days=0)
     events = fake.poll()
     assert len(events) == 1
     ev = events[0]
@@ -410,14 +467,14 @@ def test_poll_event_carries_provenance_and_digest() -> None:
     assert ev["endedAt"] is None
     assert len(ev["textDigest"]) == 64
 
-    # A body edit past char 200 must move the digest (the #8010 rule).
+    # A body edit must move the digest (the #8010 rule).
     fake2 = _FakeNotion({
         ("POST", "/search"): _search_response([page]),
         ("GET", "/blocks/abc-123/children"): _block_children_response([
             _h(1, "Quarterly Plan"),
             _para("Revenue target is 43."),
         ]),
-    })
+    }, days=0)
     ev2 = fake2.poll()[0]
     assert ev2["textDigest"] != ev["textDigest"]
     assert ev2["eventId"] == ev["eventId"]  # deterministic → idempotent merge
@@ -432,7 +489,7 @@ def test_poll_event_truncates_long_title_but_hashes_full_text() -> None:
     fake = _FakeNotion({
         ("POST", "/search"): _search_response([_page("p-long", long_title, edited)]),
         ("GET", "/blocks/p-long/children"): _block_children_response([_para(body)]),
-    })
+    }, days=0)
     ev = fake.poll()[0]
     assert len(ev["object"]) == 200
     # The digest is over the FULL title + content, not the capped display title.
@@ -449,7 +506,7 @@ def test_digest_covers_content_past_the_truncation_bound() -> None:
         fake = _FakeNotion({
             ("POST", "/search"): _search_response([_page("p", "T", edited)]),
             ("GET", "/blocks/p/children"): _block_children_response([_para(body)]),
-        }, max_content_chars=30)
+        }, days=0, max_content_chars=30)
         return fake.poll()[0]
 
     ev_a = poll_with("A" * 500 + "first tail")
@@ -459,7 +516,7 @@ def test_digest_covers_content_past_the_truncation_bound() -> None:
         ("POST", "/search"): _search_response([_page("p", "T", edited)]),
         ("GET", "/blocks/p/children"): _block_children_response(
             [_para("A" * 500 + "first tail")]),
-    }, max_content_chars=30).collect()[0][0]
+    }, days=0, max_content_chars=30).collect()[0][0]
     assert len(item.content) == 30
     # ...but the edit past the bound still moves the digest (the #8010 rule).
     assert ev_a["textDigest"] != ev_b["textDigest"]
@@ -552,7 +609,7 @@ def test_explicit_page_404_is_skipped() -> None:
         ("GET", "/pages/live"): _page("live", "Live", edited),
         ("GET", "/blocks/live/children"): _block_children_response([_para("Body")]),
     }
-    conn = _FakeNotion(routes, page_ids=["gone", "live"])
+    conn = _FakeNotion(routes, page_ids=["gone", "live"], days=0)
     assert [e["eventId"] for e in conn.poll()] == ["notion-page-live"]
 
 
@@ -569,7 +626,7 @@ def test_database_item_property_edit_changes_digest() -> None:
         fake = _FakeNotion({
             ("POST", "/data_sources/db-1/query"): _search_response([page]),
             ("GET", "/blocks/row-1/children"): _block_children_response([]),
-        }, database_ids=["db-1"])
+        }, database_ids=["db-1"], days=0)
         return fake.poll()[0]
 
     ev_open = poll_with("Open")
@@ -608,6 +665,41 @@ def test_database_entries_emit_database_entry_kind_with_legacy_fallback() -> Non
         b for (m, p, b) in fake.calls if p == "/data_sources/db-1/query")
     assert "filter" in first_query_body
     assert first_query_body["filter"]["timestamp"] == "last_edited_time"
+
+
+def test_database_id_resolves_to_its_data_sources() -> None:
+    """A configured DATABASE id is a container: rows live in its data sources.
+
+    Under the data-sources model the two id kinds are not interchangeable, so a
+    database id that is handed straight to /data_sources/{id}/query returns
+    nothing. The container must be resolved to each child data source.
+    """
+    edited = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    parent = {"type": "database_id", "database_id": "db-container"}
+    fake = _FakeNotion({
+        ("GET", "/databases/db-container"): {
+            "object": "database", "id": "db-container",
+            "data_sources": [
+                {"id": "ds-a", "name": "Tasks"},
+                {"id": "ds-b", "name": "Roadmap"},
+            ],
+        },
+        ("POST", "/data_sources/ds-a/query"): _search_response([
+            _page("row-a", "Row A", edited, parent=parent),
+        ]),
+        ("POST", "/data_sources/ds-b/query"): _search_response([
+            _page("row-b", "Row B", edited, parent=parent),
+        ]),
+        ("GET", "/blocks/row-a/children"): _block_children_response([_para("A")]),
+        ("GET", "/blocks/row-b/children"): _block_children_response([_para("B")]),
+    }, database_ids=["db-container"], days=7)
+    events = fake.poll()
+    assert {e["eventId"] for e in events} == {
+        "notion-page-row-a", "notion-page-row-b"}
+    assert all(e["sourceKind"] == NOTION_SOURCE_KIND_DATABASE_ENTRY
+               for e in events)
+    queried = [p for (_m, p, _b) in fake.calls if p.endswith("/query")]
+    assert queried == ["/data_sources/ds-a/query", "/data_sources/ds-b/query"]
 
 
 def test_workspace_scope_discovers_databases_and_pages() -> None:
@@ -959,8 +1051,31 @@ def test_sync_adapter_coordinates_are_stable_across_replays() -> None:
     cursor = {"lastEditedTime": "2027-01-02T10:00:00.000Z"}
     first = adapter.poll(connector=connector, cursor=cursor, credential="tok")
     second = adapter.poll(connector=connector, cursor=cursor, credential="tok")
-    assert [i.external_coordinate for i in first.items] == [
-        i.external_coordinate for i in second.items]
+    # Non-empty on purpose: two empty batches would trivially satisfy an
+    # equality-only assertion while proving nothing about coordinate stability.
+    assert [i.external_coordinate for i in first.items] == ["notion:page-new"]
+    assert [i.external_coordinate for i in second.items] == [
+        i.external_coordinate for i in first.items]
+
+
+def test_sync_adapter_withholds_the_cursor_when_the_read_is_incomplete() -> None:
+    def factory(cfg, **kwargs):
+        return _FakeNotion({
+            ("POST", "/search"): _search_response(
+                [_page("page-new", "New", "2027-01-02T12:00:00.000Z")],
+                has_more=True, next_cursor=None),
+            ("GET", "/blocks/page-new/children"): _block_children_response([_para("Body")]),
+        }, **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    batch = adapter.poll(
+        connector={"id": "c", "source_type": "notion", "config": {}},
+        cursor={"lastEditedTime": "2027-01-02T10:00:00.000Z"},
+        credential="tok",
+    )
+    assert [i.external_coordinate for i in batch.items] == ["notion:page-new"]
+    # None = leave the committed cursor alone; the next run re-reads the window.
+    assert batch.next_cursor is None
 
 
 def test_sync_adapter_requires_a_credential() -> None:
@@ -1069,7 +1184,7 @@ def test_ingest_gates_and_applies_events() -> None:
     fake = _FakeNotion({
         ("POST", "/search"): _search_response([_page("p1", "Page One", edited)]),
         ("GET", "/blocks/p1/children"): _block_children_response([_para("Hi")]),
-    })
+    }, days=0)
 
     class _Proj:
         def __init__(self):
@@ -1085,33 +1200,69 @@ def test_ingest_gates_and_applies_events() -> None:
     assert proj.applied[0]["sourceKind"] == NOTION_SOURCE_KIND_PAGE
 
 
+def test_ingest_refuses_an_unapproved_pack_kind_before_any_apply(monkeypatch) -> None:
+    """The #9068 gate is in front of the first apply, not merely called."""
+    from tortoise.sdk import UnapprovedKindNamespace
+
+    edited = "2027-01-02T12:00:00.000Z"
+    cursor_iso = "2027-01-02T10:00:00.000Z"
+
+    class _Proj:
+        def __init__(self):
+            self.applied: list[dict] = []
+            self.g = object()   # the approval set is pinned below
+
+        def apply(self, ev):
+            self.applied.append(ev)
+
+    monkeypatch.setattr("tortoise.pack_state.graph_approval_namespaces",
+                        lambda _g: frozenset({"dev"}))
+    fake = _FakeNotion({
+        ("POST", "/search"): _search_response([_page("p1", "Page One", edited)]),
+        ("GET", "/blocks/p1/children"): _block_children_response([_para("Hi")]),
+    }, cursor={"lastEditedTime": cursor_iso})
+    original = NotionConnector._page_to_event
+    monkeypatch.setattr(
+        fake, "_page_to_event",
+        lambda page, **kw: {**original(fake, page, **kw),
+                            "sourceKind": "marketing:notion_page"})
+    proj = _Proj()
+    with pytest.raises(UnapprovedKindNamespace):
+        fake.ingest(proj)
+    assert proj.applied == []
+    assert fake.cursor == {"lastEditedTime": cursor_iso}
+
+
 # ── agent-first enable path (#3540) ─────────────────────────────────────────
 
 
 def test_configure_workspace_source_accepts_notion(monkeypatch) -> None:
-    """`notion` rides the scalable connector catalogue arm (clickable URL)."""
-    import tortoise.sense_making as sense_making
+    """`notion` answers with the token-first path — no dead ?connect= link."""
     from tortoise import mcp_v2
-    from tortoise.mcp_auth import _current_org_id, _transport_mode
+    from tortoise.mcp_auth import (
+        _current_graph_id,
+        _current_org_id,
+        _transport_mode,
+    )
 
     monkeypatch.setattr(mcp_v2, "_transport_gate", lambda: None)
-    monkeypatch.setattr(
-        sense_making, "build_workspace_url",
-        lambda *a, **kw: "https://app.premiselabs.co/workspace/data-model")
     tok_mode = _transport_mode.set("http")
     tok_org = _current_org_id.set("org_test")
+    tok_graph = _current_graph_id.set("graph_test")
     try:
         out = mcp_v2.configure_workspace_source(source="notion", action="connect")
     finally:
         _transport_mode.reset(tok_mode)
         _current_org_id.reset(tok_org)
+        _current_graph_id.reset(tok_graph)
     assert isinstance(out, dict)
     assert out.get("source") == "notion"
     assert out.get("action") == "connect"
     assert out.get("requires_user") is True
-    assert "notion" in out.get("message", "").lower()
-    assert isinstance(out.get("auth_url"), str)
-    assert out["auth_url"].endswith("?connect=notion")
+    # The hosted connect page 501s for notion and the dashboard tile is still
+    # coming-soon, so the tool must not hand out a destination that cannot work.
+    assert out.get("auth_url") is None
+    assert "NOTION_API_KEY" in out.get("message", "")
 
 
 def test_formula_and_rollup_property_edits_change_digest() -> None:
@@ -1132,7 +1283,7 @@ def test_formula_and_rollup_property_edits_change_digest() -> None:
         fake = _FakeNotion({
             ("POST", "/data_sources/db-1/query"): _search_response([page]),
             ("GET", "/blocks/row-f/children"): _block_children_response([]),
-        }, database_ids=["db-1"])
+        }, database_ids=["db-1"], days=0)
         item = fake.collect()[0][0]
         return {"digest": fake._page_to_event(
             item.page, title=item.title, content=item.content,
@@ -1158,7 +1309,7 @@ def test_adapter_content_changes_for_tail_edit_past_truncation_bound() -> None:
         adapter = NotionSyncAdapter(connector_factory=factory)
         return adapter.poll(
             connector={"id": "c", "source_type": "notion",
-                       "config": {"max_content_chars": 30}},
+                       "config": {"max_content_chars": 30, "days": 0}},
             cursor=None, credential="tok")
 
     a = poll_with("A" * 500 + "first tail")
@@ -1321,3 +1472,27 @@ def test_scope_id_lists_dedupe_and_cap() -> None:
             cursor=None,
             credential="tok",
         )
+
+
+def test_catalogue_connect_url_keeps_the_graph_query_parameter(monkeypatch) -> None:
+    """A graph-scoped workspace URL already has a query — join with '&'."""
+    from tortoise import mcp_v2
+    from tortoise.mcp_auth import (
+        _current_graph_id,
+        _current_org_id,
+        _transport_mode,
+    )
+
+    monkeypatch.setattr(mcp_v2, "_transport_gate", lambda: None)
+    tok_mode = _transport_mode.set("http")
+    tok_org = _current_org_id.set("org_test")
+    tok_graph = _current_graph_id.set("graph_test")
+    try:
+        out = mcp_v2.configure_workspace_source(source="slack", action="connect")
+    finally:
+        _transport_mode.reset(tok_mode)
+        _current_org_id.reset(tok_org)
+        _current_graph_id.reset(tok_graph)
+    url = out.get("auth_url") or ""
+    assert url.endswith("&connect=slack")
+    assert url.count("?") == 1 and "graph=graph_test" in url

@@ -1667,6 +1667,18 @@ def configure_workspace_source(source: str = "github",
         return _strip_payload(m.tortoise_manage_sources("enable" if enable else "disable", mapped))
     # Scalable connector catalogue (Slack / Linear / Drive / Notion): connect returns URL.
     if src in ("slack", "linear", "drive", "google_drive", "gdrive", "notion"):
+        if src == "notion":
+            # Notion v1 is token-first (#18082 scope): the hosted auth route
+            # answers 501 for it and the dashboard tile is still coming-soon,
+            # so a ?connect=notion link would advertise an action that cannot
+            # connect. Name the working path instead of a dead destination.
+            return {
+                "source": src, "action": act, "requires_user": True,
+                "message": ("Notion v1 connects with an Internal Integration token: "
+                            "set NOTION_API_KEY (or the connector's api_key) and "
+                            "enable the notion entry in config/connector_manifest.yaml."),
+                "auth_url": None, "elicitation": "none",
+            }
         url = None
         try:
             from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_graph_id, _current_org_id
@@ -1674,7 +1686,11 @@ def configure_workspace_source(source: str = "github",
             hosted = bool(_current_org_id.get() and _current_org_id.get() != SELFHOST_ORG_ID)
             base = build_workspace_url("data-model", graph_id=_current_graph_id.get(), hosted=hosted)
             if base:
-                url = base.rstrip("/") + f"?connect={src}"
+                # build_workspace_url already carries a query string when it
+                # encoded a graph id — a second '?' would truncate the second
+                # parameter.
+                separator = "&" if "?" in base else "?"
+                url = base.rstrip("/") + f"{separator}connect={src}"
         except Exception:
             url = None
         msg = f"Connect {src} in the workspace UI — credentials never pass through the model."
