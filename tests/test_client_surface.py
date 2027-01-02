@@ -450,6 +450,7 @@ def test_closed_port_requires_transport_evidence():
         assert not _is_connection_failure(timeout, httpx)
 
     # Distinct httpx2-like fork must match only its own ConnectTimeout class.
+    import asyncio
     import types
 
     class FakeConnectTimeout(Exception):
@@ -531,6 +532,85 @@ def test_closed_port_requires_transport_evidence():
     small_a.__cause__ = small_b
     small_b.__cause__ = small_a
     assert _is_connection_failure(small_a, httpx)
+
+    # Model FastMCP 4.2.10 + anyio closed-port tree: MCPError (suppress=False)
+    # -> ExceptionGroup (suppress=True) -> [ConnectTimeout -> TimeoutError ->
+    # CancelledError('deadline exceeded')] with CancelledError('cancel scope')
+    # on ExceptionGroup.__context__.
+    for fork in (httpx, fake_fork):
+        timeout_leaf = TimeoutError()
+        deadline_cancel = asyncio.CancelledError("deadline exceeded")
+        timeout_leaf.__context__ = deadline_cancel
+        connect_node = fork.ConnectTimeout("")
+        connect_node.__cause__ = timeout_leaf
+        grp = ExceptionGroup("unhandled errors in a TaskGroup", [connect_node])
+        grp.__suppress_context__ = True
+        grp.__context__ = asyncio.CancelledError("Cancelled via cancel scope")
+        mcp_err = MCPError("Timed out while waiting for response.")
+        mcp_err.__context__ = grp
+        assert _is_connection_failure(mcp_err, fork)
+
+    # Control-flow BaseExceptions must never certify a closed-port failure.
+    control_flow = (
+        lambda: SystemExit(1),
+        lambda: KeyboardInterrupt(),
+        lambda: asyncio.CancelledError(),
+        lambda: GeneratorExit(),
+    )
+    for fork in (httpx, fake_fork):
+        for make_term in control_flow:
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise make_term() from None
+            except BaseException as caught:
+                assert not _is_connection_failure(caught, fork)
+
+            try:
+                try:
+                    raise fork.ConnectTimeout("")
+                finally:
+                    raise make_term()
+            except BaseException as caught:
+                assert not _is_connection_failure(caught, fork)
+
+        # Non-Exception BaseExceptionGroup wrapped inside an Exception fails closed.
+        bg = BaseExceptionGroup("bg", [asyncio.CancelledError()])
+        bg.__context__ = fork.ConnectTimeout("")
+        outer_bg = MCPError("Timed out while waiting for response.")
+        outer_bg.__context__ = bg
+        assert not _is_connection_failure(outer_bg, fork)
+
+        # Process termination/interruption/generator exit behind transport fails closed.
+        for make_fatal in (
+            lambda: SystemExit(1),
+            lambda: KeyboardInterrupt(),
+            lambda: GeneratorExit(),
+        ):
+            connect_fatal = fork.ConnectTimeout("")
+            connect_fatal.__cause__ = make_fatal()
+            assert not _is_connection_failure(connect_fatal, fork)
+
+        # Suppressed transport context on an Exception cleanup failure grants no evidence.
+        try:
+            try:
+                raise fork.ConnectTimeout("")
+            finally:
+                raise RuntimeError("cleanup failed") from None
+        except RuntimeError as caught:
+            assert not _is_connection_failure(caught, fork)
+
+    # A >25-node suppressed __context__ tail behind a 1-node evidence graph fails closed.
+    suppressed_head = httpx.ConnectTimeout("")
+    suppressed_head.__suppress_context__ = True
+    suppressed_tail: BaseException = suppressed_head
+    for _ in range(25):
+        nxt = RuntimeError("suppressed link")
+        suppressed_tail.__context__ = nxt
+        suppressed_tail = nxt
+    suppressed_tail.__context__ = TypeError('Invalid "auth" argument')
+    assert not _is_connection_failure(suppressed_head, httpx)
 
     cycle = RuntimeError()
     cycle.__cause__ = cycle

@@ -74,12 +74,22 @@ def _closed_port() -> int:
 
 
 _MAX_EXCEPTION_NODES = 25
-_DISQUALIFYING_ERRORS = (TypeError, AttributeError, ImportError)
+_DISQUALIFYING_ERRORS = (
+    TypeError,
+    AttributeError,
+    ImportError,
+    SystemExit,
+    KeyboardInterrupt,
+    GeneratorExit,
+)
 _TRANSPORT_ERROR_NAMES = ("ConnectError", "NetworkError", "TransportError")
 
 
 def _walk_exceptions(
-    exc: BaseException, limit: int = _MAX_EXCEPTION_NODES
+    exc: BaseException,
+    limit: int = _MAX_EXCEPTION_NODES,
+    *,
+    follow_suppressed_context: bool = True,
 ) -> tuple[list[BaseException], bool]:
     """Walk reachable cause, context, and singleton-group exceptions.
 
@@ -107,7 +117,9 @@ def _walk_exceptions(
             next_links.append(current.exceptions[0])
         if current.__cause__ is not None:
             next_links.append(current.__cause__)
-        if current.__context__ is not None:
+        if current.__context__ is not None and (
+            follow_suppressed_context or not current.__suppress_context__
+        ):
             next_links.append(current.__context__)
         for nxt in next_links:
             nxt_id = id(nxt)
@@ -124,21 +136,25 @@ def _cause_chain(exc: BaseException) -> list[BaseException]:
 
 
 def _is_connection_failure(exc: BaseException, fork) -> bool:
-    chain, truncated = _walk_exceptions(exc)
+    if not isinstance(exc, Exception):
+        return False
+    chain, truncated = _walk_exceptions(exc, follow_suppressed_context=True)
     if truncated:
         return False
-    saw_transport = False
     for link in chain:
         if isinstance(link, _DISQUALIFYING_ERRORS):
             return False
-        if isinstance(link, BaseExceptionGroup) and len(link.exceptions) != 1:
-            return False
-        if (
-            isinstance(link, (ConnectionError, fork.ConnectTimeout))
-            or type(link).__name__ in _TRANSPORT_ERROR_NAMES
+        if isinstance(link, BaseExceptionGroup) and (
+            len(link.exceptions) != 1 or not isinstance(link, Exception)
         ):
-            saw_transport = True
-    return saw_transport
+            return False
+    # Subgraph of chain, already proven within the node bound above.
+    evidence, _ = _walk_exceptions(exc, follow_suppressed_context=False)
+    return any(
+        isinstance(link, (ConnectionError, fork.ConnectTimeout))
+        or type(link).__name__ in _TRANSPORT_ERROR_NAMES
+        for link in evidence
+    )
 
 
 def _transport_fork():
