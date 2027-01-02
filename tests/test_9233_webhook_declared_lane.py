@@ -1259,15 +1259,13 @@ def _stmt_terms(stmt) -> frozenset[str]:
         return terms if exhaustive else terms | {_FALL_T}
     if isinstance(stmt, ast.Try | ast.TryStar):
         # A `finally` that EXITS discards the in-flight exception (the refusal),
-        # so it overrides whatever the body did; a bare `raise` in `finally`
-        # re-raises the active exception. Otherwise a `try` with handlers or an
-        # `else` can swallow on its own, so it stays fail-closed (unarmed).
-        if stmt.finalbody:
-            fin = _block_terms(stmt.finalbody)
-            if _EXIT_T in fin:
-                return frozenset({_EXIT_T})
-            if fin == frozenset({_RAISE_T}):
-                return frozenset({_RAISE_T})
+        # so it overrides whatever the body did. A bare `raise` in `finally`
+        # re-raises the IN-FLIGHT exception — which is only the refusal when the
+        # body did not replace it — so the body's own terms still decide.
+        # Otherwise a `try` with handlers or an `else` can swallow on its own,
+        # so it stays fail-closed (unarmed).
+        if stmt.finalbody and _EXIT_T in _block_terms(stmt.finalbody):
+            return frozenset({_EXIT_T})
         if stmt.handlers or stmt.orelse:
             return frozenset({_FALL_T})
         return _block_terms(stmt.body)
@@ -1411,6 +1409,10 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     for source, expected in (
         ("try:\n pass\nexcept DirectCacheWriteRefused:\n raise\n",
          {"DirectCacheWriteRefused"}),
+        # a `finally: raise` re-raises the refusal when the body kept it intact
+        ("try:\n pass\nexcept (CoordinationUnavailable, "
+         "DirectCacheWriteRefused):\n try:\n  raise\n finally:\n  raise\n",
+         set(_REQUIRED_REFUSALS)),
         ("try:\n pass\nexcept projection.DirectCacheWriteRefused:\n raise\n",
          {"DirectCacheWriteRefused"}),
         ("try:\n pass\nexcept (CoordinationUnavailable, "
@@ -1468,7 +1470,15 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         "DirectCacheWriteRefused):\n if flag:\n  raise\n else:\n  pass\n",
         # a guarded wildcard match is not exhaustive
         "try:\n pass\nexcept (CoordinationUnavailable, "
-        "DirectCacheWriteRefused):\n match v:\n  case _ if flag:\n   raise\n"
+        "DirectCacheWriteRefused):\n match v:\n  case _ if flag:\n   raise\n",
+        # a `finally: raise` re-raises the IN-FLIGHT exception, so a body that
+        # raised something else (or a call that might) still swallows the refusal
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  raise OtherError\n"
+        " finally:\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n try:\n  cleanup()\n"
+        " finally:\n  raise\n",
         "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n",
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n logger.warning('swallowed')\n",
@@ -1485,6 +1495,11 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         " except Exception:\n  raise\n",
     ):
         handlers, aliases = _handlers(source)
+        # One fixture per case: a missing comma silently glues two literals into
+        # one source and the extra case stops being executed (round-3 finding).
+        assert sum(isinstance(n, ast.Try | ast.TryStar)
+                   for n in ast.parse(source).body) == 1, (
+            f"fixture merged two cases — check for a missing comma: {source!r}")
         assert _refusal_arm_classes(handlers[0], aliases) == set(), source
 
     # Explicit bare-raise controls: unqualified `raise` is accepted, `raise E` is not.
