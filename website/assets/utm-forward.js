@@ -38,6 +38,9 @@
   // would read a `$` anchor as an assembled price).
   var UTM_VALUE_BAD_RE = /[^A-Za-z0-9._~+\-:=% ]/;
   var APP_HOST = "app.premiselabs.co";
+  // Compare the full HTTPS origin, not the hostname: `http://app...` and a
+  // non-default port are different origins and must not receive attribution.
+  var APP_ORIGIN = "https://" + APP_HOST;
 
   /** `{utm_source: "x", ...}` for the allowlisted keys on `search`. */
   function sanitizeUtm(search) {
@@ -76,7 +79,7 @@
    *  or the app origin's `/auth` subtree. Everything else is left alone. */
   function isAuthUrl(url, pageOrigin) {
     if (isAuthPath(url.pathname) === false) return false;
-    if (url.hostname.toLowerCase() === APP_HOST) return true;
+    if (url.origin === APP_ORIGIN) return true;
     return url.origin === pageOrigin;
   }
 

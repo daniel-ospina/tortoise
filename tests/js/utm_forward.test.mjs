@@ -121,6 +121,8 @@ test("non-auth targets are left untouched", () => {
     "https://app.premiselabs.co/graphs?utm_source=x",
     "https://premiselabs.co/other?utm_source=x",
     "https://example.com/auth?utm_source=x",
+    "http://app.premiselabs.co/auth?utm_source=x",
+    "https://app.premiselabs.co:8443/auth?utm_source=x",
     "/authentic",
   ];
   const anchors = hrefs.map(makeAnchor);
@@ -158,6 +160,8 @@ test("same-origin /auth is matched as the redirecting auth surface", () => {
   assert.equal(auth("/authz"), null);
   assert.equal(auth("/authentic"), null);
   assert.equal(auth("https://app.premiselabs.co/welcome"), null);
+  assert.equal(auth("http://app.premiselabs.co/auth"), null);
+  assert.equal(auth("https://app.premiselabs.co:8443/auth"), null);
 });
 
 test("links rendered after load are decorated at click time", () => {

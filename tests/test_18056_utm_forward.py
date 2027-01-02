@@ -102,9 +102,10 @@ JS_TRIM_CHARS = (
 )
 _PYTHON_ONLY_STRIP = ("\x1c", "\x1d", "\x1e", "\x1f", "\x85")
 
-# Every character the vocabulary REJECTS, one case each (value `a<ch>b`): the
-# matrix derives them instead of hand-listing a few, so widening a twin's class
-# to accept ANY single new character diverges loudly.
+# Every character the vocabulary REJECTS across printable ASCII, C0 controls,
+# DEL, NEL and BOM, one case each (value `a<ch>b`): the matrix derives them
+# instead of hand-listing a few, so widening a twin's class to accept one of
+# these characters diverges loudly.
 _ALLOWED_VALUE_CHARS = frozenset(string.ascii_letters + string.digits + "._~+-:=% ")
 _REJECTED_VALUE_CHARS = tuple(
     ch
@@ -245,6 +246,32 @@ UTM_FORWARD_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A browser only runs a classic script whose `type` is absent, empty, or a
+# JavaScript MIME type; any other type (e.g. `application/json`) turns the tag
+# into an inert data block, so the tag is present while the forwarder never
+# executes.
+_JS_SCRIPT_TYPES = frozenset(
+    {
+        "",
+        "module",
+        "text/javascript",
+        "application/javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+    }
+)
+_SCRIPT_ATTR_RE = re.compile(
+    r"""(?<![\w-])([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`=]+))"""
+)
+
+
+def _script_type(tag: str) -> str:
+    for match in _SCRIPT_ATTR_RE.finditer(tag):
+        if match.group(1).lower() == "type":
+            value = next(g for g in match.groups()[1:] if g is not None)
+            return value.strip().lower()
+    return ""
+
 
 def _reader_markup(markup: str) -> str:
     """Markup a browser actually parses: HTML comments removed, including an
@@ -263,7 +290,10 @@ def _assert_loads_forwarder(html: str, where: str) -> None:
     tags = [m.group(0) for m in UTM_FORWARD_TAG_RE.finditer(_reader_markup(html))]
     assert tags, f"{where} never loads the UTM forwarder (/assets/utm-forward.js)"
     for tag in tags:
-        assert not re.search(r"\basync\b", tag, re.IGNORECASE), (
+        assert _script_type(tag) in _JS_SCRIPT_TYPES, (
+            f"{where} loads the UTM forwarder as a non-executable script type ({tag})"
+        )
+        assert not re.search(r"(?<![\w-])async(?=[\s/>])", tag, re.IGNORECASE), (
             f"{where} loads the UTM forwarder async; the decoration must be in "
             f"place before a navigation can read the link ({tag})"
         )
@@ -361,6 +391,16 @@ class TestUtmForwardStatic:
         )
         for page in pages:
             _assert_loads_forwarder(page.read_text(encoding="utf-8"), page.name)
+
+    def test_inert_or_async_forwarder_tag_is_rejected(self):
+        good = '<script src="/assets/utm-forward.js" defer></script>'
+        _assert_loads_forwarder(good, "fixture")
+        for bad in (
+            '<script type="application/json" src="/assets/utm-forward.js" defer></script>',
+            '<script src="/assets/utm-forward.js" async defer></script>',
+        ):
+            with pytest.raises(AssertionError):
+                _assert_loads_forwarder(bad, "fixture")
 
 
 class TestUtmForwardScript:
