@@ -49,7 +49,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 __all__ = [
@@ -546,6 +546,47 @@ def _event_is_stale_pr(proj: Any, event: ConnectorEvent) -> bool:
     return False
 
 
+_TRELLO_CARD_CREATED = "trello.card.created"
+
+
+def _carry_trello_event_kind(proj: Any,
+                             event: ConnectorEvent) -> ConnectorEvent:
+    """Keep the live Event's kind when a Trello card replays as ``created``.
+
+    A card reuses ONE deterministic Event id (``trello-card-{cardId}``) across
+    its whole lifecycle, and a cursor reset (reconnect or credential rotation)
+    leaves the next poll no predecessor to diff against, so every card is
+    re-offered as ``trello.card.created``. The Object payload is the card's
+    CURRENT state and must still fold, but relabelling the live Event would
+    regress its ``eventKind`` and rewrite ``endedAt`` to the replay time — the
+    same regression #402 guards for PRs, which a whole-event stale-replay drop
+    would fix at the cost of the Object update. So the incoming Event record
+    inherits the kind (and ``endedAt``) the node already carries.
+    """
+    records: list[Mapping[str, Any]] | None = None
+    for index, raw in enumerate(event.records):
+        if not isinstance(raw, Mapping):
+            continue
+        if str(raw.get("eventKind") or "") != _TRELLO_CARD_CREATED:
+            continue
+        eid = str(raw.get("eventId") or raw.get("id") or "")
+        existing = _event_node(proj, eid)
+        if existing is None:
+            continue
+        existing_kind = str(existing.get("eventKind") or "")
+        if not existing_kind or existing_kind == _TRELLO_CARD_CREATED:
+            continue
+        if records is None:
+            records = [r for r in event.records]
+        patched = dict(raw)
+        patched["eventKind"] = existing_kind
+        patched["endedAt"] = (existing.get("endedAt") or raw.get("endedAt"))
+        records[index] = patched
+    if records is None:
+        return event
+    return replace(event, records=tuple(records))
+
+
 def _latest_transition_of_kind(
     proj: Any, base: str, event_kind: str,
 ) -> dict[str, Any] | None:
@@ -732,6 +773,7 @@ def admit_connector_events(
             withheld_event_ids.append(event_key)
             continue
         submitted += 1
+        event = _carry_trello_event_kind(proj, event)
         stale_replay = (
             _event_is_stale_lifecycle(proj, event)
             or _event_is_stale_pr(proj, event)

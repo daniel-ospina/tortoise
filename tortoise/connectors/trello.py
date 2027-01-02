@@ -560,8 +560,12 @@ class TrelloConnector:
                 if not isinstance(parsed, Mapping):
                     raise TrelloAPIError(
                         "trello_credentials_missing", permanent=True)
-                api_key = (_clean_text(parsed.get("api_key"))
-                           or _clean_text(parsed.get("key")) or api_key)
+                # The app key is server-owned, so the live config / TRELLO_API_KEY
+                # wins over the copy frozen into the credential at connect time;
+                # otherwise rotating the key never reaches a connected tenant.
+                api_key = (api_key
+                           or _clean_text(parsed.get("api_key"))
+                           or _clean_text(parsed.get("key")))
                 token = (_clean_text(parsed.get("token"))
                          or _clean_text(parsed.get("access_token")))
             else:

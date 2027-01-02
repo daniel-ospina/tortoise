@@ -451,6 +451,20 @@ def test_initial_and_incremental_sync_mirror_workitems_idempotently(sdk) -> None
         "(g:Object {id:'goal-1'}) RETURN count(*)").result_set[0][0]
     assert goal_edges == 1
 
+    # A cursor-less replay (reconnect / credential rotation) re-offers every
+    # card with no predecessor, but it must not relabel the live Event back to
+    # `created` — the Object payload is current state, the Event keeps the
+    # transition it already recorded.
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    after_move_replay = worker.run_one(T0)
+    assert after_move_replay is not None
+    assert after_move_replay.status == "done"
+    assert _node_counts(proj) == counts
+    assert proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind").result_set[0][0] == "trello.card.moved"
+
     # ── archive then delete ───────────────────────────────────────────
     fake.cards = [_card(
         name="Write onboarding guide", list_id=LIST_DOING, closed=True)]
@@ -466,6 +480,20 @@ def test_initial_and_incremental_sync_mirror_workitems_idempotently(sdk) -> None
         "MATCH (e:Event {eventId:'trello-card-card1'}) "
         "RETURN e.eventKind, e.endedAt IS NOT NULL").result_set[0]) == [
             "trello.card.archived", True]
+    # Same replay after archival: kind AND the archived endedAt survive.
+    archived_ended_at = proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.endedAt").result_set[0][0]
+    cp.tables["connectors"][0]["sync_cursor"] = None
+    assert worker.enqueue(ORG, CONN, trigger="manual", now=T0)["enqueued"]
+    after_archive_replay = worker.run_one(T0)
+    assert after_archive_replay is not None
+    assert after_archive_replay.status == "done"
+    assert _node_counts(proj) == counts
+    assert list(proj.g.query(
+        "MATCH (e:Event {eventId:'trello-card-card1'}) "
+        "RETURN e.eventKind, e.endedAt").result_set[0]) == [
+            "trello.card.archived", archived_ended_at]
 
     # Restore (un-archive) the same card: same node updates back to open.
     fake.cards = [_card(
@@ -627,6 +655,22 @@ def test_poll_events_requires_tenant_credential_not_ambient_token() -> None:
         conn.poll_events(connector={"config": {}}, cursor=None,
                          credential="{not-json")
     assert not any(p == "/members/me/boards" for p, _ in fake.calls)
+
+
+def test_server_owned_app_key_outranks_the_credential_copy() -> None:
+    """An already-connected tenant follows a rotated TRELLO_API_KEY: the app
+    key frozen into the credential at connect time is only a fallback."""
+    fake = FakeTrello()
+    conn = TrelloConnector(
+        config={"api_key": "rotated-app-key"},
+        transport=fake, clock=lambda: T0)
+    conn.poll_events(
+        connector={"config": {}}, cursor=None,
+        credential=json.dumps({"api_key": "connect-time-key",
+                               "token": "tok-1"}))
+    assert fake.calls, "expected an upstream call"
+    assert {call[1]["key"] for call in fake.calls} == {"rotated-app-key"}
+    assert {call[1]["token"] for call in fake.calls} == {"tok-1"}
 
 
 def test_card_title_with_pii_shape_does_not_refuse_the_cursor(sdk) -> None:
