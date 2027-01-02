@@ -4960,7 +4960,7 @@ function claimIntentInFlight() {
     })
   }
 
-  async function upgradeToPrice(priceId) {
+  async function upgradeToPrice(priceId, { newTab = false } = {}) {
     // #4386: a missing price id is NOT a silent no-op. Every render site
     // disables/skips the control when no checkout is possible, so this branch
     // is a backstop — but it is the choke point the silence originated from,
@@ -4980,6 +4980,15 @@ function claimIntentInFlight() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ price_id: priceId }),
       })
+      if (newTab) {
+        // The welcome wizard holds the once-revealed API key in memory only
+        // (welcomeKey, ADR-010): navigating this document away would lose it,
+        // so its plan step keeps the popup path.
+        const win = window.open(checkout_url, '_blank')
+        setCheckoutPending(false)
+        if (!win) setError('Popup blocked — allow popups for app.premiselabs.co and try again.')
+        return
+      }
       // Same-tab checkout survives popup blockers after the async request.
       if (orgId) {
         try { window.sessionStorage.setItem(checkoutOrgKey, orgId) } catch { /* storage unavailable */ }
@@ -8653,8 +8662,14 @@ function claimIntentInFlight() {
         if (res.status === 402) {
           // #4639: carry the STRUCTURED status so the banner's nudge gate
           // reads the 402 rather than guessing from the copy.
-          setError({ message: withLimitContact(
-            'Graph limit reached for this tier — upgrade to add more graphs.'), status: res.status })
+          const d = b.detail
+          setError(Object.assign({
+            message: typeof d === 'string'
+              ? d
+              : (d && typeof d.message === 'string' ? d.message
+                : withLimitContact('Graph limit reached for this tier — upgrade to add more graphs.')),
+            status: res.status,
+          }, refusalClass(d)))
           return
         }
         if (res.status === 409) {
@@ -13475,7 +13490,7 @@ function claimIntentInFlight() {
                                     </button>
                                   ) : (
                                     <>
-                                      <UpgradeCta priceId={hasPrice ? team.checkout_price_ids[p.tier] : ''} anyConfigured={Object.keys(team.checkout_price_ids || {}).length > 0} onUpgrade={() => upgradeToPrice(team.checkout_price_ids[p.tier])} pending={checkoutPending} block />
+                                      <UpgradeCta priceId={hasPrice ? team.checkout_price_ids[p.tier] : ''} anyConfigured={Object.keys(team.checkout_price_ids || {}).length > 0} onUpgrade={() => upgradeToPrice(team.checkout_price_ids[p.tier], { newTab: true })} pending={checkoutPending} block />
                                       <a className="ghost small" href={COMPARE_PLANS_URL} target="_blank" rel="noreferrer">Compare plans</a>
                                     </>
                                   )}

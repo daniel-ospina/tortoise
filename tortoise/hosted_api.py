@@ -50977,10 +50977,12 @@ async def accept_invite(body: dict, request: Request,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
+                    # The accept-side seat cap is the TARGET org's ceiling — the
+                    # accepting user cannot upgrade it from their own Billing
+                    # page, so no billing nudge (#18102, same rule as team_join).
                     detail=member_limit_payload(
                         "Member limit reached — upgrade to invite more",
-                        used=_cap_active, limit=_cap_max,
-                        tier=_effective_tier(_cap_row[0][0]) if _cap_row[0][0].get("tier") else None))
+                        used=_cap_active, limit=_cap_max))
 
         # Token single-use: CONDITIONAL claim — the SET's own matched-row
         # count is authoritative (P2-1 concurrency review, cross-lane half):
@@ -51470,10 +51472,12 @@ async def _registry_mismatch_accept_v2(sdk, invite: dict, user: dict,
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
+                    # The accept-side seat cap is the TARGET org's ceiling — the
+                    # accepting user cannot upgrade it from their own Billing
+                    # page, so no billing nudge (#18102, same rule as team_join).
                     detail=member_limit_payload(
                         "Member limit reached — upgrade to invite more",
-                        used=_cap_active, limit=_cap_max,
-                        tier=_effective_tier(_cap_row[0][0]) if _cap_row[0][0].get("tier") else None))
+                        used=_cap_active, limit=_cap_max))
         # Token single-use + OTP single-use: CONDITIONAL write (still-pending
         # guard) + the write's OWN matched-row count IS the authoritative
         # single-use claim — a concurrent accept (email-match invitee racing
@@ -52041,10 +52045,12 @@ async def _registry_accept_by_id(sdk, invitation_id: str, user: dict) -> dict:
             if _cap_active >= _cap_max:
                 raise HTTPException(
                     status_code=402,
+                    # The accept-side seat cap is the TARGET org's ceiling — the
+                    # accepting user cannot upgrade it from their own Billing
+                    # page, so no billing nudge (#18102, same rule as team_join).
                     detail=member_limit_payload(
                         "Member limit reached — upgrade to invite more",
-                        used=_cap_active, limit=_cap_max,
-                        tier=_effective_tier(_cap_row[0][0]) if _cap_row[0][0].get("tier") else None))
+                        used=_cap_active, limit=_cap_max))
         # Single-use: CONDITIONAL claim — the SET's own matched-row count is
         # authoritative (P2-1 cross-lane half, by-id twin): a concurrent v2
         # OTP-mismatch winner on the SAME invitation row (or a same-user

@@ -799,16 +799,29 @@ response_fields:
 - response: tortoise_write_tool
   field: billing_url (plus error_code / resource / used / limit / estimate / estimated / feature / current_tier
     on the same failure envelope)
-  emitted_when: 'A confirmed Free-plan refusal raised through tortoise/quota.limit_refusal (#18102). The same structured
-    refusal rides the REST 402 `detail` (including the capture receipt `billing_url`). Present ONLY when the refusal
-    carries billing_url: anonymous and paid plans, server/meter faults, request-budget caps and non-plan 402s emit
-    none of these keys.'
+  emitted_when: 'A confirmed Free-plan refusal raised through tortoise/quota.limit_refusal (#18102), on the shared
+    _safe QuotaExceededError arm. Present ONLY when the refusal carries billing_url: anonymous and paid plans,
+    server/meter faults, request-budget caps and non-plan 402s emit none of these keys. The same structured
+    refusal rides the REST 402 `detail`; a confirmed Free starter-token capture pause (a 200 receipt, not a
+    refusal) carries only a `billing_url` field.'
   unchanged_when_off: 'yes — every other failure keeps the historical two-key {"error", "code"} envelope byte-identical'
 - response: tortoise_read_tool
   field: billing_url (plus error_code / resource / used / limit / estimate / estimated / feature / current_tier
     on the same failure envelope)
   emitted_when: 'The same #18102 Free-plan refusal envelope as tortoise_write_tool — the fields ride the shared
     _safe QuotaExceededError arm.'
+  unchanged_when_off: 'yes — every other failure keeps the historical two-key {"error", "code"} envelope byte-identical'
+- response: tortoise_ingest
+  field: billing_url (plus error_code / resource / used / limit / estimate / estimated / feature / current_tier
+    on the same failure envelope)
+  emitted_when: 'The same #18102 Free-plan refusal envelope as tortoise_write_tool — ingestion is quota-gated
+    through the shared _safe arm.'
+  unchanged_when_off: 'yes — every other failure keeps the historical two-key {"error", "code"} envelope byte-identical'
+- response: tortoise_admin_tool
+  field: billing_url (plus error_code / resource / used / limit / estimate / estimated / feature / current_tier
+    on the same failure envelope)
+  emitted_when: 'The same #18102 Free-plan refusal envelope as tortoise_write_tool — admin-tool verbs are
+    quota-gated through the shared _safe arm.'
   unchanged_when_off: 'yes — every other failure keeps the historical two-key {"error", "code"} envelope byte-identical'
 approval_status: approved
 approval_principal: daniel-ospina

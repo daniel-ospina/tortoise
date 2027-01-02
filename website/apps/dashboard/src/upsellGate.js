@@ -98,10 +98,10 @@ export function errorCode(error) {
   return typeof error.error_code === 'string' ? error.error_code : null
 }
 
-// The refusal fields a structured 402 carries onto an Error. ONE emitter used
-// by `api()` AND the hand-rolled fetch sites (invites, graph create):
-// `PlanUpgrade` derives WHICH plan lifts the refusal from `feature`/`resource`,
-// so a site that copies only `code` silently sells the wrong tier.
+// The refusal fields a structured 402 carries onto an Error, for the
+// hand-rolled fetch sites (invites, graph create) — `api()` attaches the same
+// fields itself. `PlanUpgrade` derives WHICH plan lifts the refusal from
+// `feature`/`resource`, so a site that copies only `code` sells the wrong tier.
 export function refusalClass(detail) {
   if (!detail || typeof detail !== 'object') return {}
   const out = {}
@@ -138,7 +138,7 @@ const RATE_LIMIT_RE = /\brate[ -]?limit\b/i
 // nudging an upgrade would be an upsell the user can pay for and still hit.
 const NON_PLAN_402_CODES = new Set(['cohort_cost_cap', 'BATCH_ACKNOWLEDGEMENT_REQUIRED'])
 
-// The banner's "— Upgrade plan" affordance.
+// The banner's upgrade nudge (rendered as <PlanUpgrade> since #18102).
 //
 // A STRUCTURED 402 is the canonical plan-limit refusal and always qualifies
 // (it also covers 402 details that do not contain the literal phrase, e.g. a

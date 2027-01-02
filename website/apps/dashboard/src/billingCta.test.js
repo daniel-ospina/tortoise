@@ -227,7 +227,7 @@ test('#4386 (wiring backstop): the lock line renders the honest control, and the
   assert.match(region, /<PlanUpgrade .*onUpgrade=\{upgradeToPrice\}.*onCompare=\{seeOtherPlans\}/)
   // The choke point: a missing price id fails LOUD instead of returning
   // silently (the class-wide backstop — a future site that forgets the gate).
-  const at = code.indexOf('async function upgradeToPrice(priceId) {')
+  const at = code.indexOf('async function upgradeToPrice(priceId')
   assert.notEqual(at, -1, 'upgradeToPrice must exist')
   const head = code.slice(at, code.indexOf('setCheckoutPending(true)', at))
   assert.match(head, /if \(!priceId\) \{/, 'a missing price id must not fall through silently')

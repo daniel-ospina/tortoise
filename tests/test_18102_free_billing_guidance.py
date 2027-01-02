@@ -205,6 +205,7 @@ def test_second_graph_copy_falls_back_when_the_catalog_has_no_solo(
     check the catalog itself rather than wait for an exception."""
     import json as _json
     from pathlib import Path as _Path
+
     from tortoise import pricing as _pricing
 
     data = _json.loads(_Path(_pricing._PRICING_PATH).read_text(encoding="utf-8"))

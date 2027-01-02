@@ -3139,10 +3139,11 @@ def invitation_accept(cp, token: str, user_id: str,
         if len(member_count) >= _max_users:
             from tortoise.quota import member_limit_payload
             raise InvitationError(
+                # The TARGET org's seat cap: the accepting user's Billing page
+                # cannot lift it, so no Free billing nudge (#18102).
                 member_limit_payload(
                     "Member limit reached",
-                    used=len(member_count), limit=_max_users,
-                    tier=tier if org.get("tier") else None),
+                    used=len(member_count), limit=_max_users),
                 status=402)
 
     # Single-use: conditional PATCH (status='pending' filter) then verify.
@@ -8462,10 +8463,11 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
         if len(member_count) >= _max_users:
             from tortoise.quota import member_limit_payload
             raise InvitationError(
+                # The TARGET org's seat cap: the accepting user's Billing page
+                # cannot lift it, so no Free billing nudge (#18102).
                 member_limit_payload(
                     "Member limit reached",
-                    used=len(member_count), limit=_max_users,
-                    tier=tier if org.get("tier") else None),
+                    used=len(member_count), limit=_max_users),
                 status=402)
 
     # #1877 free-org entitlement (join side): the target org has no

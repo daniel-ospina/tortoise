@@ -833,8 +833,10 @@ class TestMembersRbac:
         assert r.status_code == 402
         detail = r.json()["detail"]
         assert (detail["resource"], detail["used"], detail["limit"]) == ("users", 1, 1)
-        assert detail["billing_url"] == "https://app.premiselabs.co/#/billing"
-        assert detail["billing_url"] in detail["message"]
+        # The accept-side cap is the TARGET org's tier: the accepting user's
+        # own Billing page cannot lift it, so no Free billing nudge (#18102).
+        assert "billing_url" not in detail
+        assert "app.premiselabs.co/#/billing" not in detail["message"]
         reg.query("MATCH (t:Team {id:'team-full'}) SET t.tier='team', t.max_users=2")
         # fill the team before accepting → accept hits the max_users gate
         _seed_membership(reg, "team-full", _U2, "member")
