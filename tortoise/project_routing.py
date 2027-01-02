@@ -54,6 +54,9 @@ GRAPH_WRITE_TOOL_NAMES: frozenset[str] = frozenset({
     "delete_entity", "manage_choices", "adjust_relevance", "conclude_decision",
     "register_source", "capture_session", "configure_workspace_source",
     "set_source_trust", "commit_subgraph",
+    "add_drift_evidence", "corroborate_supersession", "triage_drift",
+    "merge_entities", "unmerge_entity", "writeback_drift",
+    "confirm_or_snooze_attention",
 })
 
 _MAX_GIT_FILE_BYTES = 8192
