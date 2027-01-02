@@ -21,6 +21,7 @@ import concurrent.futures
 import contextlib
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -2122,8 +2123,12 @@ def _rp_scope_prologue_sqls() -> frozenset[str]:
     """Exact SQL constants executed by `record_projection.scope_connection` (#14524)."""
     return frozenset(
         s for s in (
+            *getattr(rp, "TENANT_GUC_PROLOGUE_SQLS", ()),
+            *getattr(rp, "TENANT_GUC_PROLOGUE_WARM_SQLS", ()),
             getattr(rp, "TENANT_GUC_SQL", None),
             getattr(rp, "TENANT_GUC_WARM_SQL", None),
+            getattr(rp, "TENANT_GUC_SCOPE_SQL", None),
+            getattr(rp, "TENANT_GUC_SCOPE_WARM_SQL", None),
             getattr(rp, "_TENANT_SET_SQL", None),
             getattr(rp, "TENANT_SCOPE_SQL", None),
             getattr(rp, "TENANT_SCOPE_VERIFY_SQL", None),
@@ -2964,3 +2969,210 @@ def test_pg_outcome_graph_restore_and_cross_tenant_isolation(pg_outcome_env):
         assert dup is not None and dup.http_status == 200
     finally:
         sdk.close()
+
+
+def _exempt_from_uri_redirect(monkeypatch) -> None:
+    """Add this module's stem to TORTOISE_TEST_NO_REDIRECT (#18046).
+
+    Epic #1647's docker-lane redirect rewrites an explicit ``graph_name``
+    onto a session+path-hashed ``test_graph_<hex>`` name whenever
+    ``TORTOISE_DB_URI`` is in the ambient env — which every CI shard and
+    ``tools/test_lane.py`` export. The hosted public-``graph_id`` contract
+    below is ABOUT the literal canonical namespace ``org_<org_id>_g_<hex>``
+    binding a credential, so that rewrite makes the assertion a fiction.
+    ``TORTOISE_TEST_NO_REDIRECT`` is the documented seam
+    (``tests/test_org_graph_open_tripwire.py``); it is read at construction
+    time, so this must run before any SDK is built.
+    """
+    stems = {s.strip() for s in
+             os.environ.get("TORTOISE_TEST_NO_REDIRECT", "").split(",")
+             if s.strip()}
+    stems.add(Path(__file__).stem)
+    monkeypatch.setenv("TORTOISE_TEST_NO_REDIRECT", ",".join(sorted(stems)))
+
+
+def test_hosted_outcome_sink_public_graph_id_allow_and_fail_closed_deny(
+    tmp_path, monkeypatch,
+):
+    import tortoise.supabase_control as supabase_control
+
+    _exempt_from_uri_redirect(monkeypatch)
+
+    org_id = "o1"
+    pub_gid = "g_0123456789abcdef"
+    canon_ns = f"org_{org_id}_{pub_gid}"
+    stale_ns = f"org_{org_id}_g_stale"
+
+    base = tmp_path / "hosted-osink"
+    base.mkdir(parents=True, exist_ok=True)
+    sdk = TortoiseSDK(
+        str(base / "graph.db"),
+        graph_name=canon_ns,
+        event_log_path=str(base / "events.jsonl"),
+    )
+    stale_sdk = TortoiseSDK(
+        str(base / "stale.db"),
+        graph_name=stale_ns,
+        event_log_path=str(base / "stale-events.jsonl"),
+    )
+    real_close = sdk.close
+    real_stale_close = stale_sdk.close
+    monkeypatch.setattr(sdk, "close", lambda: None)
+    monkeypatch.setattr(stale_sdk, "close", lambda: None)
+    monkeypatch.setattr(sdk, "_pg_record_scope", lambda: (org_id, pub_gid))
+    monkeypatch.setattr(stale_sdk, "_pg_record_scope", lambda: (org_id, pub_gid))
+    monkeypatch.setattr(supabase_control, "is_supabase_enabled", lambda: True)
+
+    tx_calls: list[dict[str, Any]] = []
+    lookup_result: dict[str, Any] = {"value": None}
+
+    async def _inline(fn, **_kw):
+        return fn()
+
+    async def _awaitable_none(*_a, **_kw):
+        return None
+
+    def _fake_lookup(*_a, **_kw):
+        return lookup_result["value"]
+
+    def _fake_tx(_sdk, **kwargs):
+        tx_calls.append(dict(kwargs))
+        ck = kwargs["canonical_key"]
+        eid = kwargs["expected_event_id"]
+        p = kwargs["normalized_payload"]
+        return opg.OutcomeTxResult(
+            status="accepted",
+            http_status=201,
+            body={
+                "schema_version": osink.OUTCOME_SINK_SCHEMA_VERSION,
+                "status": "accepted",
+                "accepted": True,
+                "duplicate": False,
+                "idempotent": True,
+                "graph_id": kwargs["canonical_graph_id"],
+                "receipt_id": p["receipt_id"],
+                "window": p["metrics_snapshot"]["window"],
+                "key": ck,
+                "event_id": eid,
+            },
+        )
+
+    def _fake_sub(_ex, _fn, /, *_a, **_kw):
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        fut.set_result(None)
+        return fut
+
+    bound_org = {
+        "org_id": org_id,
+        "graph_id": pub_gid,
+        "graph_namespace": canon_ns,
+        "tier": "pro",
+        "scopes": ["graphs:write"],
+        "legacy_full_access": True,
+    }
+    org_wide_org = {
+        "org_id": org_id,
+        "default_graph_id": pub_gid,
+        "graph_namespace": canon_ns,
+        "tier": "pro",
+        "scopes": ["graphs:write"],
+        "legacy_full_access": True,
+    }
+    current_org: dict[str, Any] = {"value": bound_org}
+    current_sdk: dict[str, Any] = {"value": sdk}
+
+    async def _fake_open(_org, **_kw):
+        return current_sdk["value"]
+
+    monkeypatch.setattr(ha, "_data_sdk_offloaded", _fake_open)
+    monkeypatch.setattr(ha, "_read_offload", _inline)
+    monkeypatch.setattr(ha, "_write_offload", _inline)
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _awaitable_none)
+    monkeypatch.setattr(opg, "preliminary_lookup_pg", _fake_lookup)
+    monkeypatch.setattr(opg, "execute_option_b_tx", _fake_tx)
+    monkeypatch.setattr(opg, "finalize_outcome_winning_commit", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ha, "_submit_off_loop", _fake_sub)
+
+    prev = dict(ha.app.dependency_overrides)
+    ha.app.dependency_overrides[ha.get_current_org_gated] = lambda: current_org["value"]
+    try:
+        client = TestClient(ha.app)
+        expected_ck, _ = osink.derive_outcome_identity(canon_ns, "rcpt-pub-1", "24h")
+
+        # Graph-bound allow: 201 with canonical_graph_id preserved on wire and tx.
+        sdk._record_tenant = (org_id, pub_gid)
+        r_201 = client.post(
+            ROUTE_PATH, params={"graph_id": pub_gid}, json=_payload("rcpt-pub-1"),
+        )
+        assert r_201.status_code == 201
+        assert r_201.json()["graph_id"] == canon_ns
+        assert tx_calls[-1]["canonical_graph_id"] == canon_ns
+        assert tx_calls[-1]["canonical_key"] == expected_ck
+
+        # Replay: 200 preserving canonical_graph_id.
+        lookup_result["value"] = opg.OutcomeTxResult(
+            status="duplicate",
+            http_status=200,
+            body={**r_201.json(), "status": "duplicate", "accepted": False, "duplicate": True},
+        )
+        r_200 = client.post(
+            ROUTE_PATH, params={"graph_id": pub_gid}, json=_payload("rcpt-pub-1"),
+        )
+        assert r_200.status_code == 200
+        assert r_200.json()["graph_id"] == canon_ns
+        lookup_result["value"] = None
+
+        # Org-wide promoted default credential allow: 201 preserving canonical_graph_id.
+        current_org["value"] = org_wide_org
+        r_ow = client.post(
+            ROUTE_PATH, params={"graph_id": pub_gid}, json=_payload("rcpt-pub-ow"),
+        )
+        assert r_ow.status_code == 201
+        assert r_ow.json()["graph_id"] == canon_ns
+        assert tx_calls[-1]["canonical_graph_id"] == canon_ns
+
+        # Isolated deny matrix (assert exact outcome_sink_scope_refused envelope & zero org_ leak).
+        current_org["value"] = bound_org
+        sdk._record_tenant = (org_id, pub_gid)
+        for label, setup_fn, qgid in (
+            ("foreign", lambda: None, "g_foreign_9999"),
+            (
+                "stale_ns",
+                lambda: (
+                    setattr(stale_sdk, "_record_tenant", (org_id, pub_gid)),
+                    current_sdk.__setitem__("value", stale_sdk),
+                ),
+                pub_gid,
+            ),
+            (
+                "unbound_tenant",
+                lambda: (
+                    current_sdk.__setitem__("value", sdk),
+                    setattr(sdk, "_record_tenant", None),
+                ),
+                pub_gid,
+            ),
+            (
+                "mismatched_tenant",
+                lambda: (
+                    current_sdk.__setitem__("value", sdk),
+                    setattr(sdk, "_record_tenant", ("o2", "g_other")),
+                ),
+                pub_gid,
+            ),
+        ):
+            setup_fn()
+            r_deny = client.post(
+                ROUTE_PATH, params={"graph_id": qgid}, json=_payload(f"rcpt-deny-{label}"),
+            )
+            assert r_deny.status_code == 403, f"expected 403 for {label}, got {r_deny.status_code}"
+            detail = r_deny.json()["detail"]
+            assert detail["code"] == "outcome_sink_scope_refused"
+            assert detail["field"] == "graph_id"
+            assert detail["error"] == "Graph scope does not match the authorized graph."
+            assert "org_o1" not in r_deny.text
+    finally:
+        ha.app.dependency_overrides.clear()
+        ha.app.dependency_overrides.update(prev)
+        real_close()
+        real_stale_close()
