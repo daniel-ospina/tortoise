@@ -2207,6 +2207,11 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 _SHELL_SEPARATORS = frozenset({"&&", "||", ";", "&", "|"})
 
 
+_ANSI_C_NUMERIC_ESCAPE = re.compile(
+    r"x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})"
+)
+
+
 def _shell_tokens(line: str) -> list[tuple[str, str]]:
     """Quote-aware (kind, text) tokens: quoted operators stay ordinary words."""
     tokens: list[tuple[str, str]] = []
@@ -2233,8 +2238,15 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
             i += 2 if ansi else 1
             while i < len(line):
                 if ansi and line[i] == "\\" and i + 1 < len(line):
-                    word.append(line[i + 1])
-                    i += 2
+                    escape = _ANSI_C_NUMERIC_ESCAPE.match(line, i + 1)
+                    if escape:
+                        digits = escape[escape.lastindex]
+                        value = int(digits, 8 if escape.lastindex == 4 else 16)
+                        word.append(chr(value) if value <= 0x10FFFF else escape[0])
+                        i = escape.end()
+                    else:
+                        word.append(line[i + 1])
+                        i += 2
                     continue
                 if line[i] == "'":
                     i += 1
@@ -2281,20 +2293,10 @@ def _shell_tokens(line: str) -> list[tuple[str, str]]:
             elif op == ">" and i < len(line) and line[i] == "|":
                 op += "|"
                 i += 1
-            fd_dup = False
             if i < len(line) and line[i] == "&":
-                j = i + 1
-                if j < len(line) and (line[j].isdigit() or line[j] == "-"):
-                    j += 1
-                    while j < len(line) and line[j].isdigit():
-                        j += 1
-                    op += line[i:j]
-                    i = j
-                    fd_dup = True
-                else:
-                    op += "&"
-                    i += 1
-            tokens.append(("redir-fd" if fd_dup else "redir", fd + op))
+                op += "&"
+                i += 1
+            tokens.append(("redir", fd + op))
             continue
         if line.startswith("&&", i) or line.startswith("||", i):
             flush()
@@ -2398,9 +2400,6 @@ def _runs_shell(opening: str) -> bool:
         words: list[str] = []
         skip_target = False
         for kind, text in segment:
-            if kind == "redir-fd":
-                skip_target = False
-                continue
             if kind == "redir":
                 skip_target = True
                 continue
@@ -2573,19 +2572,22 @@ def _redirected_shell_fds(command: str) -> set[str]:
     tokens = _shell_tokens(command)
     sources: dict[str, str | None] = {}
     for index, (kind, text) in enumerate(tokens):
-        if kind not in {"redir", "redir-fd"}:
+        if kind != "redir":
             continue
         operator = text.lstrip("0123456789")
         default_fd = "0" if operator.startswith("<") else "1"
         fd = (text[: len(text) - len(operator)] or default_fd).lstrip("0") or "0"
-        target = operator[2:] if kind == "redir-fd" else ""
+        target = ""
         if operator in {"<&", ">&"} and index + 1 < len(tokens):
             target_kind, target_text = tokens[index + 1]
             if target_kind == "word":
                 target = target_text
-        if target.isascii() and target.isdecimal():
-            target = target.lstrip("0") or "0"
-            sources[fd] = sources.get(target, target)
+        target_fd = target.removesuffix("-")
+        if target_fd.isascii() and target_fd.isdecimal():
+            target_fd = target_fd.lstrip("0") or "0"
+            sources[fd] = sources.get(target_fd, target_fd)
+            if target.endswith("-") and target_fd != fd:
+                sources[target_fd] = None
         else:
             sources[fd] = None
     return {fd for fd, source in sources.items() if fd != source}
@@ -3398,6 +3400,18 @@ def test_a_dash_line_block_scalar_does_not_hide_its_sibling_run_key():
         (
             '      - run: |\n          ignored="$(true ">/dev/null")" cat <<\'DOC\' | bash\n'
             "          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<& 0-\n          {command}\n          DOC",
+            True,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' >&1.log | bash\n          {command}\n          DOC",
+            False,
+        ),
+        (
+            "      - run: |\n          cat <<'DOC' | bash 0<&$'\\x30'\n          {command}\n          DOC",
             True,
         ),
         (
