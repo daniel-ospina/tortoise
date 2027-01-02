@@ -1550,10 +1550,28 @@ def test_adapter_ignores_config_cursor_in_favour_of_committed_cursor() -> None:
 
 
 def test_workspace_database_search_fallback_errors_surface() -> None:
-    def search(payload):
-        raise NotionAPIError("rejected", status=400)
+    """Only the FIRST (data_source) search leg may fall back on 400/404.
 
-    fake = _FakeNotion({("POST", "/search"): search}, days=7)
+    A failing fallback leg must surface: swallowing it would silently omit
+    every database item while the page search still succeeds, so the fixture
+    makes the page leg succeed — a build that swallows the fallback leg returns
+    that page instead of raising, which this guard rejects.
+    """
+    page = _page("p1", "Page", "2027-01-02T12:00:00.000Z")
+
+    def search(payload):
+        flt = (payload.get("filter") or {}).get("value")
+        if flt == "data_source":
+            raise NotionAPIError("unknown filter value", status=400)
+        if flt == "database":
+            raise NotionAPIError("rejected", status=400)
+        return _search_response([page])
+
+    fake = _FakeNotion({
+        ("POST", "/search"): search,
+        ("GET", "/pages/p1"): page,
+        ("GET", "/blocks/p1/children"): _block_children_response([_para("Body")]),
+    }, days=0)
     with pytest.raises(NotionAPIError):
         fake.poll()
 
