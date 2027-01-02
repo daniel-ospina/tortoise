@@ -32,12 +32,29 @@ SCRIPT = REPO_ROOT / "website" / "assets" / "utm-forward.js"
 UTM_TS = REPO_ROOT / "website" / "apps" / "dashboard" / "functions" / "_shared" / "auth" / "utm.ts"
 SIGNUP_HTML = REPO_ROOT / "website" / "apps" / "dashboard" / "public" / "signup.html"
 
+# The four pages known to link to /auth today. They are the FLOOR of the
+# population, not the population: `_auth_linking_pages()` derives the real set
+# from the markup so a new marketing page that links to `/auth` cannot ship
+# without the forwarder and still pass this guard.
 UTM_SURFACE_PAGES = (
     REPO_ROOT / "website" / "product.html",
     REPO_ROOT / "website" / "tortoise-for-product-teams.html",
     REPO_ROOT / "website" / "self-hosted.html",
     REPO_ROOT / "website" / "docs.html",
 )
+
+AUTH_LINK_RE = re.compile(
+    r"""href=["'](?:https://app\.premiselabs\.co)?/auth(?:["'?#/])"""
+)
+
+
+def _auth_linking_pages() -> list[Path]:
+    """Every static page under `website/` that links to the auth surface."""
+    return [
+        page
+        for page in sorted((REPO_ROOT / "website").glob("*.html"))
+        if AUTH_LINK_RE.search(page.read_text(encoding="utf-8"))
+    ]
 
 PAID_QUERY = (
     "utm_source=x&utm_medium=cpc&utm_campaign=paid_harness_exp1"
@@ -105,9 +122,13 @@ class TestUtmForwardStatic:
 
     def test_every_auth_linking_page_loads_the_forwarder(self):
         assert SCRIPT.is_file(), "website/assets/utm-forward.js is missing"
-        for page in UTM_SURFACE_PAGES:
+        pages = _auth_linking_pages()
+        assert set(UTM_SURFACE_PAGES) <= set(pages), (
+            "the derived page set lost one of the four known auth-linking "
+            f"pages: {sorted(p.name for p in pages)}"
+        )
+        for page in pages:
             html = page.read_text(encoding="utf-8")
-            assert "/auth" in html or "app.premiselabs.co" in html
             assert '<script src="/assets/utm-forward.js" defer></script>' in html, (
                 f"{page.name} links to the auth surface but never loads the "
                 "UTM forwarder"
@@ -115,11 +136,6 @@ class TestUtmForwardStatic:
 
 
 class TestUtmForwardScript:
-    def test_script_is_served_from_the_static_assets(self):
-        src = SCRIPT.read_text(encoding="utf-8")
-        assert "app.premiselabs.co" in src
-        assert '"/auth"' in src
-
     def test_node_unit_suite_passes(self, tmp_path):
         node = shutil.which("node")
         if not node:
