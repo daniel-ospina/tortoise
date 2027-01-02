@@ -174,9 +174,11 @@ def _plain_text(rich_text: Any) -> str:
     for segment in rich_text:
         if not isinstance(segment, dict):
             continue
+        raw_text = segment.get("text")
+        text_data = raw_text if isinstance(raw_text, Mapping) else {}
         text = segment.get("plain_text")
         if text is None:
-            text = (segment.get("text") or {}).get("content") or ""
+            text = text_data.get("content") or ""
         out.append(str(text))
     return "".join(out)
 
@@ -944,7 +946,7 @@ class NotionConnector:
         return ids
 
     def _page_candidates(self, since_dt: datetime | None) -> list[tuple[dict, str]]:
-        """Pages + database items edited after ``since_dt``, deduped by page id."""
+        """Pages + database items edited at or after ``since_dt``, deduped by page id."""
         candidates: list[tuple[dict, str]] = []
         seen: set[str] = set()
 
@@ -1072,7 +1074,7 @@ class NotionConnector:
         return title, content, full_text
 
     def collect(self) -> tuple[list[CollectedPage], str | None]:
-        """Collect every page/item newer than the cursor, plus the newest edit."""
+        """Collect every page/item at or after the cursor, plus the newest edit."""
         if not self.api_key:
             return [], None
         self._children_cache = {}

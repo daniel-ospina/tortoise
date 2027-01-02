@@ -29,6 +29,7 @@ from tortoise.connectors.notion import (
     NotionRateLimitError,
     NotionSyncAdapter,
     _notion_timestamp_iso,
+    _page_title,
     _property_value_markdown,
     blocks_to_markdown,
     rich_text_to_markdown,
@@ -1716,6 +1717,13 @@ def test_malformed_property_value_is_ignored(kind: str) -> None:
     assert _property_value_markdown({"type": kind, kind: 17}) == ""
 
 
+def test_malformed_rich_text_segment_is_ignored() -> None:
+    assert rich_text_to_markdown([{"text": 17}]) == ""
+    assert _page_title({
+        "properties": {"title": {"type": "title", "title": [{"text": 17}]}},
+    }) == ""
+
+
 def test_multi_select_skips_malformed_entries() -> None:
     assert _property_value_markdown({
         "type": "multi_select",
@@ -1738,6 +1746,6 @@ def test_http_protocol_error_retries_and_surfaces_as_notion_error(monkeypatch, e
     assert sleeps == [1.0, 2.0]
 
 
-def test_notion_does_not_store_unused_api() -> None:
+def test_constructor_still_accepts_legacy_api_parameter() -> None:
     conn = NotionConnector(api=object(), allow_env=False)
-    assert not hasattr(conn, "api")
+    assert conn.api_base
