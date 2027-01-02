@@ -227,7 +227,7 @@ ontology:
 """
 
     def test_reference_to_a_starter_pack_resolves(self):
-        """All five starter packs are installed for every tenant, so a
+        """All default starter packs are installed for every tenant, so a
         reference into one must install."""
         from tortoise.pack_manifest_store import validate_manifest
         yaml_text = "depends_on:\n- dev\n" + VALID_MANIFEST + """  relations:
@@ -908,13 +908,23 @@ class TestReservedCatalogNamespace2728:
     """#2728 — the hosted manifest validator refuses a shipped catalog
     namespace too (same shared guard as `tortoise pack new`)."""
 
-    @pytest.mark.parametrize("ns", ["venture", "finance", "gtm", "portfolio"])
-    def test_shipped_catalog_namespace_rejected(self, ns):
+    @pytest.mark.parametrize(
+        ("ns", "reason"),
+        [
+            ("venture", "reserved catalog pack"),
+            ("portfolio", "reserved catalog pack"),
+            # finance/gtm are starter packs too, so the starter guard fires
+            # first — they are still refused (#17650).
+            ("finance", "reserved starter pack"),
+            ("gtm", "reserved starter pack"),
+        ],
+    )
+    def test_shipped_catalog_namespace_rejected(self, ns, reason):
         from tortoise.pack_manifest_store import validate_manifest
         r = validate_manifest(
             f"namespace: {ns}\nname: X\nversion: 0.1.0\ntier: free\n")
         assert not r.ok, f"{ns} was accepted as a tenant namespace"
-        assert "reserved catalog pack" in r.errors[0], r.errors
+        assert reason in r.errors[0], r.errors
 
     def test_non_catalog_namespace_still_accepted(self):
         from tortoise.pack_manifest_store import validate_manifest

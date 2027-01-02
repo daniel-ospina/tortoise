@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from . import document_ingest as _document_ingest
+from .admission import build_raw_source_index, verify_entity_in_source
 from .product_identity import (
     analyze_products,
     deployment_variant_base,
@@ -63,12 +64,19 @@ _HIGH_SIGNAL_PATHS: dict[str, int] = {
     "use-cases": 80,
     "usecases": 80,
     "about": 75,
+    "how-it-works": 75,
     "docs": 70,
     "documentation": 70,
     "solutions": 65,
     "solution": 65,
+    "why": 65,
+    "mission": 60,
+    "vision": 60,
+    "values": 55,
+    "manifesto": 55,
     "customers": 55,
     "customer": 55,
+    "brand": 50,
     "company": 45,
     "team": 40,
     "pricing": 30,
@@ -120,6 +128,8 @@ class ParsedPage:
     text: str
     links: tuple[str, ...]
     quotes: tuple[str, ...] = ()
+    meta_description: str = ""
+    structured_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,13 +154,39 @@ class _ReadableHTML(HTMLParser):
         self._in_title = False
         self._title_parts: list[str] = []
         self._parts: list[str] = []
+        self._md_parts: list[str] = []
+        self._heading_level = 0
+        self._heading_parts: list[str] = []
+        self._meta_description = ""
         self._skipped_parts: list[str] = []
         self._quote_parts: list[str] = []
         self._quote_depth = 0
         self._raw_links: list[str] = []
 
+    def _capture_meta(self, attrs: list[tuple[str, str | None]]) -> None:
+        if self._meta_description:
+            return
+        attr_map = {str(k or "").lower(): str(v or "") for k, v in attrs}
+        key = (attr_map.get("name") or attr_map.get("property") or "").strip().lower()
+        if key in ("description", "og:description"):
+            content = _clean_text(attr_map.get("content") or "", max_chars=500)
+            if content:
+                self._meta_description = content
+
+    def _flush_heading(self) -> None:
+        if not self._heading_level:
+            return
+        heading = _clean_text("".join(self._heading_parts), max_chars=500)
+        if heading:
+            self._md_parts.append(f"\n{'#' * self._heading_level} {heading}\n")
+        self._heading_level = 0
+        self._heading_parts = []
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
+        if tag == "meta":
+            self._capture_meta(attrs)
+            return
         if tag == "title" and self._skip_depth == 0:
             self._in_title = True
             return
@@ -168,6 +204,22 @@ class _ReadableHTML(HTMLParser):
             return
         if tag in ("blockquote", "q"):
             self._quote_depth += 1
+        if tag in ("h1", "h2", "h3"):
+            self._flush_heading()
+            self._heading_level = int(tag[1])
+            self._heading_parts = []
+        elif tag in _BLOCK_TAGS:
+            # Block boundaries close an unclosed heading so it cannot swallow
+            # the rest of the page; <br> inside a heading is a word boundary.
+            if tag == "br" and self._heading_level > 0:
+                self._heading_parts.append(" ")
+            else:
+                if self._heading_level > 0:
+                    self._flush_heading()
+                if tag == "li":
+                    self._md_parts.append("\n- ")
+                else:
+                    self._md_parts.append("\n")
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
             if self._quote_depth > 0:
@@ -175,6 +227,9 @@ class _ReadableHTML(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
+        if tag == "meta":
+            self._capture_meta(attrs)
+            return
         if tag == "a" and self._opaque_depth == 0:
             href = dict(attrs).get("href")
             if href and len(self._raw_links) < MAX_PARSED_LINKS:
@@ -184,6 +239,12 @@ class _ReadableHTML(HTMLParser):
             return
         if tag in ("br", "hr"):
             self._parts.append("\n")
+            if tag == "br" and self._heading_level > 0:
+                self._heading_parts.append(" ")
+            else:
+                if self._heading_level > 0:
+                    self._flush_heading()
+                self._md_parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
@@ -203,6 +264,12 @@ class _ReadableHTML(HTMLParser):
             return
         if tag in ("blockquote", "q") and self._quote_depth > 0:
             self._quote_depth -= 1
+        if tag in ("h1", "h2", "h3") and self._heading_level == int(tag[1]):
+            self._flush_heading()
+        elif tag in _BLOCK_TAGS:
+            if self._heading_level > 0:
+                self._flush_heading()
+            self._md_parts.append("\n")
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
             if self._quote_depth > 0:
@@ -218,6 +285,10 @@ class _ReadableHTML(HTMLParser):
             self._skipped_parts.append(data)
             return
         self._parts.append(data)
+        if self._heading_level > 0:
+            self._heading_parts.append(data)
+        else:
+            self._md_parts.append(data)
         if self._quote_depth > 0:
             self._quote_parts.append(data)
 
@@ -226,9 +297,11 @@ class _ReadableHTML(HTMLParser):
         # unterminated <nav>/<footer> drops every remaining visible word.
         if self._skip_depth > 0:
             self._parts.extend(self._skipped_parts)
+            self._md_parts.extend(self._skipped_parts)
             self._skipped_parts = []
             self._skip_depth = 0
             self._opaque_depth = 0
+        self._flush_heading()
         super().close()
 
     @property
@@ -238,6 +311,14 @@ class _ReadableHTML(HTMLParser):
     @property
     def text(self) -> str:
         return _clean_text("".join(self._parts))
+
+    @property
+    def structured_text(self) -> str:
+        return _clean_text("".join(self._md_parts))
+
+    @property
+    def meta_description(self) -> str:
+        return self._meta_description
 
     @property
     def raw_links(self) -> tuple[str, ...]:
@@ -336,6 +417,8 @@ def extract_readable_text(
         parser.text,
         _normalize_links(parser.raw_links, base_url),
         parser.quotes,
+        meta_description=parser.meta_description,
+        structured_text=parser.structured_text,
     )
 
 
@@ -1383,11 +1466,27 @@ _VALUE_PROPOSAL_HINT_RE = re.compile(
 
 
 def _propose_value_proposition(
-    homepage_text: str, product_name: str = ""
+    homepage_text: str,
+    product_name: str = "",
+    *,
+    meta_description: str = "",
+    structured_text: str = "",
 ) -> dict[str, str] | None:
     lines = [line.strip() for line in (homepage_text or "").splitlines() if line.strip()]
+    hero_lines: set[str] = set()
+    if structured_text:
+        md_lines = [line.strip() for line in structured_text.splitlines() if line.strip()]
+        for idx, md_line in enumerate(md_lines):
+            if md_line.startswith("# "):
+                hero_heading = md_line[2:].strip()
+                if hero_heading:
+                    hero_lines.add(hero_heading.lower())
+                if idx + 1 < len(md_lines) and not md_lines[idx + 1].startswith("#"):
+                    hero_lines.add(md_lines[idx + 1].strip().lower())
+                break
     candidates: list[tuple[int, int, str]] = []
     for line in lines:
+        line_in_hero = line.lower() in hero_lines
         for sentence in _SENTENCE_SPLIT_RE.split(line):
             text = sentence.strip()
             words = text.split()
@@ -1395,6 +1494,8 @@ def _propose_value_proposition(
                 continue
             score = 0
             low = text.lower()
+            if line_in_hero:
+                score += 3
             if product_name and product_name.lower() in low:
                 score += 3
             if _VALUE_PROPOSAL_HINT_RE.search(text):
@@ -1402,10 +1503,24 @@ def _propose_value_proposition(
             if text.endswith((".", "!", "?")):
                 score += 1
             candidates.append((-score, len(candidates), text))
+    meta = str(meta_description or "").strip()
+    if meta:
+        meta_words = meta.split()
+        if 5 <= len(meta_words) <= 45:
+            score = 1
+            if product_name and product_name.lower() in meta.lower():
+                score += 3
+            if _VALUE_PROPOSAL_HINT_RE.search(meta):
+                score += 2
+            if meta.endswith((".", "!", "?")):
+                score += 1
+            candidates.append((-score, len(candidates), meta))
     if not candidates:
         for line in lines:
             if len(line.split()) >= 3:
                 return {"text": line[:240], "quote": line}
+        if meta and len(meta.split()) >= 3:
+            return {"text": meta[:240], "quote": meta}
         return None
     candidates.sort()
     best = candidates[0][2]
@@ -2040,18 +2155,14 @@ def _ensure_canonical_product(
     return canonical_id, canonical_name, deleted_ids, created_extra
 
 
-def _ensure_value_proposition_proposal(
-    sdk: Any,
+def _existing_seed_vp_proposal(
+    snapshot: dict[str, Any] | None,
     *,
-    homepage_url: str,
-    homepage_text: str,
-    product_name: str,
-    product_id: str,
     origin: str,
-    allow_new_proposal: bool = True,
-    snapshot: dict[str, Any] | None = None,
-    ignore_ids: set[str] | None = None,
-) -> dict[str, str] | None:
+    homepage_url: str,
+) -> tuple[bool, dict[str, str] | None, list[dict[str, str]]]:
+    """Return ``(found_any_seed_vp_for_origin, reusable_hero, reusable_subs)``."""
+    candidates: list[tuple[int, str, dict[str, str], str]] = []
     for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
         if "Object" not in labels:
             continue
@@ -2066,24 +2177,229 @@ def _ensure_value_proposition_proposal(
         if proposal_origin != origin:
             continue
         status = str(props.get("status") or "draft")
-        if status in ("archived", "retracted") or status == "live":
-            return None
+        role = str(props.get("websiteSeedRole") or "")
         text = _entity_name(props, str(eid))
         quote = str(props.get("quote") or text)
-        if product_id:
-            with suppress(Exception):
-                sdk.link_entities("realises", product_id, str(eid))
-        return {
+        item = {
             "id": str(eid),
             "text": text,
             "quote": quote,
             "source_url": str(props.get("sourceUrl") or homepage_url),
             "status": status,
         }
+        rank = 0 if role == "primary" else (1 if not role else 2)
+        candidates.append((rank, str(eid), item, status))
+    if not candidates:
+        return False, None, []
+    candidates.sort(key=lambda entry: (entry[0], entry[1]))
+    rank, _eid, hero_item, hero_status = candidates[0]
+    terminal_statuses = ("archived", "retracted", "live")
+    if rank == 2:
+        hero_item = None
+    else:
+        candidates = candidates[1:]
+        if hero_status in terminal_statuses:
+            hero_item = None
+    subs = [
+        item for _r, _id, item, st in candidates if st not in terminal_statuses
+    ]
+    return True, hero_item, subs
 
+
+def _has_part_children(sdk: Any, candidate_ids: set[str]) -> dict[str, list[str]]:
+    """Return ``{parent_id: [child_id, ...]}`` among ``candidate_ids`` via ``hasPart``."""
+    if len(candidate_ids) < 2:
+        return {}
+    try:
+        rows = _read_rows(
+            sdk,
+            "MATCH (p:Object)-[:hasPart]->(c:Object) "
+            "WHERE coalesce(p.id, p.eventId) IN $ids "
+            "AND coalesce(c.id, c.eventId) IN $ids "
+            "RETURN coalesce(p.id, p.eventId), coalesce(c.id, c.eventId)",
+            {"ids": sorted(candidate_ids)},
+        )
+    except Exception:
+        return {}
+    out: dict[str, list[str]] = {}
+    for parent_id, child_id in rows:
+        if parent_id and child_id and str(parent_id) != str(child_id):
+            out.setdefault(str(parent_id), []).append(str(child_id))
+    return out
+
+
+def _vp_product_links(sdk: Any, candidate_ids: set[str]) -> dict[str, list[str]]:
+    """Return ``{vp_id: [product_id, ...]}`` for existing ``realises`` links."""
+    if not candidate_ids:
+        return {}
+    try:
+        rows = _read_rows(
+            sdk,
+            "MATCH (p:Object)-[r]->(v:Object) "
+            "WHERE (type(r) = 'realises' OR "
+            "(type(r) = 'IMPL' AND r.label = 'realises')) "
+            "AND coalesce(v.id, v.eventId) IN $ids "
+            "RETURN coalesce(v.id, v.eventId), coalesce(p.id, p.eventId), "
+            "p.objectKind",
+            {"ids": sorted(candidate_ids)},
+        )
+    except Exception:
+        return {}
+    out: dict[str, list[str]] = {}
+    for vp_id, product_id, kind in rows:
+        if (
+            vp_id
+            and product_id
+            and _normalize_kind_token(kind) == "product"
+        ):
+            out.setdefault(str(vp_id), []).append(str(product_id))
+    return out
+
+
+def _is_unstaged_extractor_entity(props: dict[str, Any]) -> bool:
+    """True for a raw extractor-created entity that no seed has staged yet."""
+    return (
+        not str(props.get("proposedBy") or "")
+        and props.get("status") is None
+        and props.get("is_episodic") is False
+        and not str(props.get("siteOrigin") or "")
+        and not str(props.get("sourceUrl") or "")
+        and not str(props.get("websiteSeedRole") or "")
+    )
+
+
+def _fallback_vp_product(
+    page_product_ids: Any,
+    *,
+    pruned_product_ids: set[str],
+    canonical_product_id: str,
+) -> str:
+    """Pick the product a proposition without an extracted link belongs to."""
+    retained = sorted({
+        str(pid) for pid in (page_product_ids or ())
+        if pid and str(pid) not in pruned_product_ids
+    })
+    if len(retained) == 1:
+        return retained[0]
+    if not retained or (canonical_product_id and canonical_product_id in retained):
+        return canonical_product_id
+    return ""
+
+
+def _staged_vp_entry(
+    sdk: Any,
+    eid: str,
+    props: dict[str, Any],
+    page_url: str,
+    *,
+    pending_vp_ids: set[str],
+    primary_url: str,
+    origin: str,
+    seed_role: str,
+) -> dict[str, str]:
+    text = _entity_name(props, eid)
+    quote = str(props.get("quote") or text)
+    source_url = str(props.get("sourceUrl") or page_url or primary_url)
+    updated = sdk.update_knowledge(
+        eid,
+        status="draft",
+        quote=quote,
+        sourceUrl=source_url,
+        proposedBy="website_seed",
+        websiteSeedRole=seed_role,
+        siteOrigin=origin,
+    )
+    if not updated:
+        raise RuntimeError("Could not stage extracted value proposition")
+    pending_vp_ids.remove(eid)
+    return {
+        "id": eid,
+        "text": text,
+        "quote": quote,
+        "source_url": source_url,
+        "status": "draft",
+    }
+
+
+def _stage_extracted_value_propositions(
+    sdk: Any,
+    *,
+    extracted_vps: list[tuple[str, dict[str, Any], str, bool]],
+    pending_vp_ids: set[str],
+    primary_url: str,
+    origin: str,
+) -> tuple[dict[str, str] | None, list[dict[str, str]]]:
+    """Keep extractor-produced VPs as draft Confirm/Skip proposals (#17067 D2)."""
+    seen: set[str] = set()
+    ordered: list[tuple[str, dict[str, Any], str, bool]] = []
+    for eid, props, page_url, is_home in extracted_vps:
+        if eid in seen:
+            continue
+        seen.add(eid)
+        ordered.append((eid, props, page_url, is_home))
+    if not ordered:
+        return None, []
+
+    vp_ids = {eid for eid, *_ in ordered}
+    children_by_parent = _has_part_children(sdk, vp_ids)
+    # Prefer a homepage VP that parents Sub-VPs via hasPart, else first homepage VP.
+    hero = max(
+        enumerate(ordered),
+        key=lambda item: (
+            1 if item[1][3] else 0,
+            len(children_by_parent.get(item[1][0], ())),
+            -item[0],
+        ),
+    )[1]
+    hero_id = hero[0]
+
+    primary = _staged_vp_entry(
+        sdk,
+        hero_id,
+        hero[1],
+        hero[2],
+        pending_vp_ids=pending_vp_ids,
+        primary_url=primary_url,
+        origin=origin,
+        seed_role="primary",
+    )
+    subs: list[dict[str, str]] = []
+    for eid, props, page_url, _is_home in ordered:
+        if eid == hero_id:
+            continue
+        subs.append(_staged_vp_entry(
+            sdk,
+            eid,
+            props,
+            page_url,
+            pending_vp_ids=pending_vp_ids,
+            primary_url=primary_url,
+            origin=origin,
+            seed_role="sub",
+        ))
+    return primary, subs
+
+
+def _ensure_value_proposition_proposal(
+    sdk: Any,
+    *,
+    homepage_url: str,
+    homepage_text: str,
+    product_name: str,
+    origin: str,
+    allow_new_proposal: bool = True,
+    ignore_ids: set[str] | None = None,
+    meta_description: str = "",
+    structured_text: str = "",
+) -> dict[str, str] | None:
     if not allow_new_proposal:
         return None
-    proposal = _propose_value_proposition(homepage_text, product_name)
+    proposal = _propose_value_proposition(
+        homepage_text,
+        product_name,
+        meta_description=meta_description,
+        structured_text=structured_text,
+    )
     if not proposal:
         return None
     safe_name = _free_entity_name(
@@ -2106,9 +2422,6 @@ def _ensure_value_proposition_proposal(
     )
     node = dict(result.get("node") or {})
     proposal_id = str(node.get("id") or "")
-    if product_id and proposal_id:
-        with suppress(Exception):
-            sdk.link_entities("realises", product_id, proposal_id)
     return {
         "id": proposal_id,
         "text": proposal["text"],
@@ -2312,6 +2625,23 @@ def merge_page_results(results: list[dict[str, Any]]) -> dict[str, Any]:
             for key in ("product", "value_proposition"):
                 if proposals.get(key) is None and page_proposals.get(key) is not None:
                     proposals[key] = page_proposals[key]
+            page_subs = page_proposals.get("sub_propositions")
+            if isinstance(page_subs, list) and page_subs:
+                existing_subs = proposals.setdefault("sub_propositions", [])
+                seen_sub_ids = {
+                    str(item.get("id") or "")
+                    for item in existing_subs
+                    if isinstance(item, dict)
+                }
+                for item in page_subs:
+                    if not isinstance(item, dict):
+                        continue
+                    sub_id = str(item.get("id") or "")
+                    if sub_id and sub_id in seen_sub_ids:
+                        continue
+                    if sub_id:
+                        seen_sub_ids.add(sub_id)
+                    existing_subs.append(item)
     counts = {key: 0 for key in _BUCKET_KEYS}
     for bucket in entity_buckets.values():
         if bucket in counts:
@@ -2354,6 +2684,7 @@ def ingest_crawled_pages(
     page_entries: list[dict[str, Any]] = []
     new_point_ids: set[str] = set()
     new_entity_ids: set[str] = set()
+    skipped_page_seen = False
     before_snapshot = _seed_snapshot(sdk)
     preexisting_snapshot = _entity_kind_snapshot(sdk)
     preexisting_entity_ids = (
@@ -2375,7 +2706,7 @@ def ingest_crawled_pages(
         try:
             with _visibility_scope(visibility):
                 receipt = sdk._ingest_document_text(
-                    parsed.text,
+                    parsed.structured_text or parsed.text,
                     title=title,
                     source_url=page_url,
                     source_kind="website",
@@ -2404,6 +2735,8 @@ def ingest_crawled_pages(
                 "Saved a page from your website, but could not verify its source."
             )
         receipt_status = str(receipt.get("status") or "")
+        if receipt_status == "skipped_already_processed":
+            skipped_page_seen = True
         if receipt_status != "skipped_already_processed":
             written_pages += 1
             if stats_out is not None:
@@ -2457,8 +2790,11 @@ def ingest_crawled_pages(
         page_entries.append({
             "page_url": page_url,
             "source_url": source_url,
+            "source_id": source_id,
             "title": seeded_title,
             "text": parsed.text,
+            "structured_text": parsed.structured_text,
+            "meta_description": parsed.meta_description,
             "quotes": parsed.quotes,
             "rows": rows,
             "created_entity_ids": created_entity_ids,
@@ -2527,6 +2863,8 @@ def ingest_crawled_pages(
     primary_url = str(homepage_url or (primary_entry or {}).get("page_url") or "")
     primary_title = str((primary_entry or {}).get("title") or "")
     primary_text = str((primary_entry or {}).get("text") or "")
+    primary_structured_text = str((primary_entry or {}).get("structured_text") or "")
+    primary_meta_description = str((primary_entry or {}).get("meta_description") or "")
     origin = _site_origin(primary_url)
 
     anchors = _ensure_identity_anchors(
@@ -2561,6 +2899,8 @@ def ingest_crawled_pages(
 
     entity_rows: list[tuple[str, list[str], dict[str, Any], str]] = []
     products_found: list[tuple[str, str]] = []
+    extracted_vps: list[tuple[str, dict[str, Any], str, bool]] = []
+    vp_page_products: dict[str, list[str]] = {}
     excluded_new_ids: set[str] = set()
     team_members: dict[str, dict[str, str]] = {}
     anchor_person = anchors.get("person") or {}
@@ -2574,6 +2914,17 @@ def ingest_crawled_pages(
                 "page_url": role_page_url or primary_url,
             }
     for entry in page_entries:
+        entry_product_ids: list[str] = []
+        for _row_eid, (_row_labels, _row_props) in (entry.get("rows") or {}).items():
+            if not _row_eid:
+                continue
+            _row_kind = str(
+                _row_props.get("objectKind")
+                or _row_props.get("subjectKind")
+                or (_row_labels[0] if _row_labels else "")
+            )
+            if _normalize_kind_token(_row_kind) == "product":
+                entry_product_ids.append(str(_row_eid))
         for eid, (labels, props) in (entry.get("rows") or {}).items():
             if not eid:
                 continue
@@ -2589,8 +2940,32 @@ def ingest_crawled_pages(
                     excluded_new_ids.add(str(eid))
                 continue
             if token == "valueproposition":
-                if is_new and str(props.get("proposedBy") or "") != "website_seed":
-                    excluded_new_ids.add(str(eid))
+                is_home = (urlsplit(str(entry["page_url"])).path or "/") == "/"
+                # Pre-existing un-staged VPs are leftovers from a failed
+                # staging pass (e.g. the requeue write also failed); stage
+                # them on retry instead of losing them behind the
+                # already-processed source marker. Scope this to this site's
+                # own entities so a user's draft VP is never overwritten.
+                prop_origin = str(props.get("siteOrigin") or "") or _site_origin(
+                    str(props.get("sourceUrl") or "")
+                )
+                if (
+                    (
+                        is_new
+                        or prop_origin == origin
+                        or (
+                            skipped_page_seen
+                            and _is_unstaged_extractor_entity(dict(props or {}))
+                        )
+                    )
+                    and str(props.get("proposedBy") or "") != "website_seed"
+                    and str(props.get("status") or "")
+                    not in ("live", "archived", "retracted")
+                ):
+                    extracted_vps.append(
+                        (str(eid), dict(props or {}), str(entry["page_url"]), is_home)
+                    )
+                    vp_page_products[str(eid)] = list(entry_product_ids)
                 continue
             if token == "organization" and str(eid) != org_anchor_id:
                 # Named customer/partner organizations are not auto-extracted.
@@ -2637,6 +3012,56 @@ def ingest_crawled_pages(
     site_text = "\n".join(
         str(entry.get("text") or "") for entry in page_entries
     )
+    # Retry recovery for entities a failed staging pass left un-staged: the
+    # source is already marked processed, so the extraction rows are empty and
+    # the only durable trace is the entity still named by this site's text.
+    # Ground with the extractor's own admission normaliser over the same raw
+    # renderings, so a heading split by `<br>` or a smart quote does not read
+    # as an unrelated name.
+    raw_source_index = build_raw_source_index([
+        {"text": str(value)}
+        for entry in page_entries
+        for value in (
+            entry.get("text"),
+            entry.get("structured_text"),
+            entry.get("meta_description"),
+        )
+        if str(value or "").strip()
+    ])
+    seen_vp_ids = {eid for eid, *_ in extracted_vps}
+    for eid, (labels, props) in (
+        ((snapshot or {}).get("entities") or {}).items()
+        if skipped_page_seen else ()
+    ):
+        if "Object" not in labels:
+            continue
+        props = dict(props or {})
+        token = _normalize_kind_token(props.get("objectKind"))
+        if token not in ("valueproposition", "product"):
+            continue
+        if str(props.get("proposedBy") or "") == "website_seed":
+            continue
+        if str(props.get("status") or "") in ("live", "archived", "retracted"):
+            continue
+        prop_origin = str(props.get("siteOrigin") or "") or _site_origin(
+            str(props.get("sourceUrl") or "")
+        )
+        name = _entity_name(props, str(eid))
+        same_origin = bool(prop_origin) and prop_origin == origin
+        grounded = bool(name) and verify_entity_in_source(name, raw_source_index)[0]
+        extractor_orphan = _is_unstaged_extractor_entity(props) and grounded
+        if not same_origin and not extractor_orphan:
+            continue
+        if token == "product":
+            if name and not any(str(pid) == str(eid) for pid, _ in products_found):
+                products_found.append((str(eid), name))
+            continue
+        if str(eid) in seen_vp_ids:
+            continue
+        if not name or (not same_origin and not grounded):
+            continue
+        extracted_vps.append((str(eid), props, primary_url, True))
+        vp_page_products[str(eid)] = []
     known_products = _origin_product_names(sdk, origin)
     product_candidates = sorted({
         name for entry in page_entries
@@ -2712,20 +3137,130 @@ def ingest_crawled_pages(
         or website_info.get("created")
         or (urlsplit(primary_url).path or "/") == "/"
     )
-    value_proposition = _ensure_value_proposition_proposal(
-        sdk,
-        homepage_url=primary_url,
-        homepage_text=primary_text,
-        product_name=product_name,
-        product_id=canonical_product_id,
-        origin=origin,
-        allow_new_proposal=allow_new_proposal,
-        snapshot=snapshot,
+    found_existing_vp, existing_vp, existing_subs = _existing_seed_vp_proposal(
+        snapshot, origin=origin, homepage_url=primary_url
     )
-    vp_id = str((value_proposition or {}).get("id") or "")
-
+    pending_vp_ids = {eid for eid, *_ in extracted_vps}
+    sub_propositions: list[dict[str, str]] = []
+    try:
+        # Stamp the site origin before any draft write so a partial failure
+        # leaves a recoverable trace the retry can scope to this origin.
+        for vp_eid, vp_props, _vp_page_url, _is_home in extracted_vps:
+            if str(vp_props.get("siteOrigin") or "") != origin and not sdk.update_knowledge(
+                vp_eid, siteOrigin=origin
+            ):
+                raise RuntimeError(
+                    "Could not associate extracted value proposition with its site"
+                )
+        if found_existing_vp:
+            value_proposition = existing_vp
+            sub_propositions = list(existing_subs)
+            for vp_eid, vp_props, vp_page_url, _is_home in extracted_vps:
+                if vp_eid not in pending_vp_ids:
+                    continue
+                sub_propositions.append(_staged_vp_entry(
+                    sdk,
+                    vp_eid,
+                    vp_props,
+                    vp_page_url,
+                    pending_vp_ids=pending_vp_ids,
+                    primary_url=primary_url,
+                    origin=origin,
+                    seed_role="sub",
+                ))
+        elif extracted_vps:
+            value_proposition, sub_propositions = _stage_extracted_value_propositions(
+                sdk,
+                extracted_vps=extracted_vps,
+                pending_vp_ids=pending_vp_ids,
+                primary_url=primary_url,
+                origin=origin,
+            )
+        else:
+            value_proposition = _ensure_value_proposition_proposal(
+                sdk,
+                homepage_url=primary_url,
+                homepage_text=primary_text,
+                product_name=product_name,
+                origin=origin,
+                allow_new_proposal=allow_new_proposal,
+                meta_description=primary_meta_description,
+                structured_text=primary_structured_text,
+            )
+        vp_id = str((value_proposition or {}).get("id") or "")
+        sub_vp_ids = {str(s.get("id") or "") for s in sub_propositions if s.get("id")}
+        # Every staged proposal gets its product link, not just the hero:
+        # confirming a supporting proposition promotes it to live, so an unlinked
+        # sub becomes an orphan. Keep an extracted product association (a
+        # multi-product site can bind the VP to a different product than the
+        # site canonical), and only fall back to the evidence's product when
+        # extraction supplied none. Verify the link landed before returning
+        # the draft for promotion.
+        proposal_ids = sorted({vp_id, *sub_vp_ids} - {""})
+        existing_links = _vp_product_links(sdk, set(proposal_ids))
+        for proposal_id in proposal_ids:
+            if existing_links.get(proposal_id):
+                continue
+            fallback_product = _fallback_vp_product(
+                vp_page_products.get(proposal_id, ()),
+                pruned_product_ids=set(pruned_product_ids or ()),
+                canonical_product_id=canonical_product_id,
+            )
+            if fallback_product:
+                sdk.link_entities("realises", fallback_product, proposal_id)
+        verified_links = _vp_product_links(sdk, set(proposal_ids))
+        for proposal_id in proposal_ids:
+            if verified_links.get(proposal_id):
+                continue
+            fallback_product = _fallback_vp_product(
+                vp_page_products.get(proposal_id, ()),
+                pruned_product_ids=set(pruned_product_ids or ()),
+                canonical_product_id=canonical_product_id,
+            )
+            if fallback_product:
+                raise RuntimeError(
+                    "Could not link website value proposition to its product"
+                )
+        for proposal in [value_proposition, *sub_propositions]:
+            if not isinstance(proposal, dict):
+                continue
+            linked = verified_links.get(str(proposal.get("id") or "")) or []
+            if linked:
+                proposal["product_id"] = (
+                    canonical_product_id if canonical_product_id in linked
+                    else sorted(linked)[0]
+                )
+    except Exception:
+        # Requeue extraction before removing intermediate entities: identical
+        # page content is otherwise skipped on the next attempt. Cleanup and
+        # requeue are one recoverable unit: when the requeue write itself
+        # fails, keep the pending entities so a later seed retry can stage
+        # them instead of losing them behind the already-processed marker.
+        requeue_failed = False
+        try:
+            for entry in page_entries:
+                if pending_vp_ids.intersection(entry["created_entity_ids"]):
+                    try:
+                        requeued = sdk.update_knowledge(
+                            entry["source_id"], needs_extraction=True
+                        )
+                    except Exception:
+                        requeued = False
+                    if not requeued:
+                        requeue_failed = True
+        finally:
+            if not requeue_failed:
+                _delete_new_points_about(sdk, pending_vp_ids, new_point_ids)
+                for eid in pending_vp_ids:
+                    # Recovered pre-existing VPs stay for the next retry: a
+                    # skipped source has no created_entity_ids to requeue.
+                    if str(eid) in new_entity_ids:
+                        sdk.delete_knowledge(eid)
+        if requeue_failed:
+            raise RuntimeError("Could not requeue website page extraction") from None
+        raise
     for eid, labels, props, source_url in entity_rows:
-        if eid == vp_id:
+        if eid == vp_id or eid in sub_vp_ids:
             continue
         if admit is not None and not admit(eid):
             continue
@@ -2756,7 +3291,7 @@ def ingest_crawled_pages(
         stats_out["entities_reported"] = len(entities_by_id)
     preview_entities = list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES]
     counts_with_total = {**counts, "total_entities": sum(counts.values())}
-    proposals = {
+    proposals: dict[str, Any] = {
         "product": ({
             "id": canonical_product_id,
             "name": product_name,
@@ -2765,6 +3300,8 @@ def ingest_crawled_pages(
         } if canonical_product_id else None),
         "value_proposition": value_proposition,
     }
+    if sub_propositions:
+        proposals["sub_propositions"] = sub_propositions
     if admit is not None:
         filtered = _filter_preview_extras(
             {"anchors": anchors, "proposals": proposals}, admit
@@ -2816,6 +3353,14 @@ def _filter_preview_extras(
                 proposal_id = str(proposal.get("id") or "")
                 if proposal_id and not admit(proposal_id):
                     filtered_proposals[key] = None
+        subs = filtered_proposals.get("sub_propositions")
+        if isinstance(subs, list):
+            filtered_proposals["sub_propositions"] = [
+                item for item in subs
+                if not isinstance(item, dict)
+                or not item.get("id")
+                or admit(str(item["id"]))
+            ]
         updated["proposals"] = filtered_proposals
     return updated
 

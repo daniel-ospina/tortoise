@@ -5,8 +5,8 @@ namespace: finance
 name: Finance
 version: 0.1.0
 tier: free
-description: Finance concepts — the organization's revenue streams, linked to the
-  goals, indicators, and targets that measure them.
+description: Finance concepts — the organization's revenue streams, commercial pricing tiers, and
+  funding rounds, linked to the products, segments, goals, indicators, and targets that measure them.
 ontology:
   extends: core
   concepts:
@@ -29,6 +29,48 @@ ontology:
       nearMisses:
       - indicator
       - target
+  - slug: finance:pricingTier
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Pricing Tier
+    altLabels:
+    - pricing plan
+    - plan tier
+    - subscription tier
+    - commercial tier
+    - edition
+    definition: A commercial packaging or pricing tier through which a product is sold (such as Free,
+      Pro, Team, or Enterprise), distinct from the underlying product itself.
+    scopeNote: Use for commercial plans, editions, and pricing tiers so they do not masquerade as separate
+      products or revenue streams.
+    broader:
+    - core:Object
+    behavior:
+      altitude: spine
+      nearMisses:
+      - product-strategy:product
+      - finance:revenueStream
+  - slug: finance:fundingRound
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Funding Round
+    altLabels:
+    - fundraise
+    - capital raise
+    - financing round
+    - equity round
+    definition: A discrete capital-raising round or financing initiative (such as Pre-Seed, Seed, or
+      Series A) funding the organization's strategic goals and targets.
+    scopeNote: Use for company fundraising rounds (company finance function), distinct from a fund's
+      portfolio investments (venture:investment) or a signed contract (core:agreement).
+    broader:
+    - core:Object
+    behavior:
+      altitude: spine
+      nearMisses:
+      - core:budget
+      - core:agreement
+      - finance:revenueStream
   relations:
   - predicate: measuredBy
     mechanism: IMPL
@@ -57,8 +99,51 @@ ontology:
     fromKind: product-strategy:product
     toKind: finance:revenueStream
     cardinality: one_to_many
-  memory_granularity: 'Durable: how revenue is generated and which goals, indicators, and targets
-    measure each revenue stream. Ephemeral: individual invoices, payment dates, and accounting line items.'
+  - predicate: hasPart
+    mechanism: coherence
+    semantics: hasPart
+    fromKind: finance:revenueStream
+    toKind: finance:pricingTier
+    cardinality: many_to_many
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: finance:pricingTier
+    toKind: product-strategy:product
+    cardinality: many_to_many
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: finance:pricingTier
+    toKind: product-strategy:customerSegment
+    cardinality: many_to_many
+  - predicate: ownedBy
+    semantics: ownedBy
+    fromKind: finance:pricingTier
+    toKind: Subject
+    cardinality: many_to_one
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: finance:fundingRound
+    toKind: core:goal
+    cardinality: many_to_many
+  - predicate: hasTarget
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: finance:fundingRound
+    toKind: core:target
+    cardinality: one_to_many
+    nearMisses:
+    - related
+  - predicate: ownedBy
+    semantics: ownedBy
+    fromKind: finance:fundingRound
+    toKind: Subject
+    cardinality: many_to_one
+  memory_granularity: 'Durable: how revenue is generated, commercial pricing tiers and packaging,
+    company funding rounds, and which goals, indicators, and targets measure each. Ephemeral: individual
+    invoices, payment dates, and accounting line items.'
 extraction:
   active: true
   sourceTypes:

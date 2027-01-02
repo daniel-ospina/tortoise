@@ -100,8 +100,14 @@ def test_finance_and_gtm_packs_compile_and_load_with_their_concepts_and_relation
 
     revenue = cache.resolve_by_label("finance:revenueStream", scheme_id=obj_scheme)
     assert revenue and revenue[0].slug == "finance:revenueStream"
+    pricing_tier = cache.resolve_by_label("finance:pricingTier", scheme_id=obj_scheme)
+    assert pricing_tier and pricing_tier[0].slug == "finance:pricingTier"
+    funding_round = cache.resolve_by_label("finance:fundingRound", scheme_id=obj_scheme)
+    assert funding_round and funding_round[0].slug == "finance:fundingRound"
     obj_id = cache.resolve_by_label("core:Object", scheme_id=obj_scheme)[0].id
     assert obj_id in cache._broader.get(revenue[0].id, ())
+    assert obj_id in cache._broader.get(pricing_tier[0].id, ())
+    assert obj_id in cache._broader.get(funding_round[0].id, ())
     assert obj_id in cache._broader.get(
         cache.resolve_by_label("core:risk", scheme_id=obj_scheme)[0].id, ()
     )
@@ -121,18 +127,34 @@ def test_finance_and_gtm_packs_compile_and_load_with_their_concepts_and_relation
     }
     assert ("measuredBy", "finance:revenueStream", "core:indicator") in finance_relations
     assert ("hasTarget", "finance:revenueStream", "core:target") in finance_relations
+    assert ("hasPart", "finance:revenueStream", "finance:pricingTier") in finance_relations
+    assert ("addresses", "finance:pricingTier", "product-strategy:product") in finance_relations
+    assert ("addresses", "finance:pricingTier", "product-strategy:customerSegment") in finance_relations
+    assert ("ownedBy", "finance:pricingTier", "Subject") in finance_relations
+    assert ("addresses", "finance:fundingRound", "core:goal") in finance_relations
+    assert ("hasTarget", "finance:fundingRound", "core:target") in finance_relations
+    assert ("ownedBy", "finance:fundingRound", "Subject") in finance_relations
     assert gtm.relations, "gtm pack declares its deal relation"
 
     # Seed events carry the new concepts and their broader links.
     events = build_type_scheme_seed_events(packs_dir=PACKS_DIR)
     created = {e.get("slug") for e in events if e.get("type") == "ConceptCreated"}
-    assert {"core:risk", "finance:revenueStream", "gtm:deal", "gtm:icp"} <= created
+    assert {
+        "core:risk",
+        "finance:revenueStream",
+        "finance:pricingTier",
+        "finance:fundingRound",
+        "gtm:deal",
+        "gtm:icp",
+    } <= created
 
     # The classifier candidate set carries core:risk and the new pack kinds.
     _clear_kind_spec_cache()
     spec = compile_kind_index_spec(PACKS_DIR)
     assert spec["core:risk"]["section"] == "objects"
     assert spec["finance:revenueStream"]["section"] == "objects"
+    assert spec["finance:pricingTier"]["section"] == "objects"
+    assert spec["finance:fundingRound"]["section"] == "objects"
     assert spec["gtm:deal"]["section"] == "objects"
     assert spec["gtm:icp"]["section"] == "objects"
 

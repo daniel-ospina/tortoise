@@ -1328,6 +1328,81 @@ def test_17676_link_and_choice_set_accept_product_parts_and_refuse_undeclared(sd
     assert not refused["ok"] and "kind pair not permitted" in refused["receipt"], refused
 
 
+def test_17650_vp_and_jtbd_fractal_composition_and_cross_kind_pairs():
+    reg = _load_shipped_registry()
+    accepted = (
+        ("hasPart", "product-strategy:valueProposition", "product-strategy:valueProposition"),
+        ("hasPart", "product-strategy:jobToBeDone", "product-strategy:jobToBeDone"),
+        ("addresses", "product-strategy:valueProposition", "product-strategy:jobToBeDone"),
+        ("serves", "product-strategy:capability", "product-strategy:valueProposition"),
+        ("realises", "product-strategy:feature", "product-strategy:valueProposition"),
+    )
+    for pred, from_kind, to_kind in accepted:
+        v = kind_pair_verdict(
+            predicate=pred,
+            from_kind=from_kind,
+            to_kind=to_kind,
+            registry=reg,
+        )
+        assert v.verdict == "ok", (pred, from_kind, to_kind, v)
+        allowed = allowed_relations_for_pair(from_kind, to_kind, registry=reg)
+        assert pred in {r["predicate"] for r in allowed}, (pred, allowed)
+
+    undeclared = kind_pair_verdict(
+        predicate="hasPart",
+        from_kind="product-strategy:valueProposition",
+        to_kind="product-strategy:market",
+        registry=reg,
+    )
+    assert undeclared.verdict == "mismatch"
+
+    for pred, from_kind, to_kind in (
+        ("addresses", "product-strategy:jobToBeDone", "product-strategy:valueProposition"),
+        ("serves", "product-strategy:valueProposition", "product-strategy:capability"),
+        ("realises", "product-strategy:valueProposition", "product-strategy:feature"),
+    ):
+        reversed_pair = kind_pair_verdict(
+            predicate=pred,
+            from_kind=from_kind,
+            to_kind=to_kind,
+            registry=reg,
+        )
+        assert reversed_pair.verdict == "mismatch" and reversed_pair.reversed is True, (
+            pred, from_kind, to_kind, reversed_pair,
+        )
+
+
+def test_17650_link_and_choice_set_accept_fractal_vp_jtbd_many_to_many(sdk):
+    hero_a = _obj(sdk, "Hero VP A", "product-strategy:valueProposition")
+    hero_b = _obj(sdk, "Hero VP B", "product-strategy:valueProposition")
+    shared_sub_vp = _obj(sdk, "Shared Sub VP", "product-strategy:valueProposition")
+    job_a = _obj(sdk, "Job A", "product-strategy:jobToBeDone")
+    job_b = _obj(sdk, "Job B", "product-strategy:jobToBeDone")
+    shared_sub_job = _obj(sdk, "Shared Sub Job", "product-strategy:jobToBeDone")
+    cap = _obj(sdk, "Search Capability", "product-strategy:capability")
+    feat = _obj(sdk, "Hybrid Search", "product-strategy:feature")
+    market = _obj(sdk, "SMB", "product-strategy:market")
+
+    sdk.link_entities("hasPart", hero_a, shared_sub_vp)
+    sdk.link_entities("hasPart", hero_b, shared_sub_vp)
+    sdk.link_entities("hasPart", job_a, shared_sub_job)
+    sdk.link_entities("hasPart", job_b, shared_sub_job)
+    sdk.link_entities("addresses", shared_sub_vp, shared_sub_job)
+    sdk.link_entities("serves", cap, shared_sub_vp)
+    sdk.link_entities("realises", feat, shared_sub_vp)
+
+    with pytest.raises(KindPairViolationError):
+        sdk.link_entities("hasPart", hero_a, market)
+
+    for src, child in ((hero_a, shared_sub_vp), (hero_b, shared_sub_vp),
+                       (job_a, shared_sub_job), (job_b, shared_sub_job)):
+        res = sdk._choice_set_write(operation="add", word="hasPart", source=src, members=[child])
+        assert res["ok"], res
+
+    refused = sdk._choice_set_write(operation="add", word="hasPart", source=hero_a, members=[market])
+    assert not refused["ok"] and "kind pair not permitted" in refused["receipt"], refused
+
+
 def test_r3_p3_case_insensitive_enforcement_and_weak_closure_cache():
     import gc
     import weakref

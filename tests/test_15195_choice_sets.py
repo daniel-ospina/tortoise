@@ -2131,6 +2131,30 @@ class TestAtomicKindPairPreflight:
         assert not refused["ok"], refused
         assert cs.REFUSAL_KIND_PAIR in _receipt(refused), refused
 
+    def test_fractal_vp_and_jtbd_has_part_supports_shared_children(self, lane):
+        vp_a = lane.sdk.create_entity(
+            "object", "Hero A", objectKind="product-strategy:valueProposition")["node"]["id"]
+        vp_b = lane.sdk.create_entity(
+            "object", "Hero B", objectKind="product-strategy:valueProposition")["node"]["id"]
+        sub_vp = lane.sdk.create_entity(
+            "object", "Shared Promise", objectKind="product-strategy:valueProposition")["node"]["id"]
+        jtbd_a = lane.sdk.create_entity(
+            "object", "Job A", objectKind="product-strategy:jobToBeDone")["node"]["id"]
+        jtbd_b = lane.sdk.create_entity(
+            "object", "Job B", objectKind="product-strategy:jobToBeDone")["node"]["id"]
+        sub_jtbd = lane.sdk.create_entity(
+            "object", "Shared Sub Job", objectKind="product-strategy:jobToBeDone")["node"]["id"]
+        market = lane.market("SMB")
+
+        for parent, child in ((vp_a, sub_vp), (vp_b, sub_vp), (jtbd_a, sub_jtbd), (jtbd_b, sub_jtbd)):
+            accepted = lane.write(operation="add", word="hasPart", source=parent, members=[child])
+            assert accepted["ok"], accepted
+            assert lane.members(parent) == [child]
+
+        refused = lane.write(operation="add", word="hasPart", source=vp_a, members=[market])
+        assert not refused["ok"], refused
+        assert cs.REFUSAL_KIND_PAIR in _receipt(refused), refused
+
     def test_product_bundles_accept_multiple_suites_and_shared_features(self, lane):
         suite_a = lane.product("Suite A")
         suite_b = lane.product("Suite B")

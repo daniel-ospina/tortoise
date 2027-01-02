@@ -230,6 +230,48 @@ test('Value Proposition proposal helpers confirm, promote, and skip the draft', 
 })
 
 
+test('existing draft confirm links its product before promoting and stops on link failure', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, status: 200, json: async () => ({ id: 'vp1' }) }
+  }
+  await confirmValueProposition({
+    proposal: { id: 'vp1', text: 'Acme helps operations teams.' },
+    text: 'Acme helps operations teams.',
+    productId: 'p1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(calls.length, 3)
+  assert.match(calls[0].url, /\/api\/v1\/relations\/link\?org_id=org_1$/)
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    from_id: 'p1',
+    to_id: 'vp1',
+    predicate: 'realises',
+    graph_id: null,
+  })
+  assert.equal(calls[1].init.method, 'PATCH')
+  assert.match(calls[2].url, /\/promote\?org_id=org_1$/)
+
+  const failed = []
+  await assert.rejects(
+    () => confirmValueProposition({
+      proposal: { id: 'vp1', text: 'Acme helps operations teams.' },
+      text: 'Acme helps operations teams.',
+      productId: 'p1',
+      orgId: 'org_1',
+      fetchImpl: async (url, init) => {
+        failed.push({ url, init })
+        return { ok: false, status: 500, json: async () => ({}) }
+      },
+    }),
+    /Something went wrong/,
+  )
+  assert.equal(failed.length, 1)
+  assert.match(failed[0].url, /\/relations\/link/)
+})
+
 test('graph-scoped segment and value-proposition writes carry graph_id to the selected map', async () => {
   const calls = []
   const fetchImpl = async (url, init) => {
@@ -384,4 +426,24 @@ test('a retried draft link recovers the existing holder id and promotes it', asy
   assert.equal(saved.id, 'new-obj-7')
   assert.equal(calls.length, 2)
   assert.match(calls[1].url, /\/v1\/sense-making\/entities\/new-obj-7\/promote/)
+})
+
+test('confirmValueProposition prefers the proposal product association over a caller product', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, status: 200, json: async () => ({ id: 'vp1' }) }
+  }
+  await confirmValueProposition({
+    proposal: { id: 'vp1', text: 'Acme helps teams.', product_id: 'prod-own' },
+    text: 'Acme helps teams.',
+    productId: 'prod-canonical',
+    fromId: 'prod-canonical',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(calls.length, 3)
+  assert.match(calls[0].url, /\/api\/v1\/relations\/link/)
+  assert.equal(JSON.parse(calls[0].init.body).from_id, 'prod-own')
+  assert.equal(JSON.parse(calls[0].init.body).to_id, 'vp1')
 })

@@ -7,6 +7,8 @@ import socket
 from contextlib import suppress
 from urllib.parse import urlsplit
 
+import pytest
+
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
 
@@ -559,7 +561,11 @@ def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, t
         sdk.close()
 
 
-def _model_with(entities: list[dict], points: list[dict] | None = None):
+def _model_with(
+    entities: list[dict],
+    points: list[dict] | None = None,
+    relations: list[dict] | None = None,
+):
     class _Model:
         document_mode = True
         provider = "mock"
@@ -576,7 +582,7 @@ def _model_with(entities: list[dict], points: list[dict] | None = None):
                 "events": [],
                 "points": points or [],
                 "operators": [],
-                "relations": [],
+                "relations": relations or [],
                 "chain_notes": [],
                 "link_before_create": [],
             })
@@ -1901,3 +1907,670 @@ def test_website_seed_errors_use_business_map_copy():
         message = _SAFE_ERROR_MESSAGES[error_code]
         assert "Business Map" in message
         assert "Business Spine" not in message
+
+
+def test_html_extraction_preserves_headings_bullets_and_meta_description():
+    html = b"""<!doctype html>
+<html><head>
+<title>Acme Tools</title>
+<meta name="description" content="Acme Tools keeps operations teams aligned with live beliefs.">
+</head><body>
+<nav><a href="/mission">Mission</a><a href="/how-it-works">How it works</a></nav>
+<h1>Ship faster without guesswork</h1>
+<p>Acme Tools maps product promises to customer proof.</p>
+<h2>Evidence-backed decisions</h2>
+<ul><li>Tracks every source quote</li><li>Updates confidence automatically</li></ul>
+</body></html>"""
+    parsed = seed.extract_readable_text(
+        html, content_type="text/html", base_url="https://example.com/"
+    )
+    assert parsed.meta_description == "Acme Tools keeps operations teams aligned with live beliefs."
+    assert "# Ship faster without guesswork" in parsed.structured_text
+    assert "## Evidence-backed decisions" in parsed.structured_text
+    assert "- Tracks every source quote" in parsed.structured_text
+    assert "# " not in parsed.text
+
+    hero_br = seed.extract_readable_text(
+        b"<html><body><h1>Ship<br>faster</h1><p>Body text.</p></body></html>",
+        content_type="text/html", base_url="https://example.com/",
+    )
+    assert "# Ship faster" in hero_br.structured_text
+
+    unclosed = seed.extract_readable_text(
+        b"<html><body><h1>Acme Tools<p>Paragraph one.</p>"
+        b"<p>Paragraph two.</p></body></html>",
+        content_type="text/html", base_url="https://example.com/",
+    )
+    assert unclosed.structured_text.splitlines() == [
+        "# Acme Tools", "Paragraph one.", "Paragraph two.",
+    ]
+    assert seed._link_score("https://example.com/mission") > 0
+    assert seed._link_score("https://example.com/how-it-works") > 0
+
+
+def test_propose_value_proposition_prefers_hero_or_meta_description():
+    text = (
+        "Long paragraph in the footer area that helps teams do routine tasks faster.\n"
+        "Acme Tools\n"
+        "Map every product promise to live customer evidence."
+    )
+    structured = (
+        "# Acme Tools\n"
+        "Map every product promise to live customer evidence.\n"
+        "## Details\n"
+        "Long paragraph in the footer area that helps teams do routine tasks faster."
+    )
+    proposal = seed._propose_value_proposition(
+        text, "Acme Tools", structured_text=structured
+    )
+    assert proposal is not None
+    assert proposal["quote"] == "Map every product promise to live customer evidence."
+
+    meta_only = seed._propose_value_proposition(
+        "Welcome\nShort line",
+        "Acme Tools",
+        meta_description="Acme Tools helps teams keep strategy aligned with evidence.",
+    )
+    assert meta_only is not None
+    assert meta_only["quote"] == "Acme Tools helps teams keep strategy aligned with evidence."
+
+
+def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "vps.db"),
+        event_log_path=str(tmp_path / "vps.jsonl"),
+    )
+    try:
+        update = sdk.update_knowledge
+        g = sdk._get_proj().g
+
+        def fail_supporting_draft(eid, **props):
+            if props.get("websiteSeedRole") == "sub":
+                raise RuntimeError("draft write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_supporting_draft)
+            with pytest.raises(RuntimeError, match="draft write failed"):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        vp = result["proposals"]["value_proposition"]
+        subs = result["proposals"].get("sub_propositions") or []
+        assert vp is not None
+        assert vp["status"] == "draft"
+        assert {vp["text"], *(s["text"] for s in subs)} == {
+            "Unify operations truth across teams",
+            "Eliminate stale handoffs automatically",
+        }
+        for item in (vp, *subs):
+            assert item["status"] == "draft"
+
+        vp_rows = g.ro_query(
+            "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
+            "RETURN n.name, n.status, n.proposedBy"
+        ).result_set
+        assert len(vp_rows) == 2
+        assert all(row[1] == "draft" and row[2] == "website_seed" for row in vp_rows)
+        realises_rows = g.ro_query(
+            "MATCH (p:Object {objectKind: 'product-strategy:product'})-[:realises]->"
+            "(v:Object {objectKind: 'product-strategy:valueProposition'}) RETURN v.id"
+        ).result_set
+        assert {row[0] for row in realises_rows} == {vp["id"], *(s["id"] for s in subs)}
+
+        g.query(
+            "MATCH (:Object {id: $product})-[r:realises]->(v:Object) "
+            "WHERE v.id IN $vps DELETE r",
+            {
+                "product": result["proposals"]["product"]["id"],
+                "vps": [vp["id"], *(s["id"] for s in subs)],
+            },
+        )
+        # Re-seeding restores the links to the same drafts.
+        again = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        assert again["proposals"]["value_proposition"]["id"] == vp["id"]
+        assert {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (:Object {id: $product})-[:realises]->(v:Object) RETURN v.id",
+                {"product": again["proposals"]["product"]["id"]},
+            ).result_set
+        } == {vp["id"], *(s["id"] for s in subs)}
+    finally:
+        sdk.close()
+
+
+def test_website_seed_retains_unstaged_vps_for_retry_when_requeue_write_fails(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "requeue.db"),
+        event_log_path=str(tmp_path / "requeue.jsonl"),
+    )
+    try:
+        update = sdk.update_knowledge
+        g = sdk._get_proj().g
+
+        def fail_draft_and_requeue(eid, **props):
+            if props.get("websiteSeedRole") == "sub" or props.get("needs_extraction"):
+                raise RuntimeError("write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_draft_and_requeue)
+            with pytest.raises(
+                RuntimeError, match="Could not requeue website page extraction"
+            ):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        # The un-staged entity is retained when the requeue write failed so
+        # the retry can recover it instead of losing it behind the source's
+        # already-processed marker.
+        assert sorted(
+            str(row[0])
+            for row in g.ro_query(
+                "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
+                "RETURN n.name"
+            ).result_set
+        ) == [
+            "Eliminate stale handoffs automatically",
+            "Unify operations truth across teams",
+        ]
+        retried = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        hero = retried["proposals"]["value_proposition"]
+        subs = retried["proposals"].get("sub_propositions") or []
+        assert hero["status"] == "draft"
+        assert {hero["text"], *(s["text"] for s in subs)} == {
+            "Unify operations truth across teams",
+            "Eliminate stale handoffs automatically",
+        }
+        assert all(item["status"] == "draft" for item in (hero, *subs))
+        rows = g.ro_query(
+            "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
+            "RETURN n.status, n.proposedBy"
+        ).result_set
+        assert len(rows) == 2
+        assert all(row == ["draft", "website_seed"] for row in rows)
+    finally:
+        sdk.close()
+
+
+def test_second_page_call_stages_new_extracted_vp_as_sub_proposal(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    hero_vp = {"name": "Unify operations truth across teams",
+               "kind": "product-strategy:valueProposition",
+               "lifecycle": "created", "note": "Hero value proposition"}
+    product = {"name": "Acme Tools", "kind": "product-strategy:product",
+               "lifecycle": "created", "note": "A workspace product"}
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([product, hero_vp]))
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "perpage.db"),
+        event_log_path=str(tmp_path / "perpage.jsonl"),
+    )
+    try:
+        home = [(seed.CrawledPageRef(url="https://example.com/"),
+                 seed.ParsedPage("Acme Tools", "Acme Tools: Unify operations truth across teams.", ()))]
+        first = seed.ingest_crawled_pages(sdk, home)
+        hero_id = first["proposals"]["value_proposition"]["id"]
+
+        sub_vp = {"name": "Eliminate stale handoffs automatically",
+                  "kind": "product-strategy:valueProposition",
+                  "lifecycle": "created", "note": "Supporting benefit pillar"}
+        monkeypatch.setattr(
+            sdk_mod, "_V2SessionMock", _model_with([product, hero_vp, sub_vp])
+        )
+        page2 = [(seed.CrawledPageRef(url="https://example.com/features"),
+                  seed.ParsedPage("Features", "Eliminate stale handoffs automatically. Handoffs stay in sync.", ()))]
+        second = seed.ingest_crawled_pages(sdk, page2)
+
+        assert second["proposals"]["value_proposition"]["id"] == hero_id
+        subs = second["proposals"].get("sub_propositions") or []
+        assert [item["text"] for item in subs] == ["Eliminate stale handoffs automatically"]
+        assert subs[0]["status"] == "draft"
+        merged = seed.merge_page_results([first, second])
+        assert [s["id"] for s in merged["proposals"]["sub_propositions"]] == [subs[0]["id"]]
+        g = sdk._get_proj().g
+        rows = g.ro_query(
+            "MATCH (n:Object {objectKind: 'product-strategy:valueProposition'}) "
+            "WHERE n.id = $id RETURN n.status, n.proposedBy, n.websiteSeedRole",
+            params={"id": subs[0]["id"]},
+        ).result_set
+        assert rows == [["draft", "website_seed", "sub"]]
+        linked = g.ro_query(
+            "MATCH (:Object {objectKind: 'product-strategy:product'})-[:realises]->(v:Object) "
+            "WHERE v.id = $id RETURN v.id",
+            params={"id": subs[0]["id"]},
+        ).result_set
+        assert linked == [[subs[0]["id"]]]
+    finally:
+        sdk.close()
+
+
+def test_seed_recovers_when_origin_stamp_and_requeue_both_fail(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale<br>handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "stampfail.db"),
+        event_log_path=str(tmp_path / "stampfail.jsonl"),
+    )
+    try:
+        update = sdk.update_knowledge
+
+        def fail_stamp_and_requeue(eid, **props):
+            if props.get("siteOrigin") or props.get("needs_extraction"):
+                raise RuntimeError("write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_stamp_and_requeue)
+            with pytest.raises(
+                RuntimeError, match="Could not requeue website page extraction"
+            ):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        def fail_draft(eid, **props):
+            if props.get("websiteSeedRole"):
+                raise RuntimeError("draft failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_draft)
+            with pytest.raises(RuntimeError, match="draft failed"):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        retried = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        hero = retried["proposals"]["value_proposition"]
+        subs = retried["proposals"].get("sub_propositions") or []
+        assert {hero["text"], *(s["text"] for s in subs)} == {
+            "Unify operations truth across teams",
+            "Eliminate stale handoffs automatically",
+        }
+        assert all(item["status"] == "draft" for item in (hero, *subs))
+        product_id = retried["proposals"]["product"]["id"]
+        assert product_id
+        assert {item.get("product_id") for item in (hero, *subs)} == {product_id}
+        linked = sdk._get_proj().g.ro_query(
+            "MATCH (:Object {id: $product})-[:realises]->"
+            "(v:Object {objectKind: 'product-strategy:valueProposition'}) "
+            "RETURN v.id",
+            params={"product": product_id},
+        ).result_set
+        assert {row[0] for row in linked} == {hero["id"], *(s["id"] for s in subs)}
+    finally:
+        sdk.close()
+
+
+def test_multi_product_seed_keeps_extracted_vp_product_association(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Quill", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A planning product"},
+        {"name": "Quill plans projects",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+    ]))
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "multiproduct.db"),
+        event_log_path=str(tmp_path / "multiproduct.jsonl"),
+    )
+    try:
+        home = [(
+            seed.CrawledPageRef(url="https://example.com/"),
+            seed.ParsedPage(
+                "Atlas",
+                "Atlas makes Quill and Ink. Quill plans projects.",
+                (),
+            ),
+        )]
+        first = seed.ingest_crawled_pages(sdk, home)
+        hero_id = first["proposals"]["value_proposition"]["id"]
+
+        ink_vp = "Ink budgets projects"
+        monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+            {"name": "Ink", "kind": "product-strategy:product",
+             "lifecycle": "created", "note": "A budgeting product"},
+            {"name": ink_vp, "kind": "product-strategy:valueProposition",
+             "lifecycle": "created", "note": "Ink value proposition"},
+        ], relations=[
+            {"src": "Ink", "dst": ink_vp, "predicate": "realises"},
+        ]))
+        page2 = [(
+            seed.CrawledPageRef(url="https://example.com/ink"),
+            seed.ParsedPage(
+                "Atlas",
+                "Atlas makes Quill and Ink. Ink budgets projects.",
+                (),
+            ),
+        )]
+        second = seed.ingest_crawled_pages(sdk, page2)
+
+        assert second["proposals"]["value_proposition"]["id"] == hero_id
+        subs = second["proposals"].get("sub_propositions") or []
+        assert [item["text"] for item in subs] == [ink_vp]
+        g = sdk._get_proj().g
+        names = g.ro_query(
+            "MATCH (p:Object {objectKind:'product-strategy:product'})"
+            "-[:realises]->(v:Object {objectKind:'product-strategy:valueProposition'}) "
+            "WHERE v.id = $id RETURN p.name",
+            params={"id": subs[0]["id"]},
+        ).result_set
+        assert names == [["Ink"]]
+        ink_id = g.ro_query(
+            "MATCH (p:Object {name:'Ink'}) RETURN p.id"
+        ).result_set[0][0]
+        assert subs[0]["product_id"] == str(ink_id)
+    finally:
+        sdk.close()
+
+
+def test_seed_does_not_adopt_unrelated_user_vp(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "user_vp.db"),
+        event_log_path=str(tmp_path / "user_vp.jsonl"),
+    )
+    try:
+        first = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        assert first["proposals"]["value_proposition"]["status"] == "draft"
+        # A status-less user-authored draft whose name is grounded in the site
+        # text. The source is already processed, so the retry recovery loop is
+        # the code path that could adopt it.
+        user_vp = sdk.create_entity(
+            "object",
+            "operations teams",
+            objectKind="product-strategy:valueProposition",
+        )["node"]["id"]
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        proposals = [
+            result["proposals"]["value_proposition"],
+            *(result["proposals"].get("sub_propositions") or []),
+        ]
+        assert user_vp not in {item["id"] for item in proposals}
+        row = sdk._get_proj().g.ro_query(
+            "MATCH (n:Object {id: $id}) RETURN n.proposedBy, n.siteOrigin, n.status",
+            params={"id": user_vp},
+        ).result_set
+        assert row == [[None, None, None]]
+    finally:
+        sdk.close()
+
+
+def test_retry_recovers_supporting_vp_when_heading_has_line_break(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+        {"name": "Eliminate stale handoffs automatically",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Supporting benefit pillar"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+<h2>Eliminate stale<br>handoffs automatically</h2>
+<p>Keep every team aligned with live evidence.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "heading_break.db"),
+        event_log_path=str(tmp_path / "heading_break.jsonl"),
+    )
+    try:
+        update = sdk.update_knowledge
+
+        def fail_draft_and_requeue(eid, **props):
+            if props.get("websiteSeedRole") == "sub" or props.get("needs_extraction"):
+                raise RuntimeError("write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_draft_and_requeue)
+            with pytest.raises(
+                RuntimeError, match="Could not requeue website page extraction"
+            ):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
+        retried = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        hero = retried["proposals"]["value_proposition"]
+        subs = retried["proposals"].get("sub_propositions") or []
+        assert hero["status"] == "draft"
+        assert {hero["text"], *(s["text"] for s in subs)} == {
+            "Unify operations truth across teams",
+            "Eliminate stale handoffs automatically",
+        }
+        assert all(item["status"] == "draft" for item in (hero, *subs))
+    finally:
+        sdk.close()
+
+
+def test_seed_refuses_when_product_link_cannot_be_verified(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "linkfail.db"),
+        event_log_path=str(tmp_path / "linkfail.jsonl"),
+    )
+    try:
+        link = sdk.link_entities
+
+        def swallow_realises(relation, from_id, to_id, **kwargs):
+            if relation == "realises":
+                return {}
+            return link(relation, from_id, to_id, **kwargs)
+
+        monkeypatch.setattr(sdk, "link_entities", swallow_realises)
+        with pytest.raises(
+            RuntimeError, match="Could not link website value proposition"
+        ):
+            seed.seed_website_spine(
+                sdk=sdk,
+                url="https://example.com/",
+                max_pages=1,
+                resolver=_resolver_for(),
+                transport=_transport(routes),
+                org_name="Acme",
+            )
+    finally:
+        sdk.close()
+
+
+def test_extractor_v2_surfaces_semantic_pack_relations_and_near_miss_gloss():
+    import tortoise.extractor_v2 as v2
+
+    rendered_rels = v2._pack_relations_text(
+        {"_installed_namespaces": frozenset({"product-strategy"})}
+    )
+    assert "ownedBy(product-strategy:product->Subject)" in rendered_rels
+    assert "realises(product-strategy:product->product-strategy:valueProposition)" in rendered_rels
+    assert "addresses(product-strategy:valueProposition->product-strategy:customerSegment)" in rendered_rels
+    assert "related(" not in rendered_rels
+
+    master = v2.build_master_list()
+    kind = "product-strategy:product"
+    master["pack_kinds"][kind] = "Marketable offering"
+    compact = v2._render_master_compact(master, "Our product solves customer pain points")
+    assert any(line.startswith(f"- {kind} — Marketable offering") for line in compact.splitlines())
+
+

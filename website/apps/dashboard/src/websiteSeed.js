@@ -164,6 +164,22 @@ export function getValuePropositionProposal(preview) {
   return normalizeProposal(raw)
 }
 
+export function getValuePropositionProposals(preview) {
+  const primary = getValuePropositionProposal(preview)
+  const supporting = preview?.proposals?.sub_propositions
+  if (!Array.isArray(supporting)) return primary ? [primary] : []
+
+  const proposals = primary ? [primary] : []
+  const seenIds = new Set(primary?.id ? [primary.id] : [])
+  for (const raw of supporting) {
+    const proposal = normalizeProposal(raw)
+    if (!proposal?.id || seenIds.has(proposal.id)) continue
+    seenIds.add(proposal.id)
+    proposals.push(proposal)
+  }
+  return proposals
+}
+
 function apiUrl(path, { orgId = '', graphId = null, baseUrl = '/api' } = {}) {
   const params = new URLSearchParams()
   if (orgId) params.set('org_id', String(orgId))
@@ -282,7 +298,27 @@ export async function confirmValueProposition({
   const value = String(text ?? proposal?.text ?? '').trim()
   if (!value) throw new Error('Write a value proposition first.')
   const id = String(proposal?.id ?? '').trim()
+  const proposalProductId = String(proposal?.product_id ?? '').trim()
   if (id) {
+    // An existing draft already carries its product association from the
+    // server; only an explicit product may add a link the backend declined.
+    const linkFromId = String(proposalProductId || productId || '').trim()
+    if (linkFromId) {
+      await writeApi(
+        fetchImpl,
+        apiUrl('/v1/relations/link', { orgId, graphId, baseUrl }),
+        {
+          method: 'POST',
+          body: {
+            from_id: linkFromId,
+            to_id: id,
+            predicate: 'realises',
+            ...(String(graphId ?? '').trim() === 'default' ? {} : { graph_id: graphId }),
+          },
+          signal,
+        },
+      )
+    }
     await writeApi(
       fetchImpl,
       apiUrl(`/v1/sense-making/entities/${encodeURIComponent(id)}`, { orgId, graphId, baseUrl }),
@@ -295,7 +331,7 @@ export async function confirmValueProposition({
     )
     return { id, text: value, status: 'live' }
   }
-  const linkFromId = String(fromId || productId || '').trim()
+  const linkFromId = String(proposalProductId || productId || fromId || '').trim()
   if (linkFromId) {
     return createLinkedDraftObject({
       value,
