@@ -7160,9 +7160,9 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # short-circuits the user-turn spool for devin), and #8109 moved cursor 13→14
 # (the throttled `postToolUse` additional_context seam).
 _EXPECTED_INSTALL_CONTRACT = {
-    "claude": 17,
-    "codex": 8,
-    "cursor": 14,
+    "claude": 18,
+    "codex": 9,
+    "cursor": 15,
     # #15607: the Antigravity seam's FIRST generation —
     # both of its scripts carry the same number (the
     # pair is graded as one contract, like Cursor's).

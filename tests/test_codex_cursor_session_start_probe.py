@@ -168,7 +168,7 @@ def test_cursor_install_registers_session_start_flat_idempotently(
     root = home / ".cursor"
     doc = json.loads((root / "hooks.json").read_text(encoding="utf-8"))
     assert doc["version"] == 1
-    assert set(doc["hooks"]) == {"sessionStart", "sessionEnd", "postToolUse"}
+    assert set(doc["hooks"]) == {"sessionStart", "sessionEnd", "postToolUse", "preCompact"}
     entry = doc["hooks"]["sessionStart"][0]
     assert "hooks" not in entry and "matcher" not in entry, entry
     assert entry["command"] == str(root / "hooks" / "tortoise-session-start.sh")
@@ -221,8 +221,8 @@ def test_codex_ps1_companion_needs_no_exec_bit(tmp_path, monkeypatch):
 
 def test_windows_ps1_companion_declares_the_same_contract_and_probe():
     text = CODEX_START_PS1.read_text(encoding="utf-8")
-    assert text.startswith("# tortoise-hook-version: 8\n")
-    assert hook_install.read_hook_version(CODEX_START_PS1) == 8
+    assert text.startswith("# tortoise-hook-version: 9\n")
+    assert hook_install.read_hook_version(CODEX_START_PS1) == 9
     # Assert against EXECUTABLE lines only: the header comments also mention
     # the payload, endpoint and credential names, so a substring check over
     # the whole file stays green even when the body sends the wrong harness

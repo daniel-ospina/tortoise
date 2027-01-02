@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 17
+# tortoise-hook-version: 18
 # Tortoise per-turn volunteering-memory injection (epic #2080 end-state seams).
 #
 # UserPromptSubmit / BeforeAgent hook for the command-hook harness family

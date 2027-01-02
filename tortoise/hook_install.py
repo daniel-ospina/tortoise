@@ -1097,6 +1097,21 @@ def _claude_layout() -> HarnessLayout:
                 optional_on_upgrade=True,
                 command_args=("claude",),
             ),
+            # #17970: compaction-survival refresh. PreCompact resets the local
+            # continuity ledger epoch (the delivered-ID dedup state is stale
+            # after compaction); the already-installed SessionStart hook runs
+            # again with source=compact and re-injects the bounded critical
+            # goals/decisions refresh. PreCompact stdout becomes instructions
+            # for the compaction summary, so this script prints nothing.
+            HookScriptSpec(
+                "pre-compact.sh", "PreCompact", 30,
+                f"{_CLAUDE_HOOKS_DIR}/pre-compact.sh",
+                # Compaction-survival belongs to the injection half (like
+                # session-start.sh): `record off` and the read-seam-only
+                # uninstall must not strand a post-compaction session without
+                # memory refresh; full uninstall removes it.
+                capability="both",
+            ),
         ),
     )
 
@@ -1116,7 +1131,7 @@ def _cursor_layout() -> HarnessLayout:
     matcher key.  ``sessionEnd`` is an IDE-only event: Cursor's docs state
     cloud agents have no editor-lifetime session boundary.
 
-    THREE scripts, because Cursor's seam has three jobs (#2122, #8109):
+    FOUR scripts, because Cursor's seam has four jobs (#2122, #8109, #17970):
 
     * ``sessionEnd`` — the capture half (#3819): file the session.
     * ``sessionStart`` — the cold-context injection half (#2122): injects
@@ -1124,6 +1139,10 @@ def _cursor_layout() -> HarnessLayout:
     * ``postToolUse`` — the throttled mid-turn injection half (#8109):
       injects bounded, deduplicated context after a tool result via
       ``additional_context``.
+    * ``preCompact`` — the compaction-survival reset (#17970): observational
+      only (cannot inject or block), so it resets the continuity epoch and the
+      postToolUse noise budget; the next postToolUse turn re-injects the
+      bounded critical goals/decisions refresh.
 
     ``beforeSubmitPrompt`` can observe/block a prompt but cannot inject
     (verified against Cursor's hook reference 2026-10-11), so the shared
@@ -1203,6 +1222,17 @@ def _cursor_layout() -> HarnessLayout:
                 capability="inject",
                 optional_on_upgrade=True,
             ),
+            # #17970: Cursor's preCompact is observational-only (it cannot
+            # inject `additional_context` and cannot block/modify compaction),
+            # so this hook only resets the continuity ledger epoch and the
+            # postToolUse noise budget; the next postToolUse turn re-injects the
+            # bounded critical goals/decisions refresh.
+            HookScriptSpec(
+                "tortoise-pre-compact.sh", "preCompact", None,
+                "hooks/tortoise-pre-compact.sh",
+                source_subdir="cursor-hooks", source_name="pre-compact.sh",
+                capability="both",
+            ),
         ),
     )
 
@@ -1253,6 +1283,27 @@ def _codex_layout() -> HarnessLayout:
                 capability="inject",
                 optional_on_upgrade=True,
                 command_args=("codex",),
+            ),
+            # #17970: compaction-survival refresh. Codex PreCompact/PostCompact
+            # output schemas carry no additionalContext (only continue/
+            # systemMessage), so the hooks reset the continuity ledger epoch
+            # (PreCompact begins the cycle; PostCompact is idempotent inside the
+            # same cycle) and the next UserPromptSubmit performs the one-shot
+            # refresh of critical goals/decisions. Matchers are omitted (all
+            # manual/auto triggers).
+            HookScriptSpec(
+                "tortoise-pre-compact.sh", "PreCompact", None,
+                "hooks/tortoise-pre-compact.sh",
+                source_subdir="codex-hooks", source_name="compact.sh",
+                capability="both",
+                command_args=("pre",),
+            ),
+            HookScriptSpec(
+                "tortoise-post-compact.sh", "PostCompact", None,
+                "hooks/tortoise-post-compact.sh",
+                source_subdir="codex-hooks", source_name="compact.sh",
+                capability="both",
+                command_args=("post",),
             ),
         ),
     )

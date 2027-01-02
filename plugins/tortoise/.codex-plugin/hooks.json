@@ -1,0 +1,27 @@
+{
+  "description": "Tortoise compaction-survival hooks: PreCompact/PostCompact reset the continuity epoch; the per-turn injection hook installed by `tortoise install codex` delivers the post-compaction goals/decisions refresh at the next UserPromptSubmit (a mid-turn auto-compaction resumes the current turn first).",
+  "hooks": {
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/.codex-plugin/scripts/compact.sh\" pre",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${PLUGIN_ROOT}/.codex-plugin/scripts/compact.sh\" post",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

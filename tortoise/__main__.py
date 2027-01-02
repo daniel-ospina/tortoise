@@ -6778,6 +6778,25 @@ def _cmd_context(args) -> int:
         if not _settings.allows_session_start:
             return 0
 
+    _compaction_refresh = bool(getattr(args, "compaction_refresh", False))
+    if _compaction_refresh:
+        # Reset the continuity epoch BEFORE the context fetch: this hook is the
+        # independent safety net for SessionStart source=compact when PreCompact
+        # did not run, and a transient fetch failure must leave
+        # compaction_pending=True so the next successful turn retries the
+        # refresh instead of suppressing it as already-delivered.
+        from tortoise.inject_continuity import (
+            record_compaction as _record_compaction,
+        )
+        from tortoise.inject_continuity import (
+            validate_session_id as _validate_early_sid,
+        )
+        _early_sid = _validate_early_sid(getattr(args, "session_id", None))
+        if _early_sid:
+            _record_compaction(
+                getattr(args, "harness", None), _early_sid, phase="source",
+            )
+
     # Transmitting-identity resolver (#2369 D1, supersedes #1708 D1b): the
     # session-start hosted digest transmits the stored Bearer key, so its
     # identity is co-sourced — file keys resolve their URL from the SAME
@@ -6855,6 +6874,9 @@ def _cmd_context(args) -> int:
         record_session_start as _record_session_start,
     )
     from tortoise.inject_continuity import (
+        render_compaction_refresh as _render_compaction_refresh,
+    )
+    from tortoise.inject_continuity import (
         sanitize_delivered_ids as _sanitize_delivered_ids,
     )
     from tortoise.inject_continuity import (
@@ -6874,7 +6896,16 @@ def _cmd_context(args) -> int:
         print(f"<Tortoise memory is empty — no prior sessions yet. Source: {source_label}>")
         return 0
 
-    digest, rendered_refs = _render_session_digest_with_refs(data, source_label=source_label)
+    if _compaction_refresh:
+        digest, rendered_refs = _render_compaction_refresh(
+            data, source_label=source_label,
+        )
+        if not digest:
+            digest, rendered_refs = _render_session_digest_with_refs(
+                data, source_label=source_label,
+            )
+    else:
+        digest, rendered_refs = _render_session_digest_with_refs(data, source_label=source_label)
     if not digest:
         if _ctx_sid:
             _record_session_start(_ctx_harness, _ctx_sid, [])
@@ -6946,6 +6977,9 @@ def _cmd_volunteer(args) -> int:
         refs_from_pointers as _refs_from_pointers,
     )
     from tortoise.inject_continuity import (
+        render_compaction_refresh as _render_compaction_refresh,
+    )
+    from tortoise.inject_continuity import (
         sanitize_delivered_ids as _sanitize_delivered_ids,
     )
     from tortoise.inject_continuity import (
@@ -6962,16 +6996,18 @@ def _cmd_volunteer(args) -> int:
     harness_arg = getattr(args, "harness", None)
     norm_harness = _canonical_harness(harness_arg)
     dir_arg = getattr(args, "dir", None)
+    cli_session_id = _validate_session_id(getattr(args, "session_id", None))
     resolved_settings = None
     if auto_mode:
         resolved_settings = _resolve_inject_settings(
             harness=harness_arg,
             cwd=dir_arg or _os.getcwd(),
         )
-        if not resolved_settings.allows_per_turn and (
-            not resolved_settings.allows_session_start
-            or norm_harness in {"claude", "cursor"}
-        ):
+        # Only fully-disabled injection may skip reading the turn/payload: a
+        # mode=session-start Claude/Cursor call still has to inspect its ledger
+        # for a pending post-compaction refresh (handled by the later emulate_ss
+        # gate once session_id is known from --session-id or the stdin payload).
+        if not resolved_settings.allows_per_turn and not resolved_settings.allows_session_start:
             if args.json:
                 print(_json.dumps({
                     "pointers": [], "why": [], "surfaced": [],
@@ -7001,7 +7037,6 @@ def _cmd_volunteer(args) -> int:
     except ValueError:
         payload = None
     window = None
-    cli_session_id = _validate_session_id(getattr(args, "session_id", None))
     payload_session_id = None
     prior_context = getattr(args, "prior_context", None)
     payload_min_c = None
@@ -7062,6 +7097,7 @@ def _cmd_volunteer(args) -> int:
     eff_ss_injected: bool = False
     eff_turn_policy: str = "balanced"
 
+    compaction_pending = False
     if auto_mode and cli_session_id is not None:
         # Hook path with explicit --session-id: load continuity strictly from the
         # local ledger and IGNORE stdin-JSON prior_context + all 4 typed fields.
@@ -7070,6 +7106,7 @@ def _cmd_volunteer(args) -> int:
             eff_delivered_ids = list(ledger.delivered_ids)
             eff_turn_index = ledger.next_turn_index
             eff_ss_injected = ledger.session_start_injected
+            compaction_pending = bool(ledger.compaction_pending)
         else:
             eff_delivered_ids = []
             eff_turn_index = 1
@@ -7113,6 +7150,7 @@ def _cmd_volunteer(args) -> int:
             if (auto_mode and session_id is not None)
             else None
         )
+        compaction_pending = bool(ledger is not None and ledger.compaction_pending)
         # Monotone clamping: union delivered_ids, OR session_start_injected, max turn_index.
         base_ids = list(ledger.delivered_ids) if ledger is not None else []
         eff_delivered_ids = _merge_continuity_ids(
@@ -7157,8 +7195,13 @@ def _cmd_volunteer(args) -> int:
     emulate_ss = bool(
         auto_mode
         and resolved_settings is not None
-        and resolved_settings.allows_session_start
-        and norm_harness not in {"claude", "cursor"}
+        and (
+            (
+                resolved_settings.allows_session_start
+                and (compaction_pending or norm_harness not in {"claude", "cursor"})
+            )
+            or (compaction_pending and resolved_settings.allows_per_turn)
+        )
         and not eff_ss_injected
         and has_persistable_or_explicit_t1
     )
@@ -7205,6 +7248,24 @@ def _cmd_volunteer(args) -> int:
     # and deduplicates intra-Turn-1 under `mode="both"`.
     digest_block = ""
     digest_surfaced_ids: list[str] = []
+    compaction_refresh_delivered = not compaction_pending
+
+    def _server_digest_refs(block: str, payload: dict) -> list[str]:
+        """Intersect server `surfaced_ids` with refs actually rendered (#17306)
+        so prose mentions / truncated candidates never blackhole recall."""
+        extracted_refs = _extract_canonical_refs(block)
+        server_refs = _sanitize_delivered_ids(payload.get("surfaced_ids"))
+        if not server_refs:
+            return extracted_refs
+        extracted_set = set(extracted_refs)
+        extracted_bare = {
+            r.split("/", 1)[1] for r in extracted_refs if "/" in r
+        }
+        return [
+            r for r in server_refs
+            if (r in extracted_set) or ("/" not in r and r in extracted_bare)
+        ]
+
     if emulate_ss:
         from tortoise.recall_neighborhood import (
             render_session_digest_with_refs as _render_session_digest_with_refs,
@@ -7233,6 +7294,7 @@ def _cmd_volunteer(args) -> int:
                 ss_data = None
 
         if isinstance(ss_data, dict):
+            compaction_refresh_delivered = True
             if ss_data.get("policy_disabled"):
                 out_disabled = {
                     "pointers": [], "why": [], "surfaced": [],
@@ -7245,28 +7307,24 @@ def _cmd_volunteer(args) -> int:
                     print(_json.dumps(out_disabled))
                 return 0
             if not ss_data.get("no_prior_sessions") and _session_context_has_items(ss_data):
-                if isinstance(ss_data.get("digest_block"), str) and ss_data.get("digest_block").strip():
-                    digest_block = ss_data["digest_block"]
-                    # #17306: intersect server `surfaced_ids` with refs actually
-                    # rendered in `digest_block` so (a) older servers cannot
-                    # over-claim truncated items even when `extracted_refs` is
-                    # empty, and (b) incidental `point/...` mentions inside
-                    # entity prose are not falsely added when the server omitted
-                    # them. Fall back to `extracted_refs` only when the server
-                    # omitted `surfaced_ids` entirely.
-                    extracted_refs = _extract_canonical_refs(digest_block)
-                    server_refs = _sanitize_delivered_ids(ss_data.get("surfaced_ids"))
-                    if server_refs:
-                        extracted_set = set(extracted_refs)
-                        extracted_bare = {
-                            r.split("/", 1)[1] for r in extracted_refs if "/" in r
-                        }
-                        digest_surfaced_ids = [
-                            r for r in server_refs
-                            if (r in extracted_set) or ("/" not in r and r in extracted_bare)
-                        ]
+                if compaction_pending:
+                    refresh_block, refresh_refs = _render_compaction_refresh(
+                        ss_data, source_label=ss_source_label,
+                    )
+                    if refresh_block.strip():
+                        digest_block = refresh_block
+                        digest_surfaced_ids = _sanitize_delivered_ids(refresh_refs)
+                    elif isinstance(ss_data.get("digest_block"), str) and ss_data["digest_block"].strip():
+                        digest_block = ss_data["digest_block"]
+                        digest_surfaced_ids = _server_digest_refs(digest_block, ss_data)
                     else:
-                        digest_surfaced_ids = extracted_refs
+                        digest_block, rendered_refs = _render_session_digest_with_refs(
+                            ss_data, source_label=ss_source_label,
+                        )
+                        digest_surfaced_ids = _sanitize_delivered_ids(rendered_refs)
+                elif isinstance(ss_data.get("digest_block"), str) and ss_data.get("digest_block").strip():
+                    digest_block = ss_data["digest_block"]
+                    digest_surfaced_ids = _server_digest_refs(digest_block, ss_data)
                 else:
                     digest_block, rendered_refs = _render_session_digest_with_refs(
                         ss_data, source_label=ss_source_label,
@@ -7286,6 +7344,7 @@ def _cmd_volunteer(args) -> int:
                 _record_continuity_turn(
                     norm_harness, session_id, digest_surfaced_ids,
                     session_start_injected=True, turn_index=eff_turn_index or 1,
+                    clear_compaction_pending=compaction_refresh_delivered,
                 )
             arm1_out = {
                 "pointers": [], "why": [], "surfaced": [],
@@ -7397,6 +7456,7 @@ def _cmd_volunteer(args) -> int:
             norm_harness, session_id, all_new_refs,
             session_start_injected=eff_ss_injected,
             turn_index=eff_turn_index,
+            clear_compaction_pending=compaction_refresh_delivered,
         )
 
     if args.json:
@@ -7427,6 +7487,42 @@ def _cmd_inject(args) -> int:
     sub = getattr(args, "inject_cmd", None)
     harness = getattr(args, "harness", None)
     cwd = getattr(args, "dir", None) or _os.getcwd()
+
+    if sub == "compact":
+        import hashlib as _hashlib
+
+        from tortoise.inject_continuity import (
+            record_compaction as _record_compaction,
+        )
+        from tortoise.inject_continuity import (
+            validate_session_id as _validate_compaction_sid,
+        )
+        from tortoise.inject_settings import canonical_harness as _canonical
+
+        _sid = _validate_compaction_sid(getattr(args, "session_id", None))
+        _phase = getattr(args, "phase", "pre") or "pre"
+        _ledger = _record_compaction(harness, _sid, phase=_phase) if _sid else None
+        if _canonical(harness) == "cursor" and _sid:
+            state_override = _os.environ.get(
+                "TORTOISE_CURSOR_POST_TOOL_STATE_DIR", ""
+            ).strip()
+            state_dir = (
+                Path(state_override)
+                if state_override
+                else (Path.home() / ".tortoise" / "cursor-post-tool")
+            )
+            state_file = state_dir / (
+                _hashlib.sha256(_sid.encode("utf-8")).hexdigest()[:24] + ".json"
+            )
+            with contextlib.suppress(OSError):
+                state_file.unlink(missing_ok=True)
+        if getattr(args, "json", False):
+            print(_json.dumps({
+                "status": "ok" if _ledger is not None else "skipped",
+                "compaction_epoch": _ledger.compaction_epoch if _ledger else 0,
+                "compaction_pending": bool(_ledger.compaction_pending) if _ledger else False,
+            }))
+        return 0
 
     if sub == "status":
         resolved = resolve_inject_settings(harness=harness, cwd=cwd)
@@ -23547,6 +23643,10 @@ def main(argv: list[str] | None = None) -> int:
                      help="Project directory for repo-level .tortoise-settings.json evaluation (default: cwd)")
     ctx.add_argument("--session-id", default=None,
                      help="Session ID for cross-turn injection continuity ledger")
+    ctx.add_argument("--compaction-refresh", action="store_true", default=False,
+                     help="Post-compaction refresh: reset the continuity ledger epoch and "
+                          "render the bounded critical goals/decisions block (explicit "
+                          "elision notice when truncated) used by SessionStart source=compact")
     # tortoise install — agent-first harness seam onboarding (epic #2080
     # #2123/#2124 mandate: install = `tortoise install <harness>`). Writes the
     # per-harness UserPromptSubmit hook registration for the per-turn
@@ -23761,6 +23861,16 @@ def main(argv: list[str] | None = None) -> int:
                          help="Project directory for effective status output")
     inj_set.add_argument("--json", action="store_true",
                          help="Emit machine-readable JSON")
+    inj_compact = inj_sp.add_parser(
+        "compact", help="Reset continuity state at a context compaction boundary (hook helper)")
+    inj_compact.add_argument("--harness", default=None,
+                             help="Harness name (claude | codex | cursor | ...)")
+    inj_compact.add_argument("--session-id", default=None,
+                             help="Session/conversation ID whose continuity ledger to reset")
+    inj_compact.add_argument("--phase", choices=["pre", "post", "source"], default="pre",
+                             help="Compaction phase (default: pre)")
+    inj_compact.add_argument("--json", action="store_true",
+                             help="Emit machine-readable JSON")
     inj_verify = inj_sp.add_parser(
         "verify", help="Verify installed hooks and live /v1/context memory injection health")
     inj_verify.add_argument("--harness", default=None,

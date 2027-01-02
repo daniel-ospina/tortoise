@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 17
+# tortoise-hook-version: 18
 # Tortoise per-turn capture for Claude Code — UserPromptSubmit hook (#3963).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
