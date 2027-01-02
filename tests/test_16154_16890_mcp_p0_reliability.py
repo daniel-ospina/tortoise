@@ -1004,7 +1004,7 @@ def test_http_onboarding_offloads_and_write_timeout_salvages_and_tracks(monkeypa
     ran_inline: list[str] = []
     monkeypatch.setattr(
         mcp_server, "_run_onboarding_auto_complete_sync",
-        lambda oid, dec: ran_inline.append(f"{oid}:{dec}"),
+        lambda oid, dec, point: ran_inline.append(f"{oid}:{dec}"),
     )
     monkeypatch.setattr(
         monitoring, "submit_control_plane_best_effort",
@@ -1099,7 +1099,7 @@ def test_http_onboarding_dedupes_inflight_jobs_and_coalesces_decision(monkeypatc
 
     monkeypatch.setattr(
         mcp_server, "_run_onboarding_auto_complete_sync",
-        lambda oid, dec: ran.append((oid, dec)),
+        lambda oid, dec, point: ran.append((oid, dec)),
     )
 
     def _fake_submit(fn, *, pool, op, on_refused=None):

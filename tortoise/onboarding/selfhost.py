@@ -65,17 +65,17 @@ from . import state as _state
 _logger = logging.getLogger(__name__)
 
 #: Steps the self-hosted seed itself observes: the two prompts name the org
-#: (``team-named``) and file the org anchor (``first-points-filed``); the
+#: (``team-named``) and file the org anchor (``anchors-seeded``); the
 #: harness that answered them demonstrably reached this daemon
 #: (``harness-connected``). Self-hosted has no separate harness-install
 #: ceremony — R2-2 makes this the whole connect story.
 _SEED_OBSERVED_STEPS: tuple[str, ...] = (
-    "team-named", "harness-connected", "first-points-filed")
+    "team-named", "harness-connected", "anchors-seeded")
 
 #: Steps ANY successful selfhost agent write observes (the W12 twin of
 #: ``mcp_server._maybe_onboarding_auto_complete``'s ``observed`` list).
 _WRITE_OBSERVED_STEPS: tuple[str, ...] = (
-    "harness-connected", "first-points-filed")
+    "harness-connected", "first-use-observed")
 
 
 def selfhost_org_id() -> str:
@@ -239,11 +239,7 @@ def next_selfhost_step(node: dict[str, Any] | None,
     ``hosted_api._next_onboarding_step``."""
     if node is None or node.get("status") == _state.STATUS_COMPLETE:
         return None
-    done = set(steps or ())
-    for step in ("harness-connected", "first-points-filed", "decide-completed"):
-        if step not in done:
-            return step
-    return None
+    return "first-use-observed"
 
 
 def read_selfhost_state(handle: Any) -> dict[str, Any]:
@@ -405,13 +401,13 @@ def seed_selfhost_anchors(sdk: Any, *, org_name: Any,
 # ── decide observation (the write path) ──────────────────────
 
 def observe_selfhost_write(*, decision_observed: bool = False,
+                           point_observed: bool = True,
                            sdk: Any = None) -> None:
     """Record the onboarding facts a successful selfhost agent write is
     evidence for, then let the canonical gate decide completion.
 
     The selfhost twin of ``mcp_server._maybe_onboarding_auto_complete`` —
-    same observation rule (#3784): any successful write observes
-    ``harness-connected`` + ``first-points-filed``; a decision-shaped write
+    any real write observes use, and only a point records memory credit. A decision
     (``decision``/``option`` pointKind, #3916) additionally observes
     ``decide-completed``. FWW edges make replay a no-op.
 
@@ -425,8 +421,6 @@ def observe_selfhost_write(*, decision_observed: bool = False,
         proj = _proj(sdk)
         org_id = selfhost_org_id()
         node = _state.read_onboarding_node(proj, org_id)
-        if node is not None and node.get("status") == _state.STATUS_COMPLETE:
-            return  # already complete — nothing left to observe
         if node is None:
             # The node is ABSENT and the step writes below create it on write.
             # Go through the same seam the seed uses first, so fork='self' is
@@ -439,6 +433,8 @@ def observe_selfhost_write(*, decision_observed: bool = False,
             # (#2007). Idempotent no-op when the node exists.
             ensure_selfhost_onboarding(sdk)
         observed = list(_WRITE_OBSERVED_STEPS)
+        if point_observed:
+            observed.append("first-points-filed")
         if decision_observed:
             observed.append("decide-completed")
         for step in observed:

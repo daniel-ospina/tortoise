@@ -30,7 +30,10 @@ Deduplication depends on the lifecycle event:
   * ``first_api_call`` — no durable once-only fact exists in the graph, so
     it keeps an in-process set (see the single-worker caveat documented on
     ``_first_api_call_seen`` below).
-  * ``onboarding_seed_complete`` / ``onboarding_decide_complete`` (#2006
+  * ``capability_used`` counts successful actions before and after setup.
+    Group by company and use occurred_at to measure activity across days.
+    A sync is background activity, distinct from connecting an integration.
+  * ``onboarding_first_use``, ``onboarding_seed_complete`` / ``onboarding_decide_complete`` (#2006
     W11) — the durable once-only fact ALREADY exists: the ``COMPLETED_STEP``
     edge's new creation, returned as ``created`` by
     ``onboarding.state.write_completed_step``. The CALLER emits only when it
@@ -45,6 +48,7 @@ from __future__ import annotations
 
 import os
 import threading
+from datetime import UTC, datetime
 
 import posthog
 
@@ -253,12 +257,40 @@ def first_api_call(
     )
 
 
+# A closed vocabulary keeps queries, memory text and provider details out of
+# analytics. Use the workspace as the stable unit even when actors change.
+_USAGE_CAPABILITIES = {
+    "memory_capture", "session_save", "memory_recall", "auto_injection",
+    "mcp_work", "decision", "business_map", "integration",
+}
+
+
+def capability_used(org_id: str, capability: str, surface: str) -> None:
+    """One observation per successful action, independent of setup state."""
+    if (not org_id or capability not in _USAGE_CAPABILITIES
+            or surface not in {"mcp", "api", "dashboard", "hook", "sync"}):
+        return
+    capture("capability_used", org_id, {
+        "capability": capability, "surface": surface,
+        "occurred_at": datetime.now(UTC).isoformat(),
+        "$groups": {"company": org_id},
+    })
+
+
+def onboarding_first_use(distinct_id: str, org_id: str, source: str) -> None:
+    """The first verified use, emitted only by a new server-owned edge."""
+    capture("onboarding_first_use", org_id, {
+        "source": source, "$groups": {"company": org_id},
+        "occurred_at": datetime.now(UTC).isoformat(),
+    })
+
+
 def onboarding_seed_complete(
     distinct_id: str, org_id: str, source: str
 ) -> None:
     """Onboarding funnel: the seed step completed (#2006 W11).
 
-    EMIT ONLY when the caller observed the ``first-points-filed``
+    EMIT ONLY when the caller observed the ``anchors-seeded``
     ``COMPLETED_STEP`` edge being NEWLY created — i.e. gated on
     ``onboarding.state.write_completed_step(...)["created"]``. That
     edge-creation transition IS the once-only fact, so this event is
@@ -268,7 +300,7 @@ def onboarding_seed_complete(
     ``created=False`` must emit nothing.
 
     ``source`` names the write path that observed the creation
-    ('seed' | 'starter_seed' | 'checkpoint' | 'mcp_auto' | 'state_router')
+    ('seed' | 'starter_seed')
     so the funnel read can attribute the entry point.
     """
     capture(

@@ -63,24 +63,18 @@ STEP_IDS: tuple[str, ...] = (
     # second stored field).
     "connection-written",
     "harness-connected",     # W2: agent harness connected
-    "first-points-filed",    # W3 seed: org-anchor Subject filed
+    "anchors-seeded",        # Identity setup only, never evidence of use
+    "first-use-observed",    # Server only, never an agent checkpoint
+    "first-points-filed",    # Historically also set by the identity seed
     "decide-completed",      # W3 decide (real decide protocol)
     "capture-disclosed",     # W6: memory-capture disclosure
     "catalog-presented",     # W8: catalog card presented
 )
 ONBOARDING_STEPS: frozenset[str] = frozenset(STEP_IDS)
 
-# Card COUNTED subset (⊆ canonical): the rows the Setup-guide card counts
-# toward N-of-M. capture-disclosed is canonical but NEVER a counted row —
-# "capture-disclosed before decide must NOT render '4 of 4'" (#2001 pin).
-# decide-completed is the self-fork display row; the build fork renders only
-# harness-connected + first-points-filed (#3913 — the build gate is no longer
-# catalog-based). Per-fork M = 3 (self) / 2 (build), never 4.
-CARD_STEPS: tuple[str, ...] = (
-    "harness-connected",
-    "first-points-filed",
-    "decide-completed",
-)
+# Setup displays one automatic milestone. Older steps remain readable for
+# repair, attribution and compatibility with existing agents.
+CARD_STEPS: tuple[str, ...] = ("first-use-observed",)
 
 STATUS_ACTIVE = "active"
 STATUS_COMPLETE = "complete"
@@ -138,7 +132,7 @@ PER_KEY_SEMANTICS.update({
     "member_progress": MAP_MERGE,
 })
 
-# gate definitions (epic plan §2 WF-4, scope pin 12) — compact-first
+# Historical gates for recomputation and repair before verified use (#17705).
 # #3913 (owner ruling 2026-09-20): the build fork completes on the two acts
 # the server OBSERVES — a harness reached the server (harness-connected) and
 # a first point was filed (first-points-filed). `catalog-presented` is no
@@ -173,7 +167,7 @@ _GATES: dict[str, frozenset[str]] = {
 #
 # The window closes on the first SERVER-OBSERVED agent step.
 _NON_AGENT_STEPS: frozenset[str] = frozenset(
-    {"team-named", "connection-written"})
+    {"team-named", "connection-written", "anchors-seeded"})
 
 # edge labels / node labels
 ONBOARDING_NODE_LABEL = "OnboardingState"
@@ -236,7 +230,7 @@ def completion_gate_satisfied(completed_steps: Iterable[str],
                               *, fork_unsure_at: bool = False) -> bool:
     """Fork-aware completion gate (epic §2 WF-4, scope pin 12).
 
-    compact-first: a compact org needs only the reduced checklist regardless
+    For historical evidence without a verified use, a compact org needs only the reduced checklist regardless
     of fork. fork=None/unknown → 'self' (read-time default — the J6 rule:
     fork is only persisted on explicit opt-in) UNLESS the org recorded the
     #2407 unsure fork-card answer (fork_unsure_at): then the gate is NOT
@@ -245,6 +239,16 @@ def completion_gate_satisfied(completed_steps: Iterable[str],
     answered later; until then the org stays active).
     """
     done = set(completed_steps)
+    # #17705: a verified use stands on its own, even before a preference
+    # is chosen. Never infer it from legacy first-points-filed (also set by
+    # the identity seed) or a disclosure. Keep the historical gates below
+    # for recompute and the stamped false-decision repair.
+    if "first-use-observed" in done:
+        return True
+    # A modern identity seed is distinguishable from the old combined
+    # checkpoint. Replaying the old checklist cannot activate that workspace.
+    if "anchors-seeded" in done:
+        return False
     if compact:
         required = _GATE_COMPACT
     elif fork in FORK_VALUES:
@@ -299,7 +303,7 @@ def resolve_wire_completion(node_status: str | None,
     2. Grandfathered-window guard: node present but NOT complete, ZERO
        AGENT step edges (``_NON_AGENT_STEPS`` — the org-named edge is
        auto-satisfied at init and ``connection-written`` is a client-only
-       trace, so neither counts), and jsonb onboarding_complete=true → True —
+       trace. Identity anchors also do not count), and jsonb onboarding_complete=true → True —
        kills the poisoned-false window for orgs completing via the legacy
        wizard during the T2→T7 carve-out. One-directional and self-terminating:
        the FIRST server-observed agent step edge flips control to the node.

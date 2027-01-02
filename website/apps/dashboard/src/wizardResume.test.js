@@ -61,13 +61,8 @@ test('#2407: the "not sure yet" deferral keeps the fork card open on resume', ()
   // keeps asking — the resume door must land on it.
   const s = active({ fork_unsure_at: '2026-09-01T00:00:00Z' })
   assert.equal(resumeStep(s, { hasOrg: true }), RESUME_STEP_FORK)
-  // ...and the Setup-guide card carries the same question as an OPEN, COUNTED
-  // row (one state, two registers — the card orders it after connect/seed, the
-  // wizard has no later fork step, so the door lands on step 1).
-  const forkRow = setupGuide(s).rows.find((r) => r.id === 'fork')
-  assert.ok(forkRow, 'the deferred fork question is an open card row')
-  assert.equal(forkRow.done, false)
-  assert.equal(forkRow.counted, true)
+  // The wizard may resume the preference without making it a completion condition.
+  assert.equal(setupGuide(s).currentStep, 'first-use-observed')
 })
 
 test('#2005/#1998: the fork question is CLOSED once a fork VALUE is set (never re-asked)', () => {
@@ -127,7 +122,7 @@ test('a pending agent-side step must NOT walk the user back to connect', () => {
     fork: 'self',
     completed_steps: ['team-named', 'harness-connected', 'first-points-filed'],
   })
-  assert.equal(setupGuide(unreviewed).currentStep, 'decide-completed')
+  assert.equal(setupGuide(unreviewed).currentStep, 'first-use-observed')
   assert.equal(resumeStep(unreviewed, { hasOrg: true }), RESUME_STEP_DATA_SOURCES)
 
   const reviewed = active({

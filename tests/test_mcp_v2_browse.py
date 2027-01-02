@@ -26,7 +26,10 @@ def test_browse_populations_include_ended_points(seeded):
     assert browse(scope="all", offset=1, limit=2) == all_ids[1:3]
 
 
-def test_browse_filters_by_the_same_confidence_as_text_search(seeded):
+def test_browse_filters_by_the_same_confidence_as_text_search(seeded, monkeypatch):
+    from tortoise import mcp_server
+    usage = []
+    monkeypatch.setattr(mcp_server, "_mcp_usage", usage.append)
     door, ids, _ = seeded
     _, search = door.call("tortoise_search", {"query": "calibrated"})
     match = next(r for r in search["results"] if r["id"] == ids["calibrated"])
@@ -34,6 +37,7 @@ def test_browse_filters_by_the_same_confidence_as_text_search(seeded):
     _, page = door.call("tortoise_search", {"min_confidence": 0.05, "sort": "confidence"})
     scores = {r["id"]: r["confidence_percent"] for r in page["results"]}
     assert scores[ids["calibrated"]] == match["confidence_percent"]
+    assert usage == ["memory_recall"]  # the search returned memories, browsing did not
     assert page["total"] == len(scores)
     assert list(scores.values()) == sorted(scores.values(), reverse=True)
 

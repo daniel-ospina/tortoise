@@ -109,6 +109,14 @@ class TestGitHubCallback:
         state = r.json()["state"]
 
         stored: dict = {}
+        observations = []
+
+        async def observe(org_id, capability):
+            assert stored["tid"] == org_id
+            observations.append(capability)
+
+        monkeypatch.setattr(ha, "_observe_workspace_use", observe)
+
         async def _fake_exchange(code):
             return "access-token-123"
 
@@ -132,6 +140,7 @@ class TestGitHubCallback:
         r = client.get(f"/v1/onboarding/github/callback?code=code&state={state}",
                        follow_redirects=False)
         assert r.status_code == 302
+        assert observations == ["integration"]
         assert stored.get("org") == "acme-user", \
             "the callback must store the token login, not the org_id"
 

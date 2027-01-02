@@ -1211,6 +1211,13 @@ async def _run_write[T](
             actor_user_id=scoped_org.get("actor_user_id"),
             detail=detail,
         )
+        # Only confirmed writes, never a preview, a suggestion or an empty batch.
+        if op in {"sense_making.entity_patch", "sense_making.entity_promote",
+                  "sense_making.entity_retract", "sense_making.supersession_approve"} or (
+                op == "sense_making.clarify_batch_accept" and result.get("accepted_ids")):
+            await ha._observe_workspace_use(scoped_org["org_id"], "business_map")
+        elif op == "sense_making.decision_select":
+            await ha._observe_workspace_use(scoped_org["org_id"], "decision")
         return result
 
 
