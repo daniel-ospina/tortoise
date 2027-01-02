@@ -1149,6 +1149,31 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, str]:
             for alias in node.names:
                 if alias.name in aliases:
                     aliases[alias.asname or alias.name] = alias.name
+    # A plain assignment alias (`Refused = DirectCacheWriteRefused`, or an
+    # ALIASED ancestor/broad name) resolves too — to a fixed point, so chained
+    # renames are followed.
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                value, targets = node.value, node.targets
+            elif isinstance(node, ast.AnnAssign):
+                value, targets = node.value, [node.target]
+            else:
+                continue
+            if value is None:
+                continue
+            canonical = (aliases.get(value.id) if isinstance(value, ast.Name)
+                         else aliases.get(value.attr)
+                         if isinstance(value, ast.Attribute) else None)
+            if canonical is None:
+                continue
+            for target in targets:
+                if (isinstance(target, ast.Name)
+                        and aliases.get(target.id) != canonical):
+                    aliases[target.id] = canonical
+                    changed = True
     return aliases
 
 
@@ -1393,6 +1418,23 @@ def _try_finally_exits(node: ast.Try | ast.TryStar) -> bool:
     return bool(node.finalbody) and _EXIT_T in _block_terms(node.finalbody)
 
 
+def _with_ancestor_ids(fn: ast.AST) -> set[int]:
+    """Ids of every node inside a `with`/`async with` in this function subtree.
+
+    A context manager can suppress the in-flight refusal on exit
+    (`with contextlib.suppress(Exception): try: writer() except ...: raise`),
+    so a try nested under a `with` is never credited as guarding a write — the
+    same rule `_stmt_terms` applies to a `with` inside a handler body.
+    """
+    ids: set[int] = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.With | ast.AsyncWith):
+            for child in ast.walk(node):
+                if child is not node:
+                    ids.add(id(child))
+    return ids
+
+
 def _swallowing_write_path_handlers(
         tree: ast.Module) -> tuple[list[str], frozenset[str]]:
     """Write-path try blocks that swallow a required refusal."""
@@ -1402,13 +1444,18 @@ def _swallowing_write_path_handlers(
     for fn in ast.walk(tree):
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
+        inside_with = _with_ancestor_ids(fn)
         for node in ast.walk(fn):
-            # `except*` swallows a plain refusal wrapped in an ExceptionGroup too.
             if not isinstance(node, ast.Try | ast.TryStar):
                 continue
             if not (_call_names(node.body) & write_path):
                 continue        # not a write-path handler
-            if (_try_finally_exits(node)
+            # `except*` wraps a plain refusal in an ExceptionGroup, so a bare
+            # `raise` there is NOT the refusal the upstream arms catch; a try
+            # under a `with` can have its re-raise suppressed on exit.
+            if (isinstance(node, ast.TryStar)
+                    or id(node) in inside_with
+                    or _try_finally_exits(node)
                     or _unarmed_refusals(node.handlers, aliases)):
                 offenders.append(f"{fn.name}:{node.lineno}")
     return offenders, write_path
@@ -1467,9 +1514,11 @@ def test_every_dispatch_write_is_refusal_armed():
         n for n in ast.walk(tree)
         if isinstance(n, ast.FunctionDef) and n.name == "dispatch_pending")
     guarded: set[int] = set()
+    inside_with = _with_ancestor_ids(dispatch)
     for node in ast.walk(dispatch):
         if isinstance(node, ast.Try) and _try_is_refusal_armed(
-                node.handlers, aliases) and not _try_finally_exits(node):
+                node.handlers, aliases) and not _try_finally_exits(node) \
+                and id(node) not in inside_with:
             guarded |= _try_body_ids(node)
 
     unguarded = [
@@ -1675,6 +1724,17 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         "try:\n pass\nexcept RTE:\n pass\n")
     assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
 
+    # ... and when a plain ASSIGNMENT aliases the class (chained too).
+    handlers, aliases = _handlers(
+        "Refused = CoordinationUnavailable\nAlias = Refused\n"
+        "try:\n pass\nexcept Alias:\n pass\n")
+    assert _unarmed_refusals(handlers, aliases) == {"CoordinationUnavailable"}
+    handlers, aliases = _handlers(
+        "Broad = Exception\n"
+        "try:\n pass\nexcept Broad:\n pass\n")
+    assert _is_broad_handler(handlers[0], aliases)
+    assert _unarmed_refusals(handlers, aliases) == set(_REQUIRED_REFUSALS)
+
     # A broad clause that itself bare-raises propagates the refusal, so it is
     # credited by BOTH predicates (no self-contradiction with
     # `_refusal_arm_classes`'s acceptance of `except Exception: raise`).
@@ -1837,6 +1897,41 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
     try_star_swallow = ast.parse(
         prefix + "    except* Exception:\n        pass\n")
     assert _swallowing_write_path_handlers(try_star_swallow)[0] == ["caller:5"]
+    # Even a bare `raise` in `except*` re-raises an ExceptionGroup (not the
+    # refusal class the upstream arms catch), so it never counts as an arm.
+    try_star_raise = ast.parse(
+        prefix + "    except* (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n        raise\n")
+    assert _swallowing_write_path_handlers(try_star_raise)[0] == ["caller:5"]
+
+    # A try nested under a `with` can have its refusal suppressed on exit
+    # (`with contextlib.suppress(Exception): try: writer() except ...: raise`).
+    with_wrapped = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    with contextlib.suppress(Exception):\n"
+        "        try:\n"
+        "            writer(proj)\n"
+        "        except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "            raise\n")
+    assert _swallowing_write_path_handlers(with_wrapped)[0] == ["caller:6"]
+
+    # An assignment alias of a refusal class is resolved, so it cannot hide a
+    # swallow behind a local rename.
+    assign_alias = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "Refused = CoordinationUnavailable\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except Refused:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(assign_alias)[0] == ["caller:6"]
 
     # A broad clause BEFORE the arm swallows the refusal at runtime.
     wrong_order = ast.parse(
