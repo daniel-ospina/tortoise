@@ -43,6 +43,7 @@ export function WebsiteSeedStep({
   const [skipped, setSkipped] = useState(false)
   const [vpDraft, setVpDraft] = useState('')
   const [vpState, setVpState] = useState('pending')
+  const [vpPending, setVpPending] = useState('')
   const [vpError, setVpError] = useState('')
   const [customerSegment, setCustomerSegment] = useState('')
   const [firstGoal, setFirstGoal] = useState('')
@@ -86,6 +87,7 @@ export function WebsiteSeedStep({
       const nextVp = getValuePropositionProposal(result)
       setVpDraft(nextVp?.text || '')
       setVpState('pending')
+      setVpPending('')
       setVpError('')
       setCustomerSegment('')
       setFirstGoal('')
@@ -124,6 +126,7 @@ export function WebsiteSeedStep({
       return
     }
     setVpState('saving')
+    setVpPending('confirm')
     setVpError('')
     try {
       const saved = await confirmValueProposition({
@@ -136,23 +139,28 @@ export function WebsiteSeedStep({
         fetchImpl,
       })
       setVpState('confirmed')
+      setVpPending('')
       if (typeof onValuePropositionConfirmed === 'function') onValuePropositionConfirmed(saved)
     } catch (err) {
       setVpError(err?.message || 'Could not add that value proposition. Try again.')
       setVpState('pending')
+      setVpPending('')
     }
   }
 
   async function skipVp() {
     if (!vpProposal || vpState === 'saving') return
     setVpState('saving')
+    setVpPending('skip')
     setVpError('')
     try {
       await skipValueProposition({ proposal: vpProposal, orgId, graphId, fetchImpl })
       setVpState('skipped')
+      setVpPending('')
     } catch (err) {
       setVpError(err?.message || 'Could not skip that proposal. Try again.')
       setVpState('pending')
+      setVpPending('')
     }
   }
 
@@ -280,9 +288,9 @@ export function WebsiteSeedStep({
                     className="btn-primary"
                     onClick={confirmVp}
                     disabled={vpState === 'saving'}
-                    aria-busy={vpState === 'saving'}
+                    aria-busy={vpState === 'saving' && vpPending === 'confirm'}
                   >
-                    {vpState === 'saving' && <InlineSpinner />}
+                    {vpState === 'saving' && vpPending === 'confirm' && <InlineSpinner />}
                     Confirm
                   </button>
                   <button
@@ -290,9 +298,9 @@ export function WebsiteSeedStep({
                     className="ghost"
                     onClick={skipVp}
                     disabled={vpState === 'saving'}
-                    aria-busy={vpState === 'saving'}
+                    aria-busy={vpState === 'saving' && vpPending === 'skip'}
                   >
-                    {vpState === 'saving' && <InlineSpinner />}
+                    {vpState === 'saving' && vpPending === 'skip' && <InlineSpinner />}
                     Skip (don&apos;t add)
                   </button>
                 </div>

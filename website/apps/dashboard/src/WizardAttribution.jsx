@@ -45,6 +45,7 @@ export function WizardAttribution({
   const [selected, setSelected] = useState('')
   const [otherText, setOtherText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState('')
   const [error, setError] = useState('')
 
   // A submit belongs to the org it was issued for and to this mounted
@@ -63,6 +64,7 @@ export function WizardAttribution({
     setSelected('')
     setOtherText('')
     setBusy(false)
+    setPendingAction('')
     setError('')
   }, [orgId])
 
@@ -110,11 +112,13 @@ export function WizardAttribution({
       && activeOrgRef.current === submittedOrgId
       && submitSeqRef.current === submittedToken
     setBusy(true)
+    setPendingAction(skip ? 'skip' : 'submit')
     setError('')
     const doFetch = fetchImpl || (typeof fetch === 'function' ? fetch : null)
     if (!doFetch) {
       setError('Could not save your answer right now — try again.')
       setBusy(false)
+      setPendingAction('')
       return
     }
     const payload = skip
@@ -145,6 +149,7 @@ export function WizardAttribution({
       if (!res || !res.ok) {
         setError(attributionErrorMessage(res && res.status))
         setBusy(false)
+        setPendingAction('')
         return
       }
       let out = null
@@ -154,11 +159,13 @@ export function WizardAttribution({
         ? out.status
         : (skip ? 'skipped' : 'answered')
       setBusy(false)
+      setPendingAction('')
       if (typeof onDone === 'function') onDone(terminal, submittedOrgId)
     } catch {
       if (!isCurrent()) return
       setError('Could not save your answer right now — try again.')
       setBusy(false)
+      setPendingAction('')
     }
   }
 
@@ -212,18 +219,19 @@ export function WizardAttribution({
             type="submit"
             className="btn-primary"
             disabled={!selected || busy}
-            aria-busy={busy}
+            aria-busy={busy && pendingAction === 'submit'}
           >
-            {busy && <InlineSpinner />}
-            {busy ? 'Saving…' : WIZARD_ATTRIBUTION_CONTINUE_LABEL}
+            {busy && pendingAction === 'submit' && <InlineSpinner />}
+            {busy && pendingAction === 'submit' ? 'Saving…' : WIZARD_ATTRIBUTION_CONTINUE_LABEL}
           </button>
           <button
             type="button"
             className="ghost"
             disabled={busy}
-            aria-busy={busy}
+            aria-busy={busy && pendingAction === 'skip'}
             onClick={() => commit(true)}
           >
+            {busy && pendingAction === 'skip' && <InlineSpinner />}
             {WIZARD_ATTRIBUTION_SKIP_LABEL}
           </button>
         </div>

@@ -7,10 +7,7 @@
 // reddens here.
 import React from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { InlineSpinner } from './LoadingIndicator.jsx'
 import { WizardAttribution } from './WizardAttribution.jsx'
 import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
@@ -18,8 +15,23 @@ import { OrganizationLoading } from './OrganizationLoading.jsx'
 import { MemorySources } from './main.jsx'
 import { DATA_SOURCES_ORDER } from './integrationsGrid.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
+function styleRuleFor(selector) {
+  return [...document.styleSheets]
+    .flatMap((sheet) => {
+      try { return [...sheet.cssRules] } catch { return [] }
+    })
+    .find((rule) => rule.selectorText === selector) || null
+}
+
+function reducedMotionRuleFor(selector) {
+  return [...document.styleSheets]
+    .flatMap((sheet) => {
+      try { return [...sheet.cssRules] } catch { return [] }
+    })
+    .filter((rule) => rule.media && /\(prefers-reduced-motion:\s*reduce\)/.test(rule.media.mediaText || ''))
+    .flatMap((rule) => [...rule.cssRules])
+    .find((rule) => rule.selectorText === selector) || null
+}
 
 afterEach(() => {
   cleanup()
@@ -49,7 +61,7 @@ const PREVIEW = {
 }
 
 const settle = async () => {
-  await waitFor(() => expect(true).toBe(true))
+  await act(async () => { await Promise.resolve() })
 }
 
 function memorySourceProps(overrides = {}) {
@@ -97,11 +109,12 @@ describe('InlineSpinner', () => {
     const spinner = view.container.querySelector('.inline-spinner')
     expect(spinner).toBeTruthy()
     expect(spinner.getAttribute('aria-hidden')).toBe('true')
-    expect(indexCss).toMatch(/@keyframes inline-spin/)
-    expect(indexCss).toMatch(/\.inline-spinner\s*\{[^}]*animation:\s*inline-spin/)
-    expect(indexCss).toMatch(
-      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.inline-spinner\s*\{[^}]*animation:\s*none/,
-    )
+    const rule = styleRuleFor('.inline-spinner')
+    expect(rule).toBeTruthy()
+    expect(rule.cssText).toContain('inline-spin')
+    const reduced = reducedMotionRuleFor('.inline-spinner')
+    expect(reduced).toBeTruthy()
+    expect(reduced.cssText).toMatch(/animation:\s*none/)
     // The pre-existing organization-loading contract is preserved.
     const org = render(<OrganizationLoading />)
     expect(org.getByRole('status').textContent).toContain('Creating your organization')
@@ -160,10 +173,35 @@ describe('WizardAttribution loading feedback', () => {
     expect(continueBtn.disabled).toBe(false)
     expect(continueBtn.getAttribute('aria-busy')).toBe('false')
   })
+
+  test('#18083: pending skip shows the spinner only on Skip and clears on resolve', async () => {
+    let resolveSubmit
+    const pending = new Promise((resolve) => { resolveSubmit = resolve })
+    const fetchImpl = vi.fn((url) => {
+      if (String(url).includes('/attribution/shown')) return Promise.resolve(jsonResponse({ created: true }))
+      return pending
+    })
+    const onDone = vi.fn()
+    render(<WizardAttribution orgId="org-1" fetchImpl={fetchImpl} onDone={onDone} />)
+    const skipBtn = screen.getByRole('button', { name: 'Skip for now' })
+    const continueBtn = screen.getByRole('button', { name: 'Continue' })
+    fireEvent.click(skipBtn)
+
+    expect(skipBtn.querySelector('.inline-spinner')).toBeTruthy()
+    expect(skipBtn.getAttribute('aria-busy')).toBe('true')
+    expect(continueBtn.querySelector('.inline-spinner')).toBeNull()
+    expect(continueBtn.getAttribute('aria-busy')).toBe('false')
+    expect(continueBtn.textContent).not.toContain('Saving')
+
+    resolveSubmit(jsonResponse({ status: 'skipped', created: true }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith('skipped', 'org-1'))
+    expect(skipBtn.querySelector('.inline-spinner')).toBeNull()
+    expect(skipBtn.getAttribute('aria-busy')).toBe('false')
+  })
 })
 
 describe('WebsiteSeedStep loading feedback', () => {
-  test('#18083: pending website read shows the spinner and teardown follows error and success', async () => {
+  test('#18083: pending website read shows the spinner and teardown follows error', async () => {
     let resolveFetch
     const pending = new Promise((resolve) => { resolveFetch = resolve })
     const fetchMock = vi.fn().mockImplementationOnce(() => pending)
@@ -279,6 +317,43 @@ describe('WebsiteSeedStep loading feedback', () => {
     expect(screen.getByRole('button', { name: 'Confirm' }).closest('section').getAttribute('aria-busy')).toBe('false')
   })
 
+  test('#18083: pending skip shows the VP spinner only on Skip and clears on resolve', async () => {
+    const preview = {
+      ...PREVIEW,
+      proposals: {
+        value_proposition: {
+          id: 'vp-skip',
+          text: 'A calmer way to start.',
+          quote: 'A calmer way to start.',
+          source_url: 'https://acme.com/',
+        },
+      },
+    }
+    let resolveRetract
+    const pendingRetract = new Promise((resolve) => { resolveRetract = resolve })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ job_id: 'job-vps', status: 'started', status_url: '/v1/onboarding/seed-website/job-vps' }, 202))
+      .mockResolvedValueOnce(response({ job_id: 'job-vps', status: 'completed', result: preview }, 200))
+      .mockImplementationOnce(() => pendingRetract)
+    render(<WebsiteSeedStep orgId="org-1" fetchImpl={fetchMock} pollIntervalMs={0} />)
+    fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'https://acme.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
+    await waitFor(() => expect(screen.getByLabelText('Value proposition')).toBeTruthy())
+
+    const confirmBtn = screen.getByRole('button', { name: 'Confirm' })
+    const skipBtn = screen.getByRole('button', { name: /Skip \(don't add\)/i })
+    fireEvent.click(skipBtn)
+    expect(skipBtn.querySelector('.inline-spinner')).toBeTruthy()
+    expect(skipBtn.getAttribute('aria-busy')).toBe('true')
+    expect(confirmBtn.querySelector('.inline-spinner')).toBeNull()
+    expect(confirmBtn.getAttribute('aria-busy')).toBe('false')
+    expect(skipBtn.closest('section').getAttribute('aria-busy')).toBe('true')
+
+    resolveRetract(response({ entity_id: 'vp-skip', status: 'archived' }, 200))
+    await waitFor(() => expect(screen.queryByLabelText('Value proposition')).toBeNull())
+    expect(document.querySelector('.inline-spinner')).toBeNull()
+  })
+
   test('#18083: customer-details save keeps a spinner while pending, then clears on settle and reject', async () => {
     const preview = {
       ...PREVIEW,
@@ -324,39 +399,85 @@ describe('WebsiteSeedStep loading feedback', () => {
   })
 })
 
+function MemorySourcesConnectHarness({ connectPromise, onSettled }) {
+  const [github, setGithub] = React.useState({ busy: false, connected: false, repos: 0 })
+  const base = memorySourceProps({
+    issuesWantOn: true,
+    github,
+    onConnectGithub: async () => {
+      setGithub((g) => ({ ...g, busy: true }))
+      try {
+        await connectPromise
+        onSettled('resolve')
+      } catch (err) {
+        onSettled('reject', err)
+      } finally {
+        setGithub({ busy: false, connected: false, repos: 0 })
+      }
+    },
+  })
+  return <MemorySources {...base} />
+}
+
 describe('MemorySources (wizard data-sources step) loading feedback', () => {
-  test('#18083: GitHub connect and source toggles expose busy spinners and clear when settled', async () => {
+  test('#18083: GitHub connect shows a scoped spinner while pending and clears on resolve and reject', async () => {
+    for (const outcome of ['resolve', 'reject']) {
+      let settleConnect
+      const pending = new Promise((resolve, reject) => {
+        settleConnect = outcome === 'resolve' ? resolve : reject
+      })
+      const onSettled = vi.fn()
+      const view = render(<MemorySourcesConnectHarness connectPromise={pending} onSettled={onSettled} />)
+      fireEvent.click(view.container.querySelector('[data-integration-key="github_issues"]'))
+      await settle()
+
+      const connect = screen.getByRole('button', { name: 'Connect GitHub' })
+      expect(connect.getAttribute('aria-busy')).toBe('false')
+      expect(connect.querySelector('.inline-spinner')).toBeNull()
+      fireEvent.click(connect)
+
+      const connecting = screen.getByRole('button', { name: 'Connecting…' })
+      expect(connecting.getAttribute('aria-busy')).toBe('true')
+      expect(connecting.disabled).toBe(true)
+      expect(connecting.querySelector('.inline-spinner')).toBeTruthy()
+      // Only the connect control is busy — no other control spins off this action.
+      expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(1)
+
+      settleConnect(outcome === 'resolve' ? { auth_url: null } : new Error('oauth failed'))
+      await waitFor(() => expect(onSettled).toHaveBeenCalledTimes(1))
+      expect(onSettled.mock.calls[0][0]).toBe(outcome)
+      const settled = await screen.findByRole('button', { name: 'Connect GitHub' })
+      expect(settled.getAttribute('aria-busy')).toBe('false')
+      expect(settled.querySelector('.inline-spinner')).toBeNull()
+      expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(0)
+      cleanup()
+    }
+  })
+
+  test('#18083: only the source toggle being saved reports busy', async () => {
     const base = memorySourceProps({
       issuesWantOn: true,
-      github: { busy: true, connected: false, repos: 0 },
+      github: { busy: false, connected: true, repos: 1 },
+      memoryBusy: 'issues',
     })
     const view = render(<MemorySources {...base} />)
-    const tile = view.container.querySelector('[data-integration-key="github_issues"]')
-    expect(tile).toBeTruthy()
-    fireEvent.click(tile)
+    fireEvent.click(view.container.querySelector('[data-integration-key="github_issues"]'))
     await settle()
 
-    const connecting = screen.getByRole('button', { name: /Connecting…/ })
-    expect(connecting.getAttribute('aria-busy')).toBe('true')
-    expect(connecting.disabled).toBe(true)
-    expect(connecting.querySelector('.inline-spinner')).toBeTruthy()
-
-    view.rerender(<MemorySources {...base} github={{ busy: false, connected: false, repos: 0 }} />)
-    const connect = await screen.findByRole('button', { name: 'Connect GitHub' })
-    expect(connect.getAttribute('aria-busy')).toBe('false')
-    expect(connect.querySelector('.inline-spinner')).toBeNull()
-
-    // Issues toggle busy state with spinner, cleared once memoryBusy resets.
-    view.rerender(<MemorySources {...base} github={{ busy: false, connected: true, repos: 1 }} memoryBusy="issues" />)
-    const issuesSwitch = await screen.findByRole('switch', { name: 'GitHub Issues as a data source' })
+    const issuesSwitch = screen.getByRole('switch', { name: 'GitHub Issues as a data source' })
     expect(issuesSwitch.getAttribute('aria-busy')).toBe('true')
     expect(issuesSwitch.disabled).toBe(true)
-    expect(document.querySelector('.inline-spinner')).toBeTruthy()
+    expect(view.container.querySelector('#integration-panel-issues .inline-spinner')).toBeTruthy()
+    const extractSwitch = screen.getByRole('switch', { name: 'Extract sessions into memory' })
+    const autoInjectSwitch = screen.getByRole('switch', { name: 'Automatic memory injection' })
+    expect(extractSwitch.getAttribute('aria-busy')).toBe('false')
+    expect(autoInjectSwitch.getAttribute('aria-busy')).toBe('false')
+    expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(1)
 
-    view.rerender(<MemorySources {...base} github={{ busy: false, connected: true, repos: 1 }} memoryBusy="" />)
-    const settledSwitch = screen.getByRole('switch', { name: 'GitHub Issues as a data source' })
+    view.rerender(<MemorySources {...base} memoryBusy="" />)
+    const settledSwitch = await screen.findByRole('switch', { name: 'GitHub Issues as a data source' })
     expect(settledSwitch.getAttribute('aria-busy')).toBe('false')
     expect(settledSwitch.disabled).toBe(false)
-    expect(document.querySelector('.inline-spinner')).toBeNull()
+    expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(0)
   })
 })

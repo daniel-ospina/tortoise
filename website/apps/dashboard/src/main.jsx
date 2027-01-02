@@ -17356,10 +17356,10 @@ function MemorySources(props) {
           aria-label="Extract sessions into memory"
           onClick={() => onToggleCaptureExtract(!extractOn)}
           disabled={!!memoryBusy || !sessionsOn}
-          aria-busy={!!memoryBusy}
+          aria-busy={memoryBusy === 'extract'}
         />
         <div className="toggle-body">
-          {!!memoryBusy && <p className="dim small"><InlineSpinner /></p>}
+          {memoryBusy === 'extract' && <p className="dim small"><InlineSpinner /></p>}
           <h4>Extract sessions into memory</h4>
           <p>
             When on, each session captured through this service is also
@@ -17393,10 +17393,10 @@ function MemorySources(props) {
           aria-label="Automatic memory injection"
           onClick={() => onToggleAutoInject(!autoInjectOn)}
           disabled={!!memoryBusy || !isOwnerAdmin}
-          aria-busy={!!memoryBusy}
+          aria-busy={memoryBusy === 'auto_inject'}
         />
         <div className="toggle-body">
-          {!!memoryBusy && <p className="dim small"><InlineSpinner /></p>}
+          {memoryBusy === 'auto_inject' && <p className="dim small"><InlineSpinner /></p>}
           <h4>Automatic memory injection</h4>
           <p>
             When on, connected agents automatically inject relevant Tortoise
