@@ -546,6 +546,141 @@ def _event_is_stale_pr(proj: Any, event: ConnectorEvent) -> bool:
     return False
 
 
+_TRELLO_CARD_CREATED = "trello.card.created"
+_TRELLO_CARD_UPDATED = "trello.card.updated"
+_TRELLO_CARD_MOVED = "trello.card.moved"
+_TRELLO_CARD_ARCHIVED = "trello.card.archived"
+_TRELLO_CARD_RESTORED = "trello.card.restored"
+_TRELLO_CARD_DELETED = "trello.card.deleted"
+_TRELLO_CARD_CLOSED_KINDS = frozenset({
+    _TRELLO_CARD_ARCHIVED, _TRELLO_CARD_DELETED,
+})
+
+
+def _carry_trello_event_kind(proj: Any,
+                             event: ConnectorEvent) -> ConnectorEvent:
+    """Reconcile a cursor-less Trello replay with the live Event it re-offers.
+
+    A card reuses ONE deterministic Event id (``trello-card-{cardId}``) across
+    its whole lifecycle. A cursor reset (reconnect / credential rotation)
+    leaves the next poll no predecessor to diff against, so every card is
+    re-offered as ``trello.card.created`` while the Object payload is the
+    card's CURRENT state. The Object must still fold, but blindly copying the
+    old Event kind would contradict the incoming state (an open card labelled
+    archived forever, or an archive mislabelled as an edit) and blindly
+    applying the replay would relabel the Event ``created`` and drift its
+    ``endedAt`` to the reconnect time.
+
+    So derive the Event kind from the live Event kind + the incoming
+    ``itemState.closed`` and keep the established ``endedAt`` whenever the
+    resulting kind is still closed. A ``deleted`` record carries only opaque
+    cursor fields, so it inherits the live Event's display ``object`` and
+    ``startedAt`` instead of overwriting them.
+    """
+    records: list[Mapping[str, Any]] | None = None
+    carried_kind = event.event_kind
+    for index, raw in enumerate(event.records):
+        if not isinstance(raw, Mapping):
+            continue
+        kind_in = str(raw.get("eventKind") or "")
+        if not kind_in.startswith("trello.card."):
+            continue
+        eid = str(raw.get("eventId") or raw.get("id") or "")
+        existing = _event_node(proj, eid)
+        if existing is None:
+            continue
+        existing_kind = str(existing.get("eventKind") or "")
+        existing_ended = existing.get("endedAt")
+
+        if kind_in == _TRELLO_CARD_DELETED:
+            props = _node_props(proj, "Event", eid) or {}
+            patched = dict(raw)
+            changed = False
+            if props.get("object") and patched.get("object") != props["object"]:
+                patched["object"] = props["object"]
+                changed = True
+            if (not str(patched.get("startedAt") or "")
+                    and props.get("startedAt")):
+                patched["startedAt"] = props["startedAt"]
+                changed = True
+            if changed:
+                if records is None:
+                    records = [r for r in event.records]
+                records[index] = patched
+            continue
+
+        if kind_in != _TRELLO_CARD_CREATED:
+            # A card that is ALREADY closed keeps its archive instant across
+            # later edits and moves on the cursor-present path too: those
+            # arrive as `updated`/`moved` with endedAt = the poll's now, which
+            # would otherwise overwrite the closed instant every poll.
+            if raw.get("endedAt") is not None and existing_ended:
+                if records is None:
+                    records = [r for r in event.records]
+                patched = dict(raw)
+                patched["endedAt"] = existing_ended
+                records[index] = patched
+            continue
+        if not existing_kind:
+            continue
+        item_state = raw.get("itemState")
+        if isinstance(item_state, Mapping) and "closed" in item_state:
+            incoming_closed = bool(item_state.get("closed"))
+        else:
+            incoming_closed = bool(raw.get("endedAt"))
+        was_closed = existing_kind in _TRELLO_CARD_CLOSED_KINDS
+        existing_ended_set = (existing_ended is not None
+                              and str(existing_ended) != "")
+        if was_closed:
+            if incoming_closed:
+                # A live card cannot be `deleted`: the replay's closed state
+                # reconciles to archived (the cursor path does the same).
+                new_kind = (_TRELLO_CARD_ARCHIVED
+                            if existing_kind == _TRELLO_CARD_DELETED
+                            else existing_kind)
+                new_ended = existing_ended or raw.get("endedAt")
+            else:
+                new_kind, new_ended = _TRELLO_CARD_RESTORED, None
+        elif existing_kind == _TRELLO_CARD_CREATED and existing_ended_set:
+            # First-observed-closed card (created + endedAt): still closed keeps
+            # the original instant; now open is a restore.
+            if incoming_closed:
+                new_kind, new_ended = existing_kind, existing_ended
+            else:
+                new_kind, new_ended = _TRELLO_CARD_RESTORED, None
+        elif incoming_closed:
+            new_kind = _TRELLO_CARD_ARCHIVED
+            new_ended = existing_ended or raw.get("endedAt")
+        elif existing_ended_set:
+            new_kind, new_ended = _TRELLO_CARD_RESTORED, None
+        else:
+            new_kind, new_ended = existing_kind, existing_ended
+        if records is None:
+            records = [r for r in event.records]
+        patched = dict(raw)
+        patched["eventKind"] = new_kind
+        patched["endedAt"] = new_ended
+        records[index] = patched
+        carried_kind = new_kind
+    if records is None:
+        return event
+    if carried_kind != event.event_kind:
+        # Keep the envelope consistent with the reconciled record: any
+        # consumer of `event_kind` (metrics/ledger) must see the same
+        # transition the graph writes, and the signature must not claim the
+        # superseded kind.
+        old_kind = event.event_kind or ""
+        signature = event.signature
+        if signature:
+            tail = (signature.split("|", 1)[1]
+                    if "|" in signature and signature.startswith(old_kind)
+                    else signature)
+            signature = f"{carried_kind}|{tail}"
+        return replace(event, records=tuple(records),
+                       event_kind=carried_kind, signature=signature)
+    return replace(event, records=tuple(records))
+
+
 def _latest_transition_of_kind(
     proj: Any, base: str, event_kind: str,
 ) -> dict[str, Any] | None:
@@ -776,6 +911,7 @@ def _admit_bound_events(
             withheld_event_ids.append(event_key)
             continue
         submitted += 1
+        event = _carry_trello_event_kind(proj, event)
         stale_replay = (
             _event_is_stale_lifecycle(proj, event)
             or _event_is_stale_pr(proj, event)
@@ -1179,16 +1315,17 @@ def build_connector_event_worker(cp: Any, *, sdk: Any = None,
                                  sdk_factory: Any = None,
                                  adapters: Mapping[str, Any] | None = None,
                                  **worker_kwargs: Any) -> Any:
-    """Construct a durable worker with the built-in GitHub event adapter.
+    """Construct a durable worker with the built-in provider adapters.
 
-    The GitHub adapter is registered under the ``github`` connector source
-    type; it resolves each connector's repo from its own row, so one adapter
-    serves all tenants. Additional provider adapters (Linear/Slack) plug in
-    through ``adapters`` without touching the shared path.
+    The GitHub and Trello adapters are registered under their connector source
+    types; each resolves its target scope from the connector row, so one
+    adapter serves all tenants. Additional provider adapters (Linear/Slack)
+    plug in through ``adapters`` without touching the shared path.
     """
     from tortoise.connectors.github import GitHubConnector
     from tortoise.connectors.notion import NotionSyncAdapter
     from tortoise.connectors.sync_worker import ConnectorSyncWorker
+    from tortoise.connectors.trello import TrelloConnector
 
     # `github` implements the event-feed adapter (poll_events); `notion`
     # (#18082) implements the item sync adapter (poll -> SyncBatch of
@@ -1197,6 +1334,8 @@ def build_connector_event_worker(cp: Any, *, sdk: Any = None,
     merged: dict[str, Any] = {
         "github": GitHubConnector(),
         "notion": NotionSyncAdapter(),
+        # #18052: Trello cards mirror into core:WorkItem via poll_events.
+        "trello": TrelloConnector(),
     }
     if adapters:
         merged.update(adapters)

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import textwrap
 
 import pytest
@@ -1278,36 +1279,46 @@ def test_supersede_repoint_refuses_the_INCOMING_edge(lane):
     assert _direct_rows(lane, new) == []
 
 
-def test_supersede_repoint_survives_a_far_endpoint_with_no_id(lane):
-    """A far endpoint carrying NO ``id`` must not abort the supersede.
+@pytest.mark.parametrize("incoming", [True, False], ids=["incoming", "outgoing"])
+@pytest.mark.parametrize("far_id", [None, ""], ids=["missing", "empty"])
+def test_supersede_repoint_survives_a_far_endpoint_with_no_id(tmp_path, incoming, far_id):
+    """Preserve an unaddressable edge on old and journal only the sibling move."""
+    from tortoise.mcp_server import _preview_supersede
 
-    The 2a-DIRECT traversal is unlabelled, so a raw/legacy node without an
-    ``id`` property reaches the door (``ep.py``'s Batch-3 NULL guard exists for
-    that shape). The guard must not turn it into a ``TypeError`` on a sorted set
-    of mixed types — a traceback aborting a supersede the guard is not about
-    (#10195 review P3's lesson, one arm over). Since #18001 an unresolvable far
-    endpoint preserves the old edge instead of deleting it without a destination
-    (see test_18001_supersede_structural_edges.py).
-    """
-    old = lane._create_point("statement", "computed v1",
-                            claim_class="derived")["id"]
-    new = lane._create_point("statement", "computed v2",
-                            claim_class="derived")["id"]
-    lane._get_proj().g.query(
-        "MATCH (old:Point {id:$old}) "
-        "CREATE (x:Point {content: 'no id'})-"
-        "[:IMPL {direction: 'bidirectional'}]->(old)",
-        params={"old": old})
+    journal = tmp_path / "events.jsonl"
+    lane = TortoiseSDK(str(tmp_path / "t.db"), event_log_path=str(journal))
+    try:
+        old, new, sibling = [
+            lane._create_point("statement", text, claim_class="derived")["id"]
+            for text in ("computed v1", "computed v2", "identified sibling")
+        ]
+        edge = "-[:IMPL {direction: 'bidirectional'}]->"
+        pattern = "(far)" + edge + "(old)" if incoming else "(old)" + edge + "(far)"
+        lane._get_proj().g.query(
+            "MATCH (old:Point {id:$old}), (s:Point {id:$s}) "
+            "CREATE (raw:Point {id:$far_id}) "
+            f"CREATE {pattern.replace('(far)', '(raw)')} "
+            f"CREATE {pattern.replace('(far)', '(s)')}",
+            params={"old": old, "s": sibling, "far_id": far_id})
 
-    lane._supersede_point(old, new)  # must not raise
+        preview = _preview_supersede(lane, old, new)
+        result = lane._supersede_point(old, new)
 
-    assert _props(lane, new).get("status") == "live"
-    old_rows = _direct_rows(lane, old)
-    assert len(old_rows) == 1, old_rows
-    assert old_rows[0][0] is None
-    assert old_rows[0][1] == "IMPL"
-    assert old_rows[0][3] == old
-    assert _direct_rows(lane, new) == []
+        assert _props(lane, new)["status"] == "live"
+        assert result["edges_transferred"] == 1
+        assert _direct_rows(lane, old) == [[
+            far_id if incoming else old, "IMPL", "bidirectional", old if incoming else far_id]]
+        src, tgt = (sibling, new) if incoming else (new, sibling)
+        assert _direct_rows(lane, new) == [[src, "IMPL", "bidirectional", tgt]]
+        events = map(json.loads, journal.read_text().splitlines())
+        assert [(e["src"], e["tgt"], e["edge_type"]) for e in events
+                if e["type"] == "DirectEdgeRepoint"] == [(src, tgt, "IMPL")]
+        assert preview["edges_transferred_from_old"] == 1
+        assert preview["edges_remaining_at_old"] == 1
+        assert preview["edges_created_at_new"] == 1
+        assert [e["type"] for e in preview["edges_kept_attached"]] == ["IMPL"]
+    finally:
+        lane.close()
 
 
 def test_supersede_repoint_survives_a_unhashable_stored_direction(lane):

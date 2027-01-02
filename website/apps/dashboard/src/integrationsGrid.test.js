@@ -76,17 +76,23 @@ test('#3513: the coming-soon group is bounded — at most six visible, the rest 
   assert.equal(overBound, all.length > COMING_SOON_VISIBLE_LIMIT)
 })
 
-test('#3513: expanded shows every coming-soon tile and offers no Show more', () => {
+test('#3513: expanded shows every coming-soon tile (control only when over bound)', () => {
+  const all = comingSoonTiles()
   const { shown, hidden, overBound } = visibleComingSoon({ expanded: true })
-  assert.equal(shown.length, comingSoonTiles().length)
+  assert.equal(shown.length, all.length)
   assert.equal(hidden, 0)
-  assert.equal(overBound, false, 'a fully-expanded group needs no control')
+  // `overBound` reports whether the group EXCEEDS the bound, independent of
+  // `expanded` — at 7+ coming-soon tiles the control is the "Show fewer"
+  // toggle, and an under-bound group (probe limit) still has no control.
+  assert.equal(overBound, all.length > COMING_SOON_VISIBLE_LIMIT)
+  const whole = visibleComingSoon({ expanded: true, limit: all.length + 1 })
+  assert.equal(whole.shown.length, all.length)
+  assert.equal(whole.overBound, false, 'an under-bound expanded group needs no control')
 })
 
 test('#3513: the bound is a real cut — visibleComingSoon slices an over-limit group', () => {
-  // The live inventory has three coming-soon tiles, so `overBound` is false and
-  // the cut branch never runs on the live data. Assert the mechanism ITSELF by
-  // calling visibleComingSoon with an over-limit `limit` (review P2: the old
+  // The live inventory sits around the bound, so assert the cut mechanism with
+  // an explicit over-limit `limit` (review P2: the old
   // test built a local `seven` array and sliced it by hand — it never called
   // visibleComingSoon, so a mutation that ignored `limit` for the slice stayed
   // green and the "Show more" mechanism was unit-uncovered).

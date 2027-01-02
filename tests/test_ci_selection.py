@@ -29132,3 +29132,53 @@ def test_the_cut_verdict_scan_separates_a_backreference_from_a_collective_subjec
         "a (e.g. b) tail", 0)[1] == len("a (e.g. b) tail"), (
         "`e.g.` must not end a clause — a sentence genuinely ending on it merely folds "
         "into the next clause, which can only weaken a defuse")
+
+
+def test_the_utm_forwarder_guard_is_selected_by_every_tree_it_grades():
+    """#18056: the four CI-selection rows for the UTM forwarder are load-bearing.
+
+    The PR adds four registrations: `config/ci-surfaces.yml` rows on `onboarding`
+    and `core` for `test_18056_utm_forward.py`, and `SOURCE_PATTERNS['onboarding']`
+    entries for `website/assets/utm-forward.js` and `tests/js/utm_forward.test.mjs`.
+    Deleting all four left this whole suite green (551 passed, 1 skipped — the
+    same count as the clean head), because the forward ratchets iterate the
+    REMAINING entries and `integrity()` only checks the block is non-empty. Each
+    is independently load-bearing, and the silent-drop class their own comments
+    cite (#1349/#3332/#3616) is exactly a row that can be deleted with every
+    guard green:
+
+    * `website/assets/utm-forward.js` -> `surfaces=[]` (the `website/` prefix is
+      non-Python, so nothing else claims the file) and the guard never runs;
+    * `website/docs.html` / `website/functions/blog/[[path]].ts` -> `onboarding`,
+      where a named-surface match REPLACES the `core` fallback, so without the
+      `onboarding` row the forwarder script can be dropped from the page with
+      the deletion guard asleep;
+    * `tests/js/utm_forward.test.mjs` -> the Node suite that grades the forwarder
+      is spawned by the Python wrapper, so the `.mjs` must select the surface
+      whose row names `test_18056_utm_forward.py`;
+    * `tortoise/acquisition.py` -> the `core` fallback, where the parity guard
+      grades the Python twin's allowlist/bound/vocabulary/trim set and no other
+      test in the tree imports `normalize_utm`.
+    """
+    onboarding_witnesses = (
+        "website/assets/utm-forward.js",
+        "website/docs.html",
+        "website/functions/blog/[[path]].ts",
+        "tests/js/utm_forward.test.mjs",
+    )
+    for changed in onboarding_witnesses:
+        r = _sel([changed])
+        assert r["surfaces"] == ["onboarding"], (
+            f"{changed} selects {r['surfaces']} — without the #18056 onboarding "
+            "rows the forwarder's guard does not run on the diff that edits it")
+        assert "test_18056_utm_forward.py" in r["test_files"], (
+            f"{changed} does not select test_18056_utm_forward.py — the "
+            "forwarder's parity/static/SSR guards are asleep on their own diff")
+
+    core = _sel(["tortoise/acquisition.py"])
+    assert core["surfaces"] == ["core"], (
+        f"tortoise/acquisition.py selects {core['surfaces']}")
+    assert "test_18056_utm_forward.py" in core["test_files"], (
+        "tortoise/acquisition.py does not select test_18056_utm_forward.py — a "
+        "Python-twin-only drift would run core without the parity guard that "
+        "grades it (#18056)")
