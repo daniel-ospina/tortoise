@@ -33898,7 +33898,7 @@ def capture_ingest_charge_bytes(body: SessionRequest) -> int:
     payload term is rendered by ``_capture_payload_envelope_bytes`` above, whose
     fallback is the SAME request rendered another way — never ``0``. Zeroing it
     was the fail-OPEN direction #4051 names: ``model_dump_json`` raises on a lone
-    surrogate (``"\ud800"``, which any JSON body can carry as an escape), that
+    surrogate (``"\\ud800"``, which any JSON body can carry as an escape), that
     state is reachable through ``metadata`` — a field this lane never stores —
     and it collapsed the charge to the node floor. Measured at the pre-fix head
     with the body the test now posts (a 200 KB turn, ``session_id`` included):
