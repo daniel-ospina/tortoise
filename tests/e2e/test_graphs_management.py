@@ -410,7 +410,10 @@ def test_checkout_return_waits_for_solo_limits(page: Page) -> None:
 
     def checkout(route):
         team["subscription_status"] = "active"
-        route.fulfill(json={"checkout_url": DASHBOARD_URL + "?session_id=cs_test#/settings/billing"})
+        # The server default return URL carries no fragment
+        # (`_billing_default_success_url`) — the dashboard must show the
+        # Billing readback on the same-tab return, not depend on a hash.
+        route.fulfill(json={"checkout_url": DASHBOARD_URL + "?session_id=cs_test"})
 
     page.route("**/v1/organizations", lambda route: route.fulfill(json=[other, team]))
     page.route("**/v1/billing/checkout*", checkout)
@@ -418,14 +421,13 @@ def test_checkout_return_waits_for_solo_limits(page: Page) -> None:
         page.get_by_role("button", name="Upgrade to Solo · $19/mo").click()
     assert urllib.parse.parse_qs(urllib.parse.urlsplit(req.value.url).query)["org_id"] == [ORG_ID]
     assert req.value.post_data_json == {"price_id": "price_solo"}
-    billing = page.locator("section.billing")
-    expect(page.get_by_label("Billing organization")).to_have_value(ORG_ID)
-    expect(billing).to_contain_text("Free plan")
     with page.expect_response(lambda r: _bff_path(r.url) == "/v1/team") as poll:
         expect(page).to_have_url(re.compile("session_id="))
     assert urllib.parse.parse_qs(urllib.parse.urlsplit(poll.value.url).query)["org_id"] == [ORG_ID]
     team.update(tier="solo", max_graphs=2)
+    billing = page.locator("section.billing")
     expect(billing).to_contain_text("Solo plan", timeout=8000)
+    expect(page.get_by_label("Billing organization")).to_have_value(ORG_ID)
     expect(page).not_to_have_url(re.compile("session_id="))
 
 

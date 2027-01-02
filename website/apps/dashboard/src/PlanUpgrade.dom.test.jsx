@@ -21,8 +21,16 @@ test('Free checkout and comparison are separate actions bound to the selected or
   view.rerender(<PlanUpgrade {...props} refusal={{ feature: 'invites' }} />)
   fireEvent.click(view.getByRole('button', { name: /Builder/ }))
   expect(props.onUpgrade).toHaveBeenLastCalledWith('builder')
+  view.rerender(<PlanUpgrade {...props} refusal={{ feature: 'custom_graphs' }} />)
+  expect(view.getByRole('button', { name: /Solo/ })).toBeTruthy()
+  // No plan enables hourly backups (pricing.json marks it "planned") — an
+  // upgrade cannot lift it, so no checkout is offered.
   view.rerender(<PlanUpgrade {...props} refusal={{ feature: 'hourly_backups' }} />)
-  expect(view.getByRole('button', { name: /Builder/ })).toBeTruthy()
+  expect(view.queryByRole('button')).toBeNull()
+  view.rerender(<PlanUpgrade {...props} refusal={{ resource: 'value_budget' }} />)
+  expect(view.queryByRole('button')).toBeNull()
+  view.rerender(<PlanUpgrade {...props} refusal={{ feature: 'unpriced_feature' }} />)
+  expect(view.queryByRole('button')).toBeNull()
   view.rerender(<PlanUpgrade {...props} refusal={{ feature: 'team_join' }} />)
   expect(view.queryByRole('button')).toBeNull()
   view.rerender(<PlanUpgrade {...props} pending />)

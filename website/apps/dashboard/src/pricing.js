@@ -80,6 +80,23 @@ export function planOptions() {
   }).filter(Boolean)
 }
 
+// The machine-readable facts each plan's limits/features carry, in planOptions
+// order (cheapest first). `billingCta.upgradeTargetTier` derives WHICH plan
+// lifts a refusal from these, so a hardcoded tier list cannot disagree with the
+// price of record.
+export function planFacts() {
+  return PLAN_TIERS.map((tier) => {
+    const t = pricing.tiers[tier]
+    if (!t) return null
+    return {
+      tier,
+      maxUsers: t.max_users_per_team ?? null,
+      maxGraphs: t.max_graphs_per_team ?? null,
+      features: t.features || {},
+    }
+  }).filter(Boolean)
+}
+
 function fmtInt(n) {
   return Number(n).toLocaleString('en-US')
 }

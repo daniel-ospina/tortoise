@@ -175,12 +175,52 @@ def test_features_solo_does_not_offer_do_not_misroute_to_solo():
     assert "Builder or Team" in invites["message"]
     assert "Solo" not in invites["message"]
 
+    # pricing.json marks hourly_backups "planned" for pro/team — no plan on sale
+    # lifts it, so a Free refusal must not send the customer to buy one.
     with pytest.raises(HTTPException) as backup:
         ha._require_backup_tier({"tier": FREE})
     bdetail = backup.value.detail
-    assert bdetail["billing_url"] == BILLING_URL
+    assert "billing_url" not in bdetail
+    assert BILLING_URL not in bdetail["message"]
     assert "Builder feature" in bdetail["message"]
     assert "Solo" not in bdetail["message"]
+
+
+def test_team_join_nudge_is_suppressed_but_no_upgrade_by_the_caller_fixes_it():
+    # The gate compares the TARGET organization's tier while the Billing page
+    # upgrades the CALLER's workspace — the link would sell a plan that leaves
+    # the gate shut (the dashboard hides this CTA for the same reason).
+    join = tier_required_payload(
+        "You already have a free team — this team requires a paid plan to join",
+        feature="team_join", current_tier=FREE,
+    )
+    assert "billing_url" not in join
+    assert BILLING_URL not in join["message"]
+    assert join["feature"] == "team_join"
+
+
+def test_second_graph_copy_falls_back_when_the_catalog_has_no_solo(
+        tmp_path, monkeypatch):
+    """Unknown tiers resolve to Free's name/price/limits, so the guard must
+    check the catalog itself rather than wait for an exception."""
+    import json as _json
+    from pathlib import Path as _Path
+    from tortoise import pricing as _pricing
+
+    data = _json.loads(_Path(_pricing._PRICING_PATH).read_text(encoding="utf-8"))
+    data["tiers"].pop("solo", None)
+    mutated = tmp_path / "no-solo.json"
+    mutated.write_text(_json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(_pricing, "_PRICING_PATH", str(mutated))
+    _pricing.reload()
+    try:
+        message = ha._free_second_graph_message()
+    finally:
+        monkeypatch.undo()
+        _pricing.reload()
+    assert message == (
+        "Free includes 1 graph. Upgrade to a paid plan to create another graph.")
+    assert "$0/mo" not in message
 
 
 def test_mcp_safe_free_quota_refusal_keeps_numeric_code_and_adds_billing():

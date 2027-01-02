@@ -416,6 +416,24 @@ def _is_free_plan(tier: object) -> bool:
 #: caps). They share the refusal factory but are never plan-billing nudges.
 _NON_BILLABLE_RESOURCES = frozenset({"value_budget"})
 
+#: Tier-gated features no purchase by the caller can lift. `team_join` compares
+#: the TARGET organization's tier while the billing page upgrades the caller's
+#: own workspace, so the link would sell a plan that leaves the gate shut.
+_NON_BILLABLE_FEATURES = frozenset({"team_join"})
+
+
+def _feature_billable(feature: str | None) -> bool:
+    """False when no purchased plan can lift *feature* (see the two cases above)."""
+    if not feature:
+        return True
+    if feature in _NON_BILLABLE_FEATURES:
+        return False
+    try:
+        from tortoise.pricing import feature_purchasable
+        return feature_purchasable(feature)
+    except Exception:  # a pricing-artifact fault must not drop an approved nudge
+        return True
+
 
 def _number_text(value: object) -> str:
     if isinstance(value, float) and value.is_integer():
@@ -695,7 +713,8 @@ def limit_refusal(message: str, *, code: str | None = None,
         if current_tier is not None:
             extra["current_tier"] = current_tier
     plan_tier = tier if tier is not None else current_tier
-    if _is_free_plan(plan_tier) and resource not in _NON_BILLABLE_RESOURCES:
+    if (_is_free_plan(plan_tier) and resource not in _NON_BILLABLE_RESOURCES
+            and _feature_billable(feature)):
         message = _free_plan_billing_text(message, used=used, limit=limit)
         extra = {**extra, "billing_url": BILLING_URL}
     return QuotaExceededError(

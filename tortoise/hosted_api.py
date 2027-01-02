@@ -45651,14 +45651,21 @@ async def _graph_quota_gate(org: dict) -> None:
 def _free_second_graph_message() -> str:
     """The Free second-graph refusal names the plan that actually grants it."""
     try:
-        from tortoise.pricing import tier_display_name, tier_limits, tier_price
+        from tortoise.pricing import all_tiers, tier_display_name, tier_limits, tier_price
 
-        solo = tier_display_name("solo")
-        price = tier_price("solo")
-        graphs = tier_limits("solo").get("max_graphs_per_team")
-        if graphs:
-            return (f"Free includes 1 graph. {solo} (${price}/mo) includes "
-                    f"{graphs} graphs.")
+        free_graphs = tier_limits("free").get("max_graphs_per_team")
+        # tier_display_name/tier_price/tier_limits resolve an UNKNOWN tier to the
+        # Free values — so a catalog without Solo must be detected here, not by
+        # catching an exception nothing raises.
+        if "solo" in all_tiers():
+            solo = tier_display_name("solo")
+            price = tier_price("solo")
+            graphs = tier_limits("solo").get("max_graphs_per_team")
+            if (isinstance(graphs, int) and isinstance(free_graphs, int)
+                    and graphs > free_graphs and price > 0):
+                return (f"Free includes {free_graphs} graph"
+                        f"{'' if free_graphs == 1 else 's'}."
+                        f" {solo} (${price}/mo) includes {graphs} graphs.")
     except Exception:  # a pricing-artifact fault must not 500 the refusal
         pass
     return "Free includes 1 graph. Upgrade to a paid plan to create another graph."

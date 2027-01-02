@@ -1,16 +1,16 @@
-import { checkoutCtaFor } from './billingCta.js'
-import { planOptions } from './pricing.js'
+import { checkoutCtaFor, upgradeTargetTier } from './billingCta.js'
+import { planFacts, planOptions } from './pricing.js'
 import { headerUpgradeEligible } from './upsellGate.js'
 import { useId } from 'react'
 
-// A second graph fits Solo. Adding a collaborator still requires Builder.
+// Which plan lifts a refusal comes from pricing facts, not a hand-kept list: a
+// second graph fits Solo, collaborators and invites need Builder, and a feature
+// no tier enables (or a team the caller cannot upgrade) renders no checkout.
 export function PlanUpgrade({ team, refusal, pending, onUpgrade, onCompare }) {
   const noteId = useId()
   if (!headerUpgradeEligible(team)) return null
-  // The organization being joined may differ from the current one.
-  if (refusal?.feature === 'team_join') return null
-  const needsBuilder = refusal?.resource === 'users' || ['invites', 'hourly_backups'].includes(refusal?.feature)
-  const tier = needsBuilder ? 'pro' : 'solo'
+  const tier = upgradeTargetTier(refusal, planFacts())
+  if (!tier) return null
   const plan = planOptions().find(p => p.tier === tier)
   if (!plan) return null
   const prices = team.checkout_price_ids || {}

@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
+  refusalClass,
   errorCode,
   errorMessage,
   errorStatus,
@@ -267,4 +268,30 @@ test('#4639: CapNotice shares the route derivation — a subscriber is never sen
     assert.match(site, /onManage=\{manageBilling\}/, 'each call site must wire onManage to manageBilling()')
     assert.match(site, /billingPending=\{billingPending\}/, 'each call site must pass billingPending')
   }
+})
+
+// ── #18102: refusal class travels from a structured 402 to the banner ───────
+test('#18102: refusalClass carries feature/resource so the CTA names the right plan', () => {
+  const fields = refusalClass({ code: 'tier_required', feature: 'invites', resource: 'users', message: 'x' })
+  assert.deepEqual(fields, { code: 'tier_required', feature: 'invites', resource: 'users' })
+  assert.deepEqual(refusalClass('a plain string detail'), {})
+  assert.deepEqual(refusalClass(null), {})
+  // The invite 402 is hand-built (not through api()) — it must still carry the
+  // refusal class, or PlanUpgrade falls back to Solo, which cannot lift invites.
+  const at = mainJsx.indexOf('Invites require the Builder or Team tier — upgrade to invite members.')
+  assert.notEqual(at, -1, 'the invite 402 handler must exist')
+  const block = mainJsx.slice(at - 400, at + 400)
+  assert.match(block, /refusalClass\(d\)/, 'the invite 402 must carry the structured refusal class')
+})
+
+test('#18102: a non-plan 402 carrying error_code never produces an upsell', () => {
+  const ack = Object.assign(new Error('Re-send with acknowledge_overage=true to confirm.'),
+    { status: 402, error_code: 'BATCH_ACKNOWLEDGEMENT_REQUIRED' })
+  assert.equal(shouldNudgeUpgrade(ack), false)
+  const cohort = Object.assign(new Error('Cohort LLM spend cap reached'),
+    { status: 402, error_code: 'cohort_cost_cap' })
+  assert.equal(shouldNudgeUpgrade(cohort), false)
+  const points = Object.assign(new Error('Team points limit reached (10).'),
+    { status: 402, code: 'quota_exceeded' })
+  assert.equal(shouldNudgeUpgrade(points), true)
 })

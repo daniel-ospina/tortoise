@@ -107,8 +107,13 @@ export function isAppReturnPath(pathname) {
  * `errorHash` is the #1224/#1909 OAuth ERROR fragment (`#error=…`) and nothing
  * else. It is appended verbatim because `/auth` renders a banner from it. A hash
  * carrying a live credential must never be passed here — the caller's
- * `oauthErrorHash()` enforces that (#1566), and a TAB hash (`#/keys`) is NOT a
- * return-to carrier (see #3930's scope: hash-tab deep links are separate work).
+ * `oauthErrorHash()` enforces that (#1566).
+ *
+ * `hash` is the document's `window.location.hash`, read ONLY to recognise two
+ * hand-listed Billing fragments (`#/billing`, `#/settings/billing` — #18102):
+ * those bounce to `/team?view=billing` so the Billing destination survives
+ * sign-in. The raw fragment is never forwarded, and every other tab hash
+ * (`#/keys`) is still not a return-to carrier (#3930's scope).
  *
  * TWO PARAMS ARE DELIBERATELY DROPPED from the query:
  *   - `next`   — this module is the single source of `next`; forwarding a

@@ -1,6 +1,6 @@
 ---
 title: "Provision a graph per end-user (hosted API)"
-type: product
+type: how-to
 domain: platform
 doc_status: live
 created: 2026-11-13
@@ -136,7 +136,7 @@ Deleting a graph requires an account-level key with `graphs:delete`. Deletion im
 
 ## 6. Error reference
 
-Credential-scope errors on the provisioning endpoints return HTTP `403` with `{"detail": {"error_code": "...", "message": "..."}}`. Plan and quota limits return a string `detail` (plus headers where noted).
+Credential-scope errors on the provisioning endpoints return HTTP `403` with `{"detail": {"error_code": "...", "message": "..."}}`. Plan and quota refusals return a structured `detail` object (`code`, `message`, and where known `resource`/`feature`/`used`/`limit`/`billing_url`), plus headers where noted.
 
 | Error / status | Cause | Remedy |
 |---|---|---|
@@ -145,7 +145,7 @@ Credential-scope errors on the provisioning endpoints return HTTP `403` with `{"
 | `403 PROVISION_SCOPE_REQUIRED` | Account key lacks `graphs:create` | Use a full-access key or mint one with `graphs:create` |
 | `403 GRAPH_LISTING_VIA_SESSION` | Called `GET /v1/graphs` with an API key | Save `graph.id` from the `201` response, read `GET /v1/team/keys`, or call MCP `tortoise_read_tool(name="graph_overview", arguments={"section": "graph_metadata"})` |
 | `403 GRAPH_SCOPED_TEAM_SURFACE` | Graph-scoped key called a team/account route | Expected isolation boundary; call graph data routes instead |
-| `402` + `X-Upgrade-CTA: solo` | Account is on `free` / `anon` | Solo includes a second graph. On Free, open `detail.billing_url` to upgrade or see other plans. |
+| `402` + `X-Upgrade-CTA: solo` | Account is on `free` / `anon` | Solo includes a second graph. On Free (not `anon`), open `detail.billing_url` to upgrade or see other plans. |
 | `409` + `X-Graph-Quota` | Custom graph quota reached | Upgrade plan or delete an unused graph |
 | `409` (`API key limit reached`) | Account `max_api_keys` limit reached | Delete an unused graph (frees its key) or upgrade plan |
 

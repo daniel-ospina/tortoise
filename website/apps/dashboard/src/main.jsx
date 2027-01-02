@@ -51,7 +51,7 @@ import { LIMIT_CONTACT, withLimitContact } from './limitContact.js'
 import { planOptions, STATUS_LABELS, TIER_LABELS } from './pricing.js'
 // #4639: paid-tier suppression for the header and the narrowed upgrade-nudge
 // gate for the error banner — pure, node --test unit-tested (upsellGate.test.js).
-import { errorMessage, headerUpgradeEligible, nudgeRoute, PAID_TIERS, shouldNudgeUpgrade } from './upsellGate.js'
+import { errorMessage, headerUpgradeEligible, nudgeRoute, PAID_TIERS, refusalClass, shouldNudgeUpgrade } from './upsellGate.js'
 // #4331/#17106: next-plan resolution + graduated bar colour stay shared with
 // the node-usage module; the Billing usage card's plan-dimension derivations
 // (ingest tokens, storage, accelerated recall) are pure and unit-tested.
@@ -5125,6 +5125,9 @@ function claimIntentInFlight() {
             // Keep the return context so a refresh can resume a slow fulfillment.
             setTab('billing')
             return
+          } else if (!newOrgId) {
+            // Same-tab checkout returns here; show the plan readback that was bought.
+            setTab('billing')
           }
           stripReturnParams()
         }
@@ -5133,6 +5136,7 @@ function claimIntentInFlight() {
     }
     if (cancelled) {
       setCheckoutPending(false)
+      setTab('billing')
       stripReturnParams()
     }
   }, [currentOrgId, checkoutOrg])
@@ -9311,12 +9315,13 @@ function claimIntentInFlight() {
           // copy below would tell a Builder-tier user at the seat cap to
           // upgrade to the tier they already hold.
           const d = b.detail
-          setError({ message: typeof d === 'string'
-            ? d
-            : (d && typeof d.message === 'string' ? d.message
-              : withLimitContact('Invites require the Builder or Team tier — upgrade to invite members.')),
-          code: d && typeof d === 'object' && typeof d.code === 'string' ? d.code : undefined,
-          status: res.status })
+          setError(Object.assign({
+            message: typeof d === 'string'
+              ? d
+              : (d && typeof d.message === 'string' ? d.message
+                : withLimitContact('Invites require the Builder or Team tier — upgrade to invite members.')),
+            status: res.status,
+          }, refusalClass(d)))
           setBusy(false)
           return
         }
@@ -13563,11 +13568,6 @@ function claimIntentInFlight() {
           </div>
           {team.customer_email && <span className="dim small">Billing: {team.customer_email}</span>}
         </div>
-        {team.tier === 'free' && headerUpgradeEligible(team) && (
-          <div style={{ marginTop: 16 }}>
-            <PlanUpgrade team={team} pending={checkoutPending} onUpgrade={upgradeToPrice} onCompare={seeOtherPlans} />
-          </div>
-        )}
         <div className="cards" style={{ marginTop: 12, marginBottom: 0 }}>
           <div className="card"><div className="card-val">{ingestState ? ingestState.text : '—'}</div><div className="card-label">Ingest tokens</div></div>
           <div className="card"><div className="card-val">{storageState ? storageState.text : '—'}</div><div className="card-label">{storageState ? storageState.caption : 'Storage'}</div></div>

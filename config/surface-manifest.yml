@@ -796,6 +796,20 @@ response_fields:
     with the flag off the read is byte-identical to pre-#13302: same rows, same keys, same order. ⛔ Deliberately
     NOT exposed on the MCP `tortoise_search` door yet: that is a served-declaration change needing owner approval
     (surface-guard), and the implementation plan marks read-tool scope parameters (S6) not-gated-yet.'
+- response: tortoise_write_tool
+  field: billing_url (plus error_code / resource / used / limit / estimate / estimated / feature / current_tier
+    on the same failure envelope)
+  emitted_when: 'A confirmed Free-plan refusal raised through tortoise/quota.limit_refusal (#18102). The same structured
+    refusal rides the REST 402 `detail` (including the capture receipt `billing_url`). Present ONLY when the refusal
+    carries billing_url: anonymous and paid plans, server/meter faults, request-budget caps and non-plan 402s emit
+    none of these keys.'
+  unchanged_when_off: 'yes — every other failure keeps the historical two-key {"error", "code"} envelope byte-identical'
+- response: tortoise_read_tool
+  field: billing_url (plus error_code / resource / used / limit / estimate / estimated / feature / current_tier
+    on the same failure envelope)
+  emitted_when: 'The same #18102 Free-plan refusal envelope as tortoise_write_tool — the fields ride the shared
+    _safe QuotaExceededError arm.'
+  unchanged_when_off: 'yes — every other failure keeps the historical two-key {"error", "code"} envelope byte-identical'
 approval_status: approved
 approval_principal: daniel-ospina
 approval_pr: '4120'

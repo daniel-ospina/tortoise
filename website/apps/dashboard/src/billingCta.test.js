@@ -26,6 +26,7 @@ import {
   checkoutCtaFor,
   headerUpgradeCta,
   nextUpgradeTier,
+  upgradeTargetTier,
 } from './billingCta.js'
 import { nextUpgradePlan } from './nodeUsage.js'
 import { stripComments } from './testSupport.js'
@@ -300,4 +301,34 @@ test('#4773 (wiring backstop): the header reads the per-tier resolution and name
     'checkout must be opened with the resolved id, never the raw field')
   assert.match(header, /Upgrade to \$\{TIER_LABELS\[headerUpgrade\.tier\]/,
     'the label must name the RESOLVED tier — the acceptance criterion\'s "tier it advertises"')
+})
+
+// ── #18102: the plan a refusal's checkout sells comes from pricing FACTS ─────
+test('#18102: upgradeTargetTier names the plan that actually lifts the refusal', () => {
+  // Facts read from the price of record — never a second hand-kept tier list.
+  const pricing = JSON.parse(readFileSync(
+    join(here, '..', '..', '..', '..', 'product', 'pricing.json'), 'utf8'))
+  const plans = ['free', 'solo', 'pro', 'team'].filter((t) => pricing.tiers[t]).map((tier) => ({
+    tier,
+    maxUsers: pricing.tiers[tier].max_users_per_team ?? null,
+    maxGraphs: pricing.tiers[tier].max_graphs_per_team ?? null,
+    features: pricing.tiers[tier].features || {},
+  }))
+  // No refusal context (the Graphs lock line) → the first upgrade from Free.
+  assert.equal(upgradeTargetTier(null, plans), 'solo')
+  assert.equal(upgradeTargetTier({}, plans), 'solo')
+  // A second graph fits Solo; a collaborator/invite needs a plan whose member
+  // cap exceeds Free's — never Solo, whose cap is 1.
+  assert.equal(upgradeTargetTier({ feature: 'custom_graphs' }, plans), 'solo')
+  assert.equal(upgradeTargetTier({ feature: 'invites' }, plans), 'pro')
+  assert.equal(upgradeTargetTier({ resource: 'users' }, plans), 'pro')
+  // No tier enables hourly backups today (pricing.json marks it "planned") —
+  // offering Builder would take $25 for a gate that stays shut.
+  assert.equal(upgradeTargetTier({ feature: 'hourly_backups' }, plans), null)
+  // Paying for your own workspace cannot lift a team_join gate, and a request
+  // budget ceiling is not a plan limit.
+  assert.equal(upgradeTargetTier({ feature: 'team_join' }, plans), null)
+  assert.equal(upgradeTargetTier({ resource: 'value_budget' }, plans), null)
+  // A gate the pricing artifact cannot price must never guess a tier.
+  assert.equal(upgradeTargetTier({ feature: 'unpriced_feature' }, plans), null)
 })
