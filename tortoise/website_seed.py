@@ -2928,9 +2928,14 @@ def ingest_crawled_pages(
                 # Pre-existing un-staged VPs are leftovers from a failed
                 # staging pass (e.g. the requeue write also failed); stage
                 # them on retry instead of losing them behind the
-                # already-processed source marker.
+                # already-processed source marker. Scope this to this site's
+                # own entities so a user's draft VP is never overwritten.
+                prop_origin = str(props.get("siteOrigin") or "") or _site_origin(
+                    str(props.get("sourceUrl") or "")
+                )
                 if (
-                    str(props.get("proposedBy") or "") != "website_seed"
+                    (is_new or prop_origin == origin)
+                    and str(props.get("proposedBy") or "") != "website_seed"
                     and str(props.get("status") or "")
                     not in ("live", "archived", "retracted")
                 ):
@@ -2998,6 +3003,11 @@ def ingest_crawled_pages(
         if str(props.get("proposedBy") or "") == "website_seed":
             continue
         if str(props.get("status") or "") in ("live", "archived", "retracted"):
+            continue
+        prop_origin = str(props.get("siteOrigin") or "") or _site_origin(
+            str(props.get("sourceUrl") or "")
+        )
+        if prop_origin != origin:
             continue
         name = _entity_name(props, str(eid))
         if not name or name.casefold() not in lowered_site_text:
@@ -3085,6 +3095,15 @@ def ingest_crawled_pages(
     pending_vp_ids = {eid for eid, *_ in extracted_vps}
     sub_propositions: list[dict[str, str]] = []
     try:
+        # Stamp the site origin before any draft write so a partial failure
+        # leaves a recoverable trace the retry can scope to this origin.
+        for vp_eid, vp_props, _vp_page_url, _is_home in extracted_vps:
+            if str(vp_props.get("siteOrigin") or "") != origin and not sdk.update_knowledge(
+                vp_eid, siteOrigin=origin
+            ):
+                raise RuntimeError(
+                    "Could not associate extracted value proposition with its site"
+                )
         if found_existing_vp:
             value_proposition = existing_vp
             sub_propositions = list(existing_subs)

@@ -2287,6 +2287,57 @@ def test_multi_product_seed_keeps_extracted_vp_product_association(monkeypatch, 
         sdk.close()
 
 
+def test_seed_does_not_adopt_unrelated_user_vp(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Unify operations truth across teams",
+         "kind": "product-strategy:valueProposition",
+         "lifecycle": "created", "note": "Hero value proposition"},
+    ]))
+    vp_html = b"""<!doctype html>
+<html><head><title>Acme Tools</title></head>
+<body>
+<h1>Unify operations truth across teams</h1>
+<p>Acme Tools helps operations teams ship reliably.</p>
+</body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, vp_html),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "user_vp.db"),
+        event_log_path=str(tmp_path / "user_vp.jsonl"),
+    )
+    try:
+        user_vp = sdk.create_entity(
+            "object",
+            "operations teams",
+            objectKind="product-strategy:valueProposition",
+            status="draft",
+        )["node"]["id"]
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme",
+        )
+        proposals = [
+            result["proposals"]["value_proposition"],
+            *(result["proposals"].get("sub_propositions") or []),
+        ]
+        assert user_vp not in {item["id"] for item in proposals}
+        row = sdk._get_proj().g.ro_query(
+            "MATCH (n:Object {id: $id}) RETURN n.proposedBy, n.siteOrigin, n.status",
+            params={"id": user_vp},
+        ).result_set
+        assert row == [[None, None, "draft"]]
+    finally:
+        sdk.close()
+
+
 def test_seed_refuses_when_product_link_cannot_be_verified(monkeypatch, tmp_path):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
