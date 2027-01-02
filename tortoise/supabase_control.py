@@ -610,11 +610,14 @@ class SupabaseControlPlane:
         client — never ``with self._http`` (httpx 0.28 closes externally-
         constructed clients on __exit__; re-review P0, PR #851).
         """
+        from tortoise.hosted_coordination import write_headers
+
         url = f"{self._url}/rest/v1/rpc/{fn}"
         headers = {
             "apikey": self._key,
             "Authorization": f"Bearer {self._key}",
             "Content-Type": "application/json",
+            **({} if fn.startswith("hosted_lock_") else write_headers()),
             "Prefer": ("return=representation" if representation
                        else "return=minimal"),
         }
@@ -643,12 +646,18 @@ class SupabaseControlPlane:
             # the uniform 422). Deliberately best-effort: a body that is not
             # JSON (or lacks "message") degrades to the old shape.
             detail = ""
+            pg_code = None
             try:
                 err = resp.json()
                 if isinstance(err, dict):
+                    pg_code = err.get("code")
                     detail = err.get("message") or ""
             except Exception:
                 pass
+            if pg_code == "PT503" and "x-hosted-lease" in headers:
+                from tortoise.hosted_coordination import reject_stale_write
+
+                reject_stale_write()
             suffix = f": {detail}" if detail else ""
             raise RuntimeError(
                 f"Supabase control-plane RPC failed ({fn}): "
@@ -795,6 +804,10 @@ class SupabaseControlPlane:
             "apikey": self._key,
             "Authorization": f"Bearer {self._key}",
         }
+        if method != "GET":
+            from tortoise.hosted_coordination import write_headers
+
+            headers.update(write_headers())
         if count_exact and method == "GET":
             # PostgREST answers `Content-Range: <first>-<last>/<total>`; without
             # count=exact the total half is `*`, which tells a caller nothing
@@ -862,6 +875,10 @@ class SupabaseControlPlane:
                     pg_code = str(err_body["code"])
             except Exception:
                 pass
+            if pg_code == "PT503" and "x-hosted-lease" in headers:
+                from tortoise.hosted_coordination import reject_stale_write
+
+                reject_stale_write()
             err = RuntimeError(
                 f"Supabase control-plane query failed ({table}): "
                 f"HTTP {resp.status_code}"

@@ -1001,7 +1001,7 @@ def test_hosted_sweep_isolated_from_boot_worker_and_bounded_under_stall(
             {"org_id": "org-a", "graph_name": "ns_a"},
             {"org_id": "org-b", "graph_name": "ns_b"}])
 
-    async def once(interval, *, run_pass):
+    async def once(interval, *, run_pass, poll_seconds):
         await run_pass()
 
     monkeypatch.setattr(cs, "sweep_loop", once)

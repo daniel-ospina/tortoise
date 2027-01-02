@@ -158,6 +158,7 @@ Point-in-time issue scoping documents, implementation plans, empirical A/B measu
 | Area | Path |
 | --- | --- |
 | **#17733 Hosted capture after a slow record write** — cancellation, replay and latency measurements | [Implementation plan](plans/2026-12-29-issue-17733-capture-write.md) |
+| **#17954 Stateless multi-machine hosted API** — shared control-plane coordination slice (CSRF state, provisioning/invite locks, drill cooldown, daemon leases, multi-machine ledger) | [Implementation plan](plans/2026-12-31-issue-17954-stateless-ha.md) |
 | **#16154 Hosted API memory** — 8 GB on four shared CPUs and checks before release | [Implementation plan](plans/2026-12-14-issue-16154-fly-memory.md) |
 | **#17738 Hosted Record projection parity** — onboarding Subjects, capture outcomes, session narratives and commit totals | [Implementation plan](plans/2026-12-29-issue-17738-record-projection-parity.md) |
 | **#16016 Antigravity onboarding** — hosted OAuth, Organization verification and optional local setup | [Implementation plan](plans/2026-12-13-issue-16016-antigravity-oauth-first.md) |
