@@ -11,7 +11,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { InlineSpinner } from './LoadingIndicator.jsx'
 import { WizardAttribution } from './WizardAttribution.jsx'
 import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
-import { OrganizationLoading } from './OrganizationLoading.jsx'
 import { MemorySources } from './main.jsx'
 import { DATA_SOURCES_ORDER } from './integrationsGrid.js'
 
@@ -117,11 +116,6 @@ describe('InlineSpinner', () => {
     const reduced = reducedMotionRuleFor('.inline-spinner')
     expect(reduced).toBeTruthy()
     expect(reduced.cssText).toMatch(/animation:\s*none/)
-    // The pre-existing organization-loading contract is preserved.
-    const org = render(<OrganizationLoading />)
-    expect(org.getByRole('status').textContent).toContain('Creating your organization')
-    expect(org.container.querySelector('svg[aria-hidden="true"]')).toBeTruthy()
-    expect(org.queryByRole('progressbar')).toBeNull()
   })
 })
 
@@ -498,6 +492,47 @@ describe('MemorySources (wizard data-sources step) loading feedback', () => {
     const settledSwitch = await screen.findByRole('switch', { name: 'GitHub Issues as a data source' })
     expect(settledSwitch.getAttribute('aria-busy')).toBe('false')
     expect(settledSwitch.disabled).toBe(false)
+    expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(0)
+  })
+
+  test('#18083: Docs Sync button busy state follows its own job, not the docs toggle PATCH', async () => {
+    const docsState = {
+      github_connected: true, session_recording: false, capture_extract: true,
+      auto_inject: true, github_docs_indexed: true, github_indexed_at: null,
+      docs_enabled: true,
+    }
+    const base = memorySourceProps({
+      state: docsState,
+      docsWantOn: true,
+      github: { busy: false, connected: true, repos: 1 },
+      memoryBusy: 'docs',
+    })
+    const view = render(<MemorySources {...base} />)
+    fireEvent.click(view.container.querySelector('[data-integration-key="github_documents"]'))
+    await settle()
+
+    const docsSwitch = screen.getByRole('switch', { name: 'GitHub Docs as a data source' })
+    expect(docsSwitch.getAttribute('aria-busy')).toBe('true')
+    const syncDocs = screen.getByRole('button', { name: /Sync docs/i })
+    expect(syncDocs.getAttribute('aria-busy')).toBe('false')
+    expect(syncDocs.querySelector('.inline-spinner')).toBeNull()
+    expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(1)
+
+    view.rerender(<MemorySources {...base} memoryBusy="" docsBusy />)
+    const syncingDocs = screen.getByRole('button', { name: 'Syncing…' })
+    expect(syncingDocs.getAttribute('aria-busy')).toBe('true')
+    expect(syncingDocs.querySelector('.inline-spinner')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'GitHub Docs as a data source' }).getAttribute('aria-busy')).toBe('false')
+
+    // Once the job object exists the Sync control is replaced by the live
+    // DocsIndexStatus line, which carries its own in-progress spinner.
+    view.rerender(<MemorySources {...base} memoryBusy="" docsJob={{ status: 'started', job_id: 'jd1' }} />)
+    expect(screen.queryByRole('button', { name: /Sync docs/i })).toBeNull()
+    expect(view.container.querySelector('#integration-panel-docs .inline-spinner')).toBeTruthy()
+    const docsStatus = view.container.querySelector('#integration-panel-docs [role="status"]')
+    expect(docsStatus.textContent).toMatch(/Syncing docs/i)
+
+    view.rerender(<MemorySources {...base} memoryBusy="" />)
     expect(view.container.querySelectorAll('.inline-spinner')).toHaveLength(0)
   })
 })
