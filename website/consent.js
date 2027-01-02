@@ -47,6 +47,8 @@
 
   var choices;
   var applied;
+  var analyticsTransport;
+  var analyticsInstance = 0;
   function hideBanner() {
     var banner = document.getElementById("consent-banner");
     if (banner) banner.remove();
@@ -81,11 +83,13 @@
   }
 
   function stopAnalytics() {
+    if (analyticsTransport) analyticsTransport.abort();
     var client = window.posthog;
     if (!client) return;
     // Drop any queued opt-in and events if the SDK is still downloading.
     if (Array.isArray(client)) client.length = 0;
     try { client.opt_out_capturing(); } catch (e) { /* optional SDK */ }
+    if (typeof client.shutdown === "function") void client.shutdown();
   }
 
   function installControls() {
@@ -192,13 +196,38 @@
     });
   }
 
-  // ── posthog-js loader (official snippet logic, US api_host) — the stub
-  //    queues calls until array.js loads, so init + opt in/out may be issued
-  //    immediately.
   function loadPostHog() {
-    if (window.posthog && window.posthog.__SV) {
+    if (!window.fetch || !window.AbortController) return;
+    analyticsTransport = new AbortController();
+    var signal = analyticsTransport.signal;
+    // Dispatch, including retries and unload, must use this grant's signal.
+    var config = {
+      api_host: API_HOST,
+      api_transport: "fetch",
+      disable_beacon: true,
+      fetch_options: { signal: signal },
+      opt_out_capturing_by_default: true,
+      cross_subdomain_cookie: false,
+      persistence: "localStorage",
+      disable_session_recording: true,
+      before_send: function (event) {
+        return !signal.aborted && readConsent() === "granted" ? event : null;
+      },
+      opt_out_capturing_persistence_type: "localStorage",
+      autocapture: false,
+    };
+    var client = window.posthog;
+    if (Array.isArray(client) && client.__SV) {
+      client._i[0][1] = config;
       return;
     }
+    if (client && typeof client.init === "function") {
+      // A new grant must never give the previous instance a live transport.
+      window.posthog = client.init(POSTHOG_KEY, config, "analytics_" + (++analyticsInstance));
+      return;
+    }
+
+    // The official loader queues calls until array.js loads.
     /* eslint-disable no-useless-concat, no-sequences, max-len */
     !function (t, e) {
       var o, n, p, r;
@@ -234,18 +263,7 @@
       }, e.__SV = 1);
     }(document, window.posthog || []);
 
-    posthog.init(POSTHOG_KEY, {
-      api_host: API_HOST,
-      opt_out_capturing_by_default: true,
-      cross_subdomain_cookie: false,
-      persistence: "localStorage",
-      disable_session_recording: true,
-      before_send: function (event) {
-        return readConsent() === "granted" ? event : null;
-      },
-      opt_out_capturing_persistence_type: "localStorage",
-      autocapture: false, // no autocapture before consent; explicit captures only
-    });
+    posthog.init(POSTHOG_KEY, config);
   }
 
   // The existing container includes advertising. Keep it dormant until
