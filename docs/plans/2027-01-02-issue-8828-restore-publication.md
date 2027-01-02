@@ -15,6 +15,7 @@ Team — epistemic-team · Governing agreement — [restore recovery decision](h
 - Update the shared restore and import paths in tortoise/hosted_backup.py and tortoise/hosted_api.py, drill diagnostics, permissions and recovery runbooks. Preserve tenant checks and index rebuilds.
 
 ### Review Scope Contract
+
 **Class:** code
 
 - R1 Lost concurrent updates or overwrites → inject a same-count writer during staging, a competing create and an occupied rollback key. Live and competing data must survive.
@@ -27,11 +28,14 @@ Team — epistemic-team · Governing agreement — [restore recovery decision](h
 
 ### Integration Surface Map and verification steps
 
-1. From all tracked Python modules under tortoise, enumerate AST loads of the shared swap, restore_backup, _drill_execute and _scheduled_drill including callbacks. Compare caller/callee pairs for exact equality against the following buckets. Fail on missing files, empty or unexpected members. Inject an unknown callback in memory as a negative control. Trash and raw key restores and the SQL record drill use separate functions and storage contracts.
-2. restore_backup → shared swap, import_org → shared swap. Run embedded round trips and writer, competing-create, rollback-collision and disconnect tests. Verify old vector-indexed data survives and the live graph matches the payload. Keep the bounded no-retry pool and timeout setting. Retire copy settlement polling, fork fallback, settle setting and copy-only drill diagnostics.
-3. backups_restore → restore_backup, _drill_execute → restore_backup, backups_drill and _scheduled_drill → _drill_execute, backups_drill_scheduled → _scheduled_drill. Run HTTP restore, import, manual and scheduled drill tests including transport failure and redaction. Verify success stamps only after acknowledgment.
+1. From all tracked Python modules under tortoise, enumerate AST loads of the shared swap, `restore_backup`, `_drill_execute` and `_scheduled_drill` including callbacks. Compare caller/callee pairs for exact equality against the following buckets. Fail on missing files, empty or unexpected members. Inject an unknown callback in memory as a negative control. Trash and raw key restores and the SQL record drill use separate functions and storage contracts.
+2. `restore_backup` → shared swap, `import_org` → shared swap. Run embedded round trips and writer, competing-create, rollback-collision and disconnect tests. Verify old vector-indexed data survives and the live graph matches the payload. Keep the bounded no-retry pool and timeout setting. Retire copy settlement polling, fork fallback, settle setting and copy-only drill diagnostics.
+3. `backups_restore` → `restore_backup`, `_drill_execute` → `restore_backup`, `backups_drill` and `_scheduled_drill` → `_drill_execute`, `backups_drill_scheduled` → `_scheduled_drill`. Run HTTP restore, import, manual and scheduled drill tests including transport failure and redaction. Verify success stamps only after acknowledgment.
+
+## Operational recovery
 
 ### Review Scope Contract
+
 **Class:** ops-infra
 
 - R6 Recovery runbooks → list required permissions, distinguish before/after/interrupted publication by key presence and actual contents, rehearse restart and reversible rollback on disposable servers only. Verify access denial cannot publish and removal requires explicit release.

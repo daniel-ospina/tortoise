@@ -342,4 +342,3 @@ module 42201) is **operator-asserted in this document and NOT recorded in the co
 read those logs as evidence for the image. Re-running
 `python docs/evidence/7846-indexed-graph-restore/drop_first.py <port> 20000` against a known
 image reproduces the arm from scratch.
-
