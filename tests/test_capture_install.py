@@ -5409,7 +5409,7 @@ def test_cli_install_cursor_installs_capture_and_discloses_the_cloud_agent_limit
     # user-level `~/.cursor/hooks.json` is not loaded there at all, so a message
     # naming only `sessionEnd` leaves the user believing the cold-context digest
     # still reaches a cloud session.
-    assert "All three Cursor hooks are registered in" in r.stdout, r.stdout
+    assert "All four Cursor hooks (including preCompact compaction-survival) are registered in" in r.stdout, r.stdout
     assert "NOT injected" in r.stdout, r.stdout
     # the SENTENCE, not two words from elsewhere in the output: the old
     # conjunct-only assert stayed green with this clause deleted (review P2).
@@ -5516,6 +5516,7 @@ def test_cli_install_cursor_installs_capture_and_discloses_the_cloud_agent_limit
     assert ("A HOSTED CURSOR CLOUD AGENT VM gets none of these hooks"
             in cursor_lines[0]), cursor_lines[0]
     assert "postToolUse" in cursor_lines[0], cursor_lines[0]
+    assert "preCompact" in cursor_lines[0], cursor_lines[0]
     assert "Self-Hosted Machines" in cursor_lines[0], cursor_lines[0]
     assert "on Enterprise" in cursor_lines[0], cursor_lines[0]
     assert "hooks are ide-only" not in listing.stdout.lower(), listing.stdout
