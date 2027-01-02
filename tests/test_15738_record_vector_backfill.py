@@ -653,12 +653,8 @@ def scratch_record():
 def _seed(psycopg2, dsn: str, org: str, graph: str) -> None:
     """One tenant with a cold-write decline on every table plus two designed skips.
 
-    ⛔ THE KEY IS COLUMN-ACCURATE, not the pre-#9881 spelling: `node_identity`'s
-    generated `key_property` maps Object/Subject/Event/Source to `id`, and each
-    table's `chk_*_node_key_is_contract_key` pins `node_key` equal to it. The
-    `name`, `event_id`, and `url` columns retain their read values. A
-    fixture that seeded the name as the key would be seeding a row this schema cannot
-    hold, which is why the contract column and `node_key` are seeded from ONE value.
+    Each node's identity key and table node_key must match its id. Keep the
+    Source URL distinct so a backfill that addresses rows by URL cannot pass.
     """
     conn = psycopg2.connect(dsn)
     conn.autocommit = True
@@ -677,7 +673,7 @@ def _seed(psycopg2, dsn: str, org: str, graph: str) -> None:
                 ("Event", "event", "evt-deploy",
                  {"event_id": "evt-deploy", "event_kind": "deploy",
                   "subject": "Alice", "object": "Acme Labs"}),
-                ("Source", "source", "https://docs.test/guide",
+                ("Source", "source", "src-guide",
                  {"url": "https://docs.test/guide",
                   "_search_text": "Acme Labs deployment guide"}),
                 # A designed skip that must SURVIVE the repair.
@@ -786,6 +782,12 @@ def test_the_scratch_postgres_round_trip_makes_the_row_dense_searchable(
             rows = dict((key, (payload, served))
                         for key, payload, served in cur.fetchall())
             assert rows["obj-acme"] == (True, True), rows
+            cur.execute(
+                "SELECT node_key, id, url, embedding IS NOT NULL, embedding_vec IS NOT NULL "
+                "FROM public.source WHERE org_id = %s AND graph_id = %s",
+                (org, graph))
+            assert cur.fetchall() == [
+                ("src-guide", "src-guide", "https://docs.test/guide", True, True)]
             # The pre-existing vector is BYTE-UNCHANGED: the never-overwrite arm.
             cur.execute("SELECT embedding FROM public.object WHERE org_id = %s AND "
                         "graph_id = %s AND node_key = 'obj-held'", (org, graph))
