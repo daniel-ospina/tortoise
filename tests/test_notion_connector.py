@@ -1523,3 +1523,67 @@ def test_incomplete_query_result_status_holds_cursor() -> None:
     }, days=0)
     assert fake.ingest(_Proj()) == 1
     assert fake.cursor is None
+
+
+def test_adapter_ignores_config_cursor_in_favour_of_committed_cursor() -> None:
+    """A tenant-supplied `config.cursor` must never filter the worker poll."""
+    edited = "2027-01-02T12:00:00.000Z"
+
+    def factory(cfg, **kwargs):
+        return _FakeNotion({
+            ("POST", "/search"): _search_response([_page("p1", "Page", edited)]),
+            ("GET", "/pages/p1"): _page("p1", "Page", edited),
+            ("GET", "/blocks/p1/children"): _block_children_response([_para("Body")]),
+        }, **cfg)
+
+    adapter = NotionSyncAdapter(connector_factory=factory)
+    # config carries a future-dated cursor; the worker has NO committed cursor.
+    batch = adapter.poll(
+        connector={"id": "c", "source_type": "notion",
+                   "config": {"cursor": {"lastEditedTime": "2999-01-01T00:00:00.000Z"}}},
+        cursor=None,
+        credential="tok",
+    )
+    assert len(batch.items) == 1
+    assert batch.items[0].external_coordinate == "notion:p1"
+
+
+def test_workspace_database_search_fallback_errors_surface() -> None:
+    def search(payload):
+        raise NotionAPIError("rejected", status=400)
+
+    fake = _FakeNotion({("POST", "/search"): search}, days=7)
+    with pytest.raises(NotionAPIError):
+        fake.poll()
+
+
+def test_workspace_database_search_404_fallback_returns_pages_only() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+    page = _page("p1", "Page", edited)
+
+    def search(payload):
+        flt = (payload.get("filter") or {}).get("value")
+        if flt in ("database", "data_source"):
+            raise NotionAPIError("not found", status=404)
+        return _search_response([page])
+
+    fake = _FakeNotion({
+        ("POST", "/search"): search,
+        ("GET", "/pages/p1"): page,
+        ("GET", "/blocks/p1/children"): _block_children_response([_para("Body")]),
+    }, days=7)
+    assert [e["eventId"] for e in fake.poll()] == ["notion-page-p1"]
+
+
+def test_skos_legacy_kind_map_migration_covers_notion_kinds() -> None:
+    """The DB-trigger SKOS map must carry the same Notion source kinds."""
+    latest = None
+    for path in sorted((REPO_ROOT / "supabase" / "migrations").glob("*.sql")):
+        text = path.read_text()
+        if "CREATE OR REPLACE FUNCTION public._skos_resolve_legacy()" in text:
+            latest = (path, text)
+    assert latest is not None
+    _path, sql = latest
+    assert "WHEN 'notion_page' THEN 'core:sourceTypes:core:notion_page'" in sql
+    assert ("WHEN 'notion_database_entry' THEN "
+            "'core:sourceTypes:core:notion_database_entry'") in sql

@@ -902,18 +902,24 @@ class NotionConnector:
 
     def _workspace_database_ids(self) -> list[str]:
         ids: list[str] = []
-        for value in ("data_source", "database"):
+        # Only the FIRST (data_source) leg's 400/404 is a compatibility
+        # fallback — an older API version rejects the newer filter value. A
+        # failing fallback leg must surface; swallowing it would silently omit
+        # every database item from a workspace-scope sync.
+        for idx, value in enumerate(("data_source", "database")):
             body = {"filter": {"property": "object", "value": value}}
             try:
                 for obj in self._iter_paginated("POST", "/search", body):
                     oid = obj.get("id")
                     if isinstance(oid, str) and oid and oid not in ids:
                         ids.append(oid)
+                return ids
             except NotionAPIError as exc:
-                # An older API version rejects the newer `data_source` filter
-                # value with 400 — fall through to the `database` leg.
-                if exc.status in (400, 404):
+                if idx == 0 and exc.status in (400, 404):
                     continue
+                if exc.status == 404:
+                    logger.warning("Notion database search unavailable (404)")
+                    return ids
                 raise
         return ids
 
@@ -1209,6 +1215,10 @@ class NotionSyncAdapter:
         if not api_key:
             raise SyncPermanentError("notion_missing_credential")
         cfg["api_key"] = api_key
+        # The incremental cursor comes ONLY from the worker's committed
+        # sync_cursor — never from tenant-writable `config` (a stale/future
+        # config cursor would filter out every page forever).
+        cfg.pop("cursor", None)
         if cursor:
             cfg["cursor"] = dict(cursor)
         try:
