@@ -528,6 +528,10 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # finance/gtm composable pack kinds. Contributes no COLUMN or table;
     # listed for the same registry closure.
     "20261219010000_record_skos_legacy_kind_map_16871.sql",
+    # #18082 — forward-only redefinition of `_skos_resolve_legacy()` adding the
+    # Notion connector source kinds (`notion_page`, `notion_database_entry`).
+    # Contributes no COLUMN or table; listed for the same registry closure.
+    "20270102010000_record_skos_legacy_kind_map_notion_18082.sql",
     # Partial btree indexes on `(org_id, graph_id) WHERE embedding_vec IS NOT NULL`
     # across all vector-bearing record tables so `record_vector._record_vector_count()`
     # executes as an Index-Only Scan instead of timing out on a full-table Seq Scan
