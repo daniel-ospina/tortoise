@@ -2126,9 +2126,9 @@ def _entry_map(data: dict, container: tuple[str, ...]) -> dict | None:
         cur = cur.get(key)
     if not isinstance(cur, dict):
         return None
-    if container == ("mcp",) and isinstance(cur.get("servers"), dict):
-        if SERVER_NAME in cur["servers"] or SERVER_NAME not in cur:
-            return cur["servers"]
+    if (container == ("mcp",) and isinstance(cur.get("servers"), dict)
+            and (SERVER_NAME in cur["servers"] or SERVER_NAME not in cur)):
+        return cur["servers"]
     return cur
 
 
@@ -4686,11 +4686,8 @@ def _oauth_auto_harness(harness: str) -> bool:
 
 def _oauth_disabled(entry: dict) -> bool:
     oauth = entry.get("oauth")
-    if oauth is False:
-        return True
-    if isinstance(oauth, dict) and oauth.get("enabled") is False:
-        return True
-    return False
+    return oauth is False or (
+        isinstance(oauth, dict) and oauth.get("enabled") is False)
 
 
 def _declares_credential_for(harness: str, entry: dict) -> bool:
