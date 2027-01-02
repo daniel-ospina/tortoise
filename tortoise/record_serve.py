@@ -2224,12 +2224,14 @@ def read_points_listing(
                 params.extend([key, json.dumps(value)])
 
         where = " AND ".join(conditions)
-        total_rows = _rows(
-            scoped,
-            f"SELECT count(*) AS n FROM public.point p WHERE {where}",
-            tuple(params),
-        )
-        total = int(total_rows[0]["n"]) if total_rows else 0
+        total = None
+        if limit is not None or offset:
+            total_rows = _rows(
+                scoped,
+                f"SELECT count(*) AS n FROM public.point p WHERE {where}",
+                tuple(params),
+            )
+            total = int(total_rows[0]["n"]) if total_rows else 0
         page_sql = (
             "SELECT p.* FROM public.point p "
             f"WHERE {where} "
@@ -2243,6 +2245,10 @@ def read_points_listing(
             page_sql += " OFFSET %s"
             page_params.append(int(offset))
         rows = _rows(scoped, page_sql, tuple(page_params))
+
+        # Match SQL count semantics before projection can discard rows.
+        if total is None:
+            total = len(rows)
 
         out: list[dict[str, Any]] = []
         for row in rows:

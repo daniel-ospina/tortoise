@@ -257,6 +257,7 @@ MIGRATIONS = [
     "20261230183000_record_memory_feedback_scores.sql",
     "20261231010000_record_outcome_sink_receipts.sql",
     "20261231165437_record_entity_trgm.sql",
+    "20270102043000_record_talking_points_index.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

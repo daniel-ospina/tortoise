@@ -1586,7 +1586,7 @@ def test_talking_points_record_listing_real_sql_projection_and_wire_conversion(m
     )
     assert total == 3
     page_sqls = [sql for sql, _ in sql_log if "FROM public.point p" in sql]
-    assert page_sqls
+    assert len(page_sqls) == 1
     assert "p.point_kind = ANY(%s)" in page_sqls[0]
     assert "p.props ->> 'kind' = ANY(%s)" in page_sqls[0]
 

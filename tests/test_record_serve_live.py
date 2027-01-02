@@ -140,7 +140,9 @@ def tenant():
     """Each replay starts at position 1 in its own append-only journal."""
     pair = _new_tenant()
     with closing(_record_admin()) as conn:
+        conn.autocommit = True
         _ensure_record_schema(conn)
+        conn.autocommit = False
         _seed(conn, pair)
         conn.commit()
     return pair
@@ -1770,3 +1772,46 @@ def test_fly_keyword_search_after_eviction(tenant, monkeypatch):
         # With no declaration, arming itself tells the router to ask Postgres.
         assert clear_residency(proj.g)
         assert keyword("nungwi") == ([], "degraded")
+
+
+def test_talking_points_index_under_tenant_rls(tenant):
+    from tortoise.talking_points import MARKETING_TALKING_POINT_KIND as kind
+
+    org, graph = tenant
+    with closing(_record_admin()) as conn, conn.cursor() as cur:
+        # Roll back the large fixture, including the statistics, on close.
+        cur.execute(
+            """INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key)
+               SELECT %s, %s, 'Point', i::text FROM generate_series(1, 6000) i""",
+            tenant,
+        )
+        cur.execute(
+            """INSERT INTO public.point
+                   (org_id, graph_id, node_key, id, point_kind, props, is_operator)
+               SELECT %s, %s, i::text, i::text,
+                      CASE WHEN i IN (1, 3, 4) THEN %s ELSE 'statement' END,
+                      CASE WHEN i IN (2, 3) THEN jsonb_build_object('kind', %s::text)
+                           ELSE '{}'::jsonb END, i = 4
+               FROM generate_series(1, 6000) i""",
+            (*tenant, kind, kind),
+        )
+        cur.execute("ANALYZE public.point")
+        cur.execute("SET LOCAL ROLE tortoise_record_app")
+        cur.execute("SELECT set_config('app.current_org_id', %s, true)", (org,))
+
+        def listing(**options):
+            rows, total = rs.read_points_listing(
+                conn, org_id=org, graph_id=graph, cur=cur,
+                expanded_kinds=[kind], include_retracted=True, **options,
+            )
+            return [row["id"] for row in rows], total
+
+        assert listing(limit=None, include_legacy_kind=True) == (["3", "2", "1"], 3)
+        cur.execute(b"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + cur.query)
+        plan = cur.fetchone()[0][0]["Plan"]
+        assert "idx_point_talking_points" in json.dumps(plan), plan
+        assert "Seq Scan" not in json.dumps(plan), plan
+        assert listing(limit=1, include_legacy_kind=True) == (["3"], 3)
+        assert listing(limit=None, offset=4, include_legacy_kind=True) == ([], 3)
+        assert listing(limit=None) == (["3", "1"], 2)
+        assert listing(limit=None, visible_ids={"2"}, include_legacy_kind=True) == (["2"], 1)

@@ -1824,3 +1824,16 @@ def test_a_stub_completion_row_does_not_explain_a_cache_version_as_a_fold_defaul
     assert "version" not in served
     diff = rs.parity_difference({**served, "version": 1}, dict(row), label="Source")
     assert "version" in diff.unexplained_missing, diff.as_dict()
+
+
+def test_complete_listing_total_precedes_projection_filter(monkeypatch):
+    def fetch(cur, sql, params):
+        assert "count(" not in sql.lower()
+        return [{"id": "kept"}, {"id": "hidden", "props": {"is_operator": True}}]
+
+    monkeypatch.setattr(rs, "_rows", fetch)
+    rows, total = rs.read_points_listing(
+        None, org_id="org", graph_id="graph", limit=None, cur=object(),
+    )
+    assert [row["id"] for row in rows] == ["kept"]
+    assert total == 2
