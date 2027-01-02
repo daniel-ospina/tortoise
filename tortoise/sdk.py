@@ -60219,13 +60219,14 @@ class TortoiseSDK:
                         _scenario_overlay["labels"] = _merged_labels
             # #16990: resolve freshly sourced Points' tier priors in memory via
             # the pure derivation; the scenario arm stays strictly read-only.
-            # Probe first so a decision with no sourced evidence pays one read
-            # only.
+            # Probe before loading full provenance in either store.
             _need_inherit = proj.g.ro_query(
                 "MATCH (n:Point) WHERE n.id IN $ids "
                 "AND (n.is_operator IS NULL OR n.is_operator = false) "
                 "AND (n.baseline_set IS NULL OR n.baseline_set <> true "
                 "     OR n.ep_alpha IS NULL OR n.ep_beta IS NULL "
+                "     OR (n.baseline_source = 'set-by-author' "
+                "         AND n.credibility IS NOT NULL) "
                 "     OR (n.baseline_source = 'inherited-from-source' "
                 "         AND n.inherited_at IS NULL)) "
                 # ⛔ `WITH n` IS LOAD-BEARING (#6976): on the canonical 6.0.1
@@ -60236,9 +60237,14 @@ class TortoiseSDK:
                 "RETURN DISTINCT n.id",
                 params={"ids": interior},
             ).result_set
+            _pg_scope = self._pg_record_scope()
+            if _pg_scope and interior:
+                from .record_inheritance import InheritanceReader
+
+                _need_inherit.extend(InheritanceReader(self, _pg_scope).candidates(interior))
             _inherited_priors = (
                 self._derive_source_inheritance(
-                    point_ids=[r[0] for r in _need_inherit])[0]
+                    point_ids={r[0] for r in _need_inherit})[0]
                 if _need_inherit else {})
             scenario = self._get_ep().scenario(
                 interior, _overlay=_scenario_overlay,
@@ -66549,7 +66555,13 @@ class TortoiseSDK:
                 "RETURN count(n)",
                 params={"id": claim_id},
             ).result_set
-            if _needs_inherit and _needs_inherit[0][0]:
+            needs = bool(_needs_inherit and _needs_inherit[0][0])
+            scope = self._pg_record_scope()
+            if scope and not needs:
+                from .record_inheritance import InheritanceReader
+
+                needs = bool(InheritanceReader(self, scope).candidates([claim_id]))
+            if needs:
                 self._apply_source_inheritance(point_ids=[claim_id])
             # #7739: the read itself consumes exactly ONE claim —
             # ``ep.compute_confidence`` just reads that node's params — so the
@@ -66746,8 +66758,8 @@ class TortoiseSDK:
           - Assessment points (pointKind='assessment') are excluded — they are
             evidence ABOUT sources, not extracted FROM them.
 
-        READ-ONLY BY CONSTRUCTION (#16990): this method reads through
-        ``ro_query`` only and returns ``(derived, reverted_ids, computed,
+        READ-ONLY BY CONSTRUCTION (#16990): this method uses only
+        ``ro_query`` and scoped record SELECTs and returns ``(derived, reverted_ids, computed,
         touched, now)``. ``derived`` maps every point with a derived prior to
         ``(alpha, beta)`` (reverted points as neutral ``(1.0, 1.0)``); the other
         collections are the actions :meth:`_apply_source_inheritance` persists.
@@ -66834,6 +66846,21 @@ class TortoiseSDK:
 
         # Per-source assessment factors (latest per (url, assessor), outdated
         # filtered, reputation snapshotted at write). Batched — one query.
+        reader = None
+        records = []
+        record_baselines = {}
+        scope = self._pg_record_scope() if target_ids is not None else None
+        if scope:
+            from .record_inheritance import InheritanceReader, merge_sources
+
+            reader = InheritanceReader(self, scope)
+            records = reader.sources(target_ids)
+            merge_sources(rows, records)
+            for record in records:
+                alpha, beta, default = record[25:]
+                record_baselines[record[0]] = (
+                    record[6], None, alpha, beta, alpha is not None, default)
+
         factor_by_source: dict[str, float] = {}
         arows = []
         if target_ids is None:
@@ -66857,6 +66884,9 @@ class TortoiseSDK:
                     "ORDER BY p.createdAt",
                     {"urls": _urls},
                 )
+                if reader:
+                    arows.extend(reader.assessments(_urls))
+                    arows.sort(key=lambda r: str(r[4] or ""))
         latest_by_source: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
         for tsrc, assessor, score, rep, _created in arows:
             if not tsrc:
@@ -66976,7 +67006,7 @@ class TortoiseSDK:
             if rec.get("url")
         })
         span_hash_by_source, links, derivation_components = \
-            self._source_dependence_context(attached_urls)
+            self._source_dependence_context(attached_urls, reader=reader)
 
         point_sources: dict[str, list[dict]] = defaultdict(list)
         for pid, recs in raw_records.items():
@@ -67027,6 +67057,8 @@ class TortoiseSDK:
                 {},
             )
             referenced: dict[str, set] = defaultdict(set)
+            if reader:
+                ref_rows.extend(reader.references(sorted({u for _, u in session_sources})))
             for s_url, o_url in ref_rows:
                 if s_url and o_url:
                     referenced[s_url].add(o_url)
@@ -67043,6 +67075,7 @@ class TortoiseSDK:
                 {"ids": sorted({pid for pid, _ in session_sources})},
             )
             attached_by_point: dict[str, set] = defaultdict(set)
+            attached_rows.extend((r[0], r[1]) for r in records)
             for _pid, _url in attached_rows:
                 if _url:
                     attached_by_point[_pid].add(_url)
@@ -67098,33 +67131,26 @@ class TortoiseSDK:
             reverted_ids.append(pid)
 
         reverted_set = set(reverted_ids)
-        for pid in set(point_sources) | set(point_extra_support) | set(author_word):
-            sources = point_sources.get(pid, [])
-            # Fetch the point's current baseline marker state
-            row = _read(
-                "MATCH (n:Point {id:$id}) RETURN n.baseline_source, n.inherited_at, "
+        contributing_ids = set(point_sources) | set(point_extra_support) | set(author_word)
+        resident_baselines = {}
+        if contributing_ids:
+            baseline_rows = _read(
+                "MATCH (n:Point) WHERE n.id IN $ids "
+                "RETURN n.id, n.baseline_source, n.inherited_at, "
                 "coalesce(n.ep_alpha, 1.0), coalesce(n.ep_beta, 1.0), "
                 "coalesce(n.baseline_set, false), "
                 "coalesce(n.baseline_system_default, false)",
-                {"id": pid},
+                {"ids": [pid for pid in contributing_ids if pid is not None]},
             )
-            # #9262: an id this loop CANNOT resolve is not a point to derive a
-            # baseline for, so skip it rather than call the writer with it.
-            # ``MATCH (n:Point {id:$id})`` is the same labelled equality
-            # ``set_point_baseline`` writes through, so an empty row means the
-            # write below cannot land EITHER: it would plant an in-memory prior
-            # the graph never stores (measured before this guard — an id-less
-            # hand-written Point, ``id IS NULL``, arrives here as ``pid=None``
-            # and left ``_evidence == {None: (5.0, 1.0)}``), and since #9262 it
-            # would also REFUSE and abort ``compute_confidence`` on a graph
-            # #9275 already handles. Nothing to store ⇒ nothing to believe.
-            # (The public writer keeps its own no-op for the same class —
-            # #9751 — because a CALLER naming such an id must be told the truth;
-            # an internal derivation over a graph it just read has nothing to
-            # tell.)
-            if not row:
+            resident_baselines = {r[0]: r[1:] for r in baseline_rows}
+        for pid in contributing_ids:
+            sources = point_sources.get(pid, [])
+            # #9262: never schedule a write for a missing or id-less point.
+            resident = pid in resident_baselines
+            baseline = resident_baselines.get(pid, record_baselines.get(pid))
+            if baseline is None or pid is None:
                 continue
-            bl_src, inherited_at, cur_a, cur_b, bl_set, _decide_default = row[0]
+            bl_src, inherited_at, cur_a, cur_b, bl_set, _decide_default = baseline
             if pid in reverted_set:
                 # The persisting path clears this row in its revert pass; read it
                 # as the cleared state so the derivation matches that result.
@@ -67263,7 +67289,9 @@ class TortoiseSDK:
                 continue
 
             derived[pid] = (alpha, beta)
-            computed[pid] = (alpha, beta)
+            # A record-only prior is scenario evidence, never a cache write.
+            if resident:
+                computed[pid] = (alpha, beta)
         return derived, reverted_ids, computed, touched, now
 
     def _touch_inherited_at(self, point_id: str, now) -> None:
@@ -98283,7 +98311,7 @@ class TortoiseSDK:
             "beta": beta,
         }
 
-    def _source_dependence_context(self, urls):
+    def _source_dependence_context(self, urls, *, reader=None):
         """Structural copy context for attached source urls (#17492, AD-3).
 
         Returns ``(span_hash_by_source, links, derivation_components)``:
@@ -98309,17 +98337,31 @@ class TortoiseSDK:
             "AND p.span_end IS NOT NULL AND p.quote IS NOT NULL "
             "WITH DISTINCT p "
             "MATCH (p)-[:extractedFrom]->(s2:Source) "
-            "WITH p, collect(DISTINCT s2.url) AS srcs "
-            "WHERE size(srcs) = 1 "
-            "RETURN srcs, p.quote, p.span_start, p.span_end",
+            "RETURN p.id, collect(DISTINCT s2.url), p.quote, p.span_start, p.span_end",
             params={"urls": list(urls)},
         ).result_set
-        for srcs, pquote, pspan_s, pspan_e in span_rows:
-            if not srcs or len(srcs) != 1:
+        if reader:
+            cached_ids = {row[0] for row in span_rows}
+            record_rows = reader.spans(list(urls), sorted(cached_ids))
+            record_only_ids = {row[0] for row in record_rows} - cached_ids
+            if record_only_ids:
+                span_rows.extend(g.ro_query(
+                    "MATCH (p:Point) WHERE p.id IN $ids WITH p "
+                    "MATCH (p)-[:extractedFrom]->(s:Source) "
+                    "RETURN p.id, collect(DISTINCT s.url), p.quote, p.span_start, p.span_end",
+                    params={"ids": sorted(record_only_ids)},
+                ).result_set)
+            span_rows.extend(record_rows)
+        citations_by_point: dict[str, set[str]] = {}
+        for point_id, sources, *_ in span_rows:
+            citations_by_point.setdefault(point_id, set()).update(s for s in sources if s)
+        for point_id, _, quote, start, end in span_rows:
+            sources = citations_by_point[point_id]
+            if len(sources) != 1:
                 continue
-            h = verbatim_span_hash(pquote, pspan_s, pspan_e)
-            if h:
-                span_hash_by_source.setdefault(srcs[0], set()).add(h)
+            source = next(iter(sources))
+            if source in urls and (span_hash := verbatim_span_hash(quote, start, end)):
+                span_hash_by_source.setdefault(source, set()).add(span_hash)
         # Structural copy identity edge: `wasDerivedFrom` only. Source→Source
         # `references` is delivery lineage (a session referencing two
         # independent documents must NOT merge them) and email In-Reply-To /
@@ -98342,6 +98384,8 @@ class TortoiseSDK:
                 "RETURN a.url, b.url LIMIT 2000",
                 params={"urls": sorted(frontier)},
             ).result_set
+            if reader:
+                edge_rows.extend(reader.copies(sorted(frontier)))
             new_nodes: set[str] = set()
             for a_url, b_url in edge_rows:
                 if not a_url or not b_url or a_url == b_url:

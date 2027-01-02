@@ -4395,6 +4395,7 @@ surfaces:
   - test_17671_scoped_cold_alias_filter.py
   - test_17703_oauth_signup_pg.py
   - test_17758_empty_prior_guard.py
+  - test_17777_record_inheritance.py
   - test_17817_a6_embedding_integrity.py
   - test_17817_slice1_bounded_execution.py
   - test_17817_slice3_gate_coalescing.py
