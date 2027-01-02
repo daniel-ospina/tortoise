@@ -841,7 +841,12 @@ def self_test() -> int:
                 (
                     ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
                     error,
-                    subprocess.CompletedProcess(["git"], git_status, "", "unknown revision"),
+                    subprocess.CompletedProcess(
+                        ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
+                        git_status,
+                        "",
+                        "unknown revision\n" if git_status != 0 else "",
+                    ),
                 )
             )
             if error is None and git_status != 0:
@@ -849,32 +854,47 @@ def self_test() -> int:
                     (
                         ["git", "rev-parse", "--is-shallow-repository"],
                         shallow_error,
-                        subprocess.CompletedProcess(["git"], shallow_status, shallow, ""),
+                        subprocess.CompletedProcess(
+                            ["git", "rev-parse", "--is-shallow-repository"],
+                            shallow_status,
+                            f"{shallow}\n" if shallow else "",
+                            "",
+                        ),
                     )
                 )
         expected_calls = iter(calls)
 
         def fake_run(cmd, *args, **kwargs):
+            if args:
+                raise AssertionError(f"{cmd}: unexpected positional args {args!r}")
             call = next(expected_calls, None)
             if call is None:
                 raise AssertionError(f"{cmd}: unexpected extra git call")
             expected_cmd, call_error, reply = call
-            if list(cmd) != expected_cmd:
-                raise AssertionError(f"expected git call {expected_cmd!r}, got {list(cmd)!r}")
+            if not isinstance(cmd, (list, tuple)) or list(cmd) != expected_cmd:
+                raise AssertionError(f"expected git call {expected_cmd!r}, got {cmd!r}")
+            allowed_kwargs = {"cwd", "capture_output", "text", "timeout", "env", "check"}
+            unexpected = set(kwargs) - allowed_kwargs
+            if unexpected:
+                raise AssertionError(
+                    f"{cmd}: unexpected subprocess.run kwargs {sorted(unexpected)!r}"
+                )
+            if kwargs.get("cwd") != root:
+                raise AssertionError(f"{cmd}: expected cwd={root!r}, got {kwargs.get('cwd')!r}")
+            if kwargs.get("capture_output") is not True or kwargs.get("text") is not True:
+                raise AssertionError(f"{cmd}: expected capture_output=True and text=True")
             timeout = kwargs.get("timeout")
-            env = kwargs.get("env") or {}
             if not (
                 isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
             ):
                 raise AssertionError(f"{cmd}: expected a positive numeric timeout")
-            if env.get("GIT_TERMINAL_PROMPT") != "0":
+            env = kwargs.get("env")
+            if not isinstance(env, dict) or env.get("GIT_TERMINAL_PROMPT") != "0":
                 raise AssertionError(f"{cmd}: expected GIT_TERMINAL_PROMPT=0")
-            if "merge-base" in cmd and env.get("GIT_NO_LAZY_FETCH") != "1":
+            if "PATH" in os.environ and env.get("PATH") != os.environ["PATH"]:
+                raise AssertionError(f"{cmd}: expected inherited PATH in env")
+            if "merge-base" in expected_cmd and env.get("GIT_NO_LAZY_FETCH") != "1":
                 raise AssertionError(f"{cmd}: expected GIT_NO_LAZY_FETCH=1")
-            if kwargs.get("cwd") != root:
-                raise AssertionError(f"{cmd}: expected cwd={root!r}, got {kwargs.get('cwd')!r}")
-            if not kwargs.get("capture_output") or not kwargs.get("text"):
-                raise AssertionError(f"{cmd}: expected capture_output=True and text=True")
             if call_error is not None:
                 raise call_error
             if kwargs.get("check") and reply.returncode != 0:
@@ -912,6 +932,7 @@ def self_test() -> int:
                     UnicodeDecodeError,
                     subprocess.CalledProcessError,
                     subprocess.TimeoutExpired,
+                    OSError,
                 ) as exc:
                     status = None
                     print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
@@ -1071,6 +1092,13 @@ def self_test() -> int:
         "could not say whether",
         git_status=1,
         shallow_error=subprocess.TimeoutExpired("git", 10),
+    )
+    check(
+        "depth probe missing git",
+        2,
+        "could not say whether",
+        git_status=1,
+        shallow_error=FileNotFoundError(),
     )
     source = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
     stderr = StringIO()
