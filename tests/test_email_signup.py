@@ -130,6 +130,80 @@ class TestEmailSignup:
         assert "email" not in row
         assert row["x_conversion_pending"] is False
 
+    def test_creates_user_emits_server_signed_up_once_with_bounded_utm(
+            self, client, monkeypatch, _acquisition_control_plane):
+        from tortoise import analytics
+        events = []
+        monkeypatch.setattr(analytics.posthog, "disabled", False)
+        monkeypatch.setattr(
+            analytics.posthog, "capture", lambda **kw: events.append(kw))
+        _configured(monkeypatch)
+        user_id = "9f2c1a40-0000-4a00-8000-000000000180"
+        fake, _captured = _fake_post(
+            httpx.Response(201, json={"id": user_id, "email": "a@b.co"}))
+        monkeypatch.setattr(httpx, "post", fake)
+        r = client.post("/v1/signup/email", json={
+            "email": "a@b.co", "password": "password123",
+            "utm": {
+                "utm_source": "x", "utm_medium": " paid ",
+                "utm_campaign": "a" * 300, "utm_content": "bad<script>",
+                "utm_term": "memory", "email": "leak@example.com",
+            },
+        })
+        assert r.status_code == 200, r.text
+        for status, code, expected in (
+            (422, "user_already_exists", 409),
+            (429, "over_email_send_rate_limit", 429),
+        ):
+            fake, _ = _fake_post(httpx.Response(
+                status, json={"id": user_id, "error_code": code, "msg": code}))
+            monkeypatch.setattr(httpx, "post", fake)
+            retry = client.post("/v1/signup/email", json={
+                "email": "a@b.co", "password": "password123",
+            })
+            assert retry.status_code == expected, retry.text
+        assert events == [{
+            "event": "user_signed_up",
+            "distinct_id": user_id,
+            "properties": {
+                "provider": "email", "utm_source": "x", "utm_medium": "paid",
+                "utm_campaign": "a" * 256, "utm_term": "memory",
+            },
+        }]
+
+    def test_missing_gotrue_user_id_logs_non_pii_skip_without_event(
+            self, client, monkeypatch, caplog):
+        from tortoise import analytics
+        events = []
+        monkeypatch.setattr(analytics.posthog, "disabled", False)
+        monkeypatch.setattr(
+            analytics.posthog, "capture", lambda **kw: events.append(kw))
+        _configured(monkeypatch)
+        fake, _captured = _fake_post(
+            httpx.Response(201, json={"email": "private@example.com"}))
+        monkeypatch.setattr(httpx, "post", fake)
+        with caplog.at_level("WARNING"):
+            r = client.post("/v1/signup/email", json={
+                "email": "private@example.com", "password": "password123"})
+        assert r.status_code == 200, r.text
+        assert events == []
+        assert "reason=missing_user_id" in caplog.text
+        assert "private@example.com" not in caplog.text
+
+    def test_telemetry_dispatch_failure_never_breaks_signup(self, client, monkeypatch, caplog):
+        _configured(monkeypatch, email_confirm="false")
+        fake, _ = _fake_post(httpx.Response(201, json={"id": "user-1"}))
+        monkeypatch.setattr(httpx, "post", fake)
+
+        async def fail_dispatch(hook, *, op):
+            raise RuntimeError("dispatch unavailable")
+
+        monkeypatch.setattr(ha_mod, "_telemetry_hook_off_loop", fail_dispatch)
+        r = client.post("/v1/signup/email", json={"email": "a@b.co", "password": "password123"})
+        assert r.status_code == 200, r.text
+        assert r.json()["message"] == "user_created"
+        assert "reason=dispatch_error error_class=RuntimeError" in caplog.text
+
     def test_acquisition_storage_failure_never_breaks_signup(
             self, client, monkeypatch, _acquisition_control_plane):
         _configured(monkeypatch)

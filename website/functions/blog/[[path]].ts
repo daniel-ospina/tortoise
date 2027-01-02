@@ -187,8 +187,13 @@ function isRecentlyEdited(updatedAtIso: string): boolean {
 
 function analyticsHead(): string {
   // consent.js owns PostHog init (#1794): always loads posthog-js opted-out by
-  // default, opt-ins on granted consent. This head adds ONLY the consent
-  // script — #1799's blog.js fires events when posthog exists (SDK-level
-  // gating decides whether they flow). No second snippet, no inline init.
-  return `<script src="/consent.js" defer></script>`;
+  // default, opt-ins on granted consent. #1799's blog.js fires events when
+  // posthog exists (SDK-level gating decides whether they flow). No second
+  // PostHog snippet, no inline init.
+  //
+  // utm-forward.js carries the landing URL's allowlisted acquisition UTMs onto
+  // outbound /auth links (#18056) — cookie-less and storage-less, so it needs
+  // no consent gate: the parameters ride the URL the visitor already has.
+  return `<script src="/consent.js" defer></script>
+<script src="/assets/utm-forward.js" defer></script>`;
 }

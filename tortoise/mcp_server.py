@@ -13233,11 +13233,12 @@ def tortoise_onboarding_github_connect(org: str | None = None) -> dict:
         return _SafeError({"error": "No team context (HTTP mode required)"})
     state = secrets.token_urlsafe(24)
     # Store CSRF state so the callback can validate it (P2 review fix) —
-    # must be visible to the REST callback handler in the same process.
+    # shared across machines when the control plane is armed (#17954).
     import time as _time  # noqa: I001
-    from tortoise.hosted_api import _GITHUB_STATES
-    _GITHUB_STATES[state] = {"org_id": org_id, "org": org or org_id,
-                             "created_at": _time.time()}
+    from tortoise.hosted_api import _store_github_oauth_state_sync
+    _store_github_oauth_state_sync(
+        state, {"org_id": org_id, "org": org or org_id,
+                "created_at": _time.time()})
     callback = _os.environ.get("GITHUB_CALLBACK_URL",
                                "https://api.premiselabs.co/v1/onboarding/github/callback")
     params = {"client_id": client_id, "redirect_uri": callback,

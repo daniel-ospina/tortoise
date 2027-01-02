@@ -87,7 +87,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -251,6 +251,7 @@ class MirrorOutcome:
 NOT_ARMED = "not_armed"
 MIRRORED = "mirrored"
 DUPLICATE = "duplicate"
+PARENT_CHANGED = "parent_changed"
 REFUSED = "refused"
 
 
@@ -485,7 +486,9 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
 def write_event(seq: int, type_: str, event_id: str, payload: Any,
                 *, ts: str, tenant: tuple[str, str] | None = None,
                 graph: str = "", connect: Any = None,
-                dsn: str | None = None) -> MirrorOutcome:
+                dsn: str | None = None,
+                _support_head: str | None = None,
+                _support_epoch_matches: Callable[[], bool] | None = None) -> MirrorOutcome:
     """Write ONE row into `public.graph_event` as the AUTHORITY (`record_only`).
 
     The same INSERT, scope prologue and named-refusal ladder as
@@ -517,13 +520,16 @@ def write_event(seq: int, type_: str, event_id: str, payload: Any,
     (`event_store._write_record_append`).
     """
     return _write_event(seq, type_, event_id, payload, ts=ts, tenant=tenant,
-                        graph=graph, connect=connect, dsn=dsn)
+                        graph=graph, connect=connect, dsn=dsn, support_head=_support_head,
+                        support_epoch_matches=_support_epoch_matches)
 
 
 def _write_event(seq: int, type_: str, event_id: str, payload: Any,
                  *, ts: str, tenant: tuple[str, str] | None,
                  graph: str, connect: Any,
-                 dsn: str | None = None) -> MirrorOutcome:
+                 dsn: str | None = None,
+                 support_head: str | None = None,
+                 support_epoch_matches: Callable[[], bool] | None = None) -> MirrorOutcome:
     """The shared INSERT behind :func:`mirror_event` and :func:`write_event`."""
     resolved = _tenant(tenant)
     if resolved is None:
@@ -610,6 +616,20 @@ def _write_event(seq: int, type_: str, event_id: str, payload: Any,
                         f"{type(exc).__name__}: {exc}")
     try:
         with conn.cursor() as cur:
+            if support_head is not None:
+                _lock_support_movements(cur, org_id, graph_id)
+                cur.execute(
+                    "SELECT event_id, seq FROM public.graph_event "
+                    "WHERE org_id = %s AND graph_id = %s AND type = %s "
+                    "ORDER BY seq DESC LIMIT 1", (org_id, graph_id, type_),
+                )
+                previous_id, previous_seq = cur.fetchone() or ("", 0)
+                if previous_id != support_head or previous_seq >= seq:
+                    conn.rollback()
+                    return MirrorOutcome(PARENT_CHANGED)
+            if support_epoch_matches is not None and not support_epoch_matches():
+                conn.rollback()
+                return MirrorOutcome(PARENT_CHANGED)
             cur.execute(INSERT_SQL, (
                 org_id, graph_id, int(seq), ts, type_, event_id,
                 json.dumps(payload, ensure_ascii=False),
@@ -799,9 +819,16 @@ def _scoped_read(conn: Any, org_id: str):
             raise
 
 
+def _lock_support_movements(cur, org_id: str, graph_id: str) -> None:
+    lock_key = json.dumps(["support-movement", org_id, graph_id])
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (lock_key,))
+
+
 def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
                 types: Sequence[str] | None = None, limit: int = DEFAULT_PAGE,
-                columns: Iterable[str] = MIRRORED_COLUMNS) -> list[dict[str, Any]]:
+                columns: Iterable[str] = MIRRORED_COLUMNS,
+                exclude_types: Sequence[str] = (),
+                _support_lock: bool = False) -> list[dict[str, Any]]:
     """Read one page of the record's feed, ordered by `seq`, mirroring
     `event_store.read_after`'s shape field for field.
 
@@ -892,8 +919,15 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
     if types:
         where += " AND type = ANY(%s)"
         params.append(list(types))
+    if exclude_types:
+        where += " AND NOT (type = ANY(%s))"
+        params.append(list(exclude_types))
     params.append(limit)
     with _scoped_read(conn, org_id), conn.cursor() as cur:   # the R6 tenant GUC
+        # A newer refresh may read the same scores and emit nothing. Wait for
+        # any in-flight append before it decides the movement head is unchanged.
+        if _support_lock:
+            _lock_support_movements(cur, org_id, graph_id)
         cur.execute(
             f"SELECT {select} FROM public.{GRAPH_EVENT_TABLE} "
             f"WHERE {where} ORDER BY seq ASC, event_id ASC LIMIT %s",

@@ -2209,7 +2209,7 @@ def test_belief_does_not_let_a_null_last_write_read_as_never_moved(tmp_path, mon
         # It NAMES what the store does record, so the answer is diagnosable, and
         # it points at where the change really is instead of asserting absence.
         assert "ConfidenceChanged" not in reason["recordedEventTypes"], body
-        assert reason["recordedEventTypes"], body
+        assert "CommitmentSupportMoved" in reason["recordedEventTypes"], body
         # ⛔ The enumeration must MIRROR the emitter's gate, not one arm of it:
         # `sdk._emit_event` also stores `PointRevised` when the #2353 change feed
         # is on, and a client rules types OUT from this list. Both directions are

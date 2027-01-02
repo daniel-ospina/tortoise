@@ -77,6 +77,12 @@ def _safe_msg(exc: Any) -> str:
 
 def _exc_err(exc: Exception, code: str | None = None, **extra: Any) -> dict:
     """Error envelope whose message is scrubbed by the server's scrubber."""
+    from tortoise.hosted_coordination import CoordinationUnavailable
+
+    if isinstance(exc, CoordinationUnavailable):
+        return _err(
+            "Sign-in is temporarily unavailable — try again in a moment.",
+            "control_plane_unavailable")
     return _err(_safe_msg(exc), code, **extra)
 
 
@@ -1661,8 +1667,20 @@ def configure_workspace_source(source: str = "github",
                     out["elicitation"] = "url-mode"
             return out
         return _strip_payload(m.tortoise_manage_sources("enable" if enable else "disable", mapped))
-    # Scalable connector catalogue (Slack / Linear / Drive): connect returns URL.
-    if src in ("slack", "linear", "drive", "google_drive", "gdrive"):
+    # Scalable connector catalogue (Slack / Linear / Drive / Notion): connect returns URL.
+    if src in ("slack", "linear", "drive", "google_drive", "gdrive", "notion"):
+        if src == "notion":
+            # Notion v1 is token-first (#18082 scope): the hosted auth route
+            # answers 501 for it and the dashboard tile is still coming-soon,
+            # so a ?connect=notion link would advertise an action that cannot
+            # connect. Name the working path instead of a dead destination.
+            return {
+                "source": src, "action": act, "requires_user": True,
+                "message": ("Notion v1 connects with an Internal Integration token: "
+                            "set NOTION_API_KEY (or the connector's api_key) and "
+                            "enable the notion entry in config/connector_manifest.yaml."),
+                "auth_url": None, "elicitation": "none",
+            }
         url = None
         try:
             from tortoise.mcp_auth import SELFHOST_ORG_ID, _current_graph_id, _current_org_id
@@ -1670,7 +1688,11 @@ def configure_workspace_source(source: str = "github",
             hosted = bool(_current_org_id.get() and _current_org_id.get() != SELFHOST_ORG_ID)
             base = build_workspace_url("data-model", graph_id=_current_graph_id.get(), hosted=hosted)
             if base:
-                url = base.rstrip("/") + f"?connect={src}"
+                # build_workspace_url already carries a query string when it
+                # encoded a graph id — a second '?' would truncate the second
+                # parameter.
+                separator = "&" if "?" in base else "?"
+                url = base.rstrip("/") + f"{separator}connect={src}"
         except Exception:
             url = None
         msg = f"Connect {src} in the workspace UI — credentials never pass through the model."
@@ -1682,7 +1704,7 @@ def configure_workspace_source(source: str = "github",
             if out["elicitation_result"].startswith("url-mode"):
                 out["elicitation"] = "url-mode"
         return out
-    return _err("configure_workspace_source: source must be github | slack | linear | drive | agent_sessions")
+    return _err("configure_workspace_source: source must be github | slack | linear | drive | notion | agent_sessions")
 
 
 async def _configure_workspace_source_async(
@@ -1701,9 +1723,19 @@ async def _configure_workspace_source_async(
         import asyncio
         return _strip_payload(await asyncio.to_thread(
             m.tortoise_graph_set_recording, recording, graph_id=graph_id))
-    out = configure_workspace_source(
-        source=source, action=action, enable=enable, recording=recording,
-        graph_id=graph_id, ctx=None, graph=graph)
+    import asyncio as _asyncio
+
+    try:
+        out = await _asyncio.to_thread(
+            configure_workspace_source,
+            source=source, action=action, enable=enable, recording=recording,
+            graph_id=graph_id, ctx=None, graph=graph)
+    except Exception as exc:
+        from tortoise.hosted_coordination import CoordinationUnavailable
+
+        if isinstance(exc, CoordinationUnavailable):
+            return _exc_err(exc)
+        raise
     if (isinstance(out, dict) and out.get("requires_user")
             and out.get("auth_url") and ctx is not None):
         out = dict(out)
@@ -2256,7 +2288,7 @@ _DEFERRED: tuple[DeferredTool, ...] = (
                           "graph": GRAPH_PROP}, ["conversation"]), capture_session),
     DeferredTool("configure_workspace_source", "workspace", "admin",
                  "Configure a workspace source or recording override (credentials never pass through the model).",
-                 _schema({"source": _enum("Source/connector.", ("github", "github_issues", "github_documents", "agent_sessions", "slack", "linear", "drive", "recording")),
+                 _schema({"source": _enum("Source/connector.", ("github", "github_issues", "github_documents", "agent_sessions", "slack", "linear", "drive", "notion", "recording")),
                           "action": _enum("Action.", ("connect", "list", "enable", "disable", "set_recording"), default="list"),
                           "enable": _b("Enable flag (legacy convenience)."),
                           "recording": _b("Set recording true/false (null clears).", nullable=True),

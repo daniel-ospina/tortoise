@@ -287,7 +287,8 @@ class TestClaudeHookTimeouts:
     # the bound this guard holds SessionStart to — the platform states no
     # ceiling there, so claiming 60 for it was a false invariant.
     MAX_TIMEOUT_S: ClassVar[dict[str, int]] = {
-        "SessionEnd": 60, "SessionStart": 600, "UserPromptSubmit": 60}
+        "SessionEnd": 60, "SessionStart": 600, "UserPromptSubmit": 60,
+        "PreCompact": 60, "PostCompact": 60}
     # #3754: what each figure above IS, quoted into the failure message — a
     # documented DEFAULT must never be reported as a ceiling (the exact
     # overclaim this guard was corrected for).
@@ -300,6 +301,10 @@ class TestClaudeHookTimeouts:
         # per-hook `timeout`, "up to 60 seconds") rather than a second,
         # invented envelope.
         "UserPromptSubmit": "the #3754 documented per-hook budget cap",
+        # #17970: PreCompact is a fast local ledger reset; the same per-hook
+        # raise cap applies and the shipped 30s budget sits comfortably below.
+        "PreCompact": "the #3754 documented per-hook budget cap",
+        "PostCompact": "the #3754 documented per-hook budget cap",
     }
     # #3754: floors that ARE measurements, asserted only where the measurement
     # exists (a real hosted run with the seam-literal settings) — never carried
@@ -344,7 +349,8 @@ class TestClaudeHookTimeouts:
     # carries only `session-turn.sh`, so the total is 1 + 2 = 3.
     SURFACES: ClassVar[dict[str, dict[str, int]]] = {
         "harnesses.js": {"SessionStart": 2, "SessionEnd": 2,
-                         "UserPromptSubmit": 3},
+                         "UserPromptSubmit": 3, "PreCompact": 1,
+                         "PostCompact": 1},
         "session-end.sh": {"SessionEnd": 1},
         "session-start.sh": {"SessionStart": 1},
     }

@@ -442,7 +442,7 @@ def test_dispose_capture_executor_shuts_down_gate_read_lane(monkeypatch) -> None
         "_INTERACTIVE_WRITE_EXECUTOR", "_SESSION_COMMIT_EXECUTOR",
         "_DOCUMENT_INGEST_EXECUTOR", "_CAPTURE_REFUSAL_EXECUTOR",
         "_CAPTURE_GATE_EXECUTOR", "_CAPTURE_GATE_READ_EXECUTOR",
-        "_CAPTURE_INTAKE_EXECUTOR",
+        "_CAPTURE_CPU_EXECUTOR", "_CAPTURE_INTAKE_EXECUTOR",
     ]
     for name in names:
         monkeypatch.setattr(ha, name, _FakeExecutor(name))

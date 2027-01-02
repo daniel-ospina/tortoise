@@ -177,7 +177,102 @@ function linkOutcomeTarget(
 
 type CallbackEnv = Env & { API_ORIGIN?: string };
 
-export const onRequestGet: PagesFunction<CallbackEnv> = async ({ request, env, waitUntil }) => {
+const SIGNUP_TELEMETRY_ATTEMPTS = 3;
+const SIGNUP_TELEMETRY_RETRY_DELAYS_MS = [100, 250];
+const MAX_RETRY_AFTER_MS = 2000;
+const SIGNUP_TELEMETRY_RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+function errorClassName(err: unknown): string {
+  const name = err && typeof err === "object" && "name" in err
+    ? (err as { name?: unknown }).name
+    : null;
+  return typeof name === "string" && name ? name : "NetworkError";
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+const SIGNUP_TELEMETRY_ATTEMPT_TIMEOUT_MS = 4000;
+
+/**
+ * Tell the hosted API to claim the one-time OAuth signup receipt (#17703).
+ *
+ * Runs inside waitUntil after the session cookie is minted, so login never waits
+ * on telemetry. Unlike a bare fetch, a transient refusal (the hosted API answers
+ * 503/504 when its control-plane seam is saturated) is retried a bounded number
+ * of times, and a final failure is logged with non-PII fields only so a dropped
+ * signup event is attributable (#18055). Never logs the bearer token or UTMs.
+ */
+async function notifyOauthSignup(
+  env: CallbackEnv,
+  accessToken: string,
+  utm: ReturnType<typeof parseUtmJson>,
+): Promise<void> {
+  if (!env.API_ORIGIN) {
+    console.warn(JSON.stringify({
+      event: "oauth_signup_telemetry",
+      outcome: "failed",
+      reason: "api_origin_missing",
+      status: null,
+      attempts: 0,
+    }));
+    return;
+  }
+  const attachUtm = !emptyUtm(utm);
+  const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
+  if (attachUtm) headers["Content-Type"] = "application/json";
+  const body = attachUtm ? JSON.stringify({ utm }) : undefined;
+  let attempts = 0;
+  let status: number | null = null;
+  let reason = "network_error";
+  for (let i = 0; i < SIGNUP_TELEMETRY_ATTEMPTS; i++) {
+    attempts += 1;
+    let delayMs = SIGNUP_TELEMETRY_RETRY_DELAYS_MS[i] ?? 250;
+    const controller = new AbortController();
+    const attemptTimer = setTimeout(
+      () => controller.abort(), SIGNUP_TELEMETRY_ATTEMPT_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${env.API_ORIGIN}/v1/onboarding/oauth-signup`, {
+        method: "POST",
+        headers,
+        ...(body === undefined ? {} : { body }),
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (res.ok) return;
+      status = res.status;
+      reason = "http_status";
+      if (!SIGNUP_TELEMETRY_RETRY_STATUSES.has(res.status)) break;
+      if (res.status === 503) {
+        const header = res.headers.get("Retry-After") ?? "";
+        const seconds = /^\d+(?:\.\d+)?$/.test(header) ? Number(header) : 0;
+        if (Number.isFinite(seconds) && seconds > 0) {
+          delayMs = Math.max(delayMs, Math.min(seconds * 1000, MAX_RETRY_AFTER_MS));
+        }
+      }
+    } catch (err) {
+      status = null;
+      reason = errorClassName(err);
+    } finally {
+      clearTimeout(attemptTimer);
+    }
+    if (i < SIGNUP_TELEMETRY_ATTEMPTS - 1) {
+      await sleep(delayMs);
+    }
+  }
+  console.warn(JSON.stringify({
+    event: "oauth_signup_telemetry",
+    outcome: "failed",
+    reason,
+    status,
+    attempts,
+    has_utm: attachUtm,
+  }));
+}
+
+export const onRequestGet: PagesFunction<CallbackEnv> = async (context) => {
+  const { request, env } = context;
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const flowCookie = readCookie(request, FLOW_COOKIE);
@@ -332,20 +427,15 @@ export const onRequestGet: PagesFunction<CallbackEnv> = async ({ request, env, w
   // Only Fly can claim the first OAuth session and enqueue the event. Never
   // forward credentials through redirects or hold up login for telemetry.
   const access = result.data.access_token;
-  if (flow.kind !== "link" && env.API_ORIGIN && typeof access === "string" && access) {
+  if (flow.kind !== "link" && typeof access === "string" && access) {
     // #17903: the bounded acquisition UTMs from the single-use flow row ride
-    // along in the POST body (never in the redirect URL). Only present when
-    // non-empty, so the no-UTM request stays byte-identical to #17703.
+    // along in the POST body (never in the redirect URL). #18055: retry
+    // transient failures and log a structured, non-PII diagnostic on a final
+    // failure so the event cannot be dropped silently. Call waitUntil through
+    // the context object (Cloudflare warns that a destructured method can lose
+    // its binding).
     const utm = parseUtmJson(flow.utm);
-    const attachUtm = !emptyUtm(utm);
-    const headers: Record<string, string> = { Authorization: `Bearer ${access}` };
-    if (attachUtm) headers["Content-Type"] = "application/json";
-    waitUntil(fetch(`${env.API_ORIGIN}/v1/onboarding/oauth-signup`, {
-      method: "POST",
-      headers,
-      ...(attachUtm ? { body: JSON.stringify({ utm }) } : {}),
-      redirect: "error",
-    }).catch(() => undefined));
+    context.waitUntil(notifyOauthSignup(env, access, utm));
   }
 
   // Honour `next` when it is a safe same-origin path; otherwise land on the

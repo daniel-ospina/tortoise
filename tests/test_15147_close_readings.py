@@ -369,9 +369,13 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
     # A HALF-written record, plus a provenance gap on the row that survived.
     _graph(sdk).query("MATCH (e:Event {eventId: $i}) DETACH DELETE e",
                       params={"i": lost["eventId"]})
-    _graph(sdk).query(
-        "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
-        params={"i": kept["eventId"]})
+
+    def unlink_source():
+        _graph(sdk).query(
+            "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
+            params={"i": kept["eventId"]})
+
+    unlink_source()
 
     completed = decision_readings.close_readings(sdk, decision_id,
                                                  if_absent=True)
@@ -380,9 +384,7 @@ def test_a_reading_whose_source_link_never_landed_is_reported_every_time(sdk):
         "the row the retry did NOT rewrite still carries its gap")
 
     # …and the fast path (nothing left to write) reports it too.
-    _graph(sdk).query(
-        "MATCH (s:Source)-[r:references]->(e:Event {eventId: $i}) DELETE r",
-        params={"i": kept["eventId"]})
+    unlink_source()
     again = decision_readings.close_readings(sdk, decision_id, if_absent=True)
     assert again["written"] == []
     assert again["reason"] == "already recorded"
@@ -804,3 +806,284 @@ def test_close_reading_sub_writes_skip_the_connection_advisory(sdk):
     finally:
         sdk._connection_report = real_report
     assert sdk_mod._composite_write_active() is False
+
+
+def test_support_drift_matches_only_affected_claim_ids(sdk):
+    from tortoise.support_drift import _decisions
+
+    graph = _graph(sdk)
+    graph.query(
+        "CREATE (d:Event {eventId:'decision', eventKind:'decision', status:'live', endedAt:'closed'}), "
+        "(o:Object {id:'option'})-[:consideredIn]->(d), "
+        "(:Subject {id:'direct'})-[:NAND]->(o), "
+        "(op:Point {is_operator:true})-[:IMPL]->(o), "
+        "(op)-[:IMPL]->(:Event {id:'input'}), "
+        "(:Object {id:'standalone-option'})-[:consideredIn]->(d), "
+        "(:Point {name:'unrelated'})-[:consideredIn]->(d)"
+    )
+    for claim_id in ("standalone-option", "option", "direct", "input"):
+        assert _decisions(graph, {claim_id}) == {"decision": "closed"}
+    assert _decisions(graph, {"unrelated"}) == {}
+
+
+def test_support_moves_preserve_selection_and_reuse_close_readings(sdk, tmp_path):
+    from tortoise import event_store
+    from tortoise.agent_permissions import agent_visibility
+    from tortoise.ep_visibility import VisibilityFrame, ep_visibility_scope
+
+    def movements():
+        return sdk.poll_events(types=["CommitmentSupportMoved"])["events"]
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Original supplier is best", "Other supplier is best")]
+    sdk._set_point_baseline(a, 1.2, 1, source="set-by-author")
+    decision = sdk._write_question(
+        ["original", "other"], [], 0, option_entities=[a, b])["decision_id"]
+    readings = _close(sdk, decision)
+    assert len(readings) == 2
+    assert movements() == []
+    cursor = sdk.poll_events()["next_cursor"]
+
+    evidence = sdk._create_point("statement", "Audit confirms other supplier qualifies")["id"]
+    sdk._set_point_baseline(evidence, 90, 1, source="set-by-author")
+    sdk._create_operator("IMPL", evidence, [b])
+    with ep_visibility_scope(agent_visibility(None, "g", "read", capabilities=["read", "write"])):
+        sdk._dream(mode="local", require_calibration=False)
+        first, = movements()
+    payload = first["payload"]
+    assert payload["id"] == decision
+    assert payload["leader_before"] == a and payload["leader_now"] == b
+    assert payload["leader_flipped"] and payload["selected"] == [a]
+    assert payload["before"][b] == readings[b]["value"]
+    assert payload["now"][b] > payload["now"][a]
+    assert payload["evidence_ids"] == [evidence]
+    assert set(payload["reading_ids"]) == {r["eventId"] for r in readings.values()}
+    assert "CommitmentSupport" not in (tmp_path / "journal.jsonl").read_text()
+
+    with ep_visibility_scope(VisibilityFrame(
+        visible_ids=frozenset({decision, a, b, evidence}),
+        all_spaces=False, allowed_space_ids=frozenset({"x"}),
+    )):
+        assert movements() == []
+    with ep_visibility_scope(VisibilityFrame(all_spaces=True, allow_raw_sources=False)):
+        assert movements() == []
+    with ep_visibility_scope({decision, a, b}):
+        assert movements() == []
+        assert sdk.poll_events(after=cursor, types=[first["type"]])["next_cursor"] == cursor
+        assert all(row["type"] != first["type"] for row in sdk.poll_events()["events"])
+
+    for _ in range(3):
+        sdk._dream(mode="full", require_calibration=False)
+    assert movements() == [first]
+    for alpha, beta in [(1, 90), (90, 1)]:
+        sdk._set_point_baseline(evidence, alpha, beta, source="set-by-author")
+        sdk._dream(mode="full", require_calibration=False)
+    rows = movements()
+    assert [r["payload"]["leader_now"] for r in rows] == [b, a, b]
+    assert len({r["event_id"] for r in rows}) == 3
+    assert rows[2]["payload"]["previous_event_id"] == rows[1]["event_id"]
+    assert sdk._rank_options(decision)["selected"] == [a]
+    assert _close(sdk, decision) == readings
+
+    # Losing the retained parent must not make a different comparison
+    # indistinguishable from the original to a consumer deduping by event ID.
+    event_store.purge_overflow(sdk._get_proj(), max_events=0)
+    sdk._set_point_baseline(evidence, 5, 1, source="set-by-author")
+    sdk._dream(mode="full", require_calibration=False)
+    after_purge, = movements()
+    assert after_purge["payload"]["previous_event_id"] is None
+    assert after_purge["payload"]["now"] != first["payload"]["now"]
+    assert after_purge["event_id"] != first["event_id"]
+
+
+def test_support_requires_comparable_scores_and_an_unrestricted_pass(sdk, monkeypatch):
+    from tortoise import support_drift
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Ship this week", "Ship next week")]
+    sdk._set_point_baseline(a, 20, 1)
+    d = sdk._write_question(["now", "later"], [], 0, option_entities=[a, b])["decision_id"]
+    evidence = sdk._create_point("statement", "Carrier has a slot next week")["id"]
+    sdk._set_point_baseline(evidence, 90, 1)
+    sdk._create_operator("IMPL", evidence, [b])
+
+    def refresh(**kwargs):
+        sdk._dream(mode="full", require_calibration=False, **kwargs)
+
+    refresh(stamp_dreamed_at=False)
+    with ep_visibility_scope({a, b, d, evidence}):
+        refresh()
+    readings = list(_close(sdk, d).values())
+    with monkeypatch.context() as patch:
+        patch.setattr(support_drift, "stored_close_readings", lambda *_: readings[:1])
+        refresh()
+    assert sdk.poll_events(types=["CommitmentSupportMoved"])["events"] == []
+
+    refresh()
+    event, = sdk.poll_events(types=["CommitmentSupportMoved"])["events"]
+    payload = event["payload"]
+    assert payload["leader_before"] == payload["leader_now"] == a
+    assert not payload["leader_flipped"] and payload["delta"][b] > 0
+
+
+def test_support_retries_when_another_movement_commits_first(sdk, monkeypatch):
+    from tortoise import event_store
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Original", "Challenger")]
+    sdk._set_point_baseline(a, 1.2, 1, source="set-by-author")
+    decision = sdk._write_question(
+        ["original", "challenger"], [], 0, option_entities=[a, b])["decision_id"]
+    _close(sdk, decision)
+    evidence = sdk._create_point("statement", "Audit supports challenger")["id"]
+    sdk._set_point_baseline(evidence, 90, 1, source="set-by-author")
+    sdk._create_operator("IMPL", evidence, [b])
+
+    append = event_store.append_event
+    inserted = False
+
+    def interleave(proj, seq, type_, payload, event_id, **kwargs):
+        nonlocal inserted
+        if type_ == "CommitmentSupportMoved" and not inserted:
+            inserted = True
+            earlier = {**payload, "now": {a: 0.4, b: 0.6}}
+            append(proj, seq, type_, earlier, event_id, **kwargs)
+            seq = event_store.next_seq(proj)
+        return append(proj, seq, type_, payload, event_id, **kwargs)
+
+    monkeypatch.setattr(event_store, "append_event", interleave)
+    sdk._dream(mode="local", require_calibration=False)
+    first, second = sdk.poll_events(types=["CommitmentSupportMoved"])["events"]
+    assert second["payload"]["previous_event_id"] == first["event_id"]
+    assert second["payload"]["before"] == first["payload"]["now"]
+    assert second["payload"]["now"][b] > first["payload"]["now"][b]
+
+
+def test_hidden_support_movement_does_not_expire_scoped_cursor(sdk, monkeypatch):
+    from tortoise import event_store
+    from tortoise.ep_visibility import ep_visibility_scope
+
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "graph")
+    monkeypatch.setattr(sdk, "_maybe_purge_events", lambda proj: None)
+    proj = sdk._get_proj()
+    decision = sdk._create_point("statement", "Visible event subject")["id"]
+    payload = {"id": decision}
+    for type_ in ("PointAdded", "PointAdded"):
+        seq = event_store.next_seq(proj)
+        event_store.append_event(proj, seq, type_, payload, f"ordinary-{seq}")
+    cursor = sdk._encode_cursor(seq - 1)
+    with ep_visibility_scope({decision}):
+        before = sdk.poll_events(after=cursor)
+        assert [row["seq"] for row in before["events"]] == [seq]
+    event_store.append_event(
+        proj, event_store.next_seq(proj), "CommitmentSupportMoved", payload, "passive",
+        ts="2000-01-01T00:00:00+00:00")
+    assert event_store.purge_expired(proj) == 1
+    with ep_visibility_scope({decision}):
+        assert sdk.poll_events(after=cursor) == before
+    event_store.append_event(
+        proj, event_store.next_seq(proj), "CommitmentSupportMoved", payload, "passive-2")
+    event_store.purge_overflow(proj, max_events=2)
+    with ep_visibility_scope({decision}):
+        assert sdk.poll_events(after=cursor) == before
+        event_store.purge_overflow(proj, max_events=0)
+        with pytest.raises(ValueError, match="cursor expired"):
+            sdk.poll_events(after=cursor)
+
+
+def test_passive_append_loss_does_not_degrade_scoped_poll(sdk, monkeypatch):
+    from tortoise import event_store
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.shared_state.events import SUPPORT_MOVED
+
+    monkeypatch.setenv("TORTOISE_RECORD_GRAPH_EVENT_MODE", "graph")
+    subject = sdk._create_point("statement", "Visible event subject")["id"]
+    proj = sdk._get_proj()
+    query = type(proj.g).query
+
+    def refuse_passive(graph, statement, *args, **kwargs):
+        if statement.endswith("RETURN e.event_id") and kwargs.get("params", {}).get("type") == SUPPORT_MOVED:
+            raise RuntimeError("passive insert refused")
+        return query(graph, statement, *args, **kwargs)
+
+    monkeypatch.setattr(type(proj.g), "query", refuse_passive)
+    try:
+        assert not event_store.append_event(
+            proj, event_store.next_seq(proj), SUPPORT_MOVED, {"id": subject}, "lost-passive")
+        with ep_visibility_scope({subject}):
+            assert any(row["payload"].get("id") == subject for row in sdk.poll_events()["events"])
+        with pytest.raises(event_store.ChangeFeedDegraded, match=SUPPORT_MOVED):
+            sdk.poll_events()
+
+        event_store.record_degraded(
+            proj, "append", "PointAdded", "lost-ordinary", RuntimeError("ordinary insert refused"))
+        event_store.record_degraded(
+            proj, "append", SUPPORT_MOVED, "lost-passive-again", RuntimeError("passive insert refused"))
+        with ep_visibility_scope({subject}):
+            with pytest.raises(event_store.ChangeFeedDegraded, match="PointAdded") as error:
+                sdk.poll_events()
+            assert SUPPORT_MOVED not in str(error.value)
+            assert "passive insert refused" not in str(error.value)
+    finally:
+        event_store.clear_degraded(proj.graph_name)
+
+
+@pytest.mark.parametrize("newer", ["new_epoch", "same_epoch", "restricted", "targeted"])
+def test_support_rejects_older_append_after_newer_no_movement(sdk, monkeypatch, newer):
+    from types import SimpleNamespace
+
+    from tortoise import event_store, support_drift
+    from tortoise.ep_visibility import ep_visibility_scope
+    from tortoise.shared_state.events import SUPPORT_MOVED
+
+    a, b = [sdk._create_point("statement", text)["id"]
+            for text in ("Original", "Challenger")]
+    sdk._set_point_baseline(a, 1.2, 1, source="set-by-author")
+    decision = sdk._write_question(
+        ["original", "challenger"], [], 0, option_entities=[a, b])["decision_id"]
+    close_scores = {option: row["value"] for option, row in _close(sdk, decision).items()}
+    evidence = sdk._create_point("statement", "Audit supports challenger")["id"]
+    sdk._set_point_baseline(evidence, 90, 1, source="set-by-author")
+    sdk._create_operator("IMPL", evidence, [b])
+
+    append = event_store.append_event
+    rank = sdk._rank_options
+    interleaved = False
+
+    def finish_newer_refresh(proj, seq, type_, payload, event_id, **kwargs):
+        nonlocal interleaved
+        if type_ == SUPPORT_MOVED and not interleaved:
+            interleaved = True
+            newer_epoch = sdk._advance_ep_version() if newer == "new_epoch" else sdk._ep_epoch()
+
+            def rank_at_close(decision_id):
+                result = rank(decision_id)
+                result["options"] = [
+                    {**row, "confidence": close_scores[row["option_id"]]}
+                    for row in result["options"]
+                ]
+                result["basis"] = {**result["basis"], "ep_version": newer_epoch}
+                return result
+
+            # An ordinary refresh can move clamped posteriors without a new
+            # epoch. Any retry of the delayed write must see the newer scores.
+            monkeypatch.setattr(sdk, "_rank_options", rank_at_close)
+            if newer == "targeted":
+                result = sdk._compute_confidence(anchors=[b], require_calibration=False)
+                assert b in result["confidences"]
+            else:
+                scope = {a, b, decision, evidence} if newer == "restricted" else None
+                with ep_visibility_scope(scope):
+                    support_drift.record_movements(
+                        sdk, SimpleNamespace(_last_belief_write_count=1, _last_run_ep_version=newer_epoch),
+                        {"affected_claims": [b]},
+                    )
+            assert sdk._ep_epoch() == newer_epoch
+            assert sdk.poll_events(types=[SUPPORT_MOVED])["events"] == []
+        return append(proj, seq, type_, payload, event_id, **kwargs)
+
+    monkeypatch.setattr(event_store, "append_event", finish_newer_refresh)
+    sdk._dream(mode="local", require_calibration=False)
+    assert interleaved
+    assert sdk.poll_events(types=[SUPPORT_MOVED])["events"] == []

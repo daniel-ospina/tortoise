@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from tests._http_fixtures import patched_tortoise_sdk
 from tests._verdict import verdict_client
+from tests.fake_control_plane import FakeControlPlane
 from tortoise.hosted_api import app
 
 
@@ -97,7 +98,7 @@ class TestGitHubCallback:
 
         # Force Supabase mode so the callback's store path is the seam we
         # can intercept (established pattern — test_abuse_integration).
-        fake_cp = object()
+        fake_cp = FakeControlPlane()
         monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
                             lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
@@ -141,7 +142,7 @@ class TestGitHubCallback:
         import tortoise.hosted_api as ha
         from tortoise.indexer.github_indexer import GitHubIndexer
 
-        fake_cp = object()
+        fake_cp = FakeControlPlane()
         monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
                             lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",
@@ -606,7 +607,7 @@ class TestGitHubDisconnect:
         the column-REVOKEd github_token_enc."""
         import tortoise.hosted_api as ha
         from tortoise.crypto import encrypt_token
-        fake_cp = object()
+        fake_cp = FakeControlPlane()
         monkeypatch.setattr("tortoise.supabase_control.is_supabase_enabled",
                             lambda: True)
         monkeypatch.setattr("tortoise.supabase_control.get_control_plane",

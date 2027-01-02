@@ -12,7 +12,7 @@ aboutObjects: tortoise
 # E2E Verification — Epic #529 (issue #968, plan Substep 7 / W3)
 
 **Machine:** macOS (cmux swarm host), python3.12 (uv), pi v0.84.1 + agent-infra mcp-client (MCP SDK 1.29.0).
-**Throwaway tenant:** `epic529-e2e-variants@premiselabs.co` via `POST https://api.premiselabs.co/v1/register` → team `8b3d7a0f41b043d5bc3a1d7f77`, key `tt_bde263cd…` (test-only; delete team after epic close).
+**Throwaway tenant:** `epic529-e2e-variants@premiselabs.co` via `POST https://api.premiselabs.co/v1/register` → team `8b3d7a0f41b043d5bc3a1d7f77`, key `tt_example…` (test-only; delete team after epic close).
 
 ## T8 — Pi variant (scope E2E-5)
 

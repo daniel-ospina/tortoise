@@ -45,7 +45,7 @@ from pathlib import Path
 import pytest
 
 from tests._provider_env import pin_provider_routing_env
-from tortoise import capture_spool
+from tortoise import capture_spool, security
 from tortoise.sdk import (
     TortoiseSDK,
     _capture_turn_role_text,
@@ -197,6 +197,67 @@ CASES: tuple[tuple[str, str, str], ...] = (
     ("password", "password", "password: " + _fill(12)),
     ("quoted_password", "password", 'password = "' + _fill(12) + ' words"'),
 )
+
+
+_HINT_CASES = (
+    *CASES,
+    *((prefix, "github_token", _synth(prefix, _fill(36)))
+      for prefix in ("gho_", "ghu_", "ghs_", "ghr_")),
+    *((prefix, "aws_access_key_id", _synth(prefix, "ABCDEFGHIJKLMNOP"))
+      for prefix in ("ASIA", "ABIA", "ACCA", "A3TA")),
+    ("tortoise_tk", "tortoise_api_key", _synth("tk_", "a1b2c3d4" * 4)),
+    ("jev_test", "jev_api_key", _synth("jv_test_", _fill(24))),
+    *((prefix, "slack_token", _synth("xox", prefix, "-", _fill(16)))
+      for prefix in "aprs"),
+    ("slack_app", "slack_token", _synth("xapp-", "1-A123-12345-", _fill(16))),
+    *((f"xoxe{sep}", "slack_token", _synth("xoxe", sep, _fill(16)))
+      for sep in ".-"),
+    *((f"{prefix}_{mode}", "stripe_secret_key", _synth(prefix, "_", mode, "_", _fill(24)))
+      for prefix in ("sk", "rk") for mode in ("live", "test", "prod")),
+    ("bare_bearer", "bearer_token", "Bearer " + _fill(32)),
+    ("bare_bearer_hex", "bearer_token", "Bearer " + "abc123-" * 4 + "abc"),
+    ("bare_bearer_unbroken", "bearer_token", "Bearer " + "g" * 24),
+    *((name, "password", name + ": " + _fill(12))
+      for name in ("passwd", "pwd")),
+    *((f"quoted_{name}", "password", f'{name} = "{_fill(12)} words"')
+      for name in ("passwd", "pwd")),
+    *((scheme, "connection_url", _synth(scheme, "://admin:", _fill(12), "@db.example"))
+      for scheme in sorted(security._CONNECTION_URL_SCHEMES)),
+)
+
+
+@pytest.mark.parametrize("case,kind,value", _HINT_CASES,
+                         ids=[case for case, _, _ in _HINT_CASES])
+def test_rule_hint_branches_redact(case, kind, value):
+    redacted, counts = redact_secrets(value)
+    assert counts == {kind: 1}, case
+    assert value not in redacted
+    assert f"[REDACTED:{kind}]" in redacted
+    assert _fill(12) not in redacted
+
+
+def test_every_secret_rule_hint_is_necessary(monkeypatch):
+    shapes = security._SECRET_SHAPES
+    hint_table = security._SECRET_RULE_HINTS
+    assert len(shapes) == len(hint_table)
+    for shape, hints in zip(shapes, hint_table, strict=True):
+        kind, _, _ = shape
+        assert hints, kind
+        with monkeypatch.context() as patch:
+            # Isolate the rule so another rule of the same kind cannot mask a miss.
+            patch.setattr(security, "_SECRET_SHAPES", (shape,))
+            patch.setattr(security, "_SECRET_RULE_HINTS", (hints,))
+            matches = [
+                value for _, sample_kind, value in _HINT_CASES
+                if sample_kind == kind and redact_secrets(value)[1] == {kind: 1}
+            ]
+            assert matches, (kind, hints)
+            for index, hint in enumerate(hints):
+                remaining = hints[:index] + hints[index + 1:]
+                # An empty tuple runs the regex unconditionally.
+                patch.setattr(security, "_SECRET_RULE_HINTS",
+                              (remaining or ("<absent test sentinel>",),))
+                assert any(redact_secrets(value)[1] == {} for value in matches), (kind, hint)
 
 
 def _keyless(monkeypatch) -> None:

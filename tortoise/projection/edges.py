@@ -3167,7 +3167,7 @@ class _EdgeHandlers:
         # itself) would address nothing and wire no edge. `url` exists on
         # `:Source` only, so no other label's target resolution widens.
         targets = self._resolve_entity(
-            target_id, by_id=True, by_eventId=True, by_url=True)
+            target_id, by_id=True, by_eventId=True, by_url=True, only_label=target_label)
         if target_label is not None:
             targets = [t for t in targets if t["label"] == target_label]
         if not sources or not targets:
