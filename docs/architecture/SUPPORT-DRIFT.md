@@ -25,7 +25,7 @@ aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence c
 > The evidence IDs identify inputs touched by the refresh, without claiming a unique cause.
 > Only unrestricted callers can poll these global comparisons. Webhooks skip them.
 > Notification policy and the Attention Stream reader remain separate work.
-
+>
 > **This document was merged as `DECISION-REVERSAL.md` on 2026-12-01, and its subject was stated wrongly.**
 > It called the phenomenon a *decision reversal*, which asserts that **the decision changed**. A decision is an
 > act by a person or an agent, taken on a date, and it never changes. What changes is **the evidence behind it**.
