@@ -1184,7 +1184,7 @@ def _expr_canonical_names(node: ast.expr | None,
         return aliases.get(node.id, frozenset({node.id}))
     if isinstance(node, ast.Attribute):
         return aliases.get(node.attr, frozenset({node.attr}))
-    if isinstance(node, ast.Tuple):
+    if isinstance(node, ast.Tuple | ast.List):
         names: set[str] = set()
         for elt in node.elts:
             names |= _expr_canonical_names(elt, aliases)
@@ -1205,7 +1205,7 @@ def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
         return (value.id not in invalid), (value.id in tuple_aliases)
     if isinstance(value, ast.Attribute):
         return (value.attr not in invalid), (value.attr in tuple_aliases)
-    if isinstance(value, ast.Tuple):
+    if isinstance(value, ast.Tuple | ast.List):
         ok = True
         for elt in value.elts:
             if isinstance(elt, ast.Tuple):
@@ -1220,61 +1220,135 @@ def _assignment_shape(value: ast.expr, aliases: _AliasMap) -> tuple[bool, bool]:
     return False, False
 
 
+
+def _expr_is_resolvable(node: ast.expr) -> bool:
+    """Does this expression have a statically nameable exception-class shape?
+
+    `Name`/`Attribute` resolve by name; a `Tuple`/`List` only resolves when
+    EVERY element does. Any other shape (`Call`, `Subscript`, `BinOp`, ...) is
+    opaque: its runtime value could be a refusal class or an ancestor, so an
+    alias bound to it must fail closed (`_REQUIRED_REFUSALS`) rather than be
+    read as an unrelated class that turns the pin off.
+    """
+    if isinstance(node, ast.Name | ast.Attribute):
+        return True
+    if isinstance(node, ast.Tuple | ast.List):
+        return all(_expr_is_resolvable(elt) for elt in node.elts)
+    return False
+
+
+def _assignment_target_names(target: ast.expr) -> list[str]:
+    """Every name an assignment target binds (`Name`, attribute attr, tuple)."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Attribute):
+        return [target.attr]
+    if isinstance(target, ast.Starred):
+        return _assignment_target_names(target.value)
+    if isinstance(target, ast.Tuple | ast.List):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_assignment_target_names(elt))
+        return names
+    return []
+
+
+def _assignment_bindings(target: ast.expr,
+                         value: ast.expr | None
+                         ) -> list[tuple[str, ast.expr | None]]:
+    """(name, value-expression) pairs an assignment binds.
+
+    A `None` value means OPAQUE (fail-closed): a starred or length-mismatched
+    unpacking binds names whose runtime value cannot be paired to an element.
+    """
+    if isinstance(target, ast.Name | ast.Attribute):
+        return [(name, value) for name in _assignment_target_names(target)]
+    if isinstance(target, ast.Tuple | ast.List):
+        if (isinstance(value, ast.Tuple | ast.List)
+                and len(target.elts) == len(value.elts)
+                and not any(isinstance(elt, ast.Starred)
+                            for elt in target.elts)):
+            pairs: list[tuple[str, ast.expr | None]] = []
+            for t, v in zip(target.elts, value.elts, strict=True):
+                pairs.extend(_assignment_bindings(t, v))
+            return pairs
+        return [(name, None) for name in _assignment_target_names(target)]
+    if isinstance(target, ast.Starred):
+        return [(name, None) for name in _assignment_target_names(target)]
+    return []
+
+
 def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
     """Local names that resolve to a refusal class, an ancestor, or a broad one.
 
     Covers `from ... import Class [as X]`, plain assignments
-    (`Refused = DirectCacheWriteRefused`, `Refused = mod.DirectCacheWriteRefused`)
-    and TUPLE aliases (`REFUSALS = (CoordinationUnavailable,
-    DirectCacheWriteRefused)` then `except REFUSALS:`) in both module-level and
-    function-local scopes; attribute references (`module.Class`) match through
-    the attribute name and the canonical class name. Aliasing an ANCESTOR or a
-    BROAD name resolves the same way, so `except E: pass` cannot hide a
-    swallowed refusal behind a rename or a shared constant. Each local name
-    maps to the SET of canonical names it resolves to (a tuple alias carries
-    more than one).
+    (`Refused = DirectCacheWriteRefused`, `Refused = mod.DirectCacheWriteRefused`),
+    TUPLE aliases (`REFUSALS = (CoordinationUnavailable,
+    DirectCacheWriteRefused)` then `except REFUSALS:`), tuple/list unpacking
+    (`COORD, DIRECT = ...`), walrus bindings, and attribute assignment targets
+    (`E.REFUSALS = ...`) in both module-level and function-local scopes;
+    attribute references (`module.Class`) match through the attribute name and
+    the canonical class name. Aliasing an ANCESTOR or a BROAD name resolves the
+    same way, so `except E: pass` cannot hide a swallowed refusal behind a
+    rename or a shared constant. An assignment whose RHS cannot be statically
+    resolved (`tuple([...])`, a call, a starred unpacking) fails CLOSED by
+    aliasing the name to `_REQUIRED_REFUSALS` — a handler naming it is at risk
+    for every refusal instead of silently unrelated. Each local name maps to
+    the SET of canonical names it resolves to (a tuple alias carries more than
+    one).
     """
     known = set(_REQUIRED_REFUSALS) | set(_BROAD_NAMES)
     for ancestors in _REFUSAL_ANCESTORS.values():
         known |= set(ancestors)
     aliases = _AliasMap({name: frozenset({name}) for name in known})
 
-    assignments: list[tuple[list[str], ast.expr]] = []
+    bindings: list[tuple[str, ast.expr | None]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name in known:
                     aliases[alias.asname or alias.name] = frozenset({alias.name})
         elif isinstance(node, ast.Assign):
-            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
-            if targets:
-                assignments.append((targets, node.value))
-        elif (isinstance(node, ast.AnnAssign)
-              and isinstance(node.target, ast.Name)
-              and node.value is not None):
-            assignments.append(([node.target.id], node.value))
+            for target in node.targets:
+                bindings.extend(_assignment_bindings(target, node.value))
+        elif isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                bindings.extend(_assignment_bindings(node.target, node.value))
+        elif isinstance(node, ast.NamedExpr):
+            bindings.extend(_assignment_bindings(node.target, node.value))
 
-    # MONOTONE fixed point: each name's canonical set only GROWS (and the
-    # shape sets only ever ADD members), so a rename cycle terminates and an
-    # assignment to a seeded class name (`Exception = RuntimeError`) cannot
-    # shrink it out of the broad/refusal/ancestor classification.
+    # MONOTONIC fixed point: each name's canonical set only GROWS (and the
+    # shape sets only ever ADD members), so a rename cycle or alternating
+    # assignments (`Refused = A; Refused = B`) terminate, and an assignment
+    # to a seeded class name (`Exception = RuntimeError`) cannot shrink it
+    # out of the broad/refusal/ancestor classification.
     changed = True
     while changed:
         changed = False
-        for targets, value in assignments:
-            resolved = frozenset(_expr_canonical_names(value, aliases) & known)
-            shape_valid, is_tuple = _assignment_shape(value, aliases)
-            for name in targets:
+        for name, value in bindings:
+            if value is None or not _expr_is_resolvable(value):
+                # Opaque binding (`tuple([...])`, a call, a starred or
+                # length-mismatched unpacking): fail CLOSED by treating the
+                # name as a catcher of every required refusal. A bare raise
+                # under it is still a real re-raise, so it stays armable.
+                resolved = frozenset(_REQUIRED_REFUSALS)
                 merged = aliases.get(name, frozenset()) | resolved
-                if merged and aliases.get(name) != merged:
+                if aliases.get(name) != merged:
                     aliases[name] = merged
                     changed = True
-                if not shape_valid and name not in aliases.invalid:
-                    aliases.invalid.add(name)
-                    changed = True
-                if is_tuple and name not in aliases.tuple_aliases:
-                    aliases.tuple_aliases.add(name)
-                    changed = True
+                continue
+            resolved = frozenset(_expr_canonical_names(value, aliases) & known)
+            shape_valid, is_tuple = _assignment_shape(value, aliases)
+            merged = aliases.get(name, frozenset()) | resolved
+            if merged and aliases.get(name) != merged:
+                aliases[name] = merged
+                changed = True
+            if not shape_valid and name not in aliases.invalid:
+                aliases.invalid.add(name)
+                changed = True
+            if is_tuple and name not in aliases.tuple_aliases:
+                aliases.tuple_aliases.add(name)
+                changed = True
     return aliases
 
 
@@ -2319,6 +2393,42 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
     assert _swallowing_write_path_handlers(nested_tuple_alias_literal)[0] == [
         "caller:6"]
 
+
+    # Alias shapes the resolver cannot name statically FAIL CLOSED instead of
+    # resolving to "unrelated class" and turning the pin off: a call RHS, a
+    # tuple-unpacking target, a walrus binding, and an attribute assignment.
+    for label, alias_src, exc_name in (
+        ("call-rhs", "REFUSALS = tuple([CoordinationUnavailable, "
+                     "DirectCacheWriteRefused])\n", "REFUSALS"),
+        ("unpack", "COORD, DIRECT = CoordinationUnavailable, "
+                   "DirectCacheWriteRefused\n", "COORD"),
+        ("walrus", "(Refused := DirectCacheWriteRefused)\n", "Refused"),
+        ("attr-assign", "E = object(); E.REFUSALS = (CoordinationUnavailable, "
+                        "DirectCacheWriteRefused)\n", "E.REFUSALS"),
+    ):
+        source = (
+            "def _run(proj, cypher): pass\n"
+            "def writer(proj):\n"
+            "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+            + alias_src +
+            "def caller(proj):\n"
+            "    try:\n"
+            "        writer(proj)\n"
+            f"    except {exc_name}:\n"
+            "        pass\n")
+        assert _swallowing_write_path_handlers(ast.parse(source))[0] == [
+            "caller:6"], label
+        # ... and a bare raise under that same opaque clause is still armed.
+        armed_source = source.replace("        pass\n", "        raise\n", 1)
+        assert _swallowing_write_path_handlers(ast.parse(armed_source))[0] == [], \
+            label
+
+    # Alternating aliases must CONVERGE (union-only fixed point); a
+    # last-write-wins loop would spin forever and hang CI instead of failing.
+    alternating = ast.parse(
+        "Refused = DirectCacheWriteRefused\n"
+        "Refused = CoordinationUnavailable\n")
+    assert _refusal_aliases(alternating)["Refused"] == _REQUIRED_REFUSALS
 
 # ── the never-raises CONTRACT statements name their one exception ──────────
 
