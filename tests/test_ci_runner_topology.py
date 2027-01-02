@@ -1539,8 +1539,27 @@ def test_an_unreadable_cap_refuses_apply_before_any_strip(tmp_path: Path, monkey
     captured = capsys.readouterr()
     assert rc == 2, (rc, captured.out, captured.err)
     assert writes == [], "an unreadable cap must refuse before any label changes"
-    assert "changed:" not in captured.out, "no success line may print when the engage is refused"
+    # Empty stdout, not merely an absent `changed:`: the dry-run heading is `would change:`, so a
+    # refusal that fell through to the normal render would still satisfy a narrower check.
+    assert captured.out == "", captured.out
     assert "not a legal" in captured.err, captured.err
+    # ⛔ LIVE-MODE, NOT FIXTURE MODE. Fixture mode takes the `--from-fixture` branch and never
+    # reaches the inventory read, so a refusal moved after the read would stay green above. This
+    # call has no fixture and no `--dry-run`: the guard must return the usage refusal BEFORE
+    # `fetch_runners` or `apply_plan` is ever reached.
+    reads: list[object] = []
+    monkeypatch.setattr(
+        topo,
+        "fetch_runners",
+        lambda repo=topo.REPO: reads.append(repo) or pytest.fail("must not read the pool"),
+    )
+    rc_live = topo.main(["apply", "--strip-non-x64"])
+    captured_live = capsys.readouterr()
+    assert rc_live == 2, (rc_live, captured_live.out, captured_live.err)
+    assert reads == [], "an unreadable cap must refuse before any inventory read"
+    assert writes == [], "an unreadable cap must refuse before any label changes"
+    assert captured_live.out == "", captured_live.out
+    assert "not a legal" in captured_live.err, captured_live.err
     # The pure plan carries the same contract, including the ARM64 carriers this fixture has.
     pending = topo.plan(measured(), engage=True, strip_non_x64=True, arm_cap=None)
     assert pending.armed == [] and pending.changes == {}, (
@@ -1555,7 +1574,6 @@ def test_an_unreadable_cap_refuses_apply_before_any_strip(tmp_path: Path, monkey
     #     (`arm_ids … off` ignores the cap);
     #   • a NUMERIC 0 cap is not `None`: `main` refuses an engaging `apply` at 0 before any write,
     #     but `plan` still renders the topology it would reconcile.
-    foreign = _x64_pool([(1, "vm-9")], carriers={"vm-9"})
     foreign = [
         topo.parse_runner(
             _runner(1, "vm-9", ["self-hosted", "Linux", "ARM64", "self-hosted-arm64",
@@ -1587,7 +1605,6 @@ def test_an_unreadable_cap_refuses_apply_before_any_strip(tmp_path: Path, monkey
     )
     assert disarm.returncode == 0, (disarm.returncode, disarm.stdout, disarm.stderr)
     assert "would change: 3" in disarm.stdout, disarm.stdout
-
 
 
 def test_a_zero_cap_is_a_disarmed_gate_and_apply_refuses(tmp_path: Path):
