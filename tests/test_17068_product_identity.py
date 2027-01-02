@@ -109,19 +109,32 @@ def test_document_policy_names_value_proposition_product_boundary_and_ownership(
         v2.build_master_list(), extract_mode="document", session_date="2026-12-22"
     )
     assert "VALUE PROPOSITIONS" in prompt
-    without_product = v2.build_master_list()
-    for kind in ("product-strategy:product", "product-strategy:valueProposition"):
-        without_product["pack_kinds"].pop(kind, None)
-    verbose_without = v2.render_s2_prompt(
-        without_product, extract_mode="document", core_only=False
-    )
-    assert "PRODUCT IDENTITY & COMMERCIAL TERMS" not in verbose_without
-    assert "VALUE PROPOSITIONS" not in verbose_without
+    # The gate requires BOTH kinds: dropping either half must omit the block.
+    for drop in (
+        ("product-strategy:product",),
+        ("product-strategy:valueProposition",),
+        ("product-strategy:product", "product-strategy:valueProposition"),
+    ):
+        partial = v2.build_master_list()
+        for kind in drop:
+            partial["pack_kinds"].pop(kind, None)
+        rendered = v2.render_s2_prompt(
+            partial, extract_mode="document", core_only=False
+        )
+        assert "PRODUCT IDENTITY & COMMERCIAL TERMS" not in rendered, drop
+        assert "VALUE PROPOSITIONS" not in rendered, drop
     monkeypatch.setenv("TORTOISE_EXTRACTOR_PROMPT", "compact")
     for story, expected in [("product roadmap", True), ("tranche", False)]:
         compact = v2.render_s2_prompt(story=story, core_only=False, extract_mode="document")
         assert ("PRODUCT IDENTITY & COMMERCIAL TERMS" in compact) is expected
         assert ("VALUE PROPOSITIONS" in compact) is expected
+    partial_compact = v2.build_master_list()
+    partial_compact["pack_kinds"].pop("product-strategy:product", None)
+    compact_partial = v2.render_s2_prompt(
+        partial_compact, story="product roadmap", core_only=False, extract_mode="document"
+    )
+    assert "PRODUCT IDENTITY & COMMERCIAL TERMS" not in compact_partial
+    assert "VALUE PROPOSITIONS" not in compact_partial
     core_policy = v2._document_extraction_policy(core_only=True)
     assert "product-strategy:" not in core_policy
     assert "PRODUCT IDENTITY" not in core_policy
