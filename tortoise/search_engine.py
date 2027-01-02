@@ -4380,9 +4380,11 @@ def run_bm25_query(
     elif entity_type == "source":
         where.append("n.documentKind IS NULL")
     params: dict[str, Any] = {"cap": int(corpus_cap) + 1}
-    if entity_type == "source" and (source_kinds or source_kind_concept_ids):
+    if entity_type in ("source", "document") and (source_kinds or source_kind_concept_ids):
         # A rejected sibling must affect neither BM25 statistics nor the URL window.
-        where.append("(n.sourceKind IN $kinds OR n.kindConceptId IN $kind_concept_ids)")
+        kind_field = _FTS_KIND_FIELDS[entity_type]
+        kcid_field = "genreConceptId" if entity_type == "document" else "kindConceptId"
+        where.append(f"(n.{kind_field} IN $kinds OR n.{kcid_field} IN $kind_concept_ids)")
         params["kinds"] = list(source_kinds or ())
         params["kind_concept_ids"] = list(source_kind_concept_ids or ())
     if label == "Point":
