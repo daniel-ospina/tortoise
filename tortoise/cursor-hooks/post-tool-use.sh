@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 14
+# tortoise-hook-version: 15
 # Tortoise mid-turn memory injection for Cursor — postToolUse hook (#8109).
 #
 # Verified against cursor.com/docs/agent/hooks:

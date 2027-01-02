@@ -68,6 +68,7 @@ from tortoise import (
 from tortoise import embed_metering as _embed_metering  # #4488 encode measurement
 from tortoise import ep_visibility as _ep
 from tortoise import extraction_checkpoint as _checkpoint
+from tortoise import hosted_coordination as _coordination  # #17954 shared HA state
 from tortoise import mcp_auth as _mcp_auth
 from tortoise import monitoring as _monitoring  # #2924: call-time bound read
 
@@ -4455,6 +4456,7 @@ def _memory_consolidation_sweep_pass() -> dict:
                 raise ValueError("unresolved default graph for consolidation")
             sdk = _org_sdk_from_name(org_id, moved)
             _bind_default_graph_record_tenant(sdk, org_id, default_graph_id=tenant)
+            _coordination.check_lease()
             res = run_consolidation_cycle(sdk)
             failed = (res.get("reconciliation") or {}).get("failed_legs")
             if failed:
@@ -4462,6 +4464,8 @@ def _memory_consolidation_sweep_pass() -> dict:
                 _logger.warning("record reconciliation incomplete (%d failed leg(s))", len(failed))
             summary["proposals_written"] += int(res.get("proposals_written", 0))
             summary["clarify_queued"] += int(res.get("clarify_queued", 0))
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as exc:
             summary["errors"] += 1
             _logger.warning(
@@ -4487,7 +4491,13 @@ async def _memory_consolidation_sweep_loop(interval: float) -> None:
     from tortoise.supabase_control import is_supabase_enabled as _sched_enabled
 
     if _sched_enabled():
-        from tortoise.consolidation_scheduler import run_due_sweep, sweep_loop
+        from tortoise.consolidation_scheduler import (
+            poll_interval_s,
+            run_due_sweep,
+            sweep_loop,
+        )
+
+        _poll_interval = poll_interval_s(int(interval))
 
         async def _step() -> None:
             await _guarded_step(
@@ -4497,9 +4507,11 @@ async def _memory_consolidation_sweep_loop(interval: float) -> None:
                     run_due_sweep,
                     name="tortoise-memory-consolidation-sweep",
                 ),
+                lease_ttl_s=_poll_interval,
             )
 
-        await sweep_loop(interval, run_pass=_step)
+        await sweep_loop(interval, run_pass=_step,
+                         poll_seconds=_poll_interval)
         return
     while True:
         await asyncio.sleep(interval)
@@ -4510,6 +4522,7 @@ async def _memory_consolidation_sweep_loop(interval: float) -> None:
                 _memory_consolidation_sweep_pass,
                 name="tortoise-boot-sweep",
             ),
+            lease_ttl_s=interval,
         )
 
 
@@ -7503,8 +7516,12 @@ def _sweep_events() -> None:
             try:
                 sdk = _org_sdk(org["org_id"], namespace=org.get("graph_name"))
                 proj = sdk._get_proj()
+                _coordination.check_lease()
                 purge_expired(proj, retention_days=days)
+                _coordination.check_lease()
                 purge_overflow(proj, max_events=cap)
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception as exc:
                 # #3007: WARNING, not debug. A per-team retention failure was
                 # invisible here (this is the hosted sweeper), so a silently
@@ -7515,6 +7532,8 @@ def _sweep_events() -> None:
                     "event retention sweep skipped for %s: %s",
                     org.get("org_id"), exc,
                 )
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("event retention sweep failed: %s", exc)
 
@@ -7533,6 +7552,8 @@ def _sweep_telemetry_streams() -> None:
                 _logger.info("telemetry stream sweep: %s", summary)
         finally:
             sdk.close()
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("telemetry stream sweep failed: %s", exc)
 
@@ -7544,7 +7565,8 @@ async def _telemetry_stream_sweep_loop(interval: float) -> None:
         await _guarded_step(
             "telemetry stream sweep",
             functools.partial(run_on_daemon_worker, _sweep_telemetry_streams,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
 
 
 def _sweep_oauth_retention() -> None:
@@ -7573,6 +7595,8 @@ def _sweep_oauth_retention() -> None:
         if total:
             _logger.info("oauth retention swept %s eligible row(s): %s",
                          total, counts)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a GC sweep must never crash the loop
         _logger.warning("oauth retention sweep failed: %s", exc)
 
@@ -7615,6 +7639,8 @@ def _sweep_invite_ghosts() -> None:
             _logger.info("invite ghost sweep deleted %s terminal placeholder "
                          "row(s) of %s examined",
                          result["deleted"], result.get("found"))
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a GC sweep must never crash the runner
         _logger.warning("invite ghost sweep failed: %s", exc)
 
@@ -7664,6 +7690,8 @@ def _sweep_expired_invitations() -> None:
             _logger.info(
                 "expired invitation sweep flipped %s stale pending row(s) to "
                 "'expired'", swept)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a GC sweep must never crash the runner
         _logger.warning("expired invitation sweep failed: %s", exc)
 
@@ -7723,6 +7751,8 @@ def _reconcile_metering_periods() -> None:
                 "period anchor for %s org(s) — their increments are dropped "
                 "and the cohort cap is unenforceable until an authoritative "
                 "write supplies one: %s", len(unusable), unusable)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # a reconciliation sweep must never crash the loop
         _logger.warning("metering period reconciliation failed: %s", exc)
 
@@ -7742,6 +7772,8 @@ def _measured_write_ops_basis(orgs: list[str]) -> dict[str, int] | None:
     for org_id in orgs:
         try:
             basis[org_id] = measure_write_ops(org_id)
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as exc:  # noqa: BLE001, RUF100 — unreadable basis is a state, not a crash
             _logger.warning(
                 "cost allocation basis unreadable for org %s (%s) — proportional "
@@ -7782,11 +7814,19 @@ async def _refresh_cost_allocation() -> None:
         await run_on_daemon_worker(_run, name="tortoise-cost-allocation")
     except asyncio.CancelledError:
         raise
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:  # noqa: BLE001, RUF100 — must never kill the retention loop
         _logger.warning("cost allocation refresh failed: %s", exc)
 
 
-async def _guarded_step(label: str, step) -> None:
+_DAEMON_STEP_IN_FLIGHT: set[str] = set()
+_DAEMON_STEP_IN_FLIGHT_GUARD = threading.Lock()
+
+
+async def _guarded_step(label: str, step, *,
+                        lease_ttl_s: float | None = None,
+                        lease_key: str | None = None) -> None:
     """#5381: await ONE background step so its failure cannot kill its runner.
 
     ``step`` is a zero-arg callable returning an awaitable, so the awaitable is
@@ -7798,13 +7838,45 @@ async def _guarded_step(label: str, step) -> None:
     obligation is per-caller: every step added to the loop must remember to
     swallow its own exceptions, and the one that forgets ends event retention
     AND the deleted-team purge for the life of the process.
+
+    #17954: on a deployment with more than one Fly machine (or worker) each
+    periodic step takes a SHARED lease named after its label first, so only one
+    instance runs it. The lease is intentionally left to expire after
+    ``lease_ttl_s`` (the loop interval), which is what lets another machine take
+    over the next pass if this one dies. Registry/embedded deployments have no
+    shared control plane and run every step locally, unchanged.
     """
+    lease_key = lease_key or f"daemon_step:{label}"
+    # Same-process exclusion per lease key: the cross-machine owner token is
+    # process-stable so consecutive passes renew it, which would let a boot
+    # pass and a periodic pass in ONE process both acquire concurrently.
+    with _DAEMON_STEP_IN_FLIGHT_GUARD:
+        if lease_key in _DAEMON_STEP_IN_FLIGHT:
+            return
+        _DAEMON_STEP_IN_FLIGHT.add(lease_key)
     try:
+        if _coordination.shared_armed():
+            ttl = 300.0 if lease_ttl_s is None else max(1.0, float(lease_ttl_s))
+            started = time.monotonic()
+            try:
+                owned = await _coordination.try_daemon_lease(lease_key, ttl_s=ttl)
+            except _coordination.CoordinationUnavailable:
+                # Preserve initial outage policy. Once acquired, loss always
+                # aborts this pass, including workers still running off-loop.
+                _logger.warning("%s: shared daemon lease unavailable — running without "
+                                "cross-machine coordination", label, exc_info=True)
+            else:
+                if owned:
+                    await _coordination.run_leased_step(lease_key, ttl, started, step)
+                return
         await step()
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # never fatal to the runner
+    except Exception as exc:
         _logger.warning("%s failed: %s", label, exc)
+    finally:
+        with _DAEMON_STEP_IN_FLIGHT_GUARD:
+            _DAEMON_STEP_IN_FLIGHT.discard(lease_key)
 
 
 async def _event_retention_loop(interval: float) -> None:
@@ -7827,31 +7899,36 @@ async def _event_retention_loop(interval: float) -> None:
         await _guarded_step(
             "event retention sweep",
             functools.partial(run_on_daemon_worker, _sweep_events,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
         # #302: hard-delete past grace (sync DB work off the loop)
         await _guarded_step(
             "deleted-team purge",
             functools.partial(run_on_daemon_worker, _purge_deleted_orgs,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
         # #4029: erase accounts past the stored grace (same sweep cadence; sync
         # DB/auth work off the loop). The boot path above runs the same step
         # under the same label, so the two cannot drift apart.
         await _guarded_step(
             "deleted-account purge",
             functools.partial(run_on_daemon_worker, _purge_deleted_accounts,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
         # #3036: GC dead OAuth rows (sync DB work off the loop)
         await _guarded_step(
             "oauth retention",
             functools.partial(run_on_daemon_worker, _sweep_oauth_retention,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
         # #1890: the terminal-state invite-ghost sweep (#1908) was reachable
         # only from a graph-script an operator ran by hand, so a ghost left by
         # an invite that expired AFTER that one-off backfill never went away.
         await _guarded_step(
             "invite ghost sweep",
             functools.partial(run_on_daemon_worker, _sweep_invite_ghosts,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
         # #8089: the Supabase lane's clock-expiry had no materialising caller at
         # all — a partial unique index cannot say `expires_at > now()`, so an
         # expired invite sat at status='pending' and 409'd every re-invite
@@ -7860,19 +7937,22 @@ async def _event_retention_loop(interval: float) -> None:
         await _guarded_step(
             "expired invitation sweep",
             functools.partial(run_on_daemon_worker, _sweep_expired_invitations,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
         # #4241: repair subscription orgs whose period anchor is unusable.
         # Before this, the idempotent repair had exactly one caller — its own
         # migration — so an org broken after that deploy never healed.
         await _guarded_step(
             "metering period reconciliation",
             functools.partial(run_on_daemon_worker, _reconcile_metering_periods,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=interval)
         # #4493: allocated fixed/shared SaaS cost per org — the production write
         # path for tortoise_team_cost_cents. It already swallows internally (see
         # _refresh_cost_allocation); the guard is what makes that belt-and-braces
         # rather than the single thing keeping the loop alive.
-        await _guarded_step("cost allocation refresh", _refresh_cost_allocation)
+        await _guarded_step("cost allocation refresh",
+                            _refresh_cost_allocation, lease_ttl_s=interval)
 
 
 async def _run_boot_sweeps() -> None:
@@ -7924,7 +8004,10 @@ async def _run_boot_sweeps() -> None:
         await _guarded_step(
             f"boot {label} sweep",
             functools.partial(run_on_daemon_worker, fn,
-                              name="tortoise-boot-sweep"))
+                              name="tortoise-boot-sweep"),
+            lease_ttl_s=300.0,
+            lease_key="daemon_step:"
+            + ("event retention sweep" if label == "event retention" else label))
 
 
 #: Task attributes armed across the lifespan that a re-entry or shutdown must
@@ -9322,7 +9405,26 @@ async def _lifespan(app):
                         simulate_enabled=cfg.simulate_enabled,
                         kill_switch_off=lambda: _backup_config_safe() is None,
                     )
-                    _WATCHER = WatcherThread(watcher, interval_seconds=cfg.watcher_poll_seconds)
+                    _poll_gate = None
+                    _poll_after = None
+                    if _coordination.shared_armed():
+                        # #17954: one machine polls per interval. The owner is
+                        # stable per process so this machine's next poll renews
+                        # the lease; a renewal heartbeat keeps it alive while a
+                        # slow poll runs; the clean shutdown path releases it.
+                        lease = _coordination.WatcherLease(
+                            "daemon_step:backup watcher poll",
+                            max(60.0, float(cfg.watcher_poll_seconds) + 60.0))
+                        _poll_gate = lease.before
+                        _poll_after = lease.after
+                    _WATCHER = WatcherThread(
+                        watcher, interval_seconds=cfg.watcher_poll_seconds)
+                    _set_poll_gate = getattr(_WATCHER, "set_poll_gate", None)
+                    if _poll_gate is not None and callable(_set_poll_gate):
+                        _set_poll_gate(_poll_gate)
+                    _set_poll_after = getattr(_WATCHER, "set_poll_after", None)
+                    if _poll_after is not None and callable(_set_poll_after):
+                        _set_poll_after(_poll_after)
                     _WATCHER.start()
                     if not is_supabase_enabled():
                         try:
@@ -9570,6 +9672,19 @@ async def _lifespan(app):
                 # than once in a process (this repo's own suite does), and shutting a
                 # process-global singleton down from a lifespan poisons every later
                 # `submit()` with "cannot schedule new futures after shutdown".
+                _watcher_still_polling = False
+                with suppress(Exception):
+                    _watcher = _WATCHER
+                    if _watcher is not None:
+                        _watcher.stop()
+                        _polling_probe = getattr(_watcher, "is_polling", None)
+                        _watcher_still_polling = bool(
+                            callable(_polling_probe) and _polling_probe())
+                if (_coordination.shared_armed()
+                        and not _watcher_still_polling):
+                    with suppress(Exception):
+                        _coordination.release_daemon_lease_sync(
+                            "daemon_step:backup watcher poll")
                 with suppress(Exception):
                     await _stop_liveness(app)
                 # #10893/#14280: drain THIS loop's remaining capture work AND detached
@@ -10766,6 +10881,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 gid = default_graph_id_for(get_control_plane(), org_id)
                 if gid:
                     resolved = (org_id, gid)
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as e:
             # Re-raise an overload: the graph loop's due-read arm below notes it
             # ONCE and aborts the whole enumeration. Swallowing it here let the
@@ -10782,6 +10899,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
     try:
         try:
             existing = set(db.list_graphs() or [])
+        except _coordination.CoordinationUnavailable:
+            raise
         except Exception as e:
             if _note_webhook_overload(e, _log, "graph list probe"):
                 return []
@@ -10810,6 +10929,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 continue
             try:
                 graphs = _sweep_graph_list(source, org_id)
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception as e:
                 if _note_webhook_overload(e, _log, f"graph list {org_id}"):
                     return []
@@ -10849,6 +10970,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                         tenant = None
                     due = _webhook_delivery.due_subscription_count(
                         db.select_graph(gname), tenant=tenant)
+                except _coordination.CoordinationUnavailable:
+                    raise
                 except Exception as e:
                     if _note_webhook_overload(e, _log, f"due read {gname}"):
                         return []
@@ -10923,6 +11046,8 @@ async def _webhook_retry_sweep_pass() -> dict:
             _webhook_retry_targets, name="tortoise-webhook-sweep-enum")
     except asyncio.CancelledError:
         raise
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as e:
         if _note_webhook_overload(e, _log, "enumeration"):
             return summary
@@ -10947,6 +11072,8 @@ async def _webhook_retry_sweep_pass() -> dict:
                                        target.get("graph_id"),
                                        target.get("record_tenant"))
         except asyncio.CancelledError:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception as e:
             # Per-graph isolation: one unreadable graph must not cost the pass
@@ -10985,7 +11112,8 @@ async def _webhook_retry_sweep_loop(interval: float) -> None:
     """
     while True:
         await asyncio.sleep(interval)
-        await _guarded_step("webhook retry sweep", _webhook_retry_sweep_pass)
+        await _guarded_step("webhook retry sweep", _webhook_retry_sweep_pass,
+                            lease_ttl_s=interval)
 
 
 # ── #17544 (AD6c): the periodic stale-first persisted dirty-root recovery ──
@@ -11198,6 +11326,7 @@ async def _dream_recovery_sweep_pass() -> dict:
                 if not sdk._recovery_roots:
                     return {"mode": "stale-first", "converged": True,
                             "affected_claims": [], "skipped": True}
+                _coordination.check_lease()
                 result = sdk._dream(mode="stale-first")
                 _precompute_why_blocks(sdk, result)
                 return result
@@ -11205,6 +11334,8 @@ async def _dream_recovery_sweep_pass() -> dict:
         try:
             result = await _run_dream_on_pool(_drain, _open_sdk)
         except asyncio.CancelledError:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception:  # noqa: BLE001, RUF100
             _log.warning("dream recovery sweep: refresh failed")
@@ -11228,7 +11359,8 @@ async def _dream_recovery_sweep_loop(interval: float) -> None:
     while True:
         await asyncio.sleep(interval)
         await _guarded_step("dream recovery sweep",
-                            _dream_recovery_sweep_pass)
+                            _dream_recovery_sweep_pass,
+                            lease_ttl_s=interval)
 
 
 # ── #13998: the scheduled capacity-notice pass ──────────────────────────────
@@ -11318,7 +11450,8 @@ async def _capacity_notice_sweep_loop(interval: float,
     if first_delay > 0:
         await asyncio.sleep(first_delay)
     while True:
-        await _guarded_step("capacity notice sweep", _capacity_notice_sweep_pass)
+        await _guarded_step("capacity notice sweep", _capacity_notice_sweep_pass,
+                            lease_ttl_s=interval)
         await asyncio.sleep(interval)
 
 
@@ -21792,6 +21925,22 @@ def _control_plane_unavailable(*, retry_after: bool = False) -> HTTPException:
     )
 
 
+@app.exception_handler(_coordination.CoordinationUnavailable)
+async def _coordination_unavailable_handler(
+        request: Request, exc: _coordination.CoordinationUnavailable):
+    """Map a lost shared lock / coordination store to the existing 503.
+
+    #17954: request paths that take a cross-machine lock must fail closed with
+    the same retryable 503 the mint/claim paths already use, not a bare 500.
+    """
+    http_exc = _control_plane_unavailable(retry_after=True)
+    return JSONResponse(
+        status_code=http_exc.status_code,
+        content={"detail": http_exc.detail},
+        headers=http_exc.headers,
+    )
+
+
 class _OffloadRefused:
     """Sentinel for a REFUSED best-effort offload (#4456).
 
@@ -24421,7 +24570,8 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
     if _credential_is_agent(org) and not org.get("graph_id"):
         try:
             await run_control_plane_call(
-                _monitoring.confine_context(lambda: _maybe_file_harness_connected(org["org_id"])),
+                _monitoring.confine_context(
+                    functools.partial(_maybe_file_harness_connected, org["org_id"])),
                 op="write.create_point.onboarding", pool="write-cleanup",
                 timeout=write_offload_timeout_s())
         except Exception as exc:  # fail-open post-commit bookkeeping (#3670)
@@ -44340,12 +44490,19 @@ async def list_my_orgs(user: dict = Depends(get_current_user)):  # noqa: B008
 _ORG_CREATE_LOCKS: dict[str, asyncio.Lock] = {}
 
 
-def _org_create_lock(user_id: str) -> asyncio.Lock:
+def _org_create_lock(user_id: str) -> Any:
     """Return the per-user serialization lock for org/membership provision.
 
     Same user → same lock (concurrent check+provision calls serialize);
     different users → different locks (no cross-tenant blocking).
+
+    #17954: with a shared control plane armed this is a cross-machine lease
+    lock, so two Fly machines cannot both pass the read-then-write entitlement
+    gate. Registry/selfhost keeps the in-process `asyncio.Lock`.
     """
+    if _coordination.shared_armed():
+        return _coordination.SharedLock(
+            f"org_create:{user_id}", ttl_s=180.0, wait_s=30.0)
     lock = _ORG_CREATE_LOCKS.get(user_id)
     if lock is None:
         lock = _ORG_CREATE_LOCKS.setdefault(user_id, asyncio.Lock())
@@ -44360,6 +44517,8 @@ _ORG_CLAIM_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def _claim_org_lock(org_id: str) -> asyncio.Lock:
+    # Registry-lane only (the Supabase claim path has its own atomic RPC); the
+    # per-process lock is correct for the selfhost shape it serves.
     lock = _ORG_CLAIM_LOCKS.get(org_id)
     if lock is None:
         lock = _ORG_CLAIM_LOCKS.setdefault(org_id, asyncio.Lock())
@@ -45211,7 +45370,13 @@ _PROVISION_LOCKS: dict[str, asyncio.Lock] = {}
 _PROVISION_LOCKS_GUARD = threading.Lock()
 
 
-def _provision_lock(org_id: str) -> asyncio.Lock:
+def _provision_lock(org_id: str) -> Any:
+    if _coordination.shared_armed():
+        # Provisioning includes the record-cursor provisioning hook (bounded
+        # statement timeouts, potentially many post-commit SKOS statements),
+        # so the shared lease TTL is generous; a crashed holder still expires.
+        return _coordination.SharedLock(
+            f"provision:{org_id}", ttl_s=300.0, wait_s=30.0)
     with _PROVISION_LOCKS_GUARD:
         lock = _PROVISION_LOCKS.get(org_id)
         if lock is None:
@@ -50023,13 +50188,17 @@ _INVITE_ORG_LOCKS: dict[str, asyncio.Lock] = {}
 _INVITE_ORG_LOCKS_GUARD = threading.Lock()
 
 
-def _invite_org_lock(org_id: str) -> asyncio.Lock:
+def _invite_org_lock(org_id: str) -> Any:
     """Memoized per-org lock (bounded by org count, not request volume).
 
     The guard covers the dict read-modify-write across threads: FastAPI may
     import/construct the app from any thread, and asyncio.Lock() in 3.10+ is
-    loop-agnostic at construction (binds on first use).
+    loop-agnostic at construction (binds on first use). #17954: shared across
+    machines when the control plane is armed.
     """
+    if _coordination.shared_armed():
+        return _coordination.SharedLock(
+            f"invite_org:{org_id}", ttl_s=120.0, wait_s=30.0)
     with _INVITE_ORG_LOCKS_GUARD:
         lock = _INVITE_ORG_LOCKS.get(org_id)
         if lock is None:
@@ -50142,6 +50311,8 @@ async def invite_to_org(body: dict, request: Request = None,
         except InvitationError as e:
             raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception:
             # Fail-closed (#851): a control-plane error is a 500 — never a
@@ -50510,6 +50681,8 @@ async def accept_invite(body: dict, request: Request,
         except InvitationError as e:
             raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception:
             # Fail-closed (#851): a control-plane error is a 500 — never a
@@ -51843,6 +52016,8 @@ async def rescind_invite(invitation_id: str, org_id: str,
         except InvitationError as e:
             raise HTTPException(status_code=e.status, detail=e.detail)  # noqa: B904
         except HTTPException:
+            raise
+        except _coordination.CoordinationUnavailable:
             raise
         except Exception:
             # Fail-closed (#851): a control-plane error is a 500 — never a
@@ -55972,14 +56147,19 @@ def _purge_deleted_orgs_locked() -> None:
                         # the row cascade that erases the gids — that is how
                         # every `tenant_<gid>` credential of an org came to be
                         # orphaned with no #926 retry.
+                        _coordination.check_lease()
                         if not _drop_org_acl_users(org_id):
                             raise _acl_enumeration_refusal(org_id)
+                        _coordination.check_lease()
                         _drop_org_graphs_strict(org_id, row.get("graph_name"))
+                    _coordination.check_lease()
                     purge_org_control_plane(cp, org_id)
                     _audit_logger.append(
                         org_id, None, "team_delete_purged",
                         resource_type="team", resource_id=org_id,
                     )
+                except _coordination.CoordinationUnavailable:
+                    raise
                 except Exception:
                     _logger.warning("team purge failed for %s", org_id,
                                     exc_info=True)
@@ -56000,9 +56180,13 @@ def _purge_deleted_orgs_locked() -> None:
                     org_id, None, "team_delete_purged",
                     resource_type="team", resource_id=org_id,
                 )
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception:
                 _logger.warning("team purge failed for %s", org_id,
                                 exc_info=True)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("deleted-team purge sweep failed: %s", exc)
 
@@ -56125,7 +56309,7 @@ def _purge_deleted_accounts() -> None:
                     org_grace = (float(row.get("grace_hours"))
                                  if row.get("grace_hours") is not None
                                  else env_grace)
-                except Exception:
+                except (TypeError, ValueError):
                     org_grace = env_grace
                 cascade_now = now_dt.isoformat()
                 # Claim BEFORE the access-kill, exactly as the endpoint does.
@@ -56158,6 +56342,7 @@ def _purge_deleted_accounts() -> None:
                     claimed_ids,
                     sole_owned_org_ids(cp, user_id))
                 for org_id in purge_org_ids:
+                    _coordination.check_lease()
                     claim_account_deletion_org(cp, user_id, org_id)
                     _cascade_soft_delete_org_sync(org_id, cascade_now, org_grace)
                 if unstamped:
@@ -56170,6 +56355,7 @@ def _purge_deleted_accounts() -> None:
                     stamp_account_deletion(cp, user_id, cascade_now,
                                            grace_hours=org_grace)
                     continue
+                _coordination.check_lease()
                 status = _supabase_admin_delete_user(user_id)
                 # Fail-closed: a successful erasure is EXACTLY 200/204 (the
                 # auth user was deleted) or 404 (already gone — idempotent).
@@ -56186,9 +56372,13 @@ def _purge_deleted_accounts() -> None:
                     "", user_id, "account_delete_purged",
                     resource_type="account", resource_id=user_id,
                 )
+            except _coordination.CoordinationUnavailable:
+                raise
             except Exception:
                 _logger.warning("account purge failed for %s", user_id,
                                 exc_info=True)
+    except _coordination.CoordinationUnavailable:
+        raise
     except Exception as exc:
         _logger.warning("deleted-account purge sweep failed: %s", exc)
 
@@ -65523,9 +65713,52 @@ _GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 _GITHUB_API = "https://api.github.com"
 _GITHUB_STATE_TTL_S = 600  # 10 min
 _GITHUB_STATES = {}  # state -> {org_id, org, created_at}[, connector_source_type]
-# NOTE (P1): in-memory — single-worker only (hosted_api runs 1 uvicorn worker
-# on Fly, consistent with the auth cache, rate limiter, and _INDEX_JOBS).
-# Multi-worker would need a shared store (Redis/FalkorDB) for CSRF state.
+# #17954: in-memory is the fallback for deployments WITHOUT a shared control
+# plane (registry/selfhost/tests). On the hosted deployment the state lives in
+# the shared control-plane KV so an OAuth callback landing on another Fly
+# machine (or worker) still finds the state it is validating.
+_GITHUB_STATE_SCOPE = "hosted:github_oauth_state"
+
+
+def _github_oauth_state_ttl_s() -> float:
+    return float(_GITHUB_STATE_TTL_S) + 300.0
+
+
+def _store_github_oauth_state_sync(state: str, payload: dict) -> None:
+    """Synchronous store for sync callers (e.g. the MCP github-connect tool)."""
+    if _coordination.shared_armed():
+        _coordination.kv_put_sync(
+            _GITHUB_STATE_SCOPE, state, payload,
+            ttl_s=_github_oauth_state_ttl_s())
+        return
+    _GITHUB_STATES[state] = payload
+
+
+async def _store_github_oauth_state(state: str, payload: dict) -> None:
+    """Store one CSRF state (cross-machine when the control plane is armed)."""
+    if _coordination.shared_armed():
+        await _coordination.kv_put(
+            _GITHUB_STATE_SCOPE, state, payload,
+            ttl_s=_github_oauth_state_ttl_s())
+        return
+    _GITHUB_STATES[state] = payload
+
+
+async def _consume_github_oauth_state(state: str | None) -> dict | None:
+    """Pop one CSRF state exactly once — shared store when armed, else local.
+
+    The local dict is consulted first so the in-process fallback and tests that
+    seed `_GITHUB_STATES` directly keep working unchanged.
+    """
+    if not state:
+        return None
+    local = _GITHUB_STATES.pop(state, None)
+    if local is not None:
+        return local
+    if _coordination.shared_armed():
+        value = await _coordination.kv_consume(_GITHUB_STATE_SCOPE, state)
+        return value if isinstance(value, dict) else None
+    return None
 
 
 class GitHubConnectRequest(BaseModel):
@@ -65753,11 +65986,11 @@ async def github_connect(body: GitHubConnectRequest | None = None,
     # collided with it — the local is now `gh_org` and `org` stays the dict.
     gh_org = (body.org if body else None)
     state = secrets.token_urlsafe(24)
-    _GITHUB_STATES[state] = {
+    await _store_github_oauth_state(state, {
         "org_id": org["org_id"],
         "org": gh_org,
         "created_at": time.time(),
-    }
+    })
     callback = os.environ.get("GITHUB_CALLBACK_URL",
                               "https://api.premiselabs.co/v1/onboarding/github/callback")
     params = {
@@ -65863,7 +66096,7 @@ async def github_callback(code: str | None = None, state: str | None = None,
         return RedirectResponse(f"{welcome_url}?github=denied", status_code=302)
 
     # Validate state — 404 on missing/invalid (don't leak existence)
-    st = _GITHUB_STATES.pop(state, None) if state else None
+    st = await _consume_github_oauth_state(state)
     if not st:
         raise HTTPException(status_code=404, detail="Not found")
     if time.time() - st["created_at"] > _GITHUB_STATE_TTL_S:
@@ -66838,8 +67071,7 @@ async def connector_auth(
             raise HTTPException(status_code=503, detail="GitHub OAuth not configured")
         state = secrets.token_urlsafe(24)
         # Store CSRF state with connector context
-        from tortoise.hosted_api import _GITHUB_STATES
-        _GITHUB_STATES[state] = {
+        await _store_github_oauth_state(state, {
             "org_id": org_id,
             "org": None,
             "created_at": __import__("time").time(),
@@ -66850,7 +67082,7 @@ async def connector_auth(
             # callback is the only consumer today because this is the only arm
             # that mints a state.
             "connector_source_type": "github",
-        }
+        })
         callback = _os.environ.get(
             "GITHUB_CALLBACK_URL",
             "https://api.premiselabs.co/v1/onboarding/github/callback",
@@ -71347,6 +71579,38 @@ _WATCHER_EXPECTED: bool = False
 _DRIVER_HEARTBEAT_KEY = "ops/driver-heartbeat.json"
 _LAST_DRILL_AT: float = 0.0  # in-memory drill cooldown (single-instance, resets on restart)
 _DRILL_COOLDOWN_S = 3600
+
+
+async def _reserve_drill_cooldown() -> None:
+    """Claim the >=1h drill cooldown slot, failing closed with 429 when busy.
+
+    #17954: with a shared control plane armed the cooldown is a cross-machine
+    lease (`backup:drill_cooldown`) instead of a per-process timestamp, so two
+    Fly machines cannot both accept a drill inside the same hour. Without a
+    shared store the pre-existing in-memory `_LAST_DRILL_AT` behaviour is kept.
+    """
+    global _LAST_DRILL_AT
+    if _coordination.shared_armed():
+        try:
+            acquired = await _coordination.try_lease(
+                "backup:drill_cooldown", ttl_s=float(_DRILL_COOLDOWN_S))
+        except _coordination.CoordinationUnavailable:
+            _logger.warning(
+                "drill cooldown shared lease unavailable — refusing the drill",
+                exc_info=True)
+            raise _control_plane_unavailable(retry_after=True) from None
+        if not acquired:
+            raise HTTPException(
+                status_code=429,
+                detail="drill cooldown — ≥1h between drills")
+        _LAST_DRILL_AT = time.time()
+        return
+    now = time.time()
+    if now - _LAST_DRILL_AT < _DRILL_COOLDOWN_S:
+        raise HTTPException(
+            status_code=429,
+            detail="drill cooldown — ≥1h between drills")
+    _LAST_DRILL_AT = now
 # #2317: committed per-org restore RTO — restore-op ≤ 15 min measured from
 # drill accept to verified scratch restore (drill_ok), carried from the
 # retired registry-era target (docs/ops/registry-backup-dr.md). Every drill
@@ -71954,6 +72218,15 @@ async def backups_status(request: Request):
         pass  # not-yet-written heartbeat is benign, not an error
     except Exception as e:  # R2 hiccup must never 500 /status (live-E2E fix)
         storage_error = f"heartbeat read: {redact_for_publication(str(e), redact_paths=False)}"
+    # Replicas that skip the poll still need the lease holder's classification
+    # and its provenance from the same heartbeat.
+    if _coordination.shared_armed():
+        watcher_status = {}
+        if isinstance(hb.get("status"), dict) and all(
+            isinstance(hb.get(key), bool)
+            for key in ("unknown", "no_teams", "eligible_degraded", "departed_carried")
+        ):
+            watcher_status = {**hb, "per_team": hb["status"]}
     # #2372: surface the SWEEP's own run roll-up (ops/state.json — written
     # every run) so an operator sees per-graph totals/failures/streaks, not
     # just the watcher's archive-age tri-state.
@@ -72059,8 +72332,8 @@ async def backups_status(request: Request):
             # eligibility read was DEGRADED, i.e. whether `per_team` above came
             # from this poll's census or from the producer's last-known-good
             # set (`backup_watcher._eligible_set` catches every exception and
-            # returns `_known_eligible`). Read from `_last_status` — the SAME
-            # object `per_team` comes from — because a liveness check alone
+            # returns `_known_eligible`). Use the snapshot that supplied
+            # `per_team` because a liveness check alone
             # cannot see it: a degraded poll still completes and keeps
             # `last_poll_at` fresh. Published so the DR driver's scope gate can
             # require it instead of trusting a cached classification (#14981).
@@ -72557,7 +72830,6 @@ async def backups_drill(request: Request):
     every drill now records pass/fail + measured restore time to
     ops/drills/last.json (surfaced on /status → last_drill)."""
     _check_internal(request)
-    global _LAST_DRILL_AT
     cfg = _backup_config_safe()
     if cfg is None:
         raise HTTPException(status_code=503, detail="Backup sweep disabled")
@@ -72566,11 +72838,7 @@ async def backups_drill(request: Request):
     backup_key = body.get("backup_key", "")
     if not org_id or not backup_key:
         raise HTTPException(status_code=400, detail="org_id and backup_key required")
-    import time as _time
-
-    if _time.time() - _LAST_DRILL_AT < _DRILL_COOLDOWN_S:
-        raise HTTPException(status_code=429, detail="drill cooldown — ≥1h between drills")
-    _LAST_DRILL_AT = _time.time()
+    await _reserve_drill_cooldown()
 
     # #2823/#2340: dialect-aware control plane (see re-baseline).
     # #3718 residual: control-plane resolve + data-plane handle — off the loop.
@@ -72612,15 +72880,10 @@ async def backups_drill_scheduled(request: Request):
     registry-drill-cron workflow.
     """
     _check_internal(request)
-    global _LAST_DRILL_AT
     cfg = _backup_config_safe()
     if cfg is None:
         raise HTTPException(status_code=503, detail="Backup sweep disabled")
-    import time as _time
-
-    if _time.time() - _LAST_DRILL_AT < _DRILL_COOLDOWN_S:
-        raise HTTPException(status_code=429, detail="drill cooldown — ≥1h between drills")
-    _LAST_DRILL_AT = _time.time()
+    await _reserve_drill_cooldown()
 
     # #2823/#2340: dialect-aware control plane — the scheduled drill resolves
     # its candidate's active graph through this source.

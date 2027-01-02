@@ -5409,7 +5409,7 @@ def test_cli_install_cursor_installs_capture_and_discloses_the_cloud_agent_limit
     # user-level `~/.cursor/hooks.json` is not loaded there at all, so a message
     # naming only `sessionEnd` leaves the user believing the cold-context digest
     # still reaches a cloud session.
-    assert "All three Cursor hooks are registered in" in r.stdout, r.stdout
+    assert "All four Cursor hooks (including preCompact compaction-survival) are registered in" in r.stdout, r.stdout
     assert "NOT injected" in r.stdout, r.stdout
     # the SENTENCE, not two words from elsewhere in the output: the old
     # conjunct-only assert stayed green with this clause deleted (review P2).
@@ -5516,6 +5516,7 @@ def test_cli_install_cursor_installs_capture_and_discloses_the_cloud_agent_limit
     assert ("A HOSTED CURSOR CLOUD AGENT VM gets none of these hooks"
             in cursor_lines[0]), cursor_lines[0]
     assert "postToolUse" in cursor_lines[0], cursor_lines[0]
+    assert "preCompact" in cursor_lines[0], cursor_lines[0]
     assert "Self-Hosted Machines" in cursor_lines[0], cursor_lines[0]
     assert "on Enterprise" in cursor_lines[0], cursor_lines[0]
     assert "hooks are ide-only" not in listing.stdout.lower(), listing.stdout
@@ -7160,9 +7161,9 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # short-circuits the user-turn spool for devin), and #8109 moved cursor 13→14
 # (the throttled `postToolUse` additional_context seam).
 _EXPECTED_INSTALL_CONTRACT = {
-    "claude": 17,
-    "codex": 8,
-    "cursor": 14,
+    "claude": 18,
+    "codex": 9,
+    "cursor": 15,
     # #15607: the Antigravity seam's FIRST generation —
     # both of its scripts carry the same number (the
     # pair is graded as one contract, like Cursor's).
