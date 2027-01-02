@@ -41266,7 +41266,9 @@ class TortoiseSDK:
                                 edge_type=_srel, **_eprops,
                             )
                     elif _srel in _ID_RELS:
-                        _id_keyed = _id_addr_tgt(_srow[2], _tprops)
+                        _id_keyed = _id_addr_tgt(_srow[2], _tprops, rel=_srel)
+                        if _srel == "dependsOn" and _id_keyed is None:
+                            continue
                         if _id_keyed is not None:
                             self._emit_event(
                                 "DirectEdgeRepoint",
@@ -41660,6 +41662,10 @@ class TortoiseSDK:
                 # later rows must not re-run the query (it would find no old
                 # edge and log a false "not moved"); they still book the
                 # old-side row count the writer has always reported.
+                id_keyed = (id_addressed_target(row[2], row[3], rel=rel)
+                            if rel in ID_ADDRESSED_STRUCTURAL_RELS else None)
+                if rel == "dependsOn" and id_keyed is None:
+                    continue
                 if row[0] in _seen_targets:
                     _seen_targets[row[0]] += 1
                     transferred += 1
@@ -41837,7 +41843,6 @@ class TortoiseSDK:
                     # — filing a descriptor for it would make the record RICHER
                     # than the graph. Same reason, same helper as the 2a leg's
                     # label resolution.
-                    id_keyed = id_addressed_target(row[2], target_props)
                     if id_keyed is not None:
                         target_label, target_key = id_keyed
                         if _reconciliation is None:

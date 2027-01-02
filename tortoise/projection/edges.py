@@ -231,7 +231,7 @@ def stub_key(rel: str, target: dict):
     return (label, key)
 
 
-def id_addressed_target(labels, target: dict):
+def id_addressed_target(labels, target: dict, *, rel: str | None = None):
     """The ``(label, key)`` a repoint descriptor addresses its target by.
 
     The id-addressed twin of :func:`stub_key` (#9836). ``labels`` is the target
@@ -264,6 +264,13 @@ def id_addressed_target(labels, target: dict):
     """
     held = {str(label) for label in (labels or ())}
     props = target or {}
+    if rel == "dependsOn":
+        # The fold requires a string key. A dependency cannot use a URL alias.
+        ident = props.get("id")
+        if type(ident) is int:
+            props = {"id": str(ident)}
+        elif not isinstance(ident, str) or not ident:
+            return None
     for label in EPISTEMIC_LABEL_ORDER:
         if label in held:
             prop = ID_ADDRESSED_TARGET_ADDRESSING.get(label)

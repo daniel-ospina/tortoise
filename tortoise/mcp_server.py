@@ -15400,8 +15400,11 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             "MATCH (o:Point {id:$old})-[r]-() "
             "WITH r, startNode(r) AS s, endNode(r) AS t "
             "RETURN type(r), labels(s), "
-            "coalesce(s.id, s.eventId, s.name, s.url), "
-            "labels(t), coalesce(t.id, t.eventId, t.name, t.url), r.idx",
+            "CASE WHEN type(r) = 'dependsOn' THEN s.id "
+            "ELSE coalesce(s.id, s.eventId, s.name, s.url) END, "
+            "labels(t), "
+            "CASE WHEN type(r) = 'dependsOn' THEN t.id "
+            "ELSE coalesce(t.id, t.eventId, t.name, t.url) END, r.idx",
             params={"old": old_id},
         ).result_set:
             g_type, s_labels, s_key, t_labels, t_key, g_idx = row
@@ -15752,31 +15755,37 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
                 ))
 
     # 2b — structural rels (the writer's own constant — never a local copy).
+    from .projection.edges import id_addressed_target
+
+    overlay_ids = {row[-1] for row in overlay_struct}
     for rel in SUPERSEDE_STRUCTURAL_RELS:
+        endpoint = ("t.id, labels(t)" if rel == "dependsOn"
+                    else "coalesce(t.id,t.eventId,t.name,t.url), []")
         graph_struct_rows = list(proj.g.query(
             f"MATCH (o:Point {{id:$old}})-[r:{rel}]->(t) "
-            "RETURN type(r), coalesce(t.id,t.eventId,t.name,t.url), ID(t), ID(r)",
+            f"RETURN type(r), {endpoint}, ID(t), ID(r)",
             params={"old": old_id},
         ).result_set)
-        for rtype, tid, t_internal, rid in graph_struct_rows:
+        graph_struct_rows.extend(
+            (rel, key, [label], internal, rid)
+            for name, label, key, internal, rid in overlay_struct if name == rel
+        )
+        for rtype, tid, labels, t_internal, rid in graph_struct_rows:
+            if rel == "dependsOn":
+                keyed = id_addressed_target(labels, {"id": tid}, rel=rel)
+                if keyed is None:
+                    kept.append({"type": rtype, "from": old_id, "to": tid,
+                                 "reason": "repoint cannot be anchored; old edge preserved"})
+                    continue
+                tid = keyed[1]
             handled_old_edge_ids.add(rid)
-            if t_internal in succ_internals:
+            if (t_internal in succ_internals
+                    or (rid in overlay_ids and "Point" in labels and tid == new_id)):
                 dropped.append({"type": rtype, "other": tid or new_id,
                                 "reason": "far endpoint IS the successor — delete-only"})
             else:
                 merged.append(((rtype, "out", t_internal),
                                {"type": rtype, "from": new_id, "to": tid}))
-        for rel_name, tgt_label, tgt_key, t_internal, rid in overlay_struct:
-            if rel_name != rel:
-                continue
-            handled_old_edge_ids.add(rid)
-            if ((tgt_label == "Point" and tgt_key == new_id)
-                    or t_internal in succ_internals):
-                dropped.append({"type": rel, "other": tgt_key or new_id,
-                                "reason": "far endpoint IS the successor — delete-only"})
-            else:
-                merged.append(((rel, "out", t_internal),
-                               {"type": rel, "from": new_id, "to": tgt_key}))
 
     # Collapse ONLY the MERGE-backed legs, keyed on the far node's INTERNAL id
     # (the writer MERGEs by node identity, not by logical id).

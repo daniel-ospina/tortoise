@@ -872,3 +872,143 @@ def test_preview_supersede_refuses_like_writer_on_repair_failure(
                 _preview_supersede(sdk, old, new)
     finally:
         sdk.close()
+
+
+def test_depends_on_repoints_only_replayable_targets(sdk_env):
+    from tortoise.mcp_server import _preview_supersede
+
+    sdk, journal, root = sdk_env
+    old, new = [sdk._create_point("statement", text, claim_class="derived")["id"]
+                for text in ("old claim", "new claim")]
+    # Legacy graph IDs can be numeric even though the journal uses string keys.
+    sdk._create_point("statement", "dependency", id="0")
+    assert sdk._create_edge("dependsOn", old, "0")["created"]
+    proj = sdk._get_proj()
+    proj.g.query(
+        "MATCH (o:Point {id:$old})-[:dependsOn]->(t:Point {id:'0'}) "
+        "SET t.id = 0 CREATE (o)-[:dependsOn]->(:Point), "
+        "(o)-[:dependsOn]->(:Point {id:'', name:'no fallback'})",
+        params={"old": old},
+    )
+    preview = _preview_supersede(sdk, old, new)
+    result = sdk._supersede_point(old, new)
+    query = "MATCH (o:Point)-[:dependsOn]->(t:Point) RETURN o.id, t.id"
+    assert result["edges_transferred"] == 1
+    assert {tuple(row) for row in proj.g.query(query).result_set} == {
+        (old, None), (old, ""), (new, 0)}
+    assert [(e["src"], e["target_label"], e["tgt"], e["edge_type"])
+            for e in _records(journal) if e["type"] == "DirectEdgeRepoint"] == [
+        (old, "Point", "0", "dependsOn")]
+    assert preview["edges_transferred_from_old"] == preview["edges_created_at_new"] == 1
+    assert preview["edges_remaining_at_old"] == 2
+    assert preview["edges"] == [{"type": "dependsOn", "from": new, "to": "0"}]
+    assert {e["to"] for e in preview["edges_kept_attached"]} == {None, ""}
+
+    # Rebuild into a clean graph. The snapshot guard rejects raw integer Point IDs.
+    replay = TortoiseSDK(str(root / "replay.db"), event_log_path=str(journal))
+    try:
+        rebuilt = replay._get_proj()
+        rebuilt.rebuild_all(str(root), confirm_destructive=True)
+        assert rebuilt.g.query(query).result_set == [[new, "0"]]
+    finally:
+        replay.close()
+
+
+def test_preview_supersede_depends_on_overlay_not_shadowed_by_missing_id_name(
+        tmp_path, monkeypatch):
+    """Missing-ID graph Points must not shadow record dependsOn edges by name."""
+    FakeRecord, install_record, _, point_row, relation = _fake_record_helpers()
+    from tortoise.mcp_server import _preview_supersede
+
+    sdk = TortoiseSDK(str(tmp_path / "graph.db"))
+    try:
+        old = sdk._create_point("statement", "old", status="live")["id"]
+        new = sdk._create_point("statement", "new", status="live")["id"]
+        sdk._create_point("statement", "hot dep", id="hot", status="live")
+        sdk._create_point("statement", "zero dep", id="0", status="live")
+        assert sdk._create_edge("dependsOn", old, "0")["created"] is True
+        assert sdk._create_edge("dependsOn", old, "hot")["created"] is True
+
+        proj = sdk._get_proj()
+        proj.g.query(
+            "MATCH (o:Point {id:$old})-[:dependsOn]->(z:Point {id:'0'}) "
+            "SET z.id = 0 "
+            "CREATE (o)-[:dependsOn]->(:Point {name:'cold'}), "
+            "(o)-[:dependsOn]->(:Point {id:'', name:'empty'}), "
+            "(:Point {name:'cold-in'})-[:dependsOn]->(o)",
+            params={"old": old},
+        )
+        fake_rows = {
+            old: {"id": old, "content": "old", "point_kind": "statement",
+                  "cache_tier": "graph", "status": "live", "props": {}},
+            new: {"id": new, "content": "new", "point_kind": "statement",
+                  "cache_tier": "graph", "status": "live", "props": {}},
+            "hot": {"id": "hot", "content": "hot dep", "point_kind": "statement",
+                    "cache_tier": "graph", "status": "live", "props": {}},
+            "cold": {"id": "cold", "content": "cold dep", "point_kind": "statement",
+                     "cache_tier": "graph", "status": "live", "props": {}},
+            "cold-in": {"id": "cold-in", "content": "cold incoming",
+                        "point_kind": "statement", "cache_tier": "graph",
+                        "status": "live", "props": {}},
+        }
+        record = FakeRecord(
+            rows={
+                ("Point", old): point_row(old, "old"),
+                ("Point", new): point_row(new, "new"),
+                ("Point", "hot"): point_row("hot", "hot dep"),
+                ("Point", "cold"): point_row("cold", "cold dep"),
+                ("Point", "cold-in"): point_row("cold-in", "cold incoming"),
+            },
+            relations=[
+                relation("Point", old, "Point", "hot", rel_type="dependsOn"),
+                relation("Point", old, "Point", "cold", rel_type="dependsOn"),
+                relation("Point", "cold-in", "Point", old, rel_type="dependsOn"),
+            ],
+        )
+        install_record(monkeypatch, record)
+        monkeypatch.setattr(
+            sdk, "_lookup_nodes_in_record",
+            lambda ids, labels=None: {
+                pid: ("Point", fake_rows[pid])
+                for pid in ids if pid in fake_rows and "Point" in (labels or ())
+            },
+        )
+        with monkeypatch.context() as m:
+            m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+            preview = _preview_supersede(sdk, old, new)
+        assert preview["edges_transferred_from_old"] == 3, preview
+        assert preview["edges_created_at_new"] == 3, preview
+        assert preview["edges_remaining_at_old"] == 4, preview
+        assert {
+            (e["type"], e["from"], e["to"]) for e in preview["edges"]
+        } == {
+            ("dependsOn", new, "0"),
+            ("dependsOn", new, "hot"),
+            ("dependsOn", new, "cold"),
+        }
+        assert {e["to"] for e in preview["edges_kept_attached"]} == {None, ""}
+
+        real_hydrate = sdk._hydrate_supersede_cache
+
+        def _hydrate_with_scope(*args, **kwargs):
+            with monkeypatch.context() as m:
+                m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+                real_hydrate(*args, **kwargs)
+
+        monkeypatch.setattr(sdk, "_hydrate_supersede_cache", _hydrate_with_scope)
+        with monkeypatch.context() as m:
+            m.setattr(sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+            out = sdk._supersede_point(old, new, _bypass_probabilistic_gate=True)
+        assert out["edges_transferred"] == preview["edges_transferred_from_old"] == 3
+        assert {
+            row[0] for row in proj.g.query(
+                "MATCH (:Point {id:$new})-[:dependsOn]->(t:Point) RETURN t.id",
+                params={"new": new},
+            ).result_set
+        } == {0, "hot", "cold"}
+        assert proj.g.query(
+            "MATCH (o:Point {id:$old})-[r:dependsOn]-() RETURN count(r)",
+            params={"old": old},
+        ).result_set[0][0] == preview["edges_remaining_at_old"] == 4
+    finally:
+        sdk.close()
