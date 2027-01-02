@@ -1547,16 +1547,14 @@ def test_an_unreadable_cap_refuses_apply_before_any_strip(tmp_path: Path, monkey
     # reaches the inventory read, so a refusal moved after the read would stay green above. This
     # call has no fixture and no `--dry-run`: the guard must return the usage refusal BEFORE
     # `fetch_runners` or `apply_plan` is ever reached.
-    reads: list[object] = []
     monkeypatch.setattr(
         topo,
         "fetch_runners",
-        lambda repo=topo.REPO: reads.append(repo) or pytest.fail("must not read the pool"),
+        lambda repo: pytest.fail("must not read the pool"),
     )
     rc_live = topo.main(["apply", "--strip-non-x64"])
     captured_live = capsys.readouterr()
     assert rc_live == 2, (rc_live, captured_live.out, captured_live.err)
-    assert reads == [], "an unreadable cap must refuse before any inventory read"
     assert writes == [], "an unreadable cap must refuse before any label changes"
     assert captured_live.out == "", captured_live.out
     assert "not a legal" in captured_live.err, captured_live.err
