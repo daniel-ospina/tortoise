@@ -223,19 +223,7 @@ test('#4386 (wiring backstop): the lock line renders the honest control, and the
   const end = code.indexOf('{LIMIT_CONTACT}', start)
   assert.notEqual(end, -1, 'the lock line must keep its contact route')
   const region = code.slice(start, end)
-  assert.match(region, /<UpgradeCta/, 'the lock-line CTA must render through UpgradeCta')
-  assert.doesNotMatch(region, /onClick=\{upgrade\}/,
-    'the raw upgrade() handler (the silent no-op) must be gone')
-  assert.doesNotMatch(region, /<button/,
-    'the lock-line CTA must be the shared control, never a hand-rolled button')
-  assert.match(region, /label="Upgrade to add more\."/, 'the lock line keeps its copy')
-  assert.match(region, /anyConfigured=\{Object\.keys\(team\?\.checkout_price_ids \|\| \{\}\)\.length > 0\}/,
-    'the outage-vs-not-offered reason must come from the server catalog')
-  // The target is the next PURCHASABLE plan — a derivation, not a raw id.
-  assert.match(code, /const graphUpgrade = nextUpgradePlan\(planOptions\(\), team\)/,
-    'the lock line must derive its target from the next purchasable plan')
-  assert.match(code, /const graphUpgradePriceId = graphUpgrade/,
-    'the plan must be resolved to a server price id before it reaches the control')
+  assert.match(region, /<PlanUpgrade .*onUpgrade=\{upgradeToPrice\}.*onCompare=\{seeOtherPlans\}/)
   // The choke point: a missing price id fails LOUD instead of returning
   // silently (the class-wide backstop — a future site that forgets the gate).
   const at = code.indexOf('async function upgradeToPrice(priceId) {')
@@ -260,19 +248,20 @@ test('#4773: the header control resolves its own tier\'s price id, not the singu
   // The advertised tier IS the resolved tier, and the price is THAT tier's id.
   const cta = headerUpgradeCta({ tier: 'free', checkout_price_id: ids.pro, checkout_price_ids: ids })
   assert.equal(cta.tier, HEADER_UPGRADE_TIER)
-  assert.equal(cta.priceId, ids.pro, 'the price id must be the advertised tier\'s own')
+  assert.equal(cta.tier, 'solo')
+  assert.equal(cta.priceId, ids.solo, 'the price id must be the advertised tier\'s own')
   // The exact P2 scenario: the server's default has DRIFTED to another tier.
   // A control wired to the singular field would open team's checkout under a
-  // label naming pro; the per-tier resolution must ignore the singular field
+  // label naming Solo; the per-tier resolution must ignore the singular field
   // entirely.
   const drifted = headerUpgradeCta({ tier: 'free', checkout_price_id: ids.team, checkout_price_ids: ids })
-  assert.equal(drifted.priceId, ids.pro,
+  assert.equal(drifted.priceId, ids.solo,
     'a drifted singular default must never reach checkout')
   assert.notEqual(drifted.priceId, ids.team)
   // The mapping is per tier, not "the first id that exists": a catalog that
-  // sells solo/team but NOT pro yields no header control (never solo's or
-  // team's id under a pro promise).
-  assert.equal(headerUpgradeCta({ tier: 'free', checkout_price_ids: { solo: 'p_solo', team: 'p_team' } }).priceId, '')
+  // sells Builder/Team but NOT Solo yields no header control (never Builder's or
+  // team's id under a Solo promise).
+  assert.equal(headerUpgradeCta({ tier: 'free', checkout_price_ids: { pro: 'p_pro', team: 'p_team' } }).priceId, '')
   assert.equal(headerUpgradeCta({ tier: 'anon', checkout_price_ids: { team: 'p_team' } }).priceId, '')
 })
 
@@ -280,7 +269,7 @@ test('#4773: no price for the target tier → no control (never a dead click)', 
   for (const team of [
     { tier: 'free', checkout_price_ids: {} },
     { tier: 'free' },
-    { tier: 'free', checkout_price_ids: { solo: 'p_solo' } },
+    { tier: 'free', checkout_price_ids: { pro: 'p_pro' } },
     { tier: 'anon' },
     null,
   ]) {

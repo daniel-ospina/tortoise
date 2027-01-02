@@ -1,6 +1,6 @@
 ---
 title: "Provision a graph per end-user (hosted API)"
-type: how-to
+type: product
 domain: platform
 doc_status: live
 created: 2026-11-13
@@ -35,17 +35,17 @@ Custom graph provisioning is available on **`solo`**, **Builder (`pro`)**, and *
 
 | Plan tier | Custom graphs | `max_api_keys` |
 |---|---|---|
-| `free` / `anon` | Not available (`402`, header `X-Upgrade-CTA: pro`) | 2 / 1 |
+| `free` / `anon` | Not available (`402`, header `X-Upgrade-CTA: solo`) | 2 / 1 |
 | `solo` | 1 (in addition to the default graph) | 5 |
-| `pro` (Builder) | Unlimited (`max_graphs: null`) | 10 |
-| `team` | Unlimited (`max_graphs: null`) | 20 |
+| `pro` (Builder) | Unlimited (`max_graphs: null`) | Unlimited |
+| `team` | Unlimited (`max_graphs: null`) | Unlimited |
 
 Inspect your account ID (`org_id`) and live limits with your account-level key:
 
 ```bash
 curl -s https://api.premiselabs.co/v1/team \
   -H "Authorization: Bearer $TORTOISE_API_KEY"
-# → {"org_id": "...", "tier": "pro", "max_graphs": null, "max_api_keys": 10, ...}
+# → {"org_id": "...", "tier": "solo", "max_graphs": 2, "max_api_keys": 5, ...}
 ```
 
 > **Watch `max_api_keys`:** Every provisioned graph consumes one key from your account's `max_api_keys` allowance. If you hit the key cap, the request returns `409` and rolls back the graph creation. Delete unused graphs (Step 5) or upgrade your plan to expand capacity.
@@ -145,7 +145,7 @@ Credential-scope errors on the provisioning endpoints return HTTP `403` with `{"
 | `403 PROVISION_SCOPE_REQUIRED` | Account key lacks `graphs:create` | Use a full-access key or mint one with `graphs:create` |
 | `403 GRAPH_LISTING_VIA_SESSION` | Called `GET /v1/graphs` with an API key | Save `graph.id` from the `201` response, read `GET /v1/team/keys`, or call MCP `tortoise_read_tool(name="graph_overview", arguments={"section": "graph_metadata"})` |
 | `403 GRAPH_SCOPED_TEAM_SURFACE` | Graph-scoped key called a team/account route | Expected isolation boundary; call graph data routes instead |
-| `402` + `X-Upgrade-CTA: pro` | Account is on `free` / `anon` | Upgrade to `solo`, Builder (`pro`), or `team` |
+| `402` + `X-Upgrade-CTA: solo` | Account is on `free` / `anon` | Solo includes a second graph. On Free, open `detail.billing_url` to upgrade or see other plans. |
 | `409` + `X-Graph-Quota` | Custom graph quota reached | Upgrade plan or delete an unused graph |
 | `409` (`API key limit reached`) | Account `max_api_keys` limit reached | Delete an unused graph (frees its key) or upgrade plan |
 

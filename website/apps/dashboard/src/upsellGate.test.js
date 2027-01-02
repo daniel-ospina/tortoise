@@ -69,12 +69,12 @@ test('#4639: no team yet → no header control at all', () => {
 // ── 1b. The limit nudge must offer a route that actually works ────────────
 test('#4639: the limit nudge routes to checkout for a buyer, the portal for a subscriber, nowhere otherwise', () => {
   // Free/anon with a server-resolved price → start the purchase.
-  assert.equal(nudgeRoute({ tier: 'free', checkout_price_id: 'price_x' }), 'checkout')
-  assert.equal(nudgeRoute({ tier: 'anon', checkout_price_id: 'price_x' }), 'checkout')
+  assert.equal(nudgeRoute({ tier: 'free', checkout_price_ids: { solo: 'price_x' } }), 'checkout')
+  assert.equal(nudgeRoute({ tier: 'anon', checkout_price_ids: { solo: 'price_x' } }), 'checkout')
   // An existing Stripe customer → the portal: checkout 409s on an active
   // subscription, so a paid subscriber's nudge must not send them there.
   for (const status of ['active', 'trialing', 'past_due', 'canceled', 'unpaid']) {
-    assert.equal(nudgeRoute({ tier: 'solo', subscription_status: status, checkout_price_id: 'price_x' }), 'portal',
+    assert.equal(nudgeRoute({ tier: 'solo', subscription_status: status, checkout_price_ids: { solo: 'price_x' } }), 'portal',
       `${status} must route to the portal, not checkout`)
   }
   // No price and no customer → no route → the nudge is not rendered (never a
@@ -85,8 +85,8 @@ test('#4639: the limit nudge routes to checkout for a buyer, the portal for a su
   assert.equal(nudgeRoute(null), null)
   // The paid-STATUS branch independent of a paid tier: a customer whose tier
   // has not caught up must reach the portal, never the checkout that 409s.
-  assert.equal(nudgeRoute({ tier: 'free', subscription_status: 'active', checkout_price_id: 'price_x' }), 'portal')
-  assert.equal(nudgeRoute({ tier: 'anon', subscription_status: 'past_due', checkout_price_id: 'price_x' }), 'portal')
+  assert.equal(nudgeRoute({ tier: 'free', subscription_status: 'active', checkout_price_ids: { solo: 'price_x' } }), 'portal')
+  assert.equal(nudgeRoute({ tier: 'anon', subscription_status: 'past_due', checkout_price_ids: { solo: 'price_x' } }), 'portal')
   // …and with no price id at all, the status alone still selects the portal.
   assert.equal(nudgeRoute({ tier: 'free', subscription_status: 'canceled' }), 'portal')
 })
@@ -223,8 +223,7 @@ test('#4639: the error banner reads the narrowed gate, not the old broad regex',
   // CO-OCCUR inside it.
   const checkoutSpan = branchSpan(banner, "limitNudgeRoute === 'checkout'")
   assert.match(checkoutSpan, /shouldNudgeUpgrade\(error\)/)
-  assert.match(checkoutSpan, /onClick=\{upgrade\}/, 'the checkout route must call upgrade()')
-  assert.match(checkoutSpan, /Upgrade plan/)
+  assert.match(checkoutSpan, /<PlanUpgrade .*refusal=\{error\}.*onUpgrade=\{upgradeToPrice\}/)
   // Portal branch: same, bound to the portal handler + copy (an active
   // subscriber must never be sent to the checkout that 409s).
   const portalSpan = branchSpan(banner, "limitNudgeRoute === 'portal'")

@@ -3141,7 +3141,8 @@ def invitation_accept(cp, token: str, user_id: str,
             raise InvitationError(
                 member_limit_payload(
                     "Member limit reached",
-                    used=len(member_count), limit=_max_users),
+                    used=len(member_count), limit=_max_users,
+                    tier=tier if org.get("tier") else None),
                 status=402)
 
     # Single-use: conditional PATCH (status='pending' filter) then verify.
@@ -8463,7 +8464,8 @@ def invitation_accept_by_id(cp, invitation_id: str, user_id: str,
             raise InvitationError(
                 member_limit_payload(
                     "Member limit reached",
-                    used=len(member_count), limit=_max_users),
+                    used=len(member_count), limit=_max_users,
+                    tier=tier if org.get("tier") else None),
                 status=402)
 
     # #1877 free-org entitlement (join side): the target org has no

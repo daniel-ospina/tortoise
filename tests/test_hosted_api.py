@@ -10395,9 +10395,12 @@ class TestProvisioningService:
             assert r.status_code == 402, r.text
             detail = r.json()["detail"]
             assert "Upgrade" in detail["message"]
+            assert "Solo ($19/mo) includes 2 graphs" in detail["message"]
             assert detail["code"] == "tier_required"
             assert detail["feature"] == "custom_graphs"
-            assert r.headers.get("X-Upgrade-CTA") == "pro"
+            assert detail["billing_url"] == "https://app.premiselabs.co/#/billing"
+            assert "support@premiselabs.co" in detail["message"]
+            assert r.headers.get("X-Upgrade-CTA") == "solo"
         finally:
             gen.close()
 

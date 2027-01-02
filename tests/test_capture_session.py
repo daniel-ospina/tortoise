@@ -7331,6 +7331,11 @@ def test_capture_processing_paused_stores_turns(
     warnings = " ".join(receipt["warnings"])
     assert copy in warnings and "Nothing is lost" in warnings
     assert "upgrade" not in warnings.lower()
+    if reason == "starter":
+        assert receipt.get("billing_url") == _ha.BILLING_URL
+        assert _ha.BILLING_URL in warnings
+    else:
+        assert "billing_url" not in receipt
     assert bool(faults) == (total is None)
     rows = _graph().g.query(
         "MATCH (s:Session {id:'s-paused'})-[:CONTAINS]->(t:Point) "

@@ -1568,6 +1568,8 @@ class TestInvitationSeam:
         assert detail["resource"] == "users"
         assert (detail["used"], detail["limit"]) == (1, 1)
         assert "Member limit reached" in detail["message"]
+        assert detail["billing_url"] == "https://app.premiselabs.co/#/billing"
+        assert detail["billing_url"] in detail["message"]
         # invite still pending — the gate fires BEFORE consumption
         assert fake.tables["invitations"][0]["status"] == "pending"
 

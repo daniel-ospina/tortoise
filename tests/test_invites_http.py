@@ -826,11 +826,22 @@ class TestMembersRbac:
         assert r.status_code == 200, r.text
         token = r.json()["token"]
         assert len(self._ghost_rows(client, "team-full")) == 1
+        # A downgrade between invitation and acceptance can hit the Free seat cap.
+        reg.query("MATCH (t:Team {id:'team-full'}) SET t.tier='free', t.max_users=1")
+        _as_user(_U_BOB, "bob@example.com")
+        r = client.post("/v1/invites/accept", json={"token": token})
+        assert r.status_code == 402
+        detail = r.json()["detail"]
+        assert (detail["resource"], detail["used"], detail["limit"]) == ("users", 1, 1)
+        assert detail["billing_url"] == "https://app.premiselabs.co/#/billing"
+        assert detail["billing_url"] in detail["message"]
+        reg.query("MATCH (t:Team {id:'team-full'}) SET t.tier='team', t.max_users=2")
         # fill the team before accepting → accept hits the max_users gate
         _seed_membership(reg, "team-full", _U2, "member")
         _as_user(_U_BOB, "bob@example.com")
         r = client.post("/v1/invites/accept", json={"token": token})
         assert r.status_code == 402  # max_users gate at accept
+        assert "billing_url" not in r.json()["detail"]
         # non-consuming: the invite is NOT burned (accepted_at NULL) and no
         # membership was minted — the pending placeholder row is legitimate.
         rows = reg.query(

@@ -41,8 +41,8 @@ from tortoise.billing import (
 VALID_CATALOG = {
     "free": {"monthly": {"id": "price_000freeM", "amount_usd": 0},
              "annual": {"id": "price_000freeA", "amount_usd": 0}},
-    "solo": {"monthly": {"id": "price_100soloM", "amount_usd": 900},
-             "annual": {"id": "price_100soloA", "amount_usd": 8640}},
+    "solo": {"monthly": {"id": "price_100soloM", "amount_usd": 1900},
+             "annual": {"id": "price_100soloA", "amount_usd": 18240}},
     "pro": {"monthly": {"id": "price_200proMM", "amount_usd": 2500},
             "annual": {"id": "price_200proAA", "amount_usd": 24000}},
     "team": {"monthly": {"id": "price_300teamM", "amount_usd": 14900},
@@ -2471,6 +2471,38 @@ class TestWebhook:
             params={"id": tid},
         ).result_set
         return rows[0] if rows else None
+
+    def test_free_checkout_unlocks_second_graph_only_after_fulfillment(self, monkeypatch, billing_client):
+        """Exercise both HTTP doors together, replacing only Stripe's network calls."""
+        client, headers = billing_client["client"], billing_client["headers"]
+
+        def team():
+            return client.get("/v1/team", headers=headers).json()
+
+        before = team()
+        solo = before["checkout_price_ids"]["solo"]
+        assert solo == VALID_CATALOG["solo"]["monthly"]["id"]
+        monkeypatch.setattr(StripeClient, "create_customer", lambda self, email: "cus_solo")
+        monkeypatch.setattr(StripeClient, "list_subscriptions", lambda self, cid: [])
+
+        def checkout(self, org_id, price_id, customer, success_url, cancel_url):
+            assert (org_id, price_id, customer) == (billing_client["org_id"], solo, "cus_solo")
+            return "https://checkout.stripe.com/pay/solo"
+
+        monkeypatch.setattr(StripeClient, "create_checkout_session", checkout)
+        response = client.post("/v1/billing/checkout", headers=headers, json={"price_id": solo})
+        assert response.status_code == 200, response.text
+        assert team()["tier"] == "free"
+        event = {"type": "checkout.session.completed", "id": "evt_solo",
+                 "data": {"object": {"client_reference_id": billing_client["org_id"],
+                                     "customer": "cus_solo", "subscription": "sub_123"}}}
+        subscription = {**FIXTURE_SUB, "items": {"data": [{"price": {"id": solo}}]}}
+        monkeypatch.setattr(StripeClient, "get_subscription", lambda self, sid: subscription)
+        signature = _sign(json.dumps(event).encode(), "whsec_test")
+        result = self._post(client, event, signature)
+        assert result.status_code == 200, result.text
+        after = team()
+        assert (after["tier"], after["subscription_status"], after["max_graphs"]) == ("solo", "active", 2)
 
     def test_checkout_completed_activates_team(self, monkeypatch, billing_client):
         from tortoise import billing as bl

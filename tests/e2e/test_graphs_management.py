@@ -386,17 +386,61 @@ def test_free_tier_meter_hidden_lock_line_states_cap_once(page: Page) -> None:
     # The meter is hidden under the lock line — cap stated once + one CTA.
     expect(page.locator('[aria-label="Graph usage meter"]')).to_have_count(0)
     expect(page.locator("section")).to_contain_text("Your plan includes")
-    expect(page.locator("section")).to_contain_text("Upgrade to add more")
+    expect(page.get_by_role("button", name="Upgrade to Solo · $19/mo")).to_be_disabled()
 
 
 def test_free_tier_create_locked_with_upgrade_cta(page: Page) -> None:
-    """Indicator 5: free/solo see the 🔒 locked create + upgrade CTA — no
-    create form, no new-graph input anywhere on the tab."""
-    _open_graphs_tab(page, _team_row("free", 1),
-                     graphs=[DEFAULT_ROW])
+    """Free can start Solo checkout or view the other plans before paying."""
+    team = {**_team_row("free", 1),
+            "checkout_price_ids": {"solo": "price_solo", "pro": "price_builder"}}
+    _open_graphs_tab(page, team, graphs=[DEFAULT_ROW])
     expect(page.get_by_label("New graph name")).to_have_count(0)
     expect(page.locator("section")).to_contain_text("Your plan includes")
-    expect(page.locator("section")).to_contain_text("Upgrade to add more")
+    expect(page.get_by_role("button", name="Upgrade to Solo · $19/mo")).to_be_enabled()
+    page.get_by_role("button", name="See other plans").click()
+    expect(page.get_by_role("heading", name="Plans", exact=True)).to_be_focused()
+    expect(page.locator(".plans-grid")).to_contain_text("Builder")
+
+
+def test_checkout_return_waits_for_solo_limits(page: Page) -> None:
+    """A paid first membership and an active subscription can both precede Solo."""
+    team = {**_team_row("free", 1), "checkout_price_ids": {"solo": "price_solo"}}
+    _open_graphs_tab(page, team, graphs=[DEFAULT_ROW])
+    other = {**_team_row("pro", None), "org_id": "other", "subscription_status": "active"}
+
+    def checkout(route):
+        team["subscription_status"] = "active"
+        route.fulfill(json={"checkout_url": DASHBOARD_URL + "?session_id=cs_test#/settings/billing"})
+
+    page.route("**/v1/organizations", lambda route: route.fulfill(json=[other, team]))
+    page.route("**/v1/billing/checkout*", checkout)
+    with page.expect_request(lambda r: _bff_path(r.url) == "/v1/billing/checkout") as req:
+        page.get_by_role("button", name="Upgrade to Solo · $19/mo").click()
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(req.value.url).query)["org_id"] == [ORG_ID]
+    assert req.value.post_data_json == {"price_id": "price_solo"}
+    billing = page.locator("section.billing")
+    expect(page.get_by_label("Billing organization")).to_have_value(ORG_ID)
+    expect(billing).to_contain_text("Free plan")
+    with page.expect_response(lambda r: _bff_path(r.url) == "/v1/team") as poll:
+        expect(page).to_have_url(re.compile("session_id="))
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(poll.value.url).query)["org_id"] == [ORG_ID]
+    team.update(tier="solo", max_graphs=2)
+    expect(billing).to_contain_text("Solo plan", timeout=8000)
+    expect(page).not_to_have_url(re.compile("session_id="))
+
+
+def test_back_from_checkout_reenables_upgrade(page: Page) -> None:
+    team = {**_team_row("free", 1), "checkout_price_ids": {"solo": "price_solo"}}
+    _open_graphs_tab(page, team, graphs=[DEFAULT_ROW])
+    # Keep this document alive to exercise a back-forward cache restore.
+    page.route("**/v1/billing/checkout*", lambda route: route.fulfill(
+        json={"checkout_url": page.url}))
+    upgrade = page.get_by_role("button", name="Upgrade to Solo · $19/mo")
+    with page.expect_response(lambda r: "/v1/billing/checkout" in r.url):
+        upgrade.click()
+    expect(page.locator("section").get_by_role("button", name="Opening checkout…")).to_be_disabled()
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+    expect(upgrade).to_be_enabled()
 
 
 def test_create_graph_reveals_key_once_then_clears(page: Page) -> None:

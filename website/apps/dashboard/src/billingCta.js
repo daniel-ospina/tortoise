@@ -70,18 +70,9 @@ export function nextUpgradeTier(currentTier, priceIds, orderedTiers) {
   return null
 }
 
-/**
- * #4773: the tier the header's upgrade control sells.
- *
- * FREE/ANON ONLY — a paid team is suppressed entirely by
- * `headerUpgradeEligible` (#4639, upsellGate.js) — and pinned to `pro`, the
- * server's own default checkout tier (`_default_checkout_price_id`: pro
- * monthly, #310 Task 9 / the #1623 billing plan). Pinning it HERE is what
- * makes the control honest: the price it opens is looked up FOR THIS TIER in
- * the server's per-tier map, so the tier the label names and the price id it
- * posts are the same tier by construction.
- */
-export const HEADER_UPGRADE_TIER = 'pro'
+// The first upgrade from Free is Solo. Never substitute Builder's price
+// when the deployment has no Solo price.
+export const HEADER_UPGRADE_TIER = 'solo'
 
 /**
  * #4773: the header upgrade control, resolved from the server's PER-TIER map.
@@ -95,7 +86,7 @@ export const HEADER_UPGRADE_TIER = 'pro'
  * because only one tier is involved.
  *
  * `priceId` is `''` when the deployment does not sell the target tier (a
- * legitimately partial catalog, #2789 — pro absent); the caller then renders
+ * legitimately partial catalog, #2789 — Solo absent); the caller then renders
  * the plain badge rather than a control with no checkout behind it.
  */
 export function headerUpgradeCta(team, tier = HEADER_UPGRADE_TIER) {

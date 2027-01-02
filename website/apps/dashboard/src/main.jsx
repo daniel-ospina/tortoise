@@ -51,7 +51,7 @@ import { LIMIT_CONTACT, withLimitContact } from './limitContact.js'
 import { planOptions, STATUS_LABELS, TIER_LABELS } from './pricing.js'
 // #4639: paid-tier suppression for the header and the narrowed upgrade-nudge
 // gate for the error banner — pure, node --test unit-tested (upsellGate.test.js).
-import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } from './upsellGate.js'
+import { errorMessage, headerUpgradeEligible, nudgeRoute, PAID_TIERS, shouldNudgeUpgrade } from './upsellGate.js'
 // #4331/#17106: next-plan resolution + graduated bar colour stay shared with
 // the node-usage module; the Billing usage card's plan-dimension derivations
 // (ingest tokens, storage, accelerated recall) are pure and unit-tested.
@@ -187,6 +187,7 @@ import { isManagedKey, durableConnectKey, connectKeyGate, keyDisplayName, reveal
 import { allowanceLine, upgradeNoticeFrom, rotateCapNoticeFrom, existingKeyNoteFrom, capRevokeFirstClause, apiKeyStatus } from './keyAllowance.js'
 // #4335: the billing CTA's honest-unavailable derivation — one pure source so
 // the three render sites cannot drift (see billingCta.js).
+import { PlanUpgrade } from './PlanUpgrade.jsx'
 import { COMPARE_PLANS_URL, CHECKOUT_UNAVAILABLE_REASON, checkoutCtaFor, capNoticeUpgrade, headerUpgradeCta } from './billingCta.js'
 import {
   BACKUP_LOADING_FLOOR_MS,
@@ -298,7 +299,7 @@ import { readSession, sessionGateAction } from './sessionGate.js'
 // /welcome?reset=… — the recovery panel) was returned to the app root. Pure,
 // `node --test` unit-tested (authBounce.test.js), and mirrored by the /auth
 // page's return-to allowlist.
-import { authBounceTarget } from './authBounce.js'
+import { authBounceTarget, billingReturnHash } from './authBounce.js'
 // #1871: what the OAuth return for a LINK flow must do — commit or not, and what
 // to tell the user. Pure and `node --test` unit-tested (linkReturn.test.js); the
 // verdict exists because a link return is the one round-trip that must never
@@ -1374,7 +1375,7 @@ function bounceToAuth(search = "", hash = "") {
   // by construction — `authBounceTarget` reads this document's own pathname and
   // the /auth page re-validates it against the mirrored allowlist.
   window.location.replace(
-    authBounceTarget({ pathname: window.location.pathname, search, errorHash: hash }),
+    authBounceTarget({ pathname: window.location.pathname, hash: window.location.hash, search, errorHash: hash }),
   )
 }
 
@@ -1703,7 +1704,7 @@ function App() {
   // hash navigation can land between bundle evaluation and the first render);
   // fall back to landingHash only if OAuth cleanup has emptied it.
   const initialHash = sessionVersion === 0
-    ? (window.location.hash || landingHash)
+    ? (window.location.hash || landingHash || billingReturnHash(window.location))
     : window.location.hash
   return <Dashboard key={sessionVersion} initialHash={initialHash} onAccountChange={onAccountChange} />
 }
@@ -4156,6 +4157,17 @@ function claimIntentInFlight() {
   // same origin, shared across tabs (sessionStorage's copy-on-open semantics
   // are not dependable). Cleared in stripReturnParams when the flow ends.
   const NEW_ORG_KNOWN_IDS_KEY = 'tt_new_org_known_ids'
+  // Existing-workspace checkout stays in this tab. Restore the chosen workspace
+  // only if the signed-in user still has an active membership on return.
+  const checkoutOrgKey = 'tt_checkout_org'
+  const [checkoutOrg] = React.useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.has('new_org') || !(params.has('session_id') || params.get('checkout') === 'cancelled')) return null
+    try { return window.sessionStorage.getItem(checkoutOrgKey) } catch { return null }
+  })
+  function clearCheckoutOrg() {
+    try { window.sessionStorage.removeItem(checkoutOrgKey) } catch { /* storage unavailable */ }
+  }
 
   function snapshotKnownOrgIds() {
     try {
@@ -4173,7 +4185,7 @@ function claimIntentInFlight() {
     return new Set((teams || []).map((t) => t && t.org_id).filter(Boolean))
   }
 
-  const checkoutResetTimerRef = React.useRef(null) // Round-16: popup-flow fallback reset
+  const plansHeading = React.useRef(null)
   const apiKeyRef = React.useRef(null) // Round-21: live apiKey for staleness checks (state is closure-stale)
   const [checkoutPending, setCheckoutPending] = React.useState(false)
   const [billingPending, setBillingPending] = React.useState(false) // Round-25: double-click guard
@@ -4298,6 +4310,8 @@ function claimIntentInFlight() {
       err.status = res.status
       if (sus) err.suspended = sus
       if (coded && typeof coded.code === 'string') err.code = coded.code
+      if (coded && typeof coded.feature === 'string') err.feature = coded.feature
+      if (coded && typeof coded.resource === 'string') err.resource = coded.resource
       // #15900: the BFF proxy collapses an upstream 429 to a retryable 503 but
       // carries the real upstream status on the body; keep it so the demand
       // client can distinguish a definite rate-limit refusal from an uncertain
@@ -4927,17 +4941,6 @@ function claimIntentInFlight() {
   // `nodeNext` is the next plan this deployment can actually check out (the
   // recall nudge's checkout target).
   const nodeNext = nextUpgradePlan(planOptions(), team)
-  // #4386: the Graphs-tab lock line's own upgrade target. Same derivation the
-  // Billing grid and the node nudge use — deliberately a SEPARATE call, so a
-  // future node-specific retarget cannot silently move the graphs CTA. null
-  // means the deployment sells no paid tier, and the control then renders
-  // DISABLED with the honest reason rather than a button that does nothing.
-  // `nextUpgradePlan` returns the PLAN; its id lives on the team's
-  // server-resolved map (the same lookup the node nudge does).
-  const graphUpgrade = nextUpgradePlan(planOptions(), team)
-  const graphUpgradePriceId = graphUpgrade
-    ? (team?.checkout_price_ids?.[graphUpgrade.tier] || '')
-    : ''
   // #4773: the header control's OWN target — the tier it advertises resolved to
   // that tier's price id from the server's per-tier map. Deliberately NOT
   // `team.checkout_price_id`: that singular field is merely the server's
@@ -4949,11 +4952,14 @@ function claimIntentInFlight() {
   // (top tier, or an empty catalog).
   const recallHint = team ? recallNudge(team, Boolean(nodeNext)) : null
 
-  // #1623: parameterized upgrade — the Billing page, the welcome plan step,
-  // the node nudge and (since #4773) the header all pass a per-tier price id
-  // from team.checkout_price_ids. The only caller left on the server's
-  // singular default is the error banner's generic "Upgrade plan" nudge
-  // (`upgrade()` below), whose copy names no tier.
+  function seeOtherPlans() {
+    setTab('billing')
+    window.requestAnimationFrame(() => {
+      plansHeading.current?.focus()
+      plansHeading.current?.scrollIntoView({ block: 'start' })
+    })
+  }
+
   async function upgradeToPrice(priceId) {
     // #4386: a missing price id is NOT a silent no-op. Every render site
     // disables/skips the control when no checkout is possible, so this branch
@@ -4967,42 +4973,31 @@ function claimIntentInFlight() {
     if (checkoutPending) return
     setCheckoutPending(true)
     try {
-      const { checkout_url } = await api('/v1/billing/checkout', {
+      const orgId = orgIdRef.current
+      const { checkout_url } = await api(`/v1/billing/checkout${onboardingTeamQ()}`, {
         useSession: true,  // #1148: management → session JWT when signed in
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ price_id: priceId }),
       })
-      const win = window.open(checkout_url, '_blank')
-      // Round-13: async-fetch-then-open is popup-blocked in Firefox/Safari —
-      // don't leave the Upgrade button stuck at 'Opening checkout…'.
-      if (!win) {
-        setCheckoutPending(false)
-        setError('Popup blocked — allow popups for app.premiselabs.co and try again.')
-      } else {
-        // Round-16 (P2): Stripe's success redirect (?session_id) lands in the
-        // POPUP tab, never this one — the URL-param poll never fires here.
-        // Bounded fallback so the button self-heals without a reload; the
-        // cancelled/session_id paths clear this timer.
-        window.clearTimeout(checkoutResetTimerRef.current)
-        checkoutResetTimerRef.current = window.setTimeout(() => setCheckoutPending(false), 90000)
+      // Same-tab checkout survives popup blockers after the async request.
+      if (orgId) {
+        try { window.sessionStorage.setItem(checkoutOrgKey, orgId) } catch { /* storage unavailable */ }
       }
+      window.location.assign(checkout_url)
     } catch (err) {
+      clearCheckoutOrg()
       setError(err)
       setCheckoutPending(false)
     }
-  }
-
-  async function upgrade() {
-    await upgradeToPrice(team?.checkout_price_id)
   }
 
   async function manageBilling() {
     if (billingPending) return // Round-25: double-click guard — no duplicate portal tabs
     setBillingPending(true)
     try {
-      const { portal_url } = await api('/v1/billing/portal', { method: 'POST', useSession: true })
-      // Round-14: mirror upgrade() — async-fetch-then-open is popup-blocked in
+      const { portal_url } = await api(`/v1/billing/portal${onboardingTeamQ()}`, { method: 'POST', useSession: true })
+      // Round-14: async-fetch-then-open is popup-blocked in
       // Firefox/Safari; surface it instead of silently no-opping.
       if (!window.open(portal_url, '_blank')) {
         setError('Popup blocked — allow popups for app.premiselabs.co and try again.')
@@ -5014,8 +5009,20 @@ function claimIntentInFlight() {
     }
   }
 
+  // Back can restore the outgoing document, including its disabled buttons.
+  React.useEffect(() => {
+    const restore = event => {
+      if (event.persisted) {
+        clearCheckoutOrg()
+        setCheckoutPending(false)
+      }
+    }
+    window.addEventListener('pageshow', restore)
+    return () => window.removeEventListener('pageshow', restore)
+  }, [])
+
   // Success-return path: ?session_id=... triggers a refetch loop until the
-  // webhook flips subscription_status to active; ?checkout=cancelled clears
+  // paid plan is available; ?checkout=cancelled clears
   // the pending flag. Both params are stripped from the URL after handling.
   // #2789: the paid-new-org flow returns to
   // ?session_id=...&new_org=<id>&new_org_name=<name> — the org does not exist
@@ -5035,17 +5042,25 @@ function claimIntentInFlight() {
       params.delete('new_org')
       params.delete('new_org_name')
       params.delete('checkout')
+      if (!newOrgId) clearCheckoutOrg()
       // the new-org flow is over — drop the pre-purchase snapshot with it
       try { window.localStorage.removeItem(NEW_ORG_KNOWN_IDS_KEY) } catch { /* ignore */ }
       window.history.replaceState({}, '', `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`)
     }
     if (sessionId || newOrgId) {
+      if (!newOrgId && !currentOrgId) return
       let tries = 0
       let switches = 0
+      let inFlight = false
+      let disposed = false
       // Round-13 (P2): a mid-poll team switch must not let a tick land the
       // OLD team's data under the NEW team's switcher — capture the team at
       // poll start and bail when it changes.
       const teamAtPollStart = orgIdRef.current
+      if (!newOrgId && checkoutOrg && checkoutOrg !== teamAtPollStart) {
+        stripReturnParams()
+        return
+      }
       // #2789 review P2: the orgs that already existed when this purchase
       // STARTED (a tree-shared snapshot — see NEW_ORG_KNOWN_IDS_KEY). The
       // prefix arm below is a heuristic, so it must never match one of THESE
@@ -5053,10 +5068,14 @@ function claimIntentInFlight() {
       // switching to the wrong org.
       const knownOrgIds = knownOrgIdsForPoll()
       const poll = setInterval(async () => {
+        if (inFlight) return
+        inFlight = true
         tries += 1
+        let fulfilled = false
         try {
           if (newOrgId) {
             const list = await loadTeams()
+            if (disposed) return
             // #2789 review P2: a long name is TRUNCATED server-side when it is
             // disambiguated (`_new_org_collision_name` → `name[:55] + " " +
             // id[:8]`), so the prefix arm must truncate the intended name the
@@ -5076,16 +5095,22 @@ function claimIntentInFlight() {
             if (match) {
               switches += 1
               if (switches === 1) switchTeam(match.org_id)
-              tries = 5
+              fulfilled = true
             }
           } else {
             const t = await refreshTeam(undefined, teamAtPollStart)
-            if (t && ACTIVE_STATUSES.includes(t.subscription_status)) { tries = 5 }
+            // Checkout writes "active" before fetching the subscription and
+            // applying its limits. A Free workspace can still be locked here.
+            fulfilled = t?.org_id === teamAtPollStart && PAID_TIERS.includes(t.tier)
+              && ['active', 'trialing'].includes(t.subscription_status)
+              && (t.tier !== 'solo' || t.max_graphs >= 2)
           }
         } catch { /* webhook may not have landed yet */ }
-        if (tries >= 5) {
+        inFlight = false
+        if (disposed || (!newOrgId && orgIdRef.current !== teamAtPollStart)) return
+        if (fulfilled || tries >= 5) {
           clearInterval(poll)
-          setCheckoutPending(false) // Round-15: popup flow never returns the param to this tab — don't stay stuck
+          setCheckoutPending(false)
           if (newOrgId && !switches) {
             // #2789 (code-review P2): the org is provisioned by the webhook,
             // which also does graph work — a slow delivery is normal. Tell the
@@ -5096,18 +5121,21 @@ function claimIntentInFlight() {
             // notice must be sticky.
             setBillingNotice("Your new organization is being set up — it will appear in the organization switcher shortly (refresh in a few moments if you don't see it).")
             setTab('billing')
+          } else if (!fulfilled) {
+            // Keep the return context so a refresh can resume a slow fulfillment.
+            setTab('billing')
+            return
           }
           stripReturnParams()
         }
       }, 2000)
-      return () => clearInterval(poll)
+      return () => { disposed = true; clearInterval(poll) }
     }
     if (cancelled) {
-      window.clearTimeout(checkoutResetTimerRef.current)
       setCheckoutPending(false)
       stripReturnParams()
     }
-  }, [team?.subscription_status])
+  }, [currentOrgId, checkoutOrg])
 
   // ── Session auth: on load, try the shared cookie session ──
   // #1643 (review P2-1): read the onboarding state on mount so completed
@@ -6691,7 +6719,8 @@ function claimIntentInFlight() {
         // the appeal card there (round-2 reviewer F1) — the teams-fetch catch
         // above is that mechanism; no probe belt is needed.
         if (!orgIdRef.current && teamsList.length) {
-          const firstHealthy = mapTeam || oauthTeam || teamsList.find((t) => !t.suspended_at) || teamsList[0]
+          const billingTeam = checkoutOrg && teamsList.find(t => t.org_id === checkoutOrg && !t.suspended_at)
+          const firstHealthy = mapTeam || oauthTeam || billingTeam || teamsList.find((t) => !t.suspended_at) || teamsList[0]
           if (firstHealthy) {
             setCurrentOrgId(firstHealthy.org_id)
             orgIdRef.current = firstHealthy.org_id
@@ -6793,8 +6822,7 @@ function claimIntentInFlight() {
     const t = await api(`/v1/team${q}`, { useSession: true })
     // Round-13/14 (P2): never land a team's data under a different team's
     // selection. Two guards:
-    //  - expectedOrgId (checkout poll pin): null on Stripe-return loads
-    //    (poll effect runs before bootstrap sets orgIdRef), so also...
+    //  - expectedOrgId pins checkout polling to the selected membership.
     //  - response-identity: t.org_id vs orgIdRef.current — catches the
     //    null-pin case AND a stale closure key (poll captured team A's key,
     //    user switched to B → /v1/team with A's key returns A's data).
@@ -7567,7 +7595,7 @@ function claimIntentInFlight() {
         method: 'POST', useSession: true,
         body: JSON.stringify({ name, price_id: priceId }),
       })
-      // Mirror upgradeToPrice's popup handling (async-fetch-then-open is
+      // Keep the new-organization popup handling (async-fetch-then-open is
       // popup-blocked in Firefox/Safari — surface it instead of no-opping).
       const win = window.open(res.checkout_url, '_blank')
       if (!win) {
@@ -13436,7 +13464,7 @@ function claimIntentInFlight() {
                                     // key. Fire-and-forget: finishWelcomeLoads never rejects.
                                     <button
                                       className="btn-primary"
-                                      onClick={() => { window.clearTimeout(checkoutResetTimerRef.current); setCheckoutPending(false); window.history.replaceState({}, '', '#/keys'); setWelcomeMode(false); setTab('keys'); finishWelcomeLoads('keys') }}
+                                      onClick={() => { setCheckoutPending(false); window.history.replaceState({}, '', '#/keys'); setWelcomeMode(false); setTab('keys'); finishWelcomeLoads('keys') }}
                                     >
                                       Start free
                                     </button>
@@ -13535,6 +13563,11 @@ function claimIntentInFlight() {
           </div>
           {team.customer_email && <span className="dim small">Billing: {team.customer_email}</span>}
         </div>
+        {team.tier === 'free' && headerUpgradeEligible(team) && (
+          <div style={{ marginTop: 16 }}>
+            <PlanUpgrade team={team} pending={checkoutPending} onUpgrade={upgradeToPrice} onCompare={seeOtherPlans} />
+          </div>
+        )}
         <div className="cards" style={{ marginTop: 12, marginBottom: 0 }}>
           <div className="card"><div className="card-val">{ingestState ? ingestState.text : '—'}</div><div className="card-label">Ingest tokens</div></div>
           <div className="card"><div className="card-val">{storageState ? storageState.text : '—'}</div><div className="card-label">{storageState ? storageState.caption : 'Storage'}</div></div>
@@ -13589,7 +13622,7 @@ function claimIntentInFlight() {
       </div>
 
       <div className="row" style={{ alignItems: 'baseline', marginBottom: 10 }}>
-        <h3 style={{ fontSize: 15, marginBottom: 0 }}>Plans</h3>
+        <h3 ref={plansHeading} tabIndex={-1} style={{ fontSize: 15, marginBottom: 0 }}>Plans</h3>
         <a className="ghost small" href={COMPARE_PLANS_URL} target="_blank" rel="noreferrer">Compare plans</a>
       </div>
       <p className="dim small" style={{ marginBottom: 10 }}>
@@ -14233,9 +14266,7 @@ function claimIntentInFlight() {
                 subscription). No route → no nudge, never a dead control. */}
             {shouldNudgeUpgrade(error) && limitNudgeRoute === 'checkout' && (
               <span>
-                {' '}— <button className="ghost" onClick={upgrade} disabled={checkoutPending}>
-                  {checkoutPending ? 'Opening checkout…' : 'Upgrade plan'}
-                </button>
+                <PlanUpgrade team={team} refusal={error} pending={checkoutPending} onUpgrade={upgradeToPrice} onCompare={seeOtherPlans} />
               </span>
             )}
             {shouldNudgeUpgrade(error) && limitNudgeRoute === 'portal' && (
@@ -14961,23 +14992,7 @@ function claimIntentInFlight() {
                   <span className="dim small">
                     <LockIcon /> Your plan includes {team && team.max_graphs} graph
                     {(team && team.max_graphs) !== 1 ? 's' : ''} —{' '}
-                    {/* #4386: this was a raw <button onClick={upgrade}> — an
-                        ENABLED control that silently did nothing when the
-                        server resolved no checkout price id. It also ignored a
-                        PARTIAL catalog: `upgrade()` targets the pro-default
-                        `checkout_price_id`, so a solo-only deployment left the
-                        button dead while solo was purchasable. It now renders
-                        the honest control off the NEXT purchasable plan (like
-                        the Billing grid and the node nudge): a real checkout,
-                        or a DISABLED control carrying the reason. */}
-                    <UpgradeCta
-                      priceId={graphUpgradePriceId}
-                      anyConfigured={Object.keys(team?.checkout_price_ids || {}).length > 0}
-                      onUpgrade={() => upgradeToPrice(graphUpgradePriceId)}
-                      pending={checkoutPending}
-                      className="ghost"
-                      label="Upgrade to add more."
-                    />
+                    <PlanUpgrade team={team} pending={checkoutPending} onUpgrade={upgradeToPrice} onCompare={seeOtherPlans} />
                     {LIMIT_CONTACT}
                   </span>
                 ) : (

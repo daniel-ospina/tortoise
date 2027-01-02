@@ -127,16 +127,25 @@ export function isAppReturnPath(pathname) {
  * re-validated as a same-origin path by both the consumer and `safeNext`.
  */
 export function authBounceTarget(opts = {}) {
-  const { pathname = '', search = '', errorHash = '' } = opts || {}
+  const { pathname = '', search = '', errorHash = '', hash = '' } = opts || {}
   const raw = typeof search === 'string' ? search : ''
   const query = raw && !raw.startsWith('?') ? '?' + raw : raw
   const params = new URLSearchParams(query)
   params.delete('next')
   params.delete('stale')
   const forward = params.toString()
-  if (isAppReturnPath(pathname)) {
+  // /auth keeps a validated pathname and query only. Encode just this fixed
+  // destination, never the raw fragment (which may contain a credential).
+  if (pathname === '/' && (hash === '#/billing' || hash === '#/settings/billing')) {
+    params.set('next', '/team?view=billing')
+  } else if (isAppReturnPath(pathname)) {
     params.set('next', pathname + (forward ? '?' + forward : ''))
   }
   const encoded = params.toString()
   return '/auth' + (encoded ? '?' + encoded : '') + (errorHash || '')
+}
+
+export function billingReturnHash({ pathname, search }) {
+  return (pathname === '/team' || pathname === '/team/') && new URLSearchParams(search).get('view') === 'billing'
+    ? '#/settings/billing' : ''
 }

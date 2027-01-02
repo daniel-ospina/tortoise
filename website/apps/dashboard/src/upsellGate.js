@@ -59,7 +59,7 @@ export function headerUpgradeEligible(team) {
 //   null       — no price id and no customer: nothing the nudge could do
 export function nudgeRoute(team) {
   if (!team) return null
-  if (headerUpgradeEligible(team) && team.checkout_price_id) return 'checkout'
+  if (headerUpgradeEligible(team) && (team.checkout_price_ids?.solo || team.checkout_price_ids?.pro)) return 'checkout'
   // Route on the SAME fail-safe the header uses: a PAID TIER whose status is
   // absent/unrecognized (e.g. a manually granted solo) is still a payer, and
   // checkout 409s on an active subscription — so it must reach the portal, not

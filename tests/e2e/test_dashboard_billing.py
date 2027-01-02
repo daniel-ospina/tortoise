@@ -23,15 +23,15 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from tests.e2e.test_session_login_flow import (
-    API_HOST,
     APP_HOST,
     AUTH_HOST,
     DASHBOARD_URL,
+    _bff_path,
     _goto_local_dashboard,
+    _is_bff_api,
     _preflight_local_servers,
     _seed_local_session_cookie,
     _session_json,
-    _submit_api_key,
     _wire_prod_domains,
 )
 
@@ -57,9 +57,9 @@ BILLING_ROW = {
         "pro": PRO_PRICE_ID,
         "team": "price_300teamM",
     },
-    "write_ops_used": 1234,
-    "write_ops_limit": 10000,
-    "write_ops_period": "monthly",
+    "ingest_tokens_used": 1200,
+    "ingest_tokens_limit": 10000,
+    "ingest_tokens_period": "monthly",
     "point_count": 42,
     "overage_eligible": False,
     "overage_cost_usd": None,
@@ -69,7 +69,8 @@ BILLING_ROW = {
 def _open_billing(page: Page) -> None:
     _wire_prod_domains(page, exchange_body=_session_json(),
                        org_row=BILLING_ROW, billing_routes=True)
-    _submit_api_key(page, "tt_loop_key_abcdef0123456789")
+    _seed_local_session_cookie(page, "loop-user")
+    _goto_local_dashboard(page)
     expect(page).to_have_url(re.compile("^" + re.escape(DASHBOARD_URL)), timeout=20_000)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=20_000)
     page.locator('[data-tab="settings"]').click()
@@ -83,8 +84,7 @@ def test_billing_tab_renders_plan_and_usage(page: Page) -> None:
     _open_billing(page)
     # Current-plan card: plan label + status + usage cards + usage bar.
     expect(page.locator("body")).to_contain_text("Free plan")
-    expect(page.locator("body")).to_contain_text("1,234")
-    expect(page.locator("body")).to_contain_text("10,000")
+    expect(page.locator("section.billing")).to_contain_text("1.2k / 10k · monthly")
     expect(page.locator("body")).to_contain_text("42")
     # Plan grid: the four public tiers.
     expect(page.locator("body")).to_contain_text("Solo")
@@ -99,15 +99,14 @@ def test_upgrade_posts_checkout_with_tier_price_id(page: Page) -> None:
     the `pro` tier's monthly price id from the mock checkout_price_ids (the
     contract — a free team has no active subscription, so checkout is the path)."""
     _open_billing(page)
-    with page.expect_request(lambda r: r.url.endswith("/v1/billing/checkout")) as req_info:
+    with page.expect_request(lambda r: _bff_path(r.url).endswith("/v1/billing/checkout")) as req_info:
         # The Builder card's Upgrade button (the Builder card contains 'Builder' + 'Upgrade').
         pro_card = page.locator(".plan-card", has_text="Builder")
         pro_card.locator("button", has_text="Upgrade").click()
     req = req_info.value
     body = json.loads(req.post_data or "{}")
     assert body.get("price_id") == PRO_PRICE_ID, body
-    # The checkout URL is opened in a popup (window.open) — the page itself
-    # stays; no assertion on the popup (headless may block it).
+    assert "org_id=team_loop" in req.url
 
 
 def test_active_subscriber_manage_subscription_posts_portal(page: Page) -> None:
@@ -118,7 +117,8 @@ def test_active_subscriber_manage_subscription_posts_portal(page: Page) -> None:
                        org_row={**BILLING_ROW, "subscription_status": "active",
                                  "tier": "pro"},
                        billing_routes=True)
-    _submit_api_key(page, "tt_loop_key_abcdef0123456789")
+    _seed_local_session_cookie(page, "loop-user")
+    _goto_local_dashboard(page)
     expect(page).to_have_url(re.compile("^" + re.escape(DASHBOARD_URL)), timeout=20_000)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=20_000)
     # #4639: the redundant HEADER "Manage subscription" is removed — plan
@@ -128,86 +128,40 @@ def test_active_subscriber_manage_subscription_posts_portal(page: Page) -> None:
     page.locator('[data-settings-section="billing"]').click()
     expect(page.locator("body")).to_contain_text("Builder plan", timeout=10_000)
     expect(page.locator("body")).to_contain_text("Active")
-    with page.expect_request(lambda r: r.url.endswith("/v1/billing/portal")) as req_info:
+    with page.expect_request(lambda r: _bff_path(r.url).endswith("/v1/billing/portal")) as req_info:
         # The Billing row's Manage button (#4639 removed the header one).
         page.locator("button.tier-manage").first.click()
     req = req_info.value
     assert req.method == "POST"
+    assert "org_id=team_loop" in req.url
 
 
 # ── Welcome plan step (first-timer) ─────────────────────────────────────────
-# The in-app provisioning (#1566) calls the REAL Supabase edge function + REST
-# (ybetwichurajbfswfeqa.supabase.co) — mocked here so the reveal completes and
-# the welcome plan step renders with server-resolved checkout_price_ids.
-
-WELCOME_KEY = "tt_welcome_key_abcdef0123456789"
-
-
 def _wire_welcome_flow(page: Page) -> None:
-    """Session cookie + mocked Supabase provisioning + API surface for the
-    first-timer welcome flow (no teams → in-app provision → reveal → plan
-    step → dashboard)."""
-    import time as _time
-    sess = {"access_token": "fake-welcome-access-token",
-            "refresh_token": "rt", "expires_in": 3600,
-            "expires_at": int(_time.time()) + 3600, "token_type": "bearer",
-            "user": {"id": "u-welcome", "email": "welcome@premise-labs.dev",
-                     "app_metadata": {}, "user_metadata": {}}}
-    # #2744: seed the loopback cookie (the local preview's mount gate) plus the
-    # prod parent-domain cookie — the DOCUMENT is loaded from :8790, not prod.
-    _seed_local_session_cookie(page, "u-welcome", sess)
-
+    """Use the cookie session and same-origin provisioning API the wizard uses."""
     from tests.e2e.test_session_login_flow import AUTH_ORIGIN, _proxy_body
+
+    _seed_local_session_cookie(page, "u-welcome")
+    teams = []
 
     def handle(route):
         url = route.request.url
-        # #2744: the local preview resolves tenant-provision to the emulator
-        # origin (127.0.0.1:54321, main.jsx isLocal branch) — match it too.
-        if "supabase.co" in url or "127.0.0.1:54321" in url:
-            if "/functions/v1/tenant-provision" in url and route.request.method == "POST":
-                route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps({"api_key": WELCOME_KEY,
-                                                "org_name": "Welcome Team",
-                                                "graph_name": "main"}))
-                return
-            if "/rest/v1/org_memberships" in url:
-                # maybeSingle() → PostgREST returns the single object.
-                route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps({"org_id": "team_welcome",
-                                                "org_name": "Welcome Team",
-                                                "graph_name": "main",
-                                                "status": "active"}))
-                return
-            if "/rest/v1/rpc/reveal_api_key" in url:
-                # rpc returning a text scalar → JSON-quoted string.
-                route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps(WELCOME_KEY))
-                return
-            route.fulfill(status=401, content_type="application/json", body="{}")
-            return
-        if url.startswith(API_HOST):
-            if url.endswith("/v1/organizations"):
-                # First-timer: NO teams → the welcome card + wizard render
-                # (no auto-provision at mount — #2323 Option B).
-                route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps([]))
-                return
-            if url.endswith("/v1/onboarding/state") and route.request.method == "GET":
-                # #1885: the shell calls this FIRST — a 401 catch-all would
-                # show the generic error card before the wizard renders.
-                route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps({"onboarding": {}}))
-                return
-            if url.endswith("/v1/team") or url.endswith("/v1/team/"):
-                route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps(BILLING_ROW))
-                return
-            if url.endswith("/v1/billing/checkout") and route.request.method == "POST":
-                route.fulfill(status=200, content_type="application/json",
-                              body=json.dumps({"checkout_url": "https://checkout.stripe.com/c/pay/test_456"}))
-                return
-            route.fulfill(status=401, content_type="application/json",
-                          body=json.dumps({"detail": "unauthorized"}))
+        if _is_bff_api(url):
+            path = _bff_path(url)
+            if path == "/provision" and route.request.method == "POST":
+                assert route.request.post_data_json["org_name"] == "acme"
+                team = {**BILLING_ROW, "org_id": "team_welcome", "org_name": "Welcome Team",
+                        "tier": "free", "role": "owner", "graph_name": "main"}
+                teams.append(team)
+                route.fulfill(status=201, json={**team, "api_key": "tt_welcome_key_abcdef0123456789"})
+            elif path == "/v1/organizations":
+                route.fulfill(json=teams)
+            elif path == "/v1/onboarding/state":
+                route.fulfill(json={"onboarding": {}})
+            elif path == "/v1/team" and teams:
+                route.fulfill(json=teams[0])
+            else:
+                route.fulfill(status=404, json={})
             return
         if url.startswith(AUTH_HOST):
             local = AUTH_ORIGIN + url[len(AUTH_HOST):]

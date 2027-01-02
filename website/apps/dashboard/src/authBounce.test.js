@@ -34,6 +34,7 @@ import {
   APP_RETURN_ROUTES,
   APP_SUBTREE_ROUTES,
   authBounceTarget,
+  billingReturnHash,
   isAppReturnPath,
 } from './authBounce.js'
 
@@ -265,4 +266,24 @@ test('signup.html mirrors the route allowlist and the subtree set', () => {
   assert.doesNotMatch(signupHtml, /path !== "\/admin" && path !== "\/admin\/"/, 'the /admin-only predicate is back')
   // The query must ride the return-to, or /team?session_id= loses the handoff.
   assert.match(signupHtml, /var ret = path \+ u\.search/, 'the return-to no longer carries the query')
+})
+
+test('both Billing links survive sign-in without forwarding arbitrary fragments', () => {
+  const bounce = new Function('window', 'authBounceTarget',
+    functionBody(mainJsx, 'bounceToAuth') + '; return bounceToAuth')
+  for (const hash of ['#/billing', '#/settings/billing', '#/billing?code=secret', '#access_token=secret', '#//example.com']) {
+    let result
+    bounce({ location: { pathname: '/', hash, replace: url => { result = url } } }, authBounceTarget)()
+    if (hash.includes('=') || hash.includes('//')) {
+      assert.equal(result, '/auth')
+      continue
+    }
+    const next = nextOf(result)
+    assert.equal(next, '/team?view=billing')
+    const destination = new URL(next, 'https://app.premiselabs.co')
+    assert.ok(isAppReturnPath(destination.pathname))
+    assert.equal(billingReturnHash(destination), '#/settings/billing')
+  }
+  assert.equal(billingReturnHash({ pathname: '/welcome', search: '?view=billing' }), '')
+  assert.equal(billingReturnHash({ pathname: '/team', search: '?session_id=abc' }), '')
 })
