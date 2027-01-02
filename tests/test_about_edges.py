@@ -19,6 +19,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: I001
+from tortoise.projection import FalkorProjection
 from tortoise.sdk import TortoiseSDK, _is_entity_id
 
 
@@ -31,6 +32,30 @@ def sdk():
     yield s
     s.close()
     shutil.rmtree(os.path.dirname(db_path), ignore_errors=True)
+
+
+def test_about_edge_resolves_label_before_deduplicating_ids(tmp_path):
+    proj = FalkorProjection(str(tmp_path / "test.db"))
+    try:
+        proj.g.query(
+            "CREATE (:Point {id:'source'}), (:Point {id:'shared'}), "
+            "(:Object {id:'shared'}), (:Point {id:'point-only'})"
+        )
+        assert proj.create_about_edge(
+            "source", "shared", "aboutObject", target_label="Object"
+        ) is True
+        assert proj.create_about_edge(
+            "source", "point-only", "aboutObject", target_label="Object"
+        ) is False
+        assert proj.create_about_edge(
+            "source", "point-only", "aboutObject", target_label=None
+        ) is True
+        assert proj.g.ro_query(
+            "MATCH (:Point {id:'source'})-[:aboutObject]->(t) "
+            "RETURN t.id, labels(t) ORDER BY t.id"
+        ).result_set == [["point-only", ["Point"]], ["shared", ["Object"]]]
+    finally:
+        proj.close()
 
 
 # ── create_event aboutPoint / aboutDocument ─────────────────────────────
