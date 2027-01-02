@@ -54317,7 +54317,7 @@ class TortoiseSDK:
                             _merged_al = union_entity_aliases(
                                 _prev_al, incoming_aliases, canonical_name=name, filter_generic=False,
                             )
-                        if _merged_al:
+                        if _merged_al or (ent_label == "Subject" and _merged_al == []):
                             if isinstance(_prev_al, (list, tuple)):
                                 for _old_a in _prev_al:
                                     if isinstance(_old_a, str):

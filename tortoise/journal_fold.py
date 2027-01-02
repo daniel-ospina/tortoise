@@ -108,6 +108,7 @@ def subject_registration_props(existing: dict | None, incoming: dict) -> dict:
                 props.pop(key, None)
     for key in ("aliases", "aliasSources", "_aliasText"):
         props.pop(key, None)
+    # Preserve explicit empty values when registration retires the final alias.
     props.update(subject_alias_props(existing or {}, incoming))
     return props
 

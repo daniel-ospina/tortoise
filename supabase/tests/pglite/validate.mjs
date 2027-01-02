@@ -1779,6 +1779,9 @@ for key, aliases, encoded in [
         dict(type="EntityMutated", id=key, label="Subject", op="revise", ts=first["ts"],
              state={"aliases": aliases, "aliasSources": encoded}),
         dict(first, id=key, aliases=["Brook"], aliasSources="[]")])
+ann = dict(first, id="retire", name="Ann", aliases=["annie"], aliasSources=encode_alias_sources([
+    dict(alias="annie", sources=["first"])]))
+records.extend([ann, dict(ann, name="Annie", aliases=[]), dict(ann, name="Annie", aliases=["ANN"])])
 plan = replay_plan(records, org_id="alias-org", graph_id="alias-graph", derived=derived)
 print(json.dumps([to_dollar_placeholders(s) for s in plan], ensure_ascii=False))
 `], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }));
@@ -1792,9 +1795,14 @@ from tortoise.entity_visibility import filter_scoped_entity_payload
 
 rows = json.load(sys.stdin)
 assert {r["node_key"] for r in rows} == {
-    "keep", "refresh", "fill", "reject", "retain", "scalar", "orphan", "duplicate", "escaped",
+    "keep", "refresh", "fill", "reject", "retain", "scalar", "orphan", "duplicate", "escaped", "retire",
 }
 for row in rows:
+    if row["node_key"] == "retire":
+        assert row["name"] == "Ann"
+        props = row["props"]
+        assert (props["aliases"], props["_aliasText"], props["aliasSources"]) == ([], "", "[]")
+        continue
     assert row["name"] == "River"
     props = row["props"]
     if row["node_key"] in {"orphan", "duplicate", "escaped"}:

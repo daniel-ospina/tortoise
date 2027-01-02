@@ -561,6 +561,38 @@ def test_registration_by_previous_alias(tmp_path, restate):
         check(record_serve.read_node(conn, **scope, label="Subject", key="holder"))
 
 
+def test_retire_final_subject_alias(tmp_path):
+    from tortoise import record_projection, record_serve
+    from tortoise.exceptions import BundleValidationError
+
+    first = dict(type="SubjectAdded", id="holder", name="Ann", canonical_name="ann",
+                 ts="2026-12-01T00:00:00Z", aliases=["annie"],
+                 aliasSources=encode_alias_sources([dict(alias="annie", sources=["private"])]))
+    events = [first, dict(first, name="Annie", aliases=[]),
+              dict(first, name="Annie", aliases=["ANN"])]
+
+    def check(props):
+        assert props["name"] == "Ann"
+        assert (props["aliases"], props["_aliasText"], props["aliasSources"]) == ([], "", "[]")
+
+    holder_path = tmp_path / "bundle"
+    holder_path.mkdir()
+    with closing(TortoiseSDK(str(holder_path / "holder.db"), event_log_path=str(holder_path / "holder.jsonl"))) as sdk:
+        sdk._create_entity("Subject", "holder", {"name": "Ann", "aliases": ["annie"]}, "SubjectAdded")
+        bundle = {"entities": [
+            dict(type="subject", name="Annie", aliases=["ANN"]),
+            dict(type="subject", name="Chair", subjectKind="role", roleHolder="Annie"),
+        ]}
+        with pytest.raises(BundleValidationError, match="matches no live"):
+            sdk._ingest(bundle)
+
+    _check_python_readers(tmp_path, events, check)
+    scope = _postgres_scope()
+    with closing(_record_replay_db()) as conn:
+        record_projection.replay(events, conn, **scope)
+        check(record_serve.read_node(conn, **scope, label="Subject", key="holder"))
+
+
 def _postgres_scope():
     tenant = _new_tenant()
     with closing(_record_db()) as admin:

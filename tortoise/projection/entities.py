@@ -6457,7 +6457,7 @@ class _EntityHandlers:
                 rows[0][0] if rows else None, incoming,
                 canonical_name=str(ev.get("name") or ""), filter_generic=False)
             props = {"aliases": aliases, "_aliasText": derive_alias_text(aliases)}
-        if props.get("aliases"):
+        if props and (label == "Subject" or props.get("aliases")):
             self._persist_extra_props(match, params, props, frozenset())
 
     def _upsert_subject(self, ev: dict) -> None:

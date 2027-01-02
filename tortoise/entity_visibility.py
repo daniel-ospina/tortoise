@@ -434,11 +434,11 @@ def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
         candidates, canonical_name=existing.get("name") or incoming.get("name"),
         filter_generic=False,
     )
-    if not aliases:
+    known = {alias_key(a) for a in stored if isinstance(a, str)}
+    if not aliases and (retired is None or retired not in known):
         return {}
     # A repeated spelling cannot replace private provenance or supply a
     # missing source for a legacy alias under a more permissive scope.
-    known = {alias_key(a) for a in stored if isinstance(a, str)}
     old = alias_source_map(existing.get(ALIAS_SOURCE_PROP))
     new = alias_source_map(incoming.get(ALIAS_SOURCE_PROP))
     records = []
@@ -449,7 +449,7 @@ def subject_alias_props(existing: Mapping, incoming: Mapping) -> dict:
             records.append({"alias": alias, "sources": sources[key]})
     return {
         "aliases": aliases,
-        "_aliasText": derive_alias_text(aliases),
+        "_aliasText": derive_alias_text(aliases) or "",
         ALIAS_SOURCE_PROP: encode_alias_sources(records),
     }
 

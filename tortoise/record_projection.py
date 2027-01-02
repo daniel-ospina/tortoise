@@ -5976,9 +5976,11 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
         ), keyed AS (
             SELECT *, CASE WHEN clean ~ word THEN clean WHEN clean = '' THEN token ELSE raw END AS key
             FROM separated
+        ), retirement AS (
+            SELECT %s::text AS key
         ), winners AS (
             SELECT DISTINCT ON (key) * FROM keyed
-            WHERE side IN (0, 2) OR (side = 1 AND key IS DISTINCT FROM %s
+            WHERE side IN (0, 2) OR (side = 1 AND key IS DISTINCT FROM (SELECT key FROM retirement)
                 AND length(spelling) BETWEEN 1 AND {MAX_ENTITY_ALIAS_CHARS}
                 AND regexp_count(spelling COLLATE "C", letter_or_number || '+') <= {MAX_ENTITY_ALIAS_WORDS})
             ORDER BY key, side, ord
@@ -5992,9 +5994,11 @@ def _subject_alias_merge(record: Mapping) -> _SqlExpr:
             ) ELSE provenance END AS sources
             FROM winners w WHERE side > 0 ORDER BY side, ord LIMIT {MAX_ENTITY_ALIASES}
         )
-        SELECT CASE WHEN count(*) = 0 THEN '{{}}'::jsonb ELSE jsonb_build_object(
-            'aliases', jsonb_agg(spelling ORDER BY side, ord),
-            '_aliasText', string_agg(spelling, ' ' ORDER BY side, ord),
+        SELECT CASE WHEN count(*) = 0 AND NOT EXISTS (
+            SELECT 1 FROM keyed JOIN retirement USING (key) WHERE side = 1
+        ) THEN '{{}}'::jsonb ELSE jsonb_build_object(
+            'aliases', COALESCE(jsonb_agg(spelling ORDER BY side, ord), '[]'::jsonb),
+            '_aliasText', COALESCE(string_agg(spelling, ' ' ORDER BY side, ord), ''),
             'aliasSources', '[' || COALESCE(string_agg(
                 '{{"alias":' || to_json(spelling)::text || ',"sources":' || sources || '}}',
                 ',' ORDER BY side, ord), '') || ']') END
