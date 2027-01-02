@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 18
-# Tortoise PreCompact hook for Claude Code — reset the continuity ledger epoch so post-compaction memory can refresh (#17970).
+# tortoise-hook-version: 19
+# Tortoise PreCompact/PostCompact hook for Claude Code — reset the continuity ledger epoch so post-compaction memory can refresh (#17970).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
 # for this hook (see tortoise/hook_install.py): column-0, one per file, bumped

@@ -1062,8 +1062,8 @@ def test_a_half_removal_keeps_the_receipt_of_what_it_already_deleted(root, monke
     assert len(deleted) == 1, res.actions
     # and the run stopped where it failed: the remaining capture script plus
     # the preserved injection/both scripts (session-start.sh, volunteer-turn.sh,
-    # pre-compact.sh) survive
-    assert len(list(hooks.glob("*.sh"))) == 4
+    # pre-compact.sh, post-compact.sh) survive
+    assert len(list(hooks.glob("*.sh"))) == 5
 
 
 def test_cli_no_op_names_the_resolved_root_for_every_home_scoped_seam(cli, home):

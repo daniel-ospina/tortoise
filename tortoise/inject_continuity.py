@@ -65,6 +65,7 @@ class ContinuityLedger:
     delivered_ids: tuple[str, ...] = ()
     compaction_epoch: int = 0
     compaction_pending: bool = False
+    compaction_refresh_epoch: int = 0
     updated_at: float = 0.0
 
     @property
@@ -249,6 +250,12 @@ def load_ledger(
         else 0
     )
     compaction_pending = bool(doc.get("compaction_pending", False))
+    raw_refresh_epoch = doc.get("compaction_refresh_epoch")
+    compaction_refresh_epoch = (
+        max(0, min(10000, raw_refresh_epoch))
+        if isinstance(raw_refresh_epoch, int) and not isinstance(raw_refresh_epoch, bool)
+        else 0
+    )
     return ContinuityLedger(
         harness=h,
         session_id=sid,
@@ -257,6 +264,7 @@ def load_ledger(
         delivered_ids=delivered,
         compaction_epoch=compaction_epoch,
         compaction_pending=compaction_pending,
+        compaction_refresh_epoch=compaction_refresh_epoch,
         updated_at=loaded_ts,
     )
 
@@ -272,6 +280,7 @@ def _save_ledger(ledger: ContinuityLedger, *, now: float | None = None) -> bool:
         "delivered_ids": list(ledger.delivered_ids)[-MAX_DELIVERED_IDS:],
         "compaction_epoch": int(ledger.compaction_epoch),
         "compaction_pending": bool(ledger.compaction_pending),
+        "compaction_refresh_epoch": int(ledger.compaction_refresh_epoch),
         "updated_at": ts,
     }
     try:
@@ -304,6 +313,11 @@ def record_session_start(
         delivered_ids=tuple(merged),
         compaction_epoch=current.compaction_epoch,
         compaction_pending=False,
+        compaction_refresh_epoch=(
+            current.compaction_epoch
+            if current.compaction_pending
+            else current.compaction_refresh_epoch
+        ),
         updated_at=time.time() if now is None else now,
     )
     _save_ledger(updated, now=now)
@@ -343,6 +357,11 @@ def record_turn(
         compaction_pending=(
             False if clear_compaction_pending else current.compaction_pending
         ),
+        compaction_refresh_epoch=(
+            current.compaction_epoch
+            if (clear_compaction_pending and current.compaction_pending)
+            else current.compaction_refresh_epoch
+        ),
         updated_at=time.time() if now is None else now,
     )
     _save_ledger(updated, now=now)
@@ -367,16 +386,23 @@ def record_compaction(
     re-delivers the bounded critical goals/decisions refresh — once.
 
     Idempotent inside one compaction cycle: harnesses that fire BOTH
-    ``PreCompact`` and ``PostCompact`` (Codex) would otherwise reset twice;
-    after either hook begins a cycle, the other is a no-op until a refresh or
-    turn consumes ``compaction_pending``.  A later compaction (after that
-    consumption) begins a fresh epoch.
+    ``PreCompact`` and ``PostCompact`` (Claude Code, Codex) would otherwise
+    reset twice; after either hook begins a cycle, the other is a no-op until a
+    refresh or turn consumes ``compaction_pending``.  A ``post`` call after a
+    consumed refresh for the same epoch is also a no-op, while a standalone
+    ``PostCompact`` on a fresh session still begins a cycle.  A later
+    compaction (after that consumption) begins a fresh epoch.
     """
     current = load_ledger(harness, session_id, now=now)
     if current is None:
         return None
     ts = time.time() if now is None else now
-    if current.compaction_pending:
+    already_handled = current.compaction_pending or (
+        phase == "post"
+        and current.compaction_epoch > 0
+        and current.compaction_refresh_epoch == current.compaction_epoch
+    )
+    if already_handled:
         updated = ContinuityLedger(
             harness=current.harness,
             session_id=current.session_id,
@@ -384,7 +410,8 @@ def record_compaction(
             session_start_injected=current.session_start_injected,
             delivered_ids=current.delivered_ids,
             compaction_epoch=current.compaction_epoch,
-            compaction_pending=True,
+            compaction_pending=current.compaction_pending,
+            compaction_refresh_epoch=current.compaction_refresh_epoch,
             updated_at=ts,
         )
         _save_ledger(updated, now=now)
@@ -397,6 +424,7 @@ def record_compaction(
         delivered_ids=(),
         compaction_epoch=min(10000, current.compaction_epoch + 1),
         compaction_pending=True,
+        compaction_refresh_epoch=current.compaction_refresh_epoch,
         updated_at=ts,
     )
     _save_ledger(updated, now=now)
