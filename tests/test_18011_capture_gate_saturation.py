@@ -485,13 +485,6 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
     from tortoise import allowance_gate, cohort_cost, credit_ledger, supabase_control
     from tortoise.allowance_gate import CARRIED_MARKER_KEY, CacheFoldDenial
 
-    denial_probe = CacheFoldDenial(
-        dimension="graph_storage", used=1.0, limit=0.0,
-        allowance=0.0, estimated=False, detail="probe",
-    )
-    with pytest.raises(AttributeError):
-        denial_probe.dimension = "changed"
-
     # 1. Capture limits: absent max_points vs explicit max_points=None in BOTH arrival orders.
     for first_missing in (True, False):
         async def _run_presence(missing_first: bool = first_missing) -> None:
@@ -553,6 +546,9 @@ def test_capture_limits_cohort_credit_and_metadata_single_flight(
                 assert exc_miss.value.status_code == 500
                 d_a, d_b = await asyncio.gather(t_unlim_a, t_unlim_b)
                 assert d_a == denial and d_b == denial
+                for returned_denial in (d_a, d_b):
+                    with pytest.raises(AttributeError):
+                        returned_denial.dimension = "changed"
             # Exactly 1 missing-max_points execution (bypassed _single_flight) + 1 coalesced unlimited execution.
             assert len(sf_keys) == 2, f"missing max_points must bypass _single_flight, got {len(sf_keys)} keys: {sf_keys}"
             assert len(limit_calls) == 2
@@ -929,6 +925,9 @@ def test_capture_limits_real_gate_path_makes_room_and_schedules_bg_eviction_once
         d1, d2 = await asyncio.gather(t1, t2)
         assert d1 is not None and d2 == d1
         assert d1.dimension == "graph_storage"
+        for returned_denial in (d1, d2):
+            with pytest.raises(AttributeError):
+                returned_denial.dimension = "changed"
 
     asyncio.run(_run())
     assert make_room_calls == ["org-real-evict"]
