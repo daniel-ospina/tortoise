@@ -7,7 +7,7 @@ import {
   formatEntityBucketLabel,
   formatSeedSummary,
   getProductProposal,
-  getValuePropositionProposal,
+  getValuePropositionProposals,
   seedErrorMessage,
   seedWebsite,
   skipValueProposition,
@@ -15,6 +15,100 @@ import {
 } from './websiteSeed.js'
 
 const MAX_VISIBLE_PREVIEW_CHIPS = 8
+
+function ValuePropositionReview({
+  vpProposal, productId, fromId, orgId, graphId, fetchImpl, onValuePropositionConfirmed,
+}) {
+  const vpId = useId()
+  const [vpDraft, setVpDraft] = useState(vpProposal.text)
+  const [vpState, setVpState] = useState('pending')
+  const [vpError, setVpError] = useState('')
+
+  async function confirmVp() {
+    if (vpState === 'saving' || vpState === 'confirmed') return
+    const text = vpDraft.trim()
+    if (!text) {
+      setVpError('Write a value proposition first.')
+      return
+    }
+    setVpState('saving')
+    setVpError('')
+    try {
+      const saved = await confirmValueProposition({
+        proposal: vpProposal,
+        text,
+        productId,
+        fromId,
+        orgId,
+        graphId,
+        fetchImpl,
+      })
+      setVpState('confirmed')
+      if (typeof onValuePropositionConfirmed === 'function') onValuePropositionConfirmed(saved)
+    } catch (err) {
+      setVpError(err?.message || 'Could not add that value proposition. Try again.')
+      setVpState('pending')
+    }
+  }
+
+  async function skipVp() {
+    if (vpState === 'saving') return
+    setVpState('saving')
+    setVpError('')
+    try {
+      await skipValueProposition({ proposal: vpProposal, orgId, graphId, fetchImpl })
+      setVpState('skipped')
+    } catch (err) {
+      setVpError(err?.message || 'Could not skip that proposal. Try again.')
+      setVpState('pending')
+    }
+  }
+
+  if (vpState === 'skipped') return null
+
+  return (
+    <section className="website-seed-proposal" aria-label="Value proposition proposal">
+      <label htmlFor={vpId}>Value proposition</label>
+      <textarea
+        id={vpId}
+        className="website-seed-input"
+        rows={3}
+        value={vpDraft}
+        onChange={(event) => setVpDraft(event.target.value)}
+        disabled={vpState === 'saving' || vpState === 'confirmed'}
+      />
+      {vpProposal.quote && (
+        <blockquote className="website-seed-quote">
+          <p>{vpProposal.quote}</p>
+          {vpProposal.source_url && <cite>{vpProposal.source_url}</cite>}
+        </blockquote>
+      )}
+      {vpState === 'confirmed' ? (
+        <p role="status">Added to your map.</p>
+      ) : (
+        <div className="wizard-nav-actions website-seed-actions">
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={confirmVp}
+            disabled={vpState === 'saving'}
+          >
+            Confirm
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            onClick={skipVp}
+            disabled={vpState === 'saving'}
+          >
+            Skip (don&apos;t add)
+          </button>
+        </div>
+      )}
+      {vpError && <p className="error" role="alert">{vpError}</p>}
+    </section>
+  )
+}
 
 // Offer a website import from an empty map, including when onboarding skipped it.
 export function WebsiteSeedStep({
@@ -32,7 +126,6 @@ export function WebsiteSeedStep({
 } = {}) {
   const titleId = useId()
   const urlId = useId()
-  const vpId = useId()
   const segmentId = useId()
   const goalId = useId()
   const [url, setUrl] = useState('')
@@ -40,9 +133,6 @@ export function WebsiteSeedStep({
   const [error, setError] = useState('')
   const [preview, setPreview] = useState(null)
   const [skipped, setSkipped] = useState(false)
-  const [vpDraft, setVpDraft] = useState('')
-  const [vpState, setVpState] = useState('pending')
-  const [vpError, setVpError] = useState('')
   const [customerSegment, setCustomerSegment] = useState('')
   const [firstGoal, setFirstGoal] = useState('')
   const [detailsState, setDetailsState] = useState('idle')
@@ -82,10 +172,6 @@ export function WebsiteSeedStep({
       if (controller.signal.aborted) return
       setPreview(result)
       setStatus('done')
-      const nextVp = getValuePropositionProposal(result)
-      setVpDraft(nextVp?.text || '')
-      setVpState('pending')
-      setVpError('')
       setCustomerSegment('')
       setFirstGoal('')
       setDetailsState('idle')
@@ -108,52 +194,12 @@ export function WebsiteSeedStep({
     ? preview.warnings.map((w) => String(w || '').trim()).filter(Boolean)
     : []
   const productProposal = getProductProposal(preview)
-  const vpProposal = getValuePropositionProposal(preview)
+  const vpProposals = getValuePropositionProposals(preview)
   const linkFromId =
     productProposal?.id ||
     preview?.anchors?.website?.id ||
     preview?.anchors?.organization?.id ||
     ''
-
-  async function confirmVp() {
-    if (!vpProposal || vpState === 'saving' || vpState === 'confirmed') return
-    const text = vpDraft.trim()
-    if (!text) {
-      setVpError('Write a value proposition first.')
-      return
-    }
-    setVpState('saving')
-    setVpError('')
-    try {
-      const saved = await confirmValueProposition({
-        proposal: vpProposal,
-        text,
-        productId: productProposal?.id || '',
-        fromId: linkFromId,
-        orgId,
-        graphId,
-        fetchImpl,
-      })
-      setVpState('confirmed')
-      if (typeof onValuePropositionConfirmed === 'function') onValuePropositionConfirmed(saved)
-    } catch (err) {
-      setVpError(err?.message || 'Could not add that value proposition. Try again.')
-      setVpState('pending')
-    }
-  }
-
-  async function skipVp() {
-    if (!vpProposal || vpState === 'saving') return
-    setVpState('saving')
-    setVpError('')
-    try {
-      await skipValueProposition({ proposal: vpProposal, orgId, graphId, fetchImpl })
-      setVpState('skipped')
-    } catch (err) {
-      setVpError(err?.message || 'Could not skip that proposal. Try again.')
-      setVpState('pending')
-    }
-  }
 
   async function saveCustomerDetails() {
     const segment = customerSegment.trim()
@@ -253,48 +299,18 @@ export function WebsiteSeedStep({
               <p className="website-seed-proposal-name">{productProposal.name}</p>
             </div>
           )}
-          {vpProposal && vpState !== 'skipped' && (
-            <section className="website-seed-proposal" aria-label="Value proposition proposal">
-              <label htmlFor={vpId}>Value proposition</label>
-              <textarea
-                id={vpId}
-                className="website-seed-input"
-                rows={3}
-                value={vpDraft}
-                onChange={(event) => setVpDraft(event.target.value)}
-                disabled={vpState === 'saving' || vpState === 'confirmed'}
-              />
-              {vpProposal.quote && (
-                <blockquote className="website-seed-quote">
-                  <p>{vpProposal.quote}</p>
-                  {vpProposal.source_url && <cite>{vpProposal.source_url}</cite>}
-                </blockquote>
-              )}
-              {vpState === 'confirmed' ? (
-                <p role="status">Added to your map.</p>
-              ) : (
-                <div className="wizard-nav-actions website-seed-actions">
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={confirmVp}
-                    disabled={vpState === 'saving'}
-                  >
-                    Confirm
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={skipVp}
-                    disabled={vpState === 'saving'}
-                  >
-                    Skip (don&apos;t add)
-                  </button>
-                </div>
-              )}
-              {vpError && <p className="error" role="alert">{vpError}</p>}
-            </section>
-          )}
+          {vpProposals.map((proposal) => (
+            <ValuePropositionReview
+              key={proposal.id || proposal.text}
+              vpProposal={proposal}
+              productId={productProposal?.id || ''}
+              fromId={linkFromId}
+              orgId={orgId}
+              graphId={graphId}
+              fetchImpl={fetchImpl}
+              onValuePropositionConfirmed={onValuePropositionConfirmed}
+            />
+          ))}
           <section className="website-seed-details" aria-label="Customer and first goal">
             <h3>Tell us who you serve</h3>
             <div className="website-seed-fields">

@@ -2191,12 +2191,16 @@ def _existing_seed_vp_proposal(
     if not candidates:
         return False, None, []
     candidates.sort(key=lambda entry: (entry[0], entry[1]))
-    _rank, _eid, hero_item, hero_status = candidates[0]
-    if hero_status in ("archived", "retracted") or hero_status == "live":
-        return True, None, []
+    rank, _eid, hero_item, hero_status = candidates[0]
+    terminal_statuses = ("archived", "retracted", "live")
+    if rank == 2:
+        hero_item = None
+    else:
+        candidates = candidates[1:]
+        if hero_status in terminal_statuses:
+            hero_item = None
     subs = [
-        item for _r, _id, item, st in candidates[1:]
-        if st not in ("archived", "retracted", "live")
+        item for _r, _id, item, st in candidates if st not in terminal_statuses
     ]
     return True, hero_item, subs
 
@@ -2229,7 +2233,7 @@ def _staged_vp_entry(
     props: dict[str, Any],
     page_url: str,
     *,
-    new_entity_ids: set[str],
+    pending_vp_ids: set[str],
     primary_url: str,
     origin: str,
     seed_role: str,
@@ -2237,25 +2241,24 @@ def _staged_vp_entry(
     text = _entity_name(props, eid)
     quote = str(props.get("quote") or text)
     source_url = str(props.get("sourceUrl") or page_url or primary_url)
-    status = str(props.get("status") or "draft")
-    if eid in new_entity_ids:
-        status = "draft"
-        with suppress(Exception):
-            sdk.update_knowledge(
-                eid,
-                status="draft",
-                quote=quote,
-                sourceUrl=source_url,
-                proposedBy="website_seed",
-                websiteSeedRole=seed_role,
-                siteOrigin=origin,
-            )
+    updated = sdk.update_knowledge(
+        eid,
+        status="draft",
+        quote=quote,
+        sourceUrl=source_url,
+        proposedBy="website_seed",
+        websiteSeedRole=seed_role,
+        siteOrigin=origin,
+    )
+    if not updated:
+        raise RuntimeError("Could not stage extracted value proposition")
+    pending_vp_ids.remove(eid)
     return {
         "id": eid,
         "text": text,
         "quote": quote,
         "source_url": source_url,
-        "status": status,
+        "status": "draft",
     }
 
 
@@ -2263,9 +2266,8 @@ def _stage_extracted_value_propositions(
     sdk: Any,
     *,
     extracted_vps: list[tuple[str, dict[str, Any], str, bool]],
-    new_entity_ids: set[str],
+    pending_vp_ids: set[str],
     primary_url: str,
-    product_id: str,
     origin: str,
 ) -> tuple[dict[str, str] | None, list[dict[str, str]]]:
     """Keep extractor-produced VPs as draft Confirm/Skip proposals (#17067 D2)."""
@@ -2297,14 +2299,11 @@ def _stage_extracted_value_propositions(
         hero_id,
         hero[1],
         hero[2],
-        new_entity_ids=new_entity_ids,
+        pending_vp_ids=pending_vp_ids,
         primary_url=primary_url,
         origin=origin,
         seed_role="primary",
     )
-    if product_id and hero_id:
-        with suppress(Exception):
-            sdk.link_entities("realises", product_id, hero_id)
     subs: list[dict[str, str]] = []
     for eid, props, page_url, _is_home in ordered:
         if eid == hero_id:
@@ -2314,7 +2313,7 @@ def _stage_extracted_value_propositions(
             eid,
             props,
             page_url,
-            new_entity_ids=new_entity_ids,
+            pending_vp_ids=pending_vp_ids,
             primary_url=primary_url,
             origin=origin,
             seed_role="sub",
@@ -2328,23 +2327,12 @@ def _ensure_value_proposition_proposal(
     homepage_url: str,
     homepage_text: str,
     product_name: str,
-    product_id: str,
     origin: str,
     allow_new_proposal: bool = True,
-    snapshot: dict[str, Any] | None = None,
     ignore_ids: set[str] | None = None,
     meta_description: str = "",
     structured_text: str = "",
 ) -> dict[str, str] | None:
-    found_existing, reusable, _existing_subs = _existing_seed_vp_proposal(
-        snapshot, origin=origin, homepage_url=homepage_url
-    )
-    if found_existing:
-        if reusable and product_id and reusable.get("id"):
-            with suppress(Exception):
-                sdk.link_entities("realises", product_id, str(reusable["id"]))
-        return reusable
-
     if not allow_new_proposal:
         return None
     proposal = _propose_value_proposition(
@@ -2375,9 +2363,6 @@ def _ensure_value_proposition_proposal(
     )
     node = dict(result.get("node") or {})
     proposal_id = str(node.get("id") or "")
-    if product_id and proposal_id:
-        with suppress(Exception):
-            sdk.link_entities("realises", product_id, proposal_id)
     return {
         "id": proposal_id,
         "text": proposal["text"],
@@ -2743,6 +2728,7 @@ def ingest_crawled_pages(
         page_entries.append({
             "page_url": page_url,
             "source_url": source_url,
+            "source_id": source_id,
             "title": seeded_title,
             "text": parsed.text,
             "structured_text": parsed.structured_text,
@@ -3009,54 +2995,60 @@ def ingest_crawled_pages(
     found_existing_vp, existing_vp, existing_subs = _existing_seed_vp_proposal(
         snapshot, origin=origin, homepage_url=primary_url
     )
+    pending_vp_ids = {eid for eid, *_ in extracted_vps}
     sub_propositions: list[dict[str, str]] = []
-    if found_existing_vp:
-        value_proposition = existing_vp
-        sub_propositions = list(existing_subs)
-        # The hosted route ingests one page per call, so every page after the
-        # first sees an existing seed VP. Stage that page's genuinely new VPs
-        # as sub-propositions instead of deleting them (and orphaning their
-        # statement points).
-        seen_sub_ids = {
-            str(item.get("id") or "") for item in sub_propositions if item.get("id")
-        }
-        for vp_eid, vp_props, vp_page_url, _is_home in extracted_vps:
-            if vp_eid in seen_sub_ids:
-                continue
-            seen_sub_ids.add(vp_eid)
-            sub_propositions.append(_staged_vp_entry(
+    try:
+        if found_existing_vp:
+            value_proposition = existing_vp
+            sub_propositions = list(existing_subs)
+            for vp_eid, vp_props, vp_page_url, _is_home in extracted_vps:
+                if vp_eid not in pending_vp_ids:
+                    continue
+                sub_propositions.append(_staged_vp_entry(
+                    sdk,
+                    vp_eid,
+                    vp_props,
+                    vp_page_url,
+                    pending_vp_ids=pending_vp_ids,
+                    primary_url=primary_url,
+                    origin=origin,
+                    seed_role="sub",
+                ))
+        elif extracted_vps:
+            value_proposition, sub_propositions = _stage_extracted_value_propositions(
                 sdk,
-                vp_eid,
-                vp_props,
-                vp_page_url,
-                new_entity_ids=new_entity_ids,
+                extracted_vps=extracted_vps,
+                pending_vp_ids=pending_vp_ids,
                 primary_url=primary_url,
                 origin=origin,
-                seed_role="sub",
-            ))
-    elif extracted_vps:
-        value_proposition, sub_propositions = _stage_extracted_value_propositions(
-            sdk,
-            extracted_vps=extracted_vps,
-            new_entity_ids=new_entity_ids,
-            primary_url=primary_url,
-            product_id=canonical_product_id,
-            origin=origin,
-        )
-    else:
-        value_proposition = _ensure_value_proposition_proposal(
-            sdk,
-            homepage_url=primary_url,
-            homepage_text=primary_text,
-            product_name=product_name,
-            product_id=canonical_product_id,
-            origin=origin,
-            allow_new_proposal=allow_new_proposal,
-            snapshot=snapshot,
-            meta_description=primary_meta_description,
-            structured_text=primary_structured_text,
-        )
+            )
+        else:
+            value_proposition = _ensure_value_proposition_proposal(
+                sdk,
+                homepage_url=primary_url,
+                homepage_text=primary_text,
+                product_name=product_name,
+                origin=origin,
+                allow_new_proposal=allow_new_proposal,
+                meta_description=primary_meta_description,
+                structured_text=primary_structured_text,
+            )
+    except Exception:
+        # Requeue extraction before removing intermediate entities: identical
+        # page content is otherwise skipped on the next attempt.
+        for entry in page_entries:
+            if pending_vp_ids.intersection(entry["created_entity_ids"]):
+                if not sdk.update_knowledge(entry["source_id"], needs_extraction=True):
+                    raise RuntimeError("Could not requeue website page extraction")
+        _delete_new_points_about(sdk, pending_vp_ids, new_point_ids)
+        for eid in pending_vp_ids:
+            sdk.delete_knowledge(eid)
+        raise
+
     vp_id = str((value_proposition or {}).get("id") or "")
+    if canonical_product_id and vp_id:
+        with suppress(Exception):
+            sdk.link_entities("realises", canonical_product_id, vp_id)
     sub_vp_ids = {str(s.get("id") or "") for s in sub_propositions if s.get("id")}
 
     for eid, labels, props, source_url in entity_rows:

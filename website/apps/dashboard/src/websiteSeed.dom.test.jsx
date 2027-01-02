@@ -1,7 +1,7 @@
 // #16989: executed DOM tests for the optional "Start from your website" card.
 import React from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 
 afterEach(() => {
@@ -218,6 +218,45 @@ describe('WebsiteSeedStep', () => {
     expect(fetchMock.mock.calls[5][0]).toContain('/api/v1/sense-making/entities/seg-1/promote')
     expect(fetchMock.mock.calls[6][0]).toContain('/api/v1/sense-making/goals')
     expect(JSON.parse(fetchMock.mock.calls[6][1].body)).toEqual({ title: 'Launch the workspace' })
+  })
+
+  test('each supporting proposition can be confirmed or skipped after the primary', async () => {
+    const preview = {
+      ...PREVIEW,
+      proposals: {
+        value_proposition: { id: 'hero', text: 'Primary promise' },
+        sub_propositions: [
+          { id: 'support-a', text: 'Supporting promise A' },
+          { id: 'support-b', text: 'Supporting promise B' },
+        ],
+      },
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp', status: 'started', status_url: '/v1/onboarding/seed-website/job-vp' }, 202))
+      .mockResolvedValueOnce(jsonResponse({ status: 'completed', result: preview }))
+      .mockImplementation(async () => jsonResponse({}))
+    render(<WebsiteSeedStep fetchImpl={fetchMock} pollIntervalMs={0} />)
+    fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'acme.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
+
+    function cardWith(value) {
+      const field = screen.getAllByLabelText('Value proposition').find((input) => input.value === value)
+      expect(field).toBeDefined()
+      return within(field.closest('section'))
+    }
+
+    await screen.findByDisplayValue('Primary promise')
+    fireEvent.click(cardWith('Primary promise').getByRole('button', { name: 'Confirm' }))
+    await cardWith('Primary promise').findByText('Added to your map.')
+
+    fireEvent.click(cardWith('Supporting promise A').getByRole('button', { name: 'Confirm' }))
+    await cardWith('Supporting promise A').findByText('Added to your map.')
+    fireEvent.click(cardWith('Supporting promise B').getByRole('button', { name: /Skip/ }))
+    await waitFor(() => expect(screen.queryByDisplayValue('Supporting promise B')).toBeNull())
+
+    const actions = fetchMock.mock.calls.map(([url]) => url)
+    expect(actions).toContain('/api/v1/sense-making/entities/support-a/promote')
+    expect(actions).toContain('/api/v1/sense-making/entities/support-b/retract')
   })
 
   test('Skip (don\'t add) dismisses the Value Proposition card but keeps the direct prompt', async () => {

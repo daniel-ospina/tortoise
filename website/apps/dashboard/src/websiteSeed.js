@@ -164,6 +164,22 @@ export function getValuePropositionProposal(preview) {
   return normalizeProposal(raw)
 }
 
+export function getValuePropositionProposals(preview) {
+  const primary = getValuePropositionProposal(preview)
+  const supporting = preview?.proposals?.sub_propositions
+  if (!Array.isArray(supporting)) return primary ? [primary] : []
+
+  const proposals = primary ? [primary] : []
+  const seenIds = new Set(primary?.id ? [primary.id] : [])
+  for (const raw of supporting) {
+    const proposal = normalizeProposal(raw)
+    if (!proposal?.id || seenIds.has(proposal.id)) continue
+    seenIds.add(proposal.id)
+    proposals.push(proposal)
+  }
+  return proposals
+}
+
 function apiUrl(path, { orgId = '', graphId = null, baseUrl = '/api' } = {}) {
   const params = new URLSearchParams()
   if (orgId) params.set('org_id', String(orgId))

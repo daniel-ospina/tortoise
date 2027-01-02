@@ -7,6 +7,8 @@ import socket
 from contextlib import suppress
 from urllib.parse import urlsplit
 
+import pytest
+
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
 os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
 
@@ -1935,9 +1937,9 @@ def test_html_extraction_preserves_headings_bullets_and_meta_description():
         b"<p>Paragraph two.</p></body></html>",
         content_type="text/html", base_url="https://example.com/",
     )
-    assert "# Acme Tools" in unclosed.structured_text
-    assert "Paragraph one." in unclosed.structured_text
-    assert "Paragraph two." in unclosed.structured_text
+    assert unclosed.structured_text.splitlines() == [
+        "# Acme Tools", "Paragraph one.", "Paragraph two.",
+    ]
     assert seed._link_score("https://example.com/mission") > 0
     assert seed._link_score("https://example.com/how-it-works") > 0
     assert seed._link_score("https://example.com/product") > seed._link_score(
@@ -2002,6 +2004,24 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
         event_log_path=str(tmp_path / "vps.jsonl"),
     )
     try:
+        update = sdk.update_knowledge
+
+        def fail_supporting_draft(eid, **props):
+            if props.get("websiteSeedRole") == "sub":
+                raise RuntimeError("draft write failed")
+            return update(eid, **props)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdk, "update_knowledge", fail_supporting_draft)
+            with pytest.raises(RuntimeError, match="draft write failed"):
+                seed.seed_website_spine(
+                    sdk=sdk,
+                    url="https://example.com/",
+                    max_pages=1,
+                    resolver=_resolver_for(),
+                    transport=_transport(routes),
+                    org_name="Acme",
+                )
         result = seed.seed_website_spine(
             sdk=sdk,
             url="https://example.com/",
@@ -2034,7 +2054,11 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
         ).result_set
         assert [row[0] for row in realises_rows] == [vp["id"]]
 
-        # Re-seeding reuses the existing draft proposal rather than duplicating.
+        g.query(
+            "MATCH (:Object {id: $product})-[r:realises]->(:Object {id: $vp}) DELETE r",
+            {"product": result["proposals"]["product"]["id"], "vp": vp["id"]},
+        )
+        # Re-seeding restores the link to the same draft.
         again = seed.seed_website_spine(
             sdk=sdk,
             url="https://example.com/",
@@ -2043,6 +2067,10 @@ def test_website_seed_preserves_extractor_value_propositions_as_draft_proposals(
             transport=_transport(routes),
         )
         assert again["proposals"]["value_proposition"]["id"] == vp["id"]
+        assert g.ro_query(
+            "MATCH (:Object {id: $product})-[:realises]->(v:Object) RETURN v.id",
+            {"product": again["proposals"]["product"]["id"]},
+        ).result_set == [[vp["id"]]]
     finally:
         sdk.close()
 
@@ -2104,8 +2132,10 @@ def test_extractor_v2_surfaces_semantic_pack_relations_and_near_miss_gloss():
     assert "related(" not in rendered_rels
 
     master = v2.build_master_list()
+    kind = "product-strategy:product"
+    master["pack_kinds"][kind] = "Marketable offering"
     compact = v2._render_master_compact(master, "Our product solves customer pain points")
-    assert "product-strategy:product — " in compact
+    assert any(line.startswith(f"- {kind} — Marketable offering") for line in compact.splitlines())
 
     doc_prompt = v2.render_s2_prompt(master, extract_mode="document")
     assert "product-strategy:valueProposition" in doc_prompt
