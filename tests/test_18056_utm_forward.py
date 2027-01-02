@@ -79,6 +79,25 @@ def _utm_keys(text: str, anchor: str) -> list[str]:
     return re.findall(r'"(utm_[a-z]+)"', body)
 
 
+def _code(text: str) -> str:
+    """Source with its comments dropped, so a guard reads executable code."""
+    text = re.sub(r"/\*[\s\S]*?\*/", "", text)
+    return re.sub(r"^\s*//.*$", "", text, flags=re.M)
+
+
+# The exact value-vocabulary regex each twin must carry, in executable code.
+# A character-class SUBSTRING check passed on the commented-out mention in
+# `utm-forward.js` and still passed when the class was widened (measured), so
+# the guard asserts the whole literal per file: the forwarder spells it as a
+# reject-set (no `$` anchor in a same-origin product-page script — the
+# price-fragment gate reads `$` as an assembled price), the server and signup
+# twins as an anchored accept-set.
+VALUE_VOCAB_REGEX = {
+    "utm-forward.js": "var UTM_VALUE_BAD_RE = /[^A-Za-z0-9._~+\\-:=% ]/;",
+    "utm.ts": "const UTM_VALUE_RE = /^[A-Za-z0-9._~+\\-:=% ]+$/;",
+    "signup.html": "var UTM_VALUE_RE = /^[A-Za-z0-9._~+\\-:=% ]+$/;",
+}
+
 class TestUtmForwardStatic:
     def test_allowlist_and_bounds_match_the_server_and_signup_twins(self):
         js = SCRIPT.read_text(encoding="utf-8")
@@ -95,17 +114,15 @@ class TestUtmForwardStatic:
         assert _utm_keys(ts, "export const UTM_KEYS = [") == expected
         assert _utm_keys(signup, "var UTM_KEYS = [") == expected
         for name, text in (("utm-forward.js", js), ("utm.ts", ts), ("signup.html", signup)):
-            assert "UTM_VALUE_MAX = 256" in text, f"{name} lost the 256-char bound"
-            # The forwarder spells the vocabulary as a reject-set (no `$` in a
-            # same-origin product-page script — the price-fragment gate reads
-            # it), so parity is asserted on the character class itself.
-            assert "A-Za-z0-9._~+\\-:=% " in text, (
-                f"{name} lost the shared value vocabulary"
+            code = _code(text)
+            assert "UTM_VALUE_MAX = 256" in code, f"{name} lost the 256-char bound"
+            assert VALUE_VOCAB_REGEX[name] in code, (
+                f"{name} lost or drifted from the shared value vocabulary "
+                f"(expected `{VALUE_VOCAB_REGEX[name]}`)"
             )
 
     def test_forwarder_is_cookie_storage_and_network_free(self):
-        code = re.sub(r"/\*[\s\S]*?\*/", "", SCRIPT.read_text(encoding="utf-8"))
-        code = re.sub(r"^\s*//.*$", "", code, flags=re.M)
+        code = _code(SCRIPT.read_text(encoding="utf-8"))
         for forbidden in (
             "document.cookie",
             "localStorage",
