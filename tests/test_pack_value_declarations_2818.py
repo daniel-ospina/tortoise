@@ -177,35 +177,61 @@ class TestShippedPacksUnchanged:
                 "venture", "portfolio"} <= set(registry.packs)
 
     def test_only_the_portfolio_overlay_declares_a_value_field(self):
-        # ⛔ ONE declaration, named. #2818's indicator was "no shipped pack
-        # declares a value field yet"; #9663's `allocationTarget` is the first
-        # that must, so the guard is re-pinned to the exact declaration rather
-        # than dropped — a SECOND one appearing is still a failure here, and
-        # every other shipped pack's brief entry keeps no `values` key.
+        # ⛔ Named declarations only: #9663's `portfolio:allocationTarget` plus
+        # #18054's `finance:fundingAgreement` and `venture:fundingAgreement`.
+        # Re-pinned to the exact declared set so an unannounced fourth entry
+        # still fails here and every other shipped pack keeps no `values` key.
         brief = compile_value_brief(default_packs_dir())
         declared = {k: entry["values"] for k, entry in brief.items()
                     if isinstance(entry, dict) and entry.get("values")}
-        assert list(declared) == ["portfolio:allocationTarget"], declared
+        assert sorted(declared) == [
+            "finance:fundingAgreement",
+            "portfolio:allocationTarget",
+            "venture:fundingAgreement",
+        ], declared
         assert [(v["name"], v["valueKind"], v["required"])
                 for v in declared["portfolio:allocationTarget"]] == [
             ("targetPct", "percent", True)]
+        for kind in ("finance:fundingAgreement", "venture:fundingAgreement"):
+            assert [(v["name"], v["valueKind"], v["required"])
+                    for v in declared[kind]] == [
+                ("committedAmount", "money", False),
+                ("creditAllocation", "quantity", False),
+            ]
 
     def test_the_catalog_master_renders_exactly_that_values_segment(self):
         master = v2._build_master_from_brief(
             compile_value_brief(default_packs_dir()))
+        funding_vals = [
+            {
+                "name": "committedAmount",
+                "valueKind": "money",
+                "required": False,
+                "cardinality": "one",
+            },
+            {
+                "name": "creditAllocation",
+                "valueKind": "quantity",
+                "required": False,
+                "cardinality": "one",
+            },
+        ]
         assert master["pack_values"] == {
+            "finance:fundingAgreement": funding_vals,
             "portfolio:allocationTarget": [{
                 "name": "targetPct",
                 "valueKind": "percent",
                 "required": True,
                 "cardinality": "one",
             }],
+            "venture:fundingAgreement": funding_vals,
         }
         for rendered in (v2._render_master_verbose(master),
                          v2._render_master_compact(master, None)):
             assert "[values: targetPct(percent" in rendered
-            # …and exactly ONE kind carries the segment.
-            assert rendered.count("[values:") == 1
+            assert "[values: committedAmount(money), creditAllocation(quantity)]" in rendered
+            # Exactly the three named kinds carry the segment.
+            assert rendered.count("[values:") == 3
         assert "KIND VALUE FIELDS" in v2._s2s4_rules(master)
 
 

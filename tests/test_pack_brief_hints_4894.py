@@ -205,13 +205,29 @@ def test_the_default_prompt_path_moves_only_the_declared_values_block():
     master = v2.build_master_list()
     assert master["pack_hints"] == {}
     assert v2._pack_hints_text(master) == ""
+    funding_vals = [
+        {
+            "name": "committedAmount",
+            "valueKind": "money",
+            "required": False,
+            "cardinality": "one",
+        },
+        {
+            "name": "creditAllocation",
+            "valueKind": "quantity",
+            "required": False,
+            "cardinality": "one",
+        },
+    ]
     assert master["pack_values"] == {
+        "finance:fundingAgreement": funding_vals,
         "portfolio:allocationTarget": [{
             "name": "targetPct",
             "valueKind": "percent",
             "required": True,
             "cardinality": "one",
         }],
+        "venture:fundingAgreement": funding_vals,
     }
     values_block = v2._pack_values_text(master)
     assert values_block

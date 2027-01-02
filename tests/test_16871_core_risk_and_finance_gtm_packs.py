@@ -479,3 +479,85 @@ def test_compact_granularity_with_triggerless_custom_namespace():
     }
     assert rendered_keys == {"acme"}
 
+
+def test_18054_funding_agreement_lifecycle_starter_finance_exactmatch_and_values(tmp_path):
+    """#18054 — close the three fundingAgreement ontology pack gaps:
+    1. Terminal non-awarded outcomes (`declined`/`lost`, `withdrawn`/`withdrawn`) on both packs.
+    2. Starter `finance:fundingAgreement` works standalone without `venture`, with symmetric
+       SKOS `exactMatch` from `venture:fundingAgreement` when both packs are loaded, plus
+       declared `grantedBy`/`ownedBy`/`funds`/`addresses` relations.
+    3. Both `money` (`committedAmount`) and non-cash `quantity` (`creditAllocation`) value
+       fields are declared on `fundingAgreement` and rendered into extraction prompts.
+    """
+    import shutil
+
+    from tortoise import extractor_v2 as v2
+
+    # 1. Standalone starter finance pack (no venture pack installed) loads cleanly.
+    starter_dir = tmp_path / "packs"
+    starter_dir.mkdir()
+    for pack_name in ("product-strategy", "finance"):
+        shutil.copytree(PACKS_DIR / pack_name, starter_dir / pack_name)
+    starter_reg = PackRegistry(starter_dir)
+    assert starter_reg.load_all() == 2, starter_reg.errors
+    assert starter_reg.errors == {}, starter_reg.errors
+    assert starter_reg.unresolved_refs == {}, starter_reg.unresolved_refs
+    fin_only = starter_reg.get_pack("finance")
+    assert fin_only is not None
+    assert "fundingAgreement" in fin_only.object_kinds
+    fin_rels = {(r["predicate"], r["fromKind"], r["toKind"]) for r in fin_only.relations}
+    assert {
+        ("grantedBy", "finance:fundingAgreement", "Subject"),
+        ("ownedBy", "finance:fundingAgreement", "Subject"),
+        ("funds", "finance:fundingAgreement", "core:Project"),
+        ("addresses", "finance:fundingAgreement", "core:goal"),
+    } <= fin_rels
+
+    # 2. Full catalog: symmetric exactMatch + venture relations + terminal outcomes.
+    reg = _registry()
+    assert "finance:fundingAgreement" in reg.expand_kind("venture:fundingAgreement")
+    assert "venture:fundingAgreement" in reg.expand_kind("finance:fundingAgreement")
+    assert "core:agreement" in reg.expand_kind("finance:fundingAgreement")
+    assert {"finance:fundingAgreement", "venture:fundingAgreement"} <= set(
+        reg.read_filter_kinds("finance:fundingAgreement")
+    )
+    assert {"finance:fundingAgreement", "venture:fundingAgreement"} <= set(
+        reg.read_filter_kinds("venture:fundingAgreement")
+    )
+
+    ven = reg.get_pack("venture")
+    assert ven is not None
+    ven_rels = {(r["predicate"], r["fromKind"], r["toKind"]) for r in ven.relations}
+    assert {
+        ("grantedBy", "venture:fundingAgreement", "Subject"),
+        ("ownedBy", "venture:fundingAgreement", "Subject"),
+        ("addresses", "venture:fundingAgreement", "core:goal"),
+        ("addresses", "venture:program", "core:goal"),
+    } <= ven_rels
+
+    expected_terminals = {
+        "closed": ("terminal", "completed"),
+        "declined": ("terminal", "lost"),
+        "withdrawn": ("terminal", "withdrawn"),
+    }
+    for ns in ("finance", "venture"):
+        pack = reg.get_pack(ns)
+        assert pack is not None
+        kd = pack.kind_defs["fundingAgreement"]
+        stages = {s["id"]: (s["slot"], s.get("outcome")) for s in kd["pipeline"]["stages"]}
+        for stage_id, expected in expected_terminals.items():
+            assert stages.get(stage_id) == expected, (ns, stage_id, stages)
+        values = {(v["name"], v["valueKind"], v.get("required")) for v in kd["values"]}
+        assert values == {
+            ("committedAmount", "money", False),
+            ("creditAllocation", "quantity", False),
+        }, (ns, values)
+
+    # 3. Value-field declarations reach the extractor prompt surface.
+    master = v2.build_master_list()
+    suffixes = v2._values_suffixes(master)
+    for kind in ("finance:fundingAgreement", "venture:fundingAgreement"):
+        assert kind in suffixes, suffixes
+        assert "committedAmount(money)" in suffixes[kind], suffixes[kind]
+        assert "creditAllocation(quantity)" in suffixes[kind], suffixes[kind]
+

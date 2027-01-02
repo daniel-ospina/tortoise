@@ -2428,3 +2428,125 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
         assert lsu_doc is not None and lsu_doc["quantityMinor"] == 51
     finally:
         lookup_sdk.close()
+
+
+def test_18054_funding_agreement_coexists_money_and_quantity_with_terminal_outcomes_and_declared_relations(q_env):
+    """#18054 — one `fundingAgreement` carries money + non-cash quantity side-by-side,
+    transitions to `declined`/`withdrawn` terminal outcomes, wires declared relations
+    without undeclared-pair warnings, and survives journal replay intact."""
+    from pathlib import Path
+
+    from tortoise import pipeline as P
+    from tortoise.money import read_money_value
+    from tortoise.pack_registry import PackRegistry
+
+    sdk, events, _journal = q_env
+    reg = PackRegistry(Path(__file__).resolve().parent.parent / "packs")
+    assert reg.load_all() == 9, reg.errors
+    fin_decl = reg.get_pack("finance").kind_defs["fundingAgreement"]["pipeline"]
+
+    grantor = sdk.create_entity("subject", "Open Compute Foundation",
+                                props={"subjectKind": "core:organization"})
+    applicant = sdk.create_entity("subject", "Research Collective",
+                                  props={"subjectKind": "core:organization"})
+    project = sdk.create_entity("object", "Open-Model Synthesis Study",
+                                props={"objectKind": "core:Project"})
+    goal = sdk.create_entity("object", "Lower inference unit economics",
+                             props={"objectKind": "core:goal"})
+
+    grant_a = sdk.create_entity(
+        "object",
+        "Compute Grant A",
+        props={
+            "objectKind": "finance:fundingAgreement",
+            **money_props(1_040_000, currency="USD", minor_unit_exponent=2),
+            **quantity_props(2600, unit="H100_gpu_hours", quantity_exponent=0),
+        },
+    )
+    grant_b = sdk.create_entity(
+        "object",
+        "Compute Grant B",
+        props={
+            "objectKind": "finance:fundingAgreement",
+            **quantity_props(500, unit="gpu_hours", quantity_exponent=0),
+        },
+    )
+
+    def _eid(res: dict) -> str:
+        return (res.get("node") or res)["id"]
+
+    grantor_id = _eid(grantor)
+    applicant_id = _eid(applicant)
+    project_id = _eid(project)
+    goal_id = _eid(goal)
+    grant_a_id = _eid(grant_a)
+    grant_b_id = _eid(grant_b)
+
+    assert P.advance_stage(
+        sdk, grant_a_id, "finance:fundingAgreement", "applied", declared=fin_decl
+    ).applied is True
+    assert P.advance_stage(
+        sdk, grant_b_id, "finance:fundingAgreement", "applied", declared=fin_decl
+    ).applied is True
+
+    # Partial updates to each value group leave the sibling group untouched.
+    sdk.update_knowledge(grant_a_id, props={"quantityMinor": 2000})
+    node_a = _node(sdk, "Object", "id", grant_a_id)
+    assert read_money_value(node_a) == ("USD", 1_040_000, 2)
+    assert read_quantity_value(node_a) == (2000, 0, "H100_gpu_hours")
+
+    sdk.update_knowledge(grant_a_id, props={"amountMinor": 800_000})
+    node_a = _node(sdk, "Object", "id", grant_a_id)
+    assert read_money_value(node_a) == ("USD", 800_000, 2)
+    assert read_quantity_value(node_a) == (2000, 0, "H100_gpu_hours")
+
+    # Malformed quantity update is refused without disturbing stored money.
+    with pytest.raises(QuantityValueError):
+        sdk.update_knowledge(grant_a_id, props={"unit": None})
+    node_a = _node(sdk, "Object", "id", grant_a_id)
+    assert read_money_value(node_a) == ("USD", 800_000, 2)
+    assert read_quantity_value(node_a) == (2000, 0, "H100_gpu_hours")
+
+    # Terminal non-awarded pipeline transitions (`declined`/`lost` and `withdrawn`/`withdrawn`).
+    move_a = P.advance_stage(sdk, grant_a_id, "finance:fundingAgreement", "declined", declared=fin_decl)
+    assert move_a.applied is True, move_a
+    cur_a = P.current_stage(sdk._get_proj().g, grant_a_id)
+    assert cur_a["stageId"] == "declined"
+    assert cur_a["slot"] == "terminal"
+    assert cur_a["outcome"] == "lost"
+    assert cur_a["isClosed"] is True
+    # A declined grant stays closed against an ordinary move without reopen=True.
+    resurrect = P.advance_stage(sdk, grant_a_id, "finance:fundingAgreement", "awarded", declared=fin_decl)
+    assert resurrect.applied is False and resurrect.reason == "terminal-guard"
+
+    move_b = P.advance_stage(sdk, grant_b_id, "finance:fundingAgreement", "withdrawn", declared=fin_decl)
+    assert move_b.applied is True, move_b
+    cur_b = P.current_stage(sdk._get_proj().g, grant_b_id)
+    assert cur_b["stageId"] == "withdrawn"
+    assert cur_b["slot"] == "terminal"
+    assert cur_b["outcome"] == "withdrawn"
+    assert cur_b["isClosed"] is True
+
+    # Declared finance:fundingAgreement relations emit zero undeclared_relation_pair warnings.
+    for rel, target_id in (
+        ("grantedBy", grantor_id),
+        ("ownedBy", applicant_id),
+        ("funds", project_id),
+        ("addresses", goal_id),
+    ):
+        res = sdk.link_entities(rel, grant_a_id, target_id)
+        warnings = (res or {}).get("warnings") or []
+        undeclared = [w for w in warnings if isinstance(w, dict) and w.get("code") == "undeclared_relation_pair"]
+        assert undeclared == [], (rel, warnings)
+
+    # Journal replay preserves both money and quantity plus terminal stage state.
+    sdk._get_proj().rebuild_all(str(events), confirm_destructive=True)
+    replayed_a = _node(sdk, "Object", "id", grant_a_id)
+    assert read_money_value(replayed_a) == ("USD", 800_000, 2)
+    assert read_quantity_value(replayed_a) == (2000, 0, "H100_gpu_hours")
+    assert replayed_a.get("pipelineStageId") == "declined"
+    assert replayed_a.get("pipelineOutcome") == "lost"
+    replayed_b = _node(sdk, "Object", "id", grant_b_id)
+    assert read_quantity_value(replayed_b) == (500, 0, "gpu_hours")
+    assert replayed_b.get("pipelineStageId") == "withdrawn"
+    assert replayed_b.get("pipelineOutcome") == "withdrawn"

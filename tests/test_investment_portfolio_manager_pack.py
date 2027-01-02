@@ -907,18 +907,34 @@ class TestExtractionWithThePackOff:
         decoration. This is the UNGATED (union) render — the one a graph with no
         pack records gets."""
         master = v2._build_master_from_brief(compile_value_brief())
+        funding_vals = [
+            {
+                "name": "committedAmount",
+                "valueKind": "money",
+                "required": False,
+                "cardinality": "one",
+            },
+            {
+                "name": "creditAllocation",
+                "valueKind": "quantity",
+                "required": False,
+                "cardinality": "one",
+            },
+        ]
         assert master["pack_values"] == {
+            "finance:fundingAgreement": funding_vals,
             f"{NS}:allocationTarget": [{
                 "name": "targetPct",
                 "valueKind": "percent",
                 "required": True,
                 "cardinality": "one",
             }],
+            "venture:fundingAgreement": funding_vals,
         }
         assert "[values: targetPct(percent" in v2._render_master_verbose(master)
         assert "KIND VALUE FIELDS" in v2._s2s4_rules(master)
-        # …and it is the ONLY kind in the catalog that renders the segment.
-        assert v2._render_master_verbose(master).count("[values:") == 1
+        # Exactly the three named catalog kinds (#9663 + #18054) render the segment.
+        assert v2._render_master_verbose(master).count("[values:") == 3
 
 
 # ── 5. Each new kind is mintable on a fresh graph ─────────────────────────

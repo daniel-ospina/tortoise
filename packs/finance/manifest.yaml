@@ -1,12 +1,13 @@
 # Unified SKOS Concept Manifest — Finance (`finance`)
-# Composable domain pack for the organization's revenue vocabulary.
+# Composable domain pack for the organization's revenue and funding vocabulary.
 
 namespace: finance
 name: Finance
-version: 0.1.0
+version: 0.2.0
 tier: free
-description: Finance concepts — the organization's revenue streams, linked to the
-  goals, indicators, and targets that measure them.
+description: Finance concepts — the organization's revenue streams and funding agreements
+  (grants, compute/cloud credit awards, SAFEs, convertible notes, loans), linked to the
+  projects, counterparties, goals, indicators, and targets that measure them.
 ontology:
   extends: core
   concepts:
@@ -29,6 +30,80 @@ ontology:
       nearMisses:
       - indicator
       - target
+  - slug: finance:fundingAgreement
+    scheme: core:objectTypes
+    schemeRole: kind
+    prefLabel: Funding Agreement
+    altLabels:
+    - grant
+    - non-dilutive grant
+    - compute grant
+    - credit grant
+    - term of award
+    - SAFE
+    - convertible note
+    - loan
+    - financing agreement
+    - funding instrument
+    definition: 'A company funding instrument — the agreement or application under which cash, equity
+      financing, or non-cash credits (such as compute or cloud credits) are committed to the organization
+      or a project: a grant, term of award, priced round, SAFE, convertible note, or loan. Lifecycle:
+      prospect → applied → awarded → active → closed (or declined / withdrawn).'
+    scopeNote: Company-side funding instrument in the finance pack (symmetric SKOS exactMatch with
+      venture:fundingAgreement when the venture pack is installed). Carries monetary commitments
+      (amountMinor/currency/minorUnitExponent) and/or non-cash credit allocations
+      (quantityMinor/quantityExponent/unit) independently or side-by-side.
+    broader:
+    - core:agreement
+    behavior:
+      altitude: spine
+      examples:
+      - Compute Grant G-2027-01 (2,600 GPU-hours / $10,400 equivalent)
+      - Pre-Seed SAFE ($500K)
+      nearMisses:
+      - revenueStream
+      - budget
+      values:
+      - name: committedAmount
+        valueKind: money
+        required: false
+      - name: creditAllocation
+        valueKind: quantity
+        required: false
+      pipeline:
+        defaultStage: prospect
+        stages:
+        - id: prospect
+          label: Prospect
+          order: 0
+          slot: entry
+        - id: applied
+          label: Applied
+          order: 1
+          slot: entry
+        - id: awarded
+          label: Awarded
+          order: 2
+          slot: active
+        - id: active
+          label: Active
+          order: 3
+          slot: active
+        - id: closed
+          label: Closed
+          order: 4
+          slot: terminal
+          outcome: completed
+        - id: declined
+          label: Declined
+          order: 5
+          slot: terminal
+          outcome: lost
+        - id: withdrawn
+          label: Withdrawn
+          order: 6
+          slot: terminal
+          outcome: withdrawn
   relations:
   - predicate: measuredBy
     mechanism: IMPL
@@ -57,8 +132,36 @@ ontology:
     fromKind: product-strategy:product
     toKind: finance:revenueStream
     cardinality: one_to_many
+  - predicate: grantedBy
+    mechanism: IMPL
+    semantics: transacts
+    fromKind: finance:fundingAgreement
+    toKind: Subject
+    cardinality: many_to_one
+    extractable: true
+  - predicate: ownedBy
+    semantics: ownedBy
+    fromKind: finance:fundingAgreement
+    toKind: Subject
+    cardinality: many_to_one
+  - predicate: funds
+    mechanism: IMPL
+    semantics: transacts
+    fromKind: finance:fundingAgreement
+    toKind: core:Project
+    cardinality: one_to_many
+    extractable: true
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: finance:fundingAgreement
+    toKind: core:goal
+    cardinality: many_to_many
+    extractable: true
   memory_granularity: 'Durable: how revenue is generated and which goals, indicators, and targets
-    measure each revenue stream. Ephemeral: individual invoices, payment dates, and accounting line items.'
+    measure each revenue stream, plus active and historical funding agreements (grants, credit awards,
+    SAFEs, loans) and their lifecycle stage, counterparties, and funded goals. Ephemeral: individual
+    invoices, payment dates, and accounting line items.'
 extraction:
   active: true
   sourceTypes:

@@ -169,11 +169,14 @@ ontology:
     - outorga
     - convênio
     - fomento
-    definition: 'A funding instrument — the agreement under which money is committed to a programme or
-      company: a grant, term of award, priced round, SAFE, convertible note or loan. Lifecycle: prospect
-      → applied → awarded → active → closed.'
+    definition: 'A funding instrument — the agreement under which money or non-cash credits (such as
+      compute or cloud credits) are committed to a programme or company: a grant, term of award, priced
+      round, SAFE, convertible note or loan. Lifecycle: prospect → applied → awarded → active → closed
+      (or declined / withdrawn).'
     broader:
     - core:agreement
+    exactMatch:
+    - finance:fundingAgreement
     behavior:
       examples:
       - Grant G-2026-01
@@ -181,6 +184,13 @@ ontology:
       nearMisses:
       - tranche
       - investment
+      values:
+      - name: committedAmount
+        valueKind: money
+        required: false
+      - name: creditAllocation
+        valueKind: quantity
+        required: false
       pipeline:
         defaultStage: prospect
         stages:
@@ -205,6 +215,16 @@ ontology:
           order: 4
           slot: terminal
           outcome: completed
+        - id: declined
+          label: Declined
+          order: 5
+          slot: terminal
+          outcome: lost
+        - id: withdrawn
+          label: Withdrawn
+          order: 6
+          slot: terminal
+          outcome: withdrawn
   - slug: venture:tranche
     scheme: core:objectTypes
     schemeRole: kind
@@ -458,6 +478,32 @@ ontology:
     toKind: venture:tranche
     cardinality: one_to_many
     extractable: true
+  - predicate: grantedBy
+    mechanism: IMPL
+    semantics: transacts
+    fromKind: venture:fundingAgreement
+    toKind: Subject
+    cardinality: many_to_one
+    extractable: true
+  - predicate: ownedBy
+    semantics: ownedBy
+    fromKind: venture:fundingAgreement
+    toKind: Subject
+    cardinality: many_to_one
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: venture:fundingAgreement
+    toKind: core:goal
+    cardinality: many_to_many
+    extractable: true
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: venture:program
+    toKind: core:goal
+    cardinality: many_to_many
+    extractable: true
   hierarchies:
   - path: Investment → Program
     type: hasPart
@@ -505,4 +551,5 @@ extraction:
     chains: {}
 connectors: []
 tools: []
-depends_on: []
+depends_on:
+- finance

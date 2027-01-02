@@ -4473,10 +4473,13 @@ def _hand_built_master() -> dict:
                    "(theme → epic → issue → PR → deployment). Ephemeral: "
                    "issue/PR numbers, CI status, test counts, commit hashes, "
                    "tool workarounds, sprint mechanics.",
-            # #16871 — the finance and gtm composable packs' granularity,
+            # #16871 / #18054 — the finance and gtm composable packs' granularity,
             # verbatim from their manifests.
             "finance": "Durable: how revenue is generated and which goals, "
-                       "indicators, and targets measure each revenue stream. "
+                       "indicators, and targets measure each revenue stream, "
+                       "plus active and historical funding agreements (grants, "
+                       "credit awards, SAFEs, loans) and their lifecycle stage, "
+                       "counterparties, and funded goals. "
                        "Ephemeral: individual invoices, payment dates, and "
                        "accounting line items.",
             "gtm": "Durable: commercial deal terms, the customer and offer a "
