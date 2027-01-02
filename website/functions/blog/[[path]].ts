@@ -190,5 +190,10 @@ function analyticsHead(): string {
   // default, opt-ins on granted consent. This head adds ONLY the consent
   // script — #1799's blog.js fires events when posthog exists (SDK-level
   // gating decides whether they flow). No second snippet, no inline init.
-  return `<script src="/consent.js" defer></script>`;
+  //
+  // utm-forward.js carries the landing URL's allowlisted acquisition UTMs onto
+  // outbound /auth links (#18056) — cookie-less and storage-less, so it needs
+  // no consent gate: the parameters ride the URL the visitor already has.
+  return `<script src="/consent.js" defer></script>
+<script src="/assets/utm-forward.js" defer></script>`;
 }
