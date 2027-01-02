@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1376,14 +1377,20 @@ def test_the_arm_render_claims_a_bound_only_under_a_numeric_cap(tmp_path: Path):
     fixture.write_text(json.dumps(MEASURED_2026_11_07))
     cmd = [sys.executable, str(TOOL), "apply", "--dry-run", "--from-fixture", str(fixture)]
     unbounded = subprocess.run(cmd, capture_output=True, text=True)
+    # ⛔ THE POSITIVE LINE, NOT ONLY THE ABSENCE OF A WORD: the summary is conditional on
+    # `pending.armed`, so a regression that simply dropped it under `all` would satisfy a
+    # negative-only assertion while a default `apply` lost the render naming the armed runners.
+    assert unbounded.returncode == 1, (unbounded.returncode, unbounded.stdout, unbounded.stderr)
+    assert "arm: 15 runner(s) (cap all" in unbounded.stdout, unbounded.stdout
     assert "at most" not in unbounded.stdout, unbounded.stdout
     bounded = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
-        env=dict(__import__("os").environ, **{topo.ARM_CAP_ENV: "3"}),
+        env=dict(os.environ, **{topo.ARM_CAP_ENV: "3"}),
     )
-    assert "at most" in bounded.stdout, bounded.stdout
+    assert bounded.returncode == 1, (bounded.returncode, bounded.stdout, bounded.stderr)
+    assert "arm: 3 runner(s) at most (cap 3" in bounded.stdout, bounded.stdout
 
 
 def test_the_cap_lever_name_and_default_are_pinned():
@@ -1526,7 +1533,7 @@ def test_a_zero_cap_is_a_disarmed_gate_and_apply_refuses(tmp_path: Path):
     """
     fixture = tmp_path / "runners.json"
     fixture.write_text(json.dumps(MEASURED_2026_11_07))
-    env = dict(__import__("os").environ, **{topo.ARM_CAP_ENV: "0"})
+    env = dict(os.environ, **{topo.ARM_CAP_ENV: "0"})
     proc = subprocess.run(
         [sys.executable, str(TOOL), "apply", "--dry-run", "--from-fixture", str(fixture)],
         capture_output=True,
