@@ -1063,6 +1063,24 @@ def test_truncated_card_scan_does_not_tombstone_live_cards(sdk) -> None:
     ).result_set[0][0] == "trello.card.created"
 
 
+def test_tenant_config_cannot_unbound_the_page_walk() -> None:
+    """`max_pages` and `board_ids` come from a tenant-writable connector row:
+    an unbounded page walk would pin the shared sync worker."""
+    conn = TrelloConnector(
+        config={"api_key": "app-key", "token": "tok-1"},
+        transport=FakeTrello(), clock=lambda: T0)
+    _, _, max_pages = conn._poll_options({"config": {"max_pages": 10**9}})
+    assert max_pages == 1000, max_pages
+    assert conn._poll_options({"config": {"max_pages": 0}})[2] == 1
+    big = TrelloConnector(
+        config={"api_key": "app-key", "token": "tok-1",
+                "max_pages": 10**9},
+        transport=FakeTrello(), clock=lambda: T0)
+    assert big.max_pages == 1000
+    assert len(big._configured_boards(
+        {"config": {"board_ids": [f"b{i}" for i in range(500)]}})) == 100
+
+
 def test_comment_pagination_and_truncation_flag() -> None:
     comments = [
         {"id": f"act{i:05d}", "date": "2026-01-02T11:00:00.000Z",

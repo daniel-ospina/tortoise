@@ -85,6 +85,13 @@ TRELLO_AUTHORIZE_URL = "https://trello.com/1/authorize"
 _MAX_PAGE_LIMIT = 1000
 _DEFAULT_PAGE_LIMIT = 1000
 _DEFAULT_MAX_PAGES = 10
+#: Hard ceiling on the page walk. The connector row config is
+#: tenant-writable (PATCH /v1/connectors/{id}), and the sync worker has
+#: no poll deadline — an unbounded `max_pages` would let a tenant pin
+#: the shared worker thread in page fetches.
+_MAX_PAGES_HARD = 1000
+#: Same bound the hosted connect endpoint enforces on `board_ids`.
+_MAX_BOARDS = 100
 #: Bound on retained deleted-card tombstones in the cursor. Live mirrored cards
 #: must stay tracked (that is what makes a re-poll idempotent), so the cursor is
 #: proportional to the mirrored boards; deleted tombstones are the part that
@@ -239,6 +246,8 @@ def _normalize_board_ids(value: Any) -> tuple[str, ...]:
         clean = _clean_text(part)
         if clean and clean not in out:
             out.append(clean)
+            if len(out) >= _MAX_BOARDS:
+                break
     return tuple(out)
 
 
@@ -539,8 +548,9 @@ class TrelloConnector:
             limit = _DEFAULT_PAGE_LIMIT
         self.limit = max(1, min(limit, _MAX_PAGE_LIMIT))
         try:
-            self.max_pages = max(1, int(cfg.get("max_pages")
-                                        or _DEFAULT_MAX_PAGES))
+            self.max_pages = max(1, min(int(cfg.get("max_pages")
+                                             or _DEFAULT_MAX_PAGES),
+                                         _MAX_PAGES_HARD))
         except (TypeError, ValueError):
             self.max_pages = _DEFAULT_MAX_PAGES
         self.include_comments = bool(cfg.get("include_comments", True))
@@ -627,7 +637,8 @@ class TrelloConnector:
         max_pages = self.max_pages
         if cfg.get("max_pages") is not None:
             try:
-                max_pages = max(1, int(cfg.get("max_pages")))
+                max_pages = max(1, min(int(cfg.get("max_pages")),
+                                       _MAX_PAGES_HARD))
             except (TypeError, ValueError):
                 max_pages = self.max_pages
         return include_comments, limit, max_pages
