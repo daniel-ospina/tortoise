@@ -13,11 +13,15 @@ hosted ``security_bindings``):
     (fresher Points/Events/notes disagreeing with the synced Official State) are
     NEVER written over the Official State. The Official State keeps its
     canonical authority; drift lives in a derived layer.
-  - **Invariant 2 — Dynamic Reality Confidence:** a derived ``reality_confidence``
-    in ``[0.0, 1.0]`` (1.0 = internal reality agrees with the Official State)
-    computed from the credibility tiers of contradicting signals
+  - **Invariant 2 — Dynamic Reality Confidence (symmetric, AD-6i #17545):** a
+    derived ``reality_confidence`` in ``[0.0, 1.0]`` (1.0 = internal reality
+    agrees with the Official State) computed symmetrically from the credibility
+    tiers of BOTH contradicting and confirming signals
     (``tortoise/source_credibility.py``), their recency, and corroboration count
-    via a noisy-OR aggregation. Zero persisted EP mutation on the official record.
+    via noisy-OR aggregation. Contradicting evidence lowers confidence;
+    confirming evidence raises it (diluting residual contradiction pressure).
+    Zero persisted EP mutation on the official record, and ``officialState`` is
+    never overwritten (#16682).
   - **Invariant 3 — Ranked Drift Queue ("Out of sync with {System}"):** drifted
     items are ranked by severity (reality-confidence drop), grounding/altitude
     importance, and recency. Actively snoozed (until ``lastSyncedAt`` advances)
@@ -38,9 +42,11 @@ Reconciliation actions (snooze/dismiss reversible; writeback audited):
     via :func:`restore_drift` (8-second Undo toast).
 
 Visibility (#16596 / perm-d7): every signal is filtered through the caller's
-visibility scope BEFORE contradiction evaluation, so hidden signals/sources can
-never surface a drift item, lower the caller-visible ``reality_confidence``, or
-leak through the queue. Zero new MCP tools, zero public SDK surface changes.
+visibility scope BEFORE contradiction/confirmation evaluation, so hidden
+signals/sources can never surface a drift item, move the caller-visible
+``reality_confidence``, or leak through the queue. The deferred reconcile
+surface (#17545, AD-6i / AD-5) exposes these engines through
+``tortoise_write_tool(name="add_drift_evidence")`` and the public SDK.
 """
 from __future__ import annotations
 
@@ -50,6 +56,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import uuid4
 
 from .canonical_normalize import (
     NormalizedMoney,
@@ -406,6 +413,17 @@ _CONTRADICTS_FLAGS = (
     "contradictsCanonical",
     "contradicts_official_state",
     "contradicts_official",
+)
+_CONFIRMS_FLAGS = (
+    "confirmsOfficialState",
+    "confirmsOfficial",
+    "confirmsCanonical",
+    "confirms_official_state",
+    "confirms_official",
+)
+_DRIFT_EVIDENCE_STANCE_KEYS = (
+    "driftEvidenceStance",
+    "drift_evidence_stance",
 )
 _STATUS_OBSERVATION_KEYS = (
     "signalStatus",
@@ -1156,9 +1174,24 @@ def classify_signal_against_official(
         if ev:
             evidence.update(ev)
 
+    declared_stance: str | None = None
+    for key in _DRIFT_EVIDENCE_STANCE_KEYS:
+        raw_stance = sig_props.get(key)
+        if isinstance(raw_stance, str) and raw_stance.strip().lower() in (
+            "confirms", "contradicts",
+        ):
+            declared_stance = raw_stance.strip().lower()
+            break
+    if declared_stance == "contradicts":
+        _record("contradicts", "declared_stance", {"stance": declared_stance})
+    elif declared_stance == "confirms":
+        _record("confirms", "declared_stance", {"stance": declared_stance})
     for flag in _CONTRADICTS_FLAGS:
         if _is_truthy(sig_props.get(flag)):
             _record("contradicts", "structured_flag", {"flag": flag})
+    for flag in _CONFIRMS_FLAGS:
+        if _is_truthy(sig_props.get(flag)):
+            _record("confirms", "structured_flag", {"flag": flag})
     ref = sig_props.get("contradicts")
     if isinstance(ref, str) and ref.strip():
         ref_clean = ref.strip()
@@ -1506,7 +1539,11 @@ def classify_signal_against_official(
                             {"prose_dates": prose_hints, "official_dates": official_dates},
                         )
 
-    if "contradicts" in verdicts:
+    if declared_stance in ("confirms", "contradicts"):
+        # An explicit evidence attachment stance is the caller's assertion; it is
+        # not overridden by a heuristic prose disagreement in the same signal.
+        verdict = declared_stance
+    elif "contradicts" in verdicts:
         verdict = "contradicts"
     elif "confirms" in verdicts:
         verdict = "confirms"
@@ -1675,10 +1712,25 @@ def _inherit_provenance_from_sources(
     best_tier: str | None = None
     freshest_raw: str | None = None
     freshest_dt: datetime | None = None
+    from .probabilistic_supersession import (
+        _redact_source_for_scope,
+        _source_is_visible,
+    )
+
+    has_scope = visibility is not None or vis_set is not None
     for sid, sp in rows:
-        if not sid or not _is_visible_to_caller(str(sid), visibility=visibility, vis_set=vis_set):
+        if not sid:
             continue
         props = dict(sp or {})
+        props.setdefault("id", str(sid))
+        if has_scope:
+            if not _source_is_visible(
+                props, visibility=visibility, vis_set=vis_set
+            ):
+                continue
+            props = _redact_source_for_scope(
+                props, visibility=visibility, vis_set=vis_set
+            )
         tier = _signal_declared_tier(props)
         if tier and (
             best_tier is None or TIER_ORDER.get(tier, 99) < TIER_ORDER.get(best_tier, 99)
@@ -1875,6 +1927,7 @@ def evaluate_entity_drift(
         _new_triage_budget() if _SEMANTIC_TRIAGE.get("fn") is not None else None
     )
     contradicting: list[dict[str, Any]] = []
+    confirming: list[dict[str, Any]] = []
     for sig in signals:
         sig_id = str(sig.get("id") or "")
         if not sig_id:
@@ -1896,7 +1949,8 @@ def evaluate_entity_drift(
             entity_id,
             triage_budget=triage_budget,
         )
-        if classification["verdict"] != "contradicts":
+        verdict = classification["verdict"]
+        if verdict not in ("contradicts", "confirms"):
             continue
         if sig_ts is not None:
             age_days: float | None = max(
@@ -1910,7 +1964,7 @@ def evaluate_entity_drift(
         tier = sig.get("credibility_tier")
         base_weight = _TIER_SIGNAL_WEIGHT.get(str(tier or ""), _UNTIERED_SIGNAL_WEIGHT)
         weight = max(0.0, min(0.999999, base_weight * recency))
-        contradicting.append({
+        entry = {
             "id": sig_id,
             "text": str(sig.get("text") or sig_id),
             "credibility_tier": tier,
@@ -1918,23 +1972,36 @@ def evaluate_entity_drift(
             "age_days": round(age_days, 4) if age_days is not None else None,
             "recency": round(recency, 6),
             "weight": round(weight, 6),
-            "classification": classification["verdict"],
+            "classification": verdict,
             "reasons": list(classification.get("reasons") or []),
             "evidence": dict(classification.get("evidence") or {}),
             "normalization": dict(classification.get("normalization") or {}),
-        })
+        }
+        if verdict == "contradicts":
+            contradicting.append(entry)
+        else:
+            confirming.append(entry)
 
     contradicting.sort(key=lambda s: (-float(s["weight"]), s["id"]))
+    confirming.sort(key=lambda s: (-float(s["weight"]), s["id"]))
     has_drift = bool(contradicting)
 
-    if has_drift:
-        # Noisy-OR corroboration: independent corroborating signals accumulate
-        # contradiction pressure with diminishing returns.
+    def _noisy_or(rows: Sequence[Mapping[str, Any]]) -> float:
         survival = 1.0
-        for s in contradicting:
-            survival *= 1.0 - float(s["weight"])
-        pressure = max(0.0, min(1.0, 1.0 - survival))
-        reality_confidence = round(max(0.0, min(1.0, 1.0 - pressure)), 4)
+        for row in rows:
+            survival *= 1.0 - float(row["weight"])
+        return max(0.0, min(1.0, 1.0 - survival))
+
+    contradiction_pressure = _noisy_or(contradicting)
+    confirmation_support = _noisy_or(confirming)
+
+    if has_drift:
+        # Symmetric evidence aggregation (AD-6i): contradiction pressure and
+        # confirming support use the same credibility/recency weight model.
+        # Confirming evidence dilutes the residual contradiction pressure;
+        # with no confirming signals this reduces exactly to the prior 1-pressure.
+        net_drift = contradiction_pressure * (1.0 - confirmation_support)
+        reality_confidence = round(max(0.0, min(1.0, 1.0 - net_drift)), 4)
         severity = round(1.0 - reality_confidence, 4)
         recency_score = max(float(s["recency"]) for s in contradicting)
         newest_observed = max(
@@ -1974,6 +2041,13 @@ def evaluate_entity_drift(
         "last_synced_at": last_synced_iso,
         "official_state": binding["official_state"],
         "contradicting_signals": contradicting,
+        "confirming_signals": confirming,
+        "evidence_counts": {
+            "contradicting": len(contradicting),
+            "confirming": len(confirming),
+        },
+        "contradiction_pressure": round(contradiction_pressure, 6),
+        "confirmation_support": round(confirmation_support, 6),
         "reality_confidence": reality_confidence,
         "severity": severity,
         "importance": importance_score,
@@ -2697,9 +2771,201 @@ def restore_drift(
     }
 
 
+def add_drift_evidence(
+    sdk: Any,
+    entity_id: str,
+    *,
+    stance: str,
+    text: str,
+    source_url: str | None = None,
+    source_kind: str = "document",
+    tier: str | None = None,
+    observed_at: str | None = None,
+    visibility: Any = None,
+    visible_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Attach a confirming or contradicting probabilistic signal to a canonical entity.
+
+    Each attachment is its own journaled evidence ``:Point`` (linked to the bound
+    entity with the typed ``about*`` edge and to its provenance ``:Source`` with
+    ``references``), so stance, tier and observation clock are per-attachment:
+    reusing a source URL never overwrites another entity's evidence, and a rebuild
+    restores the complete signal from the event journal. The evaluator moves
+    ``reality_confidence`` symmetrically while NEVER touching ``officialState``
+    (#16682). Hidden entities/signals/sources fail closed (#16596 / §8).
+    """
+    stance_clean = str(stance or "").strip().lower()
+    if stance_clean not in ("confirms", "contradicts"):
+        raise ValueError("stance must be 'confirms' or 'contradicts'")
+    text_clean = str(text or "").strip()
+    if not text_clean:
+        raise ValueError("text must be a non-empty evidence statement")
+    tier_clean = (
+        str(tier).strip().upper()
+        if isinstance(tier, str) and tier.strip() else None
+    )
+    if tier_clean is not None and tier_clean not in TIER_ORDER:
+        raise ValueError("tier must be one of T0, T1, T2, T3, T4")
+    if observed_at is not None and _parse_ts(observed_at) is None:
+        raise ValueError("observed_at must be an ISO-8601 timestamp")
+    ref_now = _now_dt()
+    observed_iso = _iso(_parse_ts(observed_at) if observed_at else ref_now)
+
+    proj = sdk._get_proj()
+    visibility, vis_set = _resolve_visibility_scope(visibility, visible_ids)
+    canonical, labels, props, binding = _require_binding(
+        proj, entity_id, visibility=visibility, vis_set=vis_set
+    )
+    url = (
+        str(source_url).strip()
+        if isinstance(source_url, str) and source_url.strip()
+        else f"urn:tortoise:drift-evidence:{uuid4().hex}"
+    )
+    source_kind_clean = str(source_kind or "document").strip() or "document"
+
+    # Reuse an existing Source as provenance only; never mutate its tier/title/
+    # clock because a shared document URL belongs to every prior attachment.
+    from .probabilistic_supersession import _source_is_visible
+
+    source_rows = proj.g.ro_query(
+        "MATCH (s:Source) WHERE s.id = $key OR s.url = $key "
+        "RETURN properties(s) LIMIT 1",
+        params={"key": url},
+    ).result_set
+    has_scope = visibility is not None or vis_set is not None
+    if source_rows and source_rows[0] and source_rows[0][0]:
+        src_props = dict(source_rows[0][0] or {})
+        src_props.setdefault("id", url)
+        if has_scope and not _source_is_visible(
+            src_props, visibility=visibility, vis_set=vis_set
+        ):
+            raise ValueError(f"Source not found: {url!r}")
+        source_id = str(
+            src_props.get("id") or src_props.get("url") or url
+        )
+        response_source_id = source_id
+        if has_scope:
+            for cand in (
+                src_props.get("id"), src_props.get("url"),
+                src_props.get("canonicalUrl"), url,
+            ):
+                if cand and _is_visible_to_caller(
+                    str(cand), visibility=visibility, vis_set=vis_set
+                ):
+                    response_source_id = str(cand)
+                    break
+            else:
+                response_source_id = url
+    else:
+        registered = sdk.register_source(
+            url,
+            source_kind_clean,
+            title=text_clean,
+            tier=tier_clean,
+            sourceDate=observed_iso,
+        )
+        source_id = str(
+            (registered or {}).get("id")
+            or ((registered or {}).get("node") or {}).get("id")
+            or url
+        )
+        response_source_id = source_id
+        if has_scope:
+            response_source_id = url
+
+    point_props: dict[str, Any] = {
+        "pointKind": "evidence",
+        "status": "live",
+        "observedAt": observed_iso,
+        "driftEvidenceStance": stance_clean,
+        "confirmsOfficialState": stance_clean == "confirms",
+        "contradictsOfficialState": stance_clean == "contradicts",
+        "sourceUrl": url,
+        "sourceKind": source_kind_clean,
+    }
+    if tier_clean is not None:
+        point_props["credibilityTier"] = tier_clean
+    created = sdk.create_entity(
+        "point", text_clean, dedup=False, **point_props
+    )
+    signal_id = str((created or {}).get("node", {}).get("id") or "")
+    if not signal_id:
+        raise RuntimeError("add_drift_evidence: evidence point was not created")
+
+    label_set = {str(lbl) for lbl in (labels or ())}
+    entity_label = next(
+        (lbl for lbl in ("Object", "Subject", "Event", "Source", "Point")
+         if lbl in label_set),
+        "Object",
+    )
+    rel_map = {
+        "Object": "aboutObject",
+        "Subject": "aboutSubject",
+        "Event": "aboutEvent",
+        "Point": "aboutPoint",
+        "Source": "references",
+    }
+    edge_rel = rel_map.get(entity_label, "references")
+    if not sdk.link_entities(edge_rel, signal_id, canonical):
+        raise RuntimeError("add_drift_evidence: evidence->entity edge was not created")
+    if (
+        source_id != canonical
+        and source_id != signal_id
+        and not sdk.link_entities("references", signal_id, source_id)
+    ):
+        raise RuntimeError("add_drift_evidence: evidence->source edge was not created")
+
+    signal_props = {
+        **point_props,
+        "content": text_clean,
+        "id": signal_id,
+    }
+    classification = classify_signal_against_official(
+        signal_props, binding.get("official_state"), binding, canonical
+    )
+    # Include the just-created attachment in the scoped refresh while keeping
+    # every pre-existing hidden signal filtered out.
+    refresh_visible_ids = visible_ids
+    if visibility is None and (vis_set is not None or visible_ids is not None):
+        refresh_visible_ids = sorted(
+            {str(x) for x in (vis_set or ())}
+            | {str(canonical), str(signal_id), str(source_id)}
+        )
+    refreshed = read_visible_drift_state(
+        proj,
+        {**props, "id": canonical},
+        labels=labels,
+        visibility=visibility,
+        visible_ids=refresh_visible_ids,
+        now=ref_now,
+    ) or {}
+    return {
+        "entity_id": canonical,
+        "signal_id": signal_id,
+        "source_id": response_source_id,
+        "source_url": url,
+        "stance": stance_clean,
+        "text": text_clean,
+        "tier": tier_clean,
+        "observed_at": observed_iso,
+        "classification": classification,
+        "reality_confidence": refreshed.get("reality_confidence", 1.0),
+        "status": refreshed.get("status", "clean"),
+        "has_drift": bool(refreshed.get("has_drift")),
+        "official_state": refreshed.get(
+            "official_state", binding.get("official_state")
+        ),
+        "official_state_untouched": True,
+        "evidence_counts": refreshed.get("evidence_counts", {}),
+        "contradicting_signals": refreshed.get("contradicting_signals", []),
+        "confirming_signals": refreshed.get("confirming_signals", []),
+    }
+
+
 __all__ = [
     "CANONICAL_BINDING_PROPS",
     "DRIFT_ACTION_PROPS",
+    "add_drift_evidence",
     "canonical_binding_from_props",
     "canonical_system_display",
     "classify_signal_against_official",

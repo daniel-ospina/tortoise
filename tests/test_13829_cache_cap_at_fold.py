@@ -2993,7 +2993,10 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("conclude_decision", "link_entities"),
         ("conclude_decision", "update_knowledge"),
         ("conclude_decision", "_delete_structural_edge"),
-    }, f"MCP v2 truth-carried door partition drifted: {sorted(v2_declared)}"
+    }, (
+        "MCP v2 truth-carried door partition drifted: "
+        f"{sorted(v2_declared, key=lambda pair: (pair[0], pair[1] or ''))}"
+    )
     assert v2_fail_closed == {
         # commit_subgraph delegates to write_knowledge_batch (`_ingest`), whose
         # direct operator-completion / generic-edge Cypher branches are not yet
@@ -3002,7 +3005,19 @@ def test_slice3_introspective_contract_pins_every_mcp_and_rest_write_door():
         ("commit_subgraph", "write_knowledge_batch"),
         ("link_provenance", "_link_source_to_entity"),
         ("link_provenance", None),
-    }, f"MCP v2 fail-closed door partition drifted: {sorted(v2_fail_closed)}"
+        # #17545: add_drift_evidence mixes Source registration, evidence Point
+        # creation and two edge writes across multiple SDK paths (no single
+        # proven record-first chokepoint); merge_entities runs multi-node merge
+        # and provenance/repointing maintenance; confirm_or_snooze_attention
+        # writes the Clarify queue and may invoke an external provider callback.
+        # All three stay fail-closed until record-first semantics are proven.
+        ("add_drift_evidence", "add_drift_evidence"),
+        ("merge_entities", "merge_entities"),
+        ("confirm_or_snooze_attention", "confirm_or_snooze_attention"),
+    }, (
+        "MCP v2 fail-closed door partition drifted: "
+        f"{sorted(v2_fail_closed, key=lambda pair: (pair[0], pair[1] or ''))}"
+    )
     assert all(truth in (None, "True", "False") for _, _, truth in v2_sites), (
         "MCP v2 quota gate has an unexpected truth_carried spelling")
 

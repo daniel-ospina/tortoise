@@ -103,8 +103,8 @@ def _target_rows() -> dict[int, str]:
         if m:
             out[int(m.group(1))] = m.group(2)
     # 42 -> 37 under the #17543 MCP v2 clean SDK surface.
-    assert len(out) == 37, (
-        f"the beta doc's target table no longer parses as 37 numbered rows (got {len(out)}); "
+    assert len(out) == 49, (
+        f"the beta doc's target table no longer parses as 49 numbered rows (got {len(out)}); "
         "every retirement's approval check is derived from it, so it cannot be guessed"
     )
     return out

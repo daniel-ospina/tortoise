@@ -23,14 +23,14 @@ related:
 **Read this for coverage, not for names.** This document is two things: an **inventory of the
 method surface as it was partitioned**, placed in exactly one group, duplicates collapsed and gaps
 named; and, alongside that, an **earlier target sketch** (32 groups over the 124 members live when
-it was written; the live surface is **36 today** — see *The count*, and the `#12901` FINAL batch
+it was written; the live surface is **48 today** — see *The count*, and the `#12901` FINAL batch
 section below). ⛔ **The groups answer a HISTORICAL question — they partition the surface as it
 stood before the retirement waves** — and every name that has left is accounted for in a
 *Removed from the surface* section below rather than in a group: the 26 names that left on
 2026-10-27, the sixteen control-plane members `#12901` wave 2 closed, and the 66 the FINAL batch
 privatised on 2026-11-18.
 
-> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (36 methods / 37 approved entries), not this document.**
+> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (48 methods / 49 approved entries), not this document.**
 > Where the two disagree, that doc governs. They really do disagree: this sketch says
 > `write_knowledge` and `stabilize_beliefs` where the current target says
 > `write_knowledge_batch` and `refresh_confidence`. Note also that this file's second table
@@ -48,13 +48,13 @@ owner-approved `docs/product/canonical-mcp-tools.md`.
 
 | | |
 |---|---|
-| Public methods on `TortoiseSDK` (parsed by `ast`, no leading underscore) | **36** |
-| Rows in `config/surface-manifest.yml` (`counts.sdk_public_methods`) | **36** |
+| Public methods on `TortoiseSDK` (parsed by `ast`, no leading underscore) | **48** |
+| Rows in `config/surface-manifest.yml` (`counts.sdk_public_methods`) | **48** |
 
 *2026-12-22 amendment (#16915):* owner approved adding `bulk_delete_knowledge` and
 `bulk_retract_knowledge` to the **public SDK only** (not MCP). After the #17543 MCP
-v2 parity cleanup the class carries **36 public methods** and **37 approved entries**
-(36 methods + the `Tortoise(...)` entry point).
+v2 parity cleanup and the #17543/#17545 parity promotions the class carries **48 public methods** and **49 approved entries**
+(48 methods + the `Tortoise(...)` entry point).
 
 The two agree exactly. The count moved 150 → 149 in #4282 phase 2.3, then 149 → 147 on
 2026-10-25 (the plan-quota counter `graph_count` went internal as `_graph_count`; the
@@ -105,9 +105,9 @@ number:
   because the move delivers approved surface instead of removing surplus.
 
 - **105 → 39 on 2026-11-18** — `#12901`'s FINAL batch privatised the whole remaining off-surface
-  set (66 methods, in ONE batch). 36 is the approved METHOD-ROW count, and the 37th approved entry
-  is the `Tortoise(...)` entry point, which is a class and not a method — so the class now carries
-  exactly the approved method rows, 0 off-surface, and the declaration stays at 37 entries. Every body is
+  set (66 methods, in ONE batch). At that #12901 snapshot 36 was the approved METHOD-ROW count and
+  the 37th approved entry was the `Tortoise(...)` entry point (a class, not a method); after #17545's
+  rows 38-49 the declaration is 49 entries / 48 live methods, 0 off-surface. Every body is
   kept: `def name` became `def _name` (two took `_name__svc` because the plain private spelling was
   already taken: `audit`, `delete_entity`). The 29 departures are tabulated in *Removed from the
   surface* below; the other 37 are renames recorded in `tortoise/sdk_retired.py` with their hint.
@@ -123,9 +123,9 @@ so the waves could not have consumed each other's candidates. Wave 2 rests on th
 partition: it is `N1`–`N6` minus the approved rows minus the one MCP-bound member, and the three
 waves are disjoint by construction (the wave-1 and wave-2 candidate lists share no name — wave 1's
 members were checked against every `tool_registry` entry, wave 2's are checked against the partition
-AND against wave 1's recorded set). **36 is the count today**, and it is derived, not typed: `ast`
+AND against wave 1's recorded set). **48 is the count today**, and it is derived, not typed: `ast`
 over `tortoise/sdk.py`, `tools/sdk_surface.py --check` and `counts.sdk_public_methods` in
-`config/surface-manifest.yml` all read 36. (Wave 2 was written against a main that predated
+`config/surface-manifest.yml` all read 48. (Wave 2 was written against a main that predated
 `#12951`'s READ/QUERY containers, so the derivation it recorded — 118 → 102 — is that branch's
 BEFORE/AFTER; on the tree this landed in, the same sixteen departures read 110 → 94.) *Removed from the surface* below is the per-method
 record.
@@ -426,8 +426,8 @@ label — a read tool can be handed to an agent without handing it a way to dest
 ### Removed from the surface — 2026-11-18 (#12901 FINAL batch — **the engine surface**)
 
 **These 29 methods are gone from the public `TortoiseSDK`, and the surface reaches its approved
-size.** With them, the live class carries **36 public methods** — the approved method rows —
-plus the row-1 `Tortoise(...)` entry point, which is a class and not a method: **37 approved entries, 36 methods +
+size.** With them, the live class carries **48 public methods** — the approved method rows —
+plus the row-1 `Tortoise(...)` entry point, which is a class and not a method: **49 approved entries, 48 methods +
 the entry point, 0 off-surface.** The `#12901` batch retired all 66 off-surface names at once; the other 37
 are RENAMES into approved targets and are recorded in `tortoise/sdk_retired.py::RETIRED_SDK_METHODS`
 with the hint that names their replacement. This section records the **29 departures** — the names

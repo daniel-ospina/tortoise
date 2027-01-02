@@ -52,6 +52,21 @@ read-only `rank_options`, `#16596` visibility redaction, and `#329` CLI-only
 `index`/`mine` are preserved.
 status: approved · principal: daniel-ospina · issue #17543 · decisions AD-6, AD-6b, AD-6e, AD-6g, AD-6h · date: 2026-12-27.
 
+**Amended 2026-12-27 (#17545 — Symmetric Probabilistic Drift Evidence + Deferred `reconcile` & `attention` Toolsets, owner-approved AD-6i / AD-5):**
+The deferred MCP surface grows from 4 toolsets / 26 tools to **6 toolsets / 38
+tools**. `reconcile` (10 tools: `list_merge_candidates`, `list_link_suggestions`,
+`list_drift`, `review_reconciliation`, `add_drift_evidence`,
+`corroborate_supersession`, `triage_drift`, `merge_entities`, `unmerge_entity`,
+`writeback_drift`) and `attention` (2 tools: `list_attention_items`,
+`confirm_or_snooze_attention`) are deferred Layer-2 toolsets reached only
+through `tortoise_discover_tools` and the three risk-tier dispatchers. The
+MCP core stays **8** tools. Destructive/external mutations
+(`merge_entities`, `unmerge_entity`, `writeback_drift`) are admin-tier;
+`unmerge_entity` and `writeback_drift` require the #9660 2-step
+`dry_run` → short-lived `confirmation` token. Public SDK parity adds rows
+38–49 (49 approved entries / 48 public methods).
+status: approved · principal: daniel-ospina · issue #17545 · decisions AD-6i, AD-5 · date: 2026-12-27.
+
 # Canonical MCP tool list — 8 core tools (historical: 23 proposed tools; the pre-v2 beta target was 29 after the 2026-12-08 merge of the 2026-12-04 #15147 amendment and the 2026-12-07 #15195 amendment, 27 at the 2026-10-17 #3540 amendment, 26 before that)
 
 **Owner-approved 2026-09-18.** This is the target MCP surface. Everything not on this
@@ -621,7 +636,7 @@ name — so the composed surface is:
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
   sum to the **advertised 8**, not the served 8, so it cannot total a served population;
-- **36 public SDK methods** (37 approved entries incl. the `Tortoise` entry point), composed the same way:
+- **48 public SDK methods** (49 approved entries incl. the `Tortoise` entry point), composed the same way:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
   (batch 2: six approved in, seven retired out) → **94** (#12901 wave 2: sixteen control-plane
@@ -828,7 +843,7 @@ done by `register_source`; the confidence tools are split across `recall_beliefs
 2. **Publish the bridge table** (MCP `type=`/`mode=` → SDK method).
 3. Implement the MCP list with the **SDK frozen** (method names + capabilities unchanged)
    so the handlers are written once.
-4. Then the **SDK canonical list** (`config/surface-manifest.yml` declares **36** public
+4. Then the **SDK canonical list** (`config/surface-manifest.yml` declares **48** public
    methods — a number DERIVED from the class, never typed; it moved 147 → 150 at #4282
    phase 2.2 because `link_entities`, `update_knowledge` and `delete_knowledge` were
    approved rows with no `def` yet, 150 → 124 on 2026-10-27 when the surplus methods

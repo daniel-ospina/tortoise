@@ -47423,6 +47423,14 @@ class TortoiseSDK:
         if kind == "connections":
             extra = {} if limit is None else {
                 "add_limit": limit, "prune_limit": limit}
+            if threshold is not None:
+                threshold = float(threshold)
+                if not (0.0 <= threshold <= 1.0):
+                    raise ValueError(
+                        f"review_link_candidates: threshold must be 0.0-1.0, "
+                        f"got {threshold!r}"
+                    )
+                extra["similarity_threshold"] = threshold
             return self._review_connections(mode=mode, scope=scope, **extra)
         if kind == "dedup":
             extra = {} if limit is None else {"limit": limit}
@@ -61686,12 +61694,22 @@ class TortoiseSDK:
             content = content or ""
             if content.startswith("[MITIGATION]"):
                 continue  # mitigation bookkeeping — not a standalone claim
-            source_visible = (
+            sid_visible = (
                 _vis is None
                 or (sid is not None and _is_id_visible(sid, _vis))
+            )
+            url_visible = (
+                _vis is None
                 or (url is not None and _is_id_visible(url, _vis))
             )
-            if not source_visible:
+            # Each Source identity field is exposed only when that exact
+            # identity is in scope; a partial-identity scope never leaks the
+            # hidden pairing (Source id vs canonical URL).
+            lens_identity = (
+                url if (url and url_visible)
+                else (sid if (sid and sid_visible) else None)
+            )
+            if lens_identity is None:
                 # Never overwrite a caller-visible Source on the same point
                 # with a redacted hidden Source; otherwise redact hidden source
                 # metadata so hidden sid/url/sourceKind never leak.
@@ -61711,9 +61729,10 @@ class TortoiseSDK:
                 "id": pid,
                 "content": content,
                 "status": status or "draft",
-                "source_id": sid,
-                # lens identity: canonical Source url; fall back to node id.
-                "source": url or sid,
+                "source_id": sid if sid_visible else None,
+                # lens identity: canonical Source url when visible; otherwise
+                # the visible node id only.
+                "source": lens_identity,
                 "sourceKind": skind,
                 "updated_at": updated_at or "",
             }
@@ -62326,11 +62345,21 @@ class TortoiseSDK:
         entries: list[dict] = []
         for e in edges:
             frm, to, rel, via = e["from"], e["to"], e["relation"], e["via"]
+            # Redact a mediating operator outside the caller scope: endpoints
+            # can remain visible while the bridge Point itself is hidden
+            # (#16596 / §8), and its id must never surface in detail.via.
+            via_detail = (
+                {"via": via}
+                if vis is None
+                or via == "direct"
+                or (isinstance(via, str) and is_id_visible(via, vis))
+                else {}
+            )
             if frozenset((frm, to)) in contradictory:
                 entries.append({
                     "from": frm, "to": to, "relation": rel,
                     "issue": "contradictory", "suggested_action": "review",
-                    "detail": {"via": via, "reason": "pair is both IMPL- and NAND-linked"},
+                    "detail": {**via_detail, "reason": "pair is both IMPL- and NAND-linked"},
                 })
             # Prefer the stale endpoint that HAS a CORRECTS successor (so
             # the actionable re-point surfaces); otherwise the first stale
@@ -62358,14 +62387,14 @@ class TortoiseSDK:
                         "re-point" if pid in successors
                         else "prune" if word_ended else "review"),
                     "detail": {
-                        "via": via, "stale_endpoint": pid,
+                        **via_detail, "stale_endpoint": pid,
                         "status": display_status,
                         **({"successor": successors[pid]} if pid in successors else {}),
                     },
                 })
             for pid in (frm, to):
                 if pid in contested:
-                    detail = {"via": via, "contested_endpoint": pid,
+                    detail = {**via_detail, "contested_endpoint": pid,
                               "reason": contested[pid]["reason"]}
                     if "variance" in contested[pid]:
                         detail["variance"] = contested[pid]["variance"]
@@ -101999,6 +102028,139 @@ class TortoiseSDK:
     def belief_timeline(self, topic: str, limit: int = 50) -> list[dict]:
         """Dated, ordered chain of concluded decisions about a topic."""
         return self._belief_timeline(topic, limit=limit)
+
+    # ── Deferred reconcile + attention SDK parity (#17545, AD-6i / AD-5) ────
+    def list_merge_candidates(self, *, candidate_type: str = "entity",
+                              limit: int = 50) -> dict:
+        """Entity & content dedup queue (read-only)."""
+        from .reconciliation_surface import list_merge_candidates
+
+        return list_merge_candidates(
+            self, candidate_type=candidate_type, limit=limit
+        )
+
+    def list_link_suggestions(self, *, kind: str = "all", mode: str = "both",
+                              scope: str | None = None, limit: int = 20,
+                              threshold: float | None = None) -> dict:
+        """Missing/stale link suggestions plus cross-source vector pairs (read-only)."""
+        from .reconciliation_surface import list_link_suggestions
+
+        return list_link_suggestions(
+            self, kind=kind, mode=mode, scope=scope, limit=limit,
+            threshold=threshold,
+        )
+
+    def list_drift(self, *, limit: int = 50, graph_id: str | None = None,
+                   hosted: bool = False) -> dict:
+        """Caller-visible canonical drift queue with symmetric evidence counts."""
+        from .reconciliation_surface import list_drift
+
+        return list_drift(
+            self, limit=limit, graph_id=graph_id, hosted=hosted
+        )
+
+    def review_reconciliation(self, *, limit: int = 10,
+                              graph_id: str | None = None,
+                              hosted: bool = False) -> dict:
+        """Unified merge-candidate + active-drift summary for review."""
+        from .reconciliation_surface import review_reconciliation
+
+        return review_reconciliation(
+            self, limit=limit, graph_id=graph_id, hosted=hosted
+        )
+
+    def add_drift_evidence(self, entity_id: str, *, stance: str, text: str,
+                           source_url: str | None = None,
+                           source_kind: str = "document",
+                           tier: str | None = None,
+                           observed_at: str | None = None) -> dict:
+        """Attach confirming or contradicting weak evidence to a canonical record."""
+        from .reconciliation_surface import add_drift_evidence
+
+        return add_drift_evidence(
+            self, entity_id, stance=stance, text=text, source_url=source_url,
+            source_kind=source_kind, tier=tier, observed_at=observed_at,
+        )
+
+    def corroborate_supersession(self, old_id: str, new_id: str, *,
+                                 sources: Sequence[Any] = (),
+                                 verifications: int = 0,
+                                 challenge_is_decision: bool = False) -> dict:
+        """Add corroborating/contesting evidence to a probabilistic supersession."""
+        from .reconciliation_surface import corroborate_supersession
+
+        return corroborate_supersession(
+            self, old_id, new_id, sources=sources,
+            verifications=verifications,
+            challenge_is_decision=challenge_is_decision,
+        )
+
+    def triage_drift(self, entity_id: str, *, action: str,
+                     reason: str | None = None) -> dict:
+        """Reversible drift triage: snooze, dismiss or restore."""
+        from .reconciliation_surface import triage_drift
+
+        return triage_drift(self, entity_id, action=action, reason=reason)
+
+    def merge_entities(self, candidate_id: str, *, action: str = "merge",
+                       target_id: str | None = None) -> dict:
+        """Approve or reject a merge candidate with MergeReceipt provenance."""
+        from .reconciliation_surface import merge_entities
+
+        return merge_entities(
+            self, candidate_id, action=action, target_id=target_id
+        )
+
+    def unmerge_entity(self, merged_id: str | None = None, *,
+                       merge_id: str | None = None, dry_run: bool = False,
+                       confirmation: str | None = None,
+                       graph_id: str | None = None,
+                       hosted: bool = False) -> dict:
+        """Two-step preview-confirm reversible unmerge (AD-5)."""
+        from .reconciliation_surface import unmerge_entity
+
+        return unmerge_entity(
+            self, merged_id, merge_id=merge_id, dry_run=dry_run,
+            confirmation=confirmation, graph_id=graph_id, hosted=hosted,
+        )
+
+    def writeback_drift(self, entity_id: str, *, reason: str | None = None,
+                        dry_run: bool = False,
+                        confirmation: str | None = None,
+                        graph_id: str | None = None,
+                        hosted: bool = False) -> dict:
+        """Two-step preview-confirm external drift writeback."""
+        from .reconciliation_surface import writeback_drift
+
+        return writeback_drift(
+            self, entity_id, reason=reason, dry_run=dry_run,
+            confirmation=confirmation, graph_id=graph_id, hosted=hosted,
+        )
+
+    def list_attention_items(self, *, limit: int = 5,
+                             include_snoozed: bool = False,
+                             graph_id: str | None = None,
+                             hosted: bool = False) -> dict:
+        """Daily capped, VOI-ranked Attention Stream items (read-only)."""
+        from .attention_stream import list_attention_items
+
+        return list_attention_items(
+            self, limit=limit, include_snoozed=include_snoozed,
+            graph_id=graph_id, hosted=hosted,
+        )
+
+    def confirm_or_snooze_attention(self, item_id: str, *,
+                                    action: str = "confirm", days: int = 14,
+                                    target_id: str | None = None,
+                                    graph_id: str | None = None,
+                                    hosted: bool = False) -> dict:
+        """Confirm or snooze one Attention Stream item."""
+        from .attention_stream import confirm_or_snooze_attention
+
+        return confirm_or_snooze_attention(
+            self, item_id, action=action, days=days, target_id=target_id,
+            graph_id=graph_id, hosted=hosted,
+        )
 
 
 

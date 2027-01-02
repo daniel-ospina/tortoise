@@ -185,11 +185,78 @@ def _source_key(src: Any, idx: int) -> str:
     if isinstance(src, str) and src.strip():
         return src.strip()
     if isinstance(src, Mapping):
-        for k in ("canonical_url", "canonicalUrl", "url", "id"):
+        # Source id is the immutable canonical identity (#15702); preferring it
+        # over url keeps a stored source summary (id + tier) deduplicating
+        # against the freshly fetched Source props (id + url + tier).
+        for k in ("id", "canonical_url", "canonicalUrl", "url"):
             val = src.get(k)
             if isinstance(val, str) and val.strip():
                 return val.strip()
     return f"__anon_challenge_src_{idx}"
+
+
+def _source_identity_values(source: Any) -> list[str]:
+    """Every identity spelling carried by a source value (id/url/canonical)."""
+    if isinstance(source, Mapping):
+        out: list[str] = []
+        for key in ("id", "url", "canonicalUrl", "canonical_url"):
+            val = source.get(key)
+            if isinstance(val, str) and val.strip():
+                out.append(val.strip())
+        return out
+    if isinstance(source, str) and source.strip():
+        return [source.strip()]
+    return []
+
+
+def _source_is_visible(
+    source: Any, *, visibility: Any = None, vis_set: frozenset[str] | None = None
+) -> bool:
+    """A source is visible when ANY of its identities is in the caller scope."""
+    if visibility is None and vis_set is None:
+        return True
+    vals = _source_identity_values(source)
+    if not vals:
+        return False
+    return any(
+        _is_visible_to_caller(v, visibility=visibility, vis_set=vis_set)
+        for v in vals
+    )
+
+
+def _redact_source_for_scope(
+    source: Any, *, visibility: Any = None, vis_set: frozenset[str] | None = None
+) -> Any:
+    """Drop hidden identity spellings from a source visible by another identity."""
+    if visibility is None and vis_set is None:
+        return source
+    if not isinstance(source, Mapping):
+        return source
+    clean = dict(source)
+    for key in (
+        "id", "url", "canonicalUrl", "canonical_url", "externalId",
+    ):
+        val = clean.get(key)
+        if (
+            isinstance(val, str) and val.strip()
+            and not _is_visible_to_caller(
+                val.strip(), visibility=visibility, vis_set=vis_set
+            )
+        ):
+            clean.pop(key, None)
+    aliases = clean.get("urlAliases")
+    if isinstance(aliases, (list, tuple)):
+        kept = [
+            v for v in aliases
+            if isinstance(v, str) and _is_visible_to_caller(
+                v.strip(), visibility=visibility, vis_set=vis_set
+            )
+        ]
+        if kept:
+            clean["urlAliases"] = kept
+        else:
+            clean.pop("urlAliases", None)
+    return clean
 
 
 def _source_llr(src: Any) -> float:
@@ -208,16 +275,29 @@ def _source_llr(src: Any) -> float:
 
 def _dedup_sources(sources: Iterable[Any]) -> list[dict[str, Any]]:
     seen: dict[str, dict[str, Any]] = {}
+    aliases: dict[str, str] = {}
     for idx, raw in enumerate(sources or ()):
+        keys = _source_identity_values(raw)
         key = _source_key(raw, idx)
-        if key in seen:
+        if key not in keys:
+            keys.append(key)
+        existing = next(
+            (aliases[k] for k in keys if k in aliases), None
+        )
+        if existing is not None:
+            for k in keys:
+                aliases.setdefault(k, existing)
             continue
         if isinstance(raw, Mapping):
             entry = dict(raw)
             entry.setdefault("id", key)
-            seen[key] = entry
         elif isinstance(raw, str) and raw.strip():
-            seen[key] = {"id": raw.strip()}
+            entry = {"id": raw.strip()}
+        else:
+            continue
+        seen[key] = entry
+        for k in keys:
+            aliases[k] = key
     return list(seen.values())
 
 
@@ -410,13 +490,17 @@ def fetch_node_sources(
     for sid, sp in rows:
         if not sid or sid in seen:
             continue
-        if has_scope and not _is_visible_to_caller(
-            str(sid), visibility=visibility, vis_set=vis_set
-        ):
-            continue
-        seen.add(sid)
         props = dict(sp or {})
         props.setdefault("id", str(sid))
+        if has_scope:
+            if not _source_is_visible(
+                props, visibility=visibility, vis_set=vis_set
+            ):
+                continue
+            props = _redact_source_for_scope(
+                props, visibility=visibility, vis_set=vis_set
+            )
+        seen.add(str(sid))
         out.append(props)
     return out
 
@@ -489,15 +573,19 @@ def fetch_node_grounding(
     ).result_set
     seen_sids = {str(s.get("id") or "") for s in sources}
     for pid, sid, sp in claim_src_rows:
+        sp_props = dict(sp or {})
+        sp_props.setdefault("id", str(sid or ""))
         if has_scope and (
             not _is_visible_to_caller(str(pid or ""), visibility=visibility, vis_set=vis_set)
-            or not _is_visible_to_caller(str(sid or ""), visibility=visibility, vis_set=vis_set)
+            or not _source_is_visible(sp_props, visibility=visibility, vis_set=vis_set)
         ):
             continue
         if sid and str(sid) not in seen_sids:
             seen_sids.add(str(sid))
-            props = dict(sp or {})
-            props.setdefault("id", str(sid))
+            props = (
+                _redact_source_for_scope(sp_props, visibility=visibility, vis_set=vis_set)
+                if has_scope else sp_props
+            )
             sources.append(props)
 
     # Cross-spine neighbor diversity: Decision Events, Goal objects/points, distinct kinds
@@ -576,9 +664,16 @@ def _parse_stored_sources(raw: Any) -> list[dict[str, Any]]:
 def _serialize_sources(sources: list[dict[str, Any]]) -> str:
     compact = []
     for s in sources:
-        entry: dict[str, Any] = {"id": str(s.get("id") or s.get("url") or "")}
-        if not entry["id"]:
-            continue
+        entry: dict[str, Any] = {}
+        for key in ("id", "url", "canonicalUrl", "canonical_url"):
+            val = s.get(key)
+            if isinstance(val, str) and val.strip():
+                entry[key] = val.strip()
+        if not entry:
+            fallback = str(s.get("id") or s.get("url") or "")
+            if not fallback:
+                continue
+            entry["id"] = fallback
         for k in ("credibilityTier", "credibility_tier", "sourceKind", "source_kind"):
             if s.get(k):
                 entry[k] = s[k]
@@ -956,6 +1051,9 @@ def _record_only_supersession(sdk, label, meta, denial):
     """Persist just the transition delta when the cache cannot take the stamp."""
     from .sdk import _raise_cache_fold_quota_exceeded
 
+    persisted = meta.get("_persisted_state")
+    if isinstance(persisted, Mapping):
+        meta = {**meta, **persisted}
     old_id, new_id = meta["old_id"], meta["new_id"]
     # Either endpoint can be entirely absent from cache, or still carry
     # stale properties after an earlier skipped fold.
@@ -969,13 +1067,14 @@ def _record_only_supersession(sdk, label, meta, denial):
         "supersessionChallengeId": meta["transition_id"],
         "supersessionUpdatedAt": meta["updated_at"],
     }
+    persisted_sources_json = meta.get("persisted_sources_json") or meta["sources_json"]
     outgoing = {
         **shared,
         "supersessionCandidateId": new_id,
         "supersessionLLR": meta["llr"],
         "supersessionConfidence": meta["confidence"],
         "supersessionRatio": meta["ratio"],
-        "supersessionSources": meta["sources_json"],
+        "supersessionSources": persisted_sources_json,
         "supersessionVerifications": meta["verifications"],
     }
     if old.get("supersessionPriorStatus") is None:
@@ -989,7 +1088,7 @@ def _record_only_supersession(sdk, label, meta, denial):
         if new.get("supersessionCandidateId") is None:
             incoming.update(shared)
             if not settled:
-                incoming["supersessionSources"] = meta["sources_json"]
+                incoming["supersessionSources"] = persisted_sources_json
     if settled:
         outgoing.update(supersessionLockedIn=False, supersessionLockedInBy=None)
         incoming["supersessionLockedIn"] = bool(new.get("supersessionLockedIn"))
@@ -1031,6 +1130,8 @@ def evaluate_and_record_supersession(
         (preserving ``old_id`` as live) and returns the structured payload.
     """
     proj = sdk._get_proj()
+    vis_set = current_ep_visibility_scope()
+    has_scope = visibility is not None or vis_set is not None
     old_res = _resolve_node(proj, old_id)
     old_gid = old_res[0] if old_res is not None else None
     old_props = old_res[2] if old_res is not None else {}
@@ -1040,7 +1141,15 @@ def evaluate_and_record_supersession(
         old_gid is not None and new_gid is not None and old_gid == new_gid
     ):
         raise ValueError("Supersession: old_id and new_id resolve to the same node")
-    grounding, target_locked_in = fetch_node_grounding(proj, old_id, _node_gid=old_gid)
+    if has_scope:
+        for _raw, _res in ((old_id, old_res), (new_id, new_res)):
+            if _res is not None and not _is_visible_to_caller(
+                str(_res[3]), visibility=visibility, vis_set=vis_set
+            ):
+                raise ValueError(f"Supersession target not found: {_raw!r}")
+    grounding, target_locked_in = fetch_node_grounding(
+        proj, old_id, _node_gid=old_gid, visibility=visibility, vis_set=vis_set
+    )
     if label == "Event":
         _event_predecessor_guard(old_id, old_props)
         _event_successor_guard(proj, old_id, new_id, old_props=old_props, old_gid=old_gid)
@@ -1060,42 +1169,145 @@ def evaluate_and_record_supersession(
         prior_sources = _parse_stored_sources(old_props.get("supersessionSources"))
         prior_verifications = int(old_props.get("supersessionVerifications") or 0)
 
-    new_sources = fetch_node_sources(proj, new_id, _node_gid=new_gid)
-    merged_sources = _dedup_sources([*prior_sources, *new_sources, *list(extra_sources or ())])
-    total_verifications = prior_verifications + max(0, int(extra_verifications or 0))
+    def _source_visible(source: Any) -> bool:
+        return _source_is_visible(
+            source, visibility=visibility, vis_set=vis_set
+        )
 
-    evaluation = evaluate_supersession_band(
-        target_grounding=grounding,
-        target_locked_in=target_locked_in,
-        challenge_sources=merged_sources,
-        challenge_verifications=total_verifications,
-        explicit_lock_in=explicit_lock_in,
-        challenge_is_decision=challenge_is_decision,
+    prior_visible_raw = [src for src in prior_sources if _source_visible(src)]
+    # Fetch the full source set for persisted state, then derive the visible
+    # subset separately: hidden sources attached to ``new_id`` must survive a
+    # scoped write and still count in the authoritative evaluation.
+    all_new_sources = fetch_node_sources(proj, new_id, _node_gid=new_gid)
+    visible_new_raw = (
+        [src for src in all_new_sources if _source_visible(src)]
+        if has_scope else all_new_sources
     )
+    extra_raw = list(extra_sources or ())
+    extra_visible_raw = [src for src in extra_raw if _source_visible(src)]
+    prior_visible = [
+        _redact_source_for_scope(
+            src, visibility=visibility, vis_set=vis_set
+        )
+        for src in prior_visible_raw
+    ]
+    visible_new_sources = [
+        _redact_source_for_scope(
+            src, visibility=visibility, vis_set=vis_set
+        )
+        for src in visible_new_raw
+    ]
+    extra_visible = [
+        _redact_source_for_scope(
+            src, visibility=visibility, vis_set=vis_set
+        )
+        for src in extra_visible_raw
+    ]
+    merged_sources = _dedup_sources(
+        [*prior_visible, *visible_new_sources, *extra_visible]
+    )
+    # Preserve prior and hidden edge-attached evidence so a scoped write never
+    # deletes unseen state; only visible additions are merged in visibly.
+    persisted_sources = _dedup_sources(
+        [*prior_sources, *all_new_sources, *extra_visible_raw]
+    )
+    total_verifications = prior_verifications + max(0, int(extra_verifications or 0))
+    # A scoped caller's response never discloses a prior verification count
+    # that may belong to hidden evidence; only the caller's own contribution is
+    # returned visibly.
+    visible_verifications = (
+        max(0, int(extra_verifications or 0))
+        if has_scope else total_verifications
+    )
+    if has_scope:
+        # The authoritative decision/stored state always uses the full-evidence
+        # view (including hidden target grounding and hidden challenge sources);
+        # the scoped evaluation below exists only to redact caller-facing fields
+        # and is forced guarded so a hidden target source cannot turn a visible
+        # view into a low-grounding immediate-settle response.
+        persisted_grounding, persisted_locked_in = fetch_node_grounding(
+            proj, old_id, _node_gid=old_gid
+        )
+        persisted_evaluation = evaluate_supersession_band(
+            target_grounding=persisted_grounding,
+            target_locked_in=persisted_locked_in,
+            challenge_sources=persisted_sources,
+            challenge_verifications=total_verifications,
+            explicit_lock_in=explicit_lock_in,
+            challenge_is_decision=challenge_is_decision,
+        )
+        evaluation = evaluate_supersession_band(
+            target_grounding=grounding,
+            target_locked_in=target_locked_in,
+            challenge_sources=merged_sources,
+            challenge_verifications=visible_verifications,
+            explicit_lock_in=explicit_lock_in,
+            challenge_is_decision=challenge_is_decision,
+            force_guarded=True,
+        )
+    else:
+        evaluation = evaluate_supersession_band(
+            target_grounding=grounding,
+            target_locked_in=target_locked_in,
+            challenge_sources=persisted_sources,
+            challenge_verifications=total_verifications,
+            explicit_lock_in=explicit_lock_in,
+            challenge_is_decision=challenge_is_decision,
+        )
+        persisted_evaluation = evaluation
 
     transition_id = make_transition_id(old_id, new_id)
     now = _now_iso()
     sources_json = _serialize_sources(merged_sources)
+    persisted_sources_json = _serialize_sources(persisted_sources)
     prior_status = str(old_props.get("status") or "live")
     downstream_review = (
-        _decision_downstream_review(proj, old_id, visibility=visibility, _node_gid=old_gid)
+        _decision_downstream_review(
+            proj, old_id, visibility=visibility, vis_set=vis_set, _node_gid=old_gid
+        )
         if label == "Event" else []
     )
 
     metadata = {
         **evaluation, "transition_id": transition_id, "old_id": old_id, "new_id": new_id,
-        "sources_json": sources_json, "updated_at": now, "actor_id": actor_id,
+        "sources_json": sources_json,
+        "updated_at": now, "actor_id": actor_id,
         "prior_status": prior_status,
         "needs_review": [item["id"] for item in downstream_review],
         "needs_review_details": downstream_review,
     }
-    if evaluation["band"] == BAND_SETTLED:
+    if has_scope:
+        # Decision fields follow the authoritative full-state evaluation so a
+        # redacted view never advertises a different settle decision; numeric
+        # and evidence-bearing fields stay scoped/redacted.
+        for key in (
+            "band", "band_label", "should_stop_verifying",
+            "needs_verification", "stopping_reason", "locked_in",
+        ):
+            if key in persisted_evaluation:
+                metadata[key] = persisted_evaluation[key]
+    persisted_meta = {
+        **metadata,
+        **persisted_evaluation,
+        "sources_json": persisted_sources_json,
+        "verifications": total_verifications,
+    }
+    if persisted_evaluation["band"] == BAND_SETTLED:
+        if has_scope:
+            metadata = {
+                **metadata,
+                "_persisted_state": {
+                    **persisted_evaluation,
+                    "sources_json": persisted_sources_json,
+                    "verifications": total_verifications,
+                },
+            }
         return True, metadata
 
     from .allowance_gate import cache_fold_denial
     denial = cache_fold_denial()
     if denial is not None:
-        _record_only_supersession(sdk, label, metadata, denial)
+        _record_only_supersession(sdk, label, persisted_meta, denial)
         old_gid = new_gid = None
 
     # Band 1 or Band 2: record contested supersession non-destructively!
@@ -1115,13 +1327,13 @@ def evaluate_and_record_supersession(
             "    old.supersessionPriorStatus = coalesce(old.supersessionPriorStatus, $prior_status)",
             params={
                 "old_gid": old_gid,
-                "band": evaluation["band"],
+                "band": persisted_evaluation["band"],
                 "new_id": new_id,
                 "tid": transition_id,
-                "llr": evaluation["llr"],
-                "conf": evaluation["confidence"],
-                "ratio": evaluation["ratio"],
-                "sources": sources_json,
+                "llr": persisted_evaluation["llr"],
+                "conf": persisted_evaluation["confidence"],
+                "ratio": persisted_evaluation["ratio"],
+                "sources": persisted_sources_json,
                 "verifs": total_verifications,
                 "now": now,
                 "prior_status": prior_status,
@@ -1144,9 +1356,9 @@ def evaluate_and_record_supersession(
             params={
                 "new_gid": new_gid,
                 "old_id": old_id,
-                "band": evaluation["band"],
+                "band": persisted_evaluation["band"],
                 "tid": transition_id,
-                "sources": sources_json,
+                "sources": persisted_sources_json,
                 "now": now,
             },
         )
@@ -1164,7 +1376,7 @@ def evaluate_and_record_supersession(
                 params={
                     "new_gid": new_gid,
                     "old_id": old_id,
-                    "conf": evaluation["confidence"],
+                    "conf": persisted_evaluation["confidence"],
                     "now": now,
                 },
             )
@@ -1198,17 +1410,17 @@ def evaluate_and_record_supersession(
         "new_id": new_id,
         "label": label,
         "transition_id": transition_id,
-        "band": evaluation["band"],
-        "band_label": evaluation["band_label"],
+        "band": metadata["band"],
+        "band_label": metadata["band_label"],
         "confidence": evaluation["confidence"],
         "llr": evaluation["llr"],
         "ratio": evaluation["ratio"],
         "resistance": evaluation["resistance"],
         "corroboration_count": evaluation["corroboration_count"],
         "verifications": evaluation["verifications"],
-        "should_stop_verifying": evaluation["should_stop_verifying"],
-        "needs_verification": evaluation["needs_verification"],
-        "stopping_reason": evaluation["stopping_reason"],
+        "should_stop_verifying": metadata["should_stop_verifying"],
+        "needs_verification": metadata["needs_verification"],
+        "stopping_reason": metadata["stopping_reason"],
         "needs_review": [item["id"] for item in downstream_review],
         "needs_review_details": downstream_review,
         "updated_at": now,
@@ -1230,6 +1442,9 @@ def stamp_settled_supersession(
     cache_denial: Any = None,
 ) -> None:
     """Stamp Band 3 (``settled``) metadata on ``old_id`` and ``new_id``."""
+    persisted = meta.get("_persisted_state")
+    if isinstance(persisted, Mapping):
+        meta = {**meta, **persisted}
     if cache_denial is not None:
         _record_only_supersession(sdk, label, meta, cache_denial)
         return
@@ -1270,7 +1485,11 @@ def stamp_settled_supersession(
                 "conf": float(meta.get("confidence") or 0.95),
                 "ratio": (float(meta["ratio"])
                           if meta.get("ratio") is not None else 1.0),
-                "sources": str(meta.get("sources_json") or "[]"),
+                "sources": str(
+                    meta.get("persisted_sources_json")
+                    or meta.get("sources_json")
+                    or "[]"
+                ),
                 "verifs": int(meta.get("verifications") or 0),
                 "now": now,
                 "locked_in": bool(locked_in),
@@ -1340,6 +1559,8 @@ def corroborate_supersession(
     stopping threshold, settles it cleanly through the canonical SDK write path.
     """
     proj = sdk._get_proj()
+    vis_set = current_ep_visibility_scope()
+    has_scope = visibility is not None or vis_set is not None
     old_res = _resolve_node(proj, old_id)
     if old_res is None:
         raise ValueError(f"Supersession target not found: {old_id!r}")
@@ -1348,6 +1569,11 @@ def corroborate_supersession(
     new_res = _resolve_node(proj, new_id)
     new_gid = new_res[0] if new_res is not None else None
     new_id = new_res[3] if new_res is not None else str(new_id)
+    if has_scope and (
+        not _is_visible_to_caller(old_id, visibility=visibility, vis_set=vis_set)
+        or not _is_visible_to_caller(new_id, visibility=visibility, vis_set=vis_set)
+    ):
+        raise ValueError("Supersession target not found")
 
     should_settle, payload = evaluate_and_record_supersession(
         sdk,
@@ -2371,14 +2597,19 @@ def read_visible_supersession_state(
     )
     verifications = int(node_props.get("supersessionVerifications") or 0)
 
-    if has_scope and stored_sources:
+    visible_verifications = verifications
+    if has_scope:
         visible_sources = [
-            s for s in stored_sources
-            if _is_visible_to_caller(str(s.get("id") or ""), visibility=visibility, vis_set=vis_set)
+            _redact_source_for_scope(s, visibility=visibility, vis_set=vis_set)
+            for s in stored_sources
+            if _source_is_visible(s, visibility=visibility, vis_set=vis_set)
         ]
-        if len(visible_sources) < len(stored_sources):
-            # Restricted sources contributed to this transition!
-            # Re-evaluate strictly on caller-visible sources (or suppress if none visible).
+        hidden_sources = len(visible_sources) < len(stored_sources)
+        # Verification-only corroboration carries no source identity to filter;
+        # any stored verification count is hidden-attributable under a scope
+        # until per-source verification attribution exists. Fail closed.
+        if verifications > 0 or hidden_sources:
+            visible_verifications = 0
             if not visible_sources and not outgoing_locked:
                 return None
             if precomputed_grounding is not None:
@@ -2393,7 +2624,7 @@ def read_visible_supersession_state(
                 target_grounding=grounding,
                 target_locked_in=target_locked,
                 challenge_sources=visible_sources,
-                challenge_verifications=verifications,
+                challenge_verifications=visible_verifications,
                 explicit_lock_in=outgoing_locked,
                 force_guarded=(band_str != BAND_SETTLED),
             )
@@ -2406,7 +2637,7 @@ def read_visible_supersession_state(
             conf = float(node_props.get("supersessionConfidence") or 0.5)
             llr = float(node_props.get("supersessionLLR") or 0.0)
             ratio = float(node_props.get("supersessionRatio") or 0.0)
-            corr_count = len(stored_sources)
+            corr_count = len(visible_sources)
     else:
         conf = float(node_props.get("supersessionConfidence") or 0.5)
         llr = float(node_props.get("supersessionLLR") or 0.0)
@@ -2425,7 +2656,7 @@ def read_visible_supersession_state(
         "llr": llr,
         "ratio": ratio,
         "corroboration_count": corr_count,
-        "verifications": verifications,
+        "verifications": visible_verifications,
         "locked_in": outgoing_locked,
         "should_stop_verifying": band_str == BAND_SETTLED,
         "needs_verification": band_str != BAND_SETTLED,
@@ -2460,10 +2691,26 @@ def strip_hidden_supersession_props(
     if target_id and not _is_visible_to_caller(str(target_id), visibility=visibility, vis_set=vis_set):
         return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
 
+    if int(props.get("supersessionVerifications") or 0) > 0:
+        # Verification-only corroboration is hidden-attributable under a scope
+        # (mirrors read_visible_supersession_state's fail-closed rule).
+        return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+
     stored_sources = _parse_stored_sources(props.get("supersessionSources"))
+    redacted_sources: list[dict[str, Any]] = []
+    changed = False
     for src in stored_sources:
-        sid = str(src.get("id") or "")
-        if sid and not _is_visible_to_caller(sid, visibility=visibility, vis_set=vis_set):
+        if not _source_is_visible(src, visibility=visibility, vis_set=vis_set):
             return {k: v for k, v in props.items() if k not in SUPERSESSION_STATE_PROPS}
+        clean = _redact_source_for_scope(
+            src, visibility=visibility, vis_set=vis_set
+        )
+        if isinstance(clean, Mapping) and dict(clean) != dict(src):
+            changed = True
+        redacted_sources.append(clean if isinstance(clean, Mapping) else src)
+    if changed:
+        out = dict(props)
+        out["supersessionSources"] = _serialize_sources(redacted_sources)
+        return out
 
     return props

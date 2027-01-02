@@ -3638,6 +3638,12 @@ class _EntityHandlers:
         # extractedFrom/provenanceSource; declared so replay's open-set
         # passthrough persists it without a false undeclared-prop warning.
         "source_ref",
+        # #17545 (AD-6i): per-attachment probabilistic canonical-drift evidence
+        # Points. They ride the PointAdded open-set snapshot (surviving rebuild);
+        # declaring them suppresses the false undeclared-prop drift warning.
+        "driftEvidenceStance", "confirmsOfficialState",
+        "contradictsOfficialState", "observedAt", "credibilityTier",
+        "sourceUrl", "sourceKind",
     }) | frozenset(MONEY_VALUE_FIELDS) | frozenset(PERCENT_VALUE_FIELDS) \
         | frozenset(QUANTITY_VALUE_FIELDS)
     # #2782 / WS-C design (`docs/plans/2026-09-10-ws-c-numeric-normalization.md`)

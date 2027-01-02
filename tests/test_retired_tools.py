@@ -157,7 +157,7 @@ class TestDeclaration:
         # off-surface departure, so the approved 40 does not move and the growth pin follows
         # the live count DOWN to 39, which is what `config/surface-manifest.yml` states).
         # 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
-        assert len(public) == 36, f"SDK surface changed: {len(public)} != 36"
+        assert len(public) == 48, f"SDK surface changed: {len(public)} != 48"
 
     def test_retired_sdk_bindings_that_resolve_are_still_public(self):
         from tortoise.sdk import TortoiseSDK
