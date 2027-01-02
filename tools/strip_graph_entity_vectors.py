@@ -6596,9 +6596,11 @@ def write_gate(entity_type: str, *,
             "writing it")
     # ⛔ THE COVERAGE ANSWER IS NECESSARY AND NOT SUFFICIENT. It is a READ predicate: it
     # says what the record holds, never what the fold will do. `COVERAGE_GATED_LABELS` is
-    # every served label. Before #13854 only two folds consulted the gate. Since
-    # #13854 every declared writer of the five gated labels consults it. The fold-source
-    # witness still checks for any future or undeclared writer that bypasses the gate.
+    # every served label; historically only two folds consulted the gate, #13854 gated
+    # four labels, #13994 added Point, and #14567 closed Point's remaining ungated
+    # writers so every declared writer across all five gated labels now consults it. The
+    # fold-source witness still guards against any future or undeclared writer bypassing
+    # the gate.
     from tortoise.security import ENTITY_TYPE_LABELS
 
     label = ENTITY_TYPE_LABELS.get(entity_type)
