@@ -1071,8 +1071,10 @@ def _handler_type_names(node: ast.expr | None) -> set[str]:
     Official `ast` grammar: `ExceptHandler(expr? type, identifier? name, stmt* body)`;
     the type expression is a `Name` (`DirectCacheWriteRefused`), an `Attribute`
     (`projection.DirectCacheWriteRefused`), or a `Tuple` of them. Tuple `elts`
-    can nest in the AST even though CPython rejects nested exception tuples at
-    runtime, so recurse rather than missing a name.
+    can nest in the AST, but CPython rejects a nested tuple when MATCHING the
+    handler (`TypeError: catching classes that do not inherit from
+    BaseException`), so the names are still collected for coverage detection
+    while `_invalid_handler_type` makes the shape unable to ARM a try.
     """
     if node is None:
         return set()
@@ -1086,6 +1088,20 @@ def _handler_type_names(node: ast.expr | None) -> set[str]:
             names |= _handler_type_names(elt)
         return names
     return set()
+
+
+def _invalid_handler_type(node: ast.expr | None) -> bool:
+    """Is this handler `type` a shape CPython rejects at exception matching?
+
+    `except ((A, B), C):` parses, but its tuple member is a tuple — not an
+    exception class — so matching any exception raises `TypeError` instead of
+    running the handler. Such a clause can never propagate the refusal it
+    names, so it must not arm a try (and must still be reported as unarmed).
+    """
+    if isinstance(node, ast.Tuple):
+        return any(isinstance(elt, ast.Tuple) or _invalid_handler_type(elt)
+                   for elt in node.elts)
+    return False
 
 
 #: The refusal classes the write path must re-raise ahead of any broad clause.
@@ -1110,11 +1126,28 @@ def _refusal_aliases(tree: ast.Module) -> dict[str, str]:
     return aliases
 
 
-def _handler_refusal_classes(node: ast.expr | None,
-                             aliases: dict[str, str]) -> set[str]:
-    """Canonical refusal classes a handler `type` expression catches."""
+def _handler_target_refusals(node: ast.expr | None,
+                            aliases: dict[str, str]) -> set[str]:
+    """Refusal classes a handler NAMES, even in a shape that cannot catch them.
+
+    A nested exception tuple is a `TypeError` at matching time, so the class it
+    names is still at risk: the refusal never propagates. Used to decide which
+    classes a handler puts in play, never to credit one as a re-raise arm.
+    """
     return {aliases[name] for name in _handler_type_names(node)
             if name in aliases}
+
+
+def _handler_refusal_classes(node: ast.expr | None,
+                             aliases: dict[str, str]) -> set[str]:
+    """Canonical refusal classes this handler's `type` actually catches.
+
+    A nested-tuple type catches nothing (it raises `TypeError`), so it returns
+    no classes: the site stays reported rather than certified.
+    """
+    if _invalid_handler_type(node):
+        return set()
+    return _handler_target_refusals(node, aliases)
 
 
 def _refusal_arm_classes(handler: ast.ExceptHandler,
@@ -1144,10 +1177,11 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
         at_risk = first_broad is not None
         covered = False
         for handler in scan:
-            if cls not in _handler_refusal_classes(handler.type, aliases):
+            if cls not in _handler_target_refusals(handler.type, aliases):
                 continue
             at_risk = True
-            covered = _has_bare_raise(handler.body)
+            covered = (_has_bare_raise(handler.body)
+                       and not _invalid_handler_type(handler.type))
             break
         if at_risk and not covered:
             missing.add(cls)
@@ -1167,30 +1201,86 @@ def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
     return _REQUIRED_REFUSALS.issubset(covered)
 
 
-def _has_bare_raise(stmts) -> bool:
-    """Does this handler body execute a bare `raise` on its own control flow?
+#: What a statement block DOES to the refusing exception. `raises`: every path
+#: re-raises it bare. `exits`: no path re-raises it, but every path leaves the
+#: handler (so nothing after the block is reachable). `may_continue`: some path
+#: can fall through and finish the handler normally — the swallow shape.
+_RAISES = "raises"
+_EXITS = "exits"
+_MAY_CONTINUE = "may_continue"
 
-    `raise OtherError` replaces the exception; a nested function's or nested
-    try/except handler's `raise` is not a guaranteed re-raise of THIS handler's
-    refusal (the inner block can also complete normally). Only the handler's own
-    `if`/loop/with/`match` control flow is followed; `ast.Raise.exc is None` is
-    the AST shape of bare `raise`.
+
+def _block_outcome(stmts) -> str:
+    """Outcome of a statement list, in execution order.
+
+    PATH-SENSITIVE on purpose: a bare `raise` is only a re-raise when control
+    actually REACHES it, and when EVERY path through the handler reaches one.
+    A `break`/`return`/`continue` (or a `raise OtherError`) before the raise
+    exits first, and an `if flag: raise` with no `else` completes normally on
+    the false path — both scatter the refusal (#18130 review: `break` inserted
+    before the schema handler's bare raise left the index unbuilt while this
+    pin still called the handler armed).
     """
     for stmt in stmts:
-        if isinstance(stmt, ast.Raise):
-            if stmt.exc is None and stmt.cause is None:
-                return True
-            continue
-        if isinstance(stmt, ast.If | ast.For | ast.AsyncFor | ast.While):
-            if _has_bare_raise(stmt.body) or _has_bare_raise(stmt.orelse):
-                return True
-        elif isinstance(stmt, ast.With | ast.AsyncWith):
-            if _has_bare_raise(stmt.body):
-                return True
-        elif isinstance(stmt, ast.Match) and any(
-                _has_bare_raise(case.body) for case in stmt.cases):
-            return True
-    return False
+        outcome = _stmt_outcome(stmt)
+        if outcome != _MAY_CONTINUE:
+            return outcome
+    return _MAY_CONTINUE
+
+
+def _stmt_outcome(stmt) -> str:
+    if isinstance(stmt, ast.Raise):
+        if stmt.exc is None and stmt.cause is None:
+            return _RAISES
+        return _EXITS            # `raise OtherError` replaces the refusal
+    if isinstance(stmt, ast.Return | ast.Break | ast.Continue):
+        return _EXITS
+    if isinstance(stmt, ast.If):
+        # No `else` means the false path falls through to the next statement.
+        return _combine_outcomes(
+            _block_outcome(stmt.body),
+            _block_outcome(stmt.orelse) if stmt.orelse else _MAY_CONTINUE)
+    if isinstance(stmt, ast.With | ast.AsyncWith):
+        return _block_outcome(stmt.body)
+    if isinstance(stmt, ast.Match):
+        # Without a wildcard case a non-matching value falls through.
+        has_wildcard = any(
+            isinstance(case.pattern, ast.MatchAs)
+            and case.pattern.pattern is None for case in stmt.cases)
+        if not stmt.cases or not has_wildcard:
+            return _MAY_CONTINUE
+        return _combine_all([_block_outcome(case.body) for case in stmt.cases])
+    if isinstance(stmt, ast.Try | ast.TryStar):
+        # A `try` body can raise into its own handlers, and a nested handler's
+        # bare `raise` re-raises THAT inner exception, not this handler's
+        # refusal — so a nested try credits nothing either way.
+        if stmt.handlers or stmt.orelse:
+            return _MAY_CONTINUE
+        return _block_outcome(stmt.body)
+    # Loops may execute zero times or `break` out, and a nested function's
+    # `raise` is not this handler's; both credit nothing.
+    return _MAY_CONTINUE
+
+
+def _combine_outcomes(*outcomes: str) -> str:
+    first = outcomes[0]
+    if all(o == first for o in outcomes):
+        return first
+    if all(o in (_RAISES, _EXITS) for o in outcomes):
+        return _EXITS          # every path leaves, but not all re-raise
+    return _MAY_CONTINUE
+
+
+def _combine_all(outcomes: list[str]) -> str:
+    return _combine_outcomes(*outcomes) if outcomes else _MAY_CONTINUE
+
+
+def _has_bare_raise(stmts) -> bool:
+    """Does EVERY path through this handler block reach a bare `raise`?
+
+    `ast.Raise.exc is None and cause is None` is the AST shape of bare `raise`.
+    """
+    return _block_outcome(stmts) == _RAISES
 
 
 def _is_broad_handler(handler: ast.ExceptHandler) -> bool:
@@ -1302,11 +1392,13 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     """Positive and negative controls for the AST matcher itself.
 
     Positive: `except (CoordinationUnavailable, DirectCacheWriteRefused): raise`
-    (#17981's shape), attribute spellings, nested tuples, and aliased imports are
-    refusal arms for BOTH required classes. Negative: a tuple that omits a
-    required class, a handler that catches it without bare-`raise` (logs, passes,
-    or `raise OtherError`), or a broad clause placed before the arm does NOT arm
-    the try.
+    (#17981's shape), attribute spellings, and aliased imports are refusal arms
+    for BOTH required classes. Negative: a tuple that omits a required class, a
+    nested exception tuple (a `TypeError` at matching time, never a re-raise), a
+    handler that catches the refusal without a REACHABLE unconditional bare
+    `raise` (logs, passes, `raise OtherError`, `break` before the raise, or an
+    `if flag: raise` with no `else`), or a broad clause placed before the arm
+    does NOT arm the try.
     """
     def _handlers(source: str) -> tuple[list[ast.ExceptHandler], dict[str, str]]:
         tree = ast.parse(source)
@@ -1322,8 +1414,9 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
         ("try:\n pass\nexcept (CoordinationUnavailable, "
          "DirectCacheWriteRefused):\n raise\n",
          set(_REQUIRED_REFUSALS)),
-        ("try:\n pass\nexcept ((CoordinationUnavailable, "
-         "DirectCacheWriteRefused), ValueError):\n raise\n",
+        # an exhaustive `if`/`else` where BOTH paths bare-raise is a re-raise
+        ("try:\n pass\nexcept (CoordinationUnavailable, "
+         "DirectCacheWriteRefused):\n if flag:\n  raise\n else:\n  raise\n",
          set(_REQUIRED_REFUSALS)),
         ("from tortoise.projection import DirectCacheWriteRefused as Refused\n"
          "from tortoise.hosted_coordination import CoordinationUnavailable as CU\n"
@@ -1346,6 +1439,21 @@ def test_the_refusal_arm_detector_handles_tuples_and_rejects_disguised_swallows(
     # would let a matcher that accepts any `raise` or descends into nested
     # functions pass vacuously.
     for source in (
+        # a nested exception tuple is a TypeError at matching time
+        "try:\n pass\nexcept ((CoordinationUnavailable, "
+        "DirectCacheWriteRefused), ValueError):\n raise\n",
+        # the raise is syntactically present but UNREACHABLE
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n break\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n return\n raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n continue\n raise\n",
+        # a CONDITIONAL raise does not cover the false path
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  raise\n",
+        "try:\n pass\nexcept (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n if flag:\n  raise\n else:\n  pass\n",
         "try:\n pass\nexcept DirectCacheWriteRefused:\n pass\n",
         "try:\n pass\nexcept (CoordinationUnavailable, "
         "DirectCacheWriteRefused):\n logger.warning('swallowed')\n",
@@ -1469,6 +1577,36 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         "        raise RuntimeError('replaced')\n")
     assert _swallowing_write_path_handlers(refusal_only_wrong_raise)[0] == [
         "caller:5"]
+
+    # The raise must be REACHABLE and UNCONDITIONAL: a `break` before it exits
+    # the loop and swallows the refusal (the exact mutation that left the index
+    # DDL refused while `ensure_subscription_schema` set its schema flag).
+    unreachable_raise = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    for stmt in ('a', 'b'):\n"
+        "        try:\n"
+        "            writer(proj)\n"
+        "        except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "            break\n"
+        "            raise\n")
+    assert _swallowing_write_path_handlers(unreachable_raise)[0] == [
+        "caller:6"], _swallowing_write_path_handlers(unreachable_raise)
+
+    conditional_raise = ast.parse(
+        prefix + "    except (CoordinationUnavailable, "
+        "DirectCacheWriteRefused):\n"
+        "        if flag:\n"
+        "            raise\n")
+    assert _swallowing_write_path_handlers(conditional_raise)[0] == ["caller:5"]
+
+    nested_tuple_arm = ast.parse(
+        prefix + "    except ((CoordinationUnavailable, "
+        "DirectCacheWriteRefused), ValueError):\n        raise\n")
+    assert _swallowing_write_path_handlers(nested_tuple_arm)[0] == ["caller:5"]
 
     # A broad clause BEFORE the arm swallows the refusal at runtime.
     wrong_order = ast.parse(
