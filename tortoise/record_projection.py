@@ -611,6 +611,7 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # #18052 — the SKOS legacy kind-map gains the Trello source kind; creates
     # no column or table (same forward-redefinition shape as #18082).
     "20270102010001_record_skos_legacy_kind_map_trello_18052.sql",
+    "20270102043000_record_talking_points_index.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

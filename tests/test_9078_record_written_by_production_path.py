@@ -648,6 +648,8 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # safe by construction: `CREATE OR REPLACE FUNCTION` + `REVOKE`, creates=None.
     (REPO_ROOT / "supabase" / "migrations"
      / "20270102010001_record_skos_legacy_kind_map_trello_18052.sql", None),
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20270102043000_record_talking_points_index.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
