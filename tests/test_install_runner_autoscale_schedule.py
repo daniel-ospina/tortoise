@@ -70,7 +70,7 @@ def _write_stub(bindir: Path, name: str, body: str) -> Path:
 def guard_dir(tmp_path_factory):
     directory = tmp_path_factory.mktemp("scheduler-guard")
     (directory / "violations").touch()
-    for cmd in ("crontab", "launchctl", "systemctl"):
+    for cmd in ("crontab", "launchctl", "systemctl", "sudo"):
         _write_stub(
             directory,
             cmd,
@@ -309,14 +309,20 @@ def test_scheduler_guards(tmp_path, guard_dir):
     sb = _sandbox(tmp_path, cron=False)
     (sb["bin"] / "launchctl").unlink()
     env = sb["env"]
-    for cmd in ("crontab", "systemctl", "launchctl"):
+    for cmd in ("crontab", "systemctl", "launchctl", "sudo"):
         assert shutil.which(cmd) == str(guard_dir / cmd)
         assert shutil.which(cmd, path=env["PATH"]) == str(guard_dir / cmd)
 
     log = guard_dir / "violations"
     table = tmp_path / "table"
     table.touch()
-    for args in (["crontab", "-"], ["crontab", str(table)], ["systemctl"], ["launchctl"]):
+    for args in (
+        ["crontab", "-"],
+        ["crontab", str(table)],
+        ["systemctl"],
+        ["launchctl"],
+        ["sudo", "-n", "systemctl", "status"],
+    ):
         result = subprocess.run(args, env=env, input="", text=True, capture_output=True, timeout=5)
         assert result.returncode == 99
         assert "TEST VIOLATION" in result.stderr
@@ -324,12 +330,49 @@ def test_scheduler_guards(tmp_path, guard_dir):
         log.write_text("")
 
 
-def test_scheduler_violation_fails_teardown(guard_dir):
+def test_systemd_uninstall_without_sudo_stub_hits_guard(tmp_path, guard_dir):
+    sb = _sandbox(tmp_path, uname="Linux", cron=False, env_overrides={"AUTOSCALE_HAS_SYSTEMD": "1"})
+    env = sb["env"]
+    assert env["AUTOSCALE_HAS_CRON"] == "0"
+    assert env["AUTOSCALE_CRON_DAEMON"] == "0"
+    assert shutil.which("sudo", path=env["PATH"]) == str(guard_dir / "sudo")
+
     log = guard_dir / "violations"
-    log.write_text("crontab -\n")
-    with pytest.raises(pytest.fail.Exception, match="crontab -"):
-        _check_violations(log)
+    result = _run(sb, "--uninstall")
+    calls = log.read_text().splitlines()
+    expected = [
+        "sudo -n systemctl disable --now runner-autoscale.timer",
+        f"sudo -n rm -f {sb['units']}/runner-autoscale.timer {sb['units']}/runner-autoscale.service",
+    ]
+    log.write_text("".join(f"{call}\n" for call in calls if call not in expected))
+    assert result.returncode != 0, (result.stdout, result.stderr)
+    assert "TEST VIOLATION: sudo" in result.stderr
+    assert calls == expected
+
+
+@pytest.mark.parametrize(
+    ("violation", "drift", "message"),
+    [
+        (True, False, "Unexpected scheduler calls"),
+        (False, True, "Host crontab changed"),
+        (True, True, "Host crontab changed"),
+    ],
+)
+def test_scheduler_fixture_fails_teardown(tmp_path, monkeypatch, violation, drift, message):
+    log = tmp_path / "violations"
+    log.touch()
+    snapshots = iter((b"before", b"after" if drift else b"before"))
+    with monkeypatch.context() as patch:
+        patch.setitem(globals(), "_host_crontab", lambda: next(snapshots))
+        fixture = _isolate_schedulers.__wrapped__(patch, tmp_path)
+        next(fixture)
+        if violation:
+            log.write_text("crontab -\n")
+        with pytest.raises(pytest.fail.Exception, match=message) as failure:
+            next(fixture)
     assert log.read_text() == ""
+    if violation and drift:
+        assert "Unexpected scheduler calls" in str(failure.value.__context__)
 
 
 @pytest.mark.parametrize("uname", ["SunOS", "Linux"])
