@@ -6,7 +6,8 @@ uv run python tools/tiering_premise.py --prereg main \
 
 `--prereg` is a git ref holding the frozen registration: the original
 registration commit while its branch exists, `main` after this lands, and the
-checkout itself when no ref resolves. See the registration for scope,
+checkout itself when no ref resolves. The indexed rows always come from the
+checked-in snapshot, even when the ref resolves. See the registration for scope,
 denominators, rubric and refusal conditions.
 """
 from __future__ import annotations
@@ -47,22 +48,6 @@ CORPUS_SHA256 = "cf6d32a32bbcbce4f9e56592ef376aa3b74d03740e430bc9e50b39bfe86379f
 ARMS = ("cheap", "deep")
 
 
-def passages(path: str, raw: str) -> list[str]:
-    if path.endswith(".md"):
-        prose = re.sub(r"\A---\n.*?\n---\n", "", raw, flags=re.S)
-        prose = re.sub(r"```.*?```", "", prose, flags=re.S)
-        paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", prose))
-        return [p for p in paragraphs if len(p) > 65]
-    fixture = json.loads(raw)
-    if "turns" in fixture:
-        return [t["content"] for t in fixture["turns"] if t["role"] == "user"]
-    return [
-        f"{date} {t['content']}"
-        for date, turns in zip(fixture["haystack_dates"], fixture["haystack_sessions"], strict=True)
-        for t in turns if t["role"] == "user"
-    ]
-
-
 def _resolvable(ref: str) -> bool:
     """Whether `ref` names a commit here, bounded.
 
@@ -82,7 +67,7 @@ def _resolvable(ref: str) -> bool:
 
 
 def _frozen(ref: str | None, path: str) -> str:
-    """Read a registered source from `ref`, or from the checkout when it is gone.
+    """Read the preregistration from `ref`, or from the checkout when it is gone.
 
     After the squash merge the registration commit no longer resolves, and the
     fingerprints below still pin every row and the question list.
@@ -95,7 +80,10 @@ def _frozen(ref: str | None, path: str) -> str:
             )
         except subprocess.CalledProcessError as exc:
             raise ValueError(f"{path} is not in {ref}") from exc
-    return (ROOT / path).read_text()
+    try:
+        return (ROOT / path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError("Missing frozen preregistration") from exc
 
 
 def corpus(prereg: str):
@@ -107,13 +95,15 @@ def corpus(prereg: str):
     if fingerprint != PREREG_SHA256:
         raise ValueError("Expected the frozen preregistration")
 
-    def read(path):
-        return _frozen(ref, path)
-
-    rows = {}
-    for key, path in spec["sources"].items():
-        for i, passage in enumerate(passages(path, read(path)), 1):
-            rows[f"{key}:{i}"] = passage
+    # Preserve the seed order from corpus("3328881174") at #17964 while the
+    # six documents and ten evaluation fixtures continue to change.
+    snapshot = ROOT / "docs/evidence/5009-premise/rows.json"
+    try:
+        rows = json.loads(snapshot.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError("Missing frozen corpus") from exc
+    if not isinstance(rows, dict) or not all(isinstance(v, str) for v in rows.values()):
+        raise ValueError("Invalid frozen corpus")
 
     questions = []
     for question, *targets in spec["questions"]:
