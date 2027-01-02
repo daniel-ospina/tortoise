@@ -1588,3 +1588,67 @@ def test_skos_legacy_kind_map_migration_covers_notion_kinds() -> None:
     assert "WHEN 'notion_page' THEN 'core:sourceTypes:core:notion_page'" in sql
     assert ("WHEN 'notion_database_entry' THEN "
             "'core:sourceTypes:core:notion_database_entry'") in sql
+
+
+def test_signed_notion_file_url_signature_does_not_change_digest() -> None:
+    """A rotating signed S3 URL on an unchanged page must not mint a new version."""
+    edited = "2027-01-02T12:00:00.000Z"
+
+    def poll_with(signature: str) -> dict:
+        image_block = {
+            "object": "block", "id": "img-1", "type": "image",
+            "has_children": False,
+            "image": {"type": "file", "file": {
+                "url": f"https://prod-files-secure.s3.amazonaws.com/x/pic.png"
+                       f"?X-Amz-Signature={signature}&expiry_time=1234",
+            }},
+        }
+        fake = _FakeNotion({
+            ("POST", "/search"): _search_response([_page("p-img", "Pic", edited)]),
+            ("GET", "/pages/p-img"): _page("p-img", "Pic", edited),
+            ("GET", "/blocks/p-img/children"): _block_children_response([image_block]),
+        }, days=0)
+        return fake.poll()[0]
+
+    ev_a = poll_with("aaa111")
+    ev_b = poll_with("bbb222")
+    assert ev_a["textDigest"] == ev_b["textDigest"]
+
+    # An external image URL is stable and kept whole.
+    block = {"object": "block", "id": "img-2", "type": "image",
+             "has_children": False,
+             "image": {"type": "external",
+                       "external": {"url": "https://cdn.example/pic.png?v=2"}}}
+    from tortoise.connectors.notion import blocks_to_markdown as _b2m
+    md = _b2m([block])
+    assert "https://cdn.example/pic.png?v=2" in md
+
+
+def test_adapter_content_stable_for_signed_file_url_rotation() -> None:
+    edited = "2027-01-02T12:00:00.000Z"
+
+    def poll_with(signature: str):
+        image_block = {
+            "object": "block", "id": "img-1", "type": "image",
+            "has_children": False,
+            "image": {"type": "file", "file": {
+                "url": f"https://prod-files-secure.s3.amazonaws.com/x/pic.png"
+                       f"?X-Amz-Signature={signature}",
+            }},
+        }
+
+        def factory(cfg, **kwargs):
+            return _FakeNotion({
+                ("POST", "/search"): _search_response([_page("p-img", "Pic", edited)]),
+                ("GET", "/pages/p-img"): _page("p-img", "Pic", edited),
+                ("GET", "/blocks/p-img/children"): _block_children_response([image_block]),
+            }, **cfg)
+
+        adapter = NotionSyncAdapter(connector_factory=factory)
+        return adapter.poll(
+            connector={"id": "c", "source_type": "notion", "config": {"days": 0}},
+            cursor=None, credential="tok")
+
+    a = poll_with("aaa111")
+    b = poll_with("bbb222")
+    assert a.items[0].content == b.items[0].content

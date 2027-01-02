@@ -179,10 +179,23 @@ def _plain_text(rich_text: Any) -> str:
 
 
 def _block_url(block_data: Mapping[str, Any]) -> str:
-    for key in ("external", "file", "pdf"):
+    """A stable URL for a media block.
+
+    Notion-hosted `file`/`pdf` URLs are time-limited signed S3 URLs whose
+    signature and expiry rotate on every read. That URL feeds the rendered
+    content and therefore ``textDigest`` and the worker's dedup hash — an
+    unchanged page would look edited on every re-sync. Strip the query string
+    for Notion-hosted files; keep external URLs as-is (they are stable).
+    """
+    external = block_data.get("external")
+    if isinstance(external, dict) and isinstance(external.get("url"), str):
+        return external["url"]
+    for key in ("file", "pdf"):
         holder = block_data.get(key)
         if isinstance(holder, dict) and isinstance(holder.get("url"), str):
-            return holder["url"]
+            parsed = urllib.parse.urlsplit(holder["url"])
+            return urllib.parse.urlunsplit(
+                (parsed.scheme, parsed.netloc, parsed.path, "", ""))
     url = block_data.get("url")
     return url if isinstance(url, str) else ""
 
