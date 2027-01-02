@@ -825,21 +825,34 @@ def self_test() -> int:
         shallow: str = "false",
         error: OSError | subprocess.TimeoutExpired | None = None,
         shallow_error: OSError | subprocess.TimeoutExpired | None = None,
+        expect_git: bool = True,
     ) -> None:
         nonlocal failures
         output = StringIO()
-        expected_calls = iter([
-            (
-                ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
-                error,
-                subprocess.CompletedProcess(["git"], git_status, "", "unknown revision"),
-            ),
-            (
-                ["git", "rev-parse", "--is-shallow-repository"],
-                shallow_error,
-                subprocess.CompletedProcess(["git"], shallow_status, shallow, ""),
-            ),
-        ])
+        calls: list[
+            tuple[
+                list[str],
+                OSError | subprocess.TimeoutExpired | None,
+                subprocess.CompletedProcess[str],
+            ]
+        ] = []
+        if expect_git:
+            calls.append(
+                (
+                    ["git", "merge-base", "--is-ancestor", "abc1234", "HEAD"],
+                    error,
+                    subprocess.CompletedProcess(["git"], git_status, "", "unknown revision"),
+                )
+            )
+            if error is None and git_status != 0:
+                calls.append(
+                    (
+                        ["git", "rev-parse", "--is-shallow-repository"],
+                        shallow_error,
+                        subprocess.CompletedProcess(["git"], shallow_status, shallow, ""),
+                    )
+                )
+        expected_calls = iter(calls)
 
         def fake_run(cmd, *args, **kwargs):
             call = next(expected_calls, None)
@@ -858,8 +871,16 @@ def self_test() -> int:
                 raise AssertionError(f"{cmd}: expected GIT_TERMINAL_PROMPT=0")
             if "merge-base" in cmd and env.get("GIT_NO_LAZY_FETCH") != "1":
                 raise AssertionError(f"{cmd}: expected GIT_NO_LAZY_FETCH=1")
+            if kwargs.get("cwd") != root:
+                raise AssertionError(f"{cmd}: expected cwd={root!r}, got {kwargs.get('cwd')!r}")
+            if not kwargs.get("capture_output") or not kwargs.get("text"):
+                raise AssertionError(f"{cmd}: expected capture_output=True and text=True")
             if call_error is not None:
                 raise call_error
+            if kwargs.get("check") and reply.returncode != 0:
+                raise subprocess.CalledProcessError(
+                    reply.returncode, list(cmd), output=reply.stdout, stderr=reply.stderr
+                )
             return reply
 
         with TemporaryDirectory() as directory:
@@ -886,9 +907,22 @@ def self_test() -> int:
                     status = main([__file__, "--check"])
                 except SystemExit as exc:
                     status = exc.code
-                except (AssertionError, UnicodeDecodeError, subprocess.TimeoutExpired) as exc:
+                except (
+                    AssertionError,
+                    UnicodeDecodeError,
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
                     status = None
                     print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        if status is not None:
+            remaining = [expected_cmd for expected_cmd, _, _ in expected_calls]
+            if remaining:
+                status = None
+                print(
+                    f"AssertionError: unconsumed expected git calls: {remaining!r}",
+                    file=sys.stderr,
+                )
         if status == expected and diagnostic in output.getvalue():
             print(f"PASS {name} (exit {status})")
         else:
@@ -919,9 +953,15 @@ def self_test() -> int:
         ("no leaves", leaf, "", "§5 carries no `*leaf*`"),
         ("unnamed leaf", "`leaf.py`", "leaf.py", "§5 leaf row names no module"),
         ("missing leaf", "`leaf.py`", "`gone.py`", "file that does not resolve: tortoise/gone.py"),
-        ("invalid measurement", "abc1234", "bad", "frontmatter carries no"),
     ):
         check(name, 1, diagnostic, content=doc.replace(old, new))
+    check(
+        "invalid measurement",
+        1,
+        "frontmatter carries no",
+        content=doc.replace("abc1234", "bad"),
+        expect_git=False,
+    )
 
     check(
         "interface file",
@@ -986,6 +1026,7 @@ def self_test() -> int:
         2,
         f"state error: {DOC.relative_to(ROOT)} does not exist",
         content=None,
+        expect_git=False,
     )
     check(
         "invalid leaf",
@@ -993,14 +1034,16 @@ def self_test() -> int:
         "state error: cannot parse leaf.py",
         path=Path("tortoise/leaf.py"),
         content="(",
+        expect_git=False,
     )
-    check("invalid UTF-8 map", 2, "state error: cannot read", content=b"\xff\xfe")
+    check("invalid UTF-8 map", 2, "state error: cannot read", content=b"\xff\xfe", expect_git=False)
     check(
         "invalid UTF-8 leaf",
         2,
         "state error: cannot read",
         path=Path("tortoise/leaf.py"),
         content=b"\xff\xfe",
+        expect_git=False,
     )
     check("failed depth probe", 2, "could not say whether", git_status=1, shallow_status=1)
     check(
