@@ -501,12 +501,20 @@ def test_a_coordination_refusal_on_the_passive_cursor_write_is_not_swallowed(
         if calls["n"] >= 2:
             raise CoordinationUnavailable("shared coordination lease lost")
 
+    # `create_subscription` populated the schema flag, so the dispatch-time
+    # `ensure_subscription_schema` returns early and does NOT consume a lease
+    # check — call #2 is the passive `_run`'s check_lease (the branch under test),
+    # not an unrelated schema write outside the refusal-armed `try`.
+    assert getattr(proj, wd._SCHEMA_ATTR, False) is True, (
+        "schema caching changed: call #2 would no longer be the passive `_run`")
+
     monkeypatch.setattr(wd, "check_lease", _lease_lost)
     transport = _ScriptedTransport()
     with pytest.raises(CoordinationUnavailable):
         wd.dispatch_pending(proj, transport=transport, batch=1)
 
-    assert calls["n"] >= 2, "the lease check inside `_run` was not reached"
+    assert calls["n"] == 2, (
+        f"expected loop-top + passive `_run` lease checks, saw {calls['n']}")
     assert transport.calls == []
     assert wd.get_subscription(proj, sub["sub_id"])["cursor"] == 0, (
         "the passive cursor write landed before the lease check")
@@ -1136,54 +1144,80 @@ _REFUSAL_ANCESTORS: dict[str, frozenset[str]] = {
 }
 
 
-def _refusal_aliases(tree: ast.Module) -> dict[str, str]:
+def _expr_canonical_names(node: ast.expr | None,
+                          aliases: dict[str, frozenset[str]]) -> frozenset[str]:
+    """Canonical class names an expression resolves to through `aliases`.
+
+    A `Name` resolves through the alias map (`REFUSALS` -> both required
+    classes, `Refused` -> one); an `Attribute` resolves by its attribute name
+    (`mod.DirectCacheWriteRefused`); a `Tuple` is the union of its elements.
+    """
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, frozenset({node.id}))
+    if isinstance(node, ast.Attribute):
+        return aliases.get(node.attr, frozenset({node.attr}))
+    if isinstance(node, ast.Tuple):
+        names: set[str] = set()
+        for elt in node.elts:
+            names |= _expr_canonical_names(elt, aliases)
+        return frozenset(names)
+    return frozenset()
+
+
+def _refusal_aliases(tree: ast.Module) -> dict[str, frozenset[str]]:
     """Local names that resolve to a refusal class, an ancestor, or a broad one.
 
-    Covers `from ... import Class [as X]` in both module-level and function-local
-    imports; attribute references (`module.Class`) match through
-    `_handler_type_names` and the canonical class name. Aliasing an ANCESTOR or
-    a BROAD name (`from builtins import Exception as E`) resolves the same way,
-    so `except E: pass` cannot hide a swallowed refusal behind a rename.
+    Covers `from ... import Class [as X]`, plain assignments
+    (`Refused = DirectCacheWriteRefused`, `Refused = mod.DirectCacheWriteRefused`)
+    and TUPLE aliases (`REFUSALS = (CoordinationUnavailable,
+    DirectCacheWriteRefused)` then `except REFUSALS:`) in both module-level and
+    function-local scopes; attribute references (`module.Class`) match through
+    the attribute name and the canonical class name. Aliasing an ANCESTOR or a
+    BROAD name resolves the same way, so `except E: pass` cannot hide a
+    swallowed refusal behind a rename or a shared constant. Each local name
+    maps to the SET of canonical names it resolves to (a tuple alias carries
+    more than one).
     """
-    aliases = {name: name for name in _REQUIRED_REFUSALS}
+    known = set(_REQUIRED_REFUSALS) | set(_BROAD_NAMES)
     for ancestors in _REFUSAL_ANCESTORS.values():
-        aliases.update({name: name for name in ancestors})
-    aliases.update({name: name for name in _BROAD_NAMES})
+        known |= set(ancestors)
+    aliases: dict[str, frozenset[str]] = {
+        name: frozenset({name}) for name in known
+    }
+
+    assignments: list[tuple[list[str], ast.expr]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if alias.name in aliases:
-                    aliases[alias.asname or alias.name] = alias.name
-    # A plain assignment alias (`Refused = DirectCacheWriteRefused`, or an
-    # ALIASED ancestor/broad name) resolves too — to a fixed point, so chained
-    # renames are followed.
+                if alias.name in known:
+                    aliases[alias.asname or alias.name] = frozenset({alias.name})
+        elif isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if targets:
+                assignments.append((targets, node.value))
+        elif (isinstance(node, ast.AnnAssign)
+              and isinstance(node.target, ast.Name)
+              and node.value is not None):
+            assignments.append(([node.target.id], node.value))
+
+    # Fixed point: an assignment may alias another alias (or a tuple of them)
+    # defined elsewhere in the tree.
     changed = True
     while changed:
         changed = False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                value, targets = node.value, node.targets
-            elif isinstance(node, ast.AnnAssign):
-                value, targets = node.value, [node.target]
-            else:
+        for targets, value in assignments:
+            resolved = frozenset(_expr_canonical_names(value, aliases) & known)
+            if not resolved:
                 continue
-            if value is None:
-                continue
-            canonical = (aliases.get(value.id) if isinstance(value, ast.Name)
-                         else aliases.get(value.attr)
-                         if isinstance(value, ast.Attribute) else None)
-            if canonical is None:
-                continue
-            for target in targets:
-                if (isinstance(target, ast.Name)
-                        and aliases.get(target.id) != canonical):
-                    aliases[target.id] = canonical
+            for name in targets:
+                if aliases.get(name) != resolved:
+                    aliases[name] = resolved
                     changed = True
     return aliases
 
 
 def _handler_target_refusals(node: ast.expr | None,
-                            aliases: dict[str, str]) -> set[str]:
+                            aliases: dict[str, frozenset[str]]) -> set[str]:
     """Refusal classes a handler NAMES or inherits, even in an invalid shape.
 
     A nested exception tuple or any other non-class expression (Python 3.12
@@ -1198,17 +1232,17 @@ def _handler_target_refusals(node: ast.expr | None,
         return set(_REQUIRED_REFUSALS)
     targets: set[str] = set()
     for name in _handler_type_names(node):
-        canonical = aliases.get(name, name)
-        if canonical in _REQUIRED_REFUSALS:
-            targets.add(canonical)
-            continue
-        targets |= {cls for cls, ancestors in _REFUSAL_ANCESTORS.items()
-                    if canonical in ancestors}
+        for canonical in aliases.get(name, frozenset({name})):
+            if canonical in _REQUIRED_REFUSALS:
+                targets.add(canonical)
+                continue
+            targets |= {cls for cls, ancestors in _REFUSAL_ANCESTORS.items()
+                        if canonical in ancestors}
     return targets
 
 
 def _handler_refusal_classes(node: ast.expr | None,
-                             aliases: dict[str, str]) -> set[str]:
+                             aliases: dict[str, frozenset[str]]) -> set[str]:
     """Canonical refusal classes this handler's `type` actually catches.
 
     A nested-tuple type catches nothing (it raises `TypeError`), so it returns
@@ -1220,7 +1254,7 @@ def _handler_refusal_classes(node: ast.expr | None,
 
 
 def _refusal_arm_classes(handler: ast.ExceptHandler,
-                         aliases: dict[str, str]) -> set[str]:
+                         aliases: dict[str, frozenset[str]]) -> set[str]:
     """Required refusal classes this handler re-raises with a bare `raise`."""
     if not _has_bare_raise(handler.body):
         return set()
@@ -1228,7 +1262,7 @@ def _refusal_arm_classes(handler: ast.ExceptHandler,
 
 
 def _unarmed_refusals(handlers: list[ast.ExceptHandler],
-                      aliases: dict[str, str]) -> set[str]:
+                      aliases: dict[str, frozenset[str]]) -> set[str]:
     """Required refusal classes this try swallows or fails to re-raise.
 
     ORDER MATTERS: a broad `except Exception` placed BEFORE the refusal arm
@@ -1265,7 +1299,7 @@ def _unarmed_refusals(handlers: list[ast.ExceptHandler],
 
 
 def _try_is_refusal_armed(handlers: list[ast.ExceptHandler],
-                          aliases: dict[str, str]) -> bool:
+                          aliases: dict[str, frozenset[str]]) -> bool:
     """Every required refusal class is covered by a bare-raise arm ahead of any
     broad clause — or by that broad clause itself when it bare-raises.
 
@@ -1398,19 +1432,21 @@ def _has_bare_raise(stmts) -> bool:
 
 
 def _is_broad_handler(handler: ast.ExceptHandler,
-                      aliases: dict[str, str] | None = None) -> bool:
+                      aliases: dict[str, frozenset[str]] | None = None) -> bool:
     """Does this clause catch (near-)everything, REFUSALS included?
 
     A bare `except:`, `except Exception`, `except BaseException`, and a tuple
     that contains any of them (`except (Exception, OSError):`) — including
-    attribute spellings, nested tuples, and aliased imports (`aliases`). The
-    exception GROUP names are not broad here: they do not catch a plain refusal.
+    attribute spellings, nested tuples, and aliased imports/assignments
+    (`aliases`). The exception GROUP names are not broad here: they do not catch
+    a plain refusal.
     """
     if handler.type is None:
         return True
     aliases = aliases or {}
-    names = {aliases.get(name, name)
-             for name in _handler_type_names(handler.type)}
+    names: set[str] = set()
+    for name in _handler_type_names(handler.type):
+        names |= aliases.get(name, frozenset({name}))
     return bool(names & _BROAD_NAMES)
 
 
@@ -2102,6 +2138,60 @@ def test_the_write_path_pin_rejects_swallowing_and_accepts_tuple_arms():
         prefix + "    except DirectCacheWriteRefused:\n        raise\n"
         "    except CoordinationUnavailable:\n        raise\n")
     assert _swallowing_write_path_handlers(armed_separate_no_broad)[0] == []
+
+    # Assignment aliases must resolve too: a shared tuple constant
+    # (`REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)`) or a
+    # plain `Refused = DirectCacheWriteRefused` used as `except REFUSALS:` would
+    # otherwise resolve to an unknown name and turn the whole pin off.
+    tuple_alias_swallow = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except REFUSALS:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(tuple_alias_swallow)[0] == ["caller:6"]
+
+    tuple_alias_armed = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "REFUSALS = (CoordinationUnavailable, DirectCacheWriteRefused)\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except REFUSALS:\n"
+        "        raise\n")
+    assert _swallowing_write_path_handlers(tuple_alias_armed)[0] == []
+
+    single_alias_swallow = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "def caller(proj):\n"
+        "    Refused = DirectCacheWriteRefused\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except Refused:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(single_alias_swallow)[0] == ["caller:6"]
+
+    # A module-level alias to an attribute spelling resolves through the attr.
+    attr_alias_swallow = ast.parse(
+        "def _run(proj, cypher): pass\n"
+        "def writer(proj):\n"
+        "    _run(proj, 'CREATE (s:ContextSubscription)')\n"
+        "Refused = projection.DirectCacheWriteRefused\n"
+        "def caller(proj):\n"
+        "    try:\n"
+        "        writer(proj)\n"
+        "    except Refused:\n"
+        "        pass\n")
+    assert _swallowing_write_path_handlers(attr_alias_swallow)[0] == [
+        "caller:6"]
 
 
 # ── the never-raises CONTRACT statements name their one exception ──────────
