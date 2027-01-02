@@ -54356,9 +54356,10 @@ async def _quarantine_import(
 
     Best-effort by design — a control-plane blip must never mask the 422
     (mirrors the #669 P3 metadata contract). This helper itself never touches
-    the live graph; note that #3154's post-swap boolean-index audit raises
-    AFTER the swap, so at that call site the live graph may already have been
-    replaced (the verified temp + pre-restore copies are preserved).
+    the live graph. #3154's boolean-index audit now runs in staging before
+    publication, so a refusal there deletes staging and leaves live untouched;
+    only a swap failure after staging can leave the outcome unknown, and then
+    the staging and rollback keys are preserved for inspection.
     """
     try:
         await _async_audit(
@@ -71209,10 +71210,10 @@ def _control_plane_source_on_worker():
     return _registry_anchor()._get_registry()
 
 
-# Per-org restore serialization: the swap (delete live → copy temp) must not
-# interleave with a concurrent same-org restore — a second restore landing in
-# the delete→copy window would recreate the live key and fail the copy, or
-# defeat the empty-backup guard's TOCTOU.
+# Per-org restore serialization: the watched rename swap must not interleave
+# with a concurrent same-org restore — two concurrent swaps would race on the
+# live and rollback keys, and an unserialized second restore can also defeat
+# the empty-backup guard's TOCTOU.
 _BACKUP_RESTORE_LOCKS: dict[str, asyncio.Lock] = {}
 _BACKUP_LOCKS_GUARD = asyncio.Lock()
 
